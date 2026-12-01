@@ -14489,5 +14489,77 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "866e80d835d5f450": [
+    "Wyświetlono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " zadań,",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " z",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " wpisów"
+  ],
+  "e3e1d8b2be063855": [
+    "Task #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "4a1c76dcbe0b2ec8": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " discussion"
+  ],
+  "f05d00a8afd0e471": "Aktywne",
+  "fa4ad578f4acef55": "Zarchiwizowane",
+  "ab6442d57bfee2bc": "Zarchiwizowano artefakt",
+  "ef2c2dae0cd7c5d4": "Przywrócono artefakt",
+  "15f9053ced81a28f": "Nie udało się zarchiwizować artefaktu",
+  "2309cf3b9f09d6ab": "Nie udało się przywrócić artefaktu",
+  "b29e3720ff3ce0ad": "Kolekcja artefaktów",
+  "6cad90b5d7699c4e": "Przywróć artefakt {title}",
+  "81a3b9f3621c2598": "Ładowanie zarchiwizowanych artefaktów...",
+  "e9cecf73d5c80d6c": "Brak zarchiwizowanych artefaktów.",
+  "9e0e71048f2e77ca": "Zarchiwizowany",
+  "4fc630d6b2bf647f": "Przywróć",
+  "c6e1d4f94545dc5a": "Archiwizuj",
+  "6ae68b2f800bb1d5": "Zakończone",
+  "d19d17f1042d04d9": "Wznowiono licznik czasu",
+  "dc4bb700b8b25dc0": "Nie udało się wznowić licznika czasu",
+  "35c24ac135d1307b": "Wznów licznik czasu {title}",
+  "6b3da3099e86889f": "Uruchomiony",
+  "671ef13d4a629883": "Anulowany"
 }

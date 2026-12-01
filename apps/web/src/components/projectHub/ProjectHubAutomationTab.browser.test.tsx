@@ -19,6 +19,7 @@ const mockState = vi.hoisted(() => ({
   createTimer: vi.fn(),
   updateTimer: vi.fn(),
   cancelTimer: vi.fn(),
+  resumeTimer: vi.fn(),
   triggerDream: vi.fn(),
   revertDreamRun: vi.fn(),
   loadMemoryHistory: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
       if (command === serverEnvironment.projectHubTimerCreate) return mockState.createTimer;
       if (command === serverEnvironment.projectHubTimerUpdate) return mockState.updateTimer;
       if (command === serverEnvironment.projectHubTimerCancel) return mockState.cancelTimer;
+      if (command === serverEnvironment.projectHubTimerResume) return mockState.resumeTimer;
       if (command === serverEnvironment.projectHubDreamTrigger) return mockState.triggerDream;
       if (command === serverEnvironment.projectHubDreamRevert) return mockState.revertDreamRun;
       if (command === serverEnvironment.projectHubMemoryHistory) return mockState.loadMemoryHistory;
@@ -82,6 +84,7 @@ function resetMocks() {
   mockState.createTimer.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   mockState.updateTimer.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   mockState.cancelTimer.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+  mockState.resumeTimer.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   mockState.triggerDream.mockReset().mockResolvedValue({
     _tag: "Success",
     value: {
@@ -1060,4 +1063,113 @@ it("surfaces T-306 Dream code-drift counts, stale paths, rollups, proposals, and
   expect(errorBox?.textContent).toContain(
     "Authentication failed. Re-authenticate or check API credentials in Settings -> Providers.",
   );
+});
+
+it("resumes paused recurring timers in place and distinguishes fired and canceled one-shot timers", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+
+  const now = "2026-11-28T15:00:00.000Z";
+  const base = makeSnapshot();
+  const snapshotWithTimerStates: ProjectHubSnapshot = {
+    ...base,
+    timers: [
+      base.timers[0]!,
+      {
+        id: "timer-recurring-paused",
+        projectId: PROJECT_ID,
+        kind: "fixed_time",
+        title: "Daily Digest Check",
+        promptHint: "Review daily digest",
+        schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
+        cancelOnEventKey: null,
+        enabled: false,
+        nextFireAt: null,
+        lastFiredAt: "2026-11-28T09:00:00.000Z",
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "timer-oneshot-fired",
+        projectId: PROJECT_ID,
+        kind: "followup",
+        title: "Fired Release Check",
+        promptHint: "Check release tag",
+        schedule: { type: "once", runAt: "2026-11-28T12:00:00.000Z" },
+        cancelOnEventKey: null,
+        enabled: false,
+        nextFireAt: null,
+        lastFiredAt: "2026-11-28T12:00:00.000Z",
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "timer-oneshot-canceled",
+        projectId: PROJECT_ID,
+        kind: "followup",
+        title: "Canceled Follow-Up",
+        promptHint: "No longer needed",
+        schedule: { type: "once", runAt: "2026-11-28T16:00:00.000Z" },
+        cancelOnEventKey: null,
+        enabled: false,
+        nextFireAt: null,
+        lastFiredAt: null,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshotWithTimerStates}
+    />,
+  );
+
+  const timersSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="timers"]',
+  )!;
+  const pausedRow = timersSection.querySelector<HTMLElement>(
+    '[data-timer-id="timer-recurring-paused"]',
+  )!;
+  const firedRow = timersSection.querySelector<HTMLElement>(
+    '[data-timer-id="timer-oneshot-fired"]',
+  )!;
+  const canceledRow = timersSection.querySelector<HTMLElement>(
+    '[data-timer-id="timer-oneshot-canceled"]',
+  )!;
+
+  expect(pausedRow.dataset.timerStatus).toBe("paused");
+  expect(pausedRow.textContent).toContain("Paused");
+  expect(firedRow.dataset.timerStatus).toBe("fired");
+  expect(firedRow.textContent).toContain("Fired");
+  expect(canceledRow.dataset.timerStatus).toBe("canceled");
+  expect(canceledRow.textContent).toContain("Canceled");
+
+  // Only the paused recurring timer gets a Resume action.
+  expect(firedRow.querySelector("button")).toBeNull();
+  expect(canceledRow.querySelector("button")).toBeNull();
+
+  // Paused filter shows only the resumable recurring timer.
+  await userEvent.click(screen.getByRole("button", { name: "Paused", exact: true }));
+  expect(timersSection.querySelectorAll("[data-timer-id]").length).toBe(1);
+  expect(timersSection.querySelector('[data-timer-id="timer-recurring-paused"]')).not.toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Resume timer Daily Digest Check" }));
+  expect(mockState.resumeTimer).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, timerId: "timer-recurring-paused" },
+  });
+
+  // Ended filter shows fired and canceled one-shot timers.
+  await userEvent.click(screen.getByRole("button", { name: "Ended", exact: true }));
+  expect(timersSection.querySelectorAll("[data-timer-id]").length).toBe(2);
+  expect(timersSection.querySelector('[data-timer-id="timer-oneshot-fired"]')).not.toBeNull();
+  expect(timersSection.querySelector('[data-timer-id="timer-oneshot-canceled"]')).not.toBeNull();
 });

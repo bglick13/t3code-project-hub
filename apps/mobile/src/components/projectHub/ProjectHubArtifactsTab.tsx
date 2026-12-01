@@ -5,6 +5,7 @@ import type {
   ProjectArtifactCommentThread,
   ProjectArtifactContent,
   ProjectArtifactKind,
+  ProjectArtifactMeta,
   ProjectArtifactVersion,
   ProjectHubSnapshot,
   ProjectId,
@@ -15,7 +16,7 @@ import {
   selectStudioJsonArtifacts,
   summarizeStudioBoardTasks,
 } from "@t3tools/shared/artifactStudio";
-import { T, useGT, useMessages, Var } from "gt-react-native";
+import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -40,6 +41,24 @@ import {
 } from "./projectHubUtils";
 
 type ArtifactKindFilter = "all" | ProjectArtifactKind;
+type ArtifactCollectionFilter = "active" | "archived";
+
+const ARTIFACT_COLLECTIONS: ReadonlyArray<{
+  readonly value: ArtifactCollectionFilter;
+  readonly label: string;
+}> = [
+  { value: "active", label: msg("Active", { $context: "artifact collection filter" }) },
+  { value: "archived", label: msg("Archived", { $context: "artifact collection filter" }) },
+];
+
+function sortArtifacts(
+  artifacts: ReadonlyArray<ProjectArtifactMeta>,
+): ReadonlyArray<ProjectArtifactMeta> {
+  return [...artifacts].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
 
 export function ProjectHubArtifactsTab(props: {
   readonly environmentId: EnvironmentId;
@@ -53,12 +72,19 @@ export function ProjectHubArtifactsTab(props: {
   const registry = useContext(RegistryContext);
   const { environmentId, projectId, snapshot } = props;
 
-  const activeArtifacts = [...snapshot.artifacts]
-    .filter((artifact) => artifact.archivedAt === null)
-    .sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
+  const activeArtifacts = sortArtifacts(
+    snapshot.artifacts.filter((artifact) => artifact.archivedAt === null),
+  );
+  const snapshotArchivedArtifacts = sortArtifacts(
+    snapshot.artifacts.filter((artifact) => artifact.archivedAt !== null),
+  );
+
+  const [collection, setCollection] = useState<ArtifactCollectionFilter>("active");
+  const [archivedArtifacts, setArchivedArtifacts] =
+    useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
+  const [archivingArtifactId, setArchivingArtifactId] = useState<string | null>(null);
 
   const [filterText, setFilterText] = useState("");
   const [kindFilter, setKindFilter] = useState<ArtifactKindFilter>("all");
@@ -102,6 +128,9 @@ export function ProjectHubArtifactsTab(props: {
   const canPin = useAtomValue(
     serverEnvironment.projectHubArtifactPin.permissionAtom(environmentId),
   );
+  const canArchive = useAtomValue(
+    serverEnvironment.projectHubArtifactArchive.permissionAtom(environmentId),
+  );
   const canReplyComment = useAtomValue(
     serverEnvironment.projectHubArtifactReplyComment.permissionAtom(environmentId),
   );
@@ -109,6 +138,9 @@ export function ProjectHubArtifactsTab(props: {
     serverEnvironment.projectHubArtifactResolveComment.permissionAtom(environmentId),
   );
   const pinArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPin, {
+    reportFailure: false,
+  });
+  const archiveArtifact = useAtomCommand(serverEnvironment.projectHubArtifactArchive, {
     reportFailure: false,
   });
   const replyArtifactComment = useAtomCommand(serverEnvironment.projectHubArtifactReplyComment, {
@@ -122,6 +154,38 @@ export function ProjectHubArtifactsTab(props: {
   );
 
   const loadingContent = selectedArtifactId !== null && resolvedNonce !== requestNonce;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads archived artifacts from the server when viewing the Archived collection or when the hub revision updates.
+  useEffect(() => {
+    if (collection !== "archived" || snapshot.revision < 0) return;
+    let cancelled = false;
+    void (async () => {
+      const result = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactList,
+        {
+          environmentId,
+          input: { projectId, archivedOnly: true },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (result._tag === "Success") {
+        setArchivedArtifacts(sortArtifacts(result.value.artifacts));
+        setArchivedError(null);
+      } else {
+        setArchivedError(formatEnvironmentQueryError(result.cause));
+      }
+      setLoadingArchived(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [registry, environmentId, projectId, collection, snapshot.revision]);
+
+  const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
+  const collectionArtifacts =
+    collection === "archived" ? effectiveArchivedArtifacts : activeArtifacts;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
@@ -173,7 +237,10 @@ export function ProjectHubArtifactsTab(props: {
 
   const selectedMetaForEffect =
     selectedArtifactId !== null
-      ? (activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ?? loaded?.artifact)
+      ? (collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        loaded?.artifact)
       : null;
   const selectedIsMarkdown = selectedMetaForEffect?.kind === "markdown";
 
@@ -294,10 +361,20 @@ export function ProjectHubArtifactsTab(props: {
     setRequestNonce((prev) => prev + 1);
   };
 
+  const handleSelectCollection = (nextCollection: ArtifactCollectionFilter) => {
+    setCollection(nextCollection);
+    if (nextCollection === "archived") {
+      setLoadingArchived(true);
+      setArchivedError(null);
+    }
+  };
+
   const handleTogglePin = async () => {
     const meta =
       (selectedArtifactId
-        ? activeArtifacts.find((artifact) => artifact.id === selectedArtifactId)
+        ? (collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+          activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+          effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId))
         : null) ?? loaded?.artifact;
     if (!meta || pinning) return;
     setPinning(true);
@@ -322,8 +399,39 @@ export function ProjectHubArtifactsTab(props: {
     }
   };
 
+  const handleSetArchived = async (artifactId: string, archived: boolean) => {
+    if (!canArchive || archivingArtifactId !== null) return;
+    setArchivingArtifactId(artifactId);
+    const result = await archiveArtifact({
+      environmentId,
+      input: {
+        projectId,
+        artifactId,
+        archived,
+      },
+    });
+    setArchivingArtifactId(null);
+    if (result._tag === "Success") {
+      const updated = result.value;
+      setLoaded((prev) =>
+        prev && prev.artifact.id === updated.id ? { ...prev, artifact: updated } : prev,
+      );
+      setArchivedArtifacts((prev) => {
+        const base = prev ?? snapshotArchivedArtifacts;
+        return archived
+          ? sortArtifacts([updated, ...base.filter((item) => item.id !== updated.id)])
+          : base.filter((item) => item.id !== updated.id);
+      });
+    } else {
+      Dialog.alert(
+        archived ? gt("Failed to archive artifact") : gt("Failed to restore artifact"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
   const normalizedFilter = filterText.trim().toLowerCase();
-  const filteredArtifacts = activeArtifacts.filter((artifact) => {
+  const filteredArtifacts = collectionArtifacts.filter((artifact) => {
     if (kindFilter !== "all" && artifact.kind !== kindFilter) return false;
     if (normalizedFilter.length === 0) return true;
     return (
@@ -335,8 +443,17 @@ export function ProjectHubArtifactsTab(props: {
   });
 
   if (selectedArtifactId !== null) {
+    const snapshotSelectedMeta =
+      collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+      activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+      effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId);
     const selectedMeta =
-      activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ?? loaded?.artifact;
+      loaded !== null &&
+      loaded.artifact.id === selectedArtifactId &&
+      (snapshotSelectedMeta === undefined ||
+        loaded.artifact.updatedAt >= snapshotSelectedMeta.updatedAt)
+        ? loaded.artifact
+        : (snapshotSelectedMeta ?? loaded?.artifact);
     const isMarkdown = (loaded?.artifact.kind ?? selectedMeta?.kind) === "markdown";
     const isHtml = (loaded?.artifact.kind ?? selectedMeta?.kind) === "html";
     const isJson = (loaded?.artifact.kind ?? selectedMeta?.kind) === "json";
@@ -383,6 +500,25 @@ export function ProjectHubArtifactsTab(props: {
                 onPress={() => void handleTogglePin()}
               />
             ) : null}
+            {canArchive && selectedMeta ? (
+              selectedMeta.archivedAt !== null ? (
+                <Chip
+                  label={gt("Restore")}
+                  icon="arrow.uturn.backward"
+                  size="small"
+                  disabled={archivingArtifactId === selectedMeta.id}
+                  onPress={() => void handleSetArchived(selectedMeta.id, false)}
+                />
+              ) : (
+                <Chip
+                  label={gt("Archive")}
+                  icon="archivebox"
+                  size="small"
+                  disabled={archivingArtifactId === selectedMeta.id}
+                  onPress={() => void handleSetArchived(selectedMeta.id, true)}
+                />
+              )
+            ) : null}
           </View>
         </View>
 
@@ -392,6 +528,13 @@ export function ProjectHubArtifactsTab(props: {
               <View className="flex-row flex-wrap items-center gap-1.5">
                 {selectedMeta.pinned ? (
                   <SymbolView name="pin" size={14} tintColorClassName="accent-primary-text" />
+                ) : null}
+                {selectedMeta.archivedAt !== null ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                      <T>Archived</T>
+                    </Text>
+                  </View>
                 ) : null}
                 <View className="rounded-full bg-update px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-update-foreground">
@@ -815,6 +958,18 @@ export function ProjectHubArtifactsTab(props: {
         className="min-h-11 py-2"
       />
 
+      <View className="flex-row items-center gap-1.5">
+        {ARTIFACT_COLLECTIONS.map((entry) => (
+          <Chip
+            key={entry.value}
+            label={resolveMessage(entry.label)}
+            size="small"
+            selected={collection === entry.value}
+            onPress={() => handleSelectCollection(entry.value)}
+          />
+        ))}
+      </View>
+
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -832,74 +987,114 @@ export function ProjectHubArtifactsTab(props: {
       </ScrollView>
 
       <Text textRole="label" className="font-t3-semibold text-foreground">
-        {gt("Artifacts ({count})", { count: filteredArtifacts.length })}
+        {collection === "archived"
+          ? gt("Archived artifacts ({count})", { count: filteredArtifacts.length })
+          : gt("Artifacts ({count})", { count: filteredArtifacts.length })}
       </Text>
 
-      {filteredArtifacts.length === 0 ? (
+      {collection === "archived" && loadingArchived && filteredArtifacts.length === 0 ? (
+        <View className="items-center justify-center py-8">
+          <AppActivityIndicator colorClassName="accent-icon-muted" />
+        </View>
+      ) : collection === "archived" && archivedError !== null && filteredArtifacts.length === 0 ? (
+        <View className="rounded-2xl border border-border-subtle bg-card p-4">
+          <Text textRole="footnote" className="text-danger-foreground">
+            {archivedError}
+          </Text>
+        </View>
+      ) : filteredArtifacts.length === 0 ? (
         <View className="rounded-2xl border border-border-subtle bg-card p-4">
           <Text textRole="footnote" className="text-foreground-muted">
-            <T>No artifacts match the current filter.</T>
+            {collection === "archived" && normalizedFilter.length === 0 && kindFilter === "all" ? (
+              <T>No archived artifacts.</T>
+            ) : (
+              <T>No artifacts match the current filter.</T>
+            )}
           </Text>
         </View>
       ) : (
         filteredArtifacts.map((artifact) => (
-          <Pressable
+          <View
             key={artifact.id}
-            accessibilityRole="button"
-            accessibilityLabel={gt("Open artifact {title}", { title: artifact.title })}
-            onPress={() => handleSelectArtifact(artifact.id)}
-            className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5 active:opacity-75"
+            className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5"
           >
-            <View className="flex-row items-center justify-between gap-2">
-              <View className="flex-row flex-wrap items-center gap-1.5">
-                {artifact.pinned ? (
-                  <SymbolView name="pin" size={14} tintColorClassName="accent-primary-text" />
-                ) : null}
-                <View className="rounded-full bg-update px-2 py-0.5">
-                  <Text textRole="micro" className="font-t3-semibold text-update-foreground">
-                    {artifactKindLabel(artifact.kind, resolveMessage)}
-                  </Text>
-                </View>
-                {artifact.kind === "html" ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Open artifact {title}", { title: artifact.title })}
+              onPress={() => handleSelectArtifact(artifact.id)}
+              className="gap-2 active:opacity-75"
+            >
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="flex-row flex-wrap items-center gap-1.5">
+                  {artifact.pinned ? (
+                    <SymbolView name="pin" size={14} tintColorClassName="accent-primary-text" />
+                  ) : null}
+                  {artifact.archivedAt !== null ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                        <T>Archived</T>
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View className="rounded-full bg-update px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                      {artifactKindLabel(artifact.kind, resolveMessage)}
+                    </Text>
+                  </View>
+                  {artifact.kind === "html" ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                        <T>Studio</T>
+                      </Text>
+                    </View>
+                  ) : null}
                   <View className="rounded-full bg-subtle px-2 py-0.5">
-                    <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
-                      <T>Studio</T>
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                      {gt("v{version}", { version: artifact.currentVersion })}
                     </Text>
                   </View>
-                ) : null}
-                <View className="rounded-full bg-subtle px-2 py-0.5">
-                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                    {gt("v{version}", { version: artifact.currentVersion })}
-                  </Text>
                 </View>
+                <Text textRole="caption" className="text-foreground-muted">
+                  {formatHubTimestamp(artifact.updatedAt, resolveMessage)}
+                </Text>
               </View>
-              <Text textRole="caption" className="text-foreground-muted">
-                {formatHubTimestamp(artifact.updatedAt, resolveMessage)}
+
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                {artifact.title}
               </Text>
-            </View>
 
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              {artifact.title}
-            </Text>
+              {artifact.summary.trim().length > 0 ? (
+                <Text textRole="label" numberOfLines={2} className="text-foreground-muted">
+                  {artifact.summary}
+                </Text>
+              ) : null}
 
-            {artifact.summary.trim().length > 0 ? (
-              <Text textRole="label" numberOfLines={2} className="text-foreground-muted">
-                {artifact.summary}
-              </Text>
-            ) : null}
+              {artifact.tags.length > 0 ? (
+                <View className="flex-row flex-wrap gap-1.5">
+                  {artifact.tags.map((tag) => (
+                    <View key={tag} className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="text-foreground-muted">
+                        {tag}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </Pressable>
 
-            {artifact.tags.length > 0 ? (
-              <View className="flex-row flex-wrap gap-1.5">
-                {artifact.tags.map((tag) => (
-                  <View key={tag} className="rounded-full bg-subtle px-2 py-0.5">
-                    <Text textRole="micro" className="text-foreground-muted">
-                      {tag}
-                    </Text>
-                  </View>
-                ))}
+            {canArchive && artifact.archivedAt !== null ? (
+              <View className="flex-row justify-end border-t border-border-subtle pt-2">
+                <Button
+                  label={gt("Restore")}
+                  icon="arrow.uturn.backward"
+                  tone="secondary"
+                  size="compact"
+                  disabled={archivingArtifactId === artifact.id}
+                  onPress={() => void handleSetArchived(artifact.id, false)}
+                />
               </View>
             ) : null}
-          </Pressable>
+          </View>
         ))
       )}
     </ScrollView>

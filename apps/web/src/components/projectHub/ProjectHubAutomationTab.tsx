@@ -9,6 +9,7 @@ import {
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   PROJECT_HUB_NIGHTLY_DREAM_TIME,
+  projectHubTimerStatus,
   type EnvironmentId,
   type ModelSelection,
   type ProjectDreamErrorCategory,
@@ -106,7 +107,7 @@ import {
 } from "./projectHubUtils";
 
 type InboxStatusFilter = "all" | ProjectInboxEventStatus;
-type TimerStatusFilter = "all" | "active" | "paused";
+type TimerStatusFilter = "all" | "active" | "paused" | "ended";
 type DreamScheduleKind = "interval" | "fixed_time";
 
 const INBOX_STATUS_FILTERS: ReadonlyArray<{
@@ -213,6 +214,7 @@ const TIMER_STATUS_FILTERS: ReadonlyArray<{
   { value: "all", label: msg("All", { $context: "timer status filter" }) },
   { value: "active", label: msg("Active", { $context: "timer status filter" }) },
   { value: "paused", label: msg("Paused", { $context: "timer status filter" }) },
+  { value: "ended", label: msg("Ended", { $context: "timer status filter" }) },
 ];
 
 const ATTENTION_MODES: ReadonlyArray<{
@@ -376,6 +378,9 @@ export function ProjectHubAutomationTab({
   const canCancelTimer = useAtomValue(
     serverEnvironment.projectHubTimerCancel.permissionAtom(environmentId),
   );
+  const canResumeTimer = useAtomValue(
+    serverEnvironment.projectHubTimerResume.permissionAtom(environmentId),
+  );
   const canTriggerDream = useAtomValue(
     serverEnvironment.projectHubDreamTrigger.permissionAtom(environmentId),
   );
@@ -396,6 +401,9 @@ export function ProjectHubAutomationTab({
     reportFailure: false,
   });
   const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel, {
+    reportFailure: false,
+  });
+  const resumeTimer = useAtomCommand(serverEnvironment.projectHubTimerResume, {
     reportFailure: false,
   });
   const triggerDream = useAtomCommand(serverEnvironment.projectHubDreamTrigger, {
@@ -691,13 +699,20 @@ export function ProjectHubAutomationTab({
   // The nightly dream's timer is edited in the Dreaming section, not listed with the others.
   const listedTimers = snapshot.timers.filter((t) => t.id !== nightlyDreamTimer?.id);
   const activeTimersCount = listedTimers.filter((t) => t.enabled).length;
-  const pausedTimersCount = listedTimers.length - activeTimersCount;
+  const pausedTimersCount = listedTimers.filter(
+    (t) => projectHubTimerStatus(t) === "paused",
+  ).length;
   const visibleTimers =
     timerFilter === "all"
       ? listedTimers
       : timerFilter === "active"
         ? listedTimers.filter((t) => t.enabled)
-        : listedTimers.filter((t) => !t.enabled);
+        : timerFilter === "paused"
+          ? listedTimers.filter((t) => projectHubTimerStatus(t) === "paused")
+          : listedTimers.filter((t) => {
+              const status = projectHubTimerStatus(t);
+              return status === "fired" || status === "canceled";
+            });
 
   const inboxCounts = resolveInboxStatusCounts(snapshot);
   const totalInboxEvents = totalInboxCount(inboxCounts);
@@ -1119,6 +1134,25 @@ export function ProjectHubAutomationTab({
       toastManager.add({
         type: "error",
         title: gt("Failed to cancel timer"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleResumeTimer = async (timerId: string) => {
+    if (!canResumeTimer) return;
+    setBusyTimerId(timerId);
+    const result = await resumeTimer({
+      environmentId,
+      input: { projectId, timerId },
+    });
+    setBusyTimerId(null);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Timer resumed") });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to resume timer"),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -2281,79 +2315,105 @@ export function ProjectHubAutomationTab({
             </p>
           ) : (
             <div className="flex flex-col gap-2">
-              {visibleTimers.map((timer) => (
-                <div
-                  key={timer.id}
-                  data-timer-id={timer.id}
-                  className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
-                >
-                  <div className="flex min-w-0 flex-1 flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
-                        {timer.kind}
-                      </Badge>
-                      <Badge variant={timer.enabled ? "success" : "outline"} size="sm">
-                        {timer.enabled ? <T>Active</T> : <T>Paused</T>}
-                      </Badge>
-                      <span className="truncate text-sm font-medium text-foreground">
-                        {timer.title}
-                      </span>
-                    </div>
-                    {timer.promptHint ? (
-                      <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
-                    ) : null}
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                      <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
-                      {timer.nextFireAt && timer.enabled ? (
-                        <span>
-                          <T>
-                            Next: <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
-                          </T>
-                        </span>
-                      ) : null}
-                      {timer.lastFiredAt ? (
-                        <span>
-                          <T>
-                            Last fired:{" "}
-                            <Var>{formatHubTimestamp(timer.lastFiredAt, resolveMessage)}</Var>
-                          </T>
-                        </span>
-                      ) : null}
-                      {timer.cancelOnEventKey ? (
-                        <Badge variant="outline" size="sm">
-                          <T>
-                            cancel on: <Var>{timer.cancelOnEventKey}</Var>
-                          </T>
+              {visibleTimers.map((timer) => {
+                const status = projectHubTimerStatus(timer);
+                return (
+                  <div
+                    key={timer.id}
+                    data-timer-id={timer.id}
+                    data-timer-status={status}
+                    className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
+                          {timer.kind}
                         </Badge>
+                        <Badge variant={timer.enabled ? "success" : "outline"} size="sm">
+                          {status === "active" ? (
+                            <T>Active</T>
+                          ) : status === "paused" ? (
+                            <T>Paused</T>
+                          ) : status === "fired" ? (
+                            <T>Fired</T>
+                          ) : (
+                            <T>Canceled</T>
+                          )}
+                        </Badge>
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {timer.title}
+                        </span>
+                      </div>
+                      {timer.promptHint ? (
+                        <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
                       ) : null}
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
+                        {timer.nextFireAt && timer.enabled ? (
+                          <span>
+                            <T>
+                              Next:{" "}
+                              <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
+                            </T>
+                          </span>
+                        ) : null}
+                        {timer.lastFiredAt ? (
+                          <span>
+                            <T>
+                              Last fired:{" "}
+                              <Var>{formatHubTimestamp(timer.lastFiredAt, resolveMessage)}</Var>
+                            </T>
+                          </span>
+                        ) : null}
+                        {timer.cancelOnEventKey ? (
+                          <Badge variant="outline" size="sm">
+                            <T>
+                              cancel on: <Var>{timer.cancelOnEventKey}</Var>
+                            </T>
+                          </Badge>
+                        ) : null}
+                      </div>
                     </div>
-                  </div>
-                  {timer.enabled ? (
-                    <div className="flex items-center gap-0.5">
-                      {timer.kind === "dream" && timer.schedule.type !== "once" ? (
+                    {status === "active" ? (
+                      <div className="flex items-center gap-0.5">
+                        {timer.kind === "dream" && timer.schedule.type !== "once" ? (
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt("Edit timer {title}", { title: timer.title })}
+                            disabled={!canUpdateTimer}
+                            onClick={() => handleEditTimer(timer)}
+                          >
+                            <PencilIcon />
+                          </Button>
+                        ) : null}
                         <Button
                           size="icon-xs"
-                          variant="ghost"
-                          aria-label={gt("Edit timer {title}", { title: timer.title })}
-                          disabled={!canUpdateTimer}
-                          onClick={() => handleEditTimer(timer)}
+                          variant="ghost-destructive"
+                          aria-label={gt("Cancel timer {title}", { title: timer.title })}
+                          disabled={busyTimerId === timer.id || !canCancelTimer}
+                          onClick={() => void handleCancelTimer(timer.id)}
                         >
-                          <PencilIcon />
+                          <Trash2Icon />
                         </Button>
-                      ) : null}
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-destructive"
-                        aria-label={gt("Cancel timer {title}", { title: timer.title })}
-                        disabled={busyTimerId === timer.id || !canCancelTimer}
-                        onClick={() => void handleCancelTimer(timer.id)}
-                      >
-                        <Trash2Icon />
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              ))}
+                      </div>
+                    ) : status === "paused" ? (
+                      <div className="flex items-center gap-0.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          aria-label={gt("Resume timer {title}", { title: timer.title })}
+                          disabled={busyTimerId === timer.id || !canResumeTimer}
+                          onClick={() => void handleResumeTimer(timer.id)}
+                        >
+                          <PlayIcon />
+                          <T>Resume</T>
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           )}
         </section>

@@ -4,6 +4,7 @@ import {
   ThreadId,
   type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
+  type ProjectArtifactMeta,
   type ProjectArtifactVersion,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
@@ -230,9 +231,39 @@ let mockThreads: Array<ProjectArtifactCommentThread> = makeInitialThreads();
 const mockCreateComment = vi.fn();
 const mockReplyComment = vi.fn();
 const mockResolveComment = vi.fn();
+const mockListArtifacts = vi.fn();
+const mockArchiveArtifact = vi.fn();
+let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
 let createCommentGate: Promise<void> | null = null;
 let failListComments = false;
 let runbookThreads: Array<ProjectArtifactCommentThread> = [];
+
+const ARCHIVED_ARTIFACT_ID = "art-legacy-3";
+const ARCHIVED_MARKDOWN = "# Legacy Migration Guide\n\nReplaced by the v2 sync protocol.";
+
+function makeArchivedContent(): ProjectArtifactContent {
+  const base = makeArtifactContent(1);
+  return {
+    artifact: {
+      ...base.artifact,
+      id: ARCHIVED_ARTIFACT_ID,
+      slug: "legacy-migration-guide",
+      title: "Legacy Migration Guide",
+      summary: "Old v1 migration steps",
+      pinned: false,
+      currentVersion: 1,
+      archivedAt: "2026-11-27T12:00:00.000Z",
+    },
+    version: {
+      ...base.version,
+      id: "ver-legacy-1",
+      artifactId: ARCHIVED_ARTIFACT_ID,
+      sha256: "sha-legacy-1",
+      byteSize: ARCHIVED_MARKDOWN.length,
+    },
+    content: ARCHIVED_MARKDOWN,
+  };
+}
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
@@ -246,6 +277,19 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
     ) => {
       const label = command?.label ?? "";
       const input = payload?.input ?? {};
+      if (label.endsWith("artifact-list")) {
+        mockListArtifacts(input);
+        return { _tag: "Success", value: { artifacts: [...mockArchivedArtifacts] } };
+      }
+      if (label.endsWith("artifact-read") && input.artifactIdOrSlug === ARCHIVED_ARTIFACT_ID) {
+        return { _tag: "Success", value: makeArchivedContent() };
+      }
+      if (label.endsWith("artifact-history") && input.artifactId === ARCHIVED_ARTIFACT_ID) {
+        return { _tag: "Success", value: { versions: [makeArchivedContent().version] } };
+      }
+      if (label.endsWith("artifact-list-comments") && input.artifactId === ARCHIVED_ARTIFACT_ID) {
+        return { _tag: "Success", value: { comments: [] } };
+      }
       if (label.endsWith("artifact-read") && input.artifactIdOrSlug === RUNBOOK_ARTIFACT_ID) {
         return { _tag: "Success", value: makeRunbookContent() };
       }
@@ -369,6 +413,26 @@ vi.mock(import("../../state/use-atom-command"), () => ({
         });
         return { _tag: "Success", value: updated };
       }
+      if (label.endsWith("artifact-archive")) {
+        mockArchiveArtifact(input);
+        const artifactId = String(input.artifactId);
+        const archived = Boolean(input.archived);
+        const base =
+          artifactId === ARCHIVED_ARTIFACT_ID
+            ? makeArchivedContent().artifact
+            : artifactId === RUNBOOK_ARTIFACT_ID
+              ? makeRunbookContent().artifact
+              : makeArtifactContent(2).artifact;
+        const updated: ProjectArtifactMeta = {
+          ...base,
+          archivedAt: archived ? "2026-11-28T23:00:00.000Z" : null,
+          updatedAt: "2026-11-28T23:00:00.000Z",
+        };
+        mockArchivedArtifacts = archived
+          ? [updated, ...mockArchivedArtifacts.filter((item) => item.id !== artifactId)]
+          : mockArchivedArtifacts.filter((item) => item.id !== artifactId);
+        return { _tag: "Success", value: updated };
+      }
       return { _tag: "Success", value: makeArtifactContent(2) };
     };
   }) as never,
@@ -384,6 +448,10 @@ vi.mock(import("../../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: (() => noConfig) as never,
+      projectHubArtifactArchive: {
+        ...actual.serverEnvironment.projectHubArtifactArchive,
+        permissionAtom: (() => allow) as never,
+      },
       projectHubArtifactCreateComment: {
         ...actual.serverEnvironment.projectHubArtifactCreateComment,
         permissionAtom: (() => allow) as never,
@@ -995,6 +1063,75 @@ it("scopes an opened or closed comments rail to its artifact and focuses the rai
   } finally {
     mockThreads = makeInitialThreads();
     runbookThreads = [];
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("lists archived artifacts in the Archived collection and archives/restores them", async () => {
+  await page.viewport(1440, 900);
+  mockListArtifacts.mockReset();
+  mockArchiveArtifact.mockReset();
+  mockArchivedArtifacts = [makeArchivedContent().artifact];
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot()}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    // Default Active view does not call artifactList and exposes an Archive button on active artifacts.
+    await expect
+      .element(screen.getByRole("button", { name: "Archive", exact: true }))
+      .toBeVisible();
+    expect(mockListArtifacts).not.toHaveBeenCalled();
+
+    // Archive the active artifact from the detail header -> switches immediately to Archived + Restore.
+    await userEvent.click(screen.getByRole("button", { name: "Archive", exact: true }));
+    expect(mockArchiveArtifact).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      artifactId: ARTIFACT_ID,
+      archived: true,
+    });
+    await expect
+      .element(screen.getByRole("button", { name: "Restore", exact: true }))
+      .toBeVisible();
+
+    // Switch to the Archived collection -> queries archivedOnly: true and shows archived artifacts.
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await vi.waitFor(() => {
+      expect(mockListArtifacts).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        archivedOnly: true,
+      });
+    });
+
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+
+    // Inspect archived artifact content before restoring.
+    await userEvent.click(screen.getByRole("button", { name: /^Legacy Migration Guide/i }));
+    await expect.element(screen.getByText("Replaced by the v2 sync protocol.")).toBeVisible();
+
+    // Restore directly from the Archived list row.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore artifact Legacy Migration Guide" }),
+    );
+    expect(mockArchiveArtifact).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      artifactId: ARCHIVED_ARTIFACT_ID,
+      archived: false,
+    });
+    expect(document.querySelector(`[data-artifact-id="${ARCHIVED_ARTIFACT_ID}"]`)).toBeNull();
+    await expect
+      .element(screen.getByRole("button", { name: "Archive", exact: true }))
+      .toBeVisible();
+  } finally {
+    mockArchivedArtifacts = [];
     for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
   }
 });

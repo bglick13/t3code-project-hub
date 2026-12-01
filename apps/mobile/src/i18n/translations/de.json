@@ -6357,5 +6357,54 @@
   "7bb12573541a161c": "Älteste (#seq)",
   "6516d12b27c4371e": "Beiträge",
   "7472b68925f2a400": "Noch keine zugehörigen Beiträge.",
-  "86a1723448d09f92": "Hier gibt es noch keine Beiträge."
+  "86a1723448d09f92": "Hier gibt es noch keine Beiträge.",
+  "866e80d835d5f450": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Aufgaben, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " Beiträgen angezeigt"
+  ],
+  "7651495cfb60e520": [
+    "Diskussion zu #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")"
+  ],
+  "f05d00a8afd0e471": "Aktiv",
+  "fa4ad578f4acef55": "Archiviert",
+  "15f9053ced81a28f": "Artefakt konnte nicht archiviert werden",
+  "2309cf3b9f09d6ab": "Artefakt konnte nicht wiederhergestellt werden",
+  "90e19ab2fba5da15": "Wiederherstellen",
+  "8f473f582b641421": "Archivierte Artefakte ({count})",
+  "9e0e71048f2e77ca": "Archiviert",
+  "e9cecf73d5c80d6c": "Keine archivierten Artefakte."
 }

@@ -14476,5 +14476,74 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "866e80d835d5f450": [
+    "Affichage de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tâches, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " messages"
+  ],
+  "e3e1d8b2be063855": [
+    "Task #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "4a1c76dcbe0b2ec8": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " discussion"
+  ],
+  "f05d00a8afd0e471": "Actifs",
+  "fa4ad578f4acef55": "Archivés",
+  "ab6442d57bfee2bc": "Artefact archivé",
+  "ef2c2dae0cd7c5d4": "Artefact restauré",
+  "15f9053ced81a28f": "Échec de l’archivage de l’artefact",
+  "2309cf3b9f09d6ab": "Échec de la restauration de l’artefact",
+  "b29e3720ff3ce0ad": "Collection d’artefacts",
+  "6cad90b5d7699c4e": "Restaurer l’artefact {title}",
+  "81a3b9f3621c2598": "Chargement des artefacts archivés...",
+  "e9cecf73d5c80d6c": "Aucun artefact archivé.",
+  "9e0e71048f2e77ca": "Archivé",
+  "4fc630d6b2bf647f": "Restaurer",
+  "c6e1d4f94545dc5a": "Archiver",
+  "6ae68b2f800bb1d5": "Terminés",
+  "d19d17f1042d04d9": "Minuteur repris",
+  "dc4bb700b8b25dc0": "Échec de la reprise du minuteur",
+  "35c24ac135d1307b": "Reprendre le minuteur {title}",
+  "6b3da3099e86889f": "Déclenché",
+  "671ef13d4a629883": "Annulé"
 }

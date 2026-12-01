@@ -6,6 +6,7 @@ import type {
   ProjectArtifactCommentThread,
   ProjectArtifactContent,
   ProjectArtifactKind,
+  ProjectArtifactMeta,
   ProjectArtifactVersion,
   ProjectHubSnapshot,
   ProjectId,
@@ -14,12 +15,14 @@ import type {
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
+  ArchiveIcon,
   CodeIcon,
   EyeIcon,
   FileCodeIcon,
   MessageSquareIcon,
   PinIcon,
   PlusIcon,
+  RotateCcwIcon,
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -56,6 +59,24 @@ import {
 } from "./projectHubUtils";
 
 type ArtifactKindFilter = "all" | ProjectArtifactKind;
+type ArtifactCollectionFilter = "active" | "archived";
+
+const ARTIFACT_COLLECTIONS: ReadonlyArray<{
+  readonly value: ArtifactCollectionFilter;
+  readonly label: string;
+}> = [
+  { value: "active", label: msg("Active", { $context: "artifact collection filter" }) },
+  { value: "archived", label: msg("Archived", { $context: "artifact collection filter" }) },
+];
+
+function sortArtifacts(
+  artifacts: ReadonlyArray<ProjectArtifactMeta>,
+): ReadonlyArray<ProjectArtifactMeta> {
+  return [...artifacts].toSorted((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
 
 interface PendingArtifactCommentDraft {
   readonly artifactId: string;
@@ -117,12 +138,17 @@ export function ProjectHubArtifactsTab({
     HUB_LIST_MIN_WIDTH + HUB_DETAIL_MIN_WIDTH,
   );
 
-  const activeArtifacts = [...snapshot.artifacts]
-    .filter((a) => a.archivedAt === null)
-    .sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.updatedAt.localeCompare(a.updatedAt);
-    });
+  const activeArtifacts = sortArtifacts(snapshot.artifacts.filter((a) => a.archivedAt === null));
+  const snapshotArchivedArtifacts = sortArtifacts(
+    snapshot.artifacts.filter((a) => a.archivedAt !== null),
+  );
+
+  const [collection, setCollection] = useState<ArtifactCollectionFilter>("active");
+  const [archivedArtifacts, setArchivedArtifacts] =
+    useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
+  const [archivingArtifactId, setArchivingArtifactId] = useState<string | null>(null);
 
   const [filterText, setFilterText] = useState("");
   const [kindFilter, setKindFilter] = useState<ArtifactKindFilter>("all");
@@ -194,10 +220,16 @@ export function ProjectHubArtifactsTab({
   const canPin = useAtomValue(
     serverEnvironment.projectHubArtifactPin.permissionAtom(environmentId),
   );
+  const canArchive = useAtomValue(
+    serverEnvironment.projectHubArtifactArchive.permissionAtom(environmentId),
+  );
   const publishArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPublish, {
     reportFailure: false,
   });
   const pinArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPin, {
+    reportFailure: false,
+  });
+  const archiveArtifact = useAtomCommand(serverEnvironment.projectHubArtifactArchive, {
     reportFailure: false,
   });
   const createArtifactComment = useAtomCommand(serverEnvironment.projectHubArtifactCreateComment, {
@@ -213,8 +245,40 @@ export function ProjectHubArtifactsTab({
     },
   );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads archived artifacts from the server when viewing the Archived collection or when the hub revision updates.
+  useEffect(() => {
+    if (collection !== "archived" || snapshot.revision < 0) return;
+    let cancelled = false;
+    void (async () => {
+      const result = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactList,
+        {
+          environmentId,
+          input: { projectId, archivedOnly: true },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (result._tag === "Success") {
+        setArchivedArtifacts(sortArtifacts(result.value.artifacts));
+        setArchivedError(null);
+      } else {
+        setArchivedError(formatEnvironmentQueryError(result.cause));
+      }
+      setLoadingArchived(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [registry, environmentId, projectId, collection, snapshot.revision]);
+
+  const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
+  const collectionArtifacts =
+    collection === "archived" ? effectiveArchivedArtifacts : activeArtifacts;
+
   const normalizedFilter = filterText.trim().toLowerCase();
-  const filteredArtifacts = activeArtifacts.filter((artifact) => {
+  const filteredArtifacts = collectionArtifacts.filter((artifact) => {
     if (kindFilter !== "all" && artifact.kind !== kindFilter) return false;
     if (!normalizedFilter) return true;
     return (
@@ -228,7 +292,10 @@ export function ProjectHubArtifactsTab({
   const selectedMeta =
     selectedArtifactId === null
       ? null
-      : (activeArtifacts.find((a) => a.id === selectedArtifactId) ?? null);
+      : (collectionArtifacts.find((a) => a.id === selectedArtifactId) ??
+        activeArtifacts.find((a) => a.id === selectedArtifactId) ??
+        effectiveArchivedArtifacts.find((a) => a.id === selectedArtifactId) ??
+        null);
   const selectedIsMarkdown = (selectedMeta?.kind ?? loaded?.artifact.kind) === "markdown";
   const commentThreads = comments.threads;
   const activeCommentId = comments.activeAnchorId;
@@ -252,7 +319,10 @@ export function ProjectHubArtifactsTab({
     });
   };
   const effectiveVersion =
-    selectedVersion === null ? (selectedMeta?.currentVersion ?? null) : selectedVersion;
+    selectedVersion === null
+      ? (selectedMeta?.currentVersion ??
+        (loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : null))
+      : selectedVersion;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
@@ -509,6 +579,14 @@ export function ProjectHubArtifactsTab({
     setPendingDraft(null);
   };
 
+  const handleSelectCollection = (nextCollection: ArtifactCollectionFilter) => {
+    setCollection(nextCollection);
+    if (nextCollection === "archived") {
+      setLoadingArchived(true);
+      setArchivedError(null);
+    }
+  };
+
   const handleTogglePin = async () => {
     const meta = selectedMeta ?? loaded?.artifact;
     if (!meta) return;
@@ -534,6 +612,42 @@ export function ProjectHubArtifactsTab({
       toastManager.add({
         type: "error",
         title: gt("Failed to update pin state"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleSetArchived = async (artifactId: string, archived: boolean) => {
+    if (!canArchive || archivingArtifactId !== null) return;
+    setArchivingArtifactId(artifactId);
+    const result = await archiveArtifact({
+      environmentId,
+      input: {
+        projectId,
+        artifactId,
+        archived,
+      },
+    });
+    setArchivingArtifactId(null);
+    if (result._tag === "Success") {
+      const updated = result.value;
+      setLoaded((prev) =>
+        prev && prev.artifact.id === updated.id ? { ...prev, artifact: updated } : prev,
+      );
+      setArchivedArtifacts((prev) => {
+        const base = prev ?? snapshotArchivedArtifacts;
+        return archived
+          ? sortArtifacts([updated, ...base.filter((item) => item.id !== updated.id)])
+          : base.filter((item) => item.id !== updated.id);
+      });
+      toastManager.add({
+        type: "success",
+        title: archived ? gt("Artifact archived") : gt("Artifact restored"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: archived ? gt("Failed to archive artifact") : gt("Failed to restore artifact"),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -596,7 +710,13 @@ export function ProjectHubArtifactsTab({
     }
   };
 
-  const displayArtifact = selectedMeta ?? loaded?.artifact ?? null;
+  const fresherLoadedMeta =
+    loaded !== null &&
+    loaded.artifact.id === selectedArtifactId &&
+    (selectedMeta === null || loaded.artifact.updatedAt >= selectedMeta.updatedAt)
+      ? loaded.artifact
+      : null;
+  const displayArtifact = fresherLoadedMeta ?? selectedMeta ?? loaded?.artifact ?? null;
   const openCommentCount = commentThreads.filter((t) => t.anchor.resolvedAt === null).length;
   const isMarkdownPreview = loaded !== null && loaded.artifact.kind === "markdown" && !rawView;
   const showCommentsPane =
@@ -657,6 +777,23 @@ export function ProjectHubArtifactsTab({
                 ))}
               </SelectPopup>
             </Select>
+          </div>
+          <div
+            className="flex items-center gap-1"
+            role="group"
+            aria-label={gt("Artifact collection")}
+          >
+            {ARTIFACT_COLLECTIONS.map((entry) => (
+              <Button
+                key={entry.value}
+                size="xs"
+                variant={collection === entry.value ? "secondary" : "ghost"}
+                aria-pressed={collection === entry.value}
+                onClick={() => handleSelectCollection(entry.value)}
+              >
+                {resolveMessage(entry.label)}
+              </Button>
+            ))}
           </div>
         </div>
 
@@ -805,51 +942,89 @@ export function ProjectHubArtifactsTab({
         >
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex flex-col gap-1 p-2">
-              {filteredArtifacts.length === 0 ? (
+              {collection === "archived" && loadingArchived && filteredArtifacts.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 px-2 py-8 text-xs text-muted-foreground">
+                  <Spinner size="sm" />
+                  <T>Loading archived artifacts...</T>
+                </div>
+              ) : collection === "archived" &&
+                archivedError !== null &&
+                filteredArtifacts.length === 0 ? (
+                <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                  {archivedError}
+                </div>
+              ) : filteredArtifacts.length === 0 ? (
                 <p className="px-2 py-8 text-center text-xs text-muted-foreground">
-                  <T>No artifacts match your filter.</T>
+                  {collection === "archived" && !normalizedFilter && kindFilter === "all" ? (
+                    <T>No archived artifacts.</T>
+                  ) : (
+                    <T>No artifacts match your filter.</T>
+                  )}
                 </p>
               ) : (
                 filteredArtifacts.map((artifact) => {
                   const isSelected = selectedArtifactId === artifact.id;
+                  const isArchived = artifact.archivedAt !== null;
                   return (
-                    <button
+                    <div
                       key={artifact.id}
-                      type="button"
-                      onClick={() => handleSelectArtifact(artifact.id)}
+                      data-artifact-id={artifact.id}
                       className={
                         isSelected
-                          ? "flex w-full cursor-pointer flex-col gap-1.5 rounded-md bg-accent px-2.5 py-2.5 text-left"
-                          : "flex w-full cursor-pointer flex-col gap-1.5 rounded-md px-2.5 py-2.5 text-left transition-colors hover:bg-accent/60"
+                          ? "flex w-full items-start gap-1.5 rounded-md bg-accent px-2.5 py-2.5"
+                          : "flex w-full items-start gap-1.5 rounded-md px-2.5 py-2.5 transition-colors hover:bg-accent/60"
                       }
                     >
-                      <div className="flex items-start justify-between gap-1.5">
-                        <span className="line-clamp-1 text-sm font-medium text-foreground">
-                          {artifact.title}
-                        </span>
-                        {artifact.pinned ? (
-                          <PinIcon className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
-                        ) : null}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant="secondary" size="sm">
-                          {artifactKindLabel(artifact.kind, resolveMessage)}
-                        </Badge>
-                        <Badge variant="outline" size="sm">
-                          {`v${artifact.currentVersion}`}
-                        </Badge>
-                        {artifact.tags.slice(0, 3).map((tag) => (
-                          <Badge key={tag} variant="outline" size="sm">
-                            {tag}
+                      <button
+                        type="button"
+                        onClick={() => handleSelectArtifact(artifact.id)}
+                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 text-left"
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          <span className="line-clamp-1 text-sm font-medium text-foreground">
+                            {artifact.title}
+                          </span>
+                          {artifact.pinned ? (
+                            <PinIcon className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {isArchived ? (
+                            <Badge variant="outline" size="sm">
+                              <T>Archived</T>
+                            </Badge>
+                          ) : null}
+                          <Badge variant="secondary" size="sm">
+                            {artifactKindLabel(artifact.kind, resolveMessage)}
                           </Badge>
-                        ))}
-                      </div>
-                      {artifact.summary ? (
-                        <p className="line-clamp-2 text-xs text-muted-foreground">
-                          {artifact.summary}
-                        </p>
+                          <Badge variant="outline" size="sm">
+                            {`v${artifact.currentVersion}`}
+                          </Badge>
+                          {artifact.tags.slice(0, 3).map((tag) => (
+                            <Badge key={tag} variant="outline" size="sm">
+                              {tag}
+                            </Badge>
+                          ))}
+                        </div>
+                        {artifact.summary ? (
+                          <p className="line-clamp-2 text-xs text-muted-foreground">
+                            {artifact.summary}
+                          </p>
+                        ) : null}
+                      </button>
+                      {canArchive && isArchived ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          aria-label={gt("Restore artifact {title}", { title: artifact.title })}
+                          disabled={archivingArtifactId === artifact.id}
+                          onClick={() => void handleSetArchived(artifact.id, false)}
+                        >
+                          <RotateCcwIcon />
+                          <T>Restore</T>
+                        </Button>
                       ) : null}
-                    </button>
+                    </div>
                   );
                 })
               )}
@@ -873,6 +1048,11 @@ export function ProjectHubArtifactsTab({
                     <h2 className="truncate text-sm font-semibold text-foreground">
                       {displayArtifact.title}
                     </h2>
+                    {displayArtifact.archivedAt !== null ? (
+                      <Badge variant="outline" size="sm">
+                        <T>Archived</T>
+                      </Badge>
+                    ) : null}
                     <Badge variant="secondary" size="sm">
                       {artifactKindLabel(displayArtifact.kind, resolveMessage)}
                     </Badge>
@@ -937,6 +1117,30 @@ export function ProjectHubArtifactsTab({
                       <PinIcon />
                       {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
                     </Button>
+                  ) : null}
+
+                  {canArchive ? (
+                    displayArtifact.archivedAt !== null ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={archivingArtifactId === displayArtifact.id}
+                        onClick={() => void handleSetArchived(displayArtifact.id, false)}
+                      >
+                        <RotateCcwIcon />
+                        <T>Restore</T>
+                      </Button>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={archivingArtifactId === displayArtifact.id}
+                        onClick={() => void handleSetArchived(displayArtifact.id, true)}
+                      >
+                        <ArchiveIcon />
+                        <T>Archive</T>
+                      </Button>
+                    )
                   ) : null}
                 </div>
               </div>

@@ -222,6 +222,16 @@ it.effect("artifact service: publish, versioning, pin, archive, and HTML viewpor
     yield* artifacts.archive(projectId, v1.artifact.id, true);
     expect(yield* artifacts.list(projectId)).toHaveLength(0);
     expect(yield* artifacts.list(projectId, { includeArchived: true })).toHaveLength(1);
+    const archivedOnly = yield* artifacts.list(projectId, { archivedOnly: true });
+    expect(archivedOnly.map((a) => a.id)).toEqual([v1.artifact.id]);
+    expect(archivedOnly[0]?.archivedAt).not.toBeNull();
+
+    const restored = yield* artifacts.archive(projectId, v1.artifact.id, false);
+    expect(restored.archivedAt).toBeNull();
+    expect(restored.currentVersion).toBe(2);
+    expect((yield* artifacts.list(projectId)).map((a) => a.id)).toEqual([v1.artifact.id]);
+    expect(yield* artifacts.list(projectId, { archivedOnly: true })).toHaveLength(0);
+    expect((yield* artifacts.read(projectId, v1.artifact.id)).content).toBe("# Spec v2");
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("mem-1"))),
@@ -1490,6 +1500,109 @@ it.effect("timer update edits in place and keeps a due run due", () =>
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("timer-update"))),
+);
+
+it.effect(
+  "timer service resumes paused recurring timers in place from now and rejects active, one-shot, and managed nightly dream timers",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const timers = yield* ProjectTimerService.ProjectTimerService;
+      const projectId = ProjectId.make("proj-timer-resume");
+      yield* hub.enable({
+        projectId,
+        createCoordinatorThread: false,
+        dreamConfig: { enabled: true },
+      });
+
+      const intervalTimer = yield* timers.create({
+        projectId,
+        kind: "interval",
+        title: "CI Check",
+        promptHint: "Check CI",
+        schedule: { type: "interval", everyMs: 60 * 60_000 },
+      });
+      const fixedTimer = yield* timers.create({
+        projectId,
+        kind: "fixed_time",
+        title: "Morning Standup",
+        promptHint: "Summarize standup",
+        schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
+      });
+      const firedOneShot = yield* timers.create({
+        projectId,
+        kind: "followup",
+        title: "Fired One-Shot",
+        promptHint: "Follow up once",
+        schedule: { type: "once", runAt: "1970-01-01T01:00:00.000Z" },
+      });
+      const canceledOneShot = yield* timers.create({
+        projectId,
+        kind: "followup",
+        title: "Canceled One-Shot",
+        promptHint: "Canceled before firing",
+        schedule: { type: "once", runAt: "1970-01-01T04:00:00.000Z" },
+      });
+
+      // Fire interval and one-shot at 01:00 so lastFiredAt is populated before pausing.
+      yield* TestClock.adjust("1 hour");
+      yield* timers.fireDueTimers();
+      yield* timers.cancel(projectId, intervalTimer.id);
+      yield* timers.cancel(projectId, fixedTimer.id);
+      yield* timers.cancel(projectId, canceledOneShot.id);
+
+      // Advance well past several missed intervals and past 09:00 (to 12:00 UTC).
+      yield* TestClock.adjust("11 hours");
+
+      const resumedInterval = yield* hub.resumeTimer(projectId, intervalTimer.id);
+      expect(resumedInterval).toMatchObject({
+        id: intervalTimer.id,
+        enabled: true,
+        lastFiredAt: "1970-01-01T01:00:00.000Z",
+        nextFireAt: "1970-01-01T13:00:00.000Z",
+      });
+
+      const resumedFixed = yield* hub.resumeTimer(projectId, fixedTimer.id);
+      expect(resumedFixed).toMatchObject({
+        id: fixedTimer.id,
+        enabled: true,
+        lastFiredAt: null,
+        nextFireAt: "1970-01-02T09:00:00.000Z",
+      });
+
+      // Firing immediately at 12:00 must NOT fire any stale missed ticks for the resumed timers.
+      expect(
+        (yield* timers.fireDueTimers()).filter(
+          (t) => t.id === intervalTimer.id || t.id === fixedTimer.id,
+        ),
+      ).toEqual([]);
+
+      // Active timer cannot be resumed again.
+      const alreadyActiveErr = yield* Effect.flip(hub.resumeTimer(projectId, intervalTimer.id));
+      expect(alreadyActiveErr._tag).toBe("ProjectHubValidationError");
+
+      // One-shot timers (both fired and canceled) cannot be resumed in place.
+      const firedErr = yield* Effect.flip(hub.resumeTimer(projectId, firedOneShot.id));
+      expect(firedErr._tag).toBe("ProjectHubValidationError");
+      const canceledErr = yield* Effect.flip(hub.resumeTimer(projectId, canceledOneShot.id));
+      expect(canceledErr._tag).toBe("ProjectHubValidationError");
+
+      // Missing timer returns NotFound.
+      const missingErr = yield* Effect.flip(hub.resumeTimer(projectId, "timer-does-not-exist"));
+      expect(missingErr._tag).toBe("ProjectHubNotFoundError");
+
+      // Turning Dreaming off pauses the owned nightly dream timer; resumeTimer must reject it.
+      yield* hub.updateConfig({ projectId, dreamConfig: { enabled: false } });
+      const nightlyId = yield* timers.nightlyDreamTimerId(projectId);
+      expect(nightlyId).not.toBeNull();
+      const nightlyErr = yield* Effect.flip(hub.resumeTimer(projectId, nightlyId!));
+      expect(nightlyErr._tag).toBe("ProjectHubValidationError");
+      expect(nightlyErr.message).toContain("nightlyDreamTime");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("timer-resume"))),
 );
 
 it.effect("board service failTask onlyIfOpen fails an open task once and never a settled one", () =>

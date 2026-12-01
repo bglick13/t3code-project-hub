@@ -14495,5 +14495,77 @@
       "v": "v"
     },
     " posts"
-  ]
+  ],
+  "866e80d835d5f450": [
+    "Showing ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tasks,",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " posts"
+  ],
+  "e3e1d8b2be063855": [
+    "Task #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "4a1c76dcbe0b2ec8": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " discussion"
+  ],
+  "f05d00a8afd0e471": "Active",
+  "fa4ad578f4acef55": "Archived",
+  "ab6442d57bfee2bc": "Artifact archived",
+  "ef2c2dae0cd7c5d4": "Artifact restored",
+  "15f9053ced81a28f": "Failed to archive artifact",
+  "2309cf3b9f09d6ab": "Failed to restore artifact",
+  "b29e3720ff3ce0ad": "Artifact collection",
+  "6cad90b5d7699c4e": "Restore artifact {title}",
+  "81a3b9f3621c2598": "Loading archived artifacts...",
+  "e9cecf73d5c80d6c": "No archived artifacts.",
+  "9e0e71048f2e77ca": "Archived",
+  "4fc630d6b2bf647f": "Restore",
+  "c6e1d4f94545dc5a": "Archive",
+  "6ae68b2f800bb1d5": "Ended",
+  "d19d17f1042d04d9": "Timer resumed",
+  "dc4bb700b8b25dc0": "Failed to resume timer",
+  "35c24ac135d1307b": "Resume timer {title}",
+  "6b3da3099e86889f": "Fired",
+  "671ef13d4a629883": "Canceled"
 }

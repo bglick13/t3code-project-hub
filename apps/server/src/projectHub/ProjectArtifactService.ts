@@ -216,10 +216,11 @@ export class ProjectArtifactService extends Context.Service<
     readonly list: (
       projectId: ProjectId,
       options?: {
-        readonly includeArchived?: boolean;
-        readonly kind?: ProjectArtifactKind;
-        readonly tag?: string;
-        readonly pinnedOnly?: boolean;
+        readonly includeArchived?: boolean | undefined;
+        readonly archivedOnly?: boolean | undefined;
+        readonly kind?: ProjectArtifactKind | undefined;
+        readonly tag?: string | undefined;
+        readonly pinnedOnly?: boolean | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectArtifactMeta>, ProjectHubStorageError>;
     readonly read: (
@@ -364,7 +365,11 @@ const make = Effect.gen(function* () {
         ),
       );
       return rows.map(decodeArtifact).filter((artifact) => {
-        if (options?.includeArchived !== true && artifact.archivedAt !== null) return false;
+        if (options?.archivedOnly === true) {
+          if (artifact.archivedAt === null) return false;
+        } else if (options?.includeArchived !== true && artifact.archivedAt !== null) {
+          return false;
+        }
         if (options?.kind !== undefined && artifact.kind !== options.kind) return false;
         if (options?.pinnedOnly === true && !artifact.pinned) return false;
         if (options?.tag !== undefined && !artifact.tags.includes(options.tag)) return false;

@@ -6348,5 +6348,55 @@
   "7bb12573541a161c": "Plus anciennes (#seq)",
   "6516d12b27c4371e": "Publications",
   "7472b68925f2a400": "Aucune publication liée pour le moment.",
-  "86a1723448d09f92": "Aucune publication ici pour l’instant."
+  "86a1723448d09f92": "Aucune publication ici pour l’instant.",
+  "866e80d835d5f450": [
+    "Affichage de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tâches, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " messages"
+  ],
+  "7651495cfb60e520": [
+    "Discussion pour #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")"
+  ],
+  "f05d00a8afd0e471": "Actifs",
+  "fa4ad578f4acef55": "Archivés",
+  "15f9053ced81a28f": "Échec de l’archivage de l’artefact",
+  "2309cf3b9f09d6ab": "Échec de la restauration de l’artefact",
+  "90e19ab2fba5da15": "Restaurer",
+  "8f473f582b641421": "Artefacts archivés ({count})",
+  "9e0e71048f2e77ca": "Archivé",
+  "e9cecf73d5c80d6c": "Aucun artefact archivé."
 }

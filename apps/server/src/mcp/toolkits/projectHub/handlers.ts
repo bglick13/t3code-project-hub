@@ -1384,9 +1384,14 @@ const makeHandlers = (
       Effect.gen(function* () {
         const { hub, projectId } = yield* resolveCallerProject(input.projectId, "read");
         if (input.action === "list") {
+          const archivedOnly = input.archivedOnly ?? (input.archived === true ? true : undefined);
           return {
             artifacts: yield* hub.artifacts
               .list(projectId, {
+                ...(input.includeArchived === undefined
+                  ? {}
+                  : { includeArchived: input.includeArchived }),
+                ...(archivedOnly === undefined ? {} : { archivedOnly }),
                 ...(input.kind === undefined ? {} : { kind: input.kind }),
                 ...(input.tag === undefined ? {} : { tag: input.tag }),
                 ...(input.pinnedOnly === undefined ? {} : { pinnedOnly: input.pinnedOnly }),
@@ -1458,13 +1463,24 @@ const makeHandlers = (
           }
           if (input.action === "archive") {
             const artifactId = yield* required(
-              input.artifactId ?? input.artifactIdOrSlug,
+              input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
               "artifactId",
             );
             const archived = input.archived ?? true;
             return {
               artifact: yield* hub.artifacts
                 .archive(projectId, artifactId, archived)
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "restore") {
+            const artifactId = yield* required(
+              input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
+              "artifactId",
+            );
+            return {
+              artifact: yield* hub.artifacts
+                .archive(projectId, artifactId, false)
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
@@ -2429,6 +2445,14 @@ const makeHandlers = (
               yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
               return {
                 timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
+              };
+            }
+            if (input.action === "resume_timer") {
+              const timerId = yield* required(input.timerId, "timerId");
+              return {
+                timer: yield* hub.timers
+                  .resume(projectId, timerId)
+                  .pipe(Effect.mapError(mapDomainError)),
               };
             }
             if (input.action === "update_config") {

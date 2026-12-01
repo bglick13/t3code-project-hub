@@ -2571,6 +2571,21 @@ export const layerWsRpc = (
             Effect.map((hits) => ({ hits })),
             Effect.mapError(toProjectHubRequestError),
           ),
+        [WS_METHODS.projectHubArtifactList]: (input) =>
+          projectHub
+            .listArtifacts(input.projectId, {
+              ...(input.includeArchived === undefined
+                ? {}
+                : { includeArchived: input.includeArchived }),
+              ...(input.archivedOnly === undefined ? {} : { archivedOnly: input.archivedOnly }),
+              ...(input.kind === undefined ? {} : { kind: input.kind }),
+              ...(input.tag === undefined ? {} : { tag: input.tag }),
+              ...(input.pinnedOnly === undefined ? {} : { pinnedOnly: input.pinnedOnly }),
+            })
+            .pipe(
+              Effect.map((artifacts) => ({ artifacts })),
+              Effect.mapError(toProjectHubRequestError),
+            ),
         [WS_METHODS.projectHubArtifactRead]: (input) =>
           projectHub
             .readArtifact(
@@ -2585,6 +2600,10 @@ export const layerWsRpc = (
         [WS_METHODS.projectHubArtifactPin]: (input) =>
           projectHub
             .pinArtifact(input.projectId, input.artifactId, input.pinned)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactArchive]: (input) =>
+          projectHub
+            .archiveArtifact(input.projectId, input.artifactId, input.archived)
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactHistory]: (input) =>
           projectHub.artifactHistory(input.projectId, input.artifactId).pipe(
@@ -2672,6 +2691,10 @@ export const layerWsRpc = (
         [WS_METHODS.projectHubTimerCancel]: (input) =>
           projectHub
             .cancelTimer(input.projectId, input.timerId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerResume]: (input) =>
+          projectHub
+            .resumeTimer(input.projectId, input.timerId)
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubOutboxMarkRead]: (input) =>
           projectHub

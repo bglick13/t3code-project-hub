@@ -2228,6 +2228,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:memory-search",
       tag: WS_METHODS.projectHubMemorySearch,
     }),
+    projectHubArtifactList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-list",
+      tag: WS_METHODS.projectHubArtifactList,
+    }),
     projectHubArtifactRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:artifact-read",
       tag: WS_METHODS.projectHubArtifactRead,
@@ -2239,6 +2243,10 @@ export function createServerEnvironmentAtoms<R, E>(
     projectHubArtifactPin: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:artifact-pin",
       tag: WS_METHODS.projectHubArtifactPin,
+    }),
+    projectHubArtifactArchive: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-archive",
+      tag: WS_METHODS.projectHubArtifactArchive,
     }),
     projectHubArtifactHistory: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:artifact-history",
@@ -2303,6 +2311,10 @@ export function createServerEnvironmentAtoms<R, E>(
     projectHubTimerCancel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:timer-cancel",
       tag: WS_METHODS.projectHubTimerCancel,
+    }),
+    projectHubTimerResume: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-resume",
+      tag: WS_METHODS.projectHubTimerResume,
     }),
     projectHubOutboxMarkRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:outbox-mark-read",

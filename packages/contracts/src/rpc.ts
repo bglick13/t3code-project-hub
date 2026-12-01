@@ -13,11 +13,14 @@ import {
   ProjectBoardPost,
   ProjectBoardTask,
   ProjectDreamRun,
+  ProjectHubArtifactArchiveInput,
   ProjectHubArtifactCreateCommentInput,
   ProjectHubArtifactHistoryInput,
   ProjectHubArtifactHistoryResult,
   ProjectHubArtifactListCommentsInput,
   ProjectHubArtifactListCommentsResult,
+  ProjectHubArtifactListInput,
+  ProjectHubArtifactListResult,
   ProjectHubArtifactPinInput,
   ProjectHubArtifactPublishInput,
   ProjectHubArtifactReadInput,
@@ -63,6 +66,7 @@ import {
   ProjectHubSummariesSubscribeInput,
   ProjectHubTimer,
   ProjectHubTimerCancelInput,
+  ProjectHubTimerResumeInput,
   ProjectHubTimerUpdateInput,
   ProjectHubTimerCreateInput,
   ProjectHubUpdateConfigInput,
@@ -738,9 +742,11 @@ export const WS_METHODS = {
   projectHubMemoryHistory: "projectHub.memoryHistory",
   projectHubMemoryRevert: "projectHub.memoryRevert",
   projectHubMemorySearch: "projectHub.memorySearch",
+  projectHubArtifactList: "projectHub.artifactList",
   projectHubArtifactRead: "projectHub.artifactRead",
   projectHubArtifactPublish: "projectHub.artifactPublish",
   projectHubArtifactPin: "projectHub.artifactPin",
+  projectHubArtifactArchive: "projectHub.artifactArchive",
   projectHubArtifactHistory: "projectHub.artifactHistory",
   projectHubArtifactListComments: "projectHub.artifactListComments",
   projectHubArtifactCreateComment: "projectHub.artifactCreateComment",
@@ -756,6 +762,7 @@ export const WS_METHODS = {
   projectHubBoardReleaseLease: "projectHub.boardReleaseLease",
   projectHubTimerCreate: "projectHub.timerCreate",
   projectHubTimerCancel: "projectHub.timerCancel",
+  projectHubTimerResume: "projectHub.timerResume",
   projectHubTimerUpdate: "projectHub.timerUpdate",
   projectHubOutboxMarkRead: "projectHub.outboxMarkRead",
   projectHubOutboxDismiss: "projectHub.outboxDismiss",
@@ -2609,6 +2616,12 @@ const WsProjectHubMemorySearchRpc = Rpc.make(WS_METHODS.projectHubMemorySearch, 
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubArtifactListRpc = Rpc.make(WS_METHODS.projectHubArtifactList, {
+  payload: ProjectHubArtifactListInput,
+  success: ProjectHubArtifactListResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubArtifactReadRpc = Rpc.make(WS_METHODS.projectHubArtifactRead, {
   payload: ProjectHubArtifactReadInput,
   success: ProjectArtifactContent,
@@ -2623,6 +2636,12 @@ const WsProjectHubArtifactPublishRpc = Rpc.make(WS_METHODS.projectHubArtifactPub
 
 const WsProjectHubArtifactPinRpc = Rpc.make(WS_METHODS.projectHubArtifactPin, {
   payload: ProjectHubArtifactPinInput,
+  success: ProjectArtifactMeta,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactArchiveRpc = Rpc.make(WS_METHODS.projectHubArtifactArchive, {
+  payload: ProjectHubArtifactArchiveInput,
   success: ProjectArtifactMeta,
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
@@ -2722,6 +2741,12 @@ const WsProjectHubTimerUpdateRpc = Rpc.make(WS_METHODS.projectHubTimerUpdate, {
 
 const WsProjectHubTimerCancelRpc = Rpc.make(WS_METHODS.projectHubTimerCancel, {
   payload: ProjectHubTimerCancelInput,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubTimerResumeRpc = Rpc.make(WS_METHODS.projectHubTimerResume, {
+  payload: ProjectHubTimerResumeInput,
+  success: ProjectHubTimer,
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
@@ -3151,9 +3176,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubMemoryHistoryRpc,
   WsProjectHubMemoryRevertRpc,
   WsProjectHubMemorySearchRpc,
+  WsProjectHubArtifactListRpc,
   WsProjectHubArtifactReadRpc,
   WsProjectHubArtifactPublishRpc,
   WsProjectHubArtifactPinRpc,
+  WsProjectHubArtifactArchiveRpc,
   WsProjectHubArtifactHistoryRpc,
   WsProjectHubArtifactListCommentsRpc,
   WsProjectHubArtifactCreateCommentRpc,
@@ -3169,6 +3196,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubBoardReleaseLeaseRpc,
   WsProjectHubTimerCreateRpc,
   WsProjectHubTimerCancelRpc,
+  WsProjectHubTimerResumeRpc,
   WsProjectHubTimerUpdateRpc,
   WsProjectHubOutboxMarkReadRpc,
   WsProjectHubOutboxDismissRpc,

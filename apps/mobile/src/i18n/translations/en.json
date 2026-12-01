@@ -6361,5 +6361,58 @@
   "7bb12573541a161c": "Oldest (#seq)",
   "6516d12b27c4371e": "Posts",
   "7472b68925f2a400": "No related posts yet.",
-  "86a1723448d09f92": "No posts here yet."
+  "86a1723448d09f92": "No posts here yet.",
+  "866e80d835d5f450": [
+    "Showing ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tasks,",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " posts"
+  ],
+  "7651495cfb60e520": [
+    "Discussion for #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")"
+  ],
+  "f05d00a8afd0e471": "Active",
+  "fa4ad578f4acef55": "Archived",
+  "15f9053ced81a28f": "Failed to archive artifact",
+  "2309cf3b9f09d6ab": "Failed to restore artifact",
+  "90e19ab2fba5da15": "Restore",
+  "8f473f582b641421": "Archived artifacts ({count})",
+  "9e0e71048f2e77ca": "Archived",
+  "e9cecf73d5c80d6c": "No archived artifacts."
 }

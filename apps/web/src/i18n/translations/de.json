@@ -14479,5 +14479,73 @@
       "v": "v"
     },
     " Beiträge"
-  ]
+  ],
+  "866e80d835d5f450": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Aufgaben, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " Beiträgen angezeigt"
+  ],
+  "e3e1d8b2be063855": [
+    "Task #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "4a1c76dcbe0b2ec8": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " discussion"
+  ],
+  "f05d00a8afd0e471": "Aktiv",
+  "fa4ad578f4acef55": "Archiviert",
+  "ab6442d57bfee2bc": "Artefakt archiviert",
+  "ef2c2dae0cd7c5d4": "Artefakt wiederhergestellt",
+  "15f9053ced81a28f": "Artefakt konnte nicht archiviert werden",
+  "2309cf3b9f09d6ab": "Artefakt konnte nicht wiederhergestellt werden",
+  "b29e3720ff3ce0ad": "Artefaktsammlung",
+  "6cad90b5d7699c4e": "Artefakt {title} wiederherstellen",
+  "81a3b9f3621c2598": "Archivierte Artefakte werden geladen...",
+  "e9cecf73d5c80d6c": "Keine archivierten Artefakte.",
+  "9e0e71048f2e77ca": "Archiviert",
+  "4fc630d6b2bf647f": "Wiederherstellen",
+  "c6e1d4f94545dc5a": "Archivieren",
+  "6ae68b2f800bb1d5": "Beendet",
+  "d19d17f1042d04d9": "Timer fortgesetzt",
+  "dc4bb700b8b25dc0": "Timer konnte nicht fortgesetzt werden",
+  "35c24ac135d1307b": "Timer {title} fortsetzen",
+  "6b3da3099e86889f": "Ausgelöst",
+  "671ef13d4a629883": "Abgebrochen"
 }

@@ -10,11 +10,14 @@ import {
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   evaluateAttentionSuppression,
+  isRecurringProjectHubTimer,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ProjectBoardTask,
   ProjectDreamRun,
   ProjectDreamRunRevision,
+  ProjectHubArtifactArchiveInput,
+  ProjectHubArtifactListInput,
   ProjectHubArtifactPublishInput,
   ProjectHubArtifactReadInput,
   ProjectHubAttentionPolicy,
@@ -23,6 +26,8 @@ import {
   ProjectHubConfig,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
+  ProjectHubTimerResumeInput,
+  projectHubTimerStatus,
   ProjectHubUpdateConfigInput,
   ProjectInboxEvent,
   resolveReviewRoundPolicy,
@@ -712,5 +717,53 @@ describe("ProjectHubConfig wire compatibility", () => {
         createIfAbsent: true,
       }).createIfAbsent,
     ).toBe(true);
+  });
+
+  it("classifies timer lifecycle states and validates timer resume and artifact archive/list inputs", () => {
+    const recurring = { type: "interval" as const, everyMs: 60_000 };
+    const oneShot = { type: "once" as const, runAt: "2026-11-30T10:00:00.000Z" };
+
+    expect(isRecurringProjectHubTimer({ schedule: recurring })).toBe(true);
+    expect(isRecurringProjectHubTimer({ schedule: oneShot })).toBe(false);
+
+    expect(projectHubTimerStatus({ enabled: true, schedule: recurring, lastFiredAt: null })).toBe(
+      "active",
+    );
+    expect(
+      projectHubTimerStatus({
+        enabled: false,
+        schedule: recurring,
+        lastFiredAt: "2026-11-30T09:00:00.000Z",
+      }),
+    ).toBe("paused");
+    expect(
+      projectHubTimerStatus({
+        enabled: false,
+        schedule: oneShot,
+        lastFiredAt: "2026-11-30T10:00:00.000Z",
+      }),
+    ).toBe("fired");
+    expect(projectHubTimerStatus({ enabled: false, schedule: oneShot, lastFiredAt: null })).toBe(
+      "canceled",
+    );
+
+    const decodeResume = Schema.decodeUnknownSync(ProjectHubTimerResumeInput);
+    const decodeList = Schema.decodeUnknownSync(ProjectHubArtifactListInput);
+    const decodeArchive = Schema.decodeUnknownSync(ProjectHubArtifactArchiveInput);
+
+    expect(decodeResume({ projectId: "proj-1", timerId: "timer-1" })).toEqual({
+      projectId: "proj-1",
+      timerId: "timer-1",
+    });
+    expect(decodeList({ projectId: "proj-1", archivedOnly: true, kind: "markdown" })).toEqual({
+      projectId: "proj-1",
+      archivedOnly: true,
+      kind: "markdown",
+    });
+    expect(decodeArchive({ projectId: "proj-1", artifactId: "art-1", archived: false })).toEqual({
+      projectId: "proj-1",
+      artifactId: "art-1",
+      archived: false,
+    });
   });
 });

@@ -11,6 +11,7 @@ import {
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
+  projectHubTimerStatus,
   type EnvironmentId,
   type ModelSelection,
   type ProjectHubAttentionMode,
@@ -43,6 +44,7 @@ import {
   InboxIcon,
   MessageSquareIcon,
   MoonIcon,
+  PlayIcon,
   PlusIcon,
   RotateCcwIcon,
   Trash2Icon,
@@ -266,8 +268,14 @@ export function ProjectHubOverviewTab({
   const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake);
   const markOutboxRead = useAtomCommand(serverEnvironment.projectHubOutboxMarkRead);
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss);
+  const canResumeTimer = useAtomValue(
+    serverEnvironment.projectHubTimerResume.permissionAtom(environmentId),
+  );
   const createTimer = useAtomCommand(serverEnvironment.projectHubTimerCreate);
   const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel);
+  const resumeTimer = useAtomCommand(serverEnvironment.projectHubTimerResume, {
+    reportFailure: false,
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes live DND / Quiet Hours status at the next quiet-hours boundary or pause expiry
   useEffect(() => {
@@ -691,6 +699,22 @@ export function ProjectHubOverviewTab({
     setBusyTimerId(null);
     if (result._tag === "Success") {
       toastManager.add({ type: "success", title: gt("Timer canceled") });
+    }
+  };
+
+  const handleResumeTimer = async (timerId: string) => {
+    if (!canResumeTimer) return;
+    setBusyTimerId(timerId);
+    const result = await resumeTimer({ environmentId, input: { projectId, timerId } });
+    setBusyTimerId(null);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Timer resumed") });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to resume timer"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
     }
   };
 
@@ -2070,53 +2094,76 @@ export function ProjectHubOverviewTab({
               </p>
             ) : (
               <div className="flex flex-col gap-2">
-                {snapshot.timers.map((timer) => (
-                  <div
-                    key={timer.id}
-                    className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
-                          {timer.kind}
-                        </Badge>
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {timer.title}
-                        </span>
+                {snapshot.timers.map((timer) => {
+                  const status = projectHubTimerStatus(timer);
+                  const isNightlyDreamTimer = timer.id === snapshot.nightlyDreamTimerId;
+                  return (
+                    <div
+                      key={timer.id}
+                      className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
+                            {timer.kind}
+                          </Badge>
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {timer.title}
+                          </span>
+                        </div>
+                        {timer.promptHint ? (
+                          <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
+                        ) : null}
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
+                          {timer.nextFireAt && timer.enabled ? (
+                            <span>
+                              <T>
+                                Next:{" "}
+                                <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
+                              </T>
+                            </span>
+                          ) : null}
+                          {status === "paused" ? (
+                            <span>
+                              <T>Paused</T>
+                            </span>
+                          ) : status === "fired" ? (
+                            <span>
+                              <T>Fired</T>
+                            </span>
+                          ) : status === "canceled" ? (
+                            <span>
+                              <T>Canceled</T>
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
-                      {timer.promptHint ? (
-                        <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
+                      {status === "active" ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-destructive"
+                          aria-label={gt("Cancel timer {title}", { title: timer.title })}
+                          disabled={busyTimerId === timer.id}
+                          onClick={() => void handleCancelTimer(timer.id)}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      ) : status === "paused" && !isNightlyDreamTimer ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          aria-label={gt("Resume timer {title}", { title: timer.title })}
+                          disabled={busyTimerId === timer.id || !canResumeTimer}
+                          onClick={() => void handleResumeTimer(timer.id)}
+                        >
+                          <PlayIcon />
+                          <T>Resume</T>
+                        </Button>
                       ) : null}
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
-                        {timer.nextFireAt && timer.enabled ? (
-                          <span>
-                            <T>
-                              Next:{" "}
-                              <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
-                            </T>
-                          </span>
-                        ) : null}
-                        {!timer.enabled ? (
-                          <span>
-                            <T>Disabled</T>
-                          </span>
-                        ) : null}
-                      </div>
                     </div>
-                    {timer.enabled ? (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-destructive"
-                        aria-label={gt("Cancel timer {title}", { title: timer.title })}
-                        disabled={busyTimerId === timer.id}
-                        onClick={() => void handleCancelTimer(timer.id)}
-                      >
-                        <Trash2Icon />
-                      </Button>
-                    ) : null}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

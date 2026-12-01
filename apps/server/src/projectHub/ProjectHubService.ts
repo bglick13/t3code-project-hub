@@ -396,11 +396,13 @@ export class ProjectHubService extends Context.Service<
       readonly sourcePath?: string | null | undefined;
       readonly createIfAbsent?: boolean | undefined;
     }) => Effect.Effect<ProjectArtifactContent, ProjectHubDomainError>;
+    readonly listArtifacts: ProjectArtifactService.ProjectArtifactService["Service"]["list"];
     readonly pinArtifact: (
       projectId: ProjectId,
       artifactId: string,
       pinned: boolean,
     ) => Effect.Effect<ProjectArtifactMeta, ProjectHubDomainError>;
+    readonly archiveArtifact: ProjectArtifactService.ProjectArtifactService["Service"]["archive"];
     readonly artifactHistory: (
       projectId: ProjectId,
       artifactId: string,
@@ -548,6 +550,7 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       timerId: string,
     ) => Effect.Effect<void, ProjectHubDomainError>;
+    readonly resumeTimer: ProjectTimerService.ProjectTimerService["Service"]["resume"];
     readonly publishOutbox: (input: {
       readonly projectId: ProjectId;
       readonly level: ProjectOutboxLevel;
@@ -2949,8 +2952,10 @@ const make = Effect.gen(function* () {
     memoryHistory: memory.history,
     memorySearch: memory.search,
     readArtifact,
+    listArtifacts: artifacts.list,
     publishArtifact: artifacts.publish,
     pinArtifact: artifacts.pin,
+    archiveArtifact: artifacts.archive,
     artifactHistory: artifacts.history,
     listArtifactComments: artifacts.listComments,
     createArtifactComment: Effect.fn("ProjectHubService.createArtifactComment")(function* (input) {
@@ -3137,6 +3142,7 @@ const make = Effect.gen(function* () {
     createTimer: timers.create,
     updateTimer: timers.update,
     cancelTimer: timers.cancel,
+    resumeTimer: timers.resume,
     publishOutbox: outbox.publish,
     markOutboxRead: outbox.markRead,
     dismissOutbox: outbox.dismiss,
@@ -3243,9 +3249,13 @@ export const layerDisabled = Layer.succeed(
     memorySearch: Effect.fn("ProjectHubService.disabled.memorySearch")(function* () {
       return yield* Effect.succeed([]);
     }),
+    listArtifacts: Effect.fn("ProjectHubService.disabled.listArtifacts")(function* () {
+      return yield* Effect.succeed([]);
+    }),
     readArtifact: disabledFail,
     publishArtifact: disabledFail,
     pinArtifact: disabledFail,
+    archiveArtifact: disabledFail,
     artifactHistory: Effect.fn("ProjectHubService.disabled.artifactHistory")(function* () {
       return yield* Effect.succeed([]);
     }),
@@ -3278,6 +3288,7 @@ export const layerDisabled = Layer.succeed(
     cancelTimer: Effect.fn("ProjectHubService.disabled.cancelTimer")(function* () {
       yield* Effect.void;
     }),
+    resumeTimer: disabledFail,
     publishOutbox: disabledFail,
     markOutboxRead: disabledFail,
     dismissOutbox: disabledFail,

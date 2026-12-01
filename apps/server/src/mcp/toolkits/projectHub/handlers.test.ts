@@ -369,6 +369,204 @@ it.effect(
 );
 
 it.effect(
+  "MCP project_hub resumes paused recurring timers and project_artifact lists and restores archived artifacts",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-resume-restore");
+      const threadId = ThreadId.make("thread-mcp-resume-restore");
+      const env = makeTestLayer(projectId, threadId, "resume-restore");
+
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-local"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "resume-restore",
+        projectHubEnabled: true,
+        thread: {
+          threadId,
+          providerSessionId: "sess-resume-restore",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        },
+        client: undefined,
+      };
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+
+        yield* hub.enable({
+          projectId,
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId: threadId });
+
+        // 1. Recurring timer pause + resume in place via MCP.
+        const [scheduledRecurring] = yield* toolkit
+          .handle("project_hub", {
+            action: "schedule_timer",
+            kind: "interval",
+            title: "Build Monitor",
+            promptHint: "Check build status",
+            schedule: { type: "interval", everyMs: 600_000 },
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(scheduledRecurring?.isFailure).toBe(false);
+        const recurringId = (
+          scheduledRecurring!.result as { readonly timer: { readonly id: string } }
+        ).timer.id;
+
+        const [scheduledOnce] = yield* toolkit
+          .handle("project_hub", {
+            action: "schedule_timer",
+            kind: "followup",
+            title: "One-off Check",
+            promptHint: "Check once",
+            schedule: { type: "once", runAt: "2099-01-01T00:00:00.000Z" },
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(scheduledOnce?.isFailure).toBe(false);
+        const onceId = (scheduledOnce!.result as { readonly timer: { readonly id: string } }).timer
+          .id;
+
+        // Resuming an already-active recurring timer fails cleanly.
+        const [resumeActive] = yield* toolkit
+          .handle("project_hub", { action: "resume_timer", timerId: recurringId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(resumeActive?.isFailure).toBe(true);
+
+        // Pause both timers, then resume recurring in place; one-shot resume fails cleanly.
+        yield* toolkit
+          .handle("project_hub", { action: "cancel_timer", timerId: recurringId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        yield* toolkit
+          .handle("project_hub", { action: "cancel_timer", timerId: onceId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+
+        const [resumed] = yield* toolkit
+          .handle("project_hub", { action: "resume_timer", timerId: recurringId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(resumed?.isFailure, JSON.stringify(resumed)).toBe(false);
+        expect(resumed!.result).toMatchObject({
+          timer: {
+            id: recurringId,
+            enabled: true,
+          },
+        });
+        expect(
+          (resumed!.result as { readonly timer: { readonly nextFireAt: string | null } }).timer
+            .nextFireAt,
+        ).not.toBeNull();
+
+        const [resumeOnce] = yield* toolkit
+          .handle("project_hub", { action: "resume_timer", timerId: onceId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(resumeOnce?.isFailure).toBe(true);
+
+        // 2. Artifact archive, archived-only / includeArchived list filters, and restore via MCP.
+        const [publishedActive] = yield* toolkit
+          .handle("project_artifact", {
+            action: "publish",
+            slug: "active-doc",
+            title: "Active Doc",
+            kind: "markdown",
+            content: "# Active",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(publishedActive?.isFailure).toBe(false);
+
+        const [publishedArchived] = yield* toolkit
+          .handle("project_artifact", {
+            action: "publish",
+            slug: "old-spec",
+            title: "Old Spec",
+            kind: "markdown",
+            content: "# Archived content",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(publishedArchived?.isFailure).toBe(false);
+        const archivedId = (
+          publishedArchived!.result as {
+            readonly content: { readonly artifact: { readonly id: string } };
+          }
+        ).content.artifact.id;
+
+        const [archivedResp] = yield* toolkit
+          .handle("project_artifact", { action: "archive", artifactId: archivedId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(archivedResp?.isFailure).toBe(false);
+
+        const [defaultList] = yield* toolkit
+          .handle("project_artifact", { action: "list" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(
+          (
+            defaultList!.result as { readonly artifacts: ReadonlyArray<{ readonly slug: string }> }
+          ).artifacts.map((a) => a.slug),
+        ).toEqual(["active-doc"]);
+
+        const [archivedOnlyList] = yield* toolkit
+          .handle("project_artifact", { action: "list", archivedOnly: true })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(
+          (
+            archivedOnlyList!.result as {
+              readonly artifacts: ReadonlyArray<{ readonly slug: string }>;
+            }
+          ).artifacts.map((a) => a.slug),
+        ).toEqual(["old-spec"]);
+
+        const [allList] = yield* toolkit
+          .handle("project_artifact", { action: "list", includeArchived: true })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(
+          (
+            allList!.result as { readonly artifacts: ReadonlyArray<{ readonly slug: string }> }
+          ).artifacts
+            .map((a) => a.slug)
+            .toSorted(),
+        ).toEqual(["active-doc", "old-spec"]);
+
+        const [restoredResp] = yield* toolkit
+          .handle("project_artifact", { action: "restore", artifactId: archivedId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(restoredResp?.isFailure, JSON.stringify(restoredResp)).toBe(false);
+        expect(restoredResp!.result).toMatchObject({
+          artifact: { id: archivedId, archivedAt: null },
+        });
+
+        const [afterRestoreList] = yield* toolkit
+          .handle("project_artifact", { action: "list" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(
+          (
+            afterRestoreList!.result as {
+              readonly artifacts: ReadonlyArray<{ readonly slug: string }>;
+            }
+          ).artifacts
+            .map((a) => a.slug)
+            .toSorted(),
+        ).toEqual(["active-doc", "old-spec"]);
+
+        const [afterRestoreArchived] = yield* toolkit
+          .handle("project_artifact", { action: "list", archivedOnly: true })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(
+          (afterRestoreArchived!.result as { readonly artifacts: ReadonlyArray<unknown> })
+            .artifacts,
+        ).toEqual([]);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provide(env),
+      );
+    }),
+);
+
+it.effect(
   "fences non-full-access peer links from writing Project Hub while allowing reads and full-access links",
   () =>
     Effect.gen(function* () {
@@ -1512,6 +1710,14 @@ it.effect(
           title: "Hijacked",
         });
         expect(toolFailureOf(peerUpdateTimer)).toMatchObject({ code: "capability_denied" });
+
+        const peerResumeTimer = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "resume_timer",
+          timerId: existingTimer.id,
+        });
+        expect(toolFailureOf(peerResumeTimer)).toMatchObject({ code: "capability_denied" });
 
         const peerNotifyUser = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
           environmentId: fx.macDesc.environmentId,

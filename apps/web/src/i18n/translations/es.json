@@ -14471,5 +14471,74 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "866e80d835d5f450": [
+    "Mostrando ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tareas, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " publicaciones"
+  ],
+  "e3e1d8b2be063855": [
+    "Task #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "4a1c76dcbe0b2ec8": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " discussion"
+  ],
+  "f05d00a8afd0e471": "Activos",
+  "fa4ad578f4acef55": "Archivados",
+  "ab6442d57bfee2bc": "Artefacto archivado",
+  "ef2c2dae0cd7c5d4": "Artefacto restaurado",
+  "15f9053ced81a28f": "No se pudo archivar el artefacto",
+  "2309cf3b9f09d6ab": "No se pudo restaurar el artefacto",
+  "b29e3720ff3ce0ad": "Colección de artefactos",
+  "6cad90b5d7699c4e": "Restaurar artefacto {title}",
+  "81a3b9f3621c2598": "Cargando artefactos archivados...",
+  "e9cecf73d5c80d6c": "No hay artefactos archivados.",
+  "9e0e71048f2e77ca": "Archivado",
+  "4fc630d6b2bf647f": "Restaurar",
+  "c6e1d4f94545dc5a": "Archivar",
+  "6ae68b2f800bb1d5": "Finalizados",
+  "d19d17f1042d04d9": "Temporizador reanudado",
+  "dc4bb700b8b25dc0": "No se pudo reanudar el temporizador",
+  "35c24ac135d1307b": "Reanudar temporizador {title}",
+  "6b3da3099e86889f": "Ejecutado",
+  "671ef13d4a629883": "Cancelado"
 }

@@ -976,6 +976,19 @@ export const ProjectHubTimer = Schema.Struct({
 });
 export type ProjectHubTimer = typeof ProjectHubTimer.Type;
 
+export type ProjectHubTimerStatus = "active" | "paused" | "fired" | "canceled";
+
+export const isRecurringProjectHubTimer = (timer: Pick<ProjectHubTimer, "schedule">): boolean =>
+  timer.schedule.type !== "once";
+
+export const projectHubTimerStatus = (
+  timer: Pick<ProjectHubTimer, "enabled" | "schedule" | "lastFiredAt">,
+): ProjectHubTimerStatus => {
+  if (timer.enabled) return "active";
+  if (isRecurringProjectHubTimer(timer)) return "paused";
+  return timer.lastFiredAt !== null ? "fired" : "canceled";
+};
+
 export const PROJECT_HUB_NIGHTLY_DREAM_TIME = "03:00";
 
 export const ProjectOutboxLevel = Schema.Literals(["silent", "digest", "attention", "urgent"]);
@@ -1384,6 +1397,21 @@ export const ProjectHubMemorySearchResult = Schema.Struct({
 });
 export type ProjectHubMemorySearchResult = typeof ProjectHubMemorySearchResult.Type;
 
+export const ProjectHubArtifactListInput = Schema.Struct({
+  projectId: ProjectId,
+  includeArchived: Schema.optional(Schema.Boolean),
+  archivedOnly: Schema.optional(Schema.Boolean),
+  kind: Schema.optional(ProjectArtifactKind),
+  tag: Schema.optional(TrimmedNonEmptyString),
+  pinnedOnly: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubArtifactListInput = typeof ProjectHubArtifactListInput.Type;
+
+export const ProjectHubArtifactListResult = Schema.Struct({
+  artifacts: Schema.Array(ProjectArtifactMeta),
+});
+export type ProjectHubArtifactListResult = typeof ProjectHubArtifactListResult.Type;
+
 export const ProjectHubArtifactReadInput = Schema.Struct({
   projectId: ProjectId,
   artifactIdOrSlug: TrimmedNonEmptyString,
@@ -1414,6 +1442,13 @@ export const ProjectHubArtifactPinInput = Schema.Struct({
   pinned: Schema.Boolean,
 });
 export type ProjectHubArtifactPinInput = typeof ProjectHubArtifactPinInput.Type;
+
+export const ProjectHubArtifactArchiveInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  archived: Schema.Boolean,
+});
+export type ProjectHubArtifactArchiveInput = typeof ProjectHubArtifactArchiveInput.Type;
 
 export const ProjectHubArtifactHistoryInput = Schema.Struct({
   projectId: ProjectId,
@@ -1575,6 +1610,12 @@ export const ProjectHubTimerCancelInput = Schema.Struct({
   timerId: TrimmedNonEmptyString,
 });
 export type ProjectHubTimerCancelInput = typeof ProjectHubTimerCancelInput.Type;
+
+export const ProjectHubTimerResumeInput = Schema.Struct({
+  projectId: ProjectId,
+  timerId: TrimmedNonEmptyString,
+});
+export type ProjectHubTimerResumeInput = typeof ProjectHubTimerResumeInput.Type;
 
 export const ProjectHubOutboxActionInput = Schema.Struct({
   projectId: ProjectId,

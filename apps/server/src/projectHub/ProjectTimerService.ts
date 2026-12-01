@@ -1,4 +1,5 @@
 import {
+  isRecurringProjectHubTimer,
   PROJECT_HUB_NIGHTLY_DREAM_TIME,
   resolveSystemIanaTimezone,
   type ProjectHubTimer,
@@ -77,7 +78,7 @@ export const ensureNightlyDreamOwnershipTable = (sql: SqlClient.SqlClient) => sq
 `;
 
 const NIGHTLY_DREAM_MANAGED_REASON =
-  "This timer is the Hub's nightly dream. Move it with project_hub update_config nightlyDreamTime (HH:MM), or stop it with update_config dreamConfig.enabled=false.";
+  "This timer is the Hub's nightly dream. Move it with project_hub update_config nightlyDreamTime (HH:MM), or turn it on or off with update_config dreamConfig.enabled.";
 
 const watchdogRunPeriodKey = (projectId: ProjectId, firedAt: string): string =>
   `watchdog:${projectId}:${firedAt}`;
@@ -267,6 +268,14 @@ export class ProjectTimerService extends Context.Service<
       timerId: string,
     ) => Effect.Effect<
       void,
+      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+    >;
+    /** Re-enables a paused recurring timer in place, computing the next fire from now. */
+    readonly resume: (
+      projectId: ProjectId,
+      timerId: string,
+    ) => Effect.Effect<
+      ProjectHubTimer,
       ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
     >;
     readonly cancelByEventKey: (
@@ -780,6 +789,78 @@ const make = Effect.gen(function* () {
     (effect) => scheduleMutex.withPermits(1)(effect),
   );
 
+  const resume: ProjectTimerService["Service"]["resume"] = Effect.fn("ProjectTimerService.resume")(
+    function* (projectId, timerId) {
+      const fallbackTimeZone = yield* fallbackTimeZoneFor(projectId);
+      const nowMs = yield* nowEpochMs;
+      const currentIso = isoFromEpochMs(nowMs);
+
+      const row = yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existingRows = yield* db.sql<TimerRow>`
+              SELECT * FROM hub_timers
+              WHERE project_id = ${projectId} AND id = ${timerId}
+            `;
+            const existing = existingRows[0];
+            if (existing === undefined) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectHubTimer",
+                id: timerId,
+              });
+            }
+            const timer = decodeRow(existing);
+            if ((yield* ownedNightlyTimerId(projectId)) === timer.id) {
+              return yield* new ProjectHubValidationError({
+                field: "timerId",
+                reason: NIGHTLY_DREAM_MANAGED_REASON,
+              });
+            }
+            if (timer.enabled) {
+              return yield* new ProjectHubValidationError({
+                field: "timerId",
+                reason: "Timer is already active.",
+              });
+            }
+            if (!isRecurringProjectHubTimer(timer)) {
+              return yield* new ProjectHubValidationError({
+                field: "timerId",
+                reason:
+                  timer.lastFiredAt !== null
+                    ? "One-shot timer has already fired and cannot be resumed in place."
+                    : "One-shot timer was canceled and cannot be resumed in place.",
+              });
+            }
+            const nextFireAt = yield* computeNextFireAt(timer.schedule, nowMs, fallbackTimeZone);
+            const updatedRows = yield* db.sql<TimerRow>`
+              UPDATE hub_timers
+              SET enabled = 1, next_fire_at = ${nextFireAt}, updated_at = ${currentIso}
+              WHERE project_id = ${projectId} AND id = ${timer.id} AND enabled = 0
+              RETURNING *
+            `;
+            const updated = updatedRows[0];
+            if (updated === undefined) {
+              return yield* new ProjectHubValidationError({
+                field: "timerId",
+                reason: "Timer is already active.",
+              });
+            }
+            return updated;
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            SqlError: (cause) =>
+              Effect.fail(new ProjectHubStorageError({ operation: "timer.resume", cause })),
+          }),
+        );
+
+      yield* configService.notifyChange({ projectId, area: "timers" });
+      return decodeRow(row);
+    },
+    (effect) => scheduleMutex.withPermits(1)(effect),
+  );
+
   const cancelByEventKey: ProjectTimerService["Service"]["cancelByEventKey"] = Effect.fn(
     "ProjectTimerService.cancelByEventKey",
   )(function* (projectId, eventKey) {
@@ -965,6 +1046,7 @@ const make = Effect.gen(function* () {
     reconcileFixedTimeDeadlines,
     list,
     cancel,
+    resume,
     cancelByEventKey,
     fireDueTimers,
   });
