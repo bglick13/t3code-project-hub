@@ -31,6 +31,7 @@ const startInput = {
 
 function makeHarness(options?: {
   readonly clone?: SourceControlRepositoryService.SourceControlRepositoryService["Service"]["cloneRepository"];
+  readonly omitProjectStore?: boolean;
 }) {
   const created: Array<{ projectId: ProjectId; workspaceRoot: string }> = [];
   const cloned: Array<ProjectId> = [];
@@ -42,28 +43,35 @@ function makeHarness(options?: {
       }),
     onCloned: (input) => Effect.sync(() => void cloned.push(input.projectId)),
   };
-  const layer = ProjectCloneTracker.layer.pipe(
-    Layer.provide(
-      Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({
-        prepareClone: (input) =>
-          Effect.succeed({
-            destinationPath: input.destinationPath,
-            remoteUrl: input.remoteUrl ?? "",
-            cloneUrl: input.remoteUrl ?? "",
-            repository: null,
-          }),
-        cloneRepository:
-          options?.clone ??
-          ((input) =>
-            Effect.succeed({
-              cwd: input.destinationPath,
-              remoteUrl: input.remoteUrl ?? "",
-              repository: null,
-            })),
-        discardClone: (destination) => Effect.sync(() => void discarded.push(destination)),
+  const repoLayer = Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({
+    prepareClone: (input) =>
+      Effect.succeed({
+        destinationPath: input.destinationPath,
+        remoteUrl: input.remoteUrl ?? "",
+        cloneUrl: input.remoteUrl ?? "",
+        repository: null,
       }),
-    ),
-  );
+    cloneRepository:
+      options?.clone ??
+      ((input) =>
+        Effect.succeed({
+          cwd: input.destinationPath,
+          remoteUrl: input.remoteUrl ?? "",
+          repository: null,
+        })),
+    discardClone: (destination) => Effect.sync(() => void discarded.push(destination)),
+  });
+  const baseLayer = ProjectCloneTracker.layer.pipe(Layer.provide(repoLayer));
+  const layer =
+    options?.omitProjectStore === true
+      ? baseLayer
+      : baseLayer.pipe(
+          Layer.provide(
+            Layer.mock(ProjectStore.ProjectStoreV2)({
+              listActiveByWorkspaceRoot: () => Effect.succeed([]),
+            }),
+          ),
+        );
   return { layer, hooks, created, cloned, discarded };
 }
 
@@ -424,6 +432,7 @@ describe("ProjectCloneTracker", () => {
     () => {
       const siblingId = ProjectId.make("project-sibling");
       const harness = makeHarness({
+        omitProjectStore: true,
         clone: () =>
           Effect.fail(
             new SourceControlRepositoryError({
@@ -476,6 +485,29 @@ describe("ProjectCloneTracker", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("preserves files on disk when ProjectStoreV2 is unavailable", () => {
+    const harness = makeHarness({
+      omitProjectStore: true,
+      clone: () => Effect.never,
+    });
+    return Effect.gen(function* () {
+      const tracker = yield* ProjectCloneTracker.ProjectCloneTracker;
+      yield* tracker.start(startInput, harness.hooks);
+      yield* Effect.yieldNow;
+
+      expect(yield* tracker.cancel(projectId)).toBe(true);
+      expect(harness.discarded).toEqual([]);
+
+      const retryError = yield* Effect.flip(tracker.retry(projectId));
+      expect(retryError.detail).toContain("Another project already uses this destination");
+      expect(harness.discarded).toEqual([]);
+
+      yield* tracker.discard(projectId);
+      expect(yield* tracker.get(projectId)).toBeNull();
+      expect(harness.discarded).toEqual([]);
+    }).pipe(Effect.provide(harness.layer));
+  });
 
   it.effect("reports running clones by destination path", () => {
     const harness = makeHarness({ clone: () => Effect.never });

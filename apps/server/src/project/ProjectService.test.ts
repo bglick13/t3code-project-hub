@@ -43,6 +43,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import * as ProjectCloneTracker from "./ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
@@ -1340,6 +1341,7 @@ it.effect("rejects creating or moving another project onto a running clone desti
               }
             : null,
         ),
+      withDestinationLock: (_target, effect) => effect,
       stream: undefined as never,
     });
     const service = yield* ProjectService.make.pipe(
@@ -1452,4 +1454,98 @@ it.effect(
         layerProjectServiceDependencies.pipe(Layer.provideMerge(layerEnrichmentCompletions)),
       ),
     ),
+);
+
+it.effect(
+  "serializes clone retry cleanup with concurrent sibling project creation on the same destination",
+  () =>
+    Effect.gen(function* () {
+      const destination = "/work/race-clone";
+      const cloneProjectId = ProjectId.make("project:race-clone");
+      const siblingProjectId = ProjectId.make("project:race-sibling");
+      const discardEntered = yield* Deferred.make<void>();
+      const allowDiscardFinish = yield* Deferred.make<void>();
+      const discarded: Array<string> = [];
+      let attempts = 0;
+
+      const repoLayer = Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({
+        prepareClone: (input) =>
+          Effect.succeed({
+            destinationPath: input.destinationPath,
+            remoteUrl: input.remoteUrl ?? "",
+            cloneUrl: input.remoteUrl ?? "",
+            repository: null,
+          }),
+        cloneRepository: () =>
+          Effect.suspend(() => {
+            attempts += 1;
+            return attempts === 1
+              ? Effect.fail(new Error("initial clone failure") as never)
+              : Effect.never;
+          }),
+        discardClone: (target) =>
+          Effect.gen(function* () {
+            discarded.push(target);
+            yield* Deferred.succeed(discardEntered, undefined);
+            yield* Deferred.await(allowDiscardFinish);
+          }),
+      });
+
+      const tracker = yield* ProjectCloneTracker.make.pipe(Effect.provide(repoLayer));
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ProjectCloneTracker.ProjectCloneTracker, tracker),
+      );
+
+      yield* tracker.start(
+        {
+          projectId: cloneProjectId,
+          title: "Clone Owner",
+          createdAt: "2026-01-01T00:00:00.000Z",
+          remoteUrl: "https://github.com/octocat/t3code.git",
+          destinationPath: destination,
+        },
+        {
+          createProject: (input) =>
+            service
+              .create({
+                commandId: CommandId.make(`command:race-clone:${input.projectId}`),
+                projectId: input.projectId,
+                title: input.title,
+                workspaceRoot: input.workspaceRoot,
+                requireUniqueWorkspace: true,
+              })
+              .pipe(Effect.asVoid, Effect.orDie),
+          onCloned: () => Effect.void,
+        },
+      );
+      yield* Effect.yieldNow;
+      assert.equal((yield* tracker.get(cloneProjectId))?.phase, "failed");
+
+      // Start retry and pause mid-cleanup while it holds the shared destination lock.
+      const retryFiber = yield* Effect.forkChild(tracker.retry(cloneProjectId));
+      yield* Deferred.await(discardEntered);
+
+      // A concurrent sibling create on the same destination must wait for retry to mark the
+      // clone running and then fail rather than attaching before recursive removal completes.
+      const createFiber = yield* Effect.forkChild(
+        Effect.flip(
+          service.create({
+            commandId: CommandId.make("command:race-sibling:create"),
+            projectId: siblingProjectId,
+            title: "Racing Sibling",
+            workspaceRoot: destination,
+          }),
+        ),
+      );
+      yield* Effect.yieldNow;
+      assert.isTrue(Option.isNone(yield* service.getById(siblingProjectId)));
+
+      yield* Deferred.succeed(allowDiscardFinish, undefined);
+      assert.equal(yield* Fiber.join(retryFiber), true);
+      const createError = yield* Fiber.join(createFiber);
+      assert.instanceOf(createError, ProjectService.ProjectInvalidError);
+      assert.include(createError.detail, "currently being cloned");
+      assert.deepEqual(discarded, [destination]);
+      assert.isTrue(Option.isNone(yield* service.getById(siblingProjectId)));
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );

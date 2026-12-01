@@ -7,6 +7,10 @@ import { useEnvironmentsWithScope } from "../../state/session";
 import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import {
+  deriveQualifiedPhysicalProjectKey,
+  resolveProjectGroupingOverride,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@t3tools/contracts";
 import {
   checkProjectAccess,
@@ -86,23 +90,39 @@ function CheckoutGroupingSelect({ member }: { member: SidebarProjectGroupMember 
   const gt = useGT();
   const m = useMessages();
   const overrideKey = member.physicalProjectKey;
+  const qualifiedOverrideKey = member.isScratch ? null : deriveQualifiedPhysicalProjectKey(member);
   const globalMode = useClientSettings((settings) => settings.sidebarProjectGroupingMode);
   const selection = useClientSettings(
-    (settings) => settings.sidebarProjectGroupingOverrides?.[overrideKey] ?? "inherit",
+    (settings) =>
+      resolveProjectGroupingOverride(
+        member,
+        settings.sidebarProjectGroupingOverrides,
+        overrideKey,
+      ) ?? "inherit",
   );
   return (
     <Select
       value={selection}
       onValueChange={(value) => {
         if (!isGroupingSelection(value)) return;
-        persistClientSettingsUpdate((current) => ({
-          ...current,
-          sidebarProjectGroupingOverrides: withProjectGroupingOverride(
+        persistClientSettingsUpdate((current) => {
+          let nextOverrides = withProjectGroupingOverride(
             current.sidebarProjectGroupingOverrides,
             overrideKey,
             value,
-          ),
-        })).catch((error) => {
+          );
+          if (qualifiedOverrideKey && qualifiedOverrideKey !== overrideKey) {
+            nextOverrides = withProjectGroupingOverride(
+              nextOverrides,
+              qualifiedOverrideKey,
+              "inherit",
+            );
+          }
+          return {
+            ...current,
+            sidebarProjectGroupingOverrides: nextOverrides,
+          };
+        }).catch((error) => {
           console.error("Failed to save checkout grouping rule", error);
           toastManager.add(
             stackedThreadToast({

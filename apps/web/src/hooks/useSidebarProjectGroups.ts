@@ -3,8 +3,8 @@ import { useMessages } from "gt-react";
 import { orderItemsByPreferredIds, sortSidebarV2ProjectGroups } from "../components/Sidebar.logic";
 import {
   buildSharedWorkspacePhysicalKeys,
-  derivePhysicalProjectKey,
   getProjectOrderKey,
+  getProjectOrderPreferenceIds,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
@@ -30,11 +30,13 @@ export function useSidebarProjectGroups() {
     items: projects,
     preferredIds: projectOrder,
     getId: (project) => getProjectOrderKey(project, sharedWorkspaceKeys),
-    getPreferenceIds: (project) => [
-      getProjectOrderKey(project, sharedWorkspaceKeys),
-      derivePhysicalProjectKey(project),
-      legacyProjectCwdPreferenceKey(project.workspaceRoot),
-    ],
+    getPreferenceIds: (project) =>
+      getProjectOrderPreferenceIds(
+        project,
+        sharedWorkspaceKeys,
+        projectOrder,
+        legacyProjectCwdPreferenceKey(project.workspaceRoot),
+      ),
   });
   const labels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),

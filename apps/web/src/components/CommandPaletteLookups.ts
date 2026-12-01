@@ -9,8 +9,8 @@ import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useClientSettings } from "../hooks/useSettings";
 import {
   buildSharedWorkspacePhysicalKeys,
-  derivePhysicalProjectKey,
   getProjectOrderKey,
+  getProjectOrderPreferenceIds,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
@@ -78,11 +78,13 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
     items: projects,
     preferredIds: projectOrder,
     getId: (project) => getProjectOrderKey(project, sharedWorkspaceKeys),
-    getPreferenceIds: (project) => [
-      getProjectOrderKey(project, sharedWorkspaceKeys),
-      derivePhysicalProjectKey(project),
-      legacyProjectCwdPreferenceKey(project.workspaceRoot),
-    ],
+    getPreferenceIds: (project) =>
+      getProjectOrderPreferenceIds(
+        project,
+        sharedWorkspaceKeys,
+        projectOrder,
+        legacyProjectCwdPreferenceKey(project.workspaceRoot),
+      ),
   });
   const unsortedProjectGroups = buildSidebarProjectSnapshots({
     projects: clientSettings.sidebarProjectSortOrder === "manual" ? orderedProjects : projects,

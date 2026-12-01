@@ -15,6 +15,7 @@ import {
   SourceControlRepositoryError,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -55,6 +56,11 @@ export class ProjectCloneTracker extends Context.Service<
     readonly getByDestinationPath: (
       destinationPath: string,
     ) => Effect.Effect<ProjectCloneSnapshot | null>;
+    /** Serializes project workspace mutations with clone cleanup/retry on the same destination. */
+    readonly withDestinationLock: <A, E, R>(
+      destinationPath: string,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
     readonly stream: Stream.Stream<ReadonlyArray<ProjectCloneSnapshot>>;
   }
 >()("t3/project/ProjectCloneTracker") {}
@@ -114,13 +120,19 @@ export const make = Effect.gen(function* () {
   // Serialize actions on the shared entry and directory so retries cannot race clones.
   const actionLock = yield* Semaphore.make(1);
   const locked = <A, E, R>(effect: Effect.Effect<A, E, R>) => actionLock.withPermits(1)(effect);
+  const destinationLocks = yield* KeyedLock.make<string>();
 
   const normalizeDestination = (destinationPath: string) =>
     path ? path.resolve(destinationPath) : destinationPath;
 
+  const withDestinationLock: ProjectCloneTracker["Service"]["withDestinationLock"] = (
+    destinationPath,
+    effect,
+  ) => destinationLocks.withLock(normalizeDestination(destinationPath), effect);
+
   const hasOtherActiveProjectAt = (projectId: ProjectId, destinationPath: string) =>
     projects === undefined
-      ? Effect.succeed(false)
+      ? Effect.succeed(true)
       : projects.listActiveByWorkspaceRoot(normalizeDestination(destinationPath)).pipe(
           Effect.map((rows) => rows.some((row) => row.projectId !== projectId)),
           // Fail closed: if surviving owners cannot be verified, preserve files on disk.
@@ -420,12 +432,17 @@ export const make = Effect.gen(function* () {
       yield* Effect.uninterruptible(
         Effect.gen(function* () {
           yield* Fiber.interrupt(tracked.fiber!);
-          const after = yield* get(projectId);
-          if (after?.phase === "done") return;
-          if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
-          if (!(yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath))) {
-            yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
-          }
+          yield* withDestinationLock(
+            tracked.input.destinationPath,
+            Effect.gen(function* () {
+              const after = yield* get(projectId);
+              if (after?.phase === "done") return;
+              if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
+              if (!(yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath))) {
+                yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+              }
+            }),
+          );
         }),
       );
       return true;
@@ -442,31 +459,37 @@ export const make = Effect.gen(function* () {
       ) {
         return false;
       }
-      if (yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath)) {
-        return yield* new SourceControlRepositoryError({
-          operation: "cloneRepository",
-          provider: tracked.input.repository?.provider ?? SourceControlProviderKind.make("unknown"),
-          detail: "Another project already uses this destination.",
-        });
-      }
-      yield* repositories.discardClone(tracked.input.destinationPath);
-      const startedAt = yield* nowIso;
-      yield* modify(projectId, (entry) => ({
-        ...entry,
-        snapshot: {
-          ...entry.snapshot,
-          phase: "running",
-          stage: "connecting",
-          percent: null,
-          detail: null,
-          stalled: false,
-          error: null,
-          startedAt,
-          endedAt: null,
-        },
-      }));
-      yield* launch(projectId);
-      return true;
+      return yield* withDestinationLock(
+        tracked.input.destinationPath,
+        Effect.gen(function* () {
+          if (yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath)) {
+            return yield* new SourceControlRepositoryError({
+              operation: "cloneRepository",
+              provider:
+                tracked.input.repository?.provider ?? SourceControlProviderKind.make("unknown"),
+              detail: "Another project already uses this destination.",
+            });
+          }
+          yield* repositories.discardClone(tracked.input.destinationPath);
+          const startedAt = yield* nowIso;
+          yield* modify(projectId, (entry) => ({
+            ...entry,
+            snapshot: {
+              ...entry.snapshot,
+              phase: "running",
+              stage: "connecting",
+              percent: null,
+              detail: null,
+              stalled: false,
+              error: null,
+              startedAt,
+              endedAt: null,
+            },
+          }));
+          yield* launch(projectId);
+          return true;
+        }),
+      );
     },
   );
 
@@ -477,17 +500,22 @@ export const make = Effect.gen(function* () {
     const tracked = current.get(projectId);
     if (!tracked) return;
     if (tracked.fiber) yield* Fiber.interrupt(tracked.fiber);
-    // Git may have finished while the interrupt was landing; the project
-    // is going away either way, but a complete checkout is the user's.
-    const after = yield* get(projectId);
-    if (
-      after?.phase !== "done" &&
-      !(yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath))
-    ) {
-      yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
-    }
-    yield* clearRetention(projectId);
-    yield* remove(projectId);
+    yield* withDestinationLock(
+      tracked.input.destinationPath,
+      Effect.gen(function* () {
+        // Git may have finished while the interrupt was landing; the project
+        // is going away either way, but a complete checkout is the user's.
+        const after = yield* get(projectId);
+        if (
+          after?.phase !== "done" &&
+          !(yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath))
+        ) {
+          yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+        }
+        yield* clearRetention(projectId);
+        yield* remove(projectId);
+      }),
+    );
   });
 
   const stream: ProjectCloneTracker["Service"]["stream"] = Stream.callback<
@@ -523,6 +551,7 @@ export const make = Effect.gen(function* () {
     }),
     get,
     getByDestinationPath,
+    withDestinationLock,
     stream,
   });
 });

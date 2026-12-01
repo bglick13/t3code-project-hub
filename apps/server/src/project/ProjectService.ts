@@ -61,6 +61,8 @@ export interface ProjectCreateInput extends ProjectCreatePayload {
   readonly projectId: ProjectId;
   /** Internal callers (bootstrap, clone recovery) require exclusive ownership of the workspace root. */
   readonly requireUniqueWorkspace?: boolean;
+  /** Internal-only: allows ManagedProjectFolders to initialize the reserved scratch workspace. */
+  readonly allowScratchWorkspace?: boolean;
 }
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
@@ -220,6 +222,10 @@ export const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   const projectLocks = yield* KeyedLock.make<ProjectId>();
   const workspaceLocks = yield* KeyedLock.make<string>();
+  const withWorkspaceLock = <A, E, R>(workspaceRoot: string, effect: Effect.Effect<A, E, R>) =>
+    cloneTracker !== undefined && Object.hasOwn(cloneTracker, "withDestinationLock")
+      ? cloneTracker.withDestinationLock(workspaceRoot, effect)
+      : workspaceLocks.withLock(workspaceRoot, effect);
 
   const toProject = (
     row: ProjectStore.ProjectRow,
@@ -510,7 +516,7 @@ export const make = Effect.gen(function* () {
         projectId,
         workspaceRoot === undefined
           ? planAndCommit
-          : workspaceLocks.withLock(workspaceRoot, planAndCommit),
+          : withWorkspaceLock(workspaceRoot, planAndCommit),
       )
       .pipe(Effect.mapError(dispatchError));
     if (outcome === null) return;
@@ -652,7 +658,7 @@ export const make = Effect.gen(function* () {
       });
       yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       const isScratchTarget = yield* isManagedScratchRoot(workspaceRoot);
-      if (isScratchTarget && input.requireUniqueWorkspace !== true) {
+      if (isScratchTarget && input.allowScratchWorkspace !== true) {
         return yield* new ProjectInvalidError({
           projectId: input.projectId,
           detail: `${workspaceRoot} is reserved for the built-in scratch project.`,

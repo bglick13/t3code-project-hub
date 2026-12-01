@@ -599,12 +599,17 @@ function resolveThreadProjectKey(ref: ScopedThreadRef): string | undefined {
   const projectRef = readThreadProjectRef(ref);
   const project = projectRef ? readProject(projectRef) : null;
   if (!project) return registered;
-  const projectKey = deriveHistoryProjectKey(
+  const derivedKey = deriveHistoryProjectKey(
     project,
     readProjects(),
     selectProjectGroupingSettings(getClientSettings()),
     readPrimaryEnvironmentId(),
   );
+  const qualifiedKey = `${derivePhysicalProjectKey(project)}::${project.id}`;
+  const projectKey =
+    qualifiedKey !== derivedKey && (state.byProjectKey[qualifiedKey]?.length ?? 0) > 0
+      ? qualifiedKey
+      : derivedKey;
   state.registerThreadProject(ref, projectKey);
   return projectKey;
 }
@@ -753,10 +758,9 @@ function useThreadHistoryProjectKeys(ref: ScopedThreadRef): {
   }
   const derivedKey = deriveHistoryProjectKey(project, projects, settings, primaryEnvironmentId);
   const qualifiedKey = `${derivePhysicalProjectKey(project)}::${project.id}`;
-  return {
-    projectKey: derivedKey,
-    fallbackProjectKey: qualifiedKey !== derivedKey ? qualifiedKey : null,
-  };
+  return qualifiedKey !== derivedKey
+    ? { projectKey: qualifiedKey, fallbackProjectKey: derivedKey }
+    : { projectKey: derivedKey, fallbackProjectKey: null };
 }
 
 export function useThreadRecentHistory(

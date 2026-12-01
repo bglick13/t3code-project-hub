@@ -407,6 +407,20 @@ it.effect("reserves the managed scratch folder against ordinary project creates 
       assert.instanceOf(createError, ProjectService.ProjectInvalidError);
       assert.include(createError.detail, "reserved");
 
+      // Clone-style unique creates without allowScratchWorkspace are also rejected (not ProjectConflictError).
+      const cloneCreateError = yield* Effect.flip(
+        projects.create({
+          commandId: CommandId.make("command:clone-scratch-create"),
+          projectId: ProjectId.make("project:clone-scratch"),
+          title: "Clone Into Scratch",
+          workspaceRoot: root,
+          createWorkspaceRootIfMissing: true,
+          requireUniqueWorkspace: true,
+        }),
+      );
+      assert.instanceOf(cloneCreateError, ProjectService.ProjectInvalidError);
+      assert.include(cloneCreateError.detail, "reserved");
+
       // Ordinary project cannot be moved onto the managed scratch root.
       const otherDir = path.join(baseDir, "other-repo");
       yield* fileSystem.makeDirectory(otherDir, { recursive: true });
@@ -434,6 +448,32 @@ it.effect("reserves the managed scratch folder against ordinary project creates 
         scratchOwners.map((project) => project.id),
         [scratchId],
       );
+    }),
+  ),
+);
+
+it.effect("rejects clone creates targeting the scratch root before scratch initialization", () =>
+  withScratch(() =>
+    Effect.gen(function* () {
+      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      const root = yield* requireRoot;
+
+      const preInitError = yield* Effect.flip(
+        projects.create({
+          commandId: CommandId.make("command:pre-init-clone-scratch"),
+          projectId: ProjectId.make("project:pre-init-clone"),
+          title: "Clone Before Scratch",
+          workspaceRoot: root,
+          createWorkspaceRootIfMissing: true,
+          requireUniqueWorkspace: true,
+        }),
+      );
+      assert.instanceOf(preInitError, ProjectService.ProjectInvalidError);
+      assert.include(preInitError.detail, "reserved");
+
+      const { projectId: scratchId } = yield* scratch.ensureScratchProject;
+      assert.notEqual(scratchId, ProjectId.make("project:pre-init-clone"));
     }),
   ),
 );

@@ -7,12 +7,15 @@ import {
   buildProjectGroups,
   buildSharedWorkspacePhysicalKeys,
   deriveLogicalProjectKeyFromSettings,
+  deriveQualifiedPhysicalProjectKey,
   getProjectOrderKey,
+  getProjectOrderPreferenceIds,
   groupIconFallbacks,
   pickableProjectGroups,
   derivePhysicalProjectKey,
   resolveGroupDefaultProject,
   resolvePhysicalProjectKey,
+  resolveProjectGroupingOverride,
   resolveScratchProjectScopeKey,
   sortProjectsByGroupOrder,
   type ProjectGroupingSettings,
@@ -618,6 +621,36 @@ describe("buildProjectGroups", () => {
         projects: afterDelete,
       }),
     ).toBe(soloOverrideLogicalKey);
+
+    // Deleting the primary project leaves the surviving secondary's saved order and grouping override intact.
+    const verifyQualifiedKey = deriveQualifiedPhysicalProjectKey(verify);
+    const savedOrder = [soloPhysicalKey, `${environmentId}:/home/ben/other`, verifyQualifiedKey];
+    const survivorSharedKeys = buildSharedWorkspacePhysicalKeys([verify]);
+    expect(getProjectOrderPreferenceIds(verify, survivorSharedKeys, savedOrder)).toEqual([
+      verifyQualifiedKey,
+    ]);
+
+    const survivorOverrides = {
+      [soloPhysicalKey]: "repository" as const,
+      [verifyQualifiedKey]: "separate" as const,
+    };
+    expect(
+      resolveProjectGroupingOverride(
+        verify,
+        survivorOverrides,
+        resolvePhysicalProjectKey(verify, survivorSharedKeys),
+      ),
+    ).toBe("separate");
+    const survivorGroups = buildProjectGroups({
+      projects: [verify, remoteCopy],
+      settings: settings("repository", survivorOverrides),
+    });
+    expect(survivorGroups).toHaveLength(2);
+    expect(
+      survivorGroups.find((group) =>
+        group.members.some((member) => member.project.id === verify.id),
+      )?.key,
+    ).toBe(soloPhysicalKey);
   });
 
   it("dedupes repeated entries for the exact same project id using the freshest copy", () => {

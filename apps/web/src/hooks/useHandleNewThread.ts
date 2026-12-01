@@ -25,6 +25,7 @@ import {
   deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKey,
   getProjectOrderKey,
+  getProjectOrderPreferenceIds,
   resolveGroupDefaultProject,
   selectProjectGroupingSettings,
   type ProjectGroupingSettings,
@@ -272,24 +273,29 @@ export function createNewThreadHandler(router: AnyRouter) {
     const hasWorktreePathOption = options?.worktreePath !== undefined;
     const hasEnvModeOption = options?.envMode !== undefined;
     const hasStartFromOriginOption = options?.startFromOrigin !== undefined;
-    const storedDraftThread =
-      getDraftSessionByLogicalProjectKey(logicalProjectKey) ??
-      (qualifiedFallbackProjectKey && qualifiedFallbackProjectKey !== logicalProjectKey
+    const qualifiedDraftThread =
+      qualifiedFallbackProjectKey && qualifiedFallbackProjectKey !== logicalProjectKey
         ? getDraftSessionByLogicalProjectKey(qualifiedFallbackProjectKey)
-        : null);
-    const storedDraftThreadRef = storedDraftThread
-      ? scopeThreadRef(storedDraftThread.environmentId, storedDraftThread.threadId)
-      : null;
-    const reusableStoredDraftThread =
-      storedDraftThread !== null &&
-      storedDraftThread.promotedTo == null &&
-      storedDraftThreadRef !== null &&
-      readThreadShell(storedDraftThreadRef) === null
-        ? storedDraftThread
         : null;
-    if (storedDraftThreadRef && reusableStoredDraftThread === null) {
-      markPromotedDraftThreadByRef(storedDraftThreadRef);
-    }
+    const isReusableDraft = (
+      draft: ReturnType<typeof getDraftSessionByLogicalProjectKey>,
+    ): ReturnType<typeof getDraftSessionByLogicalProjectKey> => {
+      if (draft === null) return null;
+      const draftRef = scopeThreadRef(draft.environmentId, draft.threadId);
+      if (draft.promotedTo == null && readThreadShell(draftRef) === null) return draft;
+      markPromotedDraftThreadByRef(draftRef);
+      return null;
+    };
+    const reusableLogicalDraftThread = isReusableDraft(
+      getDraftSessionByLogicalProjectKey(logicalProjectKey),
+    );
+    const logicalDraftBelongsToProject =
+      reusableLogicalDraftThread !== null &&
+      reusableLogicalDraftThread.environmentId === projectRef.environmentId &&
+      reusableLogicalDraftThread.projectId === projectRef.projectId;
+    const reusableStoredDraftThread = logicalDraftBelongsToProject
+      ? reusableLogicalDraftThread
+      : (isReusableDraft(qualifiedDraftThread) ?? reusableLogicalDraftThread);
     const emptyStoredDraftThread =
       reusableStoredDraftThread &&
       !composerDraftHasUserContent(getComposerDraft(reusableStoredDraftThread.draftId))
@@ -461,11 +467,13 @@ export function resolveDefaultProjectRef(
     items: liveProjects,
     preferredIds: projectOrder,
     getId: (project) => getProjectOrderKey(project, sharedWorkspaceKeys),
-    getPreferenceIds: (project) => [
-      getProjectOrderKey(project, sharedWorkspaceKeys),
-      derivePhysicalProjectKey(project),
-      legacyProjectCwdPreferenceKey(project.workspaceRoot),
-    ],
+    getPreferenceIds: (project) =>
+      getProjectOrderPreferenceIds(
+        project,
+        sharedWorkspaceKeys,
+        projectOrder,
+        legacyProjectCwdPreferenceKey(project.workspaceRoot),
+      ),
   });
   if (!firstProject) return null;
   const defaultProject = groupingSettings

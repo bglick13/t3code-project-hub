@@ -323,6 +323,7 @@ const make = Effect.gen(function* () {
           projectId: ProjectId.make(id),
           title: "No project",
           workspaceRoot,
+          allowScratchWorkspace: true,
         })
         .pipe(
           // bootstrap reads before locking; racing creates return the winner in a conflict.

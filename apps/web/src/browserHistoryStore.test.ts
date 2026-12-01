@@ -464,6 +464,39 @@ describe("titles before registration", () => {
 
     expect(useBrowserHistoryStore.getState().byProjectKey["proj-a"]?.[0]?.title).toBe("New");
   });
+
+  it("keeps a surviving secondary project writing to its own qualified history bucket after primary deletion", () => {
+    const secondaryId = ProjectId.make("pangram-verify");
+    const envId = threadRef.environmentId;
+    const secondaryProject = {
+      id: secondaryId,
+      environmentId: envId,
+      workspaceRoot: "/home/ben/pangram",
+      title: "Pangram Verify",
+      repositoryIdentity: null,
+      createdAt: "2026-07-02T00:00:00.000Z",
+      updatedAt: "2026-07-02T00:00:00.000Z",
+    };
+    const primaryKey = `${envId}:/home/ben/pangram`;
+    const qualifiedKey = `${primaryKey}::${secondaryId}`;
+
+    // Primary had its own history under the unqualified key; secondary had history under its qualified key.
+    useBrowserHistoryStore.getState().recordVisit(primaryKey, "http://primary.test/", 1);
+    useBrowserHistoryStore.getState().recordVisit(qualifiedKey, "http://verify-old.test/", 2);
+
+    // Primary is deleted, leaving secondary as the sole project for that workspace.
+    entities.projects = [secondaryProject];
+    entities.shellProjectId = secondaryId;
+
+    recordVisitForThread(threadRef, "http://verify-new.test/", 3);
+
+    expect(useBrowserHistoryStore.getState().byProjectKey[qualifiedKey]?.map((e) => e.url)).toEqual(
+      ["http://verify-new.test/", "http://verify-old.test/"],
+    );
+    expect(useBrowserHistoryStore.getState().byProjectKey[primaryKey]?.map((e) => e.url)).toEqual([
+      "http://primary.test/",
+    ]);
+  });
 });
 
 describe("mergeBrowserHistoryState", () => {

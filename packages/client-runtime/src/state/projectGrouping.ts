@@ -111,6 +111,14 @@ export function derivePhysicalProjectKey(
   return derivePhysicalProjectKeyFromPath(project.environmentId, project.workspaceRoot);
 }
 
+export function deriveQualifiedPhysicalProjectKey(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id: EnvironmentProject["id"];
+  },
+): string {
+  return `${derivePhysicalProjectKey(project)}::${project.id}`;
+}
+
 type SharedWorkspaceProjectCandidate = Pick<
   EnvironmentProject,
   "environmentId" | "id" | "workspaceRoot"
@@ -231,15 +239,60 @@ export function getProjectOrderKey(
   return baseKey;
 }
 
+/**
+ * Preference IDs for manual project ordering. If the project already has a saved
+ * entry under its project-qualified key (e.g. a surviving secondary after the
+ * primary was deleted), prefer that key exclusively so it keeps its own slot.
+ */
+export function getProjectOrderPreferenceIds(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
+  sharedWorkspaceKeys: SharedWorkspacePrimaryProjects | undefined,
+  preferredIds: ReadonlyArray<string>,
+  legacyKey?: string,
+): ReadonlyArray<string> {
+  const baseKey = derivePhysicalProjectKey(project);
+  if (!project.isScratch && project.id !== undefined) {
+    const qualifiedKey = `${baseKey}::${project.id}`;
+    if (preferredIds.includes(qualifiedKey)) {
+      return [qualifiedKey];
+    }
+  }
+  const orderKey = getProjectOrderKey(project, sharedWorkspaceKeys);
+  return legacyKey === undefined ? [orderKey, baseKey] : [orderKey, baseKey, legacyKey];
+}
+
+export function resolveProjectGroupingOverride(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
+  overrides: Readonly<Record<string, SidebarProjectGroupingMode>> | undefined,
+  physicalProjectKey = deriveProjectGroupingOverrideKey(project),
+): SidebarProjectGroupingMode | undefined {
+  const qualifiedKey =
+    !project.isScratch && project.id !== undefined
+      ? `${deriveProjectGroupingOverrideKey(project)}::${project.id}`
+      : undefined;
+  return (qualifiedKey ? overrides?.[qualifiedKey] : undefined) ?? overrides?.[physicalProjectKey];
+}
+
 function resolveProjectGroupingMode(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
   settings: ProjectGroupingSettings,
   physicalProjectKey = deriveProjectGroupingOverrideKey(project),
 ): SidebarProjectGroupingMode {
   return (
-    settings.sidebarProjectGroupingOverrides?.[physicalProjectKey] ??
-    settings.sidebarProjectGroupingOverrides?.[deriveProjectGroupingOverrideKey(project)] ??
-    settings.sidebarProjectGroupingMode
+    resolveProjectGroupingOverride(
+      project,
+      settings.sidebarProjectGroupingOverrides,
+      physicalProjectKey,
+    ) ?? settings.sidebarProjectGroupingMode
   );
 }
 
