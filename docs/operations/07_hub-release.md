@@ -13,7 +13,7 @@ macOS installs an update only into a Developer ID signed and notarized app. The 
 Each release attaches `t3-<version>-linux-{x64,arm64}.tar.gz`, `SHA256SUMS`, and `t3-manifest.json` in upstream's layout. The brand overlay points `CLI_RELEASE_REPOSITORY` in [`cliRelease.ts`](../../packages/shared/src/cliRelease.ts) at `releaseRepository` in `brand/brand.json`. So when a Hub desktop sets up an SSH host, it installs the desktop's own version from this repository. The remote's `t3 update`, `t3 service install`, and updates started from a client download from here too. Builds without the overlay, like local dev and `devbox-release.sh`, still use upstream's releases. That is why `build-ios-testflight.ts` builds an app only from a tree with the personal overlay.
 
 - No `darwin-arm64` archive is published yet, so a Mac cannot be an SSH host for a Hub desktop.
-- `scripts/install.sh` still looks up upstream's releases. To install a Hub build by hand, run it with `T3CODE_VERSION=<version>` and `T3CODE_RELEASE_BASE_URL=https://github.com/bglick13/t3code-project-hub/releases/download`.
+- `scripts/install.sh` and `scripts/install.ps1` default to this repository's releases (`T3CODE_CHANNEL=stable` resolves `v<upstream>-hub.<N>`; `T3CODE_VERSION` and `T3CODE_RELEASE_BASE_URL` override as upstream).
 
 ## Public flip checklist
 
