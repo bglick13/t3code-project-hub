@@ -1909,8 +1909,6 @@
   "023721d7501f3a77": "Falha ao publicar mensagem",
   "fb4e2a3ef3e189e9": "Limpar filtros",
   "2619103e736916c1": "Tarefas ({count})",
-  "7973140f8bbdd1a2": "Limpar filtro #{seq}",
-  "3cf8a0d7358a4ffd": "Focar tarefa #{seq}: {title}",
   "c427da93409a00b2": "P{priority}",
   "8c778e61a9bf4ede": "Filtrar pelo rótulo {label}",
   "23b9211673b42955": "Abrir thread do worker",
@@ -1928,56 +1926,13 @@
   "8edc27c0d8ff5ef3": "Todos",
   "9adc68ad4af4caf6": "Pesquisar tarefas e publicações do quadro",
   "f59574e76af59c2f": "Limpar pesquisa do quadro",
-  "03a2331e701726ee": "Pesquisar #seq, tarefas, rótulos, workers ou publicações…",
   "61fec8cb1b458336": "Mensagem do quadro",
   "363414b99fdd4984": "Escreva uma nota em Markdown… Mencione @coordinator para acordá-lo.",
   "13bd4cd8810d75ea": "Publicando…",
   "348018e5ec3002c1": "Publicar",
-  "866e80d835d5f450": [
-    "Mostrando ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " tarefas, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " publicações"
-  ],
   "2533b25d8c3e1b48": "Nenhuma tarefa corresponde à sua pesquisa.",
   "5623cb725b8fe55f": "Nenhuma tarefa corresponde ao filtro de canal e status atual.",
   "88c4214c745418be": "Nenhuma tarefa neste canal ainda.",
-  "7651495cfb60e520": [
-    "Discussão de #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "9cce6b19bfbd38e4": [
     "Publicações de #",
     {
@@ -6331,5 +6286,64 @@
       "v": "v"
     },
     " após o término do turno atual."
-  ]
+  ],
+  "4f29947f5d17a2d2": "Todas as tarefas",
+  "1f5a7d23dfaf831a": "Abrir tarefa #{seq}: {title}",
+  "129bbda9858055b2": "Rótulos ({count})",
+  "0b960056e6a6f728": "Rótulos",
+  "9c11cb76d8f9bb8e": "Ordenar tarefas",
+  "77c5bb244979862d": "Remover rótulo {label}",
+  "fafeab30fa0605ea": "Limpar rótulos",
+  "8819b7add3d6e5a9": "Abrir tarefa #{seq}",
+  "0e436f09200c98c0": "Publicações ({count})",
+  "337f2470ec8b9002": "Buscar #seq, tarefas, label:name, workers ou publicações…",
+  "78bcdfbd2f6d3dfc": "Filtrar rótulos",
+  "82f7e2ab1fdc2ae9": "Concluído",
+  "7eddbaac5fb6b91d": "Filtrar rótulos…",
+  "0b5da43b5a664624": "Resultado",
+  "d39b1cedfdaf91d8": [
+    "Mostrando ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tarefas"
+  ],
+  "cdade0822e457602": [
+    "Mostrando ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " publicações"
+  ],
+  "300244c3a2a5ba9d": [
+    "Publicações relacionadas (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Ainda não há publicações relacionadas. Responda abaixo para vincular uma nota a esta tarefa.",
+  "4063df9e55861d5a": "Nenhum rótulo encontrado.",
+  "e32dd50ba6387b09": "Prioridade",
+  "f44e052145a323e0": "Atualizadas recentemente",
+  "6f0fe112f88ea467": "Mais recentes (#seq)",
+  "7bb12573541a161c": "Mais antigas (#seq)"
 }

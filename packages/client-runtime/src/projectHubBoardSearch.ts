@@ -7,6 +7,19 @@ import {
 
 export type ProjectBoardTaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 
+export type ProjectBoardTaskSort = "priority" | "updated" | "seq_desc" | "seq_asc";
+
+export interface ProjectBoardLabelFacet {
+  readonly label: string;
+  readonly count: number;
+}
+
+export interface ParsedBoardSearchQuery {
+  readonly tokens: ReadonlyArray<string>;
+  readonly textTokens: ReadonlyArray<string>;
+  readonly labelTokens: ReadonlyArray<string>;
+}
+
 export type WorkerThreadTitleLookup =
   | ReadonlyMap<string, string>
   | Readonly<Record<string, string>>;
@@ -17,7 +30,9 @@ export interface ProjectBoardFilterInput {
   readonly allTasks?: ReadonlyArray<ProjectBoardTask>;
   readonly query: string;
   readonly statusFilter: ProjectBoardTaskStatusFilter;
-  readonly labelFilter: string | null;
+  readonly labelFilter?: string | null;
+  readonly selectedLabels?: ReadonlyArray<string>;
+  readonly sortBy?: ProjectBoardTaskSort;
   readonly workerThreadTitles?: WorkerThreadTitleLookup;
 }
 
@@ -35,10 +50,15 @@ export interface ProjectBoardStatusCounts {
 
 export interface ProjectBoardFilterResult {
   readonly tokens: ReadonlyArray<string>;
+  readonly textTokens: ReadonlyArray<string>;
+  readonly queryLabels: ReadonlyArray<string>;
+  readonly selectedLabels: ReadonlyArray<string>;
+  readonly activeLabelFilters: ReadonlyArray<string>;
   readonly normalizedLabelFilter: string | null;
   readonly hasSearchQuery: boolean;
   readonly hasActiveFilters: boolean;
   readonly availableLabels: ReadonlyArray<string>;
+  readonly availableLabelFacets: ReadonlyArray<ProjectBoardLabelFacet>;
   readonly statusCounts: ProjectBoardStatusCounts;
   readonly tasks: ReadonlyArray<ProjectBoardTask>;
   readonly posts: ReadonlyArray<ProjectBoardPost>;
@@ -48,12 +68,189 @@ export interface ProjectBoardFilterResult {
   readonly matchedPostCount: number;
 }
 
+const BOARD_SEARCH_TOKEN_REGEX = /(?:^|\s)(?:label:(?:"([^"]*)"|'([^']*)'|(\S*))|(\S+))/gi;
+const TASK_SEQ_MENTION_IN_BODY_REGEX = /(?:^|[^a-z0-9_])task:#(\d+)(?=$|[^0-9a-z_])/gi;
+const TASK_SEQ_MENTION_EXACT_REGEX = /^task:#(\d+)$/i;
+
+function normalizeUniqueLabels(labels: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const label of labels) {
+    const trimmed = label.trim();
+    if (trimmed.length === 0) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
 export function tokenizeBoardSearchQuery(query: string): ReadonlyArray<string> {
   const normalized = query.trim().toLowerCase();
   if (normalized.length === 0) {
     return [];
   }
   return normalized.split(/\s+/).filter((token) => token.length > 0);
+}
+
+export function parseBoardSearchQuery(query: string): ParsedBoardSearchQuery {
+  const trimmed = query.trim();
+  if (trimmed.length === 0) {
+    return { tokens: [], textTokens: [], labelTokens: [] };
+  }
+
+  const tokens: string[] = [];
+  const textTokens: string[] = [];
+  const labelTokens: string[] = [];
+  const seenLabels = new Set<string>();
+
+  BOARD_SEARCH_TOKEN_REGEX.lastIndex = 0;
+  let match = BOARD_SEARCH_TOKEN_REGEX.exec(trimmed);
+  while (match !== null) {
+    const rawToken = match[0].trim();
+    const quotedDouble = match[1];
+    const quotedSingle = match[2];
+    const bareLabel = match[3];
+    const plainToken = match[4];
+
+    if (plainToken !== undefined) {
+      const lower = plainToken.toLowerCase();
+      tokens.push(lower);
+      textTokens.push(lower);
+    } else {
+      const rawLabelValue = quotedDouble ?? quotedSingle ?? bareLabel ?? "";
+      const cleanedLabel = rawLabelValue.trim().toLowerCase();
+      tokens.push(rawToken.toLowerCase());
+      if (cleanedLabel.length > 0 && !seenLabels.has(cleanedLabel)) {
+        seenLabels.add(cleanedLabel);
+        labelTokens.push(cleanedLabel);
+      }
+    }
+
+    match = BOARD_SEARCH_TOKEN_REGEX.exec(trimmed);
+  }
+
+  return { tokens, textTokens, labelTokens };
+}
+
+function isTerminalBoardTaskStatus(status: ProjectBoardTaskDisplayStatus): boolean {
+  return status === "completed" || status === "failed" || status === "canceled";
+}
+
+export function sortProjectBoardTasks(
+  tasks: ReadonlyArray<ProjectBoardTask>,
+  sortBy: ProjectBoardTaskSort,
+): ReadonlyArray<ProjectBoardTask> {
+  if (tasks.length <= 1) {
+    return tasks;
+  }
+
+  return [...tasks].sort((a, b) => {
+    switch (sortBy) {
+      case "priority": {
+        const aTerminal = isTerminalBoardTaskStatus(boardTaskDisplayStatus(a));
+        const bTerminal = isTerminalBoardTaskStatus(boardTaskDisplayStatus(b));
+        if (aTerminal !== bTerminal) {
+          return aTerminal ? 1 : -1;
+        }
+        // Lower numeric priority = higher urgency (P0 > P1 > P3 > P50 > P900), matching server ORDER BY priority ASC, seq ASC.
+        if (a.priority !== b.priority) {
+          return a.priority - b.priority;
+        }
+        return a.seq - b.seq;
+      }
+      case "updated": {
+        const updatedDiff = b.updatedAt.localeCompare(a.updatedAt);
+        if (updatedDiff !== 0) {
+          return updatedDiff;
+        }
+        return b.seq - a.seq;
+      }
+      case "seq_desc":
+        return b.seq - a.seq;
+      case "seq_asc":
+        return a.seq - b.seq;
+    }
+  });
+}
+
+export function extractTaskSeqMentionsFromPost(post: ProjectBoardPost): ReadonlyArray<number> {
+  const seen = new Set<number>();
+  const seqs: number[] = [];
+
+  for (const mention of post.mentions) {
+    const match = TASK_SEQ_MENTION_EXACT_REGEX.exec(mention.trim());
+    if (match?.[1] !== undefined) {
+      const seq = Number.parseInt(match[1], 10);
+      if (Number.isInteger(seq) && seq > 0 && String(seq) === match[1] && !seen.has(seq)) {
+        seen.add(seq);
+        seqs.push(seq);
+      }
+    }
+  }
+
+  TASK_SEQ_MENTION_IN_BODY_REGEX.lastIndex = 0;
+  let bodyMatch = TASK_SEQ_MENTION_IN_BODY_REGEX.exec(post.body);
+  while (bodyMatch !== null) {
+    const raw = bodyMatch[1];
+    if (raw !== undefined) {
+      const seq = Number.parseInt(raw, 10);
+      if (Number.isInteger(seq) && seq > 0 && String(seq) === raw && !seen.has(seq)) {
+        seen.add(seq);
+        seqs.push(seq);
+      }
+    }
+    bodyMatch = TASK_SEQ_MENTION_IN_BODY_REGEX.exec(post.body);
+  }
+
+  return seqs;
+}
+
+export function isBoardPostLinkedToTask(
+  post: ProjectBoardPost,
+  task: Pick<ProjectBoardTask, "id" | "seq">,
+): boolean {
+  if (post.taskId === task.id) {
+    return true;
+  }
+  return extractTaskSeqMentionsFromPost(post).includes(task.seq);
+}
+
+export function getLinkedBoardPostsForTask(
+  task: Pick<ProjectBoardTask, "id" | "seq">,
+  posts: ReadonlyArray<ProjectBoardPost>,
+): ReadonlyArray<ProjectBoardPost> {
+  return posts.filter((post) => isBoardPostLinkedToTask(post, task));
+}
+
+export function countLinkedBoardPostsByTaskId(
+  tasks: ReadonlyArray<Pick<ProjectBoardTask, "id" | "seq">>,
+  posts: ReadonlyArray<ProjectBoardPost>,
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  const taskIdBySeq = new Map<number, string>();
+  for (const task of tasks) {
+    taskIdBySeq.set(task.seq, task.id);
+  }
+
+  for (const post of posts) {
+    const matchedIds = new Set<string>();
+    if (post.taskId !== null) {
+      matchedIds.add(post.taskId);
+    }
+    for (const seq of extractTaskSeqMentionsFromPost(post)) {
+      const targetId = taskIdBySeq.get(seq);
+      if (targetId !== undefined) {
+        matchedIds.add(targetId);
+      }
+    }
+    for (const taskId of matchedIds) {
+      counts.set(taskId, (counts.get(taskId) ?? 0) + 1);
+    }
+  }
+
+  return counts;
 }
 
 function resolveWorkerThreadTitle(
@@ -69,6 +266,19 @@ function resolveWorkerThreadTitle(
   return Object.hasOwn(lookup, threadId)
     ? (lookup as Readonly<Record<string, string>>)[threadId]
     : undefined;
+}
+
+function taskHasAllLabels(
+  task: ProjectBoardTask,
+  requiredLabelsLower: ReadonlyArray<string>,
+): boolean {
+  if (requiredLabelsLower.length === 0) {
+    return true;
+  }
+  const taskLabelsLower = new Set(
+    task.labels.map((label) => label.trim().toLowerCase()).filter((label) => label.length > 0),
+  );
+  return requiredLabelsLower.every((label) => taskLabelsLower.has(label));
 }
 
 export function matchesProjectBoardTask(
@@ -103,11 +313,52 @@ export function matchesProjectBoardTask(
   return tokens.every((token) => fields.some((field) => field.includes(token)));
 }
 
+function collectTasksLinkedToPost(
+  post: ProjectBoardPost,
+  taskById: ReadonlyMap<string, ProjectBoardTask>,
+  taskBySeq?: ReadonlyMap<number, ProjectBoardTask>,
+): ReadonlyArray<ProjectBoardTask> {
+  const linked: ProjectBoardTask[] = [];
+  const seen = new Set<string>();
+  if (post.taskId) {
+    const direct = taskById.get(post.taskId);
+    if (direct) {
+      seen.add(direct.id);
+      linked.push(direct);
+    }
+  }
+  if (taskBySeq) {
+    for (const seq of extractTaskSeqMentionsFromPost(post)) {
+      const mentioned = taskBySeq.get(seq);
+      if (mentioned && !seen.has(mentioned.id)) {
+        seen.add(mentioned.id);
+        linked.push(mentioned);
+      }
+    }
+  }
+  return linked;
+}
+
 export function matchesProjectBoardPost(
   post: ProjectBoardPost,
   tokens: ReadonlyArray<string>,
   taskById: ReadonlyMap<string, ProjectBoardTask>,
+  options?: {
+    readonly taskBySeq?: ReadonlyMap<number, ProjectBoardTask>;
+    readonly requiredLabelsLower?: ReadonlyArray<string>;
+  },
 ): boolean {
+  const linkedTasks = collectTasksLinkedToPost(post, taskById, options?.taskBySeq);
+
+  if (options?.requiredLabelsLower && options.requiredLabelsLower.length > 0) {
+    const matchesLabel = linkedTasks.some((task) =>
+      taskHasAllLabels(task, options.requiredLabelsLower!),
+    );
+    if (!matchesLabel) {
+      return false;
+    }
+  }
+
   if (tokens.length === 0) {
     return true;
   }
@@ -122,10 +373,10 @@ export function matchesProjectBoardPost(
     fields.push(post.kind.replaceAll("_", " ").toLowerCase());
   }
 
-  if (post.taskId) {
-    const linkedTask = taskById.get(post.taskId);
-    if (linkedTask) {
-      fields.push(`#${linkedTask.seq}`, linkedTask.title.toLowerCase());
+  for (const linkedTask of linkedTasks) {
+    fields.push(`#${linkedTask.seq}`, linkedTask.title.toLowerCase());
+    for (const label of linkedTask.labels) {
+      fields.push(label.toLowerCase());
     }
   }
 
@@ -148,20 +399,97 @@ export function collectBoardLabels(tasks: ReadonlyArray<ProjectBoardTask>): Read
   return labels.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
 }
 
+export function collectBoardLabelFacets(
+  tasks: ReadonlyArray<ProjectBoardTask>,
+): ReadonlyArray<ProjectBoardLabelFacet> {
+  const byKey = new Map<string, { readonly label: string; count: number }>();
+  for (const task of tasks) {
+    const seenInTask = new Set<string>();
+    for (const label of task.labels) {
+      const trimmed = label.trim();
+      if (trimmed.length === 0) continue;
+      const key = trimmed.toLowerCase();
+      if (seenInTask.has(key)) continue;
+      seenInTask.add(key);
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        byKey.set(key, { label: trimmed, count: 1 });
+      }
+    }
+  }
+
+  return [...byKey.values()]
+    .map((entry) => ({ label: entry.label, count: entry.count }))
+    .sort((a, b) => {
+      if (b.count !== a.count) {
+        return b.count - a.count;
+      }
+      return a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
+    });
+}
+
+export function filterBoardLabelFacets(
+  facets: ReadonlyArray<ProjectBoardLabelFacet>,
+  query: string,
+): ReadonlyArray<ProjectBoardLabelFacet> {
+  const normalized = query.trim().toLowerCase();
+  if (normalized.length === 0) {
+    return facets;
+  }
+  return facets.filter((facet) => facet.label.toLowerCase().includes(normalized));
+}
+
+export function toggleBoardSelectedLabel(
+  selectedLabels: ReadonlyArray<string>,
+  label: string,
+): ReadonlyArray<string> {
+  const trimmed = label.trim();
+  if (trimmed.length === 0) {
+    return selectedLabels;
+  }
+  const lower = trimmed.toLowerCase();
+  const exists = selectedLabels.some((existing) => existing.trim().toLowerCase() === lower);
+  if (exists) {
+    return selectedLabels.filter((existing) => existing.trim().toLowerCase() !== lower);
+  }
+  return [...selectedLabels, trimmed];
+}
+
+export function removeBoardSelectedLabel(
+  selectedLabels: ReadonlyArray<string>,
+  label: string,
+): ReadonlyArray<string> {
+  const lower = label.trim().toLowerCase();
+  if (lower.length === 0) {
+    return selectedLabels;
+  }
+  const next = selectedLabels.filter((existing) => existing.trim().toLowerCase() !== lower);
+  return next.length === selectedLabels.length ? selectedLabels : next;
+}
+
 export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBoardFilterResult {
-  const tokens = tokenizeBoardSearchQuery(input.query);
-  const trimmedLabel = input.labelFilter?.trim() ?? "";
-  const normalizedLabelFilter = trimmedLabel.length > 0 ? trimmedLabel : null;
-  const normalizedLabelLower = normalizedLabelFilter?.toLowerCase() ?? null;
-  const hasSearchQuery = tokens.length > 0;
+  const parsed = parseBoardSearchQuery(input.query);
+  const explicitLabels = normalizeUniqueLabels([
+    ...(input.selectedLabels ?? []),
+    ...(input.labelFilter !== undefined && input.labelFilter !== null ? [input.labelFilter] : []),
+  ]);
+  const activeLabelFilters = normalizeUniqueLabels([...explicitLabels, ...parsed.labelTokens]);
+  const activeLabelFiltersLower = activeLabelFilters.map((label) => label.toLowerCase());
+  const normalizedLabelFilter = explicitLabels[0] ?? null;
+  const hasSearchQuery = parsed.textTokens.length > 0 || parsed.labelTokens.length > 0;
   const hasActiveFilters =
-    hasSearchQuery || input.statusFilter !== "all" || normalizedLabelFilter !== null;
+    hasSearchQuery || input.statusFilter !== "all" || activeLabelFilters.length > 0;
 
   const availableLabels = collectBoardLabels(input.tasks);
+  const availableLabelFacets = collectBoardLabelFacets(input.tasks);
 
   const taskById = new Map<string, ProjectBoardTask>();
+  const taskBySeq = new Map<number, ProjectBoardTask>();
   for (const task of input.allTasks ?? input.tasks) {
     taskById.set(task.id, task);
+    taskBySeq.set(task.seq, task);
   }
 
   const counts = {
@@ -178,13 +506,10 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
 
   const tasksMatchingQueryAndLabel: ProjectBoardTask[] = [];
   for (const task of input.tasks) {
-    if (
-      normalizedLabelLower !== null &&
-      !task.labels.some((label) => label.trim().toLowerCase() === normalizedLabelLower)
-    ) {
+    if (!taskHasAllLabels(task, activeLabelFiltersLower)) {
       continue;
     }
-    if (!matchesProjectBoardTask(task, tokens, input.workerThreadTitles)) {
+    if (!matchesProjectBoardTask(task, parsed.textTokens, input.workerThreadTitles)) {
       continue;
     }
     tasksMatchingQueryAndLabel.push(task);
@@ -192,23 +517,38 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
     counts[boardTaskDisplayStatus(task)] += 1;
   }
 
-  const tasks =
+  const statusFilteredTasks =
     input.statusFilter === "all"
       ? tasksMatchingQueryAndLabel
       : tasksMatchingQueryAndLabel.filter(
           (task) => boardTaskDisplayStatus(task) === input.statusFilter,
         );
 
+  const tasks =
+    input.sortBy !== undefined
+      ? sortProjectBoardTasks(statusFilteredTasks, input.sortBy)
+      : statusFilteredTasks;
+
   const posts = hasSearchQuery
-    ? input.posts.filter((post) => matchesProjectBoardPost(post, tokens, taskById))
+    ? input.posts.filter((post) =>
+        matchesProjectBoardPost(post, parsed.textTokens, taskById, {
+          taskBySeq,
+          requiredLabelsLower: parsed.labelTokens,
+        }),
+      )
     : input.posts;
 
   return {
-    tokens,
+    tokens: parsed.tokens,
+    textTokens: parsed.textTokens,
+    queryLabels: parsed.labelTokens,
+    selectedLabels: explicitLabels,
+    activeLabelFilters,
     normalizedLabelFilter,
     hasSearchQuery,
     hasActiveFilters,
     availableLabels,
+    availableLabelFacets,
     statusCounts: counts,
     tasks,
     posts,
@@ -227,9 +567,15 @@ export function mergeScopedBoardPosts(input: {
   readonly pinnedPost?: ProjectBoardPost | null;
   readonly channelId: string | null;
   readonly taskId: string | null;
+  readonly taskSeq?: number | null;
 }): ReadonlyArray<ProjectBoardPost> {
   const matchesScope = (post: ProjectBoardPost) => {
-    if (input.taskId !== null) return post.taskId === input.taskId;
+    if (input.taskId !== null) {
+      if (input.taskSeq !== undefined && input.taskSeq !== null) {
+        return isBoardPostLinkedToTask(post, { id: input.taskId, seq: input.taskSeq });
+      }
+      return post.taskId === input.taskId;
+    }
     if (input.channelId !== null) return post.channelId === input.channelId;
     return true;
   };

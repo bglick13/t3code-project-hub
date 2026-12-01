@@ -7321,11 +7321,9 @@
   "023721d7501f3a77": "Failed to post message",
   "3788a959ef0a4632": "channel-name",
   "f0df5567139a9dab": "New channel name",
-  "dcbdb972099f678e": "Nach #Nr., Aufgaben, Labels, Workern oder Beiträgen suchen...",
   "9adc68ad4af4caf6": "Board-Aufgaben und -Beiträge durchsuchen",
   "701964090d7b3438": "Clear search",
   "cb2b79738f64138d": "Task title",
-  "dd7cb4eac9f68a05": "Priority (0)",
   "eff837aa95eb2802": "Task priority",
   "238f83119777b671": "Acceptance criteria, context, or links...",
   "5c4703dd78c977f5": "Task description",
@@ -7335,8 +7333,6 @@
   "cd2d1fe1a5d3d818": "Task dependencies",
   "322171b44b30fa04": "Wieder öffnen",
   "fe885829ccb34734": "Abbrechen",
-  "1df97209660238f6": "Board-Diskussion",
-  "c3dc326fa2a98d67": "Größe der Board-Diskussion ändern",
   "c6d733934e708613": "Post kind",
   "ed9c684352c3f6ac": "Post an update on task #{seq}... (Cmd+Enter to send)",
   "9279a1821ead0bed": "Post to #{channel}... (supports @coordinator)",
@@ -7345,34 +7341,7 @@
   "2c5c798252f91fdc": "Hinzufügen",
   "c0beddfa1f2c9a0b": "Channel",
   "d95bf7eb9d569ebc": "New Task",
-  "866e80d835d5f450": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " Aufgaben, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " Beiträgen angezeigt"
-  ],
   "3fe9728594a7340c": "Filter zurücksetzen",
-  "2b65ada8e4a977c9": "Labels:",
   "19f2fc363911c335": [
     "New Task in #",
     {
@@ -7385,8 +7354,6 @@
   "2533b25d8c3e1b48": "Keine Aufgaben entsprechen Ihrer Suche.",
   "8ae1780425d88c8d": "No tasks match this filter.",
   "32dd81e11594cb17": "Noch keine Aufgaben.",
-  "516ffa09c2f64283": "Focused",
-  "785e3bb997b6667f": "Discuss",
   "18892737efb916a5": [
     {
       "t": "span",
@@ -7430,31 +7397,7 @@
   "a435b2418134f82c": "Als gelandet markieren",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
-  "e3e1d8b2be063855": [
-    "Task #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "4a1c76dcbe0b2ec8": [
-    "#",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " discussion"
-  ],
   "05ed12f72020fe22": "Recent Board Posts",
-  "90421c6986431a70": "Show channel",
   "5cd89cfd9ef6a613": "Wird geladen...",
   "e90a2abceb41dd12": "Keine Beiträge entsprechen Ihrer Suche.",
   "7892606d8badfcaa": "No posts yet. Mention @coordinator to wake the project coordinator.",
@@ -14463,5 +14406,78 @@
       "v": "v"
     },
     " nach Abschluss des aktuellen Zugs."
+  ],
+  "e32dd50ba6387b09": "Priorität",
+  "f44e052145a323e0": "Zuletzt aktualisiert",
+  "6f0fe112f88ea467": "Neueste (#seq)",
+  "7bb12573541a161c": "Älteste (#seq)",
+  "8819b7add3d6e5a9": "Aufgabe #{seq} öffnen",
+  "43eb643b44d82170": "Board-Ansichten",
+  "beadef5074aa2a07": "Aufgaben",
+  "6516d12b27c4371e": "Beiträge",
+  "020906832dda8949": "#seq, Aufgaben, label:name, Worker oder Beiträge suchen...",
+  "c065023c5e5de6e8": "Nach Labels filtern",
+  "0b960056e6a6f728": "Labels",
+  "96c07e06d12ac7ed": "Labels filtern...",
+  "78bcdfbd2f6d3dfc": "Labels filtern",
+  "9c11cb76d8f9bb8e": "Aufgaben sortieren",
+  "77c5bb244979862d": "Label {label} entfernen",
+  "b2ea583cdac3a90b": "Priorität (50)",
+  "91c57018dc347b55": "Details ({count})",
+  "6d23da48178fdc1f": "Details",
+  "01723ffeb20db412": "Aufgabendetails",
+  "1d0a99c6bbc7b648": "Größe der Aufgabendetails ändern",
+  "132a15a73a649b4b": "Aufgabendetails schließen",
+  "e7f38e8bc076f22a": "{count, plural, one {{count} Beitrag} other {{count} Beiträge}}",
+  "4063df9e55861d5a": "Keine passenden Labels.",
+  "7cf67c3fe77c859d": "Labels zurücksetzen",
+  "d39b1cedfdaf91d8": [
+    "Angezeigt: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Aufgaben"
+  ],
+  "cdade0822e457602": [
+    "Angezeigt: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Beiträgen"
+  ],
+  "300244c3a2a5ba9d": [
+    "Zugehörige Beiträge (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "7472b68925f2a400": "Noch keine zugehörigen Beiträge.",
+  "f0e243e09b8f9960": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " Beiträge"
   ]
 }

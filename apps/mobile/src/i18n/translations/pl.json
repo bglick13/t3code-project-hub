@@ -1906,8 +1906,6 @@
   "023721d7501f3a77": "Nie udało się opublikować wiadomości",
   "fb4e2a3ef3e189e9": "Wyczyść filtry",
   "2619103e736916c1": "Zadania ({count})",
-  "7973140f8bbdd1a2": "Wyczyść filtr #{seq}",
-  "3cf8a0d7358a4ffd": "Skup na zadaniu #{seq}: {title}",
   "c427da93409a00b2": "P{priority}",
   "8c778e61a9bf4ede": "Filtruj według etykiety {label}",
   "23b9211673b42955": "Otwórz wątek workera",
@@ -1925,56 +1923,13 @@
   "8edc27c0d8ff5ef3": "Wszystkie",
   "9adc68ad4af4caf6": "Szukaj zadań i wpisów na Board",
   "f59574e76af59c2f": "Wyczyść wyszukiwanie na Board",
-  "03a2331e701726ee": "Szukaj #seq, zadań, etykiet, workerów lub wpisów…",
   "61fec8cb1b458336": "Wiadomość we wpisie Board",
   "363414b99fdd4984": "Napisz notatkę Markdown… Wspomnij @coordinator, aby go obudzić.",
   "13bd4cd8810d75ea": "Wysyłanie…",
   "348018e5ec3002c1": "Opublikuj",
-  "866e80d835d5f450": [
-    "Wyświetlono ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " z ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " zadań, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " z ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " wpisów"
-  ],
   "2533b25d8c3e1b48": "Żadne zadania nie pasują do wyszukiwania.",
   "5623cb725b8fe55f": "Żadne zadania nie pasują do bieżącego filtra kanału i statusu.",
   "88c4214c745418be": "Brak zadań w tym kanale.",
-  "7651495cfb60e520": [
-    "Dyskusja w #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "9cce6b19bfbd38e4": [
     "Wpisy w #",
     {
@@ -6335,5 +6290,64 @@
       "v": "v"
     },
     " nastąpi po zakończeniu bieżącej tury."
-  ]
+  ],
+  "4f29947f5d17a2d2": "Wszystkie zadania",
+  "1f5a7d23dfaf831a": "Otwórz zadanie #{seq}: {title}",
+  "129bbda9858055b2": "Etykiety ({count})",
+  "0b960056e6a6f728": "Etykiety",
+  "9c11cb76d8f9bb8e": "Sortuj zadania",
+  "77c5bb244979862d": "Usuń etykietę {label}",
+  "fafeab30fa0605ea": "Wyczyść etykiety",
+  "8819b7add3d6e5a9": "Otwórz zadanie #{seq}",
+  "0e436f09200c98c0": "Wpisy ({count})",
+  "337f2470ec8b9002": "Szukaj #seq, zadań, label:name, workerów lub wpisów…",
+  "78bcdfbd2f6d3dfc": "Filtruj etykiety",
+  "82f7e2ab1fdc2ae9": "Gotowe",
+  "7eddbaac5fb6b91d": "Filtruj etykiety…",
+  "0b5da43b5a664624": "Wynik",
+  "d39b1cedfdaf91d8": [
+    "Wyświetlono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " zadań"
+  ],
+  "cdade0822e457602": [
+    "Wyświetlono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " wpisów"
+  ],
+  "300244c3a2a5ba9d": [
+    "Powiązane wpisy (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Brak powiązanych wpisów. Odpowiedz poniżej, aby powiązać notatkę z tym zadaniem.",
+  "4063df9e55861d5a": "Brak pasujących etykiet.",
+  "e32dd50ba6387b09": "Priorytet",
+  "f44e052145a323e0": "Ostatnio zaktualizowane",
+  "6f0fe112f88ea467": "Najnowsze (#seq)",
+  "7bb12573541a161c": "Najstarsze (#seq)"
 }

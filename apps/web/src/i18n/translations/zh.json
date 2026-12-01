@@ -7330,11 +7330,9 @@
   "023721d7501f3a77": "Failed to post message",
   "3788a959ef0a4632": "channel-name",
   "f0df5567139a9dab": "New channel name",
-  "dcbdb972099f678e": "搜索 #编号、任务、标签、工作线程或动态...",
   "9adc68ad4af4caf6": "搜索看板任务与动态",
   "701964090d7b3438": "Clear search",
   "cb2b79738f64138d": "Task title",
-  "dd7cb4eac9f68a05": "Priority (0)",
   "eff837aa95eb2802": "Task priority",
   "238f83119777b671": "Acceptance criteria, context, or links...",
   "5c4703dd78c977f5": "Task description",
@@ -7344,8 +7342,6 @@
   "cd2d1fe1a5d3d818": "Task dependencies",
   "322171b44b30fa04": "重新打开",
   "fe885829ccb34734": "取消",
-  "1df97209660238f6": "Board 讨论",
-  "c3dc326fa2a98d67": "调整 Board 讨论宽度",
   "c6d733934e708613": "Post kind",
   "ed9c684352c3f6ac": "Post an update on task #{seq}... (Cmd+Enter to send)",
   "9279a1821ead0bed": "Post to #{channel}... (supports @coordinator)",
@@ -7354,35 +7350,7 @@
   "2c5c798252f91fdc": "添加",
   "c0beddfa1f2c9a0b": "Channel",
   "d95bf7eb9d569ebc": "New Task",
-  "866e80d835d5f450": [
-    "正在显示 ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "/",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " 项任务，",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    "/",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " 条动态"
-  ],
   "3fe9728594a7340c": "清除筛选",
-  "2b65ada8e4a977c9": "标签：",
   "19f2fc363911c335": [
     "New Task in #",
     {
@@ -7395,8 +7363,6 @@
   "2533b25d8c3e1b48": "没有与搜索匹配的任务。",
   "8ae1780425d88c8d": "No tasks match this filter.",
   "32dd81e11594cb17": "暂无任务。",
-  "516ffa09c2f64283": "Focused",
-  "785e3bb997b6667f": "Discuss",
   "18892737efb916a5": [
     {
       "t": "span",
@@ -7440,31 +7406,7 @@
   "a435b2418134f82c": "标记为已合入",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
-  "e3e1d8b2be063855": [
-    "Task #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "4a1c76dcbe0b2ec8": [
-    "#",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " discussion"
-  ],
   "05ed12f72020fe22": "Recent Board Posts",
-  "90421c6986431a70": "Show channel",
   "5cd89cfd9ef6a613": "加载中…",
   "e90a2abceb41dd12": "没有与搜索匹配的动态。",
   "7892606d8badfcaa": "No posts yet. Mention @coordinator to wake the project coordinator.",
@@ -14473,5 +14415,78 @@
       "v": "v"
     },
     "。"
+  ],
+  "e32dd50ba6387b09": "优先级",
+  "f44e052145a323e0": "最近更新",
+  "6f0fe112f88ea467": "最新 (#seq)",
+  "7bb12573541a161c": "最早 (#seq)",
+  "8819b7add3d6e5a9": "打开任务 #{seq}",
+  "43eb643b44d82170": "看板视图",
+  "beadef5074aa2a07": "任务",
+  "6516d12b27c4371e": "帖子",
+  "020906832dda8949": "搜索 #seq、任务、label:name、工作线程或帖子...",
+  "c065023c5e5de6e8": "按标签筛选",
+  "0b960056e6a6f728": "标签",
+  "96c07e06d12ac7ed": "筛选标签...",
+  "78bcdfbd2f6d3dfc": "筛选标签",
+  "9c11cb76d8f9bb8e": "排序任务",
+  "77c5bb244979862d": "移除标签 {label}",
+  "b2ea583cdac3a90b": "优先级 (50)",
+  "91c57018dc347b55": "详情 ({count})",
+  "6d23da48178fdc1f": "详情",
+  "01723ffeb20db412": "任务详情",
+  "1d0a99c6bbc7b648": "调整任务详情宽度",
+  "132a15a73a649b4b": "关闭任务详情",
+  "e7f38e8bc076f22a": "{count, plural, other {{count} 条帖子}}",
+  "4063df9e55861d5a": "没有匹配的标签。",
+  "7cf67c3fe77c859d": "清除标签",
+  "d39b1cedfdaf91d8": [
+    "显示 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " 个任务"
+  ],
+  "cdade0822e457602": [
+    "显示 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " / ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " 条帖子"
+  ],
+  "300244c3a2a5ba9d": [
+    "相关帖子 (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "7472b68925f2a400": "暂无相关帖子。",
+  "f0e243e09b8f9960": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 帖子"
   ]
 }

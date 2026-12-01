@@ -297,6 +297,7 @@ export function resolveScopedBoardPosts(input: {
   readonly pinnedPost?: ProjectBoardPost | null;
   readonly channelId: string | null;
   readonly taskId: string | null;
+  readonly taskSeq?: number | null;
 }): ReadonlyArray<ProjectBoardPost> {
   return mergeScopedBoardPosts(input);
 }

@@ -7294,11 +7294,9 @@
   "023721d7501f3a77": "Failed to post message",
   "3788a959ef0a4632": "channel-name",
   "f0df5567139a9dab": "New channel name",
-  "dcbdb972099f678e": "#番号、タスク、ラベル、ワーカー、投稿を検索...",
   "9adc68ad4af4caf6": "ボードのタスクと投稿を検索",
   "701964090d7b3438": "Clear search",
   "cb2b79738f64138d": "Task title",
-  "dd7cb4eac9f68a05": "Priority (0)",
   "eff837aa95eb2802": "Task priority",
   "238f83119777b671": "Acceptance criteria, context, or links...",
   "5c4703dd78c977f5": "Task description",
@@ -7308,8 +7306,6 @@
   "cd2d1fe1a5d3d818": "Task dependencies",
   "322171b44b30fa04": "再開",
   "fe885829ccb34734": "キャンセル",
-  "1df97209660238f6": "Board のディスカッション",
-  "c3dc326fa2a98d67": "Board のディスカッションのサイズを変更",
   "c6d733934e708613": "Post kind",
   "ed9c684352c3f6ac": "Post an update on task #{seq}... (Cmd+Enter to send)",
   "9279a1821ead0bed": "Post to #{channel}... (supports @coordinator)",
@@ -7318,35 +7314,7 @@
   "2c5c798252f91fdc": "追加",
   "c0beddfa1f2c9a0b": "Channel",
   "d95bf7eb9d569ebc": "New Task",
-  "866e80d835d5f450": [
-    "タスク ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "/",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " 件、投稿 ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    "/",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " 件を表示中"
-  ],
   "3fe9728594a7340c": "フィルターをクリア",
-  "2b65ada8e4a977c9": "ラベル:",
   "19f2fc363911c335": [
     "New Task in #",
     {
@@ -7359,8 +7327,6 @@
   "2533b25d8c3e1b48": "検索に一致するタスクはありません。",
   "8ae1780425d88c8d": "No tasks match this filter.",
   "32dd81e11594cb17": "タスクはまだありません。",
-  "516ffa09c2f64283": "Focused",
-  "785e3bb997b6667f": "Discuss",
   "18892737efb916a5": [
     {
       "t": "span",
@@ -7404,31 +7370,7 @@
   "a435b2418134f82c": "取り込み済みにする",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
-  "e3e1d8b2be063855": [
-    "Task #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "4a1c76dcbe0b2ec8": [
-    "#",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " discussion"
-  ],
   "05ed12f72020fe22": "Recent Board Posts",
-  "90421c6986431a70": "Show channel",
   "5cd89cfd9ef6a613": "読み込んでいます...",
   "e90a2abceb41dd12": "検索に一致する投稿はありません。",
   "7892606d8badfcaa": "No posts yet. Mention @coordinator to wake the project coordinator.",
@@ -14391,5 +14333,76 @@
       "v": "v"
     },
     " に切り替わります。"
+  ],
+  "e32dd50ba6387b09": "優先度",
+  "f44e052145a323e0": "最近の更新順",
+  "6f0fe112f88ea467": "新しい順 (#seq)",
+  "7bb12573541a161c": "古い順 (#seq)",
+  "8819b7add3d6e5a9": "タスク #{seq} を開く",
+  "43eb643b44d82170": "ボード表示",
+  "beadef5074aa2a07": "タスク",
+  "6516d12b27c4371e": "投稿",
+  "020906832dda8949": "#seq、タスク、label:name、ワーカー、または投稿を検索...",
+  "c065023c5e5de6e8": "ラベルで絞り込む",
+  "0b960056e6a6f728": "ラベル",
+  "96c07e06d12ac7ed": "ラベルを絞り込む...",
+  "78bcdfbd2f6d3dfc": "ラベルを絞り込む",
+  "9c11cb76d8f9bb8e": "タスクを並び替え",
+  "77c5bb244979862d": "ラベル {label} を解除",
+  "b2ea583cdac3a90b": "優先度 (50)",
+  "91c57018dc347b55": "詳細 ({count})",
+  "6d23da48178fdc1f": "詳細",
+  "01723ffeb20db412": "タスク詳細",
+  "1d0a99c6bbc7b648": "タスク詳細の幅を変更",
+  "132a15a73a649b4b": "タスク詳細を閉じる",
+  "e7f38e8bc076f22a": "{count, plural, other {{count} 件の投稿}}",
+  "4063df9e55861d5a": "一致するラベルがありません。",
+  "7cf67c3fe77c859d": "ラベルをクリア",
+  "d39b1cedfdaf91d8": [
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " 件中 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 件のタスクを表示"
+  ],
+  "cdade0822e457602": [
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " 件中 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " 件の投稿を表示"
+  ],
+  "300244c3a2a5ba9d": [
+    "関連する投稿 (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "7472b68925f2a400": "関連する投稿はまだありません。",
+  "f0e243e09b8f9960": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " の投稿"
   ]
 }

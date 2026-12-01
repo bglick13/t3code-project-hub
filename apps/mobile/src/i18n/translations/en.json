@@ -1910,8 +1910,6 @@
   "023721d7501f3a77": "Failed to post message",
   "fb4e2a3ef3e189e9": "Clear filters",
   "2619103e736916c1": "Tasks ({count})",
-  "7973140f8bbdd1a2": "Clear #{seq} filter",
-  "3cf8a0d7358a4ffd": "Focus task #{seq}: {title}",
   "c427da93409a00b2": "P{priority}",
   "8c778e61a9bf4ede": "Filter by label {label}",
   "23b9211673b42955": "Open worker thread",
@@ -1929,59 +1927,13 @@
   "8edc27c0d8ff5ef3": "All",
   "9adc68ad4af4caf6": "Search board tasks and posts",
   "f59574e76af59c2f": "Clear board search",
-  "03a2331e701726ee": "Search #seq, tasks, labels, workers, or posts…",
   "61fec8cb1b458336": "Board post message",
   "363414b99fdd4984": "Write a Markdown note… Mention @coordinator to wake it.",
   "13bd4cd8810d75ea": "Posting…",
   "348018e5ec3002c1": "Post",
-  "866e80d835d5f450": [
-    "Showing ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " of",
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " tasks,",
-    " ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " of",
-    " ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " posts"
-  ],
   "2533b25d8c3e1b48": "No tasks match your search.",
   "5623cb725b8fe55f": "No tasks match the current channel and status filter.",
   "88c4214c745418be": "No tasks in this channel yet.",
-  "7651495cfb60e520": [
-    "Discussion for #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "9cce6b19bfbd38e4": [
     "#",
     {
@@ -6345,5 +6297,66 @@
       "v": "v"
     },
     " after the current turn finishes."
-  ]
+  ],
+  "4f29947f5d17a2d2": "All tasks",
+  "1f5a7d23dfaf831a": "Open task #{seq}: {title}",
+  "129bbda9858055b2": "Labels ({count})",
+  "0b960056e6a6f728": "Labels",
+  "9c11cb76d8f9bb8e": "Sort tasks",
+  "77c5bb244979862d": "Remove label {label}",
+  "fafeab30fa0605ea": "Clear labels",
+  "8819b7add3d6e5a9": "Open task #{seq}",
+  "0e436f09200c98c0": "Posts ({count})",
+  "337f2470ec8b9002": "Search #seq, tasks, label:name, workers, or posts…",
+  "78bcdfbd2f6d3dfc": "Filter labels",
+  "82f7e2ab1fdc2ae9": "Done",
+  "7eddbaac5fb6b91d": "Filter labels…",
+  "0b5da43b5a664624": "Result",
+  "d39b1cedfdaf91d8": [
+    "Showing ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tasks"
+  ],
+  "cdade0822e457602": [
+    "Showing ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " posts"
+  ],
+  "300244c3a2a5ba9d": [
+    "Related posts (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "No related posts yet. Reply below to link a note to this task.",
+  "4063df9e55861d5a": "No labels match.",
+  "e32dd50ba6387b09": "Priority",
+  "f44e052145a323e0": "Recently updated",
+  "6f0fe112f88ea467": "Newest (#seq)",
+  "7bb12573541a161c": "Oldest (#seq)"
 }

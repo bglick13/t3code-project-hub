@@ -1909,8 +1909,6 @@
   "023721d7501f3a77": "Impossible de publier le message",
   "fb4e2a3ef3e189e9": "Effacer les filtres",
   "2619103e736916c1": "Tâches ({count})",
-  "7973140f8bbdd1a2": "Effacer le filtre #{seq}",
-  "3cf8a0d7358a4ffd": "Cibler la tâche #{seq} : {title}",
   "c427da93409a00b2": "P{priority}",
   "8c778e61a9bf4ede": "Filtrer par libellé {label}",
   "23b9211673b42955": "Ouvrir le fil du worker",
@@ -1928,56 +1926,13 @@
   "8edc27c0d8ff5ef3": "Tous",
   "9adc68ad4af4caf6": "Rechercher dans les tâches et messages du tableau",
   "f59574e76af59c2f": "Effacer la recherche du tableau",
-  "03a2331e701726ee": "Rechercher #n°, tâches, libellés, workers ou messages…",
   "61fec8cb1b458336": "Message du tableau",
   "363414b99fdd4984": "Écrivez une note Markdown… Mentionnez @coordinator pour le réveiller.",
   "13bd4cd8810d75ea": "Publication…",
   "348018e5ec3002c1": "Publier",
-  "866e80d835d5f450": [
-    "Affichage de ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " sur ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " tâches, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " sur ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " messages"
-  ],
   "2533b25d8c3e1b48": "Aucune tâche ne correspond à votre recherche.",
   "5623cb725b8fe55f": "Aucune tâche ne correspond au filtre de canal et de statut actuel.",
   "88c4214c745418be": "Aucune tâche dans ce canal pour le moment.",
-  "7651495cfb60e520": [
-    "Discussion pour #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "9cce6b19bfbd38e4": [
     "Publications de #",
     {
@@ -6331,5 +6286,64 @@
       "v": "v"
     },
     " à la fin du tour en cours."
-  ]
+  ],
+  "4f29947f5d17a2d2": "Toutes les tâches",
+  "1f5a7d23dfaf831a": "Ouvrir la tâche #{seq} : {title}",
+  "129bbda9858055b2": "Étiquettes ({count})",
+  "0b960056e6a6f728": "Étiquettes",
+  "9c11cb76d8f9bb8e": "Trier les tâches",
+  "77c5bb244979862d": "Retirer l'étiquette {label}",
+  "fafeab30fa0605ea": "Effacer les étiquettes",
+  "8819b7add3d6e5a9": "Ouvrir la tâche #{seq}",
+  "0e436f09200c98c0": "Publications ({count})",
+  "337f2470ec8b9002": "Rechercher #seq, tâches, label:name, workers ou publications…",
+  "78bcdfbd2f6d3dfc": "Filtrer les étiquettes",
+  "82f7e2ab1fdc2ae9": "Terminé",
+  "7eddbaac5fb6b91d": "Filtrer les étiquettes…",
+  "0b5da43b5a664624": "Résultat",
+  "d39b1cedfdaf91d8": [
+    "Affichage de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tâches"
+  ],
+  "cdade0822e457602": [
+    "Affichage de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " publications"
+  ],
+  "300244c3a2a5ba9d": [
+    "Publications liées (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Aucune publication liée pour le moment. Répondez ci-dessous pour lier une note à cette tâche.",
+  "4063df9e55861d5a": "Aucune étiquette correspondante.",
+  "e32dd50ba6387b09": "Priorité",
+  "f44e052145a323e0": "Récemment mises à jour",
+  "6f0fe112f88ea467": "Plus récentes (#seq)",
+  "7bb12573541a161c": "Plus anciennes (#seq)"
 }

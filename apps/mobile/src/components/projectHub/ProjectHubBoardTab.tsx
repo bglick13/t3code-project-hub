@@ -1,7 +1,12 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { filterProjectHubBoard } from "@t3tools/client-runtime/project-hub-board-search";
+import {
+  countLinkedBoardPostsByTaskId,
+  filterBoardLabelFacets,
+  filterProjectHubBoard,
+  type ProjectBoardTaskSort,
+} from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   boardTaskDisplayStatus,
@@ -15,7 +20,7 @@ import {
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { Pressable, ScrollView, type TextInputInstance, View } from "react-native";
+import { Modal, Pressable, ScrollView, type TextInputInstance, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -32,19 +37,25 @@ import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
+import { Menu } from "../ui/Menu";
 import { SearchField } from "../ui/SearchField";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import {
   clearBoardFilters,
   clearBoardHighlight,
+  clearBoardLabelFilters,
   clearBoardTaskFocus,
   completeBoardPostResolution,
   dismissBoardPostNotice,
+  openBoardTaskDetail,
+  removeBoardLabelFilter,
   retryBoardPostResolution,
   selectBoardChannel,
   setBoardSearchQuery,
+  setBoardTaskSort,
+  setBoardView,
   toggleBoardLabelFilter,
-  toggleBoardTaskFocus,
   type ProjectHubBoardState,
 } from "./projectHubLayout";
 import {
@@ -63,17 +74,24 @@ import {
 } from "./projectHubRequestState";
 import {
   BOARD_POST_KINDS,
+  BOARD_TASK_SORT_OPTIONS,
   BOARD_TASK_STATUS_FILTERS,
   boardPostKindLabel,
+  boardTaskSortLabel,
   extractMentions,
   formatHubTimestamp,
   taskStatusTone,
 } from "./projectHubUtils";
 
 type BoardFeedItem =
-  | { readonly key: "tasks-header"; readonly kind: "tasks-header" }
+  | { readonly key: "tasks-controls"; readonly kind: "tasks-controls" }
   | { readonly key: "tasks-empty"; readonly kind: "tasks-empty" }
   | { readonly key: string; readonly kind: "task"; readonly task: ProjectBoardTask }
+  | {
+      readonly key: "task-detail-card";
+      readonly kind: "task-detail-card";
+      readonly task: ProjectBoardTask;
+    }
   | { readonly key: "posts-header"; readonly kind: "posts-header" }
   | { readonly key: "posts-empty"; readonly kind: "posts-empty" }
   | { readonly key: string; readonly kind: "post"; readonly post: ProjectBoardPost };
@@ -93,10 +111,12 @@ export function ProjectHubBoardTab(props: {
   const insets = useSafeAreaInsets();
   const { environmentId, projectId, snapshot, boardState, onBoardStateChange } = props;
   const {
+    boardView,
     selectedChannelId,
     statusFilter,
     searchQuery,
-    labelFilter,
+    selectedLabels,
+    sortBy,
     focusedTaskId,
     highlightedPostId,
     highlightNonce,
@@ -109,11 +129,14 @@ export function ProjectHubBoardTab(props: {
 
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
+  const [labelPickerOpen, setLabelPickerOpen] = useState(false);
+  const [labelPickerQuery, setLabelPickerQuery] = useState("");
 
   const [scopedFetchNonce, setScopedFetchNonce] = useState(0);
   const [scopedState, setScopedState] = useState<ScopedBoardHistoryState | null>(null);
 
   const searchInputRef = useRef<TextInputInstance>(null);
+  const labelSearchInputRef = useRef<TextInputInstance>(null);
   const listRef = useRef<LegendListRef>(null);
   const scrolledPostRef = useRef<{
     readonly postId: string;
@@ -169,9 +192,11 @@ export function ProjectHubBoardTab(props: {
       ? snapshot.tasks
       : snapshot.tasks.filter((task) => task.channelId === activeChannel.id);
 
-  const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
-  const scopedChannelId = focusedTask ? null : (activeChannel?.id ?? null);
+  const focusedTask =
+    boardView === "tasks" && focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
   const scopedTaskId = focusedTask?.id ?? null;
+  const scopedChannelId =
+    scopedTaskId !== null ? null : boardView === "posts" ? (activeChannel?.id ?? null) : null;
   const scopedScopeKey = buildScopedBoardHistoryScopeKey({
     environmentId,
     projectId,
@@ -360,52 +385,91 @@ export function ProjectHubBoardTab(props: {
   const missingPostNotice =
     highlightedPostId !== null && pendingPostResolutionId === null ? postLookupNotice : null;
 
-  const scopedBoardPosts = resolveScopedBoardPosts({
+  const channelScopedPosts = resolveScopedBoardPosts({
     snapshotPosts: snapshot.recentPosts,
-    scopedPosts,
-    pinnedPost: pinnedResolvedPost,
+    scopedPosts: boardView === "posts" ? scopedPosts : null,
+    pinnedPost: boardView === "posts" ? pinnedResolvedPost : null,
     channelId: activeChannel?.id ?? null,
-    taskId: focusedTask?.id ?? null,
+    taskId: null,
   });
+
+  const taskDetailPosts =
+    focusedTask !== null
+      ? resolveScopedBoardPosts({
+          snapshotPosts: snapshot.recentPosts,
+          scopedPosts,
+          pinnedPost: pinnedResolvedPost,
+          channelId: null,
+          taskId: focusedTask.id,
+          taskSeq: focusedTask.seq,
+        })
+      : [];
+
+  const linkedPostCountByTaskId = countLinkedBoardPostsByTaskId(channelTasks, snapshot.recentPosts);
 
   const boardFilter = filterProjectHubBoard({
     tasks: channelTasks,
     allTasks: snapshot.tasks,
-    posts: scopedBoardPosts,
+    posts: channelScopedPosts,
     query: searchQuery,
     statusFilter,
-    labelFilter,
+    selectedLabels,
+    sortBy,
     workerThreadTitles,
   });
 
   const filteredTasks = boardFilter.tasks;
   const filteredPosts = boardFilter.posts;
-  const labelOptions =
-    boardFilter.normalizedLabelFilter !== null &&
-    !boardFilter.availableLabels.some(
-      (label) => label.toLowerCase() === boardFilter.normalizedLabelFilter!.toLowerCase(),
-    )
-      ? [boardFilter.normalizedLabelFilter, ...boardFilter.availableLabels]
-      : boardFilter.availableLabels;
-
-  const feedItems: BoardFeedItem[] = [
-    { key: "tasks-header", kind: "tasks-header" },
-    ...(filteredTasks.length === 0
-      ? [{ key: "tasks-empty", kind: "tasks-empty" } as const]
-      : filteredTasks.map((task) => ({
-          key: `task:${task.id}`,
-          kind: "task" as const,
-          task,
-        }))),
-    { key: "posts-header", kind: "posts-header" },
-    ...(filteredPosts.length === 0
-      ? [{ key: "posts-empty", kind: "posts-empty" } as const]
-      : filteredPosts.map((post) => ({
-          key: `post:${post.id}`,
-          kind: "post" as const,
-          post,
-        }))),
+  const selectedLabelsLower = new Set(
+    boardFilter.selectedLabels.map((label) => label.toLowerCase()),
+  );
+  const labelFacets = [
+    ...boardFilter.availableLabelFacets,
+    ...boardFilter.selectedLabels
+      .filter(
+        (selected) =>
+          !boardFilter.availableLabelFacets.some(
+            (facet) => facet.label.toLowerCase() === selected.toLowerCase(),
+          ),
+      )
+      .map((label) => ({ label, count: 0 })),
   ];
+  const visibleLabelFacets = filterBoardLabelFacets(labelFacets, labelPickerQuery);
+
+  const feedItems: BoardFeedItem[] =
+    boardView === "posts"
+      ? [
+          { key: "posts-header", kind: "posts-header" },
+          ...(filteredPosts.length === 0
+            ? [{ key: "posts-empty", kind: "posts-empty" } as const]
+            : filteredPosts.map((post) => ({
+                key: `post:${post.id}`,
+                kind: "post" as const,
+                post,
+              }))),
+        ]
+      : focusedTask !== null
+        ? [
+            { key: "task-detail-card", kind: "task-detail-card", task: focusedTask },
+            { key: "posts-header", kind: "posts-header" },
+            ...(taskDetailPosts.length === 0
+              ? [{ key: "posts-empty", kind: "posts-empty" } as const]
+              : taskDetailPosts.map((post) => ({
+                  key: `post:${post.id}`,
+                  kind: "post" as const,
+                  post,
+                }))),
+          ]
+        : [
+            { key: "tasks-controls", kind: "tasks-controls" },
+            ...(filteredTasks.length === 0
+              ? [{ key: "tasks-empty", kind: "tasks-empty" } as const]
+              : filteredTasks.map((task) => ({
+                  key: `task:${task.id}`,
+                  kind: "task" as const,
+                  task,
+                }))),
+          ];
 
   const highlightedIndex =
     highlightedPostId !== null
@@ -523,11 +587,331 @@ export function ProjectHubBoardTab(props: {
     }
   };
 
+  const showComposer = canPost && (boardView === "posts" || focusedTask !== null);
+
+  const renderTaskCardContent = (task: ProjectBoardTask, inDetail: boolean) => {
+    const isBusy = busyTaskId === task.id;
+    const isTerminal =
+      task.status === "completed" || task.status === "failed" || task.status === "canceled";
+    const canCompleteOrFail = canOperateTasks && !isTerminal;
+    const inReview = task.review !== undefined;
+    const canRelease = canOperateTasks && task.status === "claimed" && !inReview;
+    const canCancel = canUpdateTasks && !isTerminal;
+    const canReopen = canUpdateTasks && (isTerminal || inReview);
+    const linkedCount = linkedPostCountByTaskId.get(task.id) ?? 0;
+
+    return (
+      <View
+        className={
+          inDetail
+            ? "gap-2.5 rounded-2xl border border-primary bg-card p-3.5"
+            : "gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5"
+        }
+      >
+        {inDetail ? (
+          <View className="flex-row items-center justify-between gap-2">
+            <Chip
+              label={gt("All tasks")}
+              icon="chevron.left"
+              size="small"
+              onPress={() => onBoardStateChange(clearBoardTaskFocus)}
+            />
+            <View className="flex-row items-center gap-1.5">
+              <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
+                #{task.seq}
+              </Text>
+              <StatusPill
+                {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
+                size="compact"
+              />
+              {task.priority > 0 ? (
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {gt("P{priority}", { priority: task.priority })}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+
+        {inDetail ? (
+          <Text textRole="body" className="font-t3-semibold text-foreground">
+            {task.title}
+          </Text>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Open task #{seq}: {title}", {
+              seq: task.seq,
+              title: task.title,
+            })}
+            onPress={() => onBoardStateChange((prev) => openBoardTaskDetail(prev, task.id))}
+            className="gap-1.5"
+          >
+            <View className="flex-row flex-wrap items-center justify-between gap-1.5">
+              <View className="flex-row flex-wrap items-center gap-1.5">
+                <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
+                  #{task.seq}
+                </Text>
+                <StatusPill
+                  {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
+                  size="compact"
+                />
+                {task.priority > 0 ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                      {gt("P{priority}", { priority: task.priority })}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              {linkedCount > 0 ? (
+                <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
+                  <SymbolView
+                    name="bubble.left"
+                    size={11}
+                    tintColorClassName="accent-foreground-muted"
+                  />
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {linkedCount}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              {task.title}
+            </Text>
+          </Pressable>
+        )}
+
+        {task.description.trim().length > 0 ? (
+          <ProjectHubMarkdown
+            environmentId={environmentId}
+            markdown={task.description}
+            compact
+            onOpenThreadLink={props.onSelectThread}
+          />
+        ) : null}
+
+        {inDetail && task.resultSummary && task.resultSummary.trim().length > 0 ? (
+          <View className="gap-1 rounded-xl bg-subtle p-2.5">
+            <Text textRole="caption" className="font-t3-semibold text-foreground">
+              <T>Result</T>
+            </Text>
+            <ProjectHubMarkdown
+              environmentId={environmentId}
+              markdown={task.resultSummary}
+              compact
+              onOpenThreadLink={props.onSelectThread}
+            />
+          </View>
+        ) : null}
+
+        {task.labels.length > 0 || task.dependsOn.length > 0 ? (
+          <View className="flex-row flex-wrap gap-1.5">
+            {task.dependsOn.map((depId) => {
+              const depTask = taskById.get(depId);
+              const depLabel = depTask
+                ? `#${depTask.seq} (${taskStatusTone(boardTaskDisplayStatus(depTask), resolveMessage).label})`
+                : depId.slice(0, 8);
+              return (
+                <View
+                  key={depId}
+                  className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
+                >
+                  <SymbolView name="link" size={11} tintColorClassName="accent-foreground-muted" />
+                  <Text textRole="micro" className="text-foreground-muted">
+                    {depLabel}
+                  </Text>
+                </View>
+              );
+            })}
+            {task.labels.map((label) => {
+              const isSelectedLabel = selectedLabelsLower.has(label.toLowerCase());
+              return (
+                <Pressable
+                  key={label}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelectedLabel }}
+                  accessibilityLabel={gt("Filter by label {label}", { label })}
+                  onPress={() => onBoardStateChange((prev) => toggleBoardLabelFilter(prev, label))}
+                  className={
+                    isSelectedLabel
+                      ? "flex-row items-center gap-1 rounded-full bg-primary px-2 py-0.5"
+                      : "flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
+                  }
+                >
+                  <SymbolView
+                    name="tag"
+                    size={11}
+                    tintColorClassName={
+                      isSelectedLabel ? "accent-primary-foreground" : "accent-foreground-muted"
+                    }
+                  />
+                  <Text
+                    textRole="micro"
+                    className={
+                      isSelectedLabel ? "text-primary-foreground" : "text-foreground-muted"
+                    }
+                  >
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : null}
+
+        <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+          {task.claimedByThreadId ? (
+            <Chip
+              label={workerThreadTitles.get(task.claimedByThreadId) ?? gt("Open worker thread")}
+              icon="robot"
+              size="small"
+              selected
+              onPress={() => props.onSelectThread(task.claimedByThreadId!)}
+            />
+          ) : null}
+          {task.resultArtifactIds.map((artifactId) => (
+            <Chip
+              key={artifactId}
+              label={gt("Artifact")}
+              icon="cube"
+              size="small"
+              onPress={() => props.onOpenArtifact(artifactId)}
+            />
+          ))}
+          {canCompleteOrFail ? (
+            <>
+              <Chip
+                label={inReview ? gt("Mark landed") : gt("Complete")}
+                icon={inReview ? PullRequestGlyph.merged : "checkmark.circle"}
+                size="small"
+                disabled={isBusy}
+                onPress={() => void handleTaskAction(task, "complete")}
+              />
+              <Chip
+                label={gt("Fail")}
+                icon="xmark.circle.fill"
+                size="small"
+                disabled={isBusy}
+                onPress={() => void handleTaskAction(task, "fail")}
+              />
+            </>
+          ) : null}
+          {canRelease ? (
+            <Chip
+              label={gt("Release")}
+              icon="arrow.uturn.backward"
+              size="small"
+              disabled={isBusy}
+              onPress={() => void handleTaskAction(task, "release")}
+            />
+          ) : null}
+          {canCancel ? (
+            <Chip
+              label={gt("Cancel", { $context: "cancel board task" })}
+              icon="xmark"
+              size="small"
+              disabled={isBusy}
+              onPress={() => void handleTaskAction(task, "cancel")}
+            />
+          ) : null}
+          {canReopen ? (
+            <Chip
+              label={gt("Reopen", { $context: "reopen board task" })}
+              icon="arrow.uturn.backward"
+              size="small"
+              disabled={isBusy}
+              onPress={() => void handleTaskAction(task, "reopen")}
+            />
+          ) : null}
+        </View>
+      </View>
+    );
+  };
+
   const renderFeedItem = ({ item }: { readonly item: BoardFeedItem }) => {
     switch (item.kind) {
-      case "tasks-header":
+      case "tasks-controls":
         return (
           <View className="gap-2.5 pt-1">
+            <View className="flex-row flex-wrap items-center gap-1.5">
+              {labelFacets.length > 0 ? (
+                <Chip
+                  label={
+                    boardFilter.selectedLabels.length > 0
+                      ? gt("Labels ({count})", { count: boardFilter.selectedLabels.length })
+                      : gt("Labels", { $context: "board label filter trigger" })
+                  }
+                  icon="tag"
+                  trailingIcon="chevron.down"
+                  size="small"
+                  selected={boardFilter.selectedLabels.length > 0}
+                  onPress={() => setLabelPickerOpen(true)}
+                />
+              ) : null}
+
+              <Menu
+                title={gt("Sort tasks")}
+                actions={BOARD_TASK_SORT_OPTIONS.map((option) => ({
+                  id: option.value,
+                  title: resolveMessage(option.label),
+                  state: sortBy === option.value ? ("on" as const) : ("off" as const),
+                }))}
+                onPressAction={({ nativeEvent }) => {
+                  const nextSort = nativeEvent.event as ProjectBoardTaskSort;
+                  onBoardStateChange((prev) => setBoardTaskSort(prev, nextSort));
+                }}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt("Sort tasks")}
+                  hitSlop={6}
+                >
+                  <Chip
+                    label={boardTaskSortLabel(sortBy, resolveMessage)}
+                    icon="line.3.horizontal.decrease"
+                    trailingIcon="chevron.down"
+                    size="small"
+                  />
+                </Pressable>
+              </Menu>
+            </View>
+
+            {boardFilter.selectedLabels.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="gap-1.5"
+              >
+                {boardFilter.selectedLabels.map((label) => (
+                  <Chip
+                    key={label}
+                    label={label}
+                    icon="tag"
+                    trailingIcon="xmark"
+                    size="small"
+                    selected
+                    accessibilityLabel={gt("Remove label {label}", { label })}
+                    onPress={() =>
+                      onBoardStateChange((prev) => removeBoardLabelFilter(prev, label))
+                    }
+                  />
+                ))}
+                {boardFilter.selectedLabels.length > 1 ? (
+                  <Chip
+                    label={gt("Clear labels")}
+                    icon="xmark"
+                    size="small"
+                    onPress={() => onBoardStateChange(clearBoardLabelFilters)}
+                  />
+                ) : null}
+              </ScrollView>
+            ) : null}
+
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -546,40 +930,12 @@ export function ProjectHubBoardTab(props: {
               ))}
             </ScrollView>
 
-            {labelOptions.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerClassName="gap-1.5"
-              >
-                {labelOptions.map((label) => {
-                  const isSelected =
-                    boardFilter.normalizedLabelFilter !== null &&
-                    boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
-                  return (
-                    <Chip
-                      key={label}
-                      label={label}
-                      icon="tag"
-                      size="small"
-                      selected={isSelected}
-                      onPress={() =>
-                        onBoardStateChange((prev) => toggleBoardLabelFilter(prev, label))
-                      }
-                    />
-                  );
-                })}
-              </ScrollView>
-            ) : null}
-
             {boardFilter.hasActiveFilters ? (
               <View className="flex-row flex-wrap items-center justify-between gap-2">
                 <Text textRole="caption" className="text-foreground-muted">
                   <T>
                     Showing <Var>{boardFilter.matchedTaskCount}</Var> of{" "}
-                    <Var>{boardFilter.totalTaskCount}</Var> tasks,{" "}
-                    <Var>{boardFilter.matchedPostCount}</Var> of{" "}
-                    <Var>{boardFilter.totalPostCount}</Var> posts
+                    <Var>{boardFilter.totalTaskCount}</Var> tasks
                   </T>
                 </Text>
                 <Chip
@@ -590,20 +946,6 @@ export function ProjectHubBoardTab(props: {
                 />
               </View>
             ) : null}
-
-            <View className="flex-row items-center justify-between">
-              <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                {gt("Tasks ({count})", { count: filteredTasks.length })}
-              </Text>
-              {focusedTask ? (
-                <Chip
-                  label={gt("Clear #{seq} filter", { seq: focusedTask.seq })}
-                  icon="xmark"
-                  size="small"
-                  onPress={() => onBoardStateChange(clearBoardTaskFocus)}
-                />
-              ) : null}
-            </View>
           </View>
         );
 
@@ -630,214 +972,46 @@ export function ProjectHubBoardTab(props: {
           </View>
         );
 
-      case "task": {
-        const { task } = item;
-        const isFocused = focusedTaskId === task.id;
-        const isBusy = busyTaskId === task.id;
-        const isTerminal =
-          task.status === "completed" || task.status === "failed" || task.status === "canceled";
-        const canCompleteOrFail = canOperateTasks && !isTerminal;
-        const inReview = task.review !== undefined;
-        const canRelease = canOperateTasks && task.status === "claimed" && !inReview;
-        const canCancel = canUpdateTasks && !isTerminal;
-        const canReopen = canUpdateTasks && (isTerminal || inReview);
+      case "task":
+        return renderTaskCardContent(item.task, false);
 
+      case "task-detail-card":
+        return renderTaskCardContent(item.task, true);
+
+      case "posts-header": {
+        const postCount = focusedTask !== null ? taskDetailPosts.length : filteredPosts.length;
         return (
-          <View
-            className={
-              isFocused
-                ? "gap-2.5 rounded-2xl border border-primary bg-card p-3.5"
-                : "gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5"
-            }
-          >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Focus task #{seq}: {title}", {
-                seq: task.seq,
-                title: task.title,
-              })}
-              onPress={() => onBoardStateChange((prev) => toggleBoardTaskFocus(prev, task.id))}
-              className="gap-1.5"
-            >
-              <View className="flex-row flex-wrap items-center gap-1.5">
-                <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
-                  #{task.seq}
+          <View className="gap-2 pt-1">
+            {boardView === "posts" && boardFilter.hasActiveFilters ? (
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
+                <Text textRole="caption" className="text-foreground-muted">
+                  <T>
+                    Showing <Var>{boardFilter.matchedPostCount}</Var> of{" "}
+                    <Var>{boardFilter.totalPostCount}</Var> posts
+                  </T>
                 </Text>
-                <StatusPill
-                  {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
-                  size="compact"
-                />
-                {task.priority > 0 ? (
-                  <View className="rounded-full bg-subtle px-2 py-0.5">
-                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                      {gt("P{priority}", { priority: task.priority })}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-
-              <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                {task.title}
-              </Text>
-            </Pressable>
-
-            {task.description.trim().length > 0 ? (
-              <ProjectHubMarkdown
-                environmentId={environmentId}
-                markdown={task.description}
-                compact
-                onOpenThreadLink={props.onSelectThread}
-              />
-            ) : null}
-
-            {task.labels.length > 0 || task.dependsOn.length > 0 ? (
-              <View className="flex-row flex-wrap gap-1.5">
-                {task.dependsOn.map((depId) => {
-                  const depTask = taskById.get(depId);
-                  const depLabel = depTask
-                    ? `#${depTask.seq} (${taskStatusTone(boardTaskDisplayStatus(depTask), resolveMessage).label})`
-                    : depId.slice(0, 8);
-                  return (
-                    <View
-                      key={depId}
-                      className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
-                    >
-                      <SymbolView
-                        name="link"
-                        size={11}
-                        tintColorClassName="accent-foreground-muted"
-                      />
-                      <Text textRole="micro" className="text-foreground-muted">
-                        {depLabel}
-                      </Text>
-                    </View>
-                  );
-                })}
-                {task.labels.map((label) => {
-                  const isSelectedLabel =
-                    boardFilter.normalizedLabelFilter !== null &&
-                    boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
-                  return (
-                    <Pressable
-                      key={label}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: isSelectedLabel }}
-                      accessibilityLabel={gt("Filter by label {label}", { label })}
-                      onPress={() =>
-                        onBoardStateChange((prev) => toggleBoardLabelFilter(prev, label))
-                      }
-                      className={
-                        isSelectedLabel
-                          ? "flex-row items-center gap-1 rounded-full bg-primary px-2 py-0.5"
-                          : "flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
-                      }
-                    >
-                      <SymbolView
-                        name="tag"
-                        size={11}
-                        tintColorClassName={
-                          isSelectedLabel ? "accent-primary-foreground" : "accent-foreground-muted"
-                        }
-                      />
-                      <Text
-                        textRole="micro"
-                        className={
-                          isSelectedLabel ? "text-primary-foreground" : "text-foreground-muted"
-                        }
-                      >
-                        {label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            ) : null}
-
-            <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
-              {task.claimedByThreadId ? (
                 <Chip
-                  label={workerThreadTitles.get(task.claimedByThreadId) ?? gt("Open worker thread")}
-                  icon="robot"
-                  size="small"
-                  selected
-                  onPress={() => props.onSelectThread(task.claimedByThreadId!)}
-                />
-              ) : null}
-              {task.resultArtifactIds.map((artifactId) => (
-                <Chip
-                  key={artifactId}
-                  label={gt("Artifact")}
-                  icon="cube"
-                  size="small"
-                  onPress={() => props.onOpenArtifact(artifactId)}
-                />
-              ))}
-              {canCompleteOrFail ? (
-                <>
-                  <Chip
-                    label={inReview ? gt("Mark landed") : gt("Complete")}
-                    icon={inReview ? PullRequestGlyph.merged : "checkmark.circle"}
-                    size="small"
-                    disabled={isBusy}
-                    onPress={() => void handleTaskAction(task, "complete")}
-                  />
-                  <Chip
-                    label={gt("Fail")}
-                    icon="xmark.circle.fill"
-                    size="small"
-                    disabled={isBusy}
-                    onPress={() => void handleTaskAction(task, "fail")}
-                  />
-                </>
-              ) : null}
-              {canRelease ? (
-                <Chip
-                  label={gt("Release")}
-                  icon="arrow.uturn.backward"
-                  size="small"
-                  disabled={isBusy}
-                  onPress={() => void handleTaskAction(task, "release")}
-                />
-              ) : null}
-              {canCancel ? (
-                <Chip
-                  label={gt("Cancel", { $context: "cancel board task" })}
+                  label={gt("Clear filters")}
                   icon="xmark"
                   size="small"
-                  disabled={isBusy}
-                  onPress={() => void handleTaskAction(task, "cancel")}
+                  onPress={() => onBoardStateChange(clearBoardFilters)}
                 />
-              ) : null}
-              {canReopen ? (
-                <Chip
-                  label={gt("Reopen", { $context: "reopen board task" })}
-                  icon="arrow.uturn.backward"
-                  size="small"
-                  disabled={isBusy}
-                  onPress={() => void handleTaskAction(task, "reopen")}
-                />
-              ) : null}
-            </View>
-          </View>
-        );
-      }
+              </View>
+            ) : null}
 
-      case "posts-header":
-        return (
-          <View className="gap-2 pt-2">
             <View className="flex-row items-center justify-between gap-2">
               <Text textRole="footnote" className="font-t3-semibold text-foreground">
                 {focusedTask ? (
                   <T>
-                    Discussion for #<Var>{focusedTask.seq}</Var> (<Var>{filteredPosts.length}</Var>)
+                    Related posts (<Var>{postCount}</Var>)
                   </T>
                 ) : activeChannel ? (
                   <T>
-                    #<Var>{activeChannel.name}</Var> posts (<Var>{filteredPosts.length}</Var>)
+                    #<Var>{activeChannel.name}</Var> posts (<Var>{postCount}</Var>)
                   </T>
                 ) : (
                   <T>
-                    Recent posts (<Var>{filteredPosts.length}</Var>)
+                    Recent posts (<Var>{postCount}</Var>)
                   </T>
                 )}
               </Text>
@@ -898,18 +1072,21 @@ export function ProjectHubBoardTab(props: {
             ) : null}
           </View>
         );
+      }
 
       case "posts-empty":
         return (
           <View className="items-start gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
             <Text textRole="footnote" className="text-foreground-muted">
-              {boardFilter.hasSearchQuery ? (
+              {focusedTask !== null ? (
+                <T>No related posts yet. Reply below to link a note to this task.</T>
+              ) : boardFilter.hasSearchQuery ? (
                 <T>No posts match your search.</T>
               ) : (
                 <T>No posts here yet. Mention @coordinator below to wake the coordinator.</T>
               )}
             </Text>
-            {boardFilter.hasSearchQuery ? (
+            {focusedTask === null && boardFilter.hasSearchQuery ? (
               <Chip
                 label={gt("Clear filters")}
                 icon="xmark"
@@ -923,6 +1100,7 @@ export function ProjectHubBoardTab(props: {
       case "post": {
         const { post } = item;
         const postChannel = channelById.get(post.channelId);
+        const postTask = post.taskId ? taskById.get(post.taskId) : null;
         const isHighlighted = highlightedPostId === post.id;
         return (
           <View
@@ -942,10 +1120,20 @@ export function ProjectHubBoardTab(props: {
                     {boardPostKindLabel(post.kind, resolveMessage)}
                   </Text>
                 </View>
-                {postChannel && !activeChannel ? (
+                {postChannel && (!activeChannel || focusedTask !== null) ? (
                   <Text textRole="caption" className="text-foreground-muted">
                     #{postChannel.name}
                   </Text>
+                ) : null}
+                {postTask && focusedTask === null ? (
+                  <Chip
+                    label={`#${postTask.seq}`}
+                    size="small"
+                    accessibilityLabel={gt("Open task #{seq}", { seq: postTask.seq })}
+                    onPress={() =>
+                      onBoardStateChange((prev) => openBoardTaskDetail(prev, postTask.id))
+                    }
+                  />
                 ) : null}
               </View>
               <Text textRole="caption" className="text-foreground-muted">
@@ -1011,13 +1199,33 @@ export function ProjectHubBoardTab(props: {
             />
           ))}
         </ScrollView>
+
+        <View className="px-4">
+          <SegmentedControl
+            size="compact"
+            role="tab"
+            selected={boardView}
+            onSelect={(nextView) => onBoardStateChange((prev) => setBoardView(prev, nextView))}
+            options={[
+              {
+                value: "tasks",
+                label: gt("Tasks ({count})", { count: boardFilter.matchedTaskCount }),
+              },
+              {
+                value: "posts",
+                label: gt("Posts ({count})", { count: boardFilter.matchedPostCount }),
+              },
+            ]}
+          />
+        </View>
+
         <View className="flex-row items-center px-4">
           <SearchField
             inputRef={searchInputRef}
             autoFocus={false}
             accessibilityLabel={gt("Search board tasks and posts")}
             clearAccessibilityLabel={gt("Clear board search")}
-            placeholder={gt("Search #seq, tasks, labels, workers, or posts…")}
+            placeholder={gt("Search #seq, tasks, label:name, workers, or posts…")}
             value={searchQuery}
             onChangeText={(value) => onBoardStateChange((prev) => setBoardSearchQuery(prev, value))}
           />
@@ -1028,7 +1236,7 @@ export function ProjectHubBoardTab(props: {
         ref={listRef}
         className="flex-1"
         data={feedItems}
-        extraData={`${snapshot.revision}:${statusFilter}:${searchQuery}:${labelFilter ?? ""}:${boardFilter.matchedTaskCount}:${boardFilter.matchedPostCount}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
+        extraData={`${snapshot.revision}:${boardView}:${sortBy}:${statusFilter}:${searchQuery}:${selectedLabels.join(",")}:${boardFilter.matchedTaskCount}:${boardFilter.matchedPostCount}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
         keyExtractor={(item) => item.key}
         renderItem={renderFeedItem}
         renderScrollComponent={NativeScrollView}
@@ -1038,11 +1246,11 @@ export function ProjectHubBoardTab(props: {
           gap: 10,
           paddingHorizontal: 16,
           paddingTop: 12,
-          paddingBottom: canPost ? 16 : Math.max(24, insets.bottom + 12),
+          paddingBottom: showComposer ? 16 : Math.max(24, insets.bottom + 12),
         }}
       />
 
-      {canPost ? (
+      {showComposer ? (
         <View
           className="gap-2 border-t border-border-subtle bg-card px-4 pt-2.5"
           style={{ paddingBottom: Math.max(12, insets.bottom) }}
@@ -1111,6 +1319,123 @@ export function ProjectHubBoardTab(props: {
           </View>
         </View>
       ) : null}
+
+      <Modal
+        visible={labelPickerOpen}
+        animationType="slide"
+        presentationStyle="pageSheet"
+        onRequestClose={() => {
+          setLabelPickerOpen(false);
+          setLabelPickerQuery("");
+        }}
+      >
+        <View
+          className="flex-1 bg-screen"
+          style={{
+            paddingTop: Math.max(16, insets.top),
+            paddingBottom: Math.max(16, insets.bottom),
+          }}
+        >
+          <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 pb-3">
+            <Text textRole="headline" className="font-t3-semibold text-foreground">
+              {gt("Filter labels")}
+            </Text>
+            <View className="flex-row items-center gap-2">
+              {boardFilter.selectedLabels.length > 0 ? (
+                <Chip
+                  label={gt("Clear")}
+                  size="small"
+                  onPress={() => onBoardStateChange(clearBoardLabelFilters)}
+                />
+              ) : null}
+              <Button
+                label={gt("Done", { $context: "close label picker" })}
+                size="compact"
+                tone="primary"
+                onPress={() => {
+                  setLabelPickerOpen(false);
+                  setLabelPickerQuery("");
+                }}
+              />
+            </View>
+          </View>
+
+          <View className="px-4 py-3">
+            <SearchField
+              inputRef={labelSearchInputRef}
+              autoFocus={false}
+              accessibilityLabel={gt("Filter labels")}
+              clearAccessibilityLabel={gt("Clear label search")}
+              placeholder={gt("Filter labels…")}
+              value={labelPickerQuery}
+              onChangeText={setLabelPickerQuery}
+            />
+          </View>
+
+          <ScrollView
+            className="flex-1"
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="gap-1 px-4 pb-6"
+          >
+            {visibleLabelFacets.length === 0 ? (
+              <View className="items-center py-8">
+                <Text textRole="footnote" className="text-foreground-muted">
+                  <T>No labels match.</T>
+                </Text>
+              </View>
+            ) : (
+              visibleLabelFacets.map((facet) => {
+                const isSelected = selectedLabelsLower.has(facet.label.toLowerCase());
+                return (
+                  <Pressable
+                    key={facet.label}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: isSelected }}
+                    accessibilityLabel={gt("{label} ({count})", {
+                      label: facet.label,
+                      count: facet.count,
+                    })}
+                    onPress={() =>
+                      onBoardStateChange((prev) => toggleBoardLabelFilter(prev, facet.label))
+                    }
+                    className={
+                      isSelected
+                        ? "flex-row items-center justify-between gap-3 rounded-xl border border-primary bg-card px-3.5 py-2.5"
+                        : "flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-card px-3.5 py-2.5"
+                    }
+                  >
+                    <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                      <SymbolView
+                        name={isSelected ? "checkmark" : "tag"}
+                        size={14}
+                        tintColorClassName={
+                          isSelected ? "accent-primary" : "accent-foreground-muted"
+                        }
+                      />
+                      <Text
+                        textRole="footnote"
+                        numberOfLines={1}
+                        className={
+                          isSelected
+                            ? "min-w-0 flex-1 font-t3-semibold text-foreground"
+                            : "min-w-0 flex-1 text-foreground"
+                        }
+                      >
+                        {facet.label}
+                      </Text>
+                    </View>
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                        {facet.count}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })
+            )}
+          </ScrollView>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }

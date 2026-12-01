@@ -1909,8 +1909,6 @@
   "023721d7501f3a77": "Nachricht konnte nicht gepostet werden",
   "fb4e2a3ef3e189e9": "Filter zurücksetzen",
   "2619103e736916c1": "Aufgaben ({count})",
-  "7973140f8bbdd1a2": "Filter für #{seq} löschen",
-  "3cf8a0d7358a4ffd": "Aufgabe #{seq} fokussieren: {title}",
   "c427da93409a00b2": "P{priority}",
   "8c778e61a9bf4ede": "Nach Label {label} filtern",
   "23b9211673b42955": "Worker-Thread öffnen",
@@ -1928,55 +1926,13 @@
   "8edc27c0d8ff5ef3": "Alle",
   "9adc68ad4af4caf6": "Board-Aufgaben und -Beiträge durchsuchen",
   "f59574e76af59c2f": "Board-Suche leeren",
-  "03a2331e701726ee": "Nach #Nr., Aufgaben, Labels, Workern oder Beiträgen suchen…",
   "61fec8cb1b458336": "Board-Beitrag",
   "363414b99fdd4984": "Markdown-Notiz schreiben… Erwähne @coordinator zum Aufwecken.",
   "13bd4cd8810d75ea": "Wird gepostet…",
   "348018e5ec3002c1": "Posten",
-  "866e80d835d5f450": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " Aufgaben, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " Beiträgen angezeigt"
-  ],
   "2533b25d8c3e1b48": "Keine Aufgaben entsprechen Ihrer Suche.",
   "5623cb725b8fe55f": "Keine Aufgaben entsprechen dem aktuellen Kanal- und Statusfilter.",
   "88c4214c745418be": "Noch keine Aufgaben in diesem Kanal.",
-  "7651495cfb60e520": [
-    "Diskussion zu #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "9cce6b19bfbd38e4": [
     "Beiträge in #",
     {
@@ -6339,5 +6295,64 @@
       "v": "v"
     },
     " nach Abschluss des aktuellen Zugs."
-  ]
+  ],
+  "4f29947f5d17a2d2": "Alle Aufgaben",
+  "1f5a7d23dfaf831a": "Aufgabe #{seq} öffnen: {title}",
+  "129bbda9858055b2": "Labels ({count})",
+  "0b960056e6a6f728": "Labels",
+  "9c11cb76d8f9bb8e": "Aufgaben sortieren",
+  "77c5bb244979862d": "Label {label} entfernen",
+  "fafeab30fa0605ea": "Labels zurücksetzen",
+  "8819b7add3d6e5a9": "Aufgabe #{seq} öffnen",
+  "0e436f09200c98c0": "Beiträge ({count})",
+  "337f2470ec8b9002": "#seq, Aufgaben, label:name, Worker oder Beiträge suchen…",
+  "78bcdfbd2f6d3dfc": "Labels filtern",
+  "82f7e2ab1fdc2ae9": "Fertig",
+  "7eddbaac5fb6b91d": "Labels filtern…",
+  "0b5da43b5a664624": "Ergebnis",
+  "d39b1cedfdaf91d8": [
+    "Angezeigt: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Aufgaben"
+  ],
+  "cdade0822e457602": [
+    "Angezeigt: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Beiträgen"
+  ],
+  "300244c3a2a5ba9d": [
+    "Zugehörige Beiträge (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Noch keine zugehörigen Beiträge. Antworte unten, um eine Notiz mit dieser Aufgabe zu verknüpfen.",
+  "4063df9e55861d5a": "Keine passenden Labels.",
+  "e32dd50ba6387b09": "Priorität",
+  "f44e052145a323e0": "Zuletzt aktualisiert",
+  "6f0fe112f88ea467": "Neueste (#seq)",
+  "7bb12573541a161c": "Älteste (#seq)"
 }

@@ -1,3 +1,8 @@
+import {
+  removeBoardSelectedLabel,
+  toggleBoardSelectedLabel,
+  type ProjectBoardTaskSort,
+} from "@t3tools/client-runtime/project-hub-board-search";
 import type {
   ProjectBoardPost,
   ProjectBoardPostKind,
@@ -10,6 +15,7 @@ import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 export type ProjectHubMobileTab = "overview" | "board" | "memory" | "artifacts";
 export type ProjectHubCompactPane = "thread" | "hub";
 export type ProjectHubLayoutMode = "compact" | "split";
+export type ProjectHubBoardView = "tasks" | "posts";
 export type ProjectHubBoardStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 export type ProjectHubBoardPostLookupNotice = "not_found" | "error";
 
@@ -27,10 +33,12 @@ export interface ProjectHubDeepLinkParams {
 }
 
 export interface ProjectHubBoardState {
+  readonly boardView: ProjectHubBoardView;
   readonly selectedChannelId: string | null;
   readonly statusFilter: ProjectHubBoardStatusFilter;
   readonly searchQuery: string;
-  readonly labelFilter: string | null;
+  readonly selectedLabels: ReadonlyArray<string>;
+  readonly sortBy: ProjectBoardTaskSort;
   readonly focusedTaskId: string | null;
   readonly highlightedPostId: string | null;
   readonly highlightNonce: number;
@@ -252,12 +260,15 @@ export function createInitialProjectHubBoardState(
   deepLink?: ProjectHubDeepLinkParams | null,
 ): ProjectHubBoardState {
   const postId = nonEmptyParam(deepLink?.postId);
+  const taskId = nonEmptyParam(deepLink?.taskId);
   return {
+    boardView: postId !== null && taskId === null ? "posts" : "tasks",
     selectedChannelId: nonEmptyParam(deepLink?.channelId),
     statusFilter: "all",
     searchQuery: "",
-    labelFilter: null,
-    focusedTaskId: nonEmptyParam(deepLink?.taskId),
+    selectedLabels: [],
+    sortBy: "priority",
+    focusedTaskId: taskId,
     highlightedPostId: postId,
     highlightNonce: postId !== null ? 1 : 0,
     pendingPostResolutionId: postId,
@@ -278,19 +289,49 @@ export function applyDeepLinkToBoardState(
   if (channelId === null && taskId === null && postId === null) {
     return prev;
   }
+  const boardView: ProjectHubBoardView =
+    taskId !== null ? "tasks" : postId !== null ? "posts" : prev.boardView;
   return {
     ...prev,
+    boardView,
     selectedChannelId:
       channelId !== null ? channelId : taskId === null ? null : prev.selectedChannelId,
     statusFilter: "all",
     searchQuery: "",
-    labelFilter: null,
+    selectedLabels: [],
     focusedTaskId: taskId,
     highlightedPostId: postId,
     highlightNonce: postId !== null ? prev.highlightNonce + 1 : prev.highlightNonce,
     pendingPostResolutionId: postId,
     pinnedPost: null,
     postLookupNotice: null,
+  };
+}
+
+export function setBoardView(
+  prev: ProjectHubBoardState,
+  boardView: ProjectHubBoardView,
+): ProjectHubBoardState {
+  if (prev.boardView === boardView) {
+    return prev;
+  }
+  return {
+    ...prev,
+    boardView,
+    focusedTaskId: boardView === "posts" ? null : prev.focusedTaskId,
+  };
+}
+
+export function setBoardTaskSort(
+  prev: ProjectHubBoardState,
+  sortBy: ProjectBoardTaskSort,
+): ProjectHubBoardState {
+  if (prev.sortBy === sortBy) {
+    return prev;
+  }
+  return {
+    ...prev,
+    sortBy,
   };
 }
 
@@ -311,25 +352,49 @@ export function toggleBoardLabelFilter(
   prev: ProjectHubBoardState,
   label: string,
 ): ProjectHubBoardState {
-  const nextLabel =
-    prev.labelFilter !== null && prev.labelFilter.toLowerCase() === label.toLowerCase()
-      ? null
-      : label;
+  const nextLabels = toggleBoardSelectedLabel(prev.selectedLabels, label);
+  if (nextLabels === prev.selectedLabels) {
+    return prev;
+  }
   return {
     ...prev,
-    labelFilter: nextLabel,
+    selectedLabels: nextLabels,
+  };
+}
+
+export function removeBoardLabelFilter(
+  prev: ProjectHubBoardState,
+  label: string,
+): ProjectHubBoardState {
+  const nextLabels = removeBoardSelectedLabel(prev.selectedLabels, label);
+  if (nextLabels === prev.selectedLabels) {
+    return prev;
+  }
+  return {
+    ...prev,
+    selectedLabels: nextLabels,
+  };
+}
+
+export function clearBoardLabelFilters(prev: ProjectHubBoardState): ProjectHubBoardState {
+  if (prev.selectedLabels.length === 0) {
+    return prev;
+  }
+  return {
+    ...prev,
+    selectedLabels: [],
   };
 }
 
 export function clearBoardFilters(prev: ProjectHubBoardState): ProjectHubBoardState {
-  if (prev.searchQuery === "" && prev.statusFilter === "all" && prev.labelFilter === null) {
+  if (prev.searchQuery === "" && prev.statusFilter === "all" && prev.selectedLabels.length === 0) {
     return prev;
   }
   return {
     ...prev,
     searchQuery: "",
     statusFilter: "all",
-    labelFilter: null,
+    selectedLabels: [],
   };
 }
 
@@ -354,7 +419,23 @@ export function toggleBoardTaskFocus(
 ): ProjectHubBoardState {
   return {
     ...prev,
+    boardView: "tasks",
     focusedTaskId: prev.focusedTaskId === taskId ? null : taskId,
+    highlightedPostId: null,
+    pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: null,
+  };
+}
+
+export function openBoardTaskDetail(
+  prev: ProjectHubBoardState,
+  taskId: string,
+): ProjectHubBoardState {
+  return {
+    ...prev,
+    boardView: "tasks",
+    focusedTaskId: taskId,
     highlightedPostId: null,
     pendingPostResolutionId: null,
     pinnedPost: null,

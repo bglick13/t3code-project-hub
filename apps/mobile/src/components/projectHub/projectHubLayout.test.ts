@@ -14,6 +14,7 @@ import {
   buildProjectHubDeepLinkSignature,
   clearBoardFilters,
   clearBoardHighlight,
+  clearBoardLabelFilters,
   clearBoardTaskFocus,
   completeBoardPostResolution,
   createInitialProjectHubBoardState,
@@ -21,6 +22,8 @@ import {
   deriveProjectHubDuoLayout,
   dismissBoardPostNotice,
   openArtifactInHub,
+  openBoardTaskDetail,
+  removeBoardLabelFilter,
   resolveActiveProjectHubThreadId,
   retryBoardPostResolution,
   returnToCoordinatorThread,
@@ -29,6 +32,8 @@ import {
   selectHubTab,
   selectHubThread,
   setBoardSearchQuery,
+  setBoardTaskSort,
+  setBoardView,
   toggleBoardLabelFilter,
   toggleBoardTaskFocus,
 } from "./projectHubLayout";
@@ -828,7 +833,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(applyDeepLinkToBoardState(boardState, bareNav)).toBe(boardState);
   });
 
-  it("manages board search query, label filter toggles, clear filters, and deep-link filter resets", () => {
+  it("manages board view switching, faceted multi-label filters, sorting, linked posts, and deep-link resets", () => {
     const workerThreadId = ThreadId.make("worker-mobile-1");
     const tasks: ReadonlyArray<ProjectBoardTask> = [
       {
@@ -851,7 +856,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
         createdByThreadId: null,
         reviewRound: 0,
         createdAt: "2026-01-15T10:00:00.000Z",
-        updatedAt: "2026-01-15T10:00:00.000Z",
+        updatedAt: "2026-01-15T12:00:00.000Z",
         completedAt: null,
       },
       {
@@ -877,6 +882,29 @@ describe("ProjectHubViewState and deep-link transitions", () => {
         updatedAt: "2026-01-15T10:00:00.000Z",
         completedAt: null,
       },
+      {
+        id: "task-10",
+        projectId: ProjectId.make("project-1"),
+        channelId: "chan-general",
+        seq: 10,
+        title: "Shipped Priority 1 Baseline",
+        description: "Already completed.",
+        status: "completed",
+        priority: 1,
+        labels: ["area=mobile"],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        createdByThreadId: null,
+        reviewRound: 0,
+        createdAt: "2026-01-15T08:00:00.000Z",
+        updatedAt: "2026-01-15T14:00:00.000Z",
+        completedAt: "2026-01-15T14:00:00.000Z",
+      },
     ];
     const posts: ReadonlyArray<ProjectBoardPost> = [
       makeBoardPost({
@@ -886,6 +914,17 @@ describe("ProjectHubViewState and deep-link transitions", () => {
         authorLabel: "Mobile Worker",
         kind: "handoff",
         body: "Implemented SearchField and chip filters.",
+        createdAt: "2026-01-15T11:00:00.000Z",
+      }),
+      makeBoardPost({
+        id: "post-23-mention",
+        channelId: "chan-general",
+        taskId: null,
+        authorLabel: "Coordinator",
+        kind: "status",
+        body: "Follow-up referencing task:#23 for parity.",
+        mentions: ["task:#23"],
+        createdAt: "2026-01-15T12:00:00.000Z",
       }),
       makeBoardPost({
         id: "post-24",
@@ -894,19 +933,72 @@ describe("ProjectHubViewState and deep-link transitions", () => {
         authorLabel: "Coordinator",
         kind: "note",
         body: "Check APNs entitlement before release.",
+        createdAt: "2026-01-15T10:00:00.000Z",
       }),
     ];
 
     let state = createInitialProjectHubBoardState();
+    expect(state.boardView).toBe("tasks");
+    expect(state.sortBy).toBe("priority");
     expect(state.searchQuery).toBe("");
-    expect(state.labelFilter).toBeNull();
+    expect(state.selectedLabels).toEqual([]);
     expect(clearBoardFilters(state)).toBe(state);
 
-    // Search + label filter narrow tasks and posts live over scoped board posts.
+    // Default sort is Priority (active P40 -> active P80 -> completed P1).
+    const defaultFiltered = filterProjectHubBoard({
+      tasks,
+      posts,
+      query: state.searchQuery,
+      statusFilter: state.statusFilter,
+      selectedLabels: state.selectedLabels,
+      sortBy: state.sortBy,
+    });
+    expect(defaultFiltered.tasks.map((task) => task.id)).toEqual(["task-24", "task-23", "task-10"]);
+
+    // Switching sort modes reorders deterministically.
+    state = setBoardTaskSort(state, "updated");
+    expect(
+      filterProjectHubBoard({
+        tasks,
+        posts,
+        query: "",
+        statusFilter: "all",
+        selectedLabels: [],
+        sortBy: state.sortBy,
+      }).tasks.map((task) => task.id),
+    ).toEqual(["task-10", "task-23", "task-24"]);
+
+    state = setBoardTaskSort(state, "seq_desc");
+    expect(
+      filterProjectHubBoard({
+        tasks,
+        posts,
+        query: "",
+        statusFilter: "all",
+        selectedLabels: [],
+        sortBy: state.sortBy,
+      }).tasks.map((task) => task.id),
+    ).toEqual(["task-24", "task-23", "task-10"]);
+
+    state = setBoardTaskSort(state, "seq_asc");
+    expect(
+      filterProjectHubBoard({
+        tasks,
+        posts,
+        query: "",
+        statusFilter: "all",
+        selectedLabels: [],
+        sortBy: state.sortBy,
+      }).tasks.map((task) => task.id),
+    ).toEqual(["task-10", "task-23", "task-24"]);
+    state = setBoardTaskSort(state, "priority");
+
+    // Multi-label selection + search narrow tasks and posts live.
     state = setBoardSearchQuery(state, "mobile searchfield");
     state = toggleBoardLabelFilter(state, "area=mobile");
+    state = toggleBoardLabelFilter(state, "ux-polish");
     expect(state.searchQuery).toBe("mobile searchfield");
-    expect(state.labelFilter).toBe("area=mobile");
+    expect(state.selectedLabels).toEqual(["area=mobile", "ux-polish"]);
 
     const scopedPosts = resolveScopedBoardPosts({
       snapshotPosts: posts,
@@ -922,36 +1014,59 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       posts: scopedPosts,
       query: state.searchQuery,
       statusFilter: state.statusFilter,
-      labelFilter: state.labelFilter,
+      selectedLabels: state.selectedLabels,
+      sortBy: state.sortBy,
       workerThreadTitles: workerTitles,
     });
     expect(filteredByPostBody.hasActiveFilters).toBe(true);
     expect(filteredByPostBody.posts.map((post) => post.id)).toEqual(["post-23"]);
     expect(filteredByPostBody.tasks).toEqual([]);
 
-    // Matching by worker title + label keeps task #23 and updates status counts.
+    // Matching by worker title + multi-label keeps task #23 and updates status counts.
     state = setBoardSearchQuery(state, "board worker");
     const filteredByWorker = filterProjectHubBoard({
       tasks,
       posts: scopedPosts,
       query: state.searchQuery,
       statusFilter: state.statusFilter,
-      labelFilter: state.labelFilter,
+      selectedLabels: state.selectedLabels,
+      sortBy: state.sortBy,
       workerThreadTitles: workerTitles,
     });
     expect(filteredByWorker.tasks.map((task) => task.id)).toEqual(["task-23"]);
     expect(filteredByWorker.statusCounts.claimed).toBe(1);
     expect(filteredByWorker.statusCounts.ready).toBe(0);
 
-    // Toggling the active label (even with different case) deselects it.
-    state = toggleBoardLabelFilter(state, "AREA=MOBILE");
-    expect(state.labelFilter).toBeNull();
+    // Removing / toggling individual labels and clearing all labels work case-insensitively.
+    state = removeBoardLabelFilter(state, "AREA=MOBILE");
+    expect(state.selectedLabels).toEqual(["ux-polish"]);
+    state = clearBoardLabelFilters(state);
+    expect(state.selectedLabels).toEqual([]);
 
-    // Clear filters resets search, status, and label while preserving draft postBody.
+    // Opening task detail resolves both direct taskId posts and task:#<seq> mention posts.
+    state = openBoardTaskDetail(state, "task-23");
+    expect(state.boardView).toBe("tasks");
+    expect(state.focusedTaskId).toBe("task-23");
+    const linkedTaskPosts = resolveScopedBoardPosts({
+      snapshotPosts: posts,
+      scopedPosts: null,
+      pinnedPost: null,
+      channelId: null,
+      taskId: "task-23",
+      taskSeq: 23,
+    });
+    expect(linkedTaskPosts.map((post) => post.id)).toEqual(["post-23", "post-23-mention"]);
+
+    // Switching to Posts view clears focusedTaskId so the channel feed is shown cleanly.
+    state = setBoardView(state, "posts");
+    expect(state.boardView).toBe("posts");
+    expect(state.focusedTaskId).toBeNull();
+
+    // Clear filters resets search, status, and labels while preserving sortBy and draft postBody.
     state = {
       ...state,
       statusFilter: "claimed",
-      labelFilter: "ux-polish",
+      selectedLabels: ["ux-polish"],
       searchQuery: "#23",
       postBody: "Keep unsent draft",
     };
@@ -959,17 +1074,27 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(cleared).toMatchObject({
       searchQuery: "",
       statusFilter: "all",
-      labelFilter: null,
+      selectedLabels: [],
+      sortBy: "priority",
       postBody: "Keep unsent draft",
     });
 
-    // Deep-linking to a task or post clears stale search/status/label filters so targets stay visible.
+    // Deep-linking to a post opens Posts view and clears stale search/status/label filters.
     const deepLinked = applyDeepLinkToBoardState(state, { postId: "post-24" });
     expect(deepLinked).toMatchObject({
+      boardView: "posts",
       searchQuery: "",
       statusFilter: "all",
-      labelFilter: null,
+      selectedLabels: [],
       highlightedPostId: "post-24",
+      postBody: "Keep unsent draft",
+    });
+
+    // Deep-linking to a task opens Tasks view with that task focused.
+    const deepLinkedTask = applyDeepLinkToBoardState(deepLinked, { taskId: "task-23" });
+    expect(deepLinkedTask).toMatchObject({
+      boardView: "tasks",
+      focusedTaskId: "task-23",
       postBody: "Keep unsent draft",
     });
   });

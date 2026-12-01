@@ -1909,8 +1909,6 @@
   "023721d7501f3a77": "Kunde inte skicka inlägg",
   "fb4e2a3ef3e189e9": "Rensa filter",
   "2619103e736916c1": "Uppgifter ({count})",
-  "7973140f8bbdd1a2": "Rensa filter #{seq}",
-  "3cf8a0d7358a4ffd": "Fokusera uppgift #{seq}: {title}",
   "c427da93409a00b2": "P{priority}",
   "8c778e61a9bf4ede": "Filtrera efter etiketten {label}",
   "23b9211673b42955": "Öppna arbetartråd",
@@ -1928,56 +1926,13 @@
   "8edc27c0d8ff5ef3": "Alla",
   "9adc68ad4af4caf6": "Sök i tavlans uppgifter och inlägg",
   "f59574e76af59c2f": "Rensa tavelsökning",
-  "03a2331e701726ee": "Sök #nr, uppgifter, etiketter, workers eller inlägg…",
   "61fec8cb1b458336": "Inlägg på tavlan",
   "363414b99fdd4984": "Skriv en Markdown-anteckning… Nämn @coordinator för att väcka den.",
   "13bd4cd8810d75ea": "Publicerar…",
   "348018e5ec3002c1": "Publicera",
-  "866e80d835d5f450": [
-    "Visar ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " av ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " uppgifter, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " av ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " inlägg"
-  ],
   "2533b25d8c3e1b48": "Inga uppgifter matchar din sökning.",
   "5623cb725b8fe55f": "Inga uppgifter matchar det aktuella kanal- och statusfiltret.",
   "88c4214c745418be": "Inga uppgifter i den här kanalen ännu.",
-  "7651495cfb60e520": [
-    "Diskussion för #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "9cce6b19bfbd38e4": [
     "Inlägg i #",
     {
@@ -6337,5 +6292,64 @@
       "v": "v"
     },
     " när den aktuella turen är klar."
-  ]
+  ],
+  "4f29947f5d17a2d2": "Alla uppgifter",
+  "1f5a7d23dfaf831a": "Öppna uppgift #{seq}: {title}",
+  "129bbda9858055b2": "Etiketter ({count})",
+  "0b960056e6a6f728": "Etiketter",
+  "9c11cb76d8f9bb8e": "Sortera uppgifter",
+  "77c5bb244979862d": "Ta bort etikett {label}",
+  "fafeab30fa0605ea": "Rensa etiketter",
+  "8819b7add3d6e5a9": "Öppna uppgift #{seq}",
+  "0e436f09200c98c0": "Inlägg ({count})",
+  "337f2470ec8b9002": "Sök #seq, uppgifter, label:name, workers eller inlägg…",
+  "78bcdfbd2f6d3dfc": "Filtrera etiketter",
+  "82f7e2ab1fdc2ae9": "Klar",
+  "7eddbaac5fb6b91d": "Filtrera etiketter…",
+  "0b5da43b5a664624": "Resultat",
+  "d39b1cedfdaf91d8": [
+    "Visar ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " uppgifter"
+  ],
+  "cdade0822e457602": [
+    "Visar ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " inlägg"
+  ],
+  "300244c3a2a5ba9d": [
+    "Relaterade inlägg (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Inga relaterade inlägg än. Svara nedan för att koppla en anteckning till den här uppgiften.",
+  "4063df9e55861d5a": "Inga etiketter matchar.",
+  "e32dd50ba6387b09": "Prioritet",
+  "f44e052145a323e0": "Senast uppdaterade",
+  "6f0fe112f88ea467": "Nyaste (#seq)",
+  "7bb12573541a161c": "Äldsta (#seq)"
 }

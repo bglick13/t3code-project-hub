@@ -7329,11 +7329,9 @@
   "023721d7501f3a77": "Failed to post message",
   "3788a959ef0a4632": "channel-name",
   "f0df5567139a9dab": "New channel name",
-  "dcbdb972099f678e": "Szukaj #seq, zadań, etykiet, workerów lub wpisów...",
   "9adc68ad4af4caf6": "Szukaj zadań i wpisów na Board",
   "701964090d7b3438": "Clear search",
   "cb2b79738f64138d": "Task title",
-  "dd7cb4eac9f68a05": "Priority (0)",
   "eff837aa95eb2802": "Task priority",
   "238f83119777b671": "Acceptance criteria, context, or links...",
   "5c4703dd78c977f5": "Task description",
@@ -7343,8 +7341,6 @@
   "cd2d1fe1a5d3d818": "Task dependencies",
   "322171b44b30fa04": "Otwórz ponownie",
   "fe885829ccb34734": "Anuluj",
-  "1df97209660238f6": "Dyskusja Board",
-  "c3dc326fa2a98d67": "Zmień rozmiar dyskusji Board",
   "c6d733934e708613": "Post kind",
   "ed9c684352c3f6ac": "Post an update on task #{seq}... (Cmd+Enter to send)",
   "9279a1821ead0bed": "Post to #{channel}... (supports @coordinator)",
@@ -7353,38 +7349,7 @@
   "2c5c798252f91fdc": "Dodaj",
   "c0beddfa1f2c9a0b": "Channel",
   "d95bf7eb9d569ebc": "New Task",
-  "866e80d835d5f450": [
-    "Wyświetlono ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " z",
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " zadań,",
-    " ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " z",
-    " ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " wpisów"
-  ],
   "3fe9728594a7340c": "Wyczyść filtry",
-  "2b65ada8e4a977c9": "Labels:",
   "19f2fc363911c335": [
     "New Task in #",
     {
@@ -7397,8 +7362,6 @@
   "2533b25d8c3e1b48": "Żadne zadania nie pasują do wyszukiwania.",
   "8ae1780425d88c8d": "No tasks match this filter.",
   "32dd81e11594cb17": "Brak zadań.",
-  "516ffa09c2f64283": "Focused",
-  "785e3bb997b6667f": "Discuss",
   "18892737efb916a5": [
     {
       "t": "span",
@@ -7442,31 +7405,7 @@
   "a435b2418134f82c": "Oznacz jako scalone",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
-  "e3e1d8b2be063855": [
-    "Task #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "4a1c76dcbe0b2ec8": [
-    "#",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " discussion"
-  ],
   "05ed12f72020fe22": "Recent Board Posts",
-  "90421c6986431a70": "Show channel",
   "5cd89cfd9ef6a613": "Wczytywanie...",
   "e90a2abceb41dd12": "Żadne wpisy nie pasują do wyszukiwania.",
   "7892606d8badfcaa": "No posts yet. Mention @coordinator to wake the project coordinator.",
@@ -14478,5 +14417,77 @@
       "v": "v"
     },
     " nastąpi po zakończeniu bieżącej tury."
+  ],
+  "e32dd50ba6387b09": "Priorytet",
+  "f44e052145a323e0": "Ostatnio zaktualizowane",
+  "6f0fe112f88ea467": "Najnowsze (#seq)",
+  "7bb12573541a161c": "Najstarsze (#seq)",
+  "8819b7add3d6e5a9": "Otwórz zadanie #{seq}",
+  "43eb643b44d82170": "Widoki tablicy",
+  "beadef5074aa2a07": "Zadania",
+  "6516d12b27c4371e": "Wpisy",
+  "020906832dda8949": "Szukaj #seq, zadań, label:name, workerów lub wpisów...",
+  "c065023c5e5de6e8": "Filtruj według etykiet",
+  "0b960056e6a6f728": "Etykiety",
+  "96c07e06d12ac7ed": "Filtruj etykiety...",
+  "78bcdfbd2f6d3dfc": "Filtruj etykiety",
+  "9c11cb76d8f9bb8e": "Sortuj zadania",
+  "77c5bb244979862d": "Usuń etykietę {label}",
+  "b2ea583cdac3a90b": "Priorytet (50)",
+  "91c57018dc347b55": "Szczegóły ({count})",
+  "6d23da48178fdc1f": "Szczegóły",
+  "01723ffeb20db412": "Szczegóły zadania",
+  "1d0a99c6bbc7b648": "Zmień rozmiar panelu szczegółów zadania",
+  "132a15a73a649b4b": "Zamknij szczegóły zadania",
+  "e7f38e8bc076f22a": "{count, plural, one {{count} wpis} few {{count} wpisy} many {{count} wpisów} other {{count} wpisów}}",
+  "4063df9e55861d5a": "Brak pasujących etykiet.",
+  "7cf67c3fe77c859d": "Wyczyść etykiety",
+  "d39b1cedfdaf91d8": [
+    "Wyświetlono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " zadań"
+  ],
+  "cdade0822e457602": [
+    "Wyświetlono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " wpisów"
+  ],
+  "300244c3a2a5ba9d": [
+    "Powiązane wpisy (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "7472b68925f2a400": "Brak powiązanych wpisów.",
+  "f0e243e09b8f9960": [
+    "Wpisy w #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
   ]
 }

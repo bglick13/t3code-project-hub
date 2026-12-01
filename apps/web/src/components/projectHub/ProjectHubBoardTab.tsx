@@ -1,9 +1,14 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  countLinkedBoardPostsByTaskId,
+  filterBoardLabelFacets,
   filterProjectHubBoard,
   mergeScopedBoardPosts,
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  removeBoardSelectedLabel,
+  toggleBoardSelectedLabel,
+  type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -19,8 +24,10 @@ import {
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
+  ArrowUpDownIcon,
   AtSignIcon,
   CheckCircle2Icon,
+  CheckIcon,
   ExternalLinkIcon,
   HashIcon,
   MessageSquareIcon,
@@ -35,8 +42,8 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 
-import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { cn } from "../../lib/utils";
+import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -48,10 +55,12 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Kbd } from "../ui/kbd";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   extractMentions,
   formatHubTimestamp,
@@ -60,11 +69,12 @@ import {
 } from "./projectHubUtils";
 
 type TaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
+type BoardView = "tasks" | "posts";
 
-const BOARD_DISCUSSION_DEFAULT_WIDTH = 440;
-const BOARD_DISCUSSION_DEFAULT_FRACTION = 5 / 12;
-const BOARD_DISCUSSION_MIN_WIDTH = 300;
-const BOARD_DISCUSSION_MAX_WIDTH = 760;
+const BOARD_DETAIL_DEFAULT_WIDTH = 440;
+const BOARD_DETAIL_DEFAULT_FRACTION = 5 / 12;
+const BOARD_DETAIL_MIN_WIDTH = 300;
+const BOARD_DETAIL_MAX_WIDTH = 760;
 const BOARD_TASKS_MIN_WIDTH = 280;
 
 const TASK_STATUS_FILTERS: ReadonlyArray<{
@@ -90,6 +100,23 @@ const TASK_STATUS_LABELS: Record<ProjectBoardTaskDisplayStatus, string> = {
   completed: msg("Completed", { $context: "board task status" }),
   failed: msg("Failed", { $context: "board task status" }),
   canceled: msg("Canceled", { $context: "board task status" }),
+};
+
+const TASK_SORT_OPTIONS: ReadonlyArray<{
+  readonly value: ProjectBoardTaskSort;
+  readonly label: string;
+}> = [
+  { value: "priority", label: msg("Priority", { $context: "board task sort" }) },
+  { value: "updated", label: msg("Recently updated", { $context: "board task sort" }) },
+  { value: "seq_desc", label: msg("Newest (#seq)", { $context: "board task sort" }) },
+  { value: "seq_asc", label: msg("Oldest (#seq)", { $context: "board task sort" }) },
+];
+
+const TASK_SORT_LABELS: Record<ProjectBoardTaskSort, string> = {
+  priority: msg("Priority", { $context: "board task sort" }),
+  updated: msg("Recently updated", { $context: "board task sort" }),
+  seq_desc: msg("Newest (#seq)", { $context: "board task sort" }),
+  seq_asc: msg("Oldest (#seq)", { $context: "board task sort" }),
 };
 
 const POST_KINDS: ReadonlyArray<{
@@ -163,15 +190,19 @@ export function ProjectHubBoardTab({
 }) {
   const gt = useGT();
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
-    BOARD_TASKS_MIN_WIDTH + BOARD_DISCUSSION_MIN_WIDTH,
+    BOARD_TASKS_MIN_WIDTH + BOARD_DETAIL_MIN_WIDTH,
   );
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
 
+  const [boardView, setBoardView] = useState<BoardView>("tasks");
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [labelFilter, setLabelFilter] = useState<string | null>(null);
+  const [selectedLabels, setSelectedLabels] = useState<ReadonlyArray<string>>([]);
+  const [labelPopoverOpen, setLabelPopoverOpen] = useState(false);
+  const [labelSearchQuery, setLabelSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<ProjectBoardTaskSort>("priority");
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [scopedHistoryRetryNonce, setScopedHistoryRetryNonce] = useState(0);
   const [scopedHistory, setScopedHistory] = useState<{
@@ -188,7 +219,7 @@ export function ProjectHubBoardTab({
   const [showTaskForm, setShowTaskForm] = useState(false);
   const [taskTitle, setTaskTitle] = useState("");
   const [taskDescription, setTaskDescription] = useState("");
-  const [taskPriority, setTaskPriority] = useState("0");
+  const [taskPriority, setTaskPriority] = useState("50");
   const [taskLabels, setTaskLabels] = useState("");
   const [taskDependsOn, setTaskDependsOn] = useState("");
   const [creatingTask, setCreatingTask] = useState(false);
@@ -217,6 +248,7 @@ export function ProjectHubBoardTab({
   const canUpdateTasks = useAtomValue(
     serverEnvironment.projectHubBoardUpdateTask.permissionAtom(environmentId),
   );
+  const canPost = useAtomValue(serverEnvironment.projectHubBoardPost.permissionAtom(environmentId));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to global window keydown events for the '/' Board search focus shortcut.
   useEffect(() => {
@@ -270,9 +302,14 @@ export function ProjectHubBoardTab({
       ? snapshot.tasks
       : snapshot.tasks.filter((task) => task.channelId === activeChannel.id);
 
-  const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
-  const scopedChannelId = focusedTask !== null ? null : (activeChannel?.id ?? null);
+  const focusedTask =
+    boardView === "tasks" && focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
+  const focusedTaskUpdatedLabel =
+    focusedTask !== null ? formatHubTimestamp(focusedTask.updatedAt, resolveMessage) : "";
   const scopedTaskId = focusedTask?.id ?? null;
+  const scopedTaskSeq = focusedTask?.seq ?? null;
+  const scopedChannelId =
+    scopedTaskId !== null ? null : boardView === "posts" ? (activeChannel?.id ?? null) : null;
   const scopedScopeKey =
     scopedTaskId !== null
       ? JSON.stringify([environmentId, projectId, "task", scopedTaskId])
@@ -299,6 +336,7 @@ export function ProjectHubBoardTab({
       scopedPosts: scopedHistory.posts,
       channelId: scopedChannelId,
       taskId: scopedTaskId,
+      taskSeq: scopedTaskSeq,
     }).slice(0, PROJECT_HUB_BOARD_HISTORY_LIMIT);
     const hasNewScopedPost =
       mergedLivePosts.length !== scopedHistory.posts.length ||
@@ -374,46 +412,86 @@ export function ProjectHubBoardTab({
       ? scopedHistory.error
       : null;
 
-  const scopedPosts = mergeScopedBoardPosts({
+  const channelScopedPosts = mergeScopedBoardPosts({
     snapshotPosts: snapshot.recentPosts,
     scopedPosts:
-      scopedScopeKey !== null && scopedHistory?.scopeKey === scopedScopeKey
+      boardView === "posts" && scopedScopeKey !== null && scopedHistory?.scopeKey === scopedScopeKey
         ? scopedHistory.posts
         : null,
-    channelId: scopedChannelId,
-    taskId: scopedTaskId,
+    channelId: activeChannel?.id ?? null,
+    taskId: null,
   });
+
+  const taskDetailPosts =
+    focusedTask !== null
+      ? mergeScopedBoardPosts({
+          snapshotPosts: snapshot.recentPosts,
+          scopedPosts:
+            scopedScopeKey !== null && scopedHistory?.scopeKey === scopedScopeKey
+              ? scopedHistory.posts
+              : null,
+          channelId: null,
+          taskId: focusedTask.id,
+          taskSeq: focusedTask.seq,
+        })
+      : [];
+
+  const linkedPostCountByTaskId = countLinkedBoardPostsByTaskId(channelTasks, snapshot.recentPosts);
 
   const boardFilter = filterProjectHubBoard({
     tasks: channelTasks,
     allTasks: snapshot.tasks,
-    posts: scopedPosts,
+    posts: channelScopedPosts,
     query: searchQuery,
     statusFilter,
-    labelFilter,
+    selectedLabels,
+    sortBy,
     workerThreadTitles,
   });
 
   const filteredTasks = boardFilter.tasks;
   const filteredPosts = boardFilter.posts;
-  const labelOptions =
-    boardFilter.normalizedLabelFilter !== null &&
-    !boardFilter.availableLabels.some(
-      (label) => label.toLowerCase() === boardFilter.normalizedLabelFilter!.toLowerCase(),
-    )
-      ? [boardFilter.normalizedLabelFilter, ...boardFilter.availableLabels]
-      : boardFilter.availableLabels;
+
+  const labelFacets = [
+    ...boardFilter.availableLabelFacets,
+    ...boardFilter.selectedLabels
+      .filter(
+        (selected) =>
+          !boardFilter.availableLabelFacets.some(
+            (facet) => facet.label.toLowerCase() === selected.toLowerCase(),
+          ),
+      )
+      .map((label) => ({ label, count: 0 })),
+  ];
+  const visibleLabelFacets = filterBoardLabelFacets(labelFacets, labelSearchQuery);
+  const selectedLabelsLower = new Set(
+    boardFilter.selectedLabels.map((label) => label.toLowerCase()),
+  );
 
   const handleClearFilters = () => {
     setSearchQuery("");
     setStatusFilter("all");
-    setLabelFilter(null);
+    setSelectedLabels([]);
   };
 
   const handleToggleLabel = (label: string) => {
-    setLabelFilter((prev) =>
-      prev !== null && prev.toLowerCase() === label.toLowerCase() ? null : label,
-    );
+    setSelectedLabels((prev) => toggleBoardSelectedLabel(prev, label));
+  };
+
+  const handleRemoveLabel = (label: string) => {
+    setSelectedLabels((prev) => removeBoardSelectedLabel(prev, label));
+  };
+
+  const handleSelectBoardView = (nextView: BoardView) => {
+    setBoardView(nextView);
+    if (nextView === "posts") {
+      setFocusedTaskId(null);
+    }
+  };
+
+  const handleOpenTaskFromPost = (taskId: string) => {
+    setBoardView("tasks");
+    setFocusedTaskId(taskId);
   };
 
   const handleCreateChannel = async () => {
@@ -427,6 +505,7 @@ export function ProjectHubBoardTab({
     setCreatingChannel(false);
     if (result._tag === "Success") {
       setSelectedChannelId(result.value.id);
+      setFocusedTaskId(null);
       setChannelName("");
       setShowChannelForm(false);
       toastManager.add({
@@ -458,7 +537,8 @@ export function ProjectHubBoardTab({
       }
       return token;
     });
-    const priority = Math.max(0, Number.parseInt(taskPriority, 10) || 0);
+    const parsedPriority = Number.parseInt(taskPriority, 10);
+    const priority = Math.max(0, Number.isNaN(parsedPriority) ? 50 : parsedPriority);
 
     setCreatingTask(true);
     const result = await createTask({
@@ -481,7 +561,7 @@ export function ProjectHubBoardTab({
       });
       setTaskTitle("");
       setTaskDescription("");
-      setTaskPriority("0");
+      setTaskPriority("50");
       setTaskLabels("");
       setTaskDependsOn("");
       setShowTaskForm(false);
@@ -587,66 +667,318 @@ export function ProjectHubBoardTab({
     setTaskDependsOn([...existing, seqToken].join(", "));
   };
 
+  const renderTaskActions = (task: ProjectBoardTask) => {
+    const isBusy = busyTaskId === task.id;
+    const inReview = task.review !== undefined;
+    const isTerminal =
+      task.status === "completed" || task.status === "failed" || task.status === "canceled";
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {canOperateTasks && task.status === "claimed" && !inReview ? (
+          <Button
+            size="micro"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => void handleTaskAction(task, "release")}
+          >
+            <UnlockIcon />
+            <T>Release Lease</T>
+          </Button>
+        ) : null}
+        {canOperateTasks && !isTerminal ? (
+          <Button
+            size="micro"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => void handleTaskAction(task, "complete")}
+          >
+            {inReview ? (
+              <>
+                <PullRequestGlyph.merged />
+                <T>Mark Landed</T>
+              </>
+            ) : (
+              <>
+                <CheckCircle2Icon />
+                <T>Complete</T>
+              </>
+            )}
+          </Button>
+        ) : null}
+        {canUpdateTasks && (isTerminal || inReview) ? (
+          <Button
+            size="micro"
+            variant="outline"
+            disabled={isBusy}
+            onClick={() => void handleTaskAction(task, "reopen")}
+          >
+            <RotateCcwIcon />
+            {gt("Reopen", { $context: "reopen board task" })}
+          </Button>
+        ) : null}
+        {canOperateTasks && !isTerminal ? (
+          <Button
+            size="micro"
+            variant="ghost-destructive"
+            disabled={isBusy}
+            onClick={() => void handleTaskAction(task, "fail")}
+          >
+            <XCircleIcon />
+            <T>Fail</T>
+          </Button>
+        ) : null}
+        {canUpdateTasks && !isTerminal ? (
+          <Button
+            size="micro"
+            variant="ghost"
+            disabled={isBusy}
+            onClick={() => void handleTaskAction(task, "cancel")}
+          >
+            <XIcon />
+            {gt("Cancel", { $context: "cancel board task" })}
+          </Button>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderPostCard = (
+    post: ProjectBoardPost,
+    options?: { readonly inTaskDetail?: boolean },
+  ) => {
+    const postChannel = channelById.get(post.channelId);
+    const postTask = post.taskId ? taskById.get(post.taskId) : null;
+    const inTaskDetail = options?.inTaskDetail === true;
+    return (
+      <div
+        key={post.id}
+        data-board-post-id={post.id}
+        className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border/70 bg-card p-3"
+      >
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <span className="min-w-0 max-w-full wrap-anywhere text-xs font-semibold text-foreground">
+              {post.authorLabel}
+            </span>
+            <Badge variant="secondary" size="sm">
+              {post.authorKind}
+            </Badge>
+            <Badge variant="outline" size="sm">
+              {post.kind}
+            </Badge>
+            {postChannel && (activeChannel === null || inTaskDetail) ? (
+              <span className="text-xs text-muted-foreground">#{postChannel.name}</span>
+            ) : null}
+            {postTask && !inTaskDetail ? (
+              <Badge
+                variant="outline"
+                size="sm"
+                render={
+                  <button
+                    type="button"
+                    aria-label={gt("Open task #{seq}", { seq: postTask.seq })}
+                    onClick={() => handleOpenTaskFromPost(postTask.id)}
+                  />
+                }
+              >
+                #{postTask.seq}
+              </Badge>
+            ) : null}
+          </div>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {formatHubTimestamp(post.createdAt, resolveMessage)}
+          </span>
+        </div>
+        <div className="min-w-0 overflow-hidden">
+          <ChatMarkdown
+            text={post.body}
+            cwd={workspaceRoot}
+            environmentId={environmentId}
+            lineBreaks
+            headingLevelOffset={3}
+            className={BOARD_MARKDOWN_FOREGROUND_CLASS}
+          />
+        </div>
+        {post.mentions.length > 0 ? (
+          <div className="flex flex-wrap gap-1">
+            {post.mentions.map((mention) => (
+              <Badge key={mention} variant="info" size="sm">
+                @{mention}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderPostComposer = (targetTask: ProjectBoardTask | null) => {
+    if (!canPost) {
+      return null;
+    }
+    return (
+      <div className="flex flex-col gap-2 border-t border-border bg-card/50 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="w-32">
+            <Select
+              value={postKind}
+              onValueChange={(value) => {
+                if (value !== null) setPostKind(value as ProjectBoardPostKind);
+              }}
+            >
+              <SelectTrigger size="xs" aria-label={gt("Post kind")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {POST_KINDS.map((kind) => (
+                  <SelectItem key={kind.value} value={kind.value}>
+                    {resolveMessage(kind.label)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <Button
+            size="micro"
+            variant="ghost"
+            onClick={() =>
+              setPostBody((prev) =>
+                prev.includes("@coordinator")
+                  ? prev
+                  : prev.length > 0
+                    ? `${prev} @coordinator `
+                    : "@coordinator ",
+              )
+            }
+          >
+            <AtSignIcon />
+            <T>Mention @coordinator</T>
+          </Button>
+        </div>
+        <Textarea
+          rows={2}
+          size="sm"
+          value={postBody}
+          onChange={(event) => setPostBody(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              event.preventDefault();
+              void handlePostSubmit();
+            }
+          }}
+          placeholder={
+            targetTask
+              ? gt("Post an update on task #{seq}... (Cmd+Enter to send)", {
+                  seq: targetTask.seq,
+                })
+              : gt("Post to #{channel}... (supports @coordinator)", {
+                  channel: defaultChannel?.name ?? "general",
+                })
+          }
+          aria-label={gt("Board post body")}
+        />
+        <div className="flex justify-end">
+          <Button
+            size="xs"
+            disabled={posting || !postBody.trim()}
+            onClick={() => void handlePostSubmit()}
+          >
+            <SendIcon />
+            {posting ? <T>Posting...</T> : <T>Post</T>}
+          </Button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-6 py-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="xs"
-            variant={selectedChannelId === null ? "secondary" : "ghost"}
-            onClick={() => {
-              setSelectedChannelId(null);
-              setFocusedTaskId(null);
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ToggleGroup
+            value={[boardView]}
+            onValueChange={(next) => {
+              const picked = next[0];
+              if (picked === "tasks" || picked === "posts") {
+                handleSelectBoardView(picked);
+              }
             }}
+            aria-label={gt("Board views")}
           >
-            <T>All channels</T>
-          </Button>
-          {snapshot.channels.map((channel) => (
+            <Toggle value="tasks">
+              {gt("Tasks", { $context: "board view tab" })}
+              <Badge variant="secondary" size="sm">
+                {boardFilter.matchedTaskCount}
+              </Badge>
+            </Toggle>
+            <Toggle value="posts">
+              {gt("Posts", { $context: "board view tab" })}
+              <Badge variant="secondary" size="sm">
+                {boardFilter.matchedPostCount}
+              </Badge>
+            </Toggle>
+          </ToggleGroup>
+
+          <div aria-hidden className="hidden h-4 w-px bg-border sm:block" />
+
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
-              key={channel.id}
               size="xs"
-              variant={selectedChannelId === channel.id ? "secondary" : "ghost"}
+              variant={selectedChannelId === null ? "secondary" : "ghost"}
               onClick={() => {
-                setSelectedChannelId(channel.id);
+                setSelectedChannelId(null);
                 setFocusedTaskId(null);
               }}
             >
-              <HashIcon />
-              {channel.name}
+              <T>All channels</T>
             </Button>
-          ))}
-          {showChannelForm ? (
-            <div className="flex items-center gap-1">
-              <div className="w-32">
-                <Input
-                  size="compact"
-                  value={channelName}
-                  onChange={(event) => setChannelName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void handleCreateChannel();
-                    if (event.key === "Escape") setShowChannelForm(false);
-                  }}
-                  placeholder={gt("channel-name")}
-                  aria-label={gt("New channel name")}
-                />
-              </div>
+            {snapshot.channels.map((channel) => (
               <Button
+                key={channel.id}
                 size="xs"
-                disabled={creatingChannel || !channelName.trim()}
-                onClick={() => void handleCreateChannel()}
+                variant={selectedChannelId === channel.id ? "secondary" : "ghost"}
+                onClick={() => {
+                  setSelectedChannelId(channel.id);
+                  setFocusedTaskId(null);
+                }}
               >
-                <T>Add</T>
+                <HashIcon />
+                {channel.name}
               </Button>
-              <Button size="xs" variant="ghost" onClick={() => setShowChannelForm(false)}>
-                <T>Cancel</T>
+            ))}
+            {showChannelForm ? (
+              <div className="flex items-center gap-1">
+                <div className="w-32">
+                  <Input
+                    size="compact"
+                    value={channelName}
+                    onChange={(event) => setChannelName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") void handleCreateChannel();
+                      if (event.key === "Escape") setShowChannelForm(false);
+                    }}
+                    placeholder={gt("channel-name")}
+                    aria-label={gt("New channel name")}
+                  />
+                </div>
+                <Button
+                  size="xs"
+                  disabled={creatingChannel || !channelName.trim()}
+                  onClick={() => void handleCreateChannel()}
+                >
+                  <T>Add</T>
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => setShowChannelForm(false)}>
+                  <T>Cancel</T>
+                </Button>
+              </div>
+            ) : (
+              <Button size="xs" variant="ghost-muted" onClick={() => setShowChannelForm(true)}>
+                <PlusIcon />
+                <T>Channel</T>
               </Button>
-            </div>
-          ) : (
-            <Button size="xs" variant="ghost-muted" onClick={() => setShowChannelForm(true)}>
-              <PlusIcon />
-              <T>Channel</T>
-            </Button>
-          )}
+            )}
+          </div>
         </div>
 
         <Button
@@ -659,7 +991,10 @@ export function ProjectHubBoardTab({
         </Button>
       </div>
 
-      <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-card/30 px-6 py-2">
+      <div
+        data-board-filter-toolbar=""
+        className="flex shrink-0 flex-col gap-2 border-b border-border bg-card/30 px-6 py-2"
+      >
         <div className="flex flex-wrap items-center gap-2">
           <div className="min-w-52 flex-1 sm:max-w-md">
             <InputGroup>
@@ -685,7 +1020,7 @@ export function ProjectHubBoardTab({
                   setSearchQuery("");
                   event.currentTarget.blur();
                 }}
-                placeholder={gt("Search #seq, tasks, labels, workers, or posts...")}
+                placeholder={gt("Search #seq, tasks, label:name, workers, or posts...")}
                 aria-label={gt("Search board tasks and posts")}
               />
               <InputGroupAddon align="inline-end">
@@ -708,15 +1043,138 @@ export function ProjectHubBoardTab({
             </InputGroup>
           </div>
 
+          {boardView === "tasks" ? (
+            <>
+              {labelFacets.length > 0 ? (
+                <Popover
+                  open={labelPopoverOpen}
+                  onOpenChange={(open) => {
+                    setLabelPopoverOpen(open);
+                    if (!open) {
+                      setLabelSearchQuery("");
+                    }
+                  }}
+                >
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        size="compact"
+                        variant={boardFilter.selectedLabels.length > 0 ? "secondary" : "outline"}
+                        aria-label={gt("Filter by labels")}
+                      />
+                    }
+                  >
+                    <TagIcon />
+                    {gt("Labels", { $context: "board label filter trigger" })}
+                    {boardFilter.selectedLabels.length > 0 ? (
+                      <Badge variant="default" size="sm">
+                        {boardFilter.selectedLabels.length}
+                      </Badge>
+                    ) : null}
+                  </PopoverTrigger>
+                  <PopoverPopup align="start" width="sm" padding="compact">
+                    <div className="flex flex-col gap-2">
+                      <Input
+                        size="compact"
+                        value={labelSearchQuery}
+                        onChange={(event) => setLabelSearchQuery(event.target.value)}
+                        placeholder={gt("Filter labels...")}
+                        aria-label={gt("Filter labels")}
+                      />
+                      <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
+                        {visibleLabelFacets.length === 0 ? (
+                          <p className="px-2 py-3 text-center text-xs text-muted-foreground">
+                            <T>No labels match.</T>
+                          </p>
+                        ) : (
+                          visibleLabelFacets.map((facet) => {
+                            const isSelected = selectedLabelsLower.has(facet.label.toLowerCase());
+                            return (
+                              <button
+                                key={facet.label}
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={isSelected}
+                                onClick={() => handleToggleLabel(facet.label)}
+                                className={cn(
+                                  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent",
+                                  isSelected
+                                    ? "bg-accent/70 font-medium text-foreground"
+                                    : "text-foreground",
+                                )}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <CheckIcon
+                                    aria-hidden
+                                    className={cn(
+                                      "size-3.5 shrink-0",
+                                      isSelected ? "opacity-100" : "opacity-0",
+                                    )}
+                                  />
+                                  <span className="truncate">{facet.label}</span>
+                                </span>
+                                <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                                  {facet.count}
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                      {boardFilter.selectedLabels.length > 0 ? (
+                        <div className="flex justify-end border-t border-border pt-1.5">
+                          <Button
+                            size="micro"
+                            variant="ghost"
+                            onClick={() => setSelectedLabels([])}
+                          >
+                            <XIcon />
+                            <T>Clear labels</T>
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  </PopoverPopup>
+                </Popover>
+              ) : null}
+
+              <div className="w-40">
+                <Select
+                  value={sortBy}
+                  onValueChange={(value) => {
+                    if (value !== null) setSortBy(value as ProjectBoardTaskSort);
+                  }}
+                >
+                  <SelectTrigger size="compact" aria-label={gt("Sort tasks")}>
+                    <ArrowUpDownIcon aria-hidden />
+                    <SelectValue>{resolveMessage(TASK_SORT_LABELS[sortBy])}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {TASK_SORT_OPTIONS.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {resolveMessage(option.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            </>
+          ) : null}
+
           {boardFilter.hasActiveFilters ? (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-muted-foreground">
-                <T>
-                  Showing <Var>{boardFilter.matchedTaskCount}</Var> of{" "}
-                  <Var>{boardFilter.totalTaskCount}</Var> tasks,{" "}
-                  <Var>{boardFilter.matchedPostCount}</Var> of{" "}
-                  <Var>{boardFilter.totalPostCount}</Var> posts
-                </T>
+                {boardView === "tasks" ? (
+                  <T>
+                    Showing <Var>{boardFilter.matchedTaskCount}</Var> of{" "}
+                    <Var>{boardFilter.totalTaskCount}</Var> tasks
+                  </T>
+                ) : (
+                  <T>
+                    Showing <Var>{boardFilter.matchedPostCount}</Var> of{" "}
+                    <Var>{boardFilter.totalPostCount}</Var> posts
+                  </T>
+                )}
               </span>
               <Button size="xs" variant="ghost" onClick={handleClearFilters}>
                 <XIcon />
@@ -726,31 +1184,31 @@ export function ProjectHubBoardTab({
           ) : null}
         </div>
 
-        {labelOptions.length > 0 ? (
-          <div
-            data-board-label-filter-bar=""
-            className="flex max-h-16 flex-wrap items-center gap-1 overflow-y-auto"
-          >
-            <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted-foreground">
-              <TagIcon className="size-3" aria-hidden />
-              <T>Labels:</T>
-            </span>
-            {labelOptions.map((label) => {
-              const isSelected =
-                boardFilter.normalizedLabelFilter !== null &&
-                boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
-              return (
-                <Button
-                  key={label}
-                  size="micro"
-                  variant={isSelected ? "secondary" : "ghost"}
-                  aria-pressed={isSelected}
-                  onClick={() => handleToggleLabel(label)}
-                >
-                  {label}
-                </Button>
-              );
-            })}
+        {boardFilter.selectedLabels.length > 0 ? (
+          <div data-board-active-labels="" className="flex flex-wrap items-center gap-1.5">
+            {boardFilter.selectedLabels.map((label) => (
+              <Badge
+                key={label}
+                variant="secondary"
+                size="default"
+                render={
+                  <button
+                    type="button"
+                    aria-label={gt("Remove label {label}", { label })}
+                    onClick={() => handleRemoveLabel(label)}
+                  />
+                }
+              >
+                <TagIcon />
+                {label}
+                <XIcon />
+              </Badge>
+            ))}
+            {boardFilter.selectedLabels.length > 1 ? (
+              <Button size="micro" variant="ghost" onClick={() => setSelectedLabels([])}>
+                <T>Clear labels</T>
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -788,7 +1246,7 @@ export function ProjectHubBoardTab({
                 min={0}
                 value={taskPriority}
                 onChange={(event) => setTaskPriority(event.target.value)}
-                placeholder={gt("Priority (0)")}
+                placeholder={gt("Priority (50)")}
                 aria-label={gt("Task priority")}
               />
             </div>
@@ -849,140 +1307,308 @@ export function ProjectHubBoardTab({
         </div>
       ) : null}
 
-      <div
-        ref={observeSplitRow}
-        className={cn(
-          "flex min-h-0 flex-1 divide-border",
-          splitFits ? "flex-row divide-x" : "flex-col divide-y",
-        )}
-      >
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center gap-1 border-b border-border px-4 py-2">
-            {TASK_STATUS_FILTERS.map((filter) => {
-              const count = boardFilter.statusCounts[filter.value];
-              return (
-                <Button
-                  key={filter.value}
-                  size="micro"
-                  variant={statusFilter === filter.value ? "secondary" : "ghost"}
-                  onClick={() => setStatusFilter(filter.value)}
-                >
-                  {resolveMessage(filter.label)} ({count})
-                </Button>
-              );
-            })}
+      {boardView === "tasks" ? (
+        <div
+          ref={observeSplitRow}
+          className={cn(
+            "flex min-h-0 flex-1 divide-border",
+            focusedTask !== null
+              ? splitFits
+                ? "flex-row divide-x"
+                : "flex-col divide-y"
+              : "flex-col",
+          )}
+        >
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div className="flex flex-wrap items-center gap-1 border-b border-border px-6 py-2">
+              {TASK_STATUS_FILTERS.map((filter) => {
+                const count = boardFilter.statusCounts[filter.value];
+                return (
+                  <Button
+                    key={filter.value}
+                    size="micro"
+                    variant={statusFilter === filter.value ? "secondary" : "ghost"}
+                    onClick={() => setStatusFilter(filter.value)}
+                  >
+                    {resolveMessage(filter.label)} ({count})
+                  </Button>
+                );
+              })}
+            </div>
+
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="flex min-w-0 flex-col gap-2.5 px-6 py-4">
+                {filteredTasks.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 py-8 text-center">
+                    <p className="text-xs text-muted-foreground">
+                      {boardFilter.hasSearchQuery ? (
+                        <T>No tasks match your search.</T>
+                      ) : boardFilter.hasActiveFilters ? (
+                        <T>No tasks match this filter.</T>
+                      ) : (
+                        <T>No tasks yet.</T>
+                      )}
+                    </p>
+                    {boardFilter.hasActiveFilters ? (
+                      <Button size="xs" variant="outline" onClick={handleClearFilters}>
+                        <T>Clear filters</T>
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : (
+                  filteredTasks.map((task) => {
+                    const isFocused = focusedTaskId === task.id;
+                    const channel = channelById.get(task.channelId);
+                    const displayStatus = boardTaskDisplayStatus(task);
+                    const linkedPostCount = linkedPostCountByTaskId.get(task.id) ?? 0;
+                    const updatedLabel = formatHubTimestamp(task.updatedAt, resolveMessage);
+                    return (
+                      <div
+                        key={task.id}
+                        data-board-task-id={task.id}
+                        className={
+                          isFocused
+                            ? "flex min-w-0 flex-col gap-2 rounded-lg border border-ring bg-card p-3.5"
+                            : "flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+                        }
+                      >
+                        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-expanded={isFocused}
+                              onClick={() => setFocusedTaskId(isFocused ? null : task.id)}
+                              className="inline-flex min-w-0 max-w-full cursor-pointer items-baseline gap-1.5 rounded-sm text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            >
+                              <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                                #{task.seq}
+                              </span>
+                              <span className="min-w-0 max-w-full wrap-anywhere text-sm font-medium text-foreground">
+                                {task.title}
+                              </span>
+                            </button>
+                            <Badge variant={taskStatusBadgeVariant(displayStatus)} size="sm">
+                              {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
+                            </Badge>
+                            {task.priority > 0 ? (
+                              <Badge variant="outline" size="sm">
+                                {`P${task.priority}`}
+                              </Badge>
+                            ) : null}
+                            {channel && activeChannel === null ? (
+                              <Badge variant="secondary" size="sm">
+                                #{channel.name}
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <Button
+                            size="micro"
+                            variant={isFocused ? "secondary" : "ghost"}
+                            onClick={() => setFocusedTaskId(isFocused ? null : task.id)}
+                          >
+                            <MessageSquareIcon />
+                            {linkedPostCount > 0
+                              ? gt("Details ({count})", { count: linkedPostCount })
+                              : gt("Details", { $context: "open board task detail" })}
+                          </Button>
+                        </div>
+
+                        {task.description ? (
+                          <div className="min-w-0 overflow-hidden">
+                            <ChatMarkdown
+                              text={task.description}
+                              cwd={workspaceRoot}
+                              environmentId={environmentId}
+                              lineBreaks
+                              headingLevelOffset={3}
+                              className={BOARD_MARKDOWN_MUTED_CLASS}
+                            />
+                          </div>
+                        ) : null}
+
+                        {task.resultSummary ? (
+                          <div className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
+                            <T>
+                              <span className="font-medium">Result:</span>{" "}
+                              <Var>
+                                <div className="min-w-0 overflow-hidden">
+                                  <ChatMarkdown
+                                    text={task.resultSummary}
+                                    cwd={workspaceRoot}
+                                    environmentId={environmentId}
+                                    lineBreaks
+                                    headingLevelOffset={3}
+                                    className={BOARD_MARKDOWN_FOREGROUND_CLASS}
+                                  />
+                                </div>
+                              </Var>
+                            </T>
+                          </div>
+                        ) : null}
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {task.labels.map((label) => {
+                            const isSelectedLabel = selectedLabelsLower.has(label.toLowerCase());
+                            return (
+                              <Badge
+                                key={label}
+                                variant={isSelectedLabel ? "secondary" : "outline"}
+                                size="sm"
+                                render={
+                                  <button
+                                    type="button"
+                                    aria-pressed={isSelectedLabel}
+                                    onClick={() => handleToggleLabel(label)}
+                                  />
+                                }
+                              >
+                                {label}
+                              </Badge>
+                            );
+                          })}
+                          {task.dependsOn.map((depId) => {
+                            const dep = taskById.get(depId);
+                            const depLabel = dep ? `#${dep.seq}` : depId.slice(0, 8);
+                            return (
+                              <Badge key={depId} variant="secondary" size="sm">
+                                <T>
+                                  depends: <Var>{depLabel}</Var>
+                                </T>
+                              </Badge>
+                            );
+                          })}
+                          {task.leaseExpiresAt ? (
+                            <Badge variant="warning" size="sm">
+                              <T>
+                                lease{" "}
+                                <Var>{formatHubTimestamp(task.leaseExpiresAt, resolveMessage)}</Var>
+                              </T>
+                            </Badge>
+                          ) : null}
+                          {task.claimedByThreadId ? (
+                            <Button
+                              size="micro"
+                              variant="outline"
+                              render={
+                                <Link
+                                  to="/$environmentId/$threadId"
+                                  params={{
+                                    environmentId,
+                                    threadId: task.claimedByThreadId,
+                                  }}
+                                />
+                              }
+                            >
+                              <ExternalLinkIcon />
+                              {workerThreadTitles.get(task.claimedByThreadId) ?? (
+                                <T>Worker Thread</T>
+                              )}
+                            </Button>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <span className="text-xs text-muted-foreground">
+                            <T>
+                              Updated <Var>{updatedLabel}</Var>
+                            </T>
+                          </span>
+                          {renderTaskActions(task)}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </ScrollArea>
           </div>
 
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="flex min-w-0 flex-col gap-2.5 p-4">
-              {filteredTasks.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 py-8 text-center">
-                  <p className="text-xs text-muted-foreground">
-                    {boardFilter.hasSearchQuery ? (
-                      <T>No tasks match your search.</T>
-                    ) : boardFilter.hasActiveFilters ? (
-                      <T>No tasks match this filter.</T>
-                    ) : (
-                      <T>No tasks yet.</T>
-                    )}
-                  </p>
-                  {boardFilter.hasActiveFilters ? (
-                    <Button size="xs" variant="outline" onClick={handleClearFilters}>
-                      <T>Clear filters</T>
-                    </Button>
-                  ) : null}
-                </div>
-              ) : (
-                filteredTasks.map((task) => {
-                  const isFocused = focusedTaskId === task.id;
-                  const isBusy = busyTaskId === task.id;
-                  const channel = channelById.get(task.channelId);
-                  const displayStatus = boardTaskDisplayStatus(task);
-                  const inReview = task.review !== undefined;
-                  const isTerminal =
-                    task.status === "completed" ||
-                    task.status === "failed" ||
-                    task.status === "canceled";
-                  return (
-                    <div
-                      key={task.id}
-                      data-board-task-id={task.id}
-                      className={
-                        isFocused
-                          ? "flex min-w-0 flex-col gap-2 rounded-lg border border-ring bg-card p-3.5"
-                          : "flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
-                      }
+          {focusedTask !== null ? (
+            <ResizablePane
+              aria-label={gt("Task details")}
+              resizable={splitFits}
+              storageKey="t3code.projectHub.boardTaskDetailWidth"
+              edge="left"
+              defaultWidth={BOARD_DETAIL_DEFAULT_WIDTH}
+              defaultWidthFraction={BOARD_DETAIL_DEFAULT_FRACTION}
+              minWidth={BOARD_DETAIL_MIN_WIDTH}
+              maxWidth={BOARD_DETAIL_MAX_WIDTH}
+              contentMinWidth={BOARD_TASKS_MIN_WIDTH}
+              resizeLabel={gt("Resize task details")}
+              className="flex flex-col"
+            >
+              <div data-board-task-detail={focusedTask.id} className="flex min-h-0 flex-1 flex-col">
+                <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                      #{focusedTask.seq}
+                    </span>
+                    <span className="truncate text-xs font-semibold text-foreground">
+                      {focusedTask.title}
+                    </span>
+                    <Badge
+                      variant={taskStatusBadgeVariant(boardTaskDisplayStatus(focusedTask))}
+                      size="sm"
                     >
-                      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-xs text-muted-foreground">
-                            #{task.seq}
-                          </span>
-                          <span className="min-w-0 max-w-full wrap-anywhere text-sm font-medium text-foreground">
-                            {task.title}
-                          </span>
-                          <Badge variant={taskStatusBadgeVariant(displayStatus)} size="sm">
-                            {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
-                          </Badge>
-                          {task.priority > 0 ? (
-                            <Badge variant="outline" size="sm">
-                              {`P${task.priority}`}
-                            </Badge>
-                          ) : null}
-                          {channel && activeChannel === null ? (
-                            <Badge variant="secondary" size="sm">
-                              #{channel.name}
-                            </Badge>
-                          ) : null}
-                        </div>
-                        <Button
-                          size="micro"
-                          variant={isFocused ? "secondary" : "ghost"}
-                          onClick={() => setFocusedTaskId(isFocused ? null : task.id)}
-                        >
-                          <MessageSquareIcon />
-                          {isFocused ? <T>Focused</T> : <T>Discuss</T>}
-                        </Button>
+                      {resolveMessage(TASK_STATUS_LABELS[boardTaskDisplayStatus(focusedTask)])}
+                    </Badge>
+                    {focusedTask.priority > 0 ? (
+                      <Badge variant="outline" size="sm">
+                        {`P${focusedTask.priority}`}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <Button
+                    size="icon-micro"
+                    variant="ghost"
+                    aria-label={gt("Close task details")}
+                    onClick={() => setFocusedTaskId(null)}
+                  >
+                    <XIcon />
+                  </Button>
+                </div>
+
+                <ScrollArea className="min-h-0 flex-1">
+                  <div className="flex min-w-0 flex-col gap-3 p-4">
+                    {focusedTask.description ? (
+                      <div className="min-w-0 overflow-hidden">
+                        <ChatMarkdown
+                          text={focusedTask.description}
+                          cwd={workspaceRoot}
+                          environmentId={environmentId}
+                          lineBreaks
+                          headingLevelOffset={3}
+                          className={BOARD_MARKDOWN_MUTED_CLASS}
+                        />
                       </div>
+                    ) : null}
 
-                      {task.description ? (
-                        <div className="min-w-0 overflow-hidden">
-                          <ChatMarkdown
-                            text={task.description}
-                            cwd={workspaceRoot}
-                            environmentId={environmentId}
-                            lineBreaks
-                            headingLevelOffset={3}
-                            className={BOARD_MARKDOWN_MUTED_CLASS}
-                          />
-                        </div>
-                      ) : null}
+                    {focusedTask.resultSummary ? (
+                      <div className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
+                        <T>
+                          <span className="font-medium">Result:</span>{" "}
+                          <Var>
+                            <div className="min-w-0 overflow-hidden">
+                              <ChatMarkdown
+                                text={focusedTask.resultSummary}
+                                cwd={workspaceRoot}
+                                environmentId={environmentId}
+                                lineBreaks
+                                headingLevelOffset={3}
+                                className={BOARD_MARKDOWN_FOREGROUND_CLASS}
+                              />
+                            </div>
+                          </Var>
+                        </T>
+                      </div>
+                    ) : null}
 
-                      {task.resultSummary ? (
-                        <div className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
-                          <T>
-                            <span className="font-medium">Result:</span>{" "}
-                            <Var>
-                              <div className="min-w-0 overflow-hidden">
-                                <ChatMarkdown
-                                  text={task.resultSummary}
-                                  cwd={workspaceRoot}
-                                  environmentId={environmentId}
-                                  lineBreaks
-                                  headingLevelOffset={3}
-                                  className={BOARD_MARKDOWN_FOREGROUND_CLASS}
-                                />
-                              </div>
-                            </Var>
-                          </T>
-                        </div>
-                      ) : null}
-
+                    {focusedTask.labels.length > 0 ||
+                    focusedTask.dependsOn.length > 0 ||
+                    focusedTask.claimedByThreadId !== null ? (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {task.labels.map((label) => {
-                          const isSelectedLabel =
-                            boardFilter.normalizedLabelFilter !== null &&
-                            boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
+                        {focusedTask.labels.map((label) => {
+                          const isSelectedLabel = selectedLabelsLower.has(label.toLowerCase());
                           return (
                             <Badge
                               key={label}
@@ -1000,7 +1626,7 @@ export function ProjectHubBoardTab({
                             </Badge>
                           );
                         })}
-                        {task.dependsOn.map((depId) => {
+                        {focusedTask.dependsOn.map((depId) => {
                           const dep = taskById.get(depId);
                           const depLabel = dep ? `#${dep.seq}` : depId.slice(0, 8);
                           return (
@@ -1011,15 +1637,7 @@ export function ProjectHubBoardTab({
                             </Badge>
                           );
                         })}
-                        {task.leaseExpiresAt ? (
-                          <Badge variant="warning" size="sm">
-                            <T>
-                              lease{" "}
-                              <Var>{formatHubTimestamp(task.leaseExpiresAt, resolveMessage)}</Var>
-                            </T>
-                          </Badge>
-                        ) : null}
-                        {task.claimedByThreadId ? (
+                        {focusedTask.claimedByThreadId ? (
                           <Button
                             size="micro"
                             variant="outline"
@@ -1028,137 +1646,101 @@ export function ProjectHubBoardTab({
                                 to="/$environmentId/$threadId"
                                 params={{
                                   environmentId,
-                                  threadId: task.claimedByThreadId,
+                                  threadId: focusedTask.claimedByThreadId,
                                 }}
                               />
                             }
                           >
                             <ExternalLinkIcon />
-                            {workerThreadTitles.get(task.claimedByThreadId) ?? <T>Worker Thread</T>}
+                            {workerThreadTitles.get(focusedTask.claimedByThreadId) ?? (
+                              <T>Worker Thread</T>
+                            )}
                           </Button>
                         ) : null}
                       </div>
+                    ) : null}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <span className="text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
+                      <span className="text-xs text-muted-foreground">
+                        <T>
+                          Updated <Var>{focusedTaskUpdatedLabel}</Var>
+                        </T>
+                      </span>
+                      {renderTaskActions(focusedTask)}
+                    </div>
+
+                    <div data-task-detail-posts="" className="flex min-w-0 flex-col gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                        <span className="text-xs font-semibold text-foreground">
                           <T>
-                            Updated <Var>{formatHubTimestamp(task.updatedAt, resolveMessage)}</Var>
+                            Related posts (<Var>{taskDetailPosts.length}</Var>)
                           </T>
                         </span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {canOperateTasks && task.status === "claimed" && !inReview ? (
-                            <Button
-                              size="micro"
-                              variant="outline"
-                              disabled={isBusy}
-                              onClick={() => void handleTaskAction(task, "release")}
-                            >
-                              <UnlockIcon />
-                              <T>Release Lease</T>
-                            </Button>
-                          ) : null}
-                          {canOperateTasks && !isTerminal ? (
-                            <Button
-                              size="micro"
-                              variant="outline"
-                              disabled={isBusy}
-                              onClick={() => void handleTaskAction(task, "complete")}
-                            >
-                              {inReview ? (
-                                <>
-                                  <PullRequestGlyph.merged />
-                                  <T>Mark Landed</T>
-                                </>
-                              ) : (
-                                <>
-                                  <CheckCircle2Icon />
-                                  <T>Complete</T>
-                                </>
-                              )}
-                            </Button>
-                          ) : null}
-                          {canUpdateTasks && (isTerminal || inReview) ? (
-                            <Button
-                              size="micro"
-                              variant="outline"
-                              disabled={isBusy}
-                              onClick={() => void handleTaskAction(task, "reopen")}
-                            >
-                              <RotateCcwIcon />
-                              {gt("Reopen", { $context: "reopen board task" })}
-                            </Button>
-                          ) : null}
-                          {canOperateTasks && !isTerminal ? (
-                            <Button
-                              size="micro"
-                              variant="ghost-destructive"
-                              disabled={isBusy}
-                              onClick={() => void handleTaskAction(task, "fail")}
-                            >
-                              <XCircleIcon />
-                              <T>Fail</T>
-                            </Button>
-                          ) : null}
-                          {canUpdateTasks && !isTerminal ? (
-                            <Button
-                              size="micro"
-                              variant="ghost"
-                              disabled={isBusy}
-                              onClick={() => void handleTaskAction(task, "cancel")}
-                            >
-                              <XIcon />
-                              {gt("Cancel", { $context: "cancel board task" })}
-                            </Button>
-                          ) : null}
-                        </div>
                       </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </ScrollArea>
-        </div>
 
-        <ResizablePane
-          aria-label={gt("Board discussion")}
-          resizable={splitFits}
-          storageKey="t3code.projectHub.boardDiscussionWidth"
-          edge="left"
-          defaultWidth={BOARD_DISCUSSION_DEFAULT_WIDTH}
-          defaultWidthFraction={BOARD_DISCUSSION_DEFAULT_FRACTION}
-          minWidth={BOARD_DISCUSSION_MIN_WIDTH}
-          maxWidth={BOARD_DISCUSSION_MAX_WIDTH}
-          contentMinWidth={BOARD_TASKS_MIN_WIDTH}
-          resizeLabel={gt("Resize board discussion")}
-          className="flex flex-col"
-        >
-          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      {scopedHistoryError !== null ? (
+                        <div
+                          role="alert"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                        >
+                          <span className="min-w-0 flex-1 wrap-anywhere">{scopedHistoryError}</span>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setScopedHistoryRetryNonce((nonce) => nonce + 1)}
+                          >
+                            <T>Retry</T>
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {taskDetailPosts.length === 0 ? (
+                        scopedHistoryLoading ? (
+                          <p className="py-4 text-center text-xs text-muted-foreground">
+                            <T>Loading...</T>
+                          </p>
+                        ) : scopedHistoryError !== null ? null : (
+                          <p className="py-4 text-center text-xs text-muted-foreground">
+                            <T>No related posts yet.</T>
+                          </p>
+                        )
+                      ) : (
+                        taskDetailPosts.map((post) => renderPostCard(post, { inTaskDetail: true }))
+                      )}
+                    </div>
+                  </div>
+                </ScrollArea>
+
+                {renderPostComposer(focusedTask)}
+              </div>
+            </ResizablePane>
+          ) : null}
+        </div>
+      ) : (
+        <div data-board-posts-view="" className="flex min-h-0 flex-1 flex-col">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-6 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate text-xs font-semibold text-foreground">
-                {focusedTask ? (
+                {activeChannel ? (
                   <T>
-                    Task #<Var>{focusedTask.seq}</Var>: <Var>{focusedTask.title}</Var>
-                  </T>
-                ) : activeChannel ? (
-                  <T>
-                    #<Var>{activeChannel.name}</Var> discussion
+                    #<Var>{activeChannel.name}</Var> posts
                   </T>
                 ) : (
                   <T>Recent Board Posts</T>
                 )}
               </span>
             </div>
-            {focusedTask ? (
-              <Button size="micro" variant="ghost" onClick={() => setFocusedTaskId(null)}>
-                <T>Show channel</T>
-              </Button>
-            ) : null}
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {gt("{count, plural, one {{count} post} other {{count} posts}}", {
+                count: filteredPosts.length,
+              })}
+            </span>
           </div>
 
           <ScrollArea className="min-h-0 flex-1">
-            <div className="flex min-w-0 flex-col gap-2.5 p-4">
+            <div className="flex min-w-0 flex-col gap-2.5 px-6 py-4">
               {scopedHistoryError !== null ? (
                 <div
                   role="alert"
@@ -1196,140 +1778,14 @@ export function ProjectHubBoardTab({
                   </div>
                 )
               ) : (
-                filteredPosts.map((post) => {
-                  const postChannel = channelById.get(post.channelId);
-                  const postTask = post.taskId ? taskById.get(post.taskId) : null;
-                  return (
-                    <div
-                      key={post.id}
-                      data-board-post-id={post.id}
-                      className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border/70 bg-card p-3"
-                    >
-                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                          <span className="min-w-0 max-w-full wrap-anywhere text-xs font-semibold text-foreground">
-                            {post.authorLabel}
-                          </span>
-                          <Badge variant="secondary" size="sm">
-                            {post.authorKind}
-                          </Badge>
-                          <Badge variant="outline" size="sm">
-                            {post.kind}
-                          </Badge>
-                          {postChannel && activeChannel === null ? (
-                            <span className="text-xs text-muted-foreground">
-                              #{postChannel.name}
-                            </span>
-                          ) : null}
-                          {postTask && focusedTask === null ? (
-                            <span className="font-mono text-xs text-muted-foreground">
-                              #{postTask.seq}
-                            </span>
-                          ) : null}
-                        </div>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          {formatHubTimestamp(post.createdAt, resolveMessage)}
-                        </span>
-                      </div>
-                      <div className="min-w-0 overflow-hidden">
-                        <ChatMarkdown
-                          text={post.body}
-                          cwd={workspaceRoot}
-                          environmentId={environmentId}
-                          lineBreaks
-                          headingLevelOffset={3}
-                          className={BOARD_MARKDOWN_FOREGROUND_CLASS}
-                        />
-                      </div>
-                      {post.mentions.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {post.mentions.map((mention) => (
-                            <Badge key={mention} variant="info" size="sm">
-                              @{mention}
-                            </Badge>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })
+                filteredPosts.map((post) => renderPostCard(post))
               )}
             </div>
           </ScrollArea>
 
-          <div className="flex flex-col gap-2 border-t border-border bg-card/50 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="w-32">
-                <Select
-                  value={postKind}
-                  onValueChange={(value) => {
-                    if (value !== null) setPostKind(value as ProjectBoardPostKind);
-                  }}
-                >
-                  <SelectTrigger size="xs" aria-label={gt("Post kind")}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {POST_KINDS.map((kind) => (
-                      <SelectItem key={kind.value} value={kind.value}>
-                        {resolveMessage(kind.label)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-              <Button
-                size="micro"
-                variant="ghost"
-                onClick={() =>
-                  setPostBody((prev) =>
-                    prev.includes("@coordinator")
-                      ? prev
-                      : prev.length > 0
-                        ? `${prev} @coordinator `
-                        : "@coordinator ",
-                  )
-                }
-              >
-                <AtSignIcon />
-                <T>Mention @coordinator</T>
-              </Button>
-            </div>
-            <Textarea
-              rows={2}
-              size="sm"
-              value={postBody}
-              onChange={(event) => setPostBody(event.target.value)}
-              onKeyDown={(event) => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                  event.preventDefault();
-                  void handlePostSubmit();
-                }
-              }}
-              placeholder={
-                focusedTask
-                  ? gt("Post an update on task #{seq}... (Cmd+Enter to send)", {
-                      seq: focusedTask.seq,
-                    })
-                  : gt("Post to #{channel}... (supports @coordinator)", {
-                      channel: defaultChannel?.name ?? "general",
-                    })
-              }
-              aria-label={gt("Board post body")}
-            />
-            <div className="flex justify-end">
-              <Button
-                size="xs"
-                disabled={posting || !postBody.trim()}
-                onClick={() => void handlePostSubmit()}
-              >
-                <SendIcon />
-                {posting ? <T>Posting...</T> : <T>Post</T>}
-              </Button>
-            </div>
-          </div>
-        </ResizablePane>
-      </div>
+          {renderPostComposer(null)}
+        </div>
+      )}
     </div>
   );
 }

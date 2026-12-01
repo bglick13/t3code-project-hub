@@ -7,11 +7,21 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  collectBoardLabelFacets,
   collectBoardLabels,
+  countLinkedBoardPostsByTaskId,
+  extractTaskSeqMentionsFromPost,
+  filterBoardLabelFacets,
   filterProjectHubBoard,
+  getLinkedBoardPostsForTask,
+  isBoardPostLinkedToTask,
   matchesProjectBoardPost,
   matchesProjectBoardTask,
   mergeScopedBoardPosts,
+  parseBoardSearchQuery,
+  removeBoardSelectedLabel,
+  sortProjectBoardTasks,
+  toggleBoardSelectedLabel,
   tokenizeBoardSearchQuery,
 } from "./projectHubBoardSearch.ts";
 
@@ -342,5 +352,230 @@ describe("projectHubBoardSearch", () => {
       taskId: null,
     });
     expect(merged.map((post) => post.id)).toEqual(["p-recent", "p-old"]);
+  });
+
+  it("parses label:<name> tokens (including quoted values) separately from free-text tokens", () => {
+    expect(parseBoardSearchQuery("")).toEqual({ tokens: [], textTokens: [], labelTokens: [] });
+    expect(
+      parseBoardSearchQuery('  label:Area=Web  oauth  label:"ux polish"  LABEL:area=web  #23 '),
+    ).toEqual({
+      tokens: ["label:area=web", "oauth", 'label:"ux polish"', "label:area=web", "#23"],
+      textTokens: ["oauth", "#23"],
+      labelTokens: ["area=web", "ux polish"],
+    });
+    // Mid-typing bare `label:` is ignored rather than filtering out all tasks; prefix words stay text tokens.
+    expect(parseBoardSearchQuery("label: my-label:foo")).toEqual({
+      tokens: ["label:", "my-label:foo"],
+      textTokens: ["my-label:foo"],
+      labelTokens: [],
+    });
+  });
+
+  it("collects faceted label counts, filters label facets, and toggles multi-label selections", () => {
+    const tasks = [
+      makeTask({ id: "t1", seq: 1, labels: ["area=web", "area=web", "board"] }),
+      makeTask({ id: "t2", seq: 2, labels: ["Area=Web", "area=mobile"] }),
+      makeTask({ id: "t3", seq: 3, labels: ["area=web", "auth", "board"] }),
+    ];
+
+    const facets = collectBoardLabelFacets(tasks);
+    expect(facets).toEqual([
+      { label: "area=web", count: 3 },
+      { label: "board", count: 2 },
+      { label: "area=mobile", count: 1 },
+      { label: "auth", count: 1 },
+    ]);
+    expect(filterBoardLabelFacets(facets, "AREA=")).toEqual([
+      { label: "area=web", count: 3 },
+      { label: "area=mobile", count: 1 },
+    ]);
+    expect(filterBoardLabelFacets(facets, "  ")).toEqual(facets);
+
+    let selected = toggleBoardSelectedLabel([], "area=web");
+    selected = toggleBoardSelectedLabel(selected, "board");
+    expect(selected).toEqual(["area=web", "board"]);
+    expect(toggleBoardSelectedLabel(selected, "AREA=WEB")).toEqual(["board"]);
+    expect(removeBoardSelectedLabel(selected, "BOARD")).toEqual(["area=web"]);
+    expect(removeBoardSelectedLabel(selected, "missing")).toBe(selected);
+  });
+
+  it("combines multi-label selectedLabels and query label: facets with AND semantics", () => {
+    const t1 = makeTask({
+      id: "t1",
+      seq: 1,
+      title: "Web board polish",
+      status: "ready",
+      labels: ["area=web", "board"],
+    });
+    const t2 = makeTask({
+      id: "t2",
+      seq: 2,
+      title: "Mobile board polish",
+      status: "ready",
+      labels: ["area=mobile", "board"],
+    });
+    const t3 = makeTask({
+      id: "t3",
+      seq: 3,
+      title: "Web OAuth",
+      status: "claimed",
+      labels: ["area=web", "auth"],
+    });
+    const p1 = makePost({ id: "p1", taskId: "t1", body: "Ready on web" });
+    const p2 = makePost({ id: "p2", taskId: "t2", body: "Ready on mobile" });
+    const p3 = makePost({ id: "p3", taskId: null, body: "See task:#1 for details" });
+
+    const multi = filterProjectHubBoard({
+      tasks: [t1, t2, t3],
+      posts: [p1, p2, p3],
+      query: "",
+      statusFilter: "all",
+      selectedLabels: ["area=web", "board"],
+    });
+    expect(multi.tasks.map((t) => t.id)).toEqual(["t1"]);
+    expect(multi.selectedLabels).toEqual(["area=web", "board"]);
+    expect(multi.activeLabelFilters).toEqual(["area=web", "board"]);
+    expect(multi.hasActiveFilters).toBe(true);
+    expect(multi.hasSearchQuery).toBe(false);
+
+    const viaQueryFacet = filterProjectHubBoard({
+      tasks: [t1, t2, t3],
+      posts: [p1, p2, p3],
+      query: "label:area=web label:board",
+      statusFilter: "all",
+      selectedLabels: [],
+    });
+    expect(viaQueryFacet.tasks.map((t) => t.id)).toEqual(["t1"]);
+    expect(viaQueryFacet.posts.map((p) => p.id)).toEqual(["p1", "p3"]);
+    expect(viaQueryFacet.queryLabels).toEqual(["area=web", "board"]);
+    expect(viaQueryFacet.hasSearchQuery).toBe(true);
+  });
+
+  it("matches task-linked posts via direct taskId and task:#<seq> mentions without prefix false positives", () => {
+    const task12 = makeTask({ id: "task-12", seq: 12, title: "Faceted filter" });
+    const task120 = makeTask({ id: "task-120", seq: 120, title: "Other task" });
+
+    const directPost = makePost({
+      id: "p-direct",
+      taskId: "task-12",
+      body: "Direct update",
+      createdAt: "2026-11-28T10:00:00.000Z",
+    });
+    const mentionArrayPost = makePost({
+      id: "p-mention-array",
+      taskId: null,
+      mentions: ["task:#12", "coordinator"],
+      body: "Handoff ready",
+      createdAt: "2026-11-28T11:00:00.000Z",
+    });
+    const bodyMentionPost = makePost({
+      id: "p-body-mention",
+      taskId: null,
+      body: "Blocked on TASK:#12, see notes.",
+      createdAt: "2026-11-28T12:00:00.000Z",
+    });
+    const unrelatedPost = makePost({
+      id: "p-unrelated",
+      taskId: null,
+      mentions: ["task:#120"],
+      body: "Mentions task:#120 and subtask:#12 and task:#012 only.",
+      createdAt: "2026-11-28T13:00:00.000Z",
+    });
+
+    expect(extractTaskSeqMentionsFromPost(unrelatedPost)).toEqual([120]);
+    expect(isBoardPostLinkedToTask(directPost, task12)).toBe(true);
+    expect(isBoardPostLinkedToTask(mentionArrayPost, task12)).toBe(true);
+    expect(isBoardPostLinkedToTask(bodyMentionPost, task12)).toBe(true);
+    expect(isBoardPostLinkedToTask(unrelatedPost, task12)).toBe(false);
+    expect(isBoardPostLinkedToTask(unrelatedPost, task120)).toBe(true);
+
+    const allPosts = [directPost, mentionArrayPost, bodyMentionPost, unrelatedPost];
+    expect(getLinkedBoardPostsForTask(task12, allPosts).map((p) => p.id)).toEqual([
+      "p-direct",
+      "p-mention-array",
+      "p-body-mention",
+    ]);
+
+    const counts = countLinkedBoardPostsByTaskId([task12, task120], allPosts);
+    expect(counts.get("task-12")).toBe(3);
+    expect(counts.get("task-120")).toBe(1);
+
+    const merged = mergeScopedBoardPosts({
+      snapshotPosts: [mentionArrayPost, bodyMentionPost, unrelatedPost],
+      scopedPosts: [directPost],
+      channelId: null,
+      taskId: task12.id,
+      taskSeq: task12.seq,
+    });
+    expect(merged.map((p) => p.id)).toEqual(["p-body-mention", "p-mention-array", "p-direct"]);
+  });
+
+  it("sorts tasks by priority (active first, P0/P1 before P50/P900), updated, seq_desc, and seq_asc", () => {
+    const completedP1 = makeTask({
+      id: "completed-p1",
+      seq: 1,
+      status: "completed",
+      priority: 1,
+      updatedAt: "2026-11-30T10:00:00.000Z",
+    });
+    const readyP50 = makeTask({
+      id: "ready-p50",
+      seq: 2,
+      status: "ready",
+      priority: 50,
+      updatedAt: "2026-11-30T12:00:00.000Z",
+    });
+    const claimedP1 = makeTask({
+      id: "claimed-p1",
+      seq: 3,
+      status: "claimed",
+      priority: 1,
+      updatedAt: "2026-11-30T09:00:00.000Z",
+    });
+    const readyP3 = makeTask({
+      id: "ready-p3",
+      seq: 4,
+      status: "ready",
+      priority: 3,
+      updatedAt: "2026-11-30T15:00:00.000Z",
+    });
+    const waitingP900 = makeTask({
+      id: "waiting-p900",
+      seq: 5,
+      status: "waiting",
+      priority: 900,
+      updatedAt: "2026-11-30T11:00:00.000Z",
+    });
+
+    const tasks = [completedP1, readyP50, claimedP1, readyP3, waitingP900];
+
+    expect(sortProjectBoardTasks(tasks, "priority").map((t) => t.id)).toEqual([
+      "claimed-p1",
+      "ready-p3",
+      "ready-p50",
+      "waiting-p900",
+      "completed-p1",
+    ]);
+    expect(sortProjectBoardTasks(tasks, "updated").map((t) => t.id)).toEqual([
+      "ready-p3",
+      "ready-p50",
+      "waiting-p900",
+      "completed-p1",
+      "claimed-p1",
+    ]);
+    expect(sortProjectBoardTasks(tasks, "seq_desc").map((t) => t.id)).toEqual([
+      "waiting-p900",
+      "ready-p3",
+      "claimed-p1",
+      "ready-p50",
+      "completed-p1",
+    ]);
+    expect(sortProjectBoardTasks(tasks, "seq_asc").map((t) => t.id)).toEqual([
+      "completed-p1",
+      "ready-p50",
+      "claimed-p1",
+      "ready-p3",
+      "waiting-p900",
+    ]);
   });
 });

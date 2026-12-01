@@ -1,3 +1,4 @@
+import type { ProjectBoardTaskSort } from "@t3tools/client-runtime/project-hub-board-search";
 import type {
   ProjectArtifactKind,
   ProjectBoardPostKind,
@@ -34,6 +35,30 @@ export const BOARD_TASK_STATUS_FILTERS: ReadonlyArray<{
   { value: "failed", label: msg("Failed", { $context: "board task status" }) },
   { value: "canceled", label: msg("Canceled", { $context: "board task status" }) },
 ];
+
+export const BOARD_TASK_SORT_OPTIONS: ReadonlyArray<{
+  readonly value: ProjectBoardTaskSort;
+  readonly label: string;
+}> = [
+  { value: "priority", label: msg("Priority", { $context: "board task sort" }) },
+  { value: "updated", label: msg("Recently updated", { $context: "board task sort" }) },
+  { value: "seq_desc", label: msg("Newest (#seq)", { $context: "board task sort" }) },
+  { value: "seq_asc", label: msg("Oldest (#seq)", { $context: "board task sort" }) },
+];
+
+const BOARD_TASK_SORT_LABELS: Record<ProjectBoardTaskSort, string> = {
+  priority: msg("Priority", { $context: "board task sort" }),
+  updated: msg("Recently updated", { $context: "board task sort" }),
+  seq_desc: msg("Newest (#seq)", { $context: "board task sort" }),
+  seq_asc: msg("Oldest (#seq)", { $context: "board task sort" }),
+};
+
+export function boardTaskSortLabel(
+  sortBy: ProjectBoardTaskSort,
+  resolve: MessageResolver = m,
+): string {
+  return resolve(BOARD_TASK_SORT_LABELS[sortBy]);
+}
 
 export const BOARD_POST_KINDS: ReadonlyArray<{
   readonly value: ProjectBoardPostKind;
