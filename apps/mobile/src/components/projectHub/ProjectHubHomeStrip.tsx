@@ -5,6 +5,7 @@ import { useGT } from "gt-react-native";
 import { ScrollView, View } from "react-native";
 
 import { useServerConfigs } from "../../state/entities";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { Chip } from "../ui/Chip";
 import { projectHubSummariesAcrossAtom } from "./projectHubAtoms";
 import {
@@ -75,7 +76,16 @@ export function ProjectHubHomeStrip(props: {
             <Chip
               key={`${project.environmentId}:${project.id}`}
               label={label}
-              icon="square.grid.2x2"
+              leading={
+                <ProjectFavicon
+                  environmentId={project.environmentId}
+                  projectTitle={project.title}
+                  workspaceRoot={project.workspaceRoot}
+                  faviconPath={project.faviconPath}
+                  projectIcon={project.projectIcon}
+                  size={16}
+                />
+              }
               size="small"
               selected={unread > 0}
               accessibilityLabel={gt("Open Project Hub for {project}", { project: project.title })}

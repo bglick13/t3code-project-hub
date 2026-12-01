@@ -3,7 +3,11 @@ import {
   type NewProjectPublishTarget,
 } from "@t3tools/client-runtime/operations/projects";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import type { SourceControlProviderKind } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectIconOverride,
+  SourceControlProviderKind,
+} from "@t3tools/contracts";
 import { FolderGit2Icon, FolderPlusIcon, LinkIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { T, useGT } from "gt-react";
@@ -11,6 +15,7 @@ import { T, useGT } from "gt-react";
 import { sourceControlIcon } from "~/sourceControlPresentation";
 import { ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { CommandPaletteTitleIcon } from "./CommandPaletteResults";
+import { ProjectFavicon } from "./ProjectFavicon";
 import { Button } from "./ui/button";
 import { Kbd, KbdGroup } from "./ui/kbd";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
@@ -159,9 +164,13 @@ export function NewProjectSummary(props: {
 }
 
 export function ExistingFolderProjectSummary(props: {
+  readonly environmentId: EnvironmentId;
   readonly name: string;
   readonly workspaceRoot: string;
   readonly environmentLabel: string | null;
+  readonly projectIcon: ProjectIconOverride | null;
+  readonly disabled?: boolean;
+  readonly onPickIcon?: () => void;
 }) {
   const gt = useGT();
   const environment = props.environmentLabel;
@@ -169,7 +178,20 @@ export function ExistingFolderProjectSummary(props: {
     <div className="p-2 pb-0">
       <div className="flex min-h-8 items-center gap-2 rounded-sm px-2 py-1.5">
         <CommandPaletteTitleIcon>
-          <FolderPlusIcon className={ITEM_ICON_CLASS} />
+          {props.projectIcon ? (
+            <ProjectFavicon
+              project={{
+                environmentId: props.environmentId,
+                workspaceRoot: props.workspaceRoot,
+                title: props.name.length > 0 ? props.name : gt("Add another project"),
+                faviconPath: null,
+                projectIcon: props.projectIcon,
+              }}
+              className={ITEM_ICON_CLASS}
+            />
+          ) : (
+            <FolderPlusIcon className={ITEM_ICON_CLASS} />
+          )}
         </CommandPaletteTitleIcon>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-foreground text-sm">
@@ -184,6 +206,19 @@ export function ExistingFolderProjectSummary(props: {
                 })}
           </span>
         </span>
+        {props.onPickIcon ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={props.disabled}
+            onMouseDown={(event) => {
+              event.preventDefault();
+            }}
+            onClick={props.onPickIcon}
+          >
+            {props.projectIcon ? <T>Change icon</T> : <T>Choose icon</T>}
+          </Button>
+        ) : null}
       </div>
     </div>
   );

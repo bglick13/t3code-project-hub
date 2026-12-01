@@ -45,6 +45,23 @@ vi.mock("react-native", () => {
   return { Platform: { OS: "ios" }, Pressable, ScrollView, Text: View, View };
 });
 
+vi.mock("../ProjectFavicon", () => ({
+  ProjectFavicon: ({
+    projectTitle,
+    projectIcon,
+  }: {
+    projectTitle: string;
+    projectIcon?: { kind: string; emoji?: string; text?: string } | null;
+  }) => (
+    <span data-testid="mobile-project-favicon" data-title={projectTitle}>
+      {projectIcon?.kind === "emoji"
+        ? projectIcon.emoji
+        : projectIcon?.kind === "monogram"
+          ? projectIcon.text
+          : projectTitle.slice(0, 2)}
+    </span>
+  ),
+}));
 vi.mock("../ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../StatusPill", () => ({
   StatusPill: ({ label }: { label: string }) => <span>{label}</span>,
@@ -286,6 +303,60 @@ it("expands long mobile Outbox briefs inline and opens the full scrollable Sheet
       input: { projectId: PROJECT_ID, messageId: "brief-1" },
     });
     expect(container.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders custom project favicon and Project Settings action in Mobile ProjectHubOverviewTab", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onOpenProjectSettings = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          project={{
+            id: PROJECT_ID,
+            environmentId: ENV_ID,
+            title: "Pangram Verify",
+            workspaceRoot: "/home/ben/pangram-internal",
+            repositoryIdentity: null,
+            defaultModelSelection: null,
+            projectIcon: { kind: "emoji", emoji: "🚀" },
+            faviconPath: null,
+            scripts: [],
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }}
+          snapshot={makeSnapshot("Short brief")}
+          activeWorkerCount={1}
+          onOpenProjectSettings={onOpenProjectSettings}
+          onJumpToCoordinator={() => {}}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    const favicon = container.querySelector('[data-testid="mobile-project-favicon"]');
+    expect(favicon?.textContent).toBe("🚀");
+    expect(container.textContent).toContain("Pangram Verify");
+    expect(container.textContent).toContain("/home/ben/pangram-internal");
+
+    const settingsBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Project settings for Pangram Verify"]',
+    );
+    expect(settingsBtn).not.toBeNull();
+    act(() => {
+      settingsBtn!.click();
+    });
+    expect(onOpenProjectSettings).toHaveBeenCalledTimes(1);
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

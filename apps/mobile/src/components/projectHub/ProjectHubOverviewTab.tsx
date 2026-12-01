@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { isLongOutboxBody } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
@@ -26,6 +27,7 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { ProviderIcon } from "../ProviderIcon";
 import { StatusPill } from "../StatusPill";
 import { SymbolView } from "../ui/AppSymbol";
@@ -81,10 +83,12 @@ const formatPrLinkLabel = (url: string): string => {
 export function ProjectHubOverviewTab(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly project?: EnvironmentProject | null | undefined;
   readonly snapshot: ProjectHubSnapshot;
   readonly activeWorkerCount: number;
   readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
+  readonly onOpenProjectSettings?: (() => void) | undefined;
   readonly onJumpToCoordinator: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
@@ -520,6 +524,46 @@ export function ProjectHubOverviewTab(props: {
       contentContainerClassName="gap-4 px-3 py-4 pb-10"
       keyboardShouldPersistTaps="handled"
     >
+      {props.project ? (
+        <View className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-3.5 py-3">
+          <ProjectFavicon
+            environmentId={props.project.environmentId}
+            projectTitle={props.project.title}
+            workspaceRoot={props.project.workspaceRoot}
+            faviconPath={props.project.faviconPath}
+            projectIcon={props.project.projectIcon}
+            size={32}
+          />
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text
+              textRole="footnote"
+              numberOfLines={1}
+              className="font-t3-semibold text-foreground"
+            >
+              {props.project.title}
+            </Text>
+            <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+              {props.project.workspaceRoot}
+            </Text>
+          </View>
+          {props.onOpenProjectSettings ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Project settings for {project}", {
+                project: props.project.title,
+              })}
+              onPress={props.onOpenProjectSettings}
+              className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-70"
+            >
+              <SymbolView name="gearshape" size={13} tintColorClassName="accent-foreground-muted" />
+              <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                <T>Settings</T>
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
       {catchUpBrief !== null ? (
         <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
           <View className="flex-row items-center justify-between gap-2">

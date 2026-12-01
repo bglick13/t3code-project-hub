@@ -137,8 +137,9 @@ const SidebarHubRow = memo(function SidebarHubRow(props: {
         )}
       >
         <ProjectFavicon
-          project={entry.group}
-          fallbackProjects={groupIconFallbacks(entry.group.memberProjects, entry.group)}
+          project={entry.member}
+          fallbackProjects={groupIconFallbacks(entry.group.memberProjects, entry.member)}
+          monogramTitle={entry.group.displayName}
           className="size-4 shrink-0"
         />
         <span className="min-w-0 flex-1 truncate">

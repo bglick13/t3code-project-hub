@@ -8,6 +8,7 @@ import { View } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { LoadingScreen } from "../../components/LoadingScreen";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ProjectHubOnboarding } from "../../components/projectHub/ProjectHubOnboarding";
 import {
   ProjectHubUnsupportedState,
@@ -16,6 +17,8 @@ import {
 import type { ProjectHubMobileTab } from "../../components/projectHub/projectHubLayout";
 import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
 import { AppBar } from "../../components/ui/AppBar";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
+import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useBarOverlap } from "../../components/ui/useBarInset";
@@ -23,6 +26,8 @@ import { useEnvironmentServerConfig, useProject, useThreadShells } from "../../s
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
+import { openSettings } from "../settings/settings-navigation";
 import {
   useAndroidWorkspaceBack,
   useWorkspaceBackNavigation,
@@ -54,6 +59,14 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
   const projectId = ProjectId.make(props.route.params.projectId);
   const project = useProject({ environmentId, projectId });
   const projectName = project?.title ?? projectId;
+  const { projectGroups } = useSettingsEnvironmentFilter();
+  const projectSettingsKey =
+    projectGroups.find((group) =>
+      group.members.some(
+        (member) =>
+          member.project.environmentId === environmentId && member.project.id === projectId,
+      ),
+    )?.key ?? null;
   const serverConfig = useEnvironmentServerConfig(environmentId);
   const serverConfigUnsupported =
     serverConfig !== null && !isProjectHubSupportedByConfig(serverConfig);
@@ -114,6 +127,37 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
     });
   };
 
+  const handleOpenProjectSettings = () => {
+    openSettings(
+      navigation,
+      "SettingsProjectOverview",
+      projectSettingsKey ? { projectKey: projectSettingsKey } : undefined,
+    );
+  };
+
+  const appBarActions: AppBarAction[] = [
+    ...(isEnabled && canWake
+      ? [
+          {
+            accessibilityLabel: gt("Wake Coordinator"),
+            icon: "bolt.circle" as const,
+            loading: waking,
+            disabled: waking,
+            onPress: () => void handleWake(),
+          },
+        ]
+      : []),
+    ...(project !== null
+      ? [
+          {
+            accessibilityLabel: gt("Project settings for {project}", { project: projectName }),
+            icon: "gearshape" as const,
+            onPress: handleOpenProjectSettings,
+          },
+        ]
+      : []),
+  ];
+
   const renderEmbeddedThread = (threadId: ThreadId) => (
     <HeaderHeightContext value={0}>
       <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
@@ -135,20 +179,34 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
       <AppBar
         title={projectName}
         subtitle={gt("Project Hub")}
-        onBackToList={goBack}
-        actions={
-          isEnabled && canWake
-            ? [
-                {
-                  accessibilityLabel: gt("Wake Coordinator"),
-                  icon: "bolt.circle",
-                  loading: waking,
-                  disabled: waking,
-                  onPress: () => void handleWake(),
-                },
-              ]
-            : undefined
+        titleContent={
+          project ? (
+            <View className="flex-row items-center gap-2.5">
+              <ProjectFavicon
+                environmentId={project.environmentId}
+                projectTitle={project.title}
+                workspaceRoot={project.workspaceRoot}
+                faviconPath={project.faviconPath}
+                projectIcon={project.projectIcon}
+                size={22}
+              />
+              <View className="min-w-0 shrink">
+                <Text
+                  textRole="headline"
+                  numberOfLines={1}
+                  className="font-t3-semibold text-header-foreground"
+                >
+                  {projectName}
+                </Text>
+                <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+                  {gt("Project Hub")}
+                </Text>
+              </View>
+            </View>
+          ) : undefined
         }
+        onBackToList={goBack}
+        actions={appBarActions.length > 0 ? appBarActions : undefined}
         hideBottomBorder
       />
 
@@ -175,6 +233,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             key={`${environmentId}:${projectId}`}
             environmentId={environmentId}
             projectId={projectId}
+            project={project}
             snapshot={snapshot}
             activeWorkerCount={activeWorkerCount}
             deepLink={{
@@ -186,11 +245,13 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             }}
             renderThreadPane={renderEmbeddedThread}
             onOpenFullscreenThread={handleOpenFullscreenThread}
+            onOpenProjectSettings={project !== null ? handleOpenProjectSettings : undefined}
           />
         ) : (
           <ProjectHubOnboarding
             environmentId={environmentId}
             projectId={projectId}
+            project={project}
             projectName={projectName}
             initialGoal={snapshot.config?.goal ?? ""}
             hasExistingHub={snapshot.config !== null}

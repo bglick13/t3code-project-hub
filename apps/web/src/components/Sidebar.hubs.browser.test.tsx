@@ -277,4 +277,46 @@ describe("sidebar Hubs section", () => {
     await expect.element(screen.getByRole("button", { name: "New thread" })).toBeVisible();
     expect(screen.container.querySelector('[data-testid="sidebar-hub-setup"]')).toBeNull();
   });
+
+  it("renders each sibling Hub's custom project icon in the Hubs section", async () => {
+    const repoIdentity = {
+      canonicalKey: "github.com/org/pangram",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/org/pangram.git",
+      },
+      rootPath: "/projects/pangram",
+      displayName: "org/pangram",
+      name: "pangram",
+      owner: "org",
+    };
+    const nextProject: Project = {
+      ...project("pangram-next"),
+      title: "Pangram Next",
+      workspaceRoot: "/projects/pangram",
+      repositoryIdentity: repoIdentity,
+      projectIcon: { kind: "emoji", emoji: "🚀" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const verifyProject: Project = {
+      ...project("pangram-verify"),
+      title: "Pangram Verify",
+      workspaceRoot: "/projects/pangram",
+      repositoryIdentity: repoIdentity,
+      projectIcon: { kind: "monogram", text: "PV", color: "emerald" },
+      createdAt: "2026-01-02T00:00:00.000Z",
+    };
+    using _setup = setup({
+      projects: [nextProject, verifyProject],
+      summaries: [summary("pangram-next"), summary("pangram-verify")],
+    });
+    await using screen = await renderSidebar();
+
+    const rows = screen.getByTestId("sidebar-hub-row");
+    expect(rows.elements().map((row) => row.textContent)).toEqual([
+      "🚀Pangram Next",
+      "PVPangram Verify",
+    ]);
+  });
 });
