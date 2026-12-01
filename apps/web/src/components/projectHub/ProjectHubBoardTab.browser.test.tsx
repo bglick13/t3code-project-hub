@@ -978,7 +978,7 @@ it("shows loading and retryable error states for scoped history without refetchi
   });
 });
 
-it("shows a delivered branch as In review with landing and reopen actions, and lands that delivery", async () => {
+it("shows a delivered branch as In review with review round, short headSha, landing and reopen actions, and lands that delivery", async () => {
   await page.viewport(1200, 800);
   const base = makeSearchSnapshot();
   const deliveryId = "b9f1c2d4-0000-4000-8000-000000000024";
@@ -989,6 +989,7 @@ it("shows a delivered branch as In review with landing and reopen actions, and l
         ...base.tasks[1]!,
         status: "claimed",
         linkedBranch: "t3/oauth-pkce",
+        reviewRound: 2,
         review: {
           deliveryId,
           branch: "t3/oauth-pkce",
@@ -1012,11 +1013,20 @@ it("shows a delivered branch as In review with landing and reopen actions, and l
 
   boardPermissions.allowed = true;
   await expect.element(screen.getByText("In review", { exact: true }).first()).toBeVisible();
+  await expect.element(screen.getByText("Round 2", { exact: true }).first()).toBeVisible();
+  await expect.element(screen.getByText("abc1234", { exact: true }).first()).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Reopen" })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
   expect(screen.container.textContent).not.toContain("Release Lease");
 
-  await userEvent.click(screen.getByRole("button", { name: "Mark Landed" }));
+  // Opening task detail also shows the review round and short headSha.
+  await userEvent.click(screen.getByRole("button", { name: /OAuth PKCE Refresh/ }));
+  const detail = screen.container.querySelector('[data-board-task-detail="task-24"]');
+  expect(detail).not.toBeNull();
+  expect(detail?.textContent).toContain("Round 2");
+  expect(detail?.textContent).toContain("abc1234");
+
+  await userEvent.click(screen.getByRole("button", { name: "Mark Landed" }).first());
   await vi.waitFor(() =>
     expect(mockTaskCommand).toHaveBeenCalledWith({
       projectId: PROJECT_ID,

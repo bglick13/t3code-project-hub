@@ -14503,5 +14503,6 @@
   "dc4bb700b8b25dc0": "Det gick inte att återuppta timern",
   "35c24ac135d1307b": "Återuppta timer {title}",
   "6b3da3099e86889f": "Utlöst",
-  "671ef13d4a629883": "Avbruten"
+  "671ef13d4a629883": "Avbruten",
+  "14dbec4a4cc5e3ac": "Runda {round}"
 }

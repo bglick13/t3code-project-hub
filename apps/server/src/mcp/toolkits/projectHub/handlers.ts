@@ -1999,6 +1999,8 @@ const makeHandlers = (
                 projectId,
                 taskId,
                 ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                actorThreadId: effectiveThreadId,
+                actorEnvironmentId: authorEnvironmentId,
                 force: isCoordinator && input.leaseToken === undefined,
                 ...(input.resultSummary === undefined
                   ? {}
@@ -2008,6 +2010,7 @@ const makeHandlers = (
                   : { resultArtifactIds: input.resultArtifactIds }),
                 ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
                 ...(input.linkedBranch === undefined ? {} : { linkedBranch: input.linkedBranch }),
+                ...(input.reviewRound === undefined ? {} : { reviewRound: input.reviewRound }),
                 ...(input.land === true && input.deliveryId !== undefined
                   ? {
                       land: {
@@ -2015,9 +2018,10 @@ const makeHandlers = (
                         ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
                       },
                     }
-                  : input.headSha === undefined
-                    ? {}
-                    : { headSha: input.headSha }),
+                  : {
+                      ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
+                      ...(input.deliveryId === undefined ? {} : { deliveryId: input.deliveryId }),
+                    }),
               })
               .pipe(Effect.mapError(mapDomainError));
             return {

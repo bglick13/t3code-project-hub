@@ -4453,3 +4453,227 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "MCP project_board complete_task lets the delivering thread or Coordinator update an in-review headSha and reviewRound while rejecting other workers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-mcp-review-head-",
+        });
+
+        const projectId = ProjectId.make("proj-mcp-review-head");
+        const envId = EnvironmentId.make("env-mcp-review-head");
+        const coordinatorId = ThreadId.make("thread-coordinator-review-head");
+        const workerId = ThreadId.make("thread-worker-review-head");
+        const otherWorkerId = ThreadId.make("thread-other-worker-review-head");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordinatorId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordinatorId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Project Coordinator",
+            },
+          ],
+          [
+            workerId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Delivering Worker",
+            },
+          ],
+          [
+            otherWorkerId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(otherWorkerId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Random Sibling Worker",
+            },
+          ],
+        ]);
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+        });
+        const env = projectHubHandlersLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(ProjectHubLayer.layerTest(rootDir), mockThreads, NodeCrypto.layer),
+          ),
+        );
+
+        const scopeFor = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+          environmentId: envId,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: `test:${threadId}`,
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const toolkit = yield* ProjectHubToolkit;
+          yield* hub.enable({
+            projectId,
+            goal: "Review headSha updates",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordinatorId });
+
+          const task = yield* hub.board.createTask({ projectId, title: "Fix-round MCP test" });
+
+          const [claimRes] = yield* toolkit
+            .handle("project_board", { action: "claim_task", taskId: task.id })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(workerId)),
+            );
+          expect(claimRes?.isFailure).toBe(false);
+          const leaseToken = (
+            claimRes && !claimRes.isFailure
+              ? (claimRes.result as { readonly claim?: { readonly leaseToken: string } | null })
+                  .claim?.leaseToken
+              : undefined
+          )!;
+
+          // R1 delivery by worker.
+          const [r1Res] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              leaseToken,
+              linkedBranch: "t3/mcp-fix-round",
+              headSha: "aaaaaaa1111111",
+              reviewRound: 1,
+              resultSummary: "R1 ready",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(workerId)),
+            );
+          expect(r1Res?.isFailure, JSON.stringify(r1Res)).toBe(false);
+          const r1Task = yield* hub.board.getTask(projectId, task.id);
+          expect(r1Task.reviewRound).toBe(1);
+          expect(r1Task.review?.headSha).toBe("aaaaaaa1111111");
+          expect(r1Task.review?.deliveredByThreadId).toBe(workerId);
+          const r1DeliveryId = r1Task.review!.deliveryId;
+
+          // Random sibling worker cannot update the in-review delivery.
+          const [unauthorizedRes] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              deliveryId: r1DeliveryId,
+              linkedBranch: "t3/mcp-fix-round",
+              headSha: "9999999fffffff",
+              reviewRound: 2,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                scopeFor(otherWorkerId),
+              ),
+            );
+          expect(unauthorizedRes?.isFailure).toBe(true);
+
+          // Delivering worker records R2 fix headSha + reviewRound without a lease.
+          const [r2Res] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              deliveryId: r1DeliveryId,
+              linkedBranch: "t3/mcp-fix-round",
+              headSha: "bbbbbbb2222222",
+              reviewRound: 2,
+              resultSummary: "R2 fix pushed",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(workerId)),
+            );
+          expect(r2Res?.isFailure, JSON.stringify(r2Res)).toBe(false);
+          const r2Task = yield* hub.board.getTask(projectId, task.id);
+          expect(r2Task.reviewRound).toBe(2);
+          expect(r2Task.review?.headSha).toBe("bbbbbbb2222222");
+          expect(r2Task.review?.deliveryId).not.toBe(r1DeliveryId);
+          const r2DeliveryId = r2Task.review!.deliveryId;
+
+          // Stale R1 deliveryId is rejected on subsequent update.
+          const [staleRes] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              deliveryId: r1DeliveryId,
+              headSha: "ccccccc3333333",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(workerId)),
+            );
+          expect(staleRes?.isFailure).toBe(true);
+
+          // Coordinator records R3 headSha + reviewRound and then lands it.
+          const [r3Res] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              deliveryId: r2DeliveryId,
+              headSha: "ccccccc3333333",
+              reviewRound: 3,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                scopeFor(coordinatorId),
+              ),
+            );
+          expect(r3Res?.isFailure, JSON.stringify(r3Res)).toBe(false);
+          const r3Task = yield* hub.board.getTask(projectId, task.id);
+          expect(r3Task.reviewRound).toBe(3);
+          expect(r3Task.review?.headSha).toBe("ccccccc3333333");
+
+          const [landRes] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              land: true,
+              deliveryId: r3Task.review!.deliveryId,
+              headSha: "ccccccc",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                scopeFor(coordinatorId),
+              ),
+            );
+          expect(landRes?.isFailure, JSON.stringify(landRes)).toBe(false);
+          const landedTask = yield* hub.board.getTask(projectId, task.id);
+          expect(landedTask.status).toBe("completed");
+          expect(landedTask.review).toBeUndefined();
+          expect(landedTask.reviewRound).toBe(3);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);

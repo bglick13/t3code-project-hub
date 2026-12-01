@@ -6369,5 +6369,6 @@
   "90e19ab2fba5da15": "Restore",
   "8f473f582b641421": "Archived artifacts ({count})",
   "9e0e71048f2e77ca": "Archived",
-  "e9cecf73d5c80d6c": "No archived artifacts."
+  "e9cecf73d5c80d6c": "No archived artifacts.",
+  "14dbec4a4cc5e3ac": "Round {round}"
 }

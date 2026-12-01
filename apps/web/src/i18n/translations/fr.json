@@ -14495,5 +14495,6 @@
   "dc4bb700b8b25dc0": "Échec de la reprise du minuteur",
   "35c24ac135d1307b": "Reprendre le minuteur {title}",
   "6b3da3099e86889f": "Déclenché",
-  "671ef13d4a629883": "Annulé"
+  "671ef13d4a629883": "Annulé",
+  "14dbec4a4cc5e3ac": "Tour {round}"
 }

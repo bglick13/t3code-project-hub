@@ -4672,7 +4672,22 @@ const make = Effect.gen(function* () {
             payload: {
               taskId: event.task.id,
               seq: event.task.seq,
-              review: event.task.review ?? null,
+              review:
+                event.task.review === undefined
+                  ? null
+                  : {
+                      deliveryId: event.task.review.deliveryId,
+                      branch: event.task.review.branch,
+                      headSha: event.task.review.headSha,
+                      deliveredAt: event.task.review.deliveredAt,
+                      ...(event.task.review.deliveredByThreadId === undefined
+                        ? {}
+                        : { deliveredByThreadId: event.task.review.deliveredByThreadId }),
+                      ...(event.task.review.deliveredByEnvironmentId === undefined
+                        ? {}
+                        : { deliveredByEnvironmentId: event.task.review.deliveredByEnvironmentId }),
+                    },
+              reviewRound: event.task.reviewRound,
               title: event.task.title,
               resultSummary: event.task.resultSummary,
             },

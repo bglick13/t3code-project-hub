@@ -14514,5 +14514,6 @@
   "dc4bb700b8b25dc0": "Failed to resume timer",
   "35c24ac135d1307b": "Resume timer {title}",
   "6b3da3099e86889f": "Fired",
-  "671ef13d4a629883": "Canceled"
+  "671ef13d4a629883": "Canceled",
+  "14dbec4a4cc5e3ac": "Round {round}"
 }

@@ -522,6 +522,11 @@ export class ProjectHubService extends Context.Service<
       readonly force?: boolean | undefined;
       readonly resultSummary?: string | undefined;
       readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
+      readonly linkedPrUrl?: string | null | undefined;
+      readonly linkedBranch?: string | null | undefined;
+      readonly reviewRound?: number | undefined;
+      readonly headSha?: string | undefined;
+      readonly deliveryId?: string | undefined;
       readonly land?: ProjectBoardLandIntent | undefined;
     }) => Effect.Effect<ProjectBoardTask, ProjectHubDomainError>;
     readonly failTask: (input: {

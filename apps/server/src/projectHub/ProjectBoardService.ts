@@ -411,13 +411,18 @@ export class ProjectBoardService extends Context.Service<
       readonly projectId: ProjectId;
       readonly taskId: string;
       readonly leaseToken?: string | undefined;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
       readonly force?: boolean | undefined;
       readonly resultSummary?: string | undefined;
       readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
+      readonly reviewRound?: number | undefined;
       /** Recorded on delivery so landing can check it reviewed this revision. */
       readonly headSha?: string | undefined;
+      /** Expected current deliveryId when updating an in-review delivery. */
+      readonly deliveryId?: string | undefined;
       /** Lands a delivered branch; without it, a linkedBranch task is only delivered for review. */
       readonly land?: ProjectBoardLandIntent | undefined;
     }) => Effect.Effect<
@@ -1623,12 +1628,6 @@ const make = Effect.gen(function* () {
           if (existing === undefined) {
             return { _tag: "not_found" as const };
           }
-          if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
-            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
-            if (leaseError !== null) {
-              return { _tag: "claim_lost" as const, reason: leaseError };
-            }
-          }
           const resultSummary = input.resultSummary ?? existing.result_summary;
           const resultArtifactIds =
             input.resultArtifactIds === undefined
@@ -1636,7 +1635,110 @@ const make = Effect.gen(function* () {
               : Array.from(new Set(input.resultArtifactIds));
           const linkedPrUrl =
             input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
+          const nextReviewRound =
+            input.reviewRound !== undefined
+              ? normalizeReviewRound(input.reviewRound)
+              : normalizeReviewRound(existing.review_round);
           const currentReview = decodeReview(existing);
+
+          if (currentReview !== null && input.land === undefined) {
+            const isDeliveringThread =
+              currentReview.deliveredByThreadId !== undefined &&
+              input.actorThreadId != null &&
+              currentReview.deliveredByThreadId === input.actorThreadId &&
+              (currentReview.deliveredByEnvironmentId === undefined ||
+                input.actorEnvironmentId === currentReview.deliveredByEnvironmentId);
+            if (!force && !isDeliveringThread) {
+              return {
+                _tag: "claim_lost" as const,
+                reason:
+                  "task is in review; only the delivering thread or the local Coordinator can update its delivery",
+              };
+            }
+            const trimmedHeadSha = input.headSha?.trim() ?? "";
+            if (trimmedHeadSha.length === 0) {
+              return {
+                _tag: "conflict" as const,
+                reason: `task is in review on '${currentReview.branch}'; pass headSha to record a new revision, land it with land: true, deliveryId: "${currentReview.deliveryId}", or reopen it`,
+              };
+            }
+            if (input.deliveryId !== undefined && input.deliveryId !== currentReview.deliveryId) {
+              return {
+                _tag: "conflict" as const,
+                reason: `the delivery in review is ${currentReview.deliveryId}, not ${input.deliveryId}; fetch the latest task state before updating`,
+              };
+            }
+            if (
+              input.linkedBranch !== undefined &&
+              (input.linkedBranch?.trim() ?? "") !== currentReview.branch
+            ) {
+              return {
+                _tag: "conflict" as const,
+                reason: `task is in review on '${currentReview.branch}'; reopen it to deliver a different branch`,
+              };
+            }
+            const nextReview: ProjectBoardTaskReview = {
+              deliveryId: yield* nextUuid(),
+              branch: currentReview.branch,
+              headSha: trimmedHeadSha,
+              deliveredAt: currentIso,
+              ...(currentReview.deliveredByThreadId !== undefined
+                ? { deliveredByThreadId: currentReview.deliveredByThreadId }
+                : input.actorThreadId != null
+                  ? { deliveredByThreadId: input.actorThreadId }
+                  : {}),
+              ...(currentReview.deliveredByEnvironmentId !== undefined
+                ? { deliveredByEnvironmentId: currentReview.deliveredByEnvironmentId }
+                : currentReview.deliveredByThreadId === undefined &&
+                    input.actorThreadId != null &&
+                    input.actorEnvironmentId != null
+                  ? { deliveredByEnvironmentId: input.actorEnvironmentId }
+                  : {}),
+            };
+            const updatedRows = yield* db.sql<TaskRow>`
+              UPDATE hub_tasks SET
+                status = 'claimed',
+                claimed_by_thread_id = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                review_json = ${encodeJson(nextReview)},
+                review_round = ${nextReviewRound},
+                result_summary = ${resultSummary},
+                result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
+                linked_pr_url = ${linkedPrUrl},
+                linked_branch = ${currentReview.branch},
+                updated_at = ${currentIso},
+                completed_at = NULL
+              WHERE project_id = ${input.projectId}
+                AND id = ${existing.id}
+                AND status = 'claimed'
+                AND review_json = ${existing.review_json}
+              RETURNING *
+            `;
+            const updatedRow = updatedRows[0];
+            if (updatedRow === undefined) {
+              return {
+                _tag: "claim_lost" as const,
+                reason:
+                  "task review state changed concurrently before delivery update could be applied",
+              };
+            }
+            const task = yield* hydrateTaskRow(updatedRow);
+            return { _tag: "delivered" as const, task };
+          }
+
+          if (input.land === undefined && input.deliveryId !== undefined) {
+            return {
+              _tag: "conflict" as const,
+              reason: `task is '${existing.status}' with no delivery in review; expected delivery ${input.deliveryId}`,
+            };
+          }
+          if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
+            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
+            if (leaseError !== null) {
+              return { _tag: "claim_lost" as const, reason: leaseError };
+            }
+          }
           if (input.land !== undefined) {
             if (currentReview === null) {
               return {
@@ -1657,11 +1759,6 @@ const make = Effect.gen(function* () {
                 reason: `landing records the reviewed branch '${currentReview.branch}'; reopen the task to deliver a different branch`,
               };
             }
-          } else if (currentReview !== null) {
-            return {
-              _tag: "conflict" as const,
-              reason: `task is in review on '${currentReview.branch}'; once it is on trunk, land it with land: true, deliveryId: "${currentReview.deliveryId}", or reopen it`,
-            };
           }
           const linkedBranch =
             currentReview !== null
@@ -1673,6 +1770,20 @@ const make = Effect.gen(function* () {
             input.land === undefined && existing.status !== "completed"
               ? (linkedBranch?.trim() ?? "")
               : "";
+          const deliveredByThreadId =
+            (existing.claimed_by_thread_id as ThreadId | null) ?? input.actorThreadId ?? null;
+          const deliveredByEnvironmentId =
+            deliveredByThreadId === null
+              ? null
+              : existing.claimed_by_thread_id !== null &&
+                  input.actorThreadId != null &&
+                  existing.claimed_by_thread_id !== input.actorThreadId
+                ? ((existing.target_environment_id as EnvironmentId | null) ??
+                  input.actorEnvironmentId ??
+                  null)
+                : (input.actorEnvironmentId ??
+                  (existing.target_environment_id as EnvironmentId | null) ??
+                  null);
           const review: ProjectBoardTaskReview | null =
             deliveredBranch === ""
               ? null
@@ -1681,6 +1792,8 @@ const make = Effect.gen(function* () {
                   branch: deliveredBranch,
                   headSha: input.headSha?.trim() || null,
                   deliveredAt: currentIso,
+                  ...(deliveredByThreadId === null ? {} : { deliveredByThreadId }),
+                  ...(deliveredByEnvironmentId === null ? {} : { deliveredByEnvironmentId }),
                 };
           const nextStatus: ProjectBoardTaskStatus = review === null ? "completed" : "claimed";
           const reviewJson = review === null ? null : encodeJson(review);
@@ -1694,6 +1807,7 @@ const make = Effect.gen(function* () {
                   lease_token = NULL,
                   lease_expires_at = NULL,
                   review_json = ${reviewJson},
+                  review_round = ${nextReviewRound},
                   result_summary = ${resultSummary},
                   result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
                   linked_pr_url = ${linkedPrUrl},
@@ -1711,6 +1825,7 @@ const make = Effect.gen(function* () {
                     lease_token = NULL,
                     lease_expires_at = NULL,
                     review_json = ${reviewJson},
+                    review_round = ${nextReviewRound},
                     result_summary = ${resultSummary},
                     result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
                     linked_pr_url = ${linkedPrUrl},
@@ -1732,6 +1847,7 @@ const make = Effect.gen(function* () {
                     lease_token = NULL,
                     lease_expires_at = NULL,
                     review_json = ${reviewJson},
+                    review_round = ${nextReviewRound},
                     result_summary = ${resultSummary},
                     result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
                     linked_pr_url = ${linkedPrUrl},

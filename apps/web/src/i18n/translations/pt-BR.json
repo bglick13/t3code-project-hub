@@ -14495,5 +14495,6 @@
   "dc4bb700b8b25dc0": "Falha ao retomar temporizador",
   "35c24ac135d1307b": "Retomar temporizador {title}",
   "6b3da3099e86889f": "Disparado",
-  "671ef13d4a629883": "Cancelado"
+  "671ef13d4a629883": "Cancelado",
+  "14dbec4a4cc5e3ac": "Rodada {round}"
 }

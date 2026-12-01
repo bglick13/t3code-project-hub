@@ -1407,6 +1407,7 @@ export function ProjectHubBoardTab({
                     const isFocused = focusedTaskId === task.id;
                     const channel = channelById.get(task.channelId);
                     const displayStatus = boardTaskDisplayStatus(task);
+                    const shortReviewHeadSha = task.review?.headSha?.trim().slice(0, 7) || null;
                     const linkedPostCount = linkedPostCountByTaskId.get(task.id) ?? 0;
                     const updatedLabel = formatHubTimestamp(task.updatedAt, resolveMessage);
                     return (
@@ -1437,6 +1438,23 @@ export function ProjectHubBoardTab({
                             <Badge variant={taskStatusBadgeVariant(displayStatus)} size="sm">
                               {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
                             </Badge>
+                            {task.reviewRound > 0 ? (
+                              <Badge variant="outline" size="sm">
+                                {gt("Round {round}", {
+                                  round: task.reviewRound,
+                                  $context: "board task review round",
+                                })}
+                              </Badge>
+                            ) : null}
+                            {shortReviewHeadSha !== null ? (
+                              <Badge
+                                variant="outline"
+                                size="sm"
+                                title={task.review?.headSha ?? undefined}
+                              >
+                                <span className="font-mono">{shortReviewHeadSha}</span>
+                              </Badge>
+                            ) : null}
                             <Badge variant="outline" size="sm">
                               {`P${task.priority}`}
                             </Badge>
@@ -1597,6 +1615,21 @@ export function ProjectHubBoardTab({
                     >
                       {resolveMessage(TASK_STATUS_LABELS[boardTaskDisplayStatus(focusedTask)])}
                     </Badge>
+                    {focusedTask.reviewRound > 0 ? (
+                      <Badge variant="outline" size="sm">
+                        {gt("Round {round}", {
+                          round: focusedTask.reviewRound,
+                          $context: "board task review round",
+                        })}
+                      </Badge>
+                    ) : null}
+                    {focusedTask.review?.headSha?.trim() ? (
+                      <Badge variant="outline" size="sm" title={focusedTask.review.headSha}>
+                        <span className="font-mono">
+                          {focusedTask.review.headSha.trim().slice(0, 7)}
+                        </span>
+                      </Badge>
+                    ) : null}
                     <Badge variant="outline" size="sm">
                       {`P${focusedTask.priority}`}
                     </Badge>

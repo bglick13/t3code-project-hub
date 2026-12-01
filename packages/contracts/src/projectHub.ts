@@ -765,6 +765,8 @@ export const ProjectBoardTaskReview = Schema.Struct({
   branch: Schema.String,
   headSha: Schema.NullOr(Schema.String),
   deliveredAt: IsoDateTime,
+  deliveredByThreadId: Schema.optional(ThreadId),
+  deliveredByEnvironmentId: Schema.optional(EnvironmentId),
 });
 export type ProjectBoardTaskReview = typeof ProjectBoardTaskReview.Type;
 
@@ -1588,6 +1590,11 @@ export type ProjectHubBoardTaskActionInput = typeof ProjectHubBoardTaskActionInp
 
 export const ProjectHubBoardCompleteTaskInput = Schema.Struct({
   ...ProjectHubBoardTaskActionInput.fields,
+  linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
+  reviewRound: Schema.optional(NonNegativeInt),
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  deliveryId: Schema.optional(TrimmedNonEmptyString),
   land: Schema.optional(ProjectBoardLandIntent),
 });
 export type ProjectHubBoardCompleteTaskInput = typeof ProjectHubBoardCompleteTaskInput.Type;

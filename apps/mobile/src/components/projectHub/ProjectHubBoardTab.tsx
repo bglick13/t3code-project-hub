@@ -604,6 +604,7 @@ export function ProjectHubBoardTab(props: {
       task.status === "completed" || task.status === "failed" || task.status === "canceled";
     const canCompleteOrFail = canOperateTasks && !isTerminal;
     const inReview = task.review !== undefined;
+    const shortReviewHeadSha = task.review?.headSha?.trim().slice(0, 7) || null;
     const canRelease = canOperateTasks && task.status === "claimed" && !inReview;
     const canCancel = canUpdateTasks && !isTerminal;
     const canReopen = canUpdateTasks && (isTerminal || inReview);
@@ -625,7 +626,7 @@ export function ProjectHubBoardTab(props: {
               size="small"
               onPress={() => onBoardStateChange(clearBoardTaskFocus)}
             />
-            <View className="flex-row items-center gap-1.5">
+            <View className="flex-1 flex-row flex-wrap items-center justify-end gap-1.5">
               <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
                 #{task.seq}
               </Text>
@@ -633,6 +634,23 @@ export function ProjectHubBoardTab(props: {
                 {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
                 size="compact"
               />
+              {task.reviewRound > 0 ? (
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {gt("Round {round}", {
+                      round: task.reviewRound,
+                      $context: "board task review round",
+                    })}
+                  </Text>
+                </View>
+              ) : null}
+              {shortReviewHeadSha !== null ? (
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-mono text-foreground-muted">
+                    {shortReviewHeadSha}
+                  </Text>
+                </View>
+              ) : null}
               <View className="rounded-full bg-subtle px-2 py-0.5">
                 <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
                   {gt("P{priority}", { priority: task.priority })}
@@ -665,6 +683,23 @@ export function ProjectHubBoardTab(props: {
                   {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
                   size="compact"
                 />
+                {task.reviewRound > 0 ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                      {gt("Round {round}", {
+                        round: task.reviewRound,
+                        $context: "board task review round",
+                      })}
+                    </Text>
+                  </View>
+                ) : null}
+                {shortReviewHeadSha !== null ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-mono text-foreground-muted">
+                      {shortReviewHeadSha}
+                    </Text>
+                  </View>
+                ) : null}
                 <View className="rounded-full bg-subtle px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
                     {gt("P{priority}", { priority: task.priority })}
