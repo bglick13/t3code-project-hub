@@ -26,13 +26,19 @@ import {
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  CommonActions,
+  StackActions,
+  useNavigation,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { useRef, useState } from "react";
 import { Platform, Pressable, ScrollView as RNScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
   defaultProjectIcon,
+  firstEmoji,
   hasDefaultProjectIcon,
   isValidProjectMonogram,
   PROJECT_ICON_LUCIDE_OPTIONS,
@@ -113,7 +119,30 @@ export function SettingsProjectOverviewRouteScreen(
   // The filter can move to another project while a removal is still running.
   const finishProjectRemoval = (projectKey: string | null) => {
     if (isCheckoutScoped) {
-      if (navigation.isFocused()) navigation.goBack();
+      if (navigation.isFocused()) {
+        const routes =
+          typeof navigation.getState === "function" ? (navigation.getState()?.routes ?? []) : [];
+        const previousRoute = routes[routes.length - 2];
+        const previousParams =
+          previousRoute?.name === "ProjectHub"
+            ? (previousRoute.params as
+                | { readonly environmentId?: string; readonly projectId?: string }
+                | undefined)
+            : undefined;
+        const matchesRemovedHub =
+          previousRoute?.name === "ProjectHub" &&
+          (routeEnvironmentId === null || previousParams?.environmentId === routeEnvironmentId) &&
+          (routeProjectId === null || previousParams?.projectId === routeProjectId);
+        if (matchesRemovedHub) {
+          if (routes.length >= 3) {
+            navigation.dispatch(StackActions.pop(2));
+          } else {
+            navigation.dispatch(CommonActions.reset({ index: 0, routes: [{ name: "Home" }] }));
+          }
+        } else {
+          navigation.goBack();
+        }
+      }
       if (getSelectedProjectKey() === projectKey) selectProject(null);
       return;
     }
@@ -715,8 +744,7 @@ function ProjectIconEditorSheet(props: {
         ? autoMonogram.color
         : "blue";
   const defaultLucideName =
-    current?.kind === "lucide" &&
-    PROJECT_ICON_LUCIDE_OPTIONS.some((option) => option.name === current.name)
+    current?.kind === "lucide"
       ? current.name
       : (PROJECT_ICON_LUCIDE_OPTIONS[1]?.name ?? "folder-code");
   const defaultMonogramText =
@@ -731,8 +759,7 @@ function ProjectIconEditorSheet(props: {
 
   const normalizedMonogram = monogramText.normalize("NFKC").trim().toUpperCase();
   const validMonogram = isValidProjectMonogram(normalizedMonogram);
-  const trimmedEmoji = emojiText.trim();
-  const validEmoji = trimmedEmoji.length > 0 && trimmedEmoji.length <= 32;
+  const resolvedEmoji = firstEmoji(emojiText);
 
   const draftIcon: ProjectIconOverride | null =
     mode === "lucide"
@@ -741,8 +768,8 @@ function ProjectIconEditorSheet(props: {
         ? validMonogram
           ? { kind: "monogram", text: normalizedMonogram, color }
           : null
-        : validEmoji
-          ? { kind: "emoji", emoji: trimmedEmoji }
+        : resolvedEmoji !== null
+          ? { kind: "emoji", emoji: resolvedEmoji }
           : null;
 
   const modeOptions: ReadonlyArray<{
@@ -866,7 +893,7 @@ function ProjectIconEditorSheet(props: {
           <View className="gap-3">
             <View className="flex-row flex-wrap gap-2">
               {PROJECT_ICON_QUICK_EMOJIS.map((emoji) => {
-                const selected = trimmedEmoji === emoji;
+                const selected = resolvedEmoji === emoji;
                 return (
                   <Pressable
                     key={emoji}

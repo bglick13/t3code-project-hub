@@ -202,21 +202,29 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
               projectIcon={project.projectIcon}
               size={20}
             />
-            <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
-              {project.title}
-            </Text>
-            <Text
-              textRole="caption"
-              numberOfLines={1}
-              className="min-w-0 flex-1 text-foreground-muted"
-            >
-              {project.workspaceRoot}
-            </Text>
-            <SymbolView
-              name="chevron.right"
-              size={12}
-              tintColorClassName="accent-foreground-muted"
-            />
+            <View className="min-w-0 flex-1 flex-row items-center gap-2">
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className="min-w-0 shrink font-t3-medium text-foreground"
+              >
+                {project.title}
+              </Text>
+              <Text
+                textRole="caption"
+                numberOfLines={1}
+                className="min-w-0 flex-1 text-foreground-muted"
+              >
+                {project.workspaceRoot}
+              </Text>
+            </View>
+            <View className="shrink-0">
+              <SymbolView
+                name="chevron.right"
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </View>
           </Pressable>
         ) : null}
         {projectHubUnsupported ? (

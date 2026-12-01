@@ -1070,13 +1070,7 @@ export function ProjectHubPage() {
     currentGroup?.memberProjects.find(
       (member) => member.environmentId === environmentId && member.id === projectId,
     ) ?? null;
-  const projectSettingsCheckoutKey =
-    currentGroup !== null &&
-    currentGroupMember !== null &&
-    currentGroup.memberProjects.filter((member) => member.environmentId === environmentId).length >
-      1
-      ? currentGroupMember.physicalProjectKey
-      : null;
+  const projectSettingsCheckoutKey = currentGroupMember?.physicalProjectKey ?? null;
   const projectSettingsKey =
     currentGroup !== null
       ? getSidebarProjectSettingsKey(

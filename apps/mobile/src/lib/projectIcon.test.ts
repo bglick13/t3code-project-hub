@@ -1,7 +1,12 @@
 import type { ProjectIconOverride } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { projectAutoMonogram, resolveProjectChipIcon } from "./projectIcon";
+import {
+  firstEmoji,
+  isValidProjectMonogram,
+  projectAutoMonogram,
+  resolveProjectChipIcon,
+} from "./projectIcon";
 
 const project = (title: string, projectIcon?: ProjectIconOverride) => ({
   title,
@@ -78,5 +83,20 @@ describe("projectAutoMonogram", () => {
   it("leaves untitled projects to the folder icon, like desktop", () => {
     expect(projectAutoMonogram("")).toBeNull();
     expect(projectAutoMonogram("   ")).toBeNull();
+  });
+});
+
+describe("monogram & emoji validation parity with server and web", () => {
+  it("counts Indic conjunct graphemes like Intl.Segmenter", () => {
+    expect(isValidProjectMonogram("क्षA")).toBe(true);
+    expect(isValidProjectMonogram("AB")).toBe(true);
+    expect(isValidProjectMonogram("ABC")).toBe(false);
+  });
+
+  it("extracts a single leading emoji and rejects plain text", () => {
+    expect(firstEmoji("plain text")).toBeNull();
+    expect(firstEmoji("   ")).toBeNull();
+    expect(firstEmoji("🚀🔥")).toBe("🚀");
+    expect(firstEmoji("🇺🇸✨")).toBe("🇺🇸");
   });
 });

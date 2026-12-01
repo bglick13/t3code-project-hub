@@ -1045,7 +1045,8 @@ it("scopes the Hub Project settings link to the active environment and checkout"
     });
   }
 
-  // Single checkout on remote machine: passes project and machine without checkout.
+  // Single checkout on remote machine: still passes checkout so later same-machine checkouts can't widen edits.
+  const remoteMainMember = group.memberProjects.find((member) => member.id === remoteMain.id)!;
   mockProjectOverride = remoteMain;
   mockRouteParams = { environmentId: REMOTE_ENV_ID, projectId: REMOTE_PROJECT_ID };
   mockSnapshot = makeSnapshot(REMOTE_PROJECT_ID, true);
@@ -1058,6 +1059,7 @@ it("scopes the Hub Project settings link to the active environment and checkout"
     expect(JSON.parse(settingsLink?.getAttribute("data-search") ?? "{}")).toEqual({
       project: group.projectKey,
       machine: REMOTE_ENV_ID,
+      checkout: remoteMainMember.physicalProjectKey,
     });
   }
 });

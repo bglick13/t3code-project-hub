@@ -8,9 +8,22 @@ export type ProjectIconGlyph =
   | { readonly kind: "emoji"; readonly emoji: string }
   | { readonly kind: "monogram"; readonly text: string; readonly color: ProjectIconColor };
 
-/** Hermes lacks Intl.Segmenter; fold combining marks into base characters instead. */
+const LEADING_EMOJI_RE =
+  /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier})?)*)/u;
+
+/** Hermes lacks Intl.Segmenter; fold Indic virama conjuncts and combining marks into base characters. */
 export function countGlyphs(text: string): number {
-  return Array.from(text.replace(/\p{M}/gu, "")).length;
+  return Array.from(
+    text
+      .replace(/[\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA]\p{L}/gu, "")
+      .replace(/\p{M}/gu, ""),
+  ).length;
+}
+
+export function firstEmoji(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return LEADING_EMOJI_RE.exec(trimmed)?.[0] ?? null;
 }
 
 function projectMonogramColor(projectName: string): ProjectIconColor {

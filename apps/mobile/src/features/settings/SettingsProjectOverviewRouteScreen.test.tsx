@@ -11,10 +11,30 @@ const PROJ_LOCAL = ProjectId.make("proj-local");
 const PROJ_REMOTE = ProjectId.make("proj-remote");
 
 const goBackSpy = vi.fn();
+const dispatchSpy = vi.fn();
+let mockNavRoutes: ReadonlyArray<{ readonly name: string; readonly params?: unknown }> = [
+  { name: "Home" },
+  {
+    name: "ProjectHub",
+    params: { environmentId: String(ENV_REMOTE), projectId: String(PROJ_REMOTE) },
+  },
+  {
+    name: "SettingsProjectOverview",
+    params: {
+      projectKey: "repo:github.com/t3/pangram",
+      environmentId: String(ENV_REMOTE),
+      projectId: String(PROJ_REMOTE),
+    },
+  },
+];
+const confirmSpy = vi.fn((options?: { readonly onConfirm?: () => void }) => {
+  options?.onConfirm?.();
+});
 const updateProjectSpy = vi.fn();
 const deleteProjectSpy = vi.fn();
 const selectProjectSpy = vi.fn();
 let mockCanOperate = true;
+let mockRemoteProjectIcon: EnvironmentProject["projectIcon"] = { kind: "emoji", emoji: "🧪" };
 
 const localProject: EnvironmentProject = {
   id: PROJ_LOCAL,
@@ -59,6 +79,19 @@ const mockGroup: ProjectGroup = {
   pinned: false,
   archived: false,
 };
+
+const getRemoteProject = (): EnvironmentProject => ({
+  ...remoteProject,
+  projectIcon: mockRemoteProjectIcon,
+});
+
+const getMockGroup = (): ProjectGroup => ({
+  ...mockGroup,
+  members: [
+    { physicalProjectKey: "env-local:/Users/dev/pangram", project: localProject },
+    { physicalProjectKey: "env-remote:/srv/pangram", project: getRemoteProject() },
+  ],
+});
 
 const mockTargets = [
   {
@@ -107,8 +140,16 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 
 vi.mock("@react-navigation/native", () => ({
+  StackActions: {
+    pop: (count: number) => ({ type: "POP", payload: { count } }),
+  },
+  CommonActions: {
+    reset: (state: unknown) => ({ type: "RESET", payload: state }),
+  },
   useNavigation: () => ({
     goBack: goBackSpy,
+    dispatch: dispatchSpy,
+    getState: () => ({ routes: mockNavRoutes }),
     isFocused: () => true,
   }),
 }));
@@ -196,7 +237,10 @@ vi.mock("../../components/ProjectFavicon", () => ({
     </span>
   ),
 }));
-vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: vi.fn() }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: vi.fn(),
+  confirm: (options?: { readonly onConfirm?: () => void }) => confirmSpy(options),
+}));
 vi.mock("../../components/ui/ListActionRow", () => ({ ListActionRow: () => null }));
 vi.mock("./components/SettingsScreen", () => ({
   SettingsScreen: ({
@@ -231,7 +275,7 @@ vi.mock("./settings-environment-filter", async (original) => {
     useSettingsEnvironmentFilter: () => ({
       availableTargets: mockTargets,
       selectedTargets: mockTargets,
-      projectGroups: [mockGroup],
+      projectGroups: [getMockGroup()],
       selectedProjectKey: null,
       selectProject: selectProjectSpy,
       getSelectedProjectKey: () => null,
@@ -246,7 +290,7 @@ vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => vi.fn(),
 }));
 vi.mock("../../state/entities", () => ({
-  useProjects: () => [localProject, remoteProject],
+  useProjects: () => [localProject, getRemoteProject()],
   useThreadShells: () => [],
 }));
 vi.mock("../../state/environments", () => ({
@@ -453,6 +497,155 @@ it("disables name and icon editing when the connection lacks operate permission"
     expect(
       container.querySelector<HTMLInputElement>('input[aria-label="Project name"]')?.disabled,
     ).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves unknown web-set Lucide icon names on color-only edits and extracts a single emoji", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockCanOperate = true;
+  mockRemoteProjectIcon = { kind: "lucide", name: "rocket", color: "blue" };
+  updateProjectSpy.mockClear();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <SettingsProjectOverviewRouteScreen
+          route={{
+            params: {
+              projectKey: mockGroup.key,
+              environmentId: String(ENV_REMOTE),
+              projectId: String(PROJ_REMOTE),
+            },
+          }}
+        />,
+      );
+    });
+
+    const findButton = (label: string) =>
+      Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === label);
+
+    act(() => {
+      findButton("Choose icon")!.click();
+    });
+    const dialog = container.querySelector('[role="dialog"]')!;
+    const findInDialog = (label: string) =>
+      Array.from(dialog.querySelectorAll("button")).find(
+        (btn) => btn.textContent === label || btn.getAttribute("aria-label") === label,
+      );
+
+    // Change color only without picking a new icon -> preserves "rocket".
+    act(() => {
+      findInDialog("amber")!.click();
+    });
+    await act(async () => {
+      findInDialog("Save icon")!.click();
+    });
+    expect(updateProjectSpy).toHaveBeenCalledExactlyOnceWith({
+      environmentId: ENV_REMOTE,
+      input: {
+        projectId: PROJ_REMOTE,
+        faviconPath: null,
+        projectIcon: { kind: "lucide", name: "rocket", color: "amber" },
+      },
+    });
+
+    // Emoji tab: plain text disables Save; multiple emoji saves only the first.
+    updateProjectSpy.mockClear();
+    act(() => {
+      findButton("Choose icon")!.click();
+    });
+    const emojiDialog = container.querySelector('[role="dialog"]')!;
+    const findInEmojiDialog = (label: string) =>
+      Array.from(emojiDialog.querySelectorAll("button")).find(
+        (btn) => btn.textContent === label || btn.getAttribute("aria-label") === label,
+      );
+    act(() => {
+      findInEmojiDialog("Emoji")!.click();
+    });
+    const emojiInput = emojiDialog.querySelector<HTMLInputElement>(
+      'input[aria-label="Custom emoji"]',
+    )!;
+    const setInputValue = (value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(emojiInput, value);
+      emojiInput.dispatchEvent(new Event("input", { bubbles: true }));
+      emojiInput.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    act(() => {
+      setInputValue("not an emoji");
+    });
+    expect(findInEmojiDialog("Save icon")?.disabled).toBe(true);
+
+    act(() => {
+      setInputValue("🚀🔥");
+    });
+    expect(findInEmojiDialog("Save icon")?.disabled).toBe(false);
+    await act(async () => {
+      findInEmojiDialog("Save icon")!.click();
+    });
+    expect(updateProjectSpy).toHaveBeenCalledExactlyOnceWith({
+      environmentId: ENV_REMOTE,
+      input: {
+        projectId: PROJ_REMOTE,
+        faviconPath: null,
+        projectIcon: { kind: "emoji", emoji: "🚀" },
+      },
+    });
+  } finally {
+    mockRemoteProjectIcon = { kind: "emoji", emoji: "🧪" };
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("pops both Settings and the originating deleted ProjectHub after checkout-scoped removal", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockCanOperate = true;
+  deleteProjectSpy.mockClear();
+  dispatchSpy.mockClear();
+  goBackSpy.mockClear();
+  confirmSpy.mockClear();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <SettingsProjectOverviewRouteScreen
+          route={{
+            params: {
+              projectKey: mockGroup.key,
+              environmentId: String(ENV_REMOTE),
+              projectId: String(PROJ_REMOTE),
+            },
+          }}
+        />,
+      );
+    });
+
+    const removeButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.getAttribute("aria-label") === "Remove checkout /srv/pangram",
+    );
+    expect(removeButton).toBeDefined();
+
+    await act(async () => {
+      removeButton!.click();
+    });
+
+    expect(deleteProjectSpy).toHaveBeenCalledExactlyOnceWith({
+      environmentId: ENV_REMOTE,
+      input: {
+        force: true,
+        projectId: PROJ_REMOTE,
+      },
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith({ type: "POP", payload: { count: 2 } });
+    expect(goBackSpy).not.toHaveBeenCalled();
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
