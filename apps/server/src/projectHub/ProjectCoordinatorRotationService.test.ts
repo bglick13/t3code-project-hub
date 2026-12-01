@@ -214,7 +214,7 @@ it.effect(
         SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
       `;
         expect(migrations.map((m) => Number(m.version))).toEqual([
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
         ]);
 
         const columns = yield* db.sql<{ readonly name: string }>`
@@ -2518,8 +2518,24 @@ it.effect(
           relPath: "MEMORY.md",
           content: memoryDoc,
           reason: "Seed pinned Open User Requests",
+          expectedRevision: 1,
           actorKind: "coordinator",
         });
+        // The write gives each request an ID; the handoff carries the open ones.
+        yield* memory.closeRequest({
+          projectId,
+          requestId: "R-2",
+          evidence: "Routing verified on Devbox",
+          actorKind: "coordinator",
+        });
+        const storedOpenRequests = ProjectCoordinatorRotationService.extractOpenUserRequestsSection(
+          (yield* memory.read(projectId, "MEMORY.md")).content,
+        )
+          ?.split("\n")
+          .filter((line) => !line.startsWith("- [x] R-"))
+          .join("\n");
+        expect(storedOpenRequests).toContain("] Ship T-303 without editing Migrations.ts.");
+        expect(storedOpenRequests).toMatch(/- \[ \] R-1 \(\d{4}-\d{2}-\d{2}\) \[P0\] Ship T-303/);
 
         const rotated = yield* rotation.rotateCoordinator({
           projectId,
@@ -2541,7 +2557,8 @@ it.effect(
 
         const handoffPrompt = harness.resets[0]?.handoffPrompt ?? "";
         expect(handoffPrompt).toContain("## Open User Requests");
-        expect(handoffPrompt).toContain(extractedOpenRequests!);
+        expect(handoffPrompt).toContain(storedOpenRequests!);
+        expect(handoffPrompt).not.toContain("Routing verified on Devbox");
         // Unsaved second human directive not in MEMORY.md is carried forward; first (already in MEMORY.md) is not duplicated.
         expect(handoffPrompt).toContain("Add multi-env Project Hub switcher in breadcrumb.");
         expect(handoffPrompt).not.toContain("Direct system prompt should never leak");
@@ -2553,7 +2570,8 @@ it.effect(
           relPath: "MEMORY.md",
           content: "# Project Memory\n\n## Decisions\n- Keep things clean.\n",
           reason: "Remove Open User Requests section",
-          actorKind: "coordinator",
+          // Agents can't drop open requests; the user can.
+          actorKind: "user",
         });
         harness.stats = {
           turnsSinceBoundary: 40,

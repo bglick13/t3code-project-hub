@@ -8,7 +8,7 @@ import { taskListMarkerOffset } from "./markdownTaskEdits.ts";
 const parser = unified().use(remarkParse).use(remarkGfm);
 
 /** The GFM block tree the clients render, for checks that must agree with what users see. */
-export const parseGfmMarkdown = (markdown: string) => parser.parse(markdown);
+const parseGfmMarkdown = (markdown: string) => parser.parse(markdown);
 
 /** Hard breaks as U+2028, as iOS draws them; soft breaks stay "\n". */
 function plainText(node: Nodes): string {

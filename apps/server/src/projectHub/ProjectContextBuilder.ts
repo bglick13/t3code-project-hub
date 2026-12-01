@@ -45,6 +45,7 @@ const MAX_SIBLING_WORKERS_ROWS = 5;
 const MAX_SIBLING_LABEL_CHARS = 72;
 const MAX_SIBLING_BRANCH_CHARS = 48;
 const MAX_INSTRUCTIONS_CHARS = 1_200;
+// A per-turn preview, not MEMORY.md's ~20 KB budget: agents read the index with project_memory.
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
 const MAX_ROLE_CLAIMED_LIST = 8;

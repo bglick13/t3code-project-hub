@@ -1338,6 +1338,18 @@ it.effect(
               NULL
             )
           `;
+          yield* db.sql`
+            UPDATE hub_dream_runs SET thread_id = 'thread-dream-1' WHERE id = 'dream-run-1'
+          `;
+          yield* db.sql`
+            UPDATE hub_memory_revisions SET dream_run_id = 'dream-run-1'
+            WHERE project_id = ${sourceProjectId} AND rel_path = 'MEMORY.md' AND actor_kind = 'dream'
+          `;
+          yield* db.sql`
+            INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
+            VALUES (${sourceProjectId}, 'episodic', 'episodic/2026-11-26.md', '3', 'dream-run-1',
+              '2026-11-27T01:01:00.000Z')
+          `;
 
           return yield* transfer.exportProjectHubBundle(sourceProjectId);
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
@@ -1396,6 +1408,21 @@ it.effect(
             SELECT id, summary FROM hub_dream_runs WHERE project_id = ${destV6ProjectId}
           `;
           expect(dreamRows).toEqual([{ id: "dream-run-1", summary: "Consolidated memory notes" }]);
+
+          // Agentic dreaming: the worker thread, run-tagged revisions and coverage carry over.
+          const dreamThread = yield* db.sql<{ readonly thread_id: string | null }>`
+            SELECT thread_id FROM hub_dream_runs WHERE project_id = ${destV6ProjectId}
+          `;
+          expect(dreamThread).toEqual([{ thread_id: "thread-dream-1" }]);
+          const tagged = yield* db.sql<{ readonly count: number }>`
+            SELECT COUNT(*) AS count FROM hub_memory_revisions
+            WHERE project_id = ${destV6ProjectId} AND dream_run_id = 'dream-run-1'
+          `;
+          expect(Number(tagged[0]?.count)).toBeGreaterThan(0);
+          const coverage = yield* db.sql<{ readonly item_id: string; readonly version: string }>`
+            SELECT item_id, version FROM hub_dream_coverage WHERE project_id = ${destV6ProjectId}
+          `;
+          expect(coverage).toEqual([{ item_id: "episodic/2026-11-26.md", version: "3" }]);
         }).pipe(Effect.provide(makeIsolatedEnv(destV6Root)));
 
         // 2a. Default import of a bundle containing v3/v5/v6 data into an older v4 destination

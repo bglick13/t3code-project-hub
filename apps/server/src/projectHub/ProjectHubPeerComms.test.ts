@@ -484,12 +484,14 @@ it.effect(
             projectId: projectA,
             relPath: "INSTRUCTIONS.md",
             content: "Detailed guidelines. ".repeat(80),
+            expectedRevision: 1,
             actorKind: "coordinator",
           });
           yield* memory.write({
             projectId: projectA,
             relPath: "MEMORY.md",
             content: "Long memory index. ".repeat(80),
+            expectedRevision: 1,
             actorKind: "coordinator",
           });
           yield* artifacts.publish({

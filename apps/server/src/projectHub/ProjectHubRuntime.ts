@@ -2719,6 +2719,7 @@ const make = Effect.gen(function* () {
     if (Option.isSome(devOpsLoopsOpt)) {
       yield* devOpsLoopsOpt.value.drainQueuedWatchdogRuns(currentIso).pipe(Effect.ignore);
     }
+    yield* dreamService.settleDreamWorkers(currentIso).pipe(Effect.ignore);
     const scheduledDreams = yield* dreamService
       .processQueuedDreams(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
@@ -6003,6 +6004,12 @@ const make = Effect.gen(function* () {
                 }
                 return;
               }
+              // A dream's worker reports through dream_finish; its turns never wake the Coordinator
+              // or count as activity, or each dream would schedule the next.
+              if (yield* dreamService.isDreamThread(event.threadId)) {
+                yield* forkParked(dreamService.settleDreamWorkers().pipe(Effect.ignore));
+                return;
+              }
               // A DevOps stage worker that settles without completing its task (cancellations
               // included) fails it, so the loop reports instead of waiting. Forked: it waits out
               // a pending restart continuation.
@@ -6159,8 +6166,9 @@ const make = Effect.gen(function* () {
       );
       yield* forkParked(
         dreamService
-          .sweepIdleDreams()
+          .settleDreamWorkers()
           .pipe(
+            Effect.andThen(dreamService.sweepIdleDreams()),
             Effect.ignore,
             Effect.repeat(Schedule.spaced(DREAM_IDLE_SWEEP_INTERVAL)),
             Effect.asVoid,

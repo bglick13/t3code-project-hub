@@ -27,6 +27,7 @@ import {
   ProjectHubStorageError,
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
+import * as ProjectMemoryRequests from "./ProjectMemoryRequests.ts";
 import { makeSha256Hasher, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
 export const MAX_MEMORY_FILE_BYTES = 256 * 1024;
@@ -205,6 +206,7 @@ interface MemoryRevisionRow {
   readonly reason: string;
   readonly actor_thread_id: string | null;
   readonly actor_kind: ProjectMemoryActorKind;
+  readonly dream_run_id?: string | null;
   readonly created_at: string;
 }
 
@@ -259,6 +261,7 @@ export interface ProjectMemoryLockedAccess {
     readonly reason?: string | undefined;
     readonly actorThreadId?: ThreadId | null | undefined;
     readonly actorKind: ProjectMemoryActorKind;
+    readonly dreamRunId?: string | null | undefined;
     readonly onInTransaction?: (
       written: ProjectMemoryWriteResult,
       before: ProjectMemoryFileMeta | null,
@@ -279,6 +282,7 @@ export interface ProjectMemoryLockedAccess {
     readonly reason?: string | undefined;
     readonly actorThreadId?: ThreadId | null | undefined;
     readonly actorKind: ProjectMemoryActorKind;
+    readonly dreamRunId?: string | null | undefined;
   }) => Effect.Effect<
     ProjectMemoryWriteResult,
     | ProjectHubValidationError
@@ -345,6 +349,7 @@ const decodeRevision = (row: MemoryRevisionRow): ProjectMemoryRevision => ({
   reason: row.reason,
   actorThreadId: row.actor_thread_id as ThreadId | null,
   actorKind: row.actor_kind,
+  ...(row.dream_run_id ? { dreamRunId: row.dream_run_id } : {}),
   createdAt: row.created_at,
 });
 
@@ -398,6 +403,74 @@ export const normalizeMemoryRelPath = (
   return Effect.succeed(normalized);
 };
 
+// A file at most this long reads whole; past it, reads come back a page of lines at a time.
+const WHOLE_READ_MAX_CHARS = 32_000;
+const READ_PAGE_LINES = 400;
+
+export interface MemoryReadPage {
+  readonly offset: number;
+  readonly limit: number;
+  readonly totalLines: number;
+  readonly nextOffset: number | null;
+}
+
+/** Cuts a file to the lines a read asked for: a heading's section, a line range, or a first page. */
+export const pageMemoryContent = (
+  content: string,
+  request: {
+    readonly offset?: number | undefined;
+    readonly limit?: number | undefined;
+    readonly section?: string | undefined;
+  },
+):
+  | { readonly ok: true; readonly content: string; readonly page: MemoryReadPage | null }
+  | { readonly ok: false; readonly reason: string } => {
+  const lines = content.split("\n");
+  let offset = Math.max(0, request.offset ?? 0);
+  let limit = request.limit ?? READ_PAGE_LINES;
+  if (request.section !== undefined) {
+    const wanted = request.section
+      .replace(/^#+\s*/, "")
+      .trim()
+      .toLowerCase();
+    const start = lines.findIndex(
+      (line) =>
+        /^ {0,3}#{1,6}\s/.test(line) &&
+        line
+          .replace(/^ {0,3}#+\s*/, "")
+          .trim()
+          .toLowerCase() === wanted,
+    );
+    if (start === -1) return { ok: false, reason: `no heading '${request.section}' in this file` };
+    const depth = /^ {0,3}(#+)/.exec(lines[start]!)![1]!.length;
+    let end = start + 1;
+    while (end < lines.length && !new RegExp(`^ {0,3}#{1,${depth}}\\s`).test(lines[end]!)) end += 1;
+    offset = start;
+    limit = request.limit === undefined ? end - start : Math.min(request.limit, end - start);
+  } else if (
+    request.offset === undefined &&
+    request.limit === undefined &&
+    content.length <= WHOLE_READ_MAX_CHARS
+  ) {
+    return { ok: true, content, page: null };
+  }
+  let shown = lines.slice(offset, offset + limit);
+  // Long lines still fit one page.
+  while (shown.length > 1 && shown.join("\n").length > WHOLE_READ_MAX_CHARS)
+    shown = shown.slice(0, -1);
+  const next = offset + shown.length;
+  return {
+    ok: true,
+    content: shown.join("\n"),
+    page: {
+      offset,
+      limit: shown.length,
+      totalLines: lines.length,
+      nextOffset: next < lines.length ? next : null,
+    },
+  };
+};
+
 const deriveSummary = (content: string): string => {
   for (const line of content.split(/\r?\n/)) {
     const clean = line.replace(/^#+\s*/, "").trim();
@@ -448,6 +521,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
+      readonly dreamRunId?: string | null | undefined;
       readonly onInTransaction?: (
         written: ProjectMemoryWriteResult,
         before: ProjectMemoryFileMeta | null,
@@ -463,8 +537,67 @@ export class ProjectMemoryService extends Context.Service<
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
+      readonly dreamRunId?: string | null | undefined;
     }) => Effect.Effect<
       ProjectMemoryWriteResult,
+      ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
+    >;
+    /** Replaces `oldStr`, which must occur exactly once, at `expectedRevision`. */
+    readonly edit: (input: {
+      readonly projectId: ProjectId;
+      readonly relPath: string;
+      readonly oldStr: string;
+      readonly newStr: string;
+      readonly expectedRevision: number;
+      readonly reason?: string | undefined;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorKind: ProjectMemoryActorKind;
+      readonly dreamRunId?: string | null | undefined;
+    }) => Effect.Effect<
+      ProjectMemoryWriteResult,
+      | ProjectHubValidationError
+      | ProjectHubNotFoundError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
+    >;
+    /** Marks an open request in MEMORY.md closed, citing why. */
+    readonly closeRequest: (input: {
+      readonly projectId: ProjectId;
+      readonly requestId: string;
+      readonly evidence: string;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorKind: ProjectMemoryActorKind;
+      readonly dreamRunId?: string | null | undefined;
+    }) => Effect.Effect<
+      ProjectMemoryWriteResult,
+      | ProjectHubValidationError
+      | ProjectHubNotFoundError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
+    >;
+    /** Moves a closed request, in MEMORY.md or the archive, back to the open list. */
+    readonly reopenRequest: (input: {
+      readonly projectId: ProjectId;
+      readonly requestId: string;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorKind: ProjectMemoryActorKind;
+    }) => Effect.Effect<
+      ProjectMemoryWriteResult,
+      | ProjectHubValidationError
+      | ProjectHubNotFoundError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
+    >;
+    /** Gives untagged requests IDs and archives closed ones past the archive window. */
+    readonly maintainRequests: (input: {
+      readonly projectId: ProjectId;
+      readonly dreamRunId?: string | null | undefined;
+    }) => Effect.Effect<
+      {
+        readonly assigned: ReadonlyArray<string>;
+        readonly archived: ReadonlyArray<string>;
+        readonly stale: ReadonlyArray<string>;
+      },
       ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
     >;
     readonly search: (
@@ -492,6 +625,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
+      readonly dreamRunId?: string | null | undefined;
     }) => Effect.Effect<
       ProjectMemoryWriteResult,
       | ProjectHubValidationError
@@ -516,6 +650,11 @@ export class ProjectMemoryService extends Context.Service<
     readonly reconcileAllProjectsDisk: () => Effect.Effect<void, ProjectHubStorageError>;
   }
 >()("t3/projectHub/ProjectMemoryService") {}
+
+type WriteInput = Parameters<ProjectMemoryService["Service"]["write"]>[0] & {
+  /** Request maintenance and user-initiated restores may change open request lines. */
+  readonly allowRequestChanges?: boolean | undefined;
+};
 
 const make = Effect.gen(function* () {
   const db = yield* ProjectHubDb.ProjectHubDb;
@@ -1758,17 +1897,28 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const readRequestArchives = Effect.fn("ProjectMemoryService.readRequestArchives")(function* (
+    projectId: ProjectId,
+  ) {
+    const rows = yield* db.sql<{ readonly content: string }>`
+      SELECT r.content
+      FROM hub_memory_files f
+      INNER JOIN hub_memory_revisions r
+        ON r.project_id = f.project_id AND r.rel_path = f.rel_path AND r.revision = f.revision
+      WHERE f.project_id = ${projectId}
+        AND f.rel_path LIKE ${`${ProjectMemoryRequests.REQUEST_ARCHIVE_DIR}/requests-%`}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "memory.readRequestArchives", cause }),
+      ),
+    );
+    return rows.map((row) => row.content);
+  });
+
   const writeUnlocked = Effect.fn("ProjectMemoryService.writeUnlocked")(function* (
-    input: Parameters<ProjectMemoryService["Service"]["write"]>[0],
+    input: WriteInput,
   ) {
     const relPath = yield* normalizeMemoryRelPath(input.relPath);
-    const byteSize = Buffer.byteLength(input.content, "utf8");
-    if (byteSize > MAX_MEMORY_FILE_BYTES) {
-      return yield* new ProjectHubValidationError({
-        field: "content",
-        reason: `exceeds maximum memory file size of ${MAX_MEMORY_FILE_BYTES} bytes`,
-      });
-    }
 
     const [projectFiles, projectMaxRevisions] = yield* Effect.all([
       db.sql<MemoryFileRow>`
@@ -1812,6 +1962,67 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const agentWriter = input.actorKind !== "user" && input.actorKind !== "system";
+    if (
+      foldedTarget.startsWith(`${ProjectMemoryRequests.REQUEST_ARCHIVE_DIR}/`) &&
+      input.actorKind !== "system" &&
+      input.allowRequestChanges !== true
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "relPath",
+        reason: "archive/ is kept by the server; bring a request back with reopen_request",
+      });
+    }
+    if (
+      input.actorKind === "dream" &&
+      (foldedTarget === "instructions.md" || foldedTarget.startsWith("episodic/weekly/"))
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "relPath",
+        reason: "the dream may not write INSTRUCTIONS.md or episodic/weekly/",
+      });
+    }
+    if (agentWriter && existing !== undefined && input.expectedRevision === undefined) {
+      return yield* new ProjectHubValidationError({
+        field: "expectedRevision",
+        reason: `required to change existing file '${relPath}': read it and pass its revision (${existing.revision})`,
+      });
+    }
+
+    const isIndex = foldedTarget === "memory.md";
+    const previousContent =
+      existing === undefined || !isIndex
+        ? ""
+        : yield* read(input.projectId, relPath).pipe(
+            Effect.map((file) => file.content),
+            Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed("") }),
+          );
+    // Open requests live in MEMORY.md; a copy elsewhere is ordinary text.
+    if (isIndex && agentWriter && input.allowRequestChanges !== true) {
+      const dropped = ProjectMemoryRequests.droppedOpenRequests(previousContent, input.content);
+      if (dropped.length > 0) {
+        return yield* new ProjectHubValidationError({
+          field: "content",
+          reason: `would remove or change open request ${dropped.join(", ")}. Keep each open request line exactly as it is; close one with close_request and its evidence.`,
+        });
+      }
+    }
+    let content = input.content;
+    if (isIndex) {
+      const archives = yield* readRequestArchives(input.projectId);
+      content = ProjectMemoryRequests.assignRequestIds(content, {
+        today: (yield* nowIso).slice(0, 10),
+        lastNumber: ProjectMemoryRequests.maxRequestNumber(content, previousContent, ...archives),
+      }).content;
+    }
+    const byteSize = Buffer.byteLength(content, "utf8");
+    if (byteSize > MAX_MEMORY_FILE_BYTES) {
+      return yield* new ProjectHubValidationError({
+        field: "content",
+        reason: `exceeds maximum memory file size of ${MAX_MEMORY_FILE_BYTES} bytes`,
+      });
+    }
+
     // Revisions are strictly monotonic per (project_id, folded rel_path) even across delete + recreate.
     let highestPriorRevision = existing === undefined ? 0 : Number(existing.revision);
     for (const row of projectMaxRevisions) {
@@ -1820,8 +2031,8 @@ const make = Effect.gen(function* () {
       }
     }
     const nextRevision = highestPriorRevision + 1;
-    const hash = yield* sha256Hex(input.content);
-    const summary = input.summary ?? (existing?.summary || deriveSummary(input.content));
+    const hash = yield* sha256Hex(content);
+    const summary = input.summary ?? (existing?.summary || deriveSummary(content));
     const pinned = input.pinned ?? (existing === undefined ? false : existing.pinned === 1);
     const now = yield* nowIso;
     const revisionId = yield* nextUuid();
@@ -1840,7 +2051,7 @@ const make = Effect.gen(function* () {
       updatedByThreadId: actorThreadId,
       updatedByActor: input.actorKind,
       updatedAt: now,
-      content: input.content,
+      content,
     };
 
     const memoryRoot = db.memoryDir(input.projectId);
@@ -1869,7 +2080,7 @@ const make = Effect.gen(function* () {
     const absPath = path.join(memoryRoot, relPath);
     const dirPath = path.dirname(absPath);
     const tempPath = path.join(dirPath, `.${path.basename(absPath)}.tmp-${revisionId}`);
-    const contentBytes = Buffer.from(input.content, "utf8");
+    const contentBytes = Buffer.from(content, "utf8");
 
     const runWriteTransaction = () =>
       db.sql
@@ -1937,18 +2148,20 @@ const make = Effect.gen(function* () {
                 reason,
                 actor_thread_id,
                 actor_kind,
+                dream_run_id,
                 created_at
               ) VALUES (
                 ${revisionId},
                 ${input.projectId},
                 ${relPath},
                 ${nextRevision},
-                ${input.content},
+                ${content},
                 ${summary},
                 ${pinned ? 1 : 0},
                 ${reason},
                 ${actorThreadId},
                 ${input.actorKind},
+                ${input.dreamRunId ?? null},
                 ${now}
               )
             `.pipe(
@@ -1967,12 +2180,34 @@ const make = Effect.gen(function* () {
             );
             yield* db.sql`
               INSERT INTO hub_memory_fts (project_id, rel_path, content)
-              VALUES (${input.projectId}, ${relPath}, ${input.content})
+              VALUES (${input.projectId}, ${relPath}, ${content})
             `.pipe(
               Effect.mapError(
                 (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
               ),
             );
+
+            // The committed state before a run's first change to this file, so reverting the
+            // run restores exactly it (revision rows can repeat a number or lack metadata).
+            if (input.dreamRunId) {
+              yield* db.sql`
+                INSERT OR IGNORE INTO hub_dream_run_files (
+                  dream_run_id, rel_path, before_revision, before_sha256, before_summary,
+                  before_pinned
+                ) VALUES (
+                  ${input.dreamRunId},
+                  ${relPath},
+                  ${beforeMeta?.revision ?? null},
+                  ${beforeMeta?.sha256 ?? null},
+                  ${beforeMeta?.summary ?? null},
+                  ${beforeMeta === null ? null : beforeMeta.pinned ? 1 : 0}
+                )
+              `.pipe(
+                Effect.mapError(
+                  (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
+                ),
+              );
+            }
 
             if (input.onInTransaction !== undefined) {
               yield* input.onInTransaction(written, beforeMeta);
@@ -2095,6 +2330,7 @@ const make = Effect.gen(function* () {
           ...(input.reason === undefined ? {} : { reason: input.reason }),
           ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
           actorKind: input.actorKind,
+          dreamRunId: input.dreamRunId,
         });
       }),
     );
@@ -2213,10 +2449,17 @@ const make = Effect.gen(function* () {
       content: target.content,
       ...(restoredSummary === undefined ? {} : { summary: restoredSummary }),
       ...(restoredPinned === undefined ? {} : { pinned: restoredPinned }),
-      ...(input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision }),
+      // A revert names its target, so it checks against the revision it just read.
+      ...(input.expectedRevision !== undefined
+        ? { expectedRevision: input.expectedRevision }
+        : current !== undefined
+          ? { expectedRevision: Number(current.revision) }
+          : {}),
       reason: input.reason ?? `Reverted to revision ${input.targetRevision}`,
       ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
       actorKind: input.actorKind,
+      dreamRunId: input.dreamRunId,
+      allowRequestChanges: input.actorKind === "user" || input.actorKind === "system",
     });
   });
 
@@ -2808,6 +3051,207 @@ const make = Effect.gen(function* () {
     reconcileProjectDisk: reconcileProjectDiskUnlocked,
   };
 
+  const edit: ProjectMemoryService["Service"]["edit"] = Effect.fn("ProjectMemoryService.edit")(
+    function* (input) {
+      return yield* writeMutex.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* read(input.projectId, input.relPath);
+          if (current.revision !== input.expectedRevision) {
+            return yield* new ProjectHubConflictError({
+              entity: "MemoryFile",
+              id: current.relPath,
+              reason: `expected revision ${input.expectedRevision}, found ${current.revision}; read it again`,
+            });
+          }
+          if (input.oldStr.length === 0) {
+            return yield* new ProjectHubValidationError({
+              field: "oldStr",
+              reason: "must not be empty; use append to add text",
+            });
+          }
+          const matches = current.content.split(input.oldStr).length - 1;
+          if (matches !== 1) {
+            return yield* new ProjectHubValidationError({
+              field: "oldStr",
+              reason:
+                matches === 0
+                  ? `not found in '${current.relPath}' at revision ${current.revision}`
+                  : `found ${matches} times in '${current.relPath}'; include more surrounding text so it matches once`,
+            });
+          }
+          return yield* writeUnlocked({
+            projectId: input.projectId,
+            relPath: current.relPath,
+            content: current.content.replace(input.oldStr, () => input.newStr),
+            expectedRevision: current.revision,
+            ...(input.reason === undefined ? {} : { reason: input.reason }),
+            ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
+            actorKind: input.actorKind,
+            dreamRunId: input.dreamRunId,
+          });
+        }),
+      );
+    },
+  );
+
+  const requestDay = nowIso.pipe(Effect.map((iso) => iso.slice(0, 10)));
+
+  const closeRequest: ProjectMemoryService["Service"]["closeRequest"] = Effect.fn(
+    "ProjectMemoryService.closeRequest",
+  )(function* (input) {
+    return yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const index = yield* read(input.projectId, "MEMORY.md");
+        const closed = ProjectMemoryRequests.closeRequest(index.content, {
+          id: input.requestId,
+          evidence: input.evidence,
+          today: yield* requestDay,
+        });
+        if (!closed.ok) {
+          return yield* new ProjectHubValidationError({
+            field: "requestId",
+            reason: closed.reason,
+          });
+        }
+        return yield* writeUnlocked({
+          projectId: input.projectId,
+          relPath: index.relPath,
+          content: closed.content,
+          expectedRevision: index.revision,
+          reason: `Closed ${input.requestId}`,
+          ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
+          actorKind: input.actorKind,
+          dreamRunId: input.dreamRunId,
+          allowRequestChanges: true,
+        });
+      }),
+    );
+  });
+
+  const reopenRequest: ProjectMemoryService["Service"]["reopenRequest"] = Effect.fn(
+    "ProjectMemoryService.reopenRequest",
+  )(function* (input) {
+    return yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const index = yield* read(input.projectId, "MEMORY.md");
+        const inIndex = ProjectMemoryRequests.parseRequests(index.content).find(
+          (request) => request.id === input.requestId,
+        );
+        if (inIndex?.open === true) {
+          return yield* new ProjectHubValidationError({
+            field: "requestId",
+            reason: `request ${input.requestId} is already open`,
+          });
+        }
+        let line: string | null = null;
+        let indexContent = index.content;
+        if (inIndex !== undefined) {
+          const removed = ProjectMemoryRequests.removeRequestLine(indexContent, input.requestId);
+          indexContent = removed?.content ?? indexContent;
+          line = removed?.line ?? null;
+        } else {
+          const archives = (yield* list(input.projectId)).filter((meta) =>
+            meta.relPath.startsWith(`${ProjectMemoryRequests.REQUEST_ARCHIVE_DIR}/requests-`),
+          );
+          for (const meta of archives) {
+            const archive = yield* read(input.projectId, meta.relPath);
+            const removed = ProjectMemoryRequests.removeRequestLine(
+              archive.content,
+              input.requestId,
+            );
+            if (removed === null) continue;
+            line = removed.line;
+            yield* writeUnlocked({
+              projectId: input.projectId,
+              relPath: archive.relPath,
+              content: removed.content,
+              expectedRevision: archive.revision,
+              reason: `Reopened ${input.requestId}`,
+              actorKind: "system",
+              allowRequestChanges: true,
+            });
+            break;
+          }
+        }
+        if (line === null) {
+          return yield* new ProjectHubNotFoundError({ entity: "Request", id: input.requestId });
+        }
+        return yield* writeUnlocked({
+          projectId: input.projectId,
+          relPath: index.relPath,
+          content: ProjectMemoryRequests.appendToRequestSection(
+            indexContent,
+            ProjectMemoryRequests.reopenedLine(line),
+          ),
+          expectedRevision: index.revision,
+          reason: `Reopened ${input.requestId}`,
+          ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
+          actorKind: input.actorKind,
+          allowRequestChanges: true,
+        });
+      }),
+    );
+  });
+
+  const maintainRequests: ProjectMemoryService["Service"]["maintainRequests"] = Effect.fn(
+    "ProjectMemoryService.maintainRequests",
+  )(function* (input) {
+    return yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const today = yield* requestDay;
+        const index = yield* read(input.projectId, "MEMORY.md").pipe(
+          Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed(null) }),
+        );
+        if (index === null) return { assigned: [], archived: [], stale: [] };
+        const archives = yield* readRequestArchives(input.projectId);
+        const tagged = ProjectMemoryRequests.assignRequestIds(index.content, {
+          today,
+          lastNumber: ProjectMemoryRequests.maxRequestNumber(index.content, ...archives),
+        });
+        const { content, archived } = ProjectMemoryRequests.takeArchivableRequests(
+          tagged.content,
+          today,
+        );
+        if (archived.length > 0) {
+          const archivePath = ProjectMemoryRequests.requestArchivePath(today);
+          const archive = yield* read(input.projectId, archivePath).pipe(
+            Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed(null) }),
+          );
+          const header = `# Archived requests (${today.slice(0, 4)})\n\nClosed Open User Requests, moved here ${ProjectMemoryRequests.CLOSED_REQUEST_ARCHIVE_DAYS} days after closing. Reopen one with project_memory reopen_request.\n`;
+          yield* writeUnlocked({
+            projectId: input.projectId,
+            relPath: archivePath,
+            content: `${(archive?.content ?? header).trimEnd()}\n${archived.join("\n")}\n`,
+            ...(archive === null ? {} : { expectedRevision: archive.revision }),
+            reason: `Archived ${archived.length} closed request(s)`,
+            actorKind: "system",
+            dreamRunId: input.dreamRunId,
+            allowRequestChanges: true,
+          });
+        }
+        if (content !== index.content) {
+          yield* writeUnlocked({
+            projectId: input.projectId,
+            relPath: index.relPath,
+            content,
+            expectedRevision: index.revision,
+            reason: "Request maintenance",
+            actorKind: "system",
+            dreamRunId: input.dreamRunId,
+            allowRequestChanges: true,
+          });
+        }
+        return {
+          assigned: tagged.assigned,
+          archived: archived.flatMap((line) =>
+            ProjectMemoryRequests.parseRequests(line).map((request) => request.id),
+          ),
+          stale: ProjectMemoryRequests.staleRequestIds(content, today),
+        };
+      }),
+    );
+  });
+
   const withWriteLock: ProjectMemoryService["Service"]["withWriteLock"] = (fn) =>
     writeMutex.withPermits(1)(fn(lockedAccess));
 
@@ -2867,6 +3311,10 @@ const make = Effect.gen(function* () {
 
   return ProjectMemoryService.of({
     seedDefaults,
+    edit,
+    closeRequest,
+    reopenRequest,
+    maintainRequests,
     list,
     read,
     write,

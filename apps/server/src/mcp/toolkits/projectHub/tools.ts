@@ -89,27 +89,75 @@ const sharedDeps = [
 ] as const;
 
 const ProjectMemoryTool = Tool.make("project_memory", {
-  description: `Project Hub shared memory. Actions: list, read (relPath, default MEMORY.md), search (query), history (relPath), write (relPath, content, expectedRevision?, summary?, pinned?, reason?), append (relPath, text, reason?), revert (relPath, targetRevision, reason?). ${HUB_ACCESS}`,
+  description: `Project Hub shared memory. Actions: list, read (relPath, default MEMORY.md; a long file comes back in pages: follow page.nextOffset with offset/limit lines, or pass section), search (query), history (relPath), edit (relPath, oldStr, newStr, expectedRevision; oldStr must match once), append (relPath, text), write (relPath, content, summary?, pinned?; replacing a file needs expectedRevision), revert (relPath, targetRevision), close_request (requestId, evidence; the only way to close an open \`- [ ] R-n\` request), reopen_request (requestId). dream_inputs (limit?) and dream_finish (summary, proposedTasks?) are for the dream worker. ${HUB_ACCESS}`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    action: Schema.Literals([...PROJECT_MEMORY_READ_ACTIONS, "write", "append", "revert"]),
+    action: Schema.Literals([
+      ...PROJECT_MEMORY_READ_ACTIONS,
+      "edit",
+      "write",
+      "append",
+      "revert",
+      "close_request",
+      "reopen_request",
+      "dream_inputs",
+      "dream_finish",
+    ]),
     projectId: Schema.optional(ProjectId),
     relPath: Schema.optional(TrimmedNonEmptyString),
     content: Schema.optional(Schema.String),
     text: Schema.optional(Schema.String),
+    oldStr: Schema.optional(Schema.String),
+    newStr: Schema.optional(Schema.String),
     query: Schema.optional(TrimmedNonEmptyString),
+    section: Schema.optional(TrimmedNonEmptyString),
+    offset: Schema.optional(NonNegativeInt),
     summary: Schema.optional(Schema.String),
     pinned: Schema.optional(Schema.Boolean),
     expectedRevision: Schema.optional(NonNegativeInt),
     targetRevision: Schema.optional(PositiveInt),
+    requestId: Schema.optional(TrimmedNonEmptyString),
+    evidence: Schema.optional(TrimmedNonEmptyString),
+    proposedTasks: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          title: TrimmedNonEmptyString,
+          description: Schema.optional(Schema.String),
+          labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+        }),
+      ),
+    ),
     reason: Schema.optional(Schema.String),
     limit: Schema.optional(PositiveInt),
   }),
   success: Schema.Struct({
     files: Schema.optional(Schema.Array(ProjectMemoryFileMeta)),
     file: Schema.optional(ProjectMemoryFile),
+    page: Schema.optional(
+      Schema.Struct({
+        offset: NonNegativeInt,
+        limit: NonNegativeInt,
+        totalLines: NonNegativeInt,
+        nextOffset: Schema.NullOr(NonNegativeInt),
+      }),
+    ),
     hits: Schema.optional(Schema.Array(ProjectMemorySearchHit)),
     revisions: Schema.optional(Schema.Array(ProjectMemoryRevision)),
+    inputs: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          kind: Schema.Literals(["episodic", "task", "artifact"]),
+          id: Schema.String,
+          version: Schema.String,
+          title: Schema.String,
+          updatedAt: Schema.String,
+          content: Schema.String,
+        }),
+      ),
+    ),
+    remaining: Schema.optional(NonNegativeInt),
+    capReached: Schema.optional(Schema.Boolean),
+    dreamRun: Schema.optional(ProjectDreamRun),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,

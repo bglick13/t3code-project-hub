@@ -138,6 +138,7 @@ const DREAM_ERROR_CATEGORY_LABELS: Readonly<Record<ProjectDreamErrorCategory, st
 
 const DREAM_ERROR_STAGE_LABELS: Readonly<Record<string, string>> = {
   llm_generation: msg("Model generation", { $context: "dream error stage" }),
+  worker: msg("Dream worker", { $context: "dream error stage" }),
   memory_write: msg("Memory write", { $context: "dream error stage" }),
   path_validation: msg("Path validation", { $context: "dream error stage" }),
   interrupted: msg("Interrupted", { $context: "dream error stage" }),
@@ -173,20 +174,19 @@ const DREAM_ERROR_HINT_LABELS: Readonly<Record<ProjectDreamErrorCategory, string
     $context: "dream error hint",
   }),
   write_conflict: msg(
-    "Memory changed concurrently during consolidation. Retry Dream Now to apply against the latest revision.",
+    "Memory changed while the dream ran. Dream Now to retry against the latest revision.",
     { $context: "dream error hint" },
   ),
-  validation: msg("Dream proposed an invalid memory path and rolled back safely.", {
+  validation: msg("The dream tried an invalid memory path.", {
     $context: "dream error hint",
   }),
   interrupted: msg(
-    "Run was interrupted before completion and partial writes were rolled back. Trigger Dream Now to rerun.",
+    "The dream stopped before finishing. Any edits it made were kept; revert the run if you don't want them, or Dream Now to continue.",
     { $context: "dream error hint" },
   ),
-  unknown: msg(
-    "Consolidation failed before committing. Inspect the error detail or switch to Deterministic mode.",
-    { $context: "dream error hint" },
-  ),
+  unknown: msg("The dream failed. Inspect the error detail and the dream's thread.", {
+    $context: "dream error hint",
+  }),
 };
 
 const formatDreamErrorCategory = (
@@ -897,8 +897,14 @@ export function ProjectHubAutomationTab({
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: gt("Dream consolidation completed"),
-        description: result.value.summary,
+        title:
+          result.value.status === "running"
+            ? gt("Dream started")
+            : gt("Dream consolidation completed"),
+        description:
+          result.value.status === "running"
+            ? gt("A dream worker is consolidating memory. Its run appears below.")
+            : result.value.summary,
       });
     } else {
       toastManager.add({
@@ -1884,7 +1890,7 @@ export function ProjectHubAutomationTab({
                   const diffState = dreamDiffsById.get(run.id);
                   const diagnostics = run.diagnostics;
                   const canRevertRun =
-                    run.status === "completed" &&
+                    (run.status === "completed" || run.status === "partial") &&
                     (run.revisions.length > 0 || run.changedPaths.length > 0);
                   return (
                     <div
@@ -1924,6 +1930,22 @@ export function ProjectHubAutomationTab({
                                     count: diagnostics.weeklyRollupPaths.length,
                                   },
                                 )}
+                              </Badge>
+                            ) : null}
+                            {diagnostics?.remainingInputCount ? (
+                              <Badge variant="outline" size="sm">
+                                {gt(
+                                  "{count, plural, one {{count} item left} other {{count} items left}}",
+                                  { count: diagnostics.remainingInputCount },
+                                )}
+                              </Badge>
+                            ) : null}
+                            {diagnostics?.staleRequestIds &&
+                            diagnostics.staleRequestIds.length > 0 ? (
+                              <Badge variant="warning" size="sm">
+                                {gt("Still wanted? {ids}", {
+                                  ids: diagnostics.staleRequestIds.join(", "),
+                                })}
                               </Badge>
                             ) : null}
                             {diagnostics && diagnostics.proposedTaskCount > 0 ? (

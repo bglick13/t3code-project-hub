@@ -765,6 +765,72 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(17)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const revisionColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_memory_revisions)
+        `;
+        if (
+          revisionColumns.length > 0 &&
+          !revisionColumns.some((column) => column.name === "dream_run_id")
+        ) {
+          yield* sql`ALTER TABLE hub_memory_revisions ADD COLUMN dream_run_id TEXT`;
+        }
+        if (revisionColumns.length > 0) {
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_hub_memory_revisions_dream_run
+              ON hub_memory_revisions(dream_run_id)
+              WHERE dream_run_id IS NOT NULL
+          `;
+        }
+        const runColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_dream_runs)
+        `;
+        if (runColumns.length > 0 && !runColumns.some((column) => column.name === "thread_id")) {
+          yield* sql`ALTER TABLE hub_dream_runs ADD COLUMN thread_id TEXT`;
+        }
+        if (
+          runColumns.length > 0 &&
+          !runColumns.some((column) => column.name === "finish_rejections")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_dream_runs ADD COLUMN finish_rejections INTEGER NOT NULL DEFAULT 0
+          `;
+        }
+        // Each file's state before a dream run first changed it, for reverting the run.
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_dream_run_files (
+            dream_run_id TEXT NOT NULL,
+            rel_path TEXT NOT NULL,
+            before_revision INTEGER,
+            before_sha256 TEXT,
+            before_summary TEXT,
+            before_pinned INTEGER,
+            PRIMARY KEY (dream_run_id, rel_path)
+          )
+        `;
+        // One row per input item a dream has been served, at the version it saw.
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_dream_coverage (
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            kind TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            version TEXT NOT NULL,
+            dream_run_id TEXT,
+            covered_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, kind, item_id)
+          )
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (17, '017_AgenticDreaming', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

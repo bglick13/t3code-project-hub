@@ -1173,3 +1173,68 @@ it("resumes paused recurring timers in place and distinguishes fired and cancele
   expect(timersSection.querySelector('[data-timer-id="timer-oneshot-fired"]')).not.toBeNull();
   expect(timersSection.querySelector('[data-timer-id="timer-oneshot-canceled"]')).not.toBeNull();
 });
+
+it("shows a partial dream run as revertible, with what it left unread and stale requests", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const baseSnapshot = makeSnapshot();
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={{
+        ...baseSnapshot,
+        recentDreamRuns: [
+          {
+            id: "dream-run-partial",
+            projectId: PROJECT_ID,
+            trigger: "scheduled",
+            status: "partial",
+            modelSelection: null,
+            summary: "",
+            changedPaths: ["decisions.md"],
+            revisionIds: ["rev-after-3"],
+            revisions: [
+              {
+                relPath: "decisions.md",
+                revisionId: "rev-after-3",
+                beforeRevision: 2,
+                afterRevision: 3,
+              },
+            ],
+            errorMessage: "The dream worker stopped before calling dream_finish.",
+            diagnostics: {
+              codeDriftCount: 0,
+              codeDriftPaths: [],
+              weeklyRollupPaths: [],
+              proposedTaskCount: 0,
+              preservedOpenUserRequests: false,
+              briefOutboxMessageId: null,
+              error: {
+                provider: null,
+                model: null,
+                stage: "worker",
+                category: "interrupted",
+                hint: "The dream stopped before finishing.",
+              },
+              remainingInputCount: 12,
+              staleRequestIds: ["R-3"],
+            },
+            startedAt: "2026-11-28T03:00:00.000Z",
+            completedAt: "2026-11-28T03:20:00.000Z",
+            revertedAt: null,
+          },
+        ],
+      }}
+    />,
+  );
+
+  const card = screen.container.querySelector('[data-dream-run-id="dream-run-partial"]');
+  expect(card?.textContent).toContain("partial");
+  expect(card?.textContent).toContain("12 items left");
+  expect(card?.textContent).toContain("Still wanted? R-3");
+  expect(card?.textContent).toContain("Dream worker");
+  expect(card?.textContent).toContain("Any edits it made were kept");
+  expect(card?.textContent).toContain("Revert");
+});

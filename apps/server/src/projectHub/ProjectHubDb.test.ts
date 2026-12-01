@@ -280,7 +280,7 @@ it.effect(
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -297,6 +297,7 @@ it.effect(
           expect(migrations[13]?.name).toBe("014_RelayClaims");
           expect(migrations[14]?.name).toBe("015_HandoffTombstone");
           expect(migrations[15]?.name).toBe("016_BoardTaskReview");
+          expect(migrations[16]?.name).toBe("017_AgenticDreaming");
 
           const anchorColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_artifact_comment_anchors)
@@ -635,7 +636,7 @@ it.effect(
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
@@ -849,7 +850,7 @@ it.effect(
                 ${projectId}, 1, 'Legacy v2 project', NULL, NULL,
                 NULL,
                 '{"mode":"balanced","digestIntervalMinutes":60}',
-                '{"enabled":false,"modelSelection":null,"idleMinutes":30,"minEvents":5,"lastDreamAt":null}',
+                '{"enabled":false,"modelSelection":{"instanceId":"claude","model":"haiku"},"idleMinutes":30,"minEvents":5,"lastDreamAt":null}',
                 5000, '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z'
               )
             `;
@@ -881,26 +882,43 @@ it.effect(
         const artifactLayer = ProjectArtifactService.layer.pipe(Layer.provideMerge(configLayer));
         const boardLayer = ProjectBoardService.layer.pipe(Layer.provideMerge(configLayer));
         const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
-        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
-          consolidate: () =>
-            Effect.succeed({
-              summary: "First post-upgrade dream",
-              updates: [
-                {
-                  relPath: "MEMORY.md",
-                  content: "# Dream Overwritten Index\n",
-                  summary: "Dream index summary",
-                  pinned: false,
-                },
-                {
-                  relPath: "decisions.md",
-                  content: "# Dream Overwritten Decisions\n",
-                  summary: "Dream decisions summary",
-                  pinned: true,
-                },
-              ],
-            }),
-        });
+        // The dream worker rewrites both files' content, summary and pinned.
+        const execLayer = Layer.effect(
+          ProjectDreamService.ProjectDreamExecutor,
+          Effect.gen(function* () {
+            const memory = yield* ProjectMemoryService.ProjectMemoryService;
+            return {
+              start: ({ dreamRunId }) =>
+                Effect.gen(function* () {
+                  for (const [relPath, content, summary, pinned] of [
+                    ["MEMORY.md", "# Dream Overwritten Index\n", "Dream index summary", false],
+                    [
+                      "decisions.md",
+                      "# Dream Overwritten Decisions\n",
+                      "Dream decisions summary",
+                      true,
+                    ],
+                  ] as const) {
+                    const file = yield* memory.read(projectId, relPath);
+                    yield* memory.write({
+                      projectId,
+                      relPath,
+                      content,
+                      summary,
+                      pinned,
+                      expectedRevision: file.revision,
+                      actorKind: "dream",
+                      dreamRunId,
+                    });
+                  }
+                  return { threadId: ThreadId.make("dream-thread") };
+                }).pipe(Effect.orDie),
+              isSettled: () => Effect.succeed(false),
+              stop: () => Effect.void,
+              archive: () => Effect.void,
+            };
+          }),
+        ).pipe(Layer.provide(memoryLayer));
         const upgradedLayer = ProjectDreamService.layer.pipe(
           Layer.provideMerge(
             Layer.mergeAll(
@@ -948,7 +966,12 @@ it.effect(
           });
 
           // First Dream run mutates content, summary, and pinned -> revert restores all pre-upgrade metadata!
-          const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          const started = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          const run = yield* dreams.finishDream({
+            projectId,
+            dreamRunId: started.id,
+            summary: "First post-upgrade dream",
+          });
           expect(run.status).toBe("completed");
           expect((yield* memory.read(projectId, "MEMORY.md")).pinned).toBe(false);
           expect((yield* memory.read(projectId, "decisions.md")).pinned).toBe(true);

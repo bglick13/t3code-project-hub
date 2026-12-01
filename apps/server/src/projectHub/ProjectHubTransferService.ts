@@ -164,6 +164,8 @@ const ProjectHubBundleMemoryRevision = Schema.Struct({
   pinned: Schema.optional(Schema.NullOr(Schema.Boolean)),
   actorThreadId: Schema.NullOr(ThreadId),
   actorKind: Schema.Literals(["user", "coordinator", "worker", "dream", "system"]),
+  // Absent in bundles from servers before agentic dreaming.
+  dreamRunId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   createdAt: IsoDateTime,
 });
 type ProjectHubBundleMemoryRevision = typeof ProjectHubBundleMemoryRevision.Type;
@@ -321,8 +323,17 @@ const ProjectHubBundleDreamRun = Schema.Struct({
   startedAt: IsoDateTime,
   completedAt: Schema.NullOr(IsoDateTime),
   revertedAt: Schema.NullOr(IsoDateTime),
+  threadId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
 });
 type ProjectHubBundleDreamRun = typeof ProjectHubBundleDreamRun.Type;
+
+const ProjectHubBundleDreamCoverage = Schema.Struct({
+  kind: TrimmedNonEmptyString,
+  itemId: TrimmedNonEmptyString,
+  version: Schema.String,
+  dreamRunId: Schema.NullOr(TrimmedNonEmptyString),
+  coveredAt: IsoDateTime,
+});
 
 const ProjectHubBundleArtifactCommentAnchor = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -365,6 +376,8 @@ const ProjectHubBundlePayload = Schema.Struct({
   outboxMessages: Schema.optional(Schema.Array(ProjectHubBundleOutboxMessage)),
   inboxEvents: Schema.optional(Schema.Array(ProjectHubBundleInboxEvent)),
   dreamRuns: Schema.optional(Schema.Array(ProjectHubBundleDreamRun)),
+  // Which inputs dreams have read; absent in bundles from older servers.
+  dreamCoverage: Schema.optional(Schema.Array(ProjectHubBundleDreamCoverage)),
   artifactCommentAnchors: Schema.optional(Schema.Array(ProjectHubBundleArtifactCommentAnchor)),
   artifactCommentReplies: Schema.optional(Schema.Array(ProjectHubBundleArtifactCommentReply)),
 });
@@ -492,6 +505,7 @@ interface MemoryRevisionRow {
   readonly pinned?: number | null;
   readonly actor_thread_id: string | null;
   readonly actor_kind: ProjectHubBundleMemoryRevision["actorKind"];
+  readonly dream_run_id?: string | null;
   readonly created_at: string;
 }
 
@@ -639,6 +653,7 @@ interface DreamRunRow {
   readonly started_at: string;
   readonly completed_at: string | null;
   readonly reverted_at: string | null;
+  readonly thread_id?: string | null;
 }
 
 interface ArtifactCommentAnchorRow {
@@ -681,6 +696,9 @@ interface HubSchemaCapabilities {
   readonly outboxHasDigestBatchId: boolean;
   readonly outboxHasOptions: boolean;
   readonly hasDreamRunsTable: boolean;
+  readonly memoryRevisionHasDreamRunId: boolean;
+  readonly dreamRunHasThreadId: boolean;
+  readonly hasDreamCoverageTable: boolean;
   readonly hasArtifactCommentAnchorsTable: boolean;
   readonly hasArtifactCommentRepliesTable: boolean;
   readonly hasNightlyDreamsTable: boolean;
@@ -704,6 +722,7 @@ interface PreparedDreamRun {
   readonly startedAt: string;
   readonly completedAt: string | null;
   readonly revertedAt: string | null;
+  readonly threadId: string | null;
 }
 
 interface PreparedTransferBundle {
@@ -1488,11 +1507,12 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
           .pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))))
       : Effect.succeed(new Set<string>());
 
-  const [projectCols, memoryRevCols, taskCols, outboxCols] = yield* Effect.all([
+  const [projectCols, memoryRevCols, taskCols, outboxCols, dreamRunCols] = yield* Effect.all([
     readColumns("hub_projects"),
     readColumns("hub_memory_revisions"),
     readColumns("hub_tasks"),
     readColumns("hub_outbox_messages"),
+    readColumns("hub_dream_runs"),
   ]);
 
   return {
@@ -1512,6 +1532,9 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
     outboxHasOptions: outboxCols.has("options_json") && outboxCols.has("answer_revision"),
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
+    memoryRevisionHasDreamRunId: memoryRevCols.has("dream_run_id"),
+    dreamRunHasThreadId: dreamRunCols.has("thread_id"),
+    hasDreamCoverageTable: tableSet.has("hub_dream_coverage"),
     hasNightlyDreamsTable: tableSet.has("project_hub_nightly_dreams"),
     hasArtifactCommentAnchorsTable: tableSet.has("hub_artifact_comment_anchors"),
     hasArtifactCommentRepliesTable: tableSet.has("hub_artifact_comment_replies"),
@@ -2238,6 +2261,7 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
         startedAt: run.startedAt,
         completedAt: run.completedAt,
         revertedAt: run.revertedAt,
+        threadId: run.threadId ?? null,
       });
     }
 
@@ -2630,12 +2654,24 @@ const make = Effect.gen(function* () {
             );
             const dreamRunRows = schema.hasDreamRunsTable
               ? yield* db.sql<DreamRunRow>`
-                  SELECT id, trigger, status, model_selection_json, summary,
-                         changed_paths_json, revisions_json, error_message,
-                         started_at, completed_at, reverted_at
+                  SELECT *
                   FROM hub_dream_runs
                   WHERE project_id = ${projectId}
                   ORDER BY started_at ASC, id ASC
+                `
+              : [];
+            const dreamCoverageRows = schema.hasDreamCoverageTable
+              ? yield* db.sql<{
+                  readonly kind: string;
+                  readonly item_id: string;
+                  readonly version: string;
+                  readonly dream_run_id: string | null;
+                  readonly covered_at: string;
+                }>`
+                  SELECT kind, item_id, version, dream_run_id, covered_at
+                  FROM hub_dream_coverage
+                  WHERE project_id = ${projectId}
+                  ORDER BY kind ASC, item_id ASC
                 `
               : [];
             const nightlyDreamRows = schema.hasNightlyDreamsTable
@@ -2679,6 +2715,7 @@ const make = Effect.gen(function* () {
               outboxRows,
               inboxRows,
               dreamRunRows,
+              dreamCoverageRows,
               nightlyDreamTimerId: nightlyDreamRows[0]?.timer_id ?? null,
               artifactCommentAnchorRows,
               artifactCommentReplyRows,
@@ -2708,6 +2745,7 @@ const make = Effect.gen(function* () {
         outboxRows,
         inboxRows,
         dreamRunRows,
+        dreamCoverageRows,
         nightlyDreamTimerId,
         artifactCommentAnchorRows,
         artifactCommentReplyRows,
@@ -2958,6 +2996,7 @@ const make = Effect.gen(function* () {
             : {}),
           actorThreadId: row.actor_thread_id as ThreadId | null,
           actorKind: row.actor_kind,
+          ...(row.dream_run_id ? { dreamRunId: row.dream_run_id } : {}),
           createdAt: row.created_at,
         })),
         artifacts,
@@ -3094,7 +3133,19 @@ const make = Effect.gen(function* () {
           startedAt: row.started_at,
           completedAt: row.completed_at,
           revertedAt: row.reverted_at,
+          ...(row.thread_id ? { threadId: row.thread_id } : {}),
         })),
+        ...(dreamCoverageRows.length > 0
+          ? {
+              dreamCoverage: dreamCoverageRows.map((row) => ({
+                kind: row.kind,
+                itemId: row.item_id,
+                version: row.version,
+                dreamRunId: row.dream_run_id,
+                coveredAt: row.covered_at,
+              })),
+            }
+          : {}),
         ...(!omitV12ArtifactComments && artifactCommentAnchorRows.length > 0
           ? {
               artifactCommentAnchors: artifactCommentAnchorRows.map((row) => ({
@@ -3700,6 +3751,9 @@ const make = Effect.gen(function* () {
                   if (destSchema.memoryRevisionHasSummary) {
                     revColumns.push(["summary", revision.summary ?? null]);
                   }
+                  if (destSchema.memoryRevisionHasDreamRunId && revision.dreamRunId) {
+                    revColumns.push(["dream_run_id", revision.dreamRunId]);
+                  }
                   if (destSchema.memoryRevisionHasPinned) {
                     revColumns.push([
                       "pinned",
@@ -4046,7 +4100,22 @@ const make = Effect.gen(function* () {
                         ${run.revertedAt}
                       )
                     `;
+                    if (destSchema.dreamRunHasThreadId && run.threadId !== null) {
+                      yield* db.sql`
+                        UPDATE hub_dream_runs SET thread_id = ${run.threadId} WHERE id = ${run.id}
+                      `;
+                    }
                     importedDreamRunCount += 1;
+                  }
+                }
+                if (destSchema.hasDreamCoverageTable) {
+                  for (const item of payload.dreamCoverage ?? []) {
+                    yield* db.sql`
+                      INSERT INTO hub_dream_coverage
+                        (project_id, kind, item_id, version, dream_run_id, covered_at)
+                      VALUES (${targetProjectId}, ${item.kind}, ${item.itemId}, ${item.version},
+                        ${item.dreamRunId}, ${item.coveredAt})
+                    `;
                   }
                 }
 

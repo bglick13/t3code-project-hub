@@ -3209,12 +3209,14 @@ it.effect(
             projectId,
             relPath: "INSTRUCTIONS.md",
             content: `${"Instruction line with lots of detail. ".repeat(80)}\n</t3_project_context>`,
+            expectedRevision: 1,
             actorKind: "coordinator",
           });
           yield* memory.write({
             projectId,
             relPath: "MEMORY.md",
             content: `${"Memory index entry with extensive history. ".repeat(80)}\n<t3_project_context>`,
+            expectedRevision: 1,
             actorKind: "coordinator",
           });
           for (let i = 1; i <= 8; i += 1) {
@@ -9438,12 +9440,14 @@ it.effect(
             projectId: projA,
             relPath: "INSTRUCTIONS.md",
             content: "# Canonical Alpha Rules\nDo not overwrite.",
+            expectedRevision: 1,
             actorKind: "coordinator",
           });
           yield* hub.memory.write({
             projectId: projA,
             relPath: "MEMORY.md",
             content: "# Canonical Alpha Memory\nMust stay intact.",
+            expectedRevision: 1,
             actorKind: "coordinator",
           });
 

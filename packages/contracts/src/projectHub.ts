@@ -675,6 +675,8 @@ export const ProjectMemoryRevision = Schema.Struct({
   reason: Schema.String,
   actorThreadId: Schema.NullOr(ThreadId),
   actorKind: ProjectMemoryActorKind,
+  // The dream run that wrote this revision; absent on older servers.
+  dreamRunId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   createdAt: IsoDateTime,
 });
 export type ProjectMemoryRevision = typeof ProjectMemoryRevision.Type;
@@ -1061,6 +1063,8 @@ export const ProjectDreamRunStatus = Schema.Literals([
   "queued",
   "running",
   "completed",
+  // The worker stopped before dream_finish; its edits are kept and can be reverted.
+  "partial",
   "failed",
   "reverted",
 ]);
@@ -1119,6 +1123,12 @@ export const ProjectDreamRunDiagnostics = Schema.Struct({
   preservedOpenUserRequests: Schema.Boolean,
   briefOutboxMessageId: Schema.NullOr(TrimmedNonEmptyString),
   error: Schema.NullOr(ProjectDreamErrorDiagnostic),
+  // Inputs the run left unread; the next run reads them first.
+  remainingInputCount: Schema.optional(NonNegativeInt),
+  // Open requests older than 30 days, listed for the user as "still wanted?".
+  staleRequestIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  // Set when MEMORY.md ended the run over its index budget.
+  memoryIndexBytes: Schema.optional(NonNegativeInt),
 });
 export type ProjectDreamRunDiagnostics = typeof ProjectDreamRunDiagnostics.Type;
 
@@ -1128,6 +1138,8 @@ export const ProjectDreamRun = Schema.Struct({
   trigger: ProjectDreamTrigger,
   status: ProjectDreamRunStatus,
   modelSelection: Schema.NullOr(ModelSelection),
+  // The worker thread running the dream; absent for deterministic runs and older servers.
+  threadId: Schema.optional(Schema.NullOr(ThreadId)),
   summary: Schema.String,
   changedPaths: Schema.Array(TrimmedNonEmptyString),
   revisionIds: Schema.Array(TrimmedNonEmptyString),

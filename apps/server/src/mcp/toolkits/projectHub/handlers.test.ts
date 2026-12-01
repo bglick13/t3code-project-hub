@@ -105,6 +105,117 @@ const makeTestLayer = (
   ).pipe(Layer.provideMerge(NodeServices.layer));
 
 it.effect(
+  "project_memory pages reads, edits by exact match, and tags a dream worker's writes",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-dream");
+      const threadId = ThreadId.make("thread-mcp-dream");
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-1"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "test",
+        projectHubEnabled: true,
+        thread: {
+          threadId,
+          providerSessionId: "sess-dream",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        },
+        client: undefined,
+      };
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+        const call = (params: Parameters<typeof toolkit.handle<"project_memory">>[1]) =>
+          toolkit.handle("project_memory", params).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.map(([result]) => ({
+              failed: result?.isFailure === true,
+              body: JSON.stringify(result?.result),
+              result: result?.result as Record<string, unknown> | undefined,
+            })),
+          );
+        yield* hub.enable({
+          projectId,
+          coordinatorModelSelection: null,
+          createCoordinatorThread: false,
+        });
+
+        const denied = yield* call({ action: "dream_inputs" });
+        expect(denied.failed).toBe(true);
+        expect(denied.body).toContain("Only a running dream");
+
+        yield* hub.memory.write({
+          projectId,
+          relPath: "topics/long.md",
+          content: Array.from({ length: 900 }, (_, i) => `line ${i} ${"x".repeat(50)}`).join("\n"),
+          actorKind: "user",
+        });
+        const paged = yield* call({ action: "read", relPath: "topics/long.md" });
+        expect(paged.result?.page).toEqual({
+          offset: 0,
+          limit: 400,
+          totalLines: 900,
+          nextOffset: 400,
+        });
+
+        const blind = yield* call({
+          action: "write",
+          relPath: "topics/long.md",
+          content: "# gone",
+        });
+        expect(blind.failed).toBe(true);
+        expect(blind.body).toContain("expectedRevision");
+
+        yield* db.sql`
+        INSERT INTO hub_dream_runs (id, project_id, trigger, status, started_at, thread_id)
+        VALUES ('run-mcp', ${projectId}, 'manual', 'running', '2026-11-30T03:00:00.000Z', ${threadId})
+      `;
+        const [published] = yield* toolkit
+          .handle("project_artifact", {
+            action: "publish",
+            slug: "dream-notes",
+            title: "Dream notes",
+            kind: "markdown",
+            content: "# Notes",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(published?.isFailure).toBe(true);
+        expect(JSON.stringify(published?.result)).toContain(
+          "A dream worker may only use project_memory",
+        );
+
+        const decisions = yield* hub.memory.read(projectId, "decisions.md");
+        const edited = yield* call({
+          action: "edit",
+          relPath: "decisions.md",
+          oldStr: "Record durable decisions",
+          newStr: "Record each decision",
+          expectedRevision: decisions.revision,
+        });
+        expect(edited.failed, edited.body).toBe(false);
+        const [latest] = yield* hub.memory.history(projectId, "decisions.md", 1);
+        expect(latest).toMatchObject({ actorKind: "dream", dreamRunId: "run-mcp" });
+
+        const inputs = yield* call({ action: "dream_inputs" });
+        expect(inputs.failed, inputs.body).toBe(false);
+        expect(inputs.result?.remaining).toBe(0);
+
+        const finished = yield* call({ action: "dream_finish", summary: "Tidied decisions." });
+        expect(finished.failed, finished.body).toBe(false);
+        expect(finished.body).toContain('"status":"completed"');
+        expect(finished.body).toContain("decisions.md");
+        yield* (yield* FileSystem.FileSystem).remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provide(makeTestLayer(projectId, threadId, "dream-worker")),
+      );
+    }),
+);
+
+it.effect(
   "MCP project_memory, project_artifact, project_board, and project_hub tools work end-to-end",
   () =>
     Effect.gen(function* () {
@@ -1122,6 +1233,7 @@ const makeCrossEnvFixture = (suffix: string) =>
       projectId: macProjectId,
       relPath: "MEMORY.md",
       content: "# Mac Hub Memory\nCanonical index owned by Mac.",
+      expectedRevision: 1,
       actorKind: "coordinator",
     });
 
@@ -1661,6 +1773,7 @@ it.effect(
           projectId: unrelatedProjectId,
           relPath: "MEMORY.md",
           content: "# Local Secret Memory",
+          expectedRevision: 1,
           actorKind: "coordinator",
         });
 

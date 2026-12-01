@@ -1425,7 +1425,12 @@ const make = Effect.gen(function* () {
     );
     const blockedTasks = tasks.filter((task) => task.status === "blocked");
     const inReviewTasks = tasks.filter((task) => task.review !== undefined);
-    const pinnedOpenUserRequests = extractOpenUserRequestsSection(memoryIndexFile?.content);
+    // Closed `- [x] R-n` lines wait for the archive; the fresh session only needs open ones.
+    const pinnedOpenUserRequests =
+      extractOpenUserRequestsSection(memoryIndexFile?.content)
+        ?.split("\n")
+        .filter((line) => !/^- \[[xX]\] R-\d+\b/.test(line))
+        .join("\n") ?? null;
     const recentHumanDirectives = collectHumanUserDirectives(input.stats.recentMessages ?? []);
 
     const dateStamp = input.timestampIso.slice(0, 10);

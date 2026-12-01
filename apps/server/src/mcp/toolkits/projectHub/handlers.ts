@@ -31,6 +31,7 @@ import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectArtifactService from "../../../projectHub/ProjectArtifactService.ts";
 import { type ProjectHubDomainError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
+import { pageMemoryContent } from "../../../projectHub/ProjectMemoryService.ts";
 import { outboxOptionsProblem } from "../../../projectHub/ProjectOutboxService.ts";
 import {
   extractBoardMentions,
@@ -145,12 +146,12 @@ const hubNotEnabled = Effect.fn("ProjectHubMcp.hubNotEnabled")(function* (
  */
 const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(function* (
   projectId: ProjectId | undefined,
-  mode: "read" | "write",
+  mode: "read" | "write" | "memory-write",
   options?: { readonly otherHubs?: "refused" },
 ) {
   const caller = yield* readCaller();
   // T3-Mode-Limit narrows a full-access peer link downward; block narrowed peer writes.
-  if (mode === "write") yield* assertPeerWriteCeiling(caller);
+  if (mode !== "read") yield* assertPeerWriteCeiling(caller);
   const hub = yield* ProjectHubService.ProjectHubService;
   let targetProjectId: ProjectId;
   let config;
@@ -210,6 +211,13 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     config = resolvedConfig;
   }
   const threadId = caller.scope.thread?.threadId ?? null;
+  // A dream worker may only change memory; every other Hub write is refused.
+  if (mode === "write" && threadId !== null && (yield* hub.dreams.isDreamThread(threadId))) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "A dream worker may only use project_memory.",
+    });
+  }
   const isPeerLinked =
     caller.scope.client?.linked === true || caller.caller?.linkOrigin !== undefined;
   const linkedSender =
@@ -1312,8 +1320,18 @@ const makeHandlers = (
               .pipe(Effect.mapError(mapDomainError)),
           };
         }
+        const file = yield* hub.memory
+          .read(projectId, relPath)
+          .pipe(Effect.mapError(mapDomainError));
+        const paged = pageMemoryContent(file.content, {
+          offset: input.offset,
+          limit: input.limit,
+          section: input.section,
+        });
+        if (!paged.ok) return yield* invalid(paged.reason);
         return {
-          file: yield* hub.memory.read(projectId, relPath).pipe(Effect.mapError(mapDomainError)),
+          file: { ...file, content: paged.content },
+          ...(paged.page === null ? {} : { page: paged.page }),
         };
       }),
     ),
@@ -1322,9 +1340,84 @@ const makeHandlers = (
         Effect.gen(function* () {
           const { hub, projectId, threadId, memoryActor } = yield* resolveCallerProject(
             input.projectId,
-            "write",
+            "memory-write",
           );
+          // A dream worker's writes are tagged with its run, so the whole run can be reverted.
+          const dreamRunId =
+            threadId === null
+              ? null
+              : yield* hub.dreams
+                  .runningDreamForThread(projectId, threadId)
+                  .pipe(Effect.mapError(mapDomainError));
+          const actor = {
+            actorThreadId: threadId,
+            actorKind: dreamRunId === null ? memoryActor : ("dream" as const),
+            dreamRunId,
+          };
+          const reason = input.reason === undefined ? {} : { reason: input.reason };
+          if (input.action === "dream_inputs" || input.action === "dream_finish") {
+            if (dreamRunId === null) {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: `Only a running dream's worker thread can call ${input.action}.`,
+              });
+            }
+            if (input.action === "dream_inputs") {
+              return yield* hub.dreams
+                .dreamInputs({ projectId, dreamRunId, limit: input.limit })
+                .pipe(Effect.mapError(mapDomainError));
+            }
+            return {
+              dreamRun: yield* hub.dreams
+                .finishDream({
+                  projectId,
+                  dreamRunId,
+                  summary: yield* required(input.summary, "summary"),
+                  proposedTasks: input.proposedTasks,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "close_request") {
+            return {
+              file: yield* hub.memory
+                .closeRequest({
+                  projectId,
+                  requestId: yield* required(input.requestId, "requestId"),
+                  evidence: yield* required(input.evidence, "evidence"),
+                  ...actor,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "reopen_request") {
+            return {
+              file: yield* hub.memory
+                .reopenRequest({
+                  projectId,
+                  requestId: yield* required(input.requestId, "requestId"),
+                  actorThreadId: threadId,
+                  actorKind: actor.actorKind,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
           const relPath = yield* required(input.relPath, "relPath");
+          if (input.action === "edit") {
+            return {
+              file: yield* hub.memory
+                .edit({
+                  projectId,
+                  relPath,
+                  oldStr: yield* required(input.oldStr, "oldStr"),
+                  newStr: yield* required(input.newStr, "newStr"),
+                  expectedRevision: yield* required(input.expectedRevision, "expectedRevision"),
+                  ...reason,
+                  ...actor,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
           if (input.action === "append") {
             if (input.expectedRevision !== undefined) {
               return yield* invalid(
@@ -1334,14 +1427,7 @@ const makeHandlers = (
             const text = yield* required(input.text, "text");
             return {
               file: yield* hub.memory
-                .append({
-                  projectId,
-                  relPath,
-                  text,
-                  ...(input.reason === undefined ? {} : { reason: input.reason }),
-                  actorThreadId: threadId,
-                  actorKind: memoryActor,
-                })
+                .append({ projectId, relPath, text, ...reason, ...actor })
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
@@ -1354,14 +1440,7 @@ const makeHandlers = (
             const targetRevision = yield* required(input.targetRevision, "targetRevision");
             return {
               file: yield* hub.memory
-                .revert({
-                  projectId,
-                  relPath,
-                  targetRevision,
-                  ...(input.reason === undefined ? {} : { reason: input.reason }),
-                  actorThreadId: threadId,
-                  actorKind: memoryActor,
-                })
+                .revert({ projectId, relPath, targetRevision, ...reason, ...actor })
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
@@ -1377,9 +1456,8 @@ const makeHandlers = (
                 ...(input.expectedRevision === undefined
                   ? {}
                   : { expectedRevision: input.expectedRevision }),
-                ...(input.reason === undefined ? {} : { reason: input.reason }),
-                actorThreadId: threadId,
-                actorKind: memoryActor,
+                ...reason,
+                ...actor,
               })
               .pipe(Effect.mapError(mapDomainError)),
           };

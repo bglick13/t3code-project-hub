@@ -272,10 +272,12 @@ export function dreamRunStatusBadgeVariant(
       return "info";
     case "completed":
       return "success";
+    case "partial":
+      return "warning";
     case "failed":
       return "destructive";
     case "reverted":
-      return "warning";
+      return "secondary";
   }
 }
 
