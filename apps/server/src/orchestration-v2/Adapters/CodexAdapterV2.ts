@@ -1741,6 +1741,8 @@ export function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const isScopedMcpSession = mcpSession?.allowedTools !== undefined;
+  const scopedStdioMcpServers = isScopedMcpSession ? [] : (input.stdioMcpServers ?? []);
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
@@ -1753,7 +1755,7 @@ export function codexThreadRuntimeParams(input: {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
             ...Object.fromEntries(
-              (input.stdioMcpServers ?? []).map((name) => [
+              scopedStdioMcpServers.map((name) => [
                 `mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`,
                 input.threadId,
               ]),
@@ -1761,52 +1763,54 @@ export function codexThreadRuntimeParams(input: {
           }),
       ...(t3Server === undefined
         ? {}
-        : {
-            // Override only T3's servers so launch-argument MCP servers survive;
-            // the user's servers go in the same way, one key each.
-            ...codexUserMcpServers(tools.servers),
-            ...(mcpSession?.allowedTools !== undefined
-              ? (() => {
-                  const allowedDirectTools = CODEX_DIRECT_ONLY_T3_TOOLS.filter((tool) =>
-                    mcpSession.allowedTools!.has(tool),
-                  );
-                  const allowedMainTools = Array.from(mcpSession.allowedTools).filter(
-                    (tool) => !CODEX_DIRECT_ONLY_T3_TOOLS.includes(tool),
-                  );
-                  return {
-                    ...(allowedMainTools.length > 0
-                      ? {
-                          [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
-                            ...t3Server,
-                            enabled_tools: allowedMainTools,
-                          },
-                        }
-                      : {}),
-                    ...(allowedDirectTools.length > 0
-                      ? {
-                          [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-                            ...t3Server,
-                            enabled_tools: allowedDirectTools,
-                            omit_tools_from: ["code_mode", "deferred"],
-                          },
-                        }
-                      : {}),
-                  };
-                })()
-              : {
-                  [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
-                    ...t3Server,
-                    disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-                  },
-                  // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
-                  // keeps polling it. A second, direct-only registration makes it a plain tool call.
-                  [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-                    ...t3Server,
-                    enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-                    omit_tools_from: ["code_mode", "deferred"],
-                  },
-                }),
-          }),
+        : isScopedMcpSession
+          ? (() => {
+              const allowedDirectTools = CODEX_DIRECT_ONLY_T3_TOOLS.filter((tool) =>
+                mcpSession.allowedTools!.has(tool),
+              );
+              const allowedMainTools = Array.from(mcpSession.allowedTools!).filter(
+                (tool) => !CODEX_DIRECT_ONLY_T3_TOOLS.includes(tool),
+              );
+              // Replace the entire mcp_servers table so native, user config.toml, project, and
+              // launch-argument MCP servers are disabled for scoped workers (e.g. dreams).
+              return {
+                mcp_servers: {
+                  ...(allowedMainTools.length > 0
+                    ? {
+                        [CODEX_T3_MCP_SERVER]: {
+                          ...t3Server,
+                          enabled_tools: allowedMainTools,
+                        },
+                      }
+                    : {}),
+                  ...(allowedDirectTools.length > 0
+                    ? {
+                        [CODEX_T3_DIRECT_MCP_SERVER]: {
+                          ...t3Server,
+                          enabled_tools: allowedDirectTools,
+                          omit_tools_from: ["code_mode", "deferred"],
+                        },
+                      }
+                    : {}),
+                },
+              };
+            })()
+          : {
+              // Override only T3's servers so launch-argument MCP servers survive;
+              // the user's servers go in the same way, one key each.
+              ...codexUserMcpServers(tools.servers),
+              [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+                ...t3Server,
+                disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+              },
+              // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
+              // keeps polling it. A second, direct-only registration makes it a plain tool call.
+              [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                ...t3Server,
+                enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                omit_tools_from: ["code_mode", "deferred"],
+              },
+            }),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
       ...(tools.disabledSkills.length === 0
@@ -6730,8 +6734,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ownRequest !== undefined ||
                 mcpSession?.allowedTools === undefined ||
                 mcpSession.allowedTools.size === 0 ||
-                payload.serverName !== CODEX_T3_MCP_SERVER ||
-                payload.mode === "url"
+                payload.mode !== "form"
               ) {
                 return false;
               }
@@ -6741,21 +6744,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 !Array.isArray(payload._meta)
                   ? (payload._meta as Record<string, unknown>)
                   : undefined;
-              if (
-                typeof meta?.codex_approval_kind === "string" &&
-                meta.codex_approval_kind !== "mcp_tool_call"
-              ) {
+              if (meta?.codex_approval_kind !== "mcp_tool_call") {
                 return false;
               }
               const namedTool =
-                typeof meta?.tool_name === "string"
+                typeof meta.tool_name === "string"
                   ? meta.tool_name
-                  : typeof meta?.toolName === "string"
+                  : typeof meta.toolName === "string"
                     ? meta.toolName
-                    : typeof meta?.tool === "string"
+                    : typeof meta.tool === "string"
                       ? meta.tool
                       : undefined;
-              return namedTool === undefined || mcpSession.allowedTools.has(namedTool);
+              if (namedTool === undefined || !mcpSession.allowedTools.has(namedTool)) {
+                return false;
+              }
+              const expectedServer = CODEX_DIRECT_ONLY_T3_TOOLS.includes(namedTool)
+                ? CODEX_T3_DIRECT_MCP_SERVER
+                : CODEX_T3_MCP_SERVER;
+              return payload.serverName === expectedServer;
             })();
             // T3 Code asks only when a person has to answer, so its own request is never
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
@@ -8755,7 +8761,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   })
                   .pipe(
                     Effect.tap((response) =>
-                      Effect.sync(() => pinStdioMcpServers(response.thread.id, stdioMcpServers)),
+                      Effect.sync(() =>
+                        pinStdioMcpServers(
+                          response.thread.id,
+                          mcpSession?.allowedTools !== undefined ? [] : stdioMcpServers,
+                        ),
+                      ),
                     ),
                   ),
               ),
@@ -8789,12 +8800,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
-              const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
+              const mcpSession = yield* readMcpSession(appThreadId);
+              const stdioMcpServers =
+                mcpSession?.allowedTools !== undefined
+                  ? []
+                  : yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
               const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
+                  mcpSession,
                   stdioMcpServers,
                   ...(threadInput.modelSelection === undefined
                     ? {}

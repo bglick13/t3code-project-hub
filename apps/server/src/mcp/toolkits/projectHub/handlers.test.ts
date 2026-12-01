@@ -4546,6 +4546,7 @@ it.effect(
             projectId,
             relPath: "INSTRUCTIONS.md",
             content: fullInstructions,
+            expectedRevision: 1,
             actorKind: "coordinator",
           });
 

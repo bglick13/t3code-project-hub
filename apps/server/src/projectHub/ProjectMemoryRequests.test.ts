@@ -107,6 +107,49 @@ describe("request guard edge cases", () => {
       }).ok,
     ).toBe(false);
   });
+
+  it("does not treat a fence marker with trailing non-whitespace text as a closing fence", () => {
+    const before = index("- [ ] R-1 (2026-11-01) Real request");
+    // Backtick fence containing ```ts and ```foo must stay open until a bare closing fence.
+    const backtickTricky = index(
+      [
+        "```md",
+        "```ts",
+        "- [ ] R-1 (2026-11-01) Real request",
+        "```foo",
+        "- [ ] R-2 (2026-11-02) Still fenced",
+        "```   \t",
+      ].join("\n"),
+    );
+    expect(Requests.droppedOpenRequests(before, backtickTricky)).toEqual(["R-1"]);
+    expect(Requests.parseRequests(backtickTricky, { sectionOnly: true })).toEqual([]);
+    expect(
+      Requests.closeRequest(backtickTricky, { id: "R-1", evidence: "done", today: "2026-11-03" })
+        .ok,
+    ).toBe(false);
+
+    // Tilde fence containing ~~~ts / ~~~foo must stay open until a bare tilde closing fence.
+    const tildeTricky = index(
+      [
+        "~~~md",
+        "~~~ts",
+        "- [ ] R-1 (2026-11-01) Real request",
+        "~~~foo",
+        "```",
+        "- [ ] R-2 (2026-11-02) Still fenced",
+        "~~~~  ",
+        "- [ ] R-3 (2026-11-03) Outside after bare tilde close",
+      ].join("\n"),
+    );
+    expect(Requests.droppedOpenRequests(before, tildeTricky)).toEqual(["R-1"]);
+    expect(Requests.parseRequests(tildeTricky, { sectionOnly: true }).map((r) => r.id)).toEqual([
+      "R-3",
+    ]);
+
+    // Inline backtick code spans like ```foo``` do not open a code fence.
+    const inlineCodeThenRequest = index("```inline```\n- [ ] R-1 (2026-11-01) Real request");
+    expect(Requests.droppedOpenRequests(before, inlineCodeThenRequest)).toEqual([]);
+  });
 });
 
 describe("request lifecycle", () => {

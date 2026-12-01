@@ -202,59 +202,82 @@ describe("Antigravity Auto", () => {
     },
   );
 
-  it("allows only explicitly allowlisted T3 MCP tools in approval-required mode while keeping edits and commands behind approval", () => {
+  it("allows only structured allowlisted T3 MCP tools in approval-required mode and rejects title-only, mutating, and command calls", () => {
     const policy = { runtimeMode: "approval-required" as const, cwd: "/workspace" };
     const dreamContext = { mcpAllowedTools: new Set(["project_memory"]) };
     const request = (
       title: string,
       kind: EffectAcpSchema.ToolKind,
       rawInput?: Record<string, unknown>,
+      extra?: Partial<EffectAcpSchema.RequestPermissionRequest["toolCall"]>,
     ): EffectAcpSchema.RequestPermissionRequest => ({
       sessionId: "session-dream",
-      toolCall: { toolCallId: "call-dream", title, kind, rawInput },
+      toolCall: { toolCallId: "call-dream", title, kind, rawInput, ...extra },
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
     });
 
     for (const allowedCall of [
-      request("Run mcp_t3-code_project_memory?", "other", { action: "read", relPath: "MEMORY.md" }),
-      request("Run mcp_t3-code_project_memory?", "other", {
-        action: "edit",
-        relPath: "MEMORY.md",
-        oldStr: "a",
-        newStr: "b",
-        expectedRevision: 1,
-      }),
-      request("Run mcp_t3-code_project_memory?", "other", {
-        action: "dream_finish",
-        summary: "Consolidated memory.",
-      }),
       request("MCP Tool project_memory", "other", {
         ServerName: "t3-code",
         ToolName: "project_memory",
         Arguments: { action: "dream_inputs" },
       }),
-      request("Run mcp_t3-code_tool_call?", "other", {
-        name: "project_memory",
-        arguments: { action: "dream_finish", summary: "Done." },
+      request("MCP Tool tool_call", "other", {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: { name: "project_memory", arguments: { action: "dream_finish" } },
       }),
+      request(
+        "Run mcp_t3-code_project_memory?",
+        "other",
+        { server: "t3-code", tool: "project_memory", arguments: { action: "read" } },
+        { _meta: { is_mcp_tool_call: true } },
+      ),
+      request(
+        "Run mcp_t3-code_project_memory?",
+        "other",
+        { action: "edit", relPath: "MEMORY.md", oldStr: "a", newStr: "b", expectedRevision: 1 },
+        { _meta: { serverId: "t3-code", toolName: "project_memory" } },
+      ),
     ]) {
       expect(antigravityPermissionDisposition(policy, allowedCall, dreamContext)).toBe("allow");
-      // Unscoped approval-required threads still ask even for T3 MCP tools.
+      // Unscoped approval-required threads still ask even for structured T3 MCP tools.
       expect(antigravityPermissionDisposition(policy, allowedCall)).toBe("ask");
     }
 
     for (const blockedCall of [
+      // Unstructured title-only matches must NOT auto-approve in approval-required mode.
+      request("Run mcp_t3-code_project_memory?", "other", { action: "read", relPath: "MEMORY.md" }),
+      request("Run mcp_t3-code_tool_call?", "other", {
+        name: "project_memory",
+        arguments: { action: "dream_finish", summary: "Done." },
+      }),
       request("Run mcp_t3-code_delegate_task?", "other", { task: "nope" }),
       request("Run mcp_t3-code_project_board?", "other", { action: "create_task" }),
-      request("Run mcp_t3-code_tool_call?", "other", {
-        name: "delegate_task",
-        arguments: { task: "nope" },
+      request("MCP Tool delegate_task", "other", {
+        ServerName: "t3-code",
+        ToolName: "delegate_task",
       }),
-      request("Run mcp_other_project_memory?", "other", { action: "read" }),
       request("MCP Tool project_memory", "other", {
         ServerName: "other",
         ToolName: "project_memory",
       }),
+      // Even with structured metadata, mutating kinds, file paths, or command keys are rejected.
+      request("MCP Tool project_memory", "edit", {
+        ServerName: "t3-code",
+        ToolName: "project_memory",
+      }),
+      request("MCP Tool project_memory", "other", {
+        ServerName: "t3-code",
+        ToolName: "project_memory",
+        command: "rm -rf /workspace",
+      }),
+      request(
+        "MCP Tool project_memory",
+        "other",
+        { ServerName: "t3-code", ToolName: "project_memory" },
+        { locations: [{ path: "/workspace/README.md" }] },
+      ),
       request("Run mcp_t3-code_project_memory?", "execute", {
         CommandLine: "rm -rf /workspace",
       }),
@@ -263,6 +286,38 @@ describe("Antigravity Auto", () => {
     ]) {
       expect(antigravityPermissionDisposition(policy, blockedCall, dreamContext)).toBe("ask");
     }
+
+    // In auto mode, a scoped session narrows T3 MCP pre-approval strictly to mcpAllowedTools and
+    // still rejects disguised edits / command calls.
+    const autoPolicy = { runtimeMode: "auto" as const, cwd: "/workspace" };
+    expect(
+      antigravityPermissionDisposition(
+        autoPolicy,
+        request("Run mcp_t3-code_project_memory?", "other", { action: "read" }),
+        dreamContext,
+      ),
+    ).toBe("allow");
+    expect(
+      antigravityPermissionDisposition(
+        autoPolicy,
+        request("Run mcp_t3-code_delegate_task?", "other", { task: "nope" }),
+        dreamContext,
+      ),
+    ).toBe("ask");
+    expect(
+      antigravityPermissionDisposition(
+        autoPolicy,
+        request("Run mcp_t3-code_project_memory?", "edit", { action: "read" }),
+        dreamContext,
+      ),
+    ).toBe("ask");
+    expect(
+      antigravityPermissionDisposition(
+        autoPolicy,
+        request("Run mcp_t3-code_project_memory?", "other", { command: "rm -rf /workspace" }),
+        dreamContext,
+      ),
+    ).toBe("ask");
   });
 });
 

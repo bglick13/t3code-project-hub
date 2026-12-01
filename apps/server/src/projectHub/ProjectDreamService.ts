@@ -65,6 +65,11 @@ export const DREAM_MAX_INPUTS_PER_RUN = 40;
 const DREAM_INPUT_PAGE_SIZE = 10;
 // One input's content in a page; longer episodic notes are paged with project_memory read.
 const DREAM_INPUT_CONTENT_CHARS = 12_000;
+/** Bounded UTF-8 byte size per artifact page delivered through project_memory dream_inputs. */
+export const DREAM_ARTIFACT_CHUNK_BYTES = 12_000;
+/** Per-artifact UTF-8 byte budget within one dream run; larger artifacts stay uncovered. */
+export const DREAM_ARTIFACT_MAX_BYTES_PER_RUN = 48_000;
+const DREAM_INPUT_PAGE_MAX_BYTES = 48_000;
 const DREAM_WALL_CLOCK_MS = 30 * 60_000;
 const UNLAUNCHED_RUN_GRACE_MS = 5 * 60_000;
 const MAX_PROPOSED_TASKS_PER_RUN = 3;
@@ -963,10 +968,11 @@ export const layerDefaultDreamExecutor = Layer.effect(
             title: "Dream",
             titleRenamed: true,
             modelSelection: input.modelSelection,
-            // Filesystem edits and shell commands remain behind approval (no unattended writes to
-            // the repo root). The dream's MCP token is scoped strictly to project_memory, which
-            // Antigravity ACP, Claude, and Codex allow unattended for scoped sessions.
-            runtimeMode: "approval-required",
+            // Run the dream worker in full-access so unattended dreams work across all providers,
+            // including providers whose approval events do not carry verifiable MCP tool metadata.
+            // Server-side MCP scoping restricts the dream token strictly to project_memory on this
+            // project's Hub, and Codex/Claude disable native/user-configured MCP servers.
+            runtimeMode: "full-access",
             interactionMode: "default",
             workspaceStrategy: { type: "root" },
             initialMessage: { text: input.prompt, attachments: [] },
@@ -1381,6 +1387,26 @@ const make = Effect.gen(function* () {
 
   // Guards the short sections that start or revert a run; a running row marks the long part.
   const activeProjects = new Set<ProjectId>();
+  interface DreamRunArtifactCursor {
+    readonly version: string;
+    readonly nextByteOffset: number;
+    readonly chunkIndex: number;
+  }
+  interface DreamRunInputState {
+    readonly skippedKeys: Set<string>;
+    readonly artifactCursors: Map<string, DreamRunArtifactCursor>;
+  }
+  const runInputStates = new Map<string, DreamRunInputState>();
+  const getRunInputState = (dreamRunId: string): DreamRunInputState => {
+    const existing = runInputStates.get(dreamRunId);
+    if (existing !== undefined) return existing;
+    const created: DreamRunInputState = {
+      skippedKeys: new Set(),
+      artifactCursors: new Map(),
+    };
+    runInputStates.set(dreamRunId, created);
+    return created;
+  };
   const withProjectSlot = <A, E, R>(
     projectId: ProjectId,
     operation: string,
@@ -1523,49 +1549,29 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(storageError("dream.coverage.write")));
   });
 
-  const inputContent = Effect.fn("ProjectDreamService.inputContent")(function* (
-    projectId: ProjectId,
-    item: CandidateInput,
-    tasksById: ReadonlyMap<string, ProjectBoardTask>,
-  ) {
-    const clip = (text: string, hint: string) =>
-      text.length <= DREAM_INPUT_CONTENT_CHARS
-        ? text
-        : `${text.slice(0, DREAM_INPUT_CONTENT_CHARS)}\n...[${text.length - DREAM_INPUT_CONTENT_CHARS} more characters: ${hint}]`;
-    if (item.kind === "episodic") {
-      const file = yield* memoryService
-        .read(projectId, item.id)
-        .pipe(Effect.orElseSucceed(() => null));
-      return clip(file?.content ?? "", `read the rest with project_memory read relPath=${item.id}`);
+  const sliceUtf8ByByteRange = (
+    buf: Buffer,
+    startByte: number,
+    maxBytes: number,
+  ): { readonly slice: string; readonly endByte: number } => {
+    const totalBytes = buf.byteLength;
+    if (startByte >= totalBytes || maxBytes <= 0) {
+      return { slice: "", endByte: Math.min(startByte, totalBytes) };
     }
-    if (item.kind === "task") {
-      const task = tasksById.get(item.id);
-      if (task === undefined) return "";
-      return [
-        `Task #${task.seq}: ${task.title}`,
-        `Completed: ${task.completedAt ?? task.updatedAt}`,
-        task.labels.length > 0 ? `Labels: ${task.labels.join(", ")}` : "",
-        task.description ? `Description:\n${task.description}` : "",
-        task.resultSummary ? `Result:\n${task.resultSummary}` : "",
-        task.linkedPrUrl ? `PR: ${task.linkedPrUrl}` : "",
-      ]
-        .filter((line) => line.length > 0)
-        .join("\n");
+    let end = Math.min(totalBytes, startByte + maxBytes);
+    if (end < totalBytes) {
+      while (end > startByte && (buf[end]! & 0xc0) === 0x80) {
+        end -= 1;
+      }
+      if (end === startByte) {
+        end = Math.min(totalBytes, startByte + 1);
+        while (end < totalBytes && (buf[end]! & 0xc0) === 0x80) {
+          end += 1;
+        }
+      }
     }
-    const artifact = yield* artifactService
-      .read(projectId, item.id)
-      .pipe(Effect.orElseSucceed(() => null));
-    if (artifact === null) return "";
-    return clip(
-      [
-        `Artifact ${artifact.artifact.slug} v${artifact.artifact.currentVersion} (${artifact.artifact.kind}): ${artifact.artifact.title}`,
-        artifact.artifact.summary ? `Summary: ${artifact.artifact.summary}` : "",
-        "",
-        artifact.content,
-      ].join("\n"),
-      `read the rest with project_artifact read artifactIdOrSlug=${artifact.artifact.slug}`,
-    );
-  });
+    return { slice: buf.subarray(startByte, end).toString("utf8"), endByte: end };
+  };
 
   const dreamInputs: ProjectDreamService["Service"]["dreamInputs"] = Effect.fn(
     "ProjectDreamService.dreamInputs",
@@ -1583,23 +1589,164 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.mapError(storageError("dream.coverage.count")));
     const served = Number(servedRows[0]?.count ?? 0);
     const uncovered = yield* uncoveredInputs(input.projectId);
-    const room = Math.max(0, DREAM_MAX_INPUTS_PER_RUN - served);
-    const page = uncovered.slice(
-      0,
-      Math.min(room, Math.max(1, Math.min(input.limit ?? DREAM_INPUT_PAGE_SIZE, 20))),
+    const runState = getRunInputState(input.dreamRunId);
+    const eligible = uncovered.filter(
+      (item) => !runState.skippedKeys.has(coverageKey(item.kind, item.id)),
     );
-    const tasks = page.some((item) => item.kind === "task")
-      ? yield* boardService.listTasks(input.projectId, { status: "completed" })
-      : [];
+    const room = Math.max(0, DREAM_MAX_INPUTS_PER_RUN - served);
+    const maxItems = Math.min(
+      room,
+      Math.max(1, Math.min(input.limit ?? DREAM_INPUT_PAGE_SIZE, 20)),
+    );
+    const tasks =
+      maxItems > 0 && eligible.some((item) => item.kind === "task")
+        ? yield* boardService.listTasks(input.projectId, { status: "completed" })
+        : [];
     const tasksById = new Map(tasks.map((task) => [task.id, task]));
     const inputs: Array<ProjectDreamInputItem> = [];
-    for (const item of page) {
-      inputs.push({ ...item, content: yield* inputContent(input.projectId, item, tasksById) });
+    const coveredItems: Array<Pick<CandidateInput, "id" | "version"> & { readonly kind: string }> =
+      [];
+    let pageBytes = 0;
+    let newlySkipped = 0;
+
+    for (const item of eligible) {
+      if (inputs.length >= maxItems) break;
+      if (inputs.length > 0 && pageBytes >= DREAM_INPUT_PAGE_MAX_BYTES) break;
+
+      if (item.kind === "episodic") {
+        const file = yield* memoryService.read(input.projectId, item.id).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("ProjectDreamService failed to read episodic dream input", {
+              projectId: input.projectId,
+              dreamRunId: input.dreamRunId,
+              relPath: item.id,
+              error: error.message,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+        if (file === null) {
+          runState.skippedKeys.add(coverageKey(item.kind, item.id));
+          newlySkipped += 1;
+          continue;
+        }
+        const content =
+          file.content.length <= DREAM_INPUT_CONTENT_CHARS
+            ? file.content
+            : `${file.content.slice(0, DREAM_INPUT_CONTENT_CHARS)}\n...[${file.content.length - DREAM_INPUT_CONTENT_CHARS} more characters: read the rest with project_memory read relPath=${item.id}]`;
+        const version = String(file.revision);
+        inputs.push({ ...item, version, content });
+        coveredItems.push({ kind: item.kind, id: item.id, version });
+        pageBytes += Buffer.byteLength(content, "utf8");
+        continue;
+      }
+
+      if (item.kind === "task") {
+        const task = tasksById.get(item.id);
+        if (task === undefined) {
+          runState.skippedKeys.add(coverageKey(item.kind, item.id));
+          newlySkipped += 1;
+          continue;
+        }
+        const content = [
+          `Task #${task.seq}: ${task.title}`,
+          `Completed: ${task.completedAt ?? task.updatedAt}`,
+          task.labels.length > 0 ? `Labels: ${task.labels.join(", ")}` : "",
+          task.description ? `Description:\n${task.description}` : "",
+          task.resultSummary ? `Result:\n${task.resultSummary}` : "",
+          task.linkedPrUrl ? `PR: ${task.linkedPrUrl}` : "",
+        ]
+          .filter((line) => line.length > 0)
+          .join("\n");
+        inputs.push({ ...item, content });
+        coveredItems.push({ kind: item.kind, id: item.id, version: item.version });
+        pageBytes += Buffer.byteLength(content, "utf8");
+        continue;
+      }
+
+      const artifact = yield* artifactService.read(input.projectId, item.id).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectDreamService failed to read artifact dream input", {
+            projectId: input.projectId,
+            dreamRunId: input.dreamRunId,
+            artifactId: item.id,
+            error: error.message,
+          }).pipe(Effect.as(null)),
+        ),
+      );
+      if (artifact === null) {
+        runState.skippedKeys.add(coverageKey(item.kind, item.id));
+        runState.artifactCursors.delete(item.id);
+        newlySkipped += 1;
+        continue;
+      }
+      const actualVersion = String(artifact.artifact.currentVersion);
+      const fullText = [
+        `Artifact ${artifact.artifact.slug} v${artifact.artifact.currentVersion} (${artifact.artifact.kind}): ${artifact.artifact.title}`,
+        artifact.artifact.summary ? `Summary: ${artifact.artifact.summary}` : "",
+        "",
+        artifact.content,
+      ].join("\n");
+      const fullBuf = Buffer.from(fullText, "utf8");
+      const totalBytes = fullBuf.byteLength;
+      const prevCursor = runState.artifactCursors.get(item.id);
+      const byteOffset =
+        prevCursor !== undefined && prevCursor.version === actualVersion
+          ? prevCursor.nextByteOffset
+          : 0;
+      const chunkIndex =
+        prevCursor !== undefined && prevCursor.version === actualVersion
+          ? prevCursor.chunkIndex
+          : 0;
+
+      if (byteOffset === 0 && totalBytes <= DREAM_ARTIFACT_CHUNK_BYTES) {
+        runState.artifactCursors.delete(item.id);
+        inputs.push({ ...item, version: actualVersion, content: fullText });
+        coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
+        pageBytes += totalBytes;
+        continue;
+      }
+
+      const remainingArtifactBudget = Math.max(0, DREAM_ARTIFACT_MAX_BYTES_PER_RUN - byteOffset);
+      const chunkBudget = Math.min(DREAM_ARTIFACT_CHUNK_BYTES, remainingArtifactBudget);
+      const { slice, endByte } = sliceUtf8ByByteRange(fullBuf, byteOffset, chunkBudget);
+      const isComplete = endByte >= totalBytes;
+      const hitBudget = !isComplete && endByte >= DREAM_ARTIFACT_MAX_BYTES_PER_RUN;
+      const header =
+        chunkIndex === 0
+          ? ""
+          : `[Artifact ${artifact.artifact.slug} v${actualVersion} part ${chunkIndex + 1} (${isComplete ? "final, " : ""}bytes ${byteOffset}-${endByte} of ${totalBytes})]\n`;
+
+      if (isComplete) {
+        const content = `${header}${slice}`;
+        runState.artifactCursors.delete(item.id);
+        inputs.push({ ...item, version: actualVersion, content });
+        coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
+        pageBytes += Buffer.byteLength(content, "utf8");
+      } else if (hitBudget) {
+        const content = `${header}${slice}\n...[artifact clipped at ${DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream budget (${totalBytes - endByte} bytes unread); left uncovered for future dreams]`;
+        runState.artifactCursors.delete(item.id);
+        runState.skippedKeys.add(coverageKey(item.kind, item.id));
+        newlySkipped += 1;
+        inputs.push({ ...item, version: actualVersion, content });
+        pageBytes += Buffer.byteLength(content, "utf8");
+      } else {
+        const content = `${header}${slice}\n...[artifact part ${chunkIndex + 1}: ${totalBytes - endByte} more bytes; call project_memory dream_inputs again for the next page]`;
+        runState.artifactCursors.set(item.id, {
+          version: actualVersion,
+          nextByteOffset: endByte,
+          chunkIndex: chunkIndex + 1,
+        });
+        inputs.push({ ...item, version: actualVersion, content });
+        pageBytes += Buffer.byteLength(content, "utf8");
+      }
     }
-    // Covered when served, atomically conditioned on the dream run still being running.
-    if (page.length > 0) {
-      const committed = yield* recordCoverage(input.projectId, input.dreamRunId, page);
+
+    // Coverage is recorded ONLY for items whose full content was delivered, atomically conditioned
+    // on the dream run still being running.
+    if (coveredItems.length > 0) {
+      const committed = yield* recordCoverage(input.projectId, input.dreamRunId, coveredItems);
       if (!committed.recorded) {
+        runInputStates.delete(input.dreamRunId);
         return yield* new ProjectHubValidationError({
           field: "dreamRunId",
           reason: `this dream run is ${committed.status}; call dream_finish`,
@@ -1608,17 +1755,18 @@ const make = Effect.gen(function* () {
     } else {
       const current = yield* loadRunRow(input.projectId, input.dreamRunId);
       if (current.status !== "running") {
+        runInputStates.delete(input.dreamRunId);
         return yield* new ProjectHubValidationError({
           field: "dreamRunId",
           reason: `this dream run is ${current.status}; call dream_finish`,
         });
       }
     }
-    const remaining = uncovered.length - page.length;
+    const remaining = Math.max(0, eligible.length - coveredItems.length - newlySkipped);
     return {
       inputs,
       remaining,
-      capReached: remaining > 0 && served + page.length >= DREAM_MAX_INPUTS_PER_RUN,
+      capReached: remaining > 0 && served + coveredItems.length >= DREAM_MAX_INPUTS_PER_RUN,
     };
   });
 
@@ -1775,6 +1923,7 @@ const make = Effect.gen(function* () {
         reason: "The dream run already ended.",
       });
     }
+    runInputStates.delete(row.id);
 
     const memoryFiles = yield* readMemoryFiles(projectId).pipe(Effect.orElseSucceed(() => []));
     const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");

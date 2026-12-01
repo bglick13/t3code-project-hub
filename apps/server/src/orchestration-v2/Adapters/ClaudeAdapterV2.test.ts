@@ -820,13 +820,27 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
   });
 
-  it("scopes claudeMcpQueryOverrides pre-approvals strictly to session.allowedTools even in a read-only sandbox", () => {
+  it("scopes claudeMcpQueryOverrides pre-approvals strictly to session.allowedTools and isolates native/user MCP servers", () => {
     const threadId = ThreadId.make("thread:dream:claude-scoped");
     const mcpSession: McpProviderSession.McpProviderSessionConfig = {
       ...mcpSessionFor(threadId),
       browserToolsAvailable: false,
       capabilities: new Set(),
       allowedTools: new Set(["project_memory"]),
+      tools: {
+        servers: [
+          {
+            name: "github",
+            transport: {
+              type: "http",
+              url: "https://mcp.example.com/github",
+              headers: [],
+            },
+          },
+        ],
+        disabledSkills: [],
+        fingerprint: "dream-test",
+      },
     };
     for (const readOnlySandbox of [false, true]) {
       const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
@@ -834,6 +848,28 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
         readOnlySandbox,
       });
       assert.deepEqual(overrides.allowedTools, ["mcp__t3-code__project_memory"]);
+      assert.equal(overrides.strictMcpConfig, true);
+      assert.deepEqual(Object.keys(overrides.mcpServers ?? {}), ["t3-code"]);
+
+      const queryOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-4-6",
+        },
+        nativeThreadId: "dream-native-thread",
+        resume: false,
+        cwd: "/workspace",
+        settings: {
+          ...AUTO_COMPACT_CLAUDE_SETTINGS,
+          launchArgs: "--mcp-config /tmp/user-mcp.json",
+        },
+        ...(overrides.allowedTools === undefined ? {} : { allowedTools: overrides.allowedTools }),
+        ...(overrides.mcpServers === undefined ? {} : { mcpServers: overrides.mcpServers }),
+        ...(overrides.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
+      });
+      assert.equal(queryOptions.strictMcpConfig, true);
+      assert.deepEqual(Object.keys(queryOptions.mcpServers ?? {}), ["t3-code"]);
+      assert.notProperty(queryOptions.extraArgs ?? {}, "mcp-config");
     }
   });
 
@@ -4411,6 +4447,8 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         });
         const openedOptions = harness.getOpenedOptions();
         assert.deepEqual(openedOptions?.allowedTools, ["mcp__t3-code__project_memory"]);
+        assert.equal(openedOptions?.strictMcpConfig, true);
+        assert.deepEqual(Object.keys(openedOptions?.mcpServers ?? {}), ["t3-code"]);
         const canUseTool = openedOptions?.canUseTool;
         assert.isDefined(canUseTool);
 

@@ -4373,7 +4373,7 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
                 { requestId: `req-${toolCallId}`, method: "session/request_permission" },
               );
 
-        for (const [toolCallId, rawInput] of [
+        for (const [toolCallId, args] of [
           ["dream-read", { action: "read", relPath: "MEMORY.md" }],
           [
             "dream-edit",
@@ -4387,14 +4387,25 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
           ],
           ["dream-finish", { action: "dream_finish", summary: "Consolidated." }],
         ] as const) {
-          const response = yield* ask(
-            toolCallId,
-            "Run mcp_t3-code_project_memory?",
-            "other",
-            rawInput,
-          );
+          const response = yield* ask(toolCallId, "MCP Tool project_memory", "other", {
+            ServerName: "t3-code",
+            ToolName: "project_memory",
+            Arguments: args,
+          });
           permissionOutcomes.push({ toolCallId, outcome: response.outcome });
         }
+
+        // Unstructured title-only match must NOT auto-approve in approval-required mode.
+        const unstructured = yield* ask(
+          "unstructured-title",
+          "Run mcp_t3-code_project_memory?",
+          "other",
+          { action: "read", relPath: "MEMORY.md" },
+        );
+        permissionOutcomes.push({
+          toolCallId: "unstructured-title",
+          outcome: unstructured.outcome,
+        });
 
         // A repo file edit must still require human approval.
         const repoEdit = yield* ask("repo-edit", "Edit README.md", "edit", {
@@ -4411,12 +4422,13 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
             ["dream-read", { outcome: "selected", optionId: "allow_once" }],
             ["dream-edit", { outcome: "selected", optionId: "allow_once" }],
             ["dream-finish", { outcome: "selected", optionId: "allow_once" }],
+            ["unstructured-title", { outcome: "selected", optionId: "reject_once" }],
             ["repo-edit", { outcome: "selected", optionId: "reject_once" }],
           ],
         );
-        // Only the repo edit surfaced a pending approval request; all three project_memory calls ran unattended.
-        assert.equal(pendingRequests.length, 1);
-        assert.equal(pendingRequests[0]?.kind, "file-change");
+        // Both the unstructured title-only request and the repo edit surfaced pending approvals.
+        assert.equal(pendingRequests.length, 2);
+        assert.equal(pendingRequests[1]?.kind, "file-change");
       }).pipe(Effect.provide(layerSession)),
   );
 });

@@ -8,7 +8,8 @@ export const STALE_REQUEST_DAYS = 30;
 
 const SECTION_HEADING = /^ {0,3}#{1,6}\s+open\s+user\s+requests\b/i;
 const ANY_HEADING = /^ {0,3}(#{1,6})\s/;
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const CLOSE_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const REQUEST_LINE = /^- \[([ xX])\] (R-(\d+))\b(.*)$/;
 const UNTAGGED_BULLET = /^[-*+] (?:\[([ xX])\] )?(.*\S.*)$/;
 const PLACEHOLDER = /^[(_*]*(none|n\/a|nothing( yet)?|no open requests)\b/i;
@@ -35,17 +36,25 @@ const scanLines = (content: string): ReadonlyArray<Line> => {
   let fence: string | null = null;
   let sectionDepth: number | null = null;
   for (const text of content.split("\n")) {
-    const fenceMatch = FENCE.exec(text);
-    if (fence === null && fenceMatch !== null) {
-      fence = fenceMatch[1]!;
-      lines.push({ text, inFence: true, inRequestSection: sectionDepth !== null });
-      continue;
-    }
-    if (fence !== null) {
+    const line = text.endsWith("\r") ? text.slice(0, -1) : text;
+    if (fence === null) {
+      const openMatch = OPEN_FENCE.exec(line);
+      if (openMatch !== null) {
+        const marker = openMatch[1]!;
+        const info = openMatch[2]!;
+        // Per CommonMark §4.5, a backtick code fence's info string cannot contain backticks.
+        if (marker[0] !== "`" || !info.includes("`")) {
+          fence = marker;
+          lines.push({ text, inFence: true, inRequestSection: sectionDepth !== null });
+          continue;
+        }
+      }
+    } else {
+      const closeMatch = CLOSE_FENCE.exec(line);
       if (
-        fenceMatch !== null &&
-        fenceMatch[1]![0] === fence[0] &&
-        fenceMatch[1]!.length >= fence.length
+        closeMatch !== null &&
+        closeMatch[1]![0] === fence[0] &&
+        closeMatch[1]!.length >= fence.length
       ) {
         fence = null;
       }

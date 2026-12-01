@@ -21,6 +21,7 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -852,6 +853,197 @@ it.effect(
       expect(retried?.status).toBe("running");
       const page = yield* dreams.dreamInputs({ projectId, dreamRunId: retried!.id });
       expect(page.inputs.map((item) => item.id)).toContain("episodic/2026-11-29.md");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "failed artifact reads are never marked permanently covered and are retried on the next dream run",
+  () => {
+    const worker = makeWorker();
+    const rootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dream-art-fail-"));
+    return Effect.gen(function* () {
+      let failArtifactId: string | null = null;
+      const baseLayer = ProjectHubLayer.layerTest(
+        rootDir,
+        undefined,
+        undefined,
+        Layer.succeed(ProjectDreamService.ProjectDreamExecutor, worker.executor),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      yield* Effect.gen(function* () {
+        const { projectId, memory, db } = yield* setup();
+        const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const realArtifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const boardService = yield* ProjectBoardService.ProjectBoardService;
+        const inboxService = yield* ProjectInboxService.ProjectInboxService;
+        const flakyArtifacts = ProjectArtifactService.ProjectArtifactService.of({
+          ...realArtifacts,
+          read: (pid, idOrSlug, version) =>
+            failArtifactId !== null && idOrSlug === failArtifactId
+              ? Effect.fail(
+                  new ProjectHubStorageError({
+                    operation: "artifact.read",
+                    cause: new Error("simulated transient artifact read failure"),
+                  }),
+                )
+              : realArtifacts.read(pid, idOrSlug, version),
+        });
+        const wrappedDreamLayer = Layer.fresh(ProjectDreamService.layer).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(ProjectHubDb.ProjectHubDb, db),
+              Layer.succeed(ProjectHubConfigService.ProjectHubConfigService, configService),
+              Layer.succeed(ProjectMemoryService.ProjectMemoryService, memory),
+              Layer.succeed(ProjectArtifactService.ProjectArtifactService, flakyArtifacts),
+              Layer.succeed(ProjectBoardService.ProjectBoardService, boardService),
+              Layer.succeed(ProjectInboxService.ProjectInboxService, inboxService),
+              Layer.succeed(ProjectDreamService.ProjectDreamExecutor, worker.executor),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+        const ctx = yield* Layer.build(wrappedDreamLayer).pipe(Effect.scoped);
+        const dreams = Context.get(ctx, ProjectDreamService.ProjectDreamService);
+
+        const flaky = yield* realArtifacts.publish({
+          projectId,
+          slug: "flaky-spec",
+          title: "Flaky Spec",
+          kind: "markdown",
+          mimeType: "text/markdown",
+          content: "Important spec content that must survive a transient read error.",
+        });
+        yield* memory.write({
+          projectId,
+          relPath: "episodic/2026-11-29.md",
+          content: "# 2026-11-29\n- Healthy episodic note.\n",
+          actorKind: "coordinator",
+        });
+
+        failArtifactId = flaky.artifact.id;
+        const first = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        const page1 = yield* dreams.dreamInputs({ projectId, dreamRunId: first.id });
+        // Healthy episodic note is served and covered; failed artifact is skipped without looping.
+        expect(page1.inputs.map((item) => item.id)).toEqual(["episodic/2026-11-29.md"]);
+        expect(page1.remaining).toBe(0);
+
+        const finished1 = yield* dreams.finishDream({
+          projectId,
+          dreamRunId: first.id,
+          summary: "Consolidated healthy episodic note.",
+        });
+        expect(finished1.status).toBe("completed");
+        // Failed artifact was NEVER marked covered, so remainingInputCount reflects it.
+        expect(finished1.diagnostics?.remainingInputCount).toBe(1);
+
+        // Once the artifact read recovers, the next dream receives and covers it.
+        failArtifactId = null;
+        const second = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        const page2 = yield* dreams.dreamInputs({ projectId, dreamRunId: second.id });
+        expect(page2.inputs).toHaveLength(1);
+        expect(page2.inputs[0]?.id).toBe(flaky.artifact.id);
+        expect(page2.inputs[0]?.content).toContain("Important spec content");
+        expect(page2.remaining).toBe(0);
+      }).pipe(Effect.provide(baseLayer));
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(rootDir, { recursive: true, force: true }))),
+    );
+  },
+);
+
+it.effect(
+  "pages large artifacts through dream_inputs, covers only after final page, and never covers over-budget clipped artifacts",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, dreams } = yield* setup();
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+
+      // 1. Multi-chunk artifact within the per-run byte budget (2.5 chunks).
+      const markerTail = "FINAL_ARTIFACT_MARKER_98765";
+      const pagedBody = `${"A".repeat(ProjectDreamService.DREAM_ARTIFACT_CHUNK_BYTES * 2)}${markerTail}`;
+      const pagedArtifact = yield* artifacts.publish({
+        projectId,
+        slug: "paged-design",
+        title: "Paged Design",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: pagedBody,
+      });
+
+      // Run 1 reads only chunk 1 and finishes early -> artifact must NOT be covered!
+      const earlyRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const earlyChunk1 = yield* dreams.dreamInputs({ projectId, dreamRunId: earlyRun.id });
+      expect(earlyChunk1.inputs).toHaveLength(1);
+      expect(earlyChunk1.inputs[0]?.id).toBe(pagedArtifact.artifact.id);
+      expect(earlyChunk1.inputs[0]?.content).toContain("project_memory dream_inputs");
+      expect(earlyChunk1.inputs[0]?.content).not.toContain("project_artifact");
+      expect(earlyChunk1.remaining).toBe(1);
+      const earlyFinished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: earlyRun.id,
+        summary: "Stopped after first chunk.",
+      });
+      expect(earlyFinished.diagnostics?.remainingInputCount).toBe(1);
+
+      // Run 2 pages all chunks through dream_inputs until complete -> covered ONLY on final page!
+      const fullRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const receivedChunks: Array<string> = [];
+      let remaining = 1;
+      for (let guard = 0; guard < 10 && remaining > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: fullRun.id });
+        for (const item of page.inputs) {
+          receivedChunks.push(item.content);
+        }
+        remaining = page.remaining;
+      }
+      expect(receivedChunks.length).toBeGreaterThanOrEqual(3);
+      expect(receivedChunks.join("\n")).toContain(markerTail);
+      expect(remaining).toBe(0);
+      const fullFinished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: fullRun.id,
+        summary: "Read all chunks of paged-design.",
+      });
+      expect(fullFinished.diagnostics?.remainingInputCount).toBe(0);
+
+      // 2. Over-budget artifact (> DREAM_ARTIFACT_MAX_BYTES_PER_RUN): delivers bounded chunks,
+      //    stops cleanly without looping, and is NEVER marked covered!
+      const oversizedBody = "B".repeat(
+        ProjectDreamService.DREAM_ARTIFACT_MAX_BYTES_PER_RUN + 8_000,
+      );
+      const oversized = yield* artifacts.publish({
+        projectId,
+        slug: "huge-dump",
+        title: "Huge Dump",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: oversizedBody,
+      });
+
+      const budgetRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const budgetChunks: Array<string> = [];
+      let budgetRemaining = 1;
+      for (let guard = 0; guard < 10 && budgetRemaining > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: budgetRun.id });
+        for (const item of page.inputs) {
+          budgetChunks.push(item.content);
+        }
+        budgetRemaining = page.remaining;
+      }
+      expect(budgetRemaining).toBe(0);
+      expect(budgetChunks.at(-1)).toContain("left uncovered for future dreams");
+      const budgetFinished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: budgetRun.id,
+        summary: "Clipped oversized artifact.",
+      });
+      // Oversized clipped artifact MUST remain uncovered for future dreams!
+      expect(budgetFinished.diagnostics?.remainingInputCount).toBe(1);
+      const retryRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const retryPage = yield* dreams.dreamInputs({ projectId, dreamRunId: retryRun.id });
+      expect(retryPage.inputs[0]?.id).toBe(oversized.artifact.id);
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );

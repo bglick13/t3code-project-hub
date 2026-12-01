@@ -2395,6 +2395,69 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 type: "expect_outbound",
                 frame: { id: 13, result: { action: "decline" } },
               },
+              // 5. Missing tool_name in _meta -> must fail closed and prompt the user
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 14,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow untagged tool call?",
+                    _meta: { codex_approval_kind: "mcp_tool_call" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 14, result: { action: "decline" } },
+              },
+              // 6. Missing codex_approval_kind -> must fail closed and prompt the user
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 15,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow ordinary form elicitation?",
+                    _meta: { tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 15, result: { action: "decline" } },
+              },
+              // 7. Non-t3 server claiming tool_name project_memory -> must prompt the user
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 16,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "other-mcp",
+                    mode: "form",
+                    message: "Allow other-mcp project_memory?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 16, result: { action: "decline" } },
+              },
               {
                 type: "emit_inbound",
                 frame: {
@@ -2439,33 +2502,65 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           ...turnInput,
           runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "approval-required" },
         });
-        // Only the disallowed delegate_task elicitation surfaces to the user.
-        const request = yield* Queue.take(pending);
-        assert.equal(request.kind, "mcp-elicitation");
-        yield* harness.runtime.respondToRuntimeRequest({
-          requestId: request.id,
-          decision: "decline",
-        });
+        // All four unverified/disallowed elicitations (#13..#16) must prompt the user.
+        for (let i = 0; i < 4; i += 1) {
+          const request = yield* Queue.take(pending);
+          assert.equal(request.kind, "mcp-elicitation");
+          yield* harness.runtime.respondToRuntimeRequest({
+            requestId: request.id,
+            decision: "decline",
+          });
+        }
         yield* harness.firstTerminal;
         assert.equal(yield* Queue.size(pending), 0);
         assert.deepEqual(
           harness.terminalEvents().map((event) => event.status),
           ["completed"],
         );
-        // Verify codexThreadRuntimeParams scoped mcp_servers.t3-code strictly to enabled_tools: ["project_memory"].
+        // Verify codexThreadRuntimeParams replaces the entire mcp_servers table with ONLY t3-code
+        // (disabling native/config.toml/stdio/user MCP servers) for scoped dream workers.
+        const storedSession = yield* sessions.read(harness.threadId);
         const startConfig = CodexAdapterV2.codexThreadRuntimeParams({
           threadId: harness.threadId,
-          mcpSession: yield* sessions.read(harness.threadId),
+          mcpSession:
+            storedSession === undefined
+              ? undefined
+              : {
+                  ...storedSession,
+                  tools: {
+                    servers: [
+                      {
+                        name: "github",
+                        transport: {
+                          type: "http",
+                          url: "https://mcp.example.com/github",
+                          headers: [],
+                        },
+                      },
+                    ],
+                    disabledSkills: [],
+                    fingerprint: "dream-test",
+                  },
+                },
+          stdioMcpServers: ["native-stdio-mcp"],
           runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "approval-required" },
           modelSelection: turnInput.modelSelection,
         });
-        assert.deepEqual(startConfig.config["mcp_servers.t3-code"], {
-          url: "http://127.0.0.1:43123/mcp",
-          tool_timeout_sec: 3_900,
-          http_headers: { Authorization: "Bearer codex-dream-token" },
-          enabled_tools: ["project_memory"],
+        assert.deepEqual(startConfig.config.mcp_servers, {
+          "t3-code": {
+            url: "http://127.0.0.1:43123/mcp",
+            tool_timeout_sec: 3_900,
+            http_headers: { Authorization: "Bearer codex-dream-token" },
+            enabled_tools: ["project_memory"],
+          },
         });
+        assert.notProperty(startConfig.config, "mcp_servers.t3-code");
         assert.notProperty(startConfig.config, "mcp_servers.t3-code-direct");
+        assert.notProperty(startConfig.config, "mcp_servers.github");
+        assert.notProperty(
+          startConfig.config,
+          "mcp_servers.native-stdio-mcp.env.T3_AGENT_THREAD_ID",
+        );
       }).pipe(
         Effect.scoped,
         Effect.provide(

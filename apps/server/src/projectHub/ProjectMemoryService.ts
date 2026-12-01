@@ -665,6 +665,9 @@ const make = Effect.gen(function* () {
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
   const writeMutex = Semaphore.makeUnsafe(1);
+  // Projects whose SQLite commit succeeded while a post-commit disk mirror rename failed;
+  // reconciled immediately when possible and retried on subsequent writes or explicit reconcile.
+  const pendingDiskReconcileProjects = new Set<ProjectId>();
 
   const list: ProjectMemoryService["Service"]["list"] = Effect.fn("ProjectMemoryService.list")(
     function* (projectId) {
@@ -1896,6 +1899,26 @@ const make = Effect.gen(function* () {
     if (firstRepairError !== null) {
       return yield* firstRepairError;
     }
+    pendingDiskReconcileProjects.delete(projectId);
+  });
+
+  const reconcileAfterCommitUnlocked = Effect.fn(
+    "ProjectMemoryService.reconcileAfterCommitUnlocked",
+  )(function* (projectId: ProjectId) {
+    yield* reconcileProjectDiskUnlocked(projectId).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          pendingDiskReconcileProjects.add(projectId);
+        }).pipe(
+          Effect.andThen(
+            Effect.logWarning(
+              "ProjectMemoryService deferred post-commit disk mirror reconciliation",
+              { projectId, error: error.message },
+            ),
+          ),
+        ),
+      ),
+    );
   });
 
   const readRequestArchives = Effect.fn("ProjectMemoryService.readRequestArchives")(function* (
@@ -2366,6 +2389,9 @@ const make = Effect.gen(function* () {
       }),
     );
 
+    if (pendingDiskReconcileProjects.has(input.projectId)) {
+      yield* reconcileAfterCommitUnlocked(input.projectId);
+    }
     yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
 
     return written;
@@ -3372,6 +3398,7 @@ const make = Effect.gen(function* () {
       });
     }
 
+    let needsDiskReconcile = false;
     yield* Effect.scoped(
       Effect.gen(function* () {
         const stagedEntries: Array<{
@@ -3549,33 +3576,58 @@ const make = Effect.gen(function* () {
                 }),
               );
 
+            // SQLite has durably committed all writes in this batch; mirror renames are best-effort
+            // and any failure triggers disk mirror reconciliation without failing the committed write.
             for (const { entry, expectedParentIdentity, staged } of stagedEntries) {
-              yield* ensureSafeMemoryTargetPath(memoryRoot, entry.relPath, {
+              const failed = yield* ensureSafeMemoryTargetPath(memoryRoot, entry.relPath, {
                 createDirs: false,
                 operation: "memory.writeBatch.commitFile",
                 expectedParentIdentity,
-              });
-              yield* ensureSafeTempFilePath(memoryRoot, entry.relPath, entry.tempPath, {
-                allowMissing: false,
-                operation: "memory.writeBatch.commitFile",
-                expectedParentIdentity,
-                expectedTempIdentity: staged.fileIdentity,
-              });
-              yield* fs.rename(entry.tempPath, entry.absPath).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProjectHubStorageError({
-                      operation: "memory.writeBatch.commitFile",
-                      cause,
-                    }),
+              }).pipe(
+                Effect.flatMap(() =>
+                  ensureSafeTempFilePath(memoryRoot, entry.relPath, entry.tempPath, {
+                    allowMissing: false,
+                    operation: "memory.writeBatch.commitFile",
+                    expectedParentIdentity,
+                    expectedTempIdentity: staged.fileIdentity,
+                  }),
+                ),
+                Effect.flatMap(() =>
+                  fs.rename(entry.tempPath, entry.absPath).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectHubStorageError({
+                          operation: "memory.writeBatch.commitFile",
+                          cause,
+                        }),
+                    ),
+                  ),
+                ),
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    staged.markRenamed();
+                  }),
+                ),
+                Effect.as(false),
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    "ProjectMemoryService post-commit batch rename failed; scheduling disk reconciliation",
+                    { projectId, relPath: entry.relPath, error: error.message },
+                  ).pipe(Effect.as(true)),
                 ),
               );
-              staged.markRenamed();
+              if (failed) {
+                needsDiskReconcile = true;
+              }
             }
           }),
         );
       }),
     );
+
+    if (needsDiskReconcile || pendingDiskReconcileProjects.has(projectId)) {
+      yield* reconcileAfterCommitUnlocked(projectId);
+    }
 
     yield* configService.notifyChange({ projectId, area: "memory" });
     return plan.map((entry) => entry.written);

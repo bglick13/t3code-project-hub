@@ -8,9 +8,12 @@ import { expect, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as PlatformError from "effect/PlatformError";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
@@ -285,4 +288,106 @@ it.effect(
         "R-1 (2026-11-01)",
       );
     }).pipe(Effect.provide(testLayer())),
+);
+
+it.effect(
+  "reopenRequest returns success and reconciles the disk mirror when the second disk rename fails after SQLite commit",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3-memory-reopen-rename-"),
+      );
+      let failMemoryIndexRenameRemaining = 0;
+      const faultFsLayer = Layer.effect(
+        FileSystem.FileSystem,
+        Effect.gen(function* () {
+          const realFs = yield* FileSystem.FileSystem;
+          return {
+            ...realFs,
+            rename: (oldPath: string, newPath: string) => {
+              if (failMemoryIndexRenameRemaining > 0 && newPath.endsWith("MEMORY.md")) {
+                failMemoryIndexRenameRemaining -= 1;
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: newPath,
+                    description: "simulated post-commit rename failure",
+                  }),
+                );
+              }
+              return realFs.rename(oldPath, newPath);
+            },
+          } satisfies FileSystem.FileSystem;
+        }),
+      ).pipe(Layer.provide(NodeServices.layer));
+
+      const layer = ProjectHubLayer.layerTest(rootDir).pipe(
+        Layer.provideMerge(Layer.merge(NodeServices.layer, faultFsLayer)),
+      );
+
+      yield* Effect.gen(function* () {
+        const { projectId, memory } = yield* setup();
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const memoryDir = db.memoryDir(projectId);
+
+        // Close and archive both R-1 and R-2 so we can test transient and persistent rename faults.
+        yield* memory.closeRequest({
+          projectId,
+          requestId: "R-1",
+          evidence: "Shipped CSV",
+          actorKind: "coordinator",
+        });
+        yield* memory.closeRequest({
+          projectId,
+          requestId: "R-2",
+          evidence: "Fixed login",
+          actorKind: "coordinator",
+        });
+        yield* TestClock.adjust("8 days");
+        const maintained = yield* memory.maintainRequests({ projectId });
+        expect(maintained.archived).toEqual(["R-1", "R-2"]);
+
+        // 1. Transient failure on the 2nd rename (MEMORY.md): reopenRequest succeeds and immediate
+        //    post-commit reconciliation heals MEMORY.md on disk.
+        failMemoryIndexRenameRemaining = 1;
+        const reopenedFirst = yield* memory.reopenRequest({
+          projectId,
+          requestId: "R-1",
+          actorKind: "coordinator",
+        });
+        expect(reopenedFirst.content).toContain("- [ ] R-1 (2026-11-01) Add CSV export");
+        expect(NodeFS.readFileSync(NodePath.join(memoryDir, "MEMORY.md"), "utf8")).toBe(
+          reopenedFirst.content,
+        );
+        expect(
+          NodeFS.readFileSync(NodePath.join(memoryDir, "archive/requests-2026.md"), "utf8"),
+        ).not.toContain("R-1 (2026-11-01)");
+
+        // 2. Persistent failure (fails both the batch rename and immediate reconcile): reopenRequest
+        //    still returns success because SQLite committed, and a subsequent write heals the disk.
+        failMemoryIndexRenameRemaining = 2;
+        const reopenedSecond = yield* memory.reopenRequest({
+          projectId,
+          requestId: "R-2",
+          actorKind: "coordinator",
+        });
+        expect(reopenedSecond.content).toContain("- [ ] R-2 (2026-11-01) Fix login");
+        // Disk mirror is momentarily stale on MEMORY.md until the next write/reconcile succeeds.
+        expect(NodeFS.readFileSync(NodePath.join(memoryDir, "MEMORY.md"), "utf8")).not.toContain(
+          "R-2 (2026-11-01)",
+        );
+        // Once the disk fault clears, the next memory write triggers deferred disk reconciliation.
+        yield* memory.write({
+          projectId,
+          relPath: "topics/reconcile-trigger.md",
+          content: "# Reconcile trigger\n",
+          actorKind: "worker",
+        });
+        expect(NodeFS.readFileSync(NodePath.join(memoryDir, "MEMORY.md"), "utf8")).toBe(
+          reopenedSecond.content,
+        );
+      }).pipe(Effect.provide(layer));
+    }),
 );
