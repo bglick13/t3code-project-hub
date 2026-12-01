@@ -2,6 +2,8 @@ import { useMessages } from "gt-react";
 
 import { orderItemsByPreferredIds, sortSidebarV2ProjectGroups } from "../components/Sidebar.logic";
 import {
+  buildSharedWorkspacePhysicalKeys,
+  derivePhysicalProjectKey,
   getProjectOrderKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -23,12 +25,14 @@ export function useSidebarProjectGroups() {
   const environments = useEnvironmentIdentities();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const resolve = useMessages();
+  const sharedWorkspaceKeys = buildSharedWorkspacePhysicalKeys(projects);
   const orderedProjects = orderItemsByPreferredIds({
     items: projects,
     preferredIds: projectOrder,
-    getId: getProjectOrderKey,
+    getId: (project) => getProjectOrderKey(project, sharedWorkspaceKeys),
     getPreferenceIds: (project) => [
-      getProjectOrderKey(project),
+      getProjectOrderKey(project, sharedWorkspaceKeys),
+      derivePhysicalProjectKey(project),
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });

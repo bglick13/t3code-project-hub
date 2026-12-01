@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "no computador que abriu esta página"]
+      "c": [
+        " ",
+        "no computador que abriu esta página"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· quem executar recebe este acesso"]
+      "c": [
+        " ",
+        "· quem executar recebe este acesso"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Aprove apenas um login que você acabou de iniciar.",
@@ -14496,5 +14502,14 @@
   "35c24ac135d1307b": "Retomar temporizador {title}",
   "6b3da3099e86889f": "Disparado",
   "671ef13d4a629883": "Cancelado",
-  "14dbec4a4cc5e3ac": "Rodada {round}"
+  "14dbec4a4cc5e3ac": "Rodada {round}",
+  "843ee61f032287f6": "Projetos existentes",
+  "22d96f7a78e8bf89": "Abrir projeto existente",
+  "7aa8fdc49eeca8d4": "Nome do novo projeto",
+  "63b51b61c9ae83c9": "Adicionando",
+  "e3f60384a7a1729b": "Adicionar ({shortcut})",
+  "b2be70822d55f16a": "Abrir",
+  "796d721389ea170c": "Adicionar outro projeto",
+  "12aba66e9548f4ac": "Compartilha {path}",
+  "12e24585b500e366": "Compartilha {path} em {environment}"
 }

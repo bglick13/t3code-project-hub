@@ -45,7 +45,7 @@ import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   deriveLogicalProjectKeyFromSettings,
-  derivePhysicalProjectKey,
+  resolvePhysicalProjectKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildPhysicalToLogicalProjectKeyMap } from "../sidebarProjectGrouping";
@@ -206,8 +206,8 @@ export function useThreadActionMenu(input: {
           );
           if (!project) return;
           const projectKey =
-            logicalProjectKeyByPhysicalKey.get(derivePhysicalProjectKey(project)) ??
-            deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings);
+            logicalProjectKeyByPhysicalKey.get(resolvePhysicalProjectKey(project, projects)) ??
+            deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings, { projects });
           void router.navigate({
             to: "/projects/$projectKey",
             params: { projectKey },

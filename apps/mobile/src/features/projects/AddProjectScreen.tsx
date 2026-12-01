@@ -880,40 +880,22 @@ function useOpenExistingProject(environment: EnvironmentOption | null) {
 function useCreateProject(environment: EnvironmentOption | null) {
   const openNewTaskDraft = useOpenNewTaskDraft();
   const navigation = useNavigation();
+  const projects = useProjects();
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const openExistingProject = useOpenExistingProject(environment);
 
-  return async (
+  const createAndOpenProject = async (
     workspaceRoot: string,
-    originRoute = getActiveRoute(navigation),
-    lookupPath = workspaceRoot,
+    originRoute: ReturnType<typeof getActiveRoute>,
+    title?: string,
   ) => {
-    if (
-      !environment ||
-      !canCreateProjectInEnvironment(environment.connectionState) ||
-      !readEnvironmentScope(environment.environmentId, AuthOrchestrationOperateScope)
-    ) {
-      Dialog.alert(
-        m(msg("Project not added")),
-        m(
-          msg(
-            "This connection cannot add projects right now. Any existing files remain at {path}.",
-            { path: workspaceRoot },
-          ),
-        ),
-      );
-      return;
-    }
-
-    if (await openExistingProject(lookupPath, originRoute)) {
-      return;
-    }
-
+    if (!environment) return;
     const projectId = ProjectId.make(uuidv4());
     const command = buildProjectCreateCommand({
       commandId: CommandId.make(uuidv4()),
       projectId,
       workspaceRoot,
+      ...(title === undefined ? {} : { title }),
     });
     const result = await createProject({
       environmentId: environment.environmentId,
@@ -943,11 +925,96 @@ function useCreateProject(environment: EnvironmentOption | null) {
       {
         environmentId: environment.environmentId,
         projectId,
-        title: inferProjectTitleFromPath(workspaceRoot),
+        title: command.title,
       },
       originRoute,
     );
     return result;
+  };
+
+  return async (
+    workspaceRoot: string,
+    originRoute = getActiveRoute(navigation),
+    lookupPath = workspaceRoot,
+  ) => {
+    if (
+      !environment ||
+      !canCreateProjectInEnvironment(environment.connectionState) ||
+      !readEnvironmentScope(environment.environmentId, AuthOrchestrationOperateScope)
+    ) {
+      Dialog.alert(
+        m(msg("Project not added")),
+        m(
+          msg(
+            "This connection cannot add projects right now. Any existing files remain at {path}.",
+            { path: workspaceRoot },
+          ),
+        ),
+      );
+      return;
+    }
+
+    const matchingProjects = projects.filter(
+      (project) =>
+        project.environmentId === environment.environmentId &&
+        findExistingAddProject({
+          projects: [project],
+          environmentId: environment.environmentId,
+          path: lookupPath,
+        }) !== null,
+    );
+    const existing =
+      matchingProjects.find((project) => project.archivedAt == null) ?? matchingProjects[0] ?? null;
+    if (existing) {
+      if (existing.archivedAt != null) {
+        await openExistingProject(lookupPath, originRoute);
+        return;
+      }
+      Dialog.alert(
+        m(msg("Project already exists")),
+        m(
+          msg(
+            "{title} already uses this folder. Open it or add another project from this folder?",
+            {
+              title: existing.title,
+            },
+          ),
+        ),
+        [
+          { text: m(msg("Cancel")), style: "cancel" },
+          {
+            text: m(msg("Open existing")),
+            onPress: () => {
+              void openNewTaskDraft(
+                {
+                  environmentId: existing.environmentId,
+                  projectId: existing.id,
+                  title: existing.title,
+                },
+                originRoute,
+              );
+            },
+          },
+          {
+            text: m(msg("Add another")),
+            onPress: () => {
+              Dialog.prompt({
+                title: m(msg("Add another project")),
+                placeholder: m(msg("Project name")),
+                initialValue: inferProjectTitleFromPath(workspaceRoot),
+                confirmText: m(msg("Add")),
+                onConfirm: (enteredTitle) => {
+                  void createAndOpenProject(workspaceRoot, originRoute, enteredTitle);
+                },
+              });
+            },
+          },
+        ],
+      );
+      return;
+    }
+
+    return await createAndOpenProject(workspaceRoot, originRoute);
   };
 }
 

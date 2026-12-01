@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "on the computer that opened this page"]
+      "c": [
+        " ",
+        "on the computer that opened this page"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· whoever runs it gets this access"]
+      "c": [
+        " ",
+        "· whoever runs it gets this access"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
@@ -14515,5 +14521,14 @@
   "35c24ac135d1307b": "Resume timer {title}",
   "6b3da3099e86889f": "Fired",
   "671ef13d4a629883": "Canceled",
-  "14dbec4a4cc5e3ac": "Round {round}"
+  "14dbec4a4cc5e3ac": "Round {round}",
+  "843ee61f032287f6": "Existing projects",
+  "22d96f7a78e8bf89": "Open existing project",
+  "7aa8fdc49eeca8d4": "New project name",
+  "63b51b61c9ae83c9": "Adding",
+  "e3f60384a7a1729b": "Add ({shortcut})",
+  "b2be70822d55f16a": "Open",
+  "796d721389ea170c": "Add another project",
+  "12aba66e9548f4ac": "Shares {path}",
+  "12e24585b500e366": "Shares {path} on {environment}"
 }

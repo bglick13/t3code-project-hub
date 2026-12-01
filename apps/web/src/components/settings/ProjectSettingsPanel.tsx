@@ -23,7 +23,6 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { releaseProjectDraftUploads } from "../../lib/composerDraftUploads";
 import { persistClientSettingsUpdate, useClientSettings } from "../../hooks/useSettings";
 import { readLocalApi } from "../../localApi";
-import { derivePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
 import {
   PROJECT_GROUPING_MODE_LABELS,
   withProjectGroupingOverride,
@@ -86,7 +85,7 @@ function isGroupingSelection(value: unknown): value is SidebarProjectGroupingMod
 function CheckoutGroupingSelect({ member }: { member: SidebarProjectGroupMember }) {
   const gt = useGT();
   const m = useMessages();
-  const overrideKey = derivePhysicalProjectKey(member);
+  const overrideKey = member.physicalProjectKey;
   const globalMode = useClientSettings((settings) => settings.sidebarProjectGroupingMode);
   const selection = useClientSettings(
     (settings) => settings.sidebarProjectGroupingOverrides?.[overrideKey] ?? "inherit",

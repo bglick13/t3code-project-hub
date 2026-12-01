@@ -32,10 +32,21 @@ import {
   resolveAttachmentPathById,
 } from "../../../attachmentStore.ts";
 import * as ServerConfig from "../../../config.ts";
+import * as RuntimeLayer from "../../../orchestration-v2/runtimeLayer.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as ProjectEnrichmentService from "../../../project/ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "../../../project/ProjectFaviconResolver.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
+import * as T3ProjectFileLoader from "../../../project/T3ProjectFileLoader.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
+import * as ProjectHandlers from "../project/handlers.ts";
+import { ProjectToolkit } from "../project/tools.ts";
 import * as ProjectArtifactService from "../../../projectHub/ProjectArtifactService.ts";
 import { MAX_ARTIFACT_BYTES } from "../../../projectHub/ProjectArtifactService.ts";
 import * as ProjectHubConfigService from "../../../projectHub/ProjectHubConfigService.ts";
@@ -1440,6 +1451,147 @@ it.effect(
           );
           expect(yield* remoteHub.getConfig(remoteProjFresh)).toBeNull();
         }).pipe(Effect.provide(localEnv));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "an external MCP client can create two projects from the same repository and bootstrap independent Project Hubs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-multi-project-" });
+        const sharedRepo = path.join(rootDir, "pangram");
+        yield* fs.makeDirectory(sharedRepo, { recursive: true });
+
+        const configLayer = ServerConfig.layerTest(rootDir, {
+          prefix: "t3-mcp-multi-project-config-",
+        });
+        const settingsLayer = ServerSettings.layerTest();
+        const projectServiceLayer = RuntimeLayer.layerProjectService.pipe(
+          Layer.provideMerge(ProjectEnrichmentService.layer),
+          Layer.provideMerge(RepositoryIdentityResolver.layer),
+          Layer.provideMerge(ProjectFaviconResolver.layer),
+          Layer.provideMerge(T3ProjectFileLoader.layer),
+          Layer.provideMerge(WorkspacePaths.layer),
+          Layer.provideMerge(settingsLayer),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provide(configLayer),
+        );
+        const threadLaunchMock = Layer.mock(ThreadLaunchService.ThreadLaunchService)({});
+        const threadMgmtMock = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(null),
+        });
+        const hubLayer = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(Layer.mergeAll(projectServiceLayer, threadLaunchMock)),
+        );
+        const env = Layer.mergeAll(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer),
+          McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer),
+        ).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              projectServiceLayer,
+              hubLayer,
+              threadMgmtMock,
+              threadLaunchMock,
+              Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                namedProjectsRoot: rootDir,
+              }),
+              configLayer,
+              settingsLayer,
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const projectToolkit = yield* ProjectToolkit;
+          const createProject = (title: string) =>
+            projectToolkit.handle("t3_project_create", { title, workspaceRoot: sharedRepo }).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((chunk) =>
+                ok<{
+                  readonly id: ProjectId;
+                  readonly title: string;
+                  readonly workspaceRoot: string;
+                }>(chunk[0]!),
+              ),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, fullClient),
+            );
+
+          const first = yield* createProject("Pangram Internal");
+          const second = yield* createProject("Pangram Verify");
+
+          expect(first.id).not.toBe(second.id);
+          expect(first.title).toBe("Pangram Internal");
+          expect(second.title).toBe("Pangram Verify");
+          expect(first.workspaceRoot).toBe(second.workspaceRoot);
+
+          const firstHub = ok<{
+            readonly bootstrap: {
+              readonly config: { readonly projectId: string; readonly goal: string };
+            };
+          }>(
+            yield* call(fullClient, "project_hub", {
+              action: "bootstrap_project",
+              projectId: first.id,
+              goal: "Internal roadmap",
+              createCoordinatorThread: false,
+            }),
+          );
+          const secondHub = ok<{
+            readonly bootstrap: {
+              readonly config: { readonly projectId: string; readonly goal: string };
+            };
+          }>(
+            yield* call(fullClient, "project_hub", {
+              action: "bootstrap_project",
+              projectId: second.id,
+              goal: "Independent verification",
+              createCoordinatorThread: false,
+            }),
+          );
+
+          expect(firstHub.bootstrap.config.projectId).toBe(first.id);
+          expect(firstHub.bootstrap.config.goal).toBe("Internal roadmap");
+          expect(secondHub.bootstrap.config.projectId).toBe(second.id);
+          expect(secondHub.bootstrap.config.goal).toBe("Independent verification");
+
+          const listed = ok<{
+            readonly hubs: ReadonlyArray<{
+              readonly projectId: string;
+              readonly title: string;
+              readonly workspaceRoot: string | null;
+              readonly goal: string;
+            }>;
+          }>(yield* call(fullClient, "project_hub", { action: "list_hubs" }));
+          expect(
+            listed.hubs.map((entry) => ({
+              projectId: entry.projectId,
+              title: entry.title,
+              workspaceRoot: entry.workspaceRoot,
+              goal: entry.goal,
+            })),
+          ).toEqual(
+            expect.arrayContaining([
+              {
+                projectId: first.id,
+                title: "Pangram Internal",
+                workspaceRoot: first.workspaceRoot,
+                goal: "Internal roadmap",
+              },
+              {
+                projectId: second.id,
+                title: "Pangram Verify",
+                workspaceRoot: second.workspaceRoot,
+                goal: "Independent verification",
+              },
+            ]),
+          );
+        }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

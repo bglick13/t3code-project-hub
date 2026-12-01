@@ -7,7 +7,11 @@ import { useGT } from "gt-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useClientSettings } from "../hooks/useSettings";
-import { getProjectOrderKey } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  buildSharedWorkspacePhysicalKeys,
+  derivePhysicalProjectKey,
+  getProjectOrderKey,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { useProjects, useVisibleThreadShells } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
@@ -69,12 +73,14 @@ export function useSortedProjectGroups(environmentLabelById: ReadonlyMap<Environ
     sidebarProjectGroupingMode: clientSettings.sidebarProjectGroupingMode,
     sidebarProjectGroupingOverrides: clientSettings.sidebarProjectGroupingOverrides,
   };
+  const sharedWorkspaceKeys = buildSharedWorkspacePhysicalKeys(projects);
   const orderedProjects = orderItemsByPreferredIds({
     items: projects,
     preferredIds: projectOrder,
-    getId: getProjectOrderKey,
+    getId: (project) => getProjectOrderKey(project, sharedWorkspaceKeys),
     getPreferenceIds: (project) => [
-      getProjectOrderKey(project),
+      getProjectOrderKey(project, sharedWorkspaceKeys),
+      derivePhysicalProjectKey(project),
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });

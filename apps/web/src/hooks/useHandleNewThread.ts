@@ -21,7 +21,9 @@ import {
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
 import {
+  buildSharedWorkspacePhysicalKeys,
   deriveLogicalProjectKeyFromSettings,
+  derivePhysicalProjectKey,
   getProjectOrderKey,
   resolveGroupDefaultProject,
   selectProjectGroupingSettings,
@@ -261,7 +263,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       return { envMode, applyProjectFile };
     };
     const logicalProjectKey = project
-      ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
+      ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings, { projects })
       : scopedProjectKey(projectRef);
     const hasBranchOption = options?.branch !== undefined;
     const hasWorktreePathOption = options?.worktreePath !== undefined;
@@ -447,12 +449,14 @@ export function resolveDefaultProjectRef(
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   if (!fallbackReady) return null;
   const liveProjects = projects.filter((project) => project.archivedAt == null);
+  const sharedWorkspaceKeys = buildSharedWorkspacePhysicalKeys(liveProjects);
   const [firstProject] = orderItemsByPreferredIds({
     items: liveProjects,
     preferredIds: projectOrder,
-    getId: getProjectOrderKey,
+    getId: (project) => getProjectOrderKey(project, sharedWorkspaceKeys),
     getPreferenceIds: (project) => [
-      getProjectOrderKey(project),
+      getProjectOrderKey(project, sharedWorkspaceKeys),
+      derivePhysicalProjectKey(project),
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });

@@ -716,34 +716,56 @@ it.layer(layerTest)("ProjectService", (it) => {
     }),
   );
 
-  it.effect("rejects a workspace another active project holds", () =>
+  it.effect("allows multiple active projects on the same workspace root", () =>
     Effect.gen(function* () {
       const service = yield* ProjectService.ProjectService;
-      const other = ProjectId.make("project:conflict:mover");
-      yield* service.create({
-        commandId: CommandId.make("command:conflict:holder"),
-        projectId: ProjectId.make("project:conflict:holder"),
-        title: "Holder",
-        workspaceRoot: "/work/conflict",
+      const firstId = ProjectId.make("project:shared:first");
+      const secondId = ProjectId.make("project:shared:second");
+      const moverId = ProjectId.make("project:shared:mover");
+      const first = yield* service.create({
+        commandId: CommandId.make("command:shared:first"),
+        projectId: firstId,
+        title: "Pangram Internal",
+        workspaceRoot: "/work/shared",
       });
+      const second = yield* service.create({
+        commandId: CommandId.make("command:shared:second"),
+        projectId: secondId,
+        title: "Pangram Verify",
+        workspaceRoot: "/work/shared",
+      });
+      assert.equal(first.workspaceRoot, "/work/shared");
+      assert.equal(second.workspaceRoot, "/work/shared");
+      assert.notEqual(first.id, second.id);
+      assert.equal(second.title, "Pangram Verify");
+
       yield* service.create({
-        commandId: CommandId.make("command:conflict:mover"),
-        projectId: other,
+        commandId: CommandId.make("command:shared:mover"),
+        projectId: moverId,
         title: "Mover",
-        workspaceRoot: "/work/conflict-mover",
+        workspaceRoot: "/work/shared-mover",
       });
-      const move = yield* service
-        .update({
-          commandId: CommandId.make("command:conflict:move"),
-          projectId: other,
-          workspaceRoot: "/work/conflict",
+      const moved = yield* service.update({
+        commandId: CommandId.make("command:shared:move"),
+        projectId: moverId,
+        workspaceRoot: "/work/shared",
+      });
+      assert.equal(moved.workspaceRoot, "/work/shared");
+      assert.equal(
+        Option.getOrThrow(yield* service.getById(moverId)).workspaceRoot,
+        "/work/shared",
+      );
+
+      const uniqueConflict = yield* service
+        .create({
+          commandId: CommandId.make("command:shared:unique"),
+          projectId: ProjectId.make("project:shared:unique"),
+          title: "Unique",
+          workspaceRoot: "/work/shared",
+          requireUniqueWorkspace: true,
         })
         .pipe(Effect.flip);
-      assert.equal(move._tag, "ProjectConflictError");
-      assert.equal(
-        Option.getOrThrow(yield* service.getById(other)).workspaceRoot,
-        "/work/conflict-mover",
-      );
+      assert.equal(uniqueConflict._tag, "ProjectConflictError");
     }),
   );
 
@@ -809,6 +831,7 @@ it.layer(layerTest)("ProjectService", (it) => {
         projectId: ProjectId.make("project:freed:claim"),
         title: "Claim",
         workspaceRoot: "/work/freed",
+        requireUniqueWorkspace: true,
       };
       const first = yield* service.create(claim).pipe(Effect.flip);
       yield* service.delete({
@@ -1153,6 +1176,7 @@ it.effect("serializes two projects claiming the same workspace root", () =>
         projectId: ProjectId.make(`project:race:${name}`),
         title: name,
         workspaceRoot: "/work/race",
+        requireUniqueWorkspace: true,
       });
     const first = yield* claim("first").pipe(Effect.forkChild({ startImmediately: true }));
     yield* Deferred.await(firstReachedCommit);

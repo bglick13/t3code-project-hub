@@ -6357,5 +6357,9 @@
   "8f473f582b641421": "Artefactos archivados ({count})",
   "9e0e71048f2e77ca": "Archivado",
   "e9cecf73d5c80d6c": "No hay artefactos archivados.",
-  "14dbec4a4cc5e3ac": "Ronda {round}"
+  "14dbec4a4cc5e3ac": "Ronda {round}",
+  "f1c0f12956946a86": "{title} ya usa esta carpeta. ¿Abrirlo o añadir otro proyecto desde esta carpeta?",
+  "d6cd09664b83311a": "Abrir existente",
+  "91329207861b2d8b": "Añadir otro",
+  "796d721389ea170c": "Añadir otro proyecto"
 }

@@ -711,5 +711,40 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         assert.isTrue(NodeFS.existsSync(workspaceRoot));
       }),
     );
+
+    it.effect("requires --new to add another project for an already-registered folder", () =>
+      Effect.gen(function* () {
+        const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+        const duplicateError = yield* runCli([
+          "project",
+          "add",
+          workspaceRoot,
+          "--title",
+          "Pangram Verify",
+          "--base-dir",
+          baseDir,
+        ]).pipe(Effect.flip);
+        assert.include(duplicateError.message, "Pass --new");
+
+        yield* runCli([
+          "project",
+          "add",
+          workspaceRoot,
+          "--title",
+          "Pangram Verify",
+          "--new",
+          "--base-dir",
+          baseDir,
+        ]);
+        const projects = (yield* readProjects(baseDir)).projects;
+        assert.equal(projects.length, 2);
+        const original = projects.find((entry) => entry.id === project.id);
+        const added = projects.find((entry) => entry.id !== project.id);
+        assert.isDefined(original);
+        assert.isDefined(added);
+        assert.equal(added?.title, "Pangram Verify");
+        assert.equal(added?.workspaceRoot, workspaceRoot);
+      }),
+    );
   },
 );

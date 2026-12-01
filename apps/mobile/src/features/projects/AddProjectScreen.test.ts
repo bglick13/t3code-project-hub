@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   scopes: new Set<string>(),
   baseDirectory: "",
   projects: [] as string[],
+  createdProjects: [] as { workspaceRoot: string; title: string }[],
   existingProjects: [] as {
     environmentId: string;
     id: string;
@@ -38,6 +39,7 @@ const state = vi.hoisted(() => ({
   waitForProject: vi.fn(),
   dispatch: vi.fn(),
   alert: vi.fn(),
+  prompt: vi.fn(),
   navigationState: undefined as NavigationState | undefined,
   environments: [{ environmentId: "environment", environmentLabel: "Environment" }],
 }));
@@ -71,7 +73,7 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({ ThemedSwitch: "Switch" }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   ActivityIndicator: "ActivityIndicator",
-  Alert: { alert: state.alert },
+  Alert: { alert: state.alert, prompt: state.prompt },
   Pressable: "Pressable",
   ScrollView: "ScrollView",
   View: "View",
@@ -174,13 +176,14 @@ vi.mock("../../state/sourceControl", () => ({
 vi.mock("../../state/projects", () => ({
   projectEnvironment: {
     createNew: () => state.createNewResult,
-    create: ({ input }: { input: { workspaceRoot: string } }) => {
+    create: ({ input }: { input: { workspaceRoot: string; title: string } }) => {
       if (!state.scopes.has(AuthOrchestrationOperateScope)) {
         return Promise.resolve(
           AsyncResult.failure(Cause.fail(new Error("Project creation denied"))),
         );
       }
       state.projects.push(input.workspaceRoot);
+      state.createdProjects.push({ workspaceRoot: input.workspaceRoot, title: input.title });
       return state.createResult ?? Promise.resolve(AsyncResult.success(undefined));
     },
   },
@@ -658,8 +661,10 @@ describe("local project navigation", () => {
     state.scopes = new Set([AuthOrchestrationOperateScope]);
     state.baseDirectory = baseDirectory;
     state.projects = [];
+    state.createdProjects = [];
     state.dispatch.mockReset();
     state.alert.mockReset();
+    state.prompt.mockReset();
     state.waitForProject.mockReset();
     const created = Promise.withResolvers<ReturnType<typeof AsyncResult.success<void>>>();
     const projected = Promise.withResolvers<unknown>();
@@ -705,6 +710,28 @@ describe("local project navigation", () => {
       await submit();
 
       expect(state.projects).toEqual([]);
+      const buttons = state.alert.mock.calls[0]?.[2] as
+        | Array<{ text: string; onPress?: () => void }>
+        | undefined;
+      expect(buttons?.map((button) => button.text)).toEqual([
+        "Cancel",
+        "Open existing",
+        "Add another",
+      ]);
+
+      // Choosing "Add another" prompts for a title and creates a second project for the same folder.
+      buttons?.find((button) => button.text === "Add another")?.onPress?.();
+      expect(state.prompt).toHaveBeenCalledTimes(1);
+      const promptButtons = state.prompt.mock.calls[0]?.[2] as
+        | Array<{ text: string; onPress?: (value?: string) => void }>
+        | undefined;
+      await act(async () => {
+        promptButtons?.find((button) => button.text === "Add")?.onPress?.("Bike Verify");
+        await Promise.resolve();
+      });
+      expect(state.createdProjects).toEqual([
+        { workspaceRoot: "~/projects/bike-documents", title: "Bike Verify" },
+      ]);
     } finally {
       state.existingProjects = [];
     }

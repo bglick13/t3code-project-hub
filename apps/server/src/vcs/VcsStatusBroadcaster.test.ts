@@ -27,13 +27,20 @@ import type {
   VcsStatusResult,
   VcsStatusStreamEvent,
 } from "@t3tools/contracts";
-import { GitCommandError, GitManagerError } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  GitCommandError,
+  GitManagerError,
+  ProjectId,
+} from "@t3tools/contracts";
 import { applyGitStatusStreamEvent } from "@t3tools/shared/git";
 
 import * as VcsAutomaticFetchInterval from "./VcsAutomaticFetchInterval.ts";
 import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
@@ -3176,4 +3183,40 @@ it.effect("does not replay older queued branches after a new subscriber snapshot
     assert.deepEqual(yield* Queue.take(values), { refName: "latest", isRepo: true });
     yield* Fiber.join(subscriber);
   }).pipe(Effect.provide(layerTestFor(state)));
+});
+
+it.effect("enables auto-pull when any active project sharing a workspace root enables it", () => {
+  const firstId = ProjectId.make("project:autopull:first");
+  const secondId = ProjectId.make("project:autopull:second");
+  const layer = VcsStatusBroadcaster.layerAutoPullPolicy.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          listActiveByWorkspaceRoot: (cwd) =>
+            Effect.succeed(
+              cwd === "/repo"
+                ? [
+                    { projectId: firstId, workspaceRoot: "/repo" } as ProjectStore.ProjectRow,
+                    { projectId: secondId, workspaceRoot: "/repo" } as ProjectStore.ProjectRow,
+                  ]
+                : [],
+            ),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            defaultAutoPull: false,
+            projectSettingsOverrides: {
+              [secondId]: { defaultAutoPull: true },
+            },
+          }),
+        }),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const policy = yield* VcsStatusBroadcaster.VcsAutoPullPolicy;
+    assert.isTrue(yield* policy.isEnabled("/repo"));
+    assert.isFalse(yield* policy.isEnabled("/other"));
+  }).pipe(Effect.provide(layer));
 });

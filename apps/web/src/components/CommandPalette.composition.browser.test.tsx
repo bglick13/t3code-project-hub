@@ -29,15 +29,18 @@ const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
   sourceControl: undefined as unknown,
   isBrowsePending: false,
+  projects: [] as EnvironmentProject[],
   lookupRepository: vi.fn(),
   createNewProject: vi.fn<() => Promise<typeof createdProject>>(),
   openDraft: vi.fn<() => Promise<void>>(),
-  addProject: vi.fn<() => Promise<{ _tag: "Success"; value: { projectId: string } }>>(),
+  addProject:
+    vi.fn<(args?: unknown) => Promise<{ _tag: "Success"; value: { projectId: string } }>>(),
   waitForProject: vi.fn<() => Promise<EnvironmentProject | undefined>>(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
+  scopes.projects = [];
   scopes.createNewProject.mockReset().mockResolvedValue(createdProject);
   scopes.openDraft.mockReset().mockResolvedValue(undefined);
   scopes.addProject.mockReset().mockResolvedValue({
@@ -84,7 +87,10 @@ vi.mock("../hooks/useSettings", async (original) => ({
   useUpdateEnvironmentSettings: () => () => undefined,
 }));
 vi.mock("../hooks/useScratchProject", () => ({
-  useScratchProject: () => ({ scratchEnvironmentId: () => null }),
+  useScratchProject: () => ({
+    scratchEnvironmentId: () => null,
+    scratchWorkspaceRootFor: () => null,
+  }),
 }));
 vi.mock("../hooks/useHandleNewThread", () => ({
   useHandleNewThread: () => ({
@@ -135,7 +141,7 @@ vi.mock("../state/environments", async (original) => ({
 }));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
-  useProjects: () => [],
+  useProjects: () => scopes.projects,
   useThreadShells: () => [],
   useVisibleThreadShells: () => [],
   useHiddenThreadKeys: () => new Set(),
@@ -560,5 +566,37 @@ it("looks up a corrected repository name after the pending reply for the old one
   await userEvent.keyboard("{Enter}");
   expect(scopes.lookupRepository).toHaveBeenLastCalledWith(
     expect.objectContaining({ input: { provider: "github", repository: "example/corrected" } }),
+  );
+});
+
+it("offers opening an existing project or adding another project when picking an already-added folder", async () => {
+  setup();
+  scopes.projects = [
+    {
+      ...project("pangram"),
+      id: ProjectId.make("pangram-internal"),
+      title: "Pangram Internal",
+    },
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await submitProjectAdd("Local folder", "/workspace/pangram");
+
+  const nameInput = page.getByRole("combobox");
+  await expect.element(nameInput).toHaveAttribute("placeholder", "New project name");
+  await expect.element(page.getByText("Pangram Internal", { exact: true })).toBeVisible();
+  expect(scopes.addProject).not.toHaveBeenCalled();
+
+  await nameInput.fill("Pangram Verify");
+  await userEvent.keyboard("{Enter}");
+
+  expect(scopes.addProject).toHaveBeenCalledOnce();
+  expect(scopes.addProject).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId,
+      input: expect.objectContaining({
+        title: "Pangram Verify",
+        workspaceRoot: "/workspace/pangram",
+      }),
+    }),
   );
 });

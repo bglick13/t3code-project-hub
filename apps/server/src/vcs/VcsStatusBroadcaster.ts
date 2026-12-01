@@ -184,10 +184,13 @@ export const layerAutoPullPolicy = Layer.effect(
     return {
       isEnabled: Effect.fn("VcsAutoPullPolicy.isEnabled")(
         function* (cwd: string) {
-          const project = yield* projects.findActiveByWorkspaceRoot(cwd);
-          if (project._tag === "None") return false;
+          const activeProjects = yield* projects.listActiveByWorkspaceRoot(cwd);
+          if (activeProjects.length === 0) return false;
           const settings = yield* serverSettings.getSettings;
-          return resolveProjectSettings(settings, project.value.projectId).settings.defaultAutoPull;
+          return activeProjects.some(
+            (project) =>
+              resolveProjectSettings(settings, project.projectId).settings.defaultAutoPull,
+          );
         },
         Effect.orElseSucceed(() => false),
       ),

@@ -3386,6 +3386,7 @@ export const layerWsRpc = (
                   title: project.title,
                   workspaceRoot: project.workspaceRoot,
                   createWorkspaceRootIfMissing: true,
+                  requireUniqueWorkspace: true,
                 })
                 .pipe(
                   Effect.asVoid,
@@ -3592,30 +3593,35 @@ export const layerWsRpc = (
               });
             }
             if (input.resource._tag === "project-favicon") {
-              const project = yield* projectStore
-                .findActiveByWorkspaceRoot(input.resource.cwd)
+              const resource = input.resource;
+              const activeProjects = yield* projectStore
+                .listActiveByWorkspaceRoot(resource.cwd)
                 .pipe(
                   Effect.mapError(
                     (cause) =>
                       new AssetWorkspaceContextResolutionError({
-                        resource: input.resource,
+                        resource,
                         cause,
                       }),
                   ),
                 );
-              if (Option.isNone(project)) {
+              const project =
+                activeProjects.find((candidate) =>
+                  resource.path === undefined
+                    ? candidate.faviconPath === null
+                    : candidate.faviconPath === resource.path,
+                ) ?? activeProjects[0];
+              if (project === undefined) {
                 return yield* new AssetWorkspaceContextNotFoundError({
-                  resource: input.resource,
+                  resource,
                 });
               }
               // Clone projects precede their files; clients retry asset URLs after clone completion.
-              const clone = yield* projectCloneTracker.get(project.value.projectId);
+              const clone = yield* projectCloneTracker.get(project.projectId);
               return yield* issueAssetUrl({
-                resource: input.resource,
-                ...(project.value.faviconPath
-                  ? { projectFaviconPath: project.value.faviconPath }
-                  : {}),
-                ...(clone !== null && clone.destinationPath === project.value.workspaceRoot
+                resource,
+                ...(project.faviconPath ? { projectFaviconPath: project.faviconPath } : {}),
+                ...(clone !== null && clone.destinationPath === project.workspaceRoot
                   ? { projectCheckout: clone.phase === "done" ? "cloned" : "pending" }
                   : {}),
               });

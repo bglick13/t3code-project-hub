@@ -162,5 +162,65 @@ it.layer(ProjectStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemor
         );
       }),
     );
+
+    it.effect("lists all active projects sharing a workspace root in creation order", () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const firstId = ProjectId.make("project-shared-a");
+        const secondId = ProjectId.make("project-shared-b");
+        const deletedId = ProjectId.make("project-shared-deleted");
+        const makeCreated = (
+          projectId: ProjectId,
+          title: string,
+          createdAt: string,
+          sequence: number,
+        ) => ({
+          aggregateKind: "project" as const,
+          aggregateId: projectId,
+          sequence,
+          eventId: EventId.make(`event-${projectId}-created`),
+          occurredAt: createdAt,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.created" as const,
+          payload: {
+            projectId,
+            title,
+            workspaceRoot: "/tmp/shared-repo",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        yield* projects.apply(makeCreated(firstId, "Internal", "2026-03-24T00:00:00.000Z", 1));
+        yield* projects.apply(makeCreated(secondId, "Verify", "2026-03-24T00:00:01.000Z", 2));
+        yield* projects.apply(makeCreated(deletedId, "Deleted", "2026-03-24T00:00:02.000Z", 3));
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: deletedId,
+          sequence: 4,
+          eventId: EventId.make("event-shared-deleted"),
+          occurredAt: "2026-03-24T00:00:03.000Z",
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.deleted",
+          payload: { projectId: deletedId, deletedAt: "2026-03-24T00:00:03.000Z" },
+        });
+
+        const active = yield* projects.listActiveByWorkspaceRoot("/tmp/shared-repo");
+        assert.deepStrictEqual(
+          active.map((row) => ({ id: row.projectId, title: row.title })),
+          [
+            { id: firstId, title: "Internal" },
+            { id: secondId, title: "Verify" },
+          ],
+        );
+      }),
+    );
   },
 );

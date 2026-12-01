@@ -98,6 +98,10 @@ export class ProjectStoreV2 extends Context.Service<
     readonly findActiveByWorkspaceRoot: (
       workspaceRoot: string,
     ) => Effect.Effect<Option.Option<ProjectRow>, ProjectStoreV2Error>;
+    /** All active projects backed by an exact normalized workspace root, in creation order. */
+    readonly listActiveByWorkspaceRoot: (
+      workspaceRoot: string,
+    ) => Effect.Effect<ReadonlyArray<ProjectRow>, ProjectStoreV2Error>;
     readonly getShell: (
       projectId: ProjectId,
     ) => Effect.Effect<Option.Option<OrchestrationProjectShell>, ProjectStoreV2Error>;
@@ -234,6 +238,14 @@ export const make = Effect.gen(function* () {
       includeDeleted: options?.includeDeleted === true,
     }).pipe(NodeSqliteClient.readOnly, mapError("list"));
 
+  const listActiveByWorkspaceRoot: ProjectStoreV2["Service"]["listActiveByWorkspaceRoot"] = (
+    workspaceRoot,
+  ) =>
+    selectRows({ workspaceRoot, includeDeleted: false }).pipe(
+      NodeSqliteClient.readOnly,
+      mapError("listActiveByWorkspaceRoot"),
+    );
+
   const findActiveByWorkspaceRoot: ProjectStoreV2["Service"]["findActiveByWorkspaceRoot"] = (
     workspaceRoot,
   ) =>
@@ -304,6 +316,7 @@ export const make = Effect.gen(function* () {
     get,
     list,
     findActiveByWorkspaceRoot,
+    listActiveByWorkspaceRoot,
     getShell: Effect.fn("ProjectStoreV2.getShell")(function (projectId) {
       return get(projectId).pipe(Effect.map(Option.map(toShell)));
     }),

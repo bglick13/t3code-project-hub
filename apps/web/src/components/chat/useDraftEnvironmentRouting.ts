@@ -501,7 +501,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       carryFanoutSelections(currentDraft, target.environmentId);
       if (activeProjectIsScratch) {
         setLogicalProjectDraftThreadId(
-          deriveLogicalProjectKeyFromSettings(destination, projectGroupingSettings),
+          deriveLogicalProjectKeyFromSettings(destination, projectGroupingSettings, {
+            projects: allProjects,
+          }),
           projectRef,
           draftId,
           { environmentSelection: "manual", loadBalancedEnvironmentId: null, ...workspace },

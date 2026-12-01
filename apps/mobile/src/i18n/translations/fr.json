@@ -6357,5 +6357,9 @@
   "8f473f582b641421": "Artefacts archivés ({count})",
   "9e0e71048f2e77ca": "Archivé",
   "e9cecf73d5c80d6c": "Aucun artefact archivé.",
-  "14dbec4a4cc5e3ac": "Tour {round}"
+  "14dbec4a4cc5e3ac": "Tour {round}",
+  "f1c0f12956946a86": "{title} utilise déjà ce dossier. L'ouvrir ou ajouter un autre projet depuis ce dossier ?",
+  "d6cd09664b83311a": "Ouvrir l'existant",
+  "91329207861b2d8b": "Ajouter un autre",
+  "796d721389ea170c": "Ajouter un autre projet"
 }

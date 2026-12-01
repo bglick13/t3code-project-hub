@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "na komputerze, który otworzył tę stronę"]
+      "c": [
+        " ",
+        "na komputerze, który otworzył tę stronę"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· dostęp otrzymuje każdy, kto go uruchamia"]
+      "c": [
+        " ",
+        "· dostęp otrzymuje każdy, kto go uruchamia"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Zatwierdzaj tylko logowanie, które właśnie rozpocząłeś.",
@@ -14509,5 +14515,14 @@
   "35c24ac135d1307b": "Wznów licznik czasu {title}",
   "6b3da3099e86889f": "Uruchomiony",
   "671ef13d4a629883": "Anulowany",
-  "14dbec4a4cc5e3ac": "Runda {round}"
+  "14dbec4a4cc5e3ac": "Runda {round}",
+  "843ee61f032287f6": "Istniejące projekty",
+  "22d96f7a78e8bf89": "Otwórz istniejący projekt",
+  "7aa8fdc49eeca8d4": "Nazwa nowego projektu",
+  "63b51b61c9ae83c9": "Dodawanie",
+  "e3f60384a7a1729b": "Dodaj ({shortcut})",
+  "b2be70822d55f16a": "Otwórz",
+  "796d721389ea170c": "Dodaj kolejny projekt",
+  "12aba66e9548f4ac": "Współdzieli {path}",
+  "12e24585b500e366": "Współdzieli {path} na {environment}"
 }

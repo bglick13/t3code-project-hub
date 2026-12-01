@@ -621,8 +621,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           .pipe(Effect.mapError(projectFailure));
         return (yield* withSavedProjectSettingsAfterCreate)(created);
       }),
-    // Linked work may bring the repository it works in; an existing
-    // registered workspace is still refused.
+    // Linked work may bring the repository it works in.
     { linkedCallers: "allowed" },
   ),
   t3_project_update: McpToolAccess.writesEnvironment((input) =>

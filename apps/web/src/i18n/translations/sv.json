@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "på datorn som öppnade den här sidan"]
+      "c": [
+        " ",
+        "på datorn som öppnade den här sidan"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· den som kör den får den här åtkomsten"]
+      "c": [
+        " ",
+        "· den som kör den får den här åtkomsten"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -14504,5 +14510,14 @@
   "35c24ac135d1307b": "Återuppta timer {title}",
   "6b3da3099e86889f": "Utlöst",
   "671ef13d4a629883": "Avbruten",
-  "14dbec4a4cc5e3ac": "Runda {round}"
+  "14dbec4a4cc5e3ac": "Runda {round}",
+  "843ee61f032287f6": "Befintliga projekt",
+  "22d96f7a78e8bf89": "Öppna befintligt projekt",
+  "7aa8fdc49eeca8d4": "Nytt projektnamn",
+  "63b51b61c9ae83c9": "Lägger till",
+  "e3f60384a7a1729b": "Lägg till ({shortcut})",
+  "b2be70822d55f16a": "Öppna",
+  "796d721389ea170c": "Lägg till ett till projekt",
+  "12aba66e9548f4ac": "Delar {path}",
+  "12e24585b500e366": "Delar {path} på {environment}"
 }

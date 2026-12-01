@@ -8,8 +8,8 @@ import type {
 } from "@t3tools/contracts";
 import {
   buildProjectGroups,
-  derivePhysicalProjectKey,
   isPickableProjectMember,
+  resolvePhysicalProjectKey,
   resolveScratchProjectScopeKey,
   selectGroupDefaultProject,
   type ProjectGroupingSettings,
@@ -93,7 +93,7 @@ export function getSidebarProjectSettingsKey(
     group;
   return (
     buildPhysicalToLogicalProjectKeyMap({ projects, settings, primaryEnvironmentId: null }).get(
-      derivePhysicalProjectKey(project),
+      resolvePhysicalProjectKey(project, projects),
     ) ?? group.projectKey
   );
 }

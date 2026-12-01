@@ -492,6 +492,7 @@ const make = Effect.gen(function* () {
         projectId: ProjectId.make(id),
         title: input.name,
         workspaceRoot,
+        requireUniqueWorkspace: true,
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
       })
       .pipe(

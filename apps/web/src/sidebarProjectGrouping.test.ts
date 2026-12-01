@@ -1,7 +1,14 @@
 import { EnvironmentId, ProjectId, type ProjectHubSummary } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildSidebarHubEntries, type SidebarProjectSnapshot } from "./sidebarProjectGrouping";
+import {
+  buildPhysicalToLogicalProjectKeyMap,
+  buildSidebarHubEntries,
+  buildSidebarProjectSnapshots,
+  type SidebarProjectSnapshot,
+} from "./sidebarProjectGrouping";
+import { resolvePhysicalProjectKey } from "@t3tools/client-runtime/state/project-grouping";
+import type { Project } from "./types";
 
 const laptop = EnvironmentId.make("laptop");
 const vps = EnvironmentId.make("vps");
@@ -79,6 +86,72 @@ describe("buildSidebarHubEntries", () => {
       ["api", null],
       ["site", "Laptop"],
       ["site", "VPS"],
+    ]);
+  });
+
+  it("lists both enabled Hubs with distinct titles when two projects share a repository on one environment", () => {
+    const repoIdentity = {
+      canonicalKey: "github.com/org/pangram",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/org/pangram.git",
+      },
+      rootPath: "/home/ben/pangram",
+      displayName: "org/pangram",
+      name: "pangram",
+      owner: "org",
+    };
+    const makeProject = (id: string, title: string): Project => ({
+      environmentId: laptop,
+      id: ProjectId.make(id),
+      title,
+      workspaceRoot: "/home/ben/pangram",
+      repositoryIdentity: repoIdentity,
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-07-01T00:00:00.000Z",
+      updatedAt: "2026-07-01T00:00:00.000Z",
+    });
+    const internal = makeProject("pangram-internal", "Pangram Internal");
+    const verify = makeProject("pangram-verify", "Pangram Verify");
+    const projects = [internal, verify];
+    const groupingSettings = {
+      sidebarProjectGroupingMode: "repository" as const,
+      sidebarProjectGroupingOverrides: {},
+    };
+
+    const groups = buildSidebarProjectSnapshots({
+      projects,
+      settings: groupingSettings,
+      primaryEnvironmentId: laptop,
+      resolveEnvironmentLabel: () => "Laptop",
+    });
+    expect(groups.map((entry) => entry.displayName)).toEqual([
+      "Pangram Internal",
+      "Pangram Verify",
+    ]);
+
+    const keyMap = buildPhysicalToLogicalProjectKeyMap({
+      projects,
+      settings: groupingSettings,
+      primaryEnvironmentId: laptop,
+    });
+    expect(keyMap.get(resolvePhysicalProjectKey(internal, projects))).toBe(groups[0]?.projectKey);
+    expect(keyMap.get(resolvePhysicalProjectKey(verify, projects))).toBe(groups[1]?.projectKey);
+    expect(groups[0]?.projectKey).not.toBe(groups[1]?.projectKey);
+
+    const entries = buildSidebarHubEntries({
+      groups,
+      order: [],
+      getSummary: summaryFor(new Set(["laptop:pangram-internal", "laptop:pangram-verify"])),
+      resolveEnvironmentLabel: () => "Laptop",
+    });
+    expect(
+      entries.map((entry) => [entry.key, entry.group.displayName, entry.environmentLabel]),
+    ).toEqual([
+      ["laptop:pangram-internal", "Pangram Internal", null],
+      ["laptop:pangram-verify", "Pangram Verify", null],
     ]);
   });
 });

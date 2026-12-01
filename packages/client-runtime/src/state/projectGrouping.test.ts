@@ -5,11 +5,14 @@ import type { EnvironmentProject } from "./models.ts";
 import { chooseLoadBalancedEnvironment } from "../load-balancing.ts";
 import {
   buildProjectGroups,
+  buildSharedWorkspacePhysicalKeys,
   deriveLogicalProjectKeyFromSettings,
+  getProjectOrderKey,
   groupIconFallbacks,
   pickableProjectGroups,
   derivePhysicalProjectKey,
   resolveGroupDefaultProject,
+  resolvePhysicalProjectKey,
   resolveScratchProjectScopeKey,
   sortProjectsByGroupOrder,
   type ProjectGroupingSettings,
@@ -505,12 +508,73 @@ describe("buildProjectGroups", () => {
     ]);
   });
 
-  it("dedupes stale registrations at one physical path using the freshest project", () => {
-    const stale = makeProject("stale", "/work/t3code", {
+  it("keeps distinct active projects sharing a workspace root on the same environment as separate groups", () => {
+    const internal = makeProject("pangram-internal", "/home/ben/pangram", {
+      title: "Pangram Internal",
+    });
+    const verify = makeProject("pangram-verify", "/home/ben/pangram/", {
+      title: "Pangram Verify",
+    });
+    const remoteEnv = EnvironmentId.make("remote");
+    const remoteCopy = makeProject("pangram-remote", "/home/ben/pangram", {
+      environmentId: remoteEnv,
+      title: "Pangram",
+    });
+
+    for (const mode of ["repository", "repository_path", "separate"] as const) {
+      const groups = buildProjectGroups({
+        projects: [internal, verify, remoteCopy],
+        settings: settings(mode),
+      });
+
+      expect(groups).toHaveLength(3);
+      expect(groups.map((group) => group.label)).toEqual([
+        "Pangram Internal",
+        "Pangram Verify",
+        "Pangram",
+      ]);
+      expect(groups[0]?.key).toBe(`${environmentId}:/home/ben/pangram::pangram-internal`);
+      expect(groups[1]?.key).toBe(`${environmentId}:/home/ben/pangram::pangram-verify`);
+      expect(groups[0]?.members.map((member) => member.physicalProjectKey)).toEqual([
+        `${environmentId}:/home/ben/pangram::pangram-internal`,
+      ]);
+      expect(groups[1]?.members.map((member) => member.physicalProjectKey)).toEqual([
+        `${environmentId}:/home/ben/pangram::pangram-verify`,
+      ]);
+      expect(groups[0]?.memberProjectRefs).toEqual([{ environmentId, projectId: internal.id }]);
+      expect(groups[1]?.memberProjectRefs).toEqual([{ environmentId, projectId: verify.id }]);
+      // Remote environment with only one project at that folder keeps its backwards-compatible key.
+      expect(groups[2]?.members.map((member) => member.physicalProjectKey)).toEqual([
+        `${remoteEnv}:/home/ben/pangram`,
+      ]);
+    }
+
+    const all = [internal, verify, remoteCopy];
+    const sharedKeys = buildSharedWorkspacePhysicalKeys(all);
+    expect(resolvePhysicalProjectKey(internal, sharedKeys)).toBe(
+      `${environmentId}:/home/ben/pangram::pangram-internal`,
+    );
+    expect(resolvePhysicalProjectKey(verify, sharedKeys)).toBe(
+      `${environmentId}:/home/ben/pangram::pangram-verify`,
+    );
+    expect(resolvePhysicalProjectKey(remoteCopy, sharedKeys)).toBe(
+      `${remoteEnv}:/home/ben/pangram`,
+    );
+    expect(getProjectOrderKey(internal, sharedKeys)).not.toBe(
+      getProjectOrderKey(verify, sharedKeys),
+    );
+    expect(
+      deriveLogicalProjectKeyFromSettings(verify, settings("repository"), { projects: all }),
+    ).toBe(`${environmentId}:/home/ben/pangram::pangram-verify`);
+    expect(resolveGroupDefaultProject(verify, all, settings("repository")).id).toBe(verify.id);
+  });
+
+  it("dedupes repeated entries for the exact same project id using the freshest copy", () => {
+    const stale = makeProject("same-id", "/work/t3code", {
       repositoryIdentity: null,
       updatedAt: "2026-07-01T00:00:00.000Z",
     });
-    const fresh = makeProject("fresh", "/work/t3code/", {
+    const fresh = makeProject("same-id", "/work/t3code/", {
       updatedAt: "2026-07-02T00:00:00.000Z",
     });
 
@@ -520,60 +584,8 @@ describe("buildProjectGroups", () => {
     });
     expect(groups).toHaveLength(1);
     expect(groups[0]?.members).toHaveLength(1);
-    expect(groups[0]?.representative.id).toBe("fresh");
-    expect(groups[0]?.memberProjectRefs).toHaveLength(2);
-  });
-
-  it("uses the freshest winner's repository identity when stale duplicates disagree", () => {
-    const staleIdentity = {
-      ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
-      name: "old-repository",
-      displayName: "Old Repository",
-    };
-    const stale = makeProject("stale", "/work/t3code", {
-      repositoryIdentity: staleIdentity,
-      updatedAt: "2026-07-01T00:00:00.000Z",
-    });
-    const fresh = makeProject("fresh", "/work/t3code/", {
-      updatedAt: "2026-07-02T00:00:00.000Z",
-    });
-    const sibling = makeProject("sibling", "/work/t3code-2");
-
-    const groups = buildProjectGroups({
-      projects: [stale, fresh, sibling],
-      settings: settings("repository"),
-    });
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.members.map((member) => member.project.id)).toEqual(["fresh", "sibling"]);
-  });
-
-  it("uses the freshest identity-bearing duplicate when the winner lacks identity", () => {
-    const staleIdentity = {
-      ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
-      name: "old-repository",
-      displayName: "Old Repository",
-    };
-    const staleIdentified = makeProject("stale-identified", "/work/t3code", {
-      repositoryIdentity: staleIdentity,
-      updatedAt: "2026-07-01T00:00:00.000Z",
-    });
-    const freshIdentified = makeProject("fresh-identified", "/work/t3code/", {
-      updatedAt: "2026-07-02T00:00:00.000Z",
-    });
-    const winner = makeProject("winner", "/work/t3code", {
-      repositoryIdentity: null,
-      updatedAt: "2026-07-03T00:00:00.000Z",
-    });
-    const sibling = makeProject("sibling", "/work/t3code-2");
-
-    const groups = buildProjectGroups({
-      projects: [staleIdentified, freshIdentified, winner, sibling],
-      settings: settings("repository"),
-    });
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.members.map((member) => member.project.id)).toEqual(["winner", "sibling"]);
+    expect(groups[0]?.representative.updatedAt).toBe("2026-07-02T00:00:00.000Z");
+    expect(groups[0]?.memberProjectRefs).toHaveLength(1);
   });
 });
 

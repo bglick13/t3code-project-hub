@@ -9,6 +9,7 @@ import {
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import {
+  buildSharedWorkspacePhysicalKeys,
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -58,11 +59,18 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(environment.environmentId, scratchProject?.id ?? null);
     }
   } else {
-    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings);
+    const sharedWorkspaceKeys = buildSharedWorkspacePhysicalKeys(allProjects);
+    const logicalKey = deriveLogicalProjectKeyFromSettings(activeProject, projectGroupingSettings, {
+      sharedWorkspaceKeys,
+    });
     const seen = new Set<string>();
     for (const p of allProjects) {
       if (seen.has(p.environmentId)) continue;
-      if (deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings) !== logicalKey) continue;
+      if (
+        deriveLogicalProjectKeyFromSettings(p, projectGroupingSettings, { sharedWorkspaceKeys }) !==
+        logicalKey
+      )
+        continue;
       seen.add(p.environmentId);
       pushEnvironment(p.environmentId, p.id);
     }

@@ -6363,5 +6363,9 @@
   "8f473f582b641421": "Arkiverade artefakter ({count})",
   "9e0e71048f2e77ca": "Arkiverad",
   "e9cecf73d5c80d6c": "Inga arkiverade artefakter.",
-  "14dbec4a4cc5e3ac": "Runda {round}"
+  "14dbec4a4cc5e3ac": "Runda {round}",
+  "f1c0f12956946a86": "{title} använder redan den här mappen. Vill du öppna det eller lägga till ett till projekt från samma mapp?",
+  "d6cd09664b83311a": "Öppna befintligt",
+  "91329207861b2d8b": "Lägg till ett till",
+  "796d721389ea170c": "Lägg till ett till projekt"
 }

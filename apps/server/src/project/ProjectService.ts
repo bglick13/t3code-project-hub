@@ -57,6 +57,8 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 export interface ProjectCreateInput extends ProjectCreatePayload {
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
+  /** Internal callers (bootstrap, clone recovery) require exclusive ownership of the workspace root. */
+  readonly requireUniqueWorkspace?: boolean;
 }
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
@@ -416,13 +418,15 @@ export const make = Effect.gen(function* () {
         command = refined.value;
       }
       const workspaceOwner =
-        workspaceRoot === undefined
-          ? undefined
-          : Option.getOrUndefined(
+        command.type === "project.create" &&
+        command.requireUniqueWorkspace === true &&
+        workspaceRoot !== undefined
+          ? Option.getOrUndefined(
               yield* projects
                 .findActiveByWorkspaceRoot(workspaceRoot)
                 .pipe(Effect.mapError(dispatchError)),
-            );
+            )
+          : undefined;
       const now = yield* DateTime.now;
       const eventId = yield* idAllocator.allocate
         .event({ commandId: command.commandId })
@@ -613,6 +617,7 @@ export const make = Effect.gen(function* () {
           workspaceRoot,
           ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
           trackedFolders,
+          ...(input.requireUniqueWorkspace === true ? { requireUniqueWorkspace: true } : {}),
         },
         undefined,
         saveProjectSettings(input.projectId, { scripts: input.scripts }),
@@ -712,7 +717,10 @@ export const make = Effect.gen(function* () {
     function* (input) {
       const existing = yield* getByWorkspaceRoot(input.workspaceRoot);
       if (Option.isSome(existing)) return { project: existing.value, created: false };
-      return { project: yield* create(input), created: true };
+      return {
+        project: yield* create({ ...input, requireUniqueWorkspace: true }),
+        created: true,
+      };
     },
   );
 

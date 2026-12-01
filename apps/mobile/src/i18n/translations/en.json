@@ -6370,5 +6370,9 @@
   "8f473f582b641421": "Archived artifacts ({count})",
   "9e0e71048f2e77ca": "Archived",
   "e9cecf73d5c80d6c": "No archived artifacts.",
-  "14dbec4a4cc5e3ac": "Round {round}"
+  "14dbec4a4cc5e3ac": "Round {round}",
+  "f1c0f12956946a86": "{title} already uses this folder. Open it or add another project from this folder?",
+  "d6cd09664b83311a": "Open existing",
+  "91329207861b2d8b": "Add another",
+  "796d721389ea170c": "Add another project"
 }

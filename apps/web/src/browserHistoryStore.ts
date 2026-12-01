@@ -41,7 +41,7 @@ import {
 } from "./hooks/useSettings";
 import {
   deriveLogicalProjectKeyFromSettings,
-  derivePhysicalProjectKey,
+  resolvePhysicalProjectKey,
   selectProjectGroupingSettings,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -567,8 +567,8 @@ function deriveHistoryProjectKey(
 ): string {
   return (
     buildPhysicalToLogicalProjectKeyMap({ projects, settings, primaryEnvironmentId }).get(
-      derivePhysicalProjectKey(project),
-    ) ?? deriveLogicalProjectKeyFromSettings(project, settings)
+      resolvePhysicalProjectKey(project, projects),
+    ) ?? deriveLogicalProjectKeyFromSettings(project, settings, { projects })
   );
 }
 

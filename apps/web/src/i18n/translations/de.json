@@ -3323,7 +3323,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "auf dem Computer, der diese Seite geöffnet hat"]
+      "c": [
+        " ",
+        "auf dem Computer, der diese Seite geöffnet hat"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3335,7 +3338,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· wer es ausführt, erhält diesen Zugriff"]
+      "c": [
+        " ",
+        "· wer es ausführt, erhält diesen Zugriff"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Genehmige nur eine Anmeldung, die du gerade selbst gestartet hast.",
@@ -14499,5 +14505,14 @@
   "35c24ac135d1307b": "Timer {title} fortsetzen",
   "6b3da3099e86889f": "Ausgelöst",
   "671ef13d4a629883": "Abgebrochen",
-  "14dbec4a4cc5e3ac": "Runde {round}"
+  "14dbec4a4cc5e3ac": "Runde {round}",
+  "843ee61f032287f6": "Vorhandene Projekte",
+  "22d96f7a78e8bf89": "Vorhandenes Projekt öffnen",
+  "7aa8fdc49eeca8d4": "Neuer Projektname",
+  "63b51b61c9ae83c9": "Wird hinzugefügt",
+  "e3f60384a7a1729b": "Hinzufügen ({shortcut})",
+  "b2be70822d55f16a": "Öffnen",
+  "796d721389ea170c": "Weiteres Projekt hinzufügen",
+  "12aba66e9548f4ac": "Teilt {path}",
+  "12e24585b500e366": "Teilt {path} auf {environment}"
 }
