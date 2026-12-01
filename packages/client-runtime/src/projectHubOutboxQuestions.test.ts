@@ -8,15 +8,20 @@ import * as Cause from "effect/Cause";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildOutboxSnapshotSignature,
+  compareOutboxMessagesDesc,
   isCustomOutboxAnswer,
   isLongCoordinatorQuestionBody,
   isLongOutboxBody,
   isProjectHubOutboxFilterTruncated,
+  matchesProjectHubOutboxFilter,
   mergePagedOutboxMessages,
   openOutboxQuestions,
   outboxAnswerStaleCode,
   outboxMessageAnswerRevision,
   outboxQuestionChoices,
+  overlayLocalOutboxUpdates,
+  refreshPagedOutboxWindow,
   resolveProjectHubOutboxCounts,
 } from "./projectHubOutboxQuestions.ts";
 
@@ -272,17 +277,17 @@ describe("outbox exact counts and paged merge helpers", () => {
     expect(isProjectHubOutboxFilterTruncated(boundedSnapshot, "unread")).toBe(true);
     expect(isProjectHubOutboxFilterTruncated(boundedSnapshot, "urgent")).toBe(true);
 
-    // Unread is NOT truncated when all delivered/pending items fit in snapshot.outbox, even if All is truncated.
+    // Unread is NOT truncated when all delivered non-silent items fit in snapshot.outbox, even if pending or All exceed it.
     const onlyAllTruncated = {
       outbox: [
         message({ id: "m1", status: "delivered", level: "attention" }),
         message({ id: "m2", status: "read", level: "attention" }),
       ],
       outboxCounts: {
-        total: 80,
+        total: 82,
         unread: 1,
         urgentUnread: 0,
-        pending: 0,
+        pending: 2,
         delivered: 1,
         read: 79,
         dismissed: 0,
@@ -291,6 +296,24 @@ describe("outbox exact counts and paged merge helpers", () => {
     };
     expect(isProjectHubOutboxFilterTruncated(onlyAllTruncated, "unread")).toBe(false);
     expect(isProjectHubOutboxFilterTruncated(onlyAllTruncated, "all")).toBe(true);
+
+    // Unread filter predicate matches counts.unread: delivered + non-silent only (excludes pending and silent).
+    expect(
+      matchesProjectHubOutboxFilter({ status: "delivered", level: "attention" }, "unread"),
+    ).toBe(true);
+    expect(matchesProjectHubOutboxFilter({ status: "delivered", level: "digest" }, "unread")).toBe(
+      true,
+    );
+    expect(matchesProjectHubOutboxFilter({ status: "delivered", level: "urgent" }, "unread")).toBe(
+      true,
+    );
+    expect(matchesProjectHubOutboxFilter({ status: "delivered", level: "silent" }, "unread")).toBe(
+      false,
+    );
+    expect(matchesProjectHubOutboxFilter({ status: "pending", level: "digest" }, "unread")).toBe(
+      false,
+    );
+    expect(matchesProjectHubOutboxFilter({ status: "pending", level: "digest" }, "all")).toBe(true);
 
     // Older servers without outboxCounts never trigger unexpected paging fetches.
     expect(isProjectHubOutboxFilterTruncated({ outbox: boundedSnapshot.outbox }, "all")).toBe(
@@ -324,6 +347,19 @@ describe("outbox exact counts and paged merge helpers", () => {
     expect(unreadMerged.messages.map((item) => item.id)).toEqual(["m11", "m09"]);
     expect(unreadMerged.addedCount).toBe(1);
     expect(unreadMerged.removedCount).toBe(1);
+    expect(unreadMerged.changed).toBe(true);
+
+    // Persisting the merged result keeps live item m11 visible and ordered even after it ages out of snapshot.outbox!
+    const afterM11AgesOut = mergePagedOutboxMessages({
+      pagedMessages: unreadMerged.messages,
+      snapshotMessages: [
+        message({ id: "m12", status: "delivered", createdAt: "2026-11-29T10:12:00.000Z" }),
+      ],
+      filter: "unread",
+      hasMore: true,
+    });
+    expect(afterM11AgesOut.messages.map((item) => item.id)).toEqual(["m12", "m11", "m09"]);
+    expect(afterM11AgesOut.changed).toBe(true);
 
     const allMerged = mergePagedOutboxMessages({
       pagedMessages: page1,
@@ -336,5 +372,107 @@ describe("outbox exact counts and paged merge helpers", () => {
       ["m10", "read"],
       ["m09", "delivered"],
     ]);
+  });
+
+  it("orders Outbox messages by UTC epoch with binary id DESC tie-breaker across mixed timezone offsets", () => {
+    const offsetOlder = message({
+      id: "m-offset-old",
+      createdAt: "2026-12-01T13:00:00.000+02:00", // 11:00Z
+    });
+    const tiedUpper = message({
+      id: "m-B",
+      createdAt: "2026-12-01T14:00:00.000+02:00", // 12:00Z
+    });
+    const tiedLower = message({
+      id: "m-a",
+      createdAt: "2026-12-01T12:00:00.000Z", // 12:00Z
+    });
+    const newest = message({
+      id: "m-new",
+      createdAt: "2026-12-01T12:30:00.000Z", // 12:30Z
+    });
+
+    const sorted = [offsetOlder, tiedUpper, tiedLower, newest].sort(compareOutboxMessagesDesc);
+    expect(sorted.map((item) => item.id)).toEqual(["m-new", "m-a", "m-B", "m-offset-old"]);
+
+    // Boundary check in mergePagedOutboxMessages also uses UTC epoch: 13:00+02:00 (11:00Z) is OLDER than 12:00Z!
+    const merged = mergePagedOutboxMessages({
+      pagedMessages: [tiedLower],
+      snapshotMessages: [offsetOlder, newest],
+      filter: "unread",
+      hasMore: true,
+    });
+    expect(merged.messages.map((item) => item.id)).toEqual(["m-new", "m-a"]);
+  });
+
+  it("reconciles loaded Outbox windows and preserves newer local confirmed updates", async () => {
+    const m1 = message({ id: "m1", status: "delivered", createdAt: "2026-12-01T12:00:00.000Z" });
+    const m2 = message({ id: "m2", status: "delivered", createdAt: "2026-12-01T11:00:00.000Z" });
+    const m3 = message({ id: "m3", status: "delivered", createdAt: "2026-12-01T10:00:00.000Z" });
+
+    const calls: Array<{ readonly cursor?: string; readonly limit: number }> = [];
+    const refreshed = await refreshPagedOutboxWindow({
+      loadedCount: 2,
+      loadedPages: 2,
+      fetchPage: async (query) => {
+        calls.push(query);
+        if (query.cursor === undefined) {
+          return {
+            _tag: "Success" as const,
+            value: { messages: [m1], nextCursor: "c1", hasMore: true, totalCount: 3 },
+          };
+        }
+        return {
+          _tag: "Success" as const,
+          value: { messages: [m2], nextCursor: "c2", hasMore: true, totalCount: 3 },
+        };
+      },
+      isCancelled: () => false,
+    });
+    expect(refreshed._tag).toBe("Success");
+    if (refreshed._tag === "Success") {
+      expect(refreshed.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
+      expect(refreshed.pagesFetched).toBe(2);
+      expect(refreshed.nextCursor).toBe("c2");
+    }
+    expect(calls).toHaveLength(2);
+
+    // Overlaying a newer local Mark Read removes m1 from Unread even if the server refresh predated it.
+    const overlaid = overlayLocalOutboxUpdates({
+      messages: [m1, m2, m3],
+      localUpdates: [{ ...m1, status: "read", readAt: "2026-12-01T12:05:00.000Z" }],
+      filter: "unread",
+    });
+    expect(overlaid.messages.map((m) => m.id)).toEqual(["m2", "m3"]);
+    expect(overlaid.removedCount).toBe(1);
+
+    // Signature changes when outboxCounts drop even if snapshot.outbox stays identical.
+    const sig1 = buildOutboxSnapshotSignature({
+      outbox: [m1],
+      outboxCounts: {
+        total: 120,
+        unread: 110,
+        urgentUnread: 0,
+        pending: 0,
+        delivered: 110,
+        read: 10,
+        dismissed: 0,
+        suppressed: 0,
+      },
+    });
+    const sig2 = buildOutboxSnapshotSignature({
+      outbox: [m1],
+      outboxCounts: {
+        total: 120,
+        unread: 109,
+        urgentUnread: 0,
+        pending: 0,
+        delivered: 109,
+        read: 11,
+        dismissed: 0,
+        suppressed: 0,
+      },
+    });
+    expect(sig1).not.toBe(sig2);
   });
 });

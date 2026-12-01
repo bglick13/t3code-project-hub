@@ -24,6 +24,7 @@ import {
   mergeScopedBoardPosts,
   parseBoardSearchQuery,
   removeBoardSelectedLabel,
+  resolveBoardScopedPostsLimit,
   sortProjectBoardTasks,
   toggleBoardSelectedLabel,
   tokenizeBoardSearchQuery,
@@ -837,5 +838,23 @@ describe("projectHubBoardSearch", () => {
       "post-invalid",
     ]);
     expect(withScopedHistory.map((p) => p.id)).toEqual(snapshotOnly.map((p) => p.id));
+
+    // Identical timestamps break ties by binary id DESC (matching SQLite ORDER BY id DESC: 'post-a' > 'post-B').
+    const tiedLower = makePost({ id: "post-a", createdAt: "2026-12-01T12:00:00.000Z" });
+    const tiedUpper = makePost({ id: "post-B", createdAt: "2026-12-01T14:00:00.000+02:00" });
+    const tiedSorted = mergeScopedBoardPosts({
+      snapshotPosts: [tiedUpper, tiedLower],
+      scopedPosts: null,
+      channelId: null,
+      taskId: null,
+    });
+    expect(tiedSorted.map((p) => p.id)).toEqual(["post-a", "post-B"]);
+  });
+
+  it("uses 50-item cursor pages on upgraded servers and preserves limit 500 on older servers without pagination fields", () => {
+    expect(resolveBoardScopedPostsLimit({})).toBe(500);
+    expect(resolveBoardScopedPostsLimit({ recentPostsTotalCount: undefined })).toBe(500);
+    expect(resolveBoardScopedPostsLimit({ recentPostsTotalCount: 0 })).toBe(50);
+    expect(resolveBoardScopedPostsLimit({ recentPostsTotalCount: 150 })).toBe(50);
   });
 });

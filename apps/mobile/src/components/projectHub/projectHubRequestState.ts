@@ -2,10 +2,15 @@ import {
   mergeScopedBoardPosts,
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
   PROJECT_HUB_BOARD_PAGE_LIMIT,
+  resolveBoardScopedPostsLimit,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import type { ProjectBoardPost } from "@t3tools/contracts";
 
-export { PROJECT_HUB_BOARD_HISTORY_LIMIT, PROJECT_HUB_BOARD_PAGE_LIMIT };
+export {
+  PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  PROJECT_HUB_BOARD_PAGE_LIMIT,
+  resolveBoardScopedPostsLimit,
+};
 
 /**
  * Determines whether tapping an artifact version chip should trigger a fresh read RPC.
@@ -311,6 +316,107 @@ export function appendScopedBoardHistoryPage(
           : null,
     pagedOlder: true,
     error: null,
+  };
+}
+
+export interface AllBoardPostsHistoryState {
+  readonly scopeKey: string;
+  readonly posts: ReadonlyArray<ProjectBoardPost>;
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+  readonly totalCount: number | null;
+}
+
+/**
+ * Persists seen live `snapshot.recentPosts` into retained Board All history so posts that
+ * arrive after older pages were loaded never disappear when they later age out of the 100-item
+ * bounded snapshot window.
+ */
+export function accumulateLiveBoardPostsIntoAllPosts(
+  prev: AllBoardPostsHistoryState | null,
+  input: {
+    readonly scopeKey: string;
+    readonly snapshotPosts: ReadonlyArray<ProjectBoardPost>;
+    readonly snapshotTotalCount?: number | undefined;
+  },
+): AllBoardPostsHistoryState | null {
+  if (prev === null || prev.scopeKey !== input.scopeKey) return prev;
+  const merged = mergeScopedBoardPosts({
+    snapshotPosts: input.snapshotPosts,
+    scopedPosts: prev.posts,
+    channelId: null,
+    taskId: null,
+  });
+  const prevIds = new Set(prev.posts.map((post) => post.id));
+  let addedCount = 0;
+  for (const post of merged) {
+    if (!prevIds.has(post.id)) {
+      addedCount += 1;
+    }
+  }
+  const nextTotalCount =
+    input.snapshotTotalCount !== undefined
+      ? Math.max(merged.length, input.snapshotTotalCount)
+      : prev.totalCount === null
+        ? null
+        : Math.max(merged.length, prev.totalCount + addedCount);
+  const changed =
+    addedCount > 0 ||
+    merged.length !== prev.posts.length ||
+    merged.some((post, index) => post.id !== prev.posts[index]?.id) ||
+    nextTotalCount !== prev.totalCount;
+  if (!changed) return prev;
+  return {
+    ...prev,
+    posts: merged,
+    totalCount: nextTotalCount,
+  };
+}
+
+/**
+ * Persists seen live `snapshot.recentPosts` matching the active scoped channel/task into retained
+ * scoped history so live posts remain visible even if they later age out of `snapshot.recentPosts`.
+ */
+export function accumulateLiveBoardPostsIntoScopedHistory(
+  prev: ScopedBoardHistoryState | null,
+  input: {
+    readonly scopeKey: string;
+    readonly snapshotPosts: ReadonlyArray<ProjectBoardPost>;
+    readonly channelId: string | null;
+    readonly taskId: string | null;
+    readonly taskSeq?: number | null;
+  },
+): ScopedBoardHistoryState | null {
+  if (prev === null || prev.scopeKey !== input.scopeKey || prev.posts === null) return prev;
+  const prevPosts = prev.posts;
+  const merged = mergeScopedBoardPosts({
+    snapshotPosts: input.snapshotPosts,
+    scopedPosts: prevPosts,
+    channelId: input.channelId,
+    taskId: input.taskId,
+    taskSeq: input.taskSeq ?? null,
+  });
+  const prevIds = new Set(prevPosts.map((post) => post.id));
+  let addedCount = 0;
+  for (const post of merged) {
+    if (!prevIds.has(post.id)) {
+      addedCount += 1;
+    }
+  }
+  const changed =
+    addedCount > 0 ||
+    merged.length !== prevPosts.length ||
+    merged.some((post, index) => post.id !== prevPosts[index]?.id);
+  if (!changed) return prev;
+  return {
+    ...prev,
+    posts: merged,
+    ...(prev.totalCount !== undefined
+      ? {
+          totalCount:
+            prev.totalCount === null ? null : Math.max(merged.length, prev.totalCount + addedCount),
+        }
+      : {}),
   };
 }
 

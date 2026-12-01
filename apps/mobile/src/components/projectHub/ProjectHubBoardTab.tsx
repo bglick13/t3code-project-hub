@@ -67,6 +67,8 @@ import {
 import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
   PROJECT_HUB_BOARD_PAGE_LIMIT,
+  accumulateLiveBoardPostsIntoAllPosts,
+  accumulateLiveBoardPostsIntoScopedHistory,
   appendScopedBoardHistoryPage,
   buildScopedBoardHistoryRequestKey,
   buildScopedBoardHistoryScopeKey,
@@ -74,10 +76,12 @@ import {
   mergeRefreshedScopedBoardHistory,
   resolveBoardHighlightScrollAction,
   resolveBoardPostById,
+  resolveBoardScopedPostsLimit,
   resolveScopedBoardPosts,
   retainScopedBoardHistoryOnScopeChange,
   seedScopedBoardHistoryPosts,
   settleScopedBoardHistoryError,
+  type AllBoardPostsHistoryState,
   type ScopedBoardHistoryState,
 } from "./projectHubRequestState";
 import {
@@ -142,13 +146,7 @@ export function ProjectHubBoardTab(props: {
 
   const [scopedFetchNonce, setScopedFetchNonce] = useState(0);
   const [scopedState, setScopedState] = useState<ScopedBoardHistoryState | null>(null);
-  const [allPostsState, setAllPostsState] = useState<{
-    readonly scopeKey: string;
-    readonly posts: ReadonlyArray<ProjectBoardPost>;
-    readonly nextCursor: string | null;
-    readonly hasMore: boolean;
-    readonly totalCount: number | null;
-  } | null>(null);
+  const [allPostsState, setAllPostsState] = useState<AllBoardPostsHistoryState | null>(null);
   const [loadingOlderPosts, setLoadingOlderPosts] = useState(false);
   const [loadOlderPostsError, setLoadOlderPostsError] = useState<string | null>(null);
   const loadOlderPostsSeqRef = useRef(0);
@@ -247,6 +245,17 @@ export function ProjectHubBoardTab(props: {
     if (loadOlderPostsError !== null) {
       setLoadOlderPostsError(null);
     }
+  } else if (scopedScopeKey !== null) {
+    const accumulatedScoped = accumulateLiveBoardPostsIntoScopedHistory(scopedState, {
+      scopeKey: scopedScopeKey,
+      snapshotPosts: snapshot.recentPosts,
+      channelId: scopedChannelId,
+      taskId: scopedTaskId,
+      taskSeq: scopedTaskSeq,
+    });
+    if (accumulatedScoped !== scopedState) {
+      setScopedState(accumulatedScoped);
+    }
   }
   if (trackedAllPostsScopeKey !== allPostsScopeKey) {
     setTrackedAllPostsScopeKey(allPostsScopeKey);
@@ -259,7 +268,18 @@ export function ProjectHubBoardTab(props: {
     if (loadOlderPostsError !== null) {
       setLoadOlderPostsError(null);
     }
+  } else {
+    const accumulatedAllPosts = accumulateLiveBoardPostsIntoAllPosts(allPostsState, {
+      scopeKey: allPostsScopeKey,
+      snapshotPosts: snapshot.recentPosts,
+      snapshotTotalCount: snapshot.recentPostsTotalCount,
+    });
+    if (accumulatedAllPosts !== allPostsState) {
+      setAllPostsState(accumulatedAllPosts);
+    }
   }
+
+  const scopedPostsLimit = resolveBoardScopedPostsLimit(snapshot);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidates in-flight Load older board post requests on scope change or unmount.
   useEffect(() => {
@@ -286,7 +306,7 @@ export function ProjectHubBoardTab(props: {
             projectId,
             ...(scopedTaskId !== null ? { taskId: scopedTaskId } : {}),
             ...(scopedChannelId !== null ? { channelId: scopedChannelId } : {}),
-            limit: PROJECT_HUB_BOARD_PAGE_LIMIT,
+            limit: scopedPostsLimit,
           },
         },
         { reportFailure: false },
@@ -331,6 +351,7 @@ export function ProjectHubBoardTab(props: {
     scopedTaskId,
     scopedTaskSeq,
     scopedScopeKey,
+    scopedPostsLimit,
     activeHistoryRequestKey,
   ]);
 

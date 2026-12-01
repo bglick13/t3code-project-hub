@@ -780,7 +780,8 @@ it("yields / to open dialogs, ignores Escape during IME composition, keeps 30+ l
   await expect.element(searchInput).toHaveValue("archive");
   await expect.element(searchInput).toHaveFocus();
 
-  // 4. Switching to Posts and selecting #general fetches scoped channel history (bounded page limit 50).
+  // 4. Switching to Posts and selecting #general on an older server (no recentPostsTotalCount)
+  // preserves limit: 500 so older hosts do not lose visible channel history.
   await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
   await userEvent.click(screen.getByRole("button", { name: "general" }));
   await vi.waitFor(() => {
@@ -788,7 +789,7 @@ it("yields / to open dialogs, ignores Escape during IME composition, keeps 30+ l
       {
         projectId: PROJECT_ID,
         channelId: "chan-general",
-        limit: 50,
+        limit: 500,
       },
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
@@ -1617,11 +1618,19 @@ it("shows partial count indicators and paginates older posts in task detail, cha
     { container },
   );
 
-  // 1. Task detail shows partial indicator "Showing 1 of 2" and loads page 2 on "Load older".
+  // 1. Task detail shows partial indicator "Showing 1 of 2", fetches with bounded limit 50 on upgraded servers, and loads page 2 on "Load older".
   await userEvent.click(screen.getByRole("button", { name: /Details/ }));
   await vi.waitFor(() => {
     expect(screen.container.textContent).toContain("Showing 1 of 2");
   });
+  expect(mockScopedBoardListPosts).toHaveBeenCalledWith(
+    {
+      projectId: PROJECT_ID,
+      taskId: focusedTaskId,
+      limit: 50,
+    },
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
   await userEvent.click(screen.getByRole("button", { name: "Load older" }));
   await vi.waitFor(() => {
     expect(screen.container.querySelector('[data-board-post-id="task-post-old"]')).not.toBeNull();

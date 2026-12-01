@@ -1094,3 +1094,192 @@ it("displays exact server unread counts beyond snapshot caps and paginates older
   await userEvent.click(page.getByRole("button", { name: "Load older" }));
   await expect.element(page.getByText("Older Read Digest")).toBeVisible();
 });
+
+it("reconciles older paged Outbox alerts on remote cross-device reads and retains live alerts after snapshot rollover", async () => {
+  const newestAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-newest",
+    projectId: PROJECT_ID,
+    level: "attention",
+    title: "Newest Snapshot Alert",
+    body: "Inside bounded snapshot.",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    createdAt: "2026-12-01T12:00:00.000Z",
+    deliveredAt: "2026-12-01T12:00:00.000Z",
+    readAt: null,
+  };
+  const olderPagedAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-older-remote-read",
+    projectId: PROJECT_ID,
+    level: "attention",
+    title: "Older Paged Alert Marked Read Remotely",
+    body: "Outside bounded snapshot windows.",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    createdAt: "2026-11-20T10:00:00.000Z",
+    deliveredAt: "2026-11-20T10:00:00.000Z",
+    readAt: null,
+  };
+  const liveMidAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-live-mid",
+    projectId: PROJECT_ID,
+    level: "attention",
+    title: "Live Alert That Ages Out",
+    body: "Arrives live then ages out of bounded snapshot.",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    createdAt: "2026-12-01T13:00:00.000Z",
+    deliveredAt: "2026-12-01T13:00:00.000Z",
+    readAt: null,
+  };
+  const brandNewAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-brand-new",
+    projectId: PROJECT_ID,
+    level: "attention",
+    title: "Brand New Post-Rollover Alert",
+    body: "Pushes liveMidAlert out of snapshot.outbox.",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    createdAt: "2026-12-01T14:00:00.000Z",
+    deliveredAt: "2026-12-01T14:00:00.000Z",
+    readAt: null,
+  };
+
+  let serverState: "initial" | "older_marked_read" | "rolled_over" = "initial";
+  listOutboxMock.mockReset();
+  listOutboxMock.mockImplementation(async ({ input }) => {
+    if (serverState === "initial") {
+      if (input.cursor === undefined) {
+        return {
+          _tag: "Success",
+          value: {
+            messages: [newestAlert],
+            nextCursor: "cur-1",
+            hasMore: true,
+            totalCount: 120,
+            unreadCount: 120,
+            urgentUnreadCount: 0,
+          },
+        };
+      }
+      return {
+        _tag: "Success",
+        value: {
+          messages: [olderPagedAlert],
+          nextCursor: "cur-2",
+          hasMore: true,
+          totalCount: 120,
+          unreadCount: 120,
+          urgentUnreadCount: 0,
+        },
+      };
+    }
+    if (serverState === "older_marked_read") {
+      // Remote device marked olderPagedAlert read: server no longer returns it in unreadOnly!
+      return {
+        _tag: "Success",
+        value: {
+          messages: [newestAlert],
+          nextCursor: "cur-after-read",
+          hasMore: true,
+          totalCount: 119,
+          unreadCount: 119,
+          urgentUnreadCount: 0,
+        },
+      };
+    }
+    // Simulate a transient refresh error during rollover to prove client-side live accumulation
+    // itself preserves liveMidAlert even without waiting on a refresh!
+    return {
+      _tag: "Failure",
+      cause: new Error("offline"),
+    };
+  });
+
+  const makeOutboxSnapshot = (
+    outbox: ProjectHubSnapshot["outbox"],
+    unread: number,
+    read: number,
+  ): ProjectHubSnapshot => ({
+    ...makeSnapshot(true),
+    outbox,
+    outboxCounts: {
+      total: unread + read,
+      unread,
+      urgentUnread: 0,
+      pending: 0,
+      delivered: unread,
+      read,
+      dismissed: 0,
+      suppressed: 0,
+    },
+  });
+
+  await using screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([newestAlert], 120, 10)}
+      catchUpBrief={null}
+    />,
+  );
+
+  // 1. Load older page containing olderPagedAlert (which is outside snapshot.outbox).
+  await expect.element(page.getByText("Newest Snapshot Alert")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Load older" }));
+  await expect.element(page.getByText("Older Paged Alert Marked Read Remotely")).toBeVisible();
+
+  // 2. Remote device marks olderPagedAlert read -> outboxCounts.unread drops 120 -> 119 while
+  // snapshot.outbox still only contains newestAlert. Reconciliation drops olderPagedAlert from Unread!
+  serverState = "older_marked_read";
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([newestAlert], 119, 11)}
+      catchUpBrief={null}
+    />,
+  );
+  await expect.element(page.getByText("119 unread")).toBeVisible();
+  await expect
+    .element(page.getByText("Older Paged Alert Marked Read Remotely"))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText("Newest Snapshot Alert")).toBeVisible();
+
+  // 3. Live alert arrives in snapshot, then ages out of snapshot.outbox when a newer alert rolls in.
+  // Live accumulation keeps liveMidAlert visible and ordered between brandNewAlert and newestAlert!
+  serverState = "rolled_over";
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([liveMidAlert, newestAlert], 120, 11)}
+      catchUpBrief={null}
+    />,
+  );
+  await expect.element(page.getByText("Live Alert That Ages Out")).toBeVisible();
+
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([brandNewAlert], 225, 11)}
+      catchUpBrief={null}
+    />,
+  );
+  await expect.element(page.getByText("Brand New Post-Rollover Alert")).toBeVisible();
+  await expect.element(page.getByText("Live Alert That Ages Out")).toBeVisible();
+  await expect.element(page.getByText("Newest Snapshot Alert")).toBeVisible();
+});

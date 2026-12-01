@@ -1,10 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  buildOutboxSnapshotSignature,
+  compareOutboxMessagesDesc,
   isLongOutboxBody,
   isProjectHubOutboxFilterTruncated,
   matchesProjectHubOutboxFilter,
   mergePagedOutboxMessages,
+  overlayLocalOutboxUpdates,
   PROJECT_HUB_OUTBOX_PAGE_LIMIT,
+  refreshPagedOutboxWindow,
   resolveProjectHubOutboxCounts,
   type ProjectHubOutboxFilter,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
@@ -167,6 +171,8 @@ export function ProjectHubOverviewTab(props: {
   const [pagedOutbox, setPagedOutbox] = useState<{
     readonly scopeKey: string;
     readonly requestKey: string;
+    readonly syncedSnapshotSignature: string;
+    readonly loadedPages: number;
     readonly messages: ReadonlyArray<ProjectOutboxMessage> | null;
     readonly nextCursor: string | null;
     readonly hasMore: boolean;
@@ -176,8 +182,14 @@ export function ProjectHubOverviewTab(props: {
   const [loadingOlderOutbox, setLoadingOlderOutbox] = useState(false);
   const [loadOlderOutboxError, setLoadOlderOutboxError] = useState<string | null>(null);
   const loadOlderOutboxSeqRef = useRef(0);
+  const reconcileOutboxSeqRef = useRef(0);
+  const outboxMutationSeqRef = useRef(0);
+  const localOutboxUpdatesRef = useRef(
+    new Map<string, { readonly message: ProjectOutboxMessage; readonly seq: number }>(),
+  );
   const activeOutboxScopeRef = useRef<string>("");
   const fetchedOutboxRequestKeyRef = useRef<string | null>(null);
+  const reconciledOutboxKeyRef = useRef<string | null>(null);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
@@ -316,14 +328,20 @@ export function ProjectHubOverviewTab(props: {
     matchesProjectHubOutboxFilter(item, outboxFilter),
   );
   const outboxScopeKey = JSON.stringify([environmentId, projectId, outboxFilter]);
+  const outboxSnapshotSignature = buildOutboxSnapshotSignature(snapshot);
+  const outboxSnapshotSignatureRef = useRef(outboxSnapshotSignature);
   const outboxNeedsPagedHistory = isProjectHubOutboxFilterTruncated(snapshot, outboxFilter);
   const activeOutboxRequestKey = outboxNeedsPagedHistory
     ? JSON.stringify([outboxScopeKey, outboxHistoryRetryNonce])
     : null;
 
   const [trackedOutboxScopeKey, setTrackedOutboxScopeKey] = useState(outboxScopeKey);
+  let matchingPagedOutbox =
+    pagedOutbox !== null && pagedOutbox.scopeKey === outboxScopeKey ? pagedOutbox : null;
+  let mergedPagedOutbox: ReturnType<typeof mergePagedOutboxMessages> | null = null;
   if (trackedOutboxScopeKey !== outboxScopeKey) {
     setTrackedOutboxScopeKey(outboxScopeKey);
+    matchingPagedOutbox = null;
     if (pagedOutbox !== null) {
       setPagedOutbox(null);
     }
@@ -333,13 +351,51 @@ export function ProjectHubOverviewTab(props: {
     if (loadOlderOutboxError !== null) {
       setLoadOlderOutboxError(null);
     }
+  } else if (activeOutboxRequestKey === null && matchingPagedOutbox !== null) {
+    matchingPagedOutbox = null;
+    setPagedOutbox(null);
+    if (loadingOlderOutbox) {
+      setLoadingOlderOutbox(false);
+    }
+    if (loadOlderOutboxError !== null) {
+      setLoadOlderOutboxError(null);
+    }
+  } else if (matchingPagedOutbox !== null && matchingPagedOutbox.messages !== null) {
+    const merged = mergePagedOutboxMessages({
+      pagedMessages: matchingPagedOutbox.messages,
+      snapshotMessages: snapshot.outbox,
+      filter: outboxFilter,
+      hasMore: matchingPagedOutbox.hasMore,
+    });
+    mergedPagedOutbox = merged;
+    if (merged.changed) {
+      setPagedOutbox({
+        ...matchingPagedOutbox,
+        messages: merged.messages,
+        totalCount:
+          matchingPagedOutbox.totalCount === null
+            ? null
+            : Math.max(
+                merged.messages.length,
+                matchingPagedOutbox.totalCount + merged.addedCount - merged.removedCount,
+              ),
+      });
+    }
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidates in-flight Load older Outbox requests on scope change or unmount.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tracks the latest Outbox snapshot signature for in-flight initial page fetches without cancelling them.
+  useEffect(() => {
+    outboxSnapshotSignatureRef.current = outboxSnapshotSignature;
+  }, [outboxSnapshotSignature]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidates in-flight Outbox pagination/reconciliation requests on scope change or unmount.
   useEffect(() => {
     activeOutboxScopeRef.current = outboxScopeKey;
+    localOutboxUpdatesRef.current.clear();
+    reconciledOutboxKeyRef.current = null;
     return () => {
       loadOlderOutboxSeqRef.current += 1;
+      reconcileOutboxSeqRef.current += 1;
     };
   }, [outboxScopeKey]);
 
@@ -355,6 +411,8 @@ export function ProjectHubOverviewTab(props: {
     let settled = false;
     const scopeKey = outboxScopeKey;
     const requestKey = activeOutboxRequestKey;
+    const snapshotSigAtStart = outboxSnapshotSignatureRef.current;
+    const mutationSeqAtStart = outboxMutationSeqRef.current;
 
     void (async () => {
       const result = await listOutbox({
@@ -368,19 +426,39 @@ export function ProjectHubOverviewTab(props: {
       if (cancelled) return;
       settled = true;
       if (result._tag === "Success") {
+        const newerLocalUpdates: Array<ProjectOutboxMessage> = [];
+        for (const [id, entry] of localOutboxUpdatesRef.current) {
+          if (entry.seq > mutationSeqAtStart) {
+            newerLocalUpdates.push(entry.message);
+          } else {
+            localOutboxUpdatesRef.current.delete(id);
+          }
+        }
+        const overlaid = overlayLocalOutboxUpdates({
+          messages: result.value.messages,
+          localUpdates: newerLocalUpdates,
+          filter: outboxFilter,
+        });
         setPagedOutbox({
           scopeKey,
           requestKey,
-          messages: result.value.messages,
+          syncedSnapshotSignature: snapshotSigAtStart,
+          loadedPages: 1,
+          messages: overlaid.messages,
           nextCursor: result.value.nextCursor,
           hasMore: result.value.hasMore,
-          totalCount: result.value.totalCount,
+          totalCount: Math.max(
+            overlaid.messages.length,
+            result.value.totalCount - overlaid.removedCount,
+          ),
           error: null,
         });
       } else {
         setPagedOutbox({
           scopeKey,
           requestKey,
+          syncedSnapshotSignature: snapshotSigAtStart,
+          loadedPages: 0,
           messages: null,
           nextCursor: null,
           hasMore: false,
@@ -398,17 +476,123 @@ export function ProjectHubOverviewTab(props: {
     };
   }, [listOutbox, environmentId, projectId, outboxFilter, outboxScopeKey, activeOutboxRequestKey]);
 
-  const matchingPagedOutbox =
-    pagedOutbox !== null && pagedOutbox.scopeKey === outboxScopeKey ? pagedOutbox : null;
-  const mergedPagedOutbox =
-    matchingPagedOutbox !== null && matchingPagedOutbox.messages !== null
-      ? mergePagedOutboxMessages({
-          pagedMessages: matchingPagedOutbox.messages,
-          snapshotMessages: snapshot.outbox,
+  const outboxLoadedCount = mergedPagedOutbox?.messages.length ?? 0;
+  const outboxLoadedPages = matchingPagedOutbox?.loadedPages ?? 1;
+  const needsOutboxReconcile =
+    activeOutboxRequestKey !== null &&
+    matchingPagedOutbox !== null &&
+    matchingPagedOutbox.requestKey === activeOutboxRequestKey &&
+    matchingPagedOutbox.messages !== null &&
+    matchingPagedOutbox.syncedSnapshotSignature !== outboxSnapshotSignature &&
+    !loadingOlderOutbox;
+  const activeOutboxReconcileKey = needsOutboxReconcile
+    ? JSON.stringify([activeOutboxRequestKey, outboxSnapshotSignature])
+    : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconciles loaded paged Outbox rows with the server whenever Outbox snapshot counts/rows change so cross-device updates outside the bounded snapshot window never stay stale.
+  useEffect(() => {
+    if (activeOutboxReconcileKey === null || activeOutboxRequestKey === null) {
+      return;
+    }
+    if (reconciledOutboxKeyRef.current === activeOutboxReconcileKey) return;
+    reconciledOutboxKeyRef.current = activeOutboxReconcileKey;
+    const seq = reconcileOutboxSeqRef.current + 1;
+    reconcileOutboxSeqRef.current = seq;
+    let cancelled = false;
+    let settled = false;
+    const scopeKey = outboxScopeKey;
+    const requestKey = activeOutboxRequestKey;
+    const targetSnapshotSignature = outboxSnapshotSignature;
+    const reconcileKey = activeOutboxReconcileKey;
+    const mutationSeqAtStart = outboxMutationSeqRef.current;
+
+    void (async () => {
+      const refreshed = await refreshPagedOutboxWindow({
+        loadedCount: outboxLoadedCount,
+        loadedPages: outboxLoadedPages,
+        fetchPage: ({ cursor, limit }) =>
+          listOutbox({
+            environmentId,
+            input: {
+              projectId,
+              ...(outboxFilter === "unread" ? { unreadOnly: true } : {}),
+              ...(cursor !== undefined ? { cursor } : {}),
+              limit,
+            },
+          }),
+        isCancelled: () =>
+          cancelled ||
+          reconcileOutboxSeqRef.current !== seq ||
+          activeOutboxScopeRef.current !== scopeKey,
+      });
+      if (
+        refreshed._tag === "Cancelled" ||
+        cancelled ||
+        reconcileOutboxSeqRef.current !== seq ||
+        activeOutboxScopeRef.current !== scopeKey
+      ) {
+        return;
+      }
+      settled = true;
+      if (refreshed._tag === "Success") {
+        const newerLocalUpdates: Array<ProjectOutboxMessage> = [];
+        for (const [id, entry] of localOutboxUpdatesRef.current) {
+          if (entry.seq > mutationSeqAtStart) {
+            newerLocalUpdates.push(entry.message);
+          } else {
+            localOutboxUpdatesRef.current.delete(id);
+          }
+        }
+        const overlaid = overlayLocalOutboxUpdates({
+          messages: refreshed.messages,
+          localUpdates: newerLocalUpdates,
           filter: outboxFilter,
-          hasMore: matchingPagedOutbox.hasMore,
-        })
-      : null;
+        });
+        setPagedOutbox((prev) => {
+          if (prev === null || prev.scopeKey !== scopeKey || prev.requestKey !== requestKey) {
+            return prev;
+          }
+          return {
+            ...prev,
+            syncedSnapshotSignature: targetSnapshotSignature,
+            loadedPages: Math.max(1, refreshed.pagesFetched),
+            messages: overlaid.messages,
+            nextCursor: refreshed.nextCursor,
+            hasMore: refreshed.hasMore,
+            totalCount: Math.max(
+              overlaid.messages.length,
+              refreshed.totalCount - overlaid.removedCount,
+            ),
+            error: null,
+          };
+        });
+      } else {
+        setPagedOutbox((prev) =>
+          prev === null || prev.scopeKey !== scopeKey || prev.requestKey !== requestKey
+            ? prev
+            : { ...prev, syncedSnapshotSignature: targetSnapshotSignature },
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (!settled && reconciledOutboxKeyRef.current === reconcileKey) {
+        reconciledOutboxKeyRef.current = null;
+      }
+    };
+  }, [
+    listOutbox,
+    environmentId,
+    projectId,
+    outboxFilter,
+    outboxScopeKey,
+    activeOutboxRequestKey,
+    outboxSnapshotSignature,
+    activeOutboxReconcileKey,
+    outboxLoadedCount,
+    outboxLoadedPages,
+  ]);
 
   const visibleOutbox =
     mergedPagedOutbox !== null ? mergedPagedOutbox.messages : snapshotFilteredOutbox;
@@ -428,7 +612,7 @@ export function ProjectHubOverviewTab(props: {
         ? Math.max(visibleOutbox.length, matchingPagedOutbox.totalCount)
         : visibleOutbox.length
     : snapshot.outboxCounts !== undefined
-      ? Math.max(visibleOutbox.length, outboxCounts.delivered + outboxCounts.pending)
+      ? Math.max(visibleOutbox.length, outboxCounts.unread)
       : matchingPagedOutbox?.totalCount != null
         ? Math.max(visibleOutbox.length, matchingPagedOutbox.totalCount)
         : visibleOutbox.length;
@@ -621,6 +805,11 @@ export function ProjectHubOverviewTab(props: {
   };
 
   const applyOutboxMessageUpdate = (updated: ProjectOutboxMessage) => {
+    outboxMutationSeqRef.current += 1;
+    localOutboxUpdatesRef.current.set(updated.id, {
+      message: updated,
+      seq: outboxMutationSeqRef.current,
+    });
     setPagedOutbox((prev) => {
       if (prev === null || prev.scopeKey !== outboxScopeKey || prev.messages === null) return prev;
       const nextMessages = matchesProjectHubOutboxFilter(updated, outboxFilter)
@@ -642,6 +831,8 @@ export function ProjectHubOverviewTab(props: {
     if (outboxNextCursor === null || loadingOlderOutbox) return;
     const seq = loadOlderOutboxSeqRef.current + 1;
     loadOlderOutboxSeqRef.current = seq;
+    reconcileOutboxSeqRef.current += 1;
+    reconciledOutboxKeyRef.current = null;
     const targetScopeKey = outboxScopeKey;
     const targetFilter = outboxFilter;
 
@@ -673,12 +864,10 @@ export function ProjectHubOverviewTab(props: {
           byId.set(item.id, item);
         }
       }
-      const nextMessages = [...byId.values()].sort((left, right) => {
-        const timeDiff = right.createdAt.localeCompare(left.createdAt);
-        return timeDiff !== 0 ? timeDiff : right.id.localeCompare(left.id);
-      });
+      const nextMessages = [...byId.values()].sort(compareOutboxMessagesDesc);
       return {
         ...prev,
+        loadedPages: prev.loadedPages + 1,
         messages: nextMessages,
         nextCursor: result.value.nextCursor,
         hasMore: result.value.hasMore,
@@ -1670,6 +1859,7 @@ export function ProjectHubOverviewTab(props: {
                     environmentId={environmentId}
                     message={item}
                     supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                    onAnswered={applyOutboxMessageUpdate}
                   />
 
                   <View className="flex-row flex-wrap items-center gap-2 pt-1">
@@ -1842,6 +2032,7 @@ export function ProjectHubOverviewTab(props: {
               environmentId={environmentId}
               message={readingOutboxMessage}
               supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+              onAnswered={applyOutboxMessageUpdate}
             />
 
             <View className="flex-row flex-wrap items-center gap-2 pt-2">

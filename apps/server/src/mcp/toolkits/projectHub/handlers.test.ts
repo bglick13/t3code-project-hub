@@ -26,6 +26,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -2422,6 +2423,7 @@ it.effect(
           kind: "question",
           body: "First pre-claim user question",
         });
+        yield* TestClock.adjust("1 second");
         yield* hub.board.post({
           projectId,
           taskId: task.id,
@@ -2430,6 +2432,7 @@ it.effect(
           kind: "note",
           body: "Second pre-claim user note",
         });
+        yield* TestClock.adjust("1 second");
 
         // Explicit channelName with taskId over MCP lands in #reviews.
         const [reviewPostRes] = yield* toolkit

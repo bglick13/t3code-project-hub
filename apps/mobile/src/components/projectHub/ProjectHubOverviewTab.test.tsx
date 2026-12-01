@@ -517,3 +517,164 @@ it("displays exact unread counts beyond snapshot caps and paginates older Outbox
     vi.unstubAllGlobals();
   }
 });
+
+it("reconciles older paged Outbox alerts on remote cross-device reads and retains live alerts after snapshot rollover on Mobile", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  listOutboxSpy.mockReset();
+
+  const base = makeSnapshot("Initial snapshot body");
+  const newestItem: ProjectHubSnapshot["outbox"][number] = {
+    ...base.outbox[0]!,
+    title: "Newest mobile snapshot alert",
+    body: "Body for newest snapshot item",
+  };
+  const olderPagedItem: ProjectHubSnapshot["outbox"][number] = {
+    ...newestItem,
+    id: "mob-older-remote-read",
+    title: "Older Mobile Alert Marked Read Remotely",
+    body: "Body for older remote read item",
+    createdAt: "2026-11-20T03:00:00.000Z",
+    deliveredAt: "2026-11-20T03:00:00.000Z",
+  };
+  const liveMidItem: ProjectHubSnapshot["outbox"][number] = {
+    ...newestItem,
+    id: "mob-live-mid",
+    title: "Mobile Live Alert That Ages Out",
+    body: "Body for live mid item",
+    createdAt: "2026-12-01T05:00:00.000Z",
+    deliveredAt: "2026-12-01T05:00:00.000Z",
+  };
+  const postRolloverItem: ProjectHubSnapshot["outbox"][number] = {
+    ...newestItem,
+    id: "mob-post-rollover",
+    title: "Mobile Brand New Post-Rollover Alert",
+    body: "Body for post rollover item",
+    createdAt: "2026-12-01T06:00:00.000Z",
+    deliveredAt: "2026-12-01T06:00:00.000Z",
+  };
+
+  let serverState: "initial" | "older_marked_read" | "rolled_over" = "initial";
+  listOutboxSpy.mockImplementation(
+    async (payload: { readonly input: { readonly cursor?: string } }) => {
+      if (serverState === "initial") {
+        if (payload.input.cursor === undefined) {
+          return {
+            _tag: "Success",
+            value: {
+              messages: [newestItem],
+              nextCursor: "mob-cur-1",
+              hasMore: true,
+              totalCount: 114,
+              unreadCount: 114,
+              urgentUnreadCount: 0,
+            },
+          };
+        }
+        return {
+          _tag: "Success",
+          value: {
+            messages: [olderPagedItem],
+            nextCursor: "mob-cur-2",
+            hasMore: true,
+            totalCount: 114,
+            unreadCount: 114,
+            urgentUnreadCount: 0,
+          },
+        };
+      }
+      if (serverState === "older_marked_read") {
+        return {
+          _tag: "Success",
+          value: {
+            messages: [newestItem],
+            nextCursor: "mob-cur-after-read",
+            hasMore: true,
+            totalCount: 113,
+            unreadCount: 113,
+            urgentUnreadCount: 0,
+          },
+        };
+      }
+      return {
+        _tag: "Failure",
+        cause: new Error("offline"),
+      };
+    },
+  );
+
+  const makeSnap = (
+    outbox: ProjectHubSnapshot["outbox"],
+    unread: number,
+    read: number,
+  ): ProjectHubSnapshot => ({
+    ...base,
+    outbox,
+    outboxCounts: {
+      total: unread + read,
+      unread,
+      urgentUnread: 0,
+      pending: 0,
+      delivered: unread,
+      read,
+      dismissed: 0,
+      suppressed: 0,
+    },
+  });
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const renderWith = async (snap: ProjectHubSnapshot) => {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snap}
+          activeWorkerCount={1}
+          onJumpToCoordinator={() => {}}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+  };
+
+  try {
+    await renderWith(makeSnap([newestItem], 114, 20));
+    const loadOlder = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Load older",
+    );
+    expect(loadOlder).toBeDefined();
+    await act(async () => {
+      loadOlder!.click();
+    });
+    expect(container.textContent).toContain("Older Mobile Alert Marked Read Remotely");
+
+    // Remote cross-device read drops unread 114 -> 113 while olderPagedItem is outside snapshot.outbox.
+    serverState = "older_marked_read";
+    await renderWith(makeSnap([newestItem], 113, 21));
+    expect(container.textContent).toContain("113");
+    expect(container.textContent).not.toContain("Older Mobile Alert Marked Read Remotely");
+    expect(container.textContent).toContain("Newest mobile snapshot alert");
+
+    // Live item arrives, then ages out of snapshot.outbox -> stays visible & ordered.
+    serverState = "rolled_over";
+    await renderWith(makeSnap([liveMidItem, newestItem], 114, 21));
+    expect(container.textContent).toContain("Mobile Live Alert That Ages Out");
+
+    await renderWith(makeSnap([postRolloverItem], 220, 21));
+    const text = container.textContent ?? "";
+    expect(text).toContain("Mobile Brand New Post-Rollover Alert");
+    expect(text).toContain("Mobile Live Alert That Ages Out");
+    expect(text).toContain("Newest mobile snapshot alert");
+    expect(text.indexOf("Mobile Brand New Post-Rollover Alert")).toBeLessThan(
+      text.indexOf("Mobile Live Alert That Ages Out"),
+    );
+    expect(text.indexOf("Mobile Live Alert That Ages Out")).toBeLessThan(
+      text.indexOf("Newest mobile snapshot alert"),
+    );
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

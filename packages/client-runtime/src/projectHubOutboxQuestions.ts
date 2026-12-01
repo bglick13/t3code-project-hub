@@ -90,6 +90,29 @@ export function outboxQuestionChoices(
   }));
 }
 
+function parseTimestampMs(iso: string): number | null {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Chronological UTC epoch descending with binary `id DESC` tie-breaker, matching server SQL. */
+export function compareOutboxMessagesDesc(
+  left: Pick<ProjectOutboxMessage, "createdAt" | "id">,
+  right: Pick<ProjectOutboxMessage, "createdAt" | "id">,
+): number {
+  const leftMs = parseTimestampMs(left.createdAt);
+  const rightMs = parseTimestampMs(right.createdAt);
+  if (leftMs !== null && rightMs !== null) {
+    if (leftMs !== rightMs) return rightMs - leftMs;
+  } else if (leftMs !== null) {
+    return -1;
+  } else if (rightMs !== null) {
+    return 1;
+  }
+  if (left.id === right.id) return 0;
+  return right.id > left.id ? 1 : -1;
+}
+
 /** Questions still waiting on the user, plus any with an active draft being edited, newest first. */
 export function openOutboxQuestions(
   outbox: ReadonlyArray<ProjectOutboxMessage>,
@@ -104,10 +127,12 @@ export function openOutboxQuestions(
           message.status !== "suppressed") ||
           retainedMessageIds?.has(message.id) === true),
     )
-    .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    .sort(compareOutboxMessagesDesc);
 }
 
 export const PROJECT_HUB_OUTBOX_PAGE_LIMIT = 50;
+const PROJECT_HUB_OUTBOX_MAX_PAGE_LIMIT = 200;
+const MAX_OUTBOX_REFRESH_PAGES = 20;
 
 export type ProjectHubOutboxFilter = "unread" | "urgent" | "all";
 
@@ -123,7 +148,7 @@ export function matchesProjectHubOutboxFilter(
       message.status !== "dismissed"
     );
   }
-  return message.status === "delivered" || message.status === "pending";
+  return message.status === "delivered" && message.level !== "silent";
 }
 
 /** Resolves authoritative server outbox counts, falling back to `snapshot.outbox` on older hosts. */
@@ -189,9 +214,48 @@ export function isProjectHubOutboxFilterTruncated(
     const snapshotUnread = snapshot.outbox.filter((item) =>
       matchesProjectHubOutboxFilter(item, "unread"),
     ).length;
-    return snapshot.outboxCounts.delivered + snapshot.outboxCounts.pending > snapshotUnread;
+    return snapshot.outboxCounts.unread > snapshotUnread;
   }
   return snapshot.outboxCounts.total > snapshot.outbox.length;
+}
+
+/** Deterministic fingerprint of Outbox counts and snapshot rows to trigger reconciliation only on Outbox changes. */
+export function buildOutboxSnapshotSignature(
+  snapshot: Pick<ProjectHubSnapshot, "outbox" | "outboxCounts">,
+): string {
+  const counts = snapshot.outboxCounts;
+  const countsPart =
+    counts === undefined
+      ? "none"
+      : `${counts.total}:${counts.unread}:${counts.urgentUnread}:${counts.pending}:${counts.delivered}:${counts.read}:${counts.dismissed}:${counts.suppressed}`;
+  const itemsPart = snapshot.outbox
+    .map(
+      (item) =>
+        `${item.id}|${item.status}|${item.level}|${item.readAt ?? ""}|${item.deliveredAt ?? ""}|${item.answerRevision ?? ""}|${item.answer?.optionId ?? ""}|${item.answer?.answeredAt ?? ""}`,
+    )
+    .join(";");
+  return `${countsPart}#${itemsPart}`;
+}
+
+function outboxMessagesShallowEqual(
+  left: ProjectOutboxMessage,
+  right: ProjectOutboxMessage,
+): boolean {
+  if (left === right) return true;
+  return (
+    left.id === right.id &&
+    left.status === right.status &&
+    left.level === right.level &&
+    left.title === right.title &&
+    left.body === right.body &&
+    left.createdAt === right.createdAt &&
+    left.deliveredAt === right.deliveredAt &&
+    left.readAt === right.readAt &&
+    left.answerRevision === right.answerRevision &&
+    left.answer?.optionId === right.answer?.optionId &&
+    left.answer?.label === right.answer?.label &&
+    left.answer?.answeredAt === right.answer?.answeredAt
+  );
 }
 
 /**
@@ -207,15 +271,16 @@ export function mergePagedOutboxMessages(input: {
   readonly messages: ReadonlyArray<ProjectOutboxMessage>;
   readonly addedCount: number;
   readonly removedCount: number;
+  readonly changed: boolean;
 } {
   const snapshotById = new Map(input.snapshotMessages.map((item) => [item.id, item]));
   const byId = new Map<string, ProjectOutboxMessage>();
   let removedCount = 0;
-  let oldestLoadedCreatedAt: string | null = null;
+  let oldestLoaded: ProjectOutboxMessage | null = null;
 
   for (const item of input.pagedMessages) {
-    if (oldestLoadedCreatedAt === null || item.createdAt < oldestLoadedCreatedAt) {
-      oldestLoadedCreatedAt = item.createdAt;
+    if (oldestLoaded === null || compareOutboxMessagesDesc(item, oldestLoaded) > 0) {
+      oldestLoaded = item;
     }
     const latest = snapshotById.get(item.id) ?? item;
     if (matchesProjectHubOutboxFilter(latest, input.filter)) {
@@ -231,8 +296,8 @@ export function mergePagedOutboxMessages(input: {
     if (!matchesProjectHubOutboxFilter(snapItem, input.filter)) continue;
     if (
       input.hasMore &&
-      oldestLoadedCreatedAt !== null &&
-      snapItem.createdAt < oldestLoadedCreatedAt
+      oldestLoaded !== null &&
+      compareOutboxMessagesDesc(snapItem, oldestLoaded) > 0
     ) {
       continue;
     }
@@ -240,10 +305,122 @@ export function mergePagedOutboxMessages(input: {
     addedCount += 1;
   }
 
-  const messages = [...byId.values()].sort((left, right) => {
-    const timeDiff = right.createdAt.localeCompare(left.createdAt);
-    return timeDiff !== 0 ? timeDiff : right.id.localeCompare(left.id);
-  });
+  const messages = [...byId.values()].sort(compareOutboxMessagesDesc);
+  const changed =
+    messages.length !== input.pagedMessages.length ||
+    messages.some((item, index) => {
+      const prev = input.pagedMessages[index];
+      return prev === undefined || !outboxMessagesShallowEqual(item, prev);
+    });
 
-  return { messages, addedCount, removedCount };
+  return { messages, addedCount, removedCount, changed };
+}
+
+/** Overlays newer local confirmed updates onto a refreshed paged Outbox list. */
+export function overlayLocalOutboxUpdates(input: {
+  readonly messages: ReadonlyArray<ProjectOutboxMessage>;
+  readonly localUpdates: ReadonlyArray<ProjectOutboxMessage>;
+  readonly filter: ProjectHubOutboxFilter;
+}): {
+  readonly messages: ReadonlyArray<ProjectOutboxMessage>;
+  readonly removedCount: number;
+} {
+  if (input.localUpdates.length === 0) {
+    return { messages: input.messages, removedCount: 0 };
+  }
+  const byId = new Map<string, ProjectOutboxMessage>(input.messages.map((item) => [item.id, item]));
+  let removedCount = 0;
+  for (const updated of input.localUpdates) {
+    if (matchesProjectHubOutboxFilter(updated, input.filter)) {
+      if (byId.has(updated.id)) {
+        byId.set(updated.id, updated);
+      }
+    } else if (byId.delete(updated.id)) {
+      removedCount += 1;
+    }
+  }
+  return {
+    messages: [...byId.values()].sort(compareOutboxMessagesDesc),
+    removedCount,
+  };
+}
+
+/** Re-fetches the currently loaded Outbox window from the server so cross-device mutations outside `snapshot.outbox` reconcile cleanly. */
+export async function refreshPagedOutboxWindow<TFailure>(input: {
+  readonly loadedCount: number;
+  readonly loadedPages: number;
+  readonly fetchPage: (query: { readonly cursor?: string; readonly limit: number }) => Promise<
+    | {
+        readonly _tag: "Success";
+        readonly value: {
+          readonly messages: ReadonlyArray<ProjectOutboxMessage>;
+          readonly nextCursor: string | null;
+          readonly hasMore: boolean;
+          readonly totalCount: number;
+        };
+      }
+    | { readonly _tag: "Failure"; readonly cause: TFailure }
+  >;
+  readonly isCancelled: () => boolean;
+}): Promise<
+  | {
+      readonly _tag: "Success";
+      readonly messages: ReadonlyArray<ProjectOutboxMessage>;
+      readonly nextCursor: string | null;
+      readonly hasMore: boolean;
+      readonly totalCount: number;
+      readonly pagesFetched: number;
+    }
+  | { readonly _tag: "Cancelled" }
+  | { readonly _tag: "Failure"; readonly cause: TFailure }
+> {
+  const targetCount = Math.max(PROJECT_HUB_OUTBOX_PAGE_LIMIT, input.loadedCount);
+  const maxPages = Math.min(
+    MAX_OUTBOX_REFRESH_PAGES,
+    Math.max(input.loadedPages, Math.ceil(targetCount / PROJECT_HUB_OUTBOX_MAX_PAGE_LIMIT) + 1),
+  );
+  const byId = new Map<string, ProjectOutboxMessage>();
+  let cursor: string | null = null;
+  let hasMore = false;
+  let totalCount = 0;
+  let pagesFetched = 0;
+
+  while (pagesFetched < maxPages) {
+    const remaining = Math.max(PROJECT_HUB_OUTBOX_PAGE_LIMIT, targetCount - byId.size);
+    const limit = Math.min(PROJECT_HUB_OUTBOX_MAX_PAGE_LIMIT, remaining);
+    const result = await input.fetchPage({
+      ...(cursor !== null ? { cursor } : {}),
+      limit,
+    });
+    if (input.isCancelled()) {
+      return { _tag: "Cancelled" };
+    }
+    if (result._tag === "Failure") {
+      return { _tag: "Failure", cause: result.cause };
+    }
+    let addedThisPage = 0;
+    for (const item of result.value.messages) {
+      if (!byId.has(item.id)) {
+        addedThisPage += 1;
+      }
+      byId.set(item.id, item);
+    }
+    pagesFetched += 1;
+    cursor = result.value.nextCursor;
+    hasMore = result.value.hasMore;
+    totalCount = result.value.totalCount;
+
+    if (!hasMore || cursor === null || byId.size >= input.loadedCount || addedThisPage === 0) {
+      break;
+    }
+  }
+
+  return {
+    _tag: "Success",
+    messages: [...byId.values()].sort(compareOutboxMessagesDesc),
+    nextCursor: cursor,
+    hasMore,
+    totalCount,
+    pagesFetched,
+  };
 }

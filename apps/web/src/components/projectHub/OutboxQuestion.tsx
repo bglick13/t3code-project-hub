@@ -45,6 +45,7 @@ export function OutboxQuestionChoices({
   supportsCustomAnswer = false,
   customReplyDraft,
   onCustomReplyDraftChange,
+  onAnswered,
 }: {
   readonly environmentId: EnvironmentId;
   readonly message: ProjectOutboxMessage;
@@ -53,6 +54,7 @@ export function OutboxQuestionChoices({
   readonly onCustomReplyDraftChange?:
     | ((next: OutboxCustomReplyDraft | undefined) => void)
     | undefined;
+  readonly onAnswered?: ((updated: ProjectOutboxMessage) => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -144,6 +146,7 @@ export function OutboxQuestionChoices({
     if (result._tag === "Success") {
       setConflictNotice(null);
       setDraft(undefined);
+      onAnswered?.(result.value);
       toastManager.add({
         type: "success",
         title: gt("Sent “{label}” to the Coordinator", { label }),
@@ -185,6 +188,7 @@ export function OutboxQuestionChoices({
     if (result._tag === "Success") {
       setConflictNotice(null);
       setDraft(undefined);
+      onAnswered?.(result.value);
       toastManager.add({
         type: "success",
         title: gt("Sent reply to the Coordinator"),

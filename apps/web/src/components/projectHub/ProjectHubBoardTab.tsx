@@ -10,6 +10,7 @@ import {
   mergeScopedBoardPosts,
   PROJECT_HUB_BOARD_PAGE_LIMIT,
   removeBoardSelectedLabel,
+  resolveBoardScopedPostsLimit,
   toggleBoardSelectedLabel,
   updateBoardComposerDraft,
   type ProjectBoardComposerDraftMap,
@@ -444,6 +445,8 @@ export function ProjectHubBoardTab({
     };
   }, [scopedScopeKey, allPostsScopeKey]);
 
+  const scopedPostsLimit = resolveBoardScopedPostsLimit(snapshot);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history once per scope (or manual retry) and aborts superseded reads.
   useEffect(() => {
     if (scopedScopeKey === null || activeHistoryRequestKey === null) return;
@@ -461,7 +464,7 @@ export function ProjectHubBoardTab({
             projectId,
             ...(scopedTaskId !== null ? { taskId: scopedTaskId } : {}),
             ...(scopedChannelId !== null ? { channelId: scopedChannelId } : {}),
-            limit: PROJECT_HUB_BOARD_PAGE_LIMIT,
+            limit: scopedPostsLimit,
           },
         },
         { reportFailure: false, signal: controller.signal },
@@ -503,6 +506,7 @@ export function ProjectHubBoardTab({
     scopedChannelId,
     scopedTaskId,
     scopedScopeKey,
+    scopedPostsLimit,
     activeHistoryRequestKey,
   ]);
 
