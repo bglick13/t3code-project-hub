@@ -236,7 +236,24 @@ const decodeBase64UrlJson = (cursor: string): unknown | null => {
   }
 };
 
-const serializeCursorScope = (parts: ReadonlyArray<unknown>): string => encodeJson(parts);
+const FNV64_MASK = 0xffffffffffffffffn;
+const FNV64_PRIME = 0x100000001b3n;
+
+const fnv1a64Hex = (bytes: Uint8Array, seed: bigint): string => {
+  let hash = seed;
+  for (const byte of bytes) {
+    hash ^= BigInt(byte);
+    hash = (hash * FNV64_PRIME) & FNV64_MASK;
+  }
+  return hash.toString(16).padStart(16, "0");
+};
+
+const serializeCursorScope = (parts: ReadonlyArray<unknown>): string => {
+  const encoded = new TextEncoder().encode(encodeJson(parts));
+  const hi = fnv1a64Hex(encoded, 0xcbf29ce484222325n);
+  const lo = fnv1a64Hex(encoded, 0x84222325cbf29ce4n ^ BigInt(encoded.length));
+  return `${hi}${lo}`;
+};
 
 export interface TimestampIdCursor {
   readonly createdAt: string;

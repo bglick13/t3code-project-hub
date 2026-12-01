@@ -337,17 +337,26 @@ export function accumulateLiveBoardPostsIntoAllPosts(
   input: {
     readonly scopeKey: string;
     readonly snapshotPosts: ReadonlyArray<ProjectBoardPost>;
+    readonly snapshotNextCursor?: string | null | undefined;
     readonly snapshotTotalCount?: number | undefined;
   },
 ): AllBoardPostsHistoryState | null {
   if (prev === null || prev.scopeKey !== input.scopeKey) return prev;
+  const prevIds = new Set(prev.posts.map((post) => post.id));
+  if (
+    input.snapshotPosts.length > 0 &&
+    prev.posts.length > 0 &&
+    (input.snapshotNextCursor ?? null) !== null &&
+    !input.snapshotPosts.some((post) => prevIds.has(post.id))
+  ) {
+    return null;
+  }
   const merged = mergeScopedBoardPosts({
     snapshotPosts: input.snapshotPosts,
     scopedPosts: prev.posts,
     channelId: null,
     taskId: null,
   });
-  const prevIds = new Set(prev.posts.map((post) => post.id));
   let addedCount = 0;
   for (const post of merged) {
     if (!prevIds.has(post.id)) {

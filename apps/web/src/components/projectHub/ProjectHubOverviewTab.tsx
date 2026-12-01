@@ -313,6 +313,7 @@ export function ProjectHubOverviewTab({
   const activeOutboxScopeRef = useRef<string>("");
   const fetchedOutboxRequestKeyRef = useRef<string | null>(null);
   const reconciledOutboxKeyRef = useRef<string | null>(null);
+  const reconciledOutboxSnapshotRef = useRef<ProjectHubSnapshot | null>(null);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
@@ -535,6 +536,7 @@ export function ProjectHubOverviewTab({
     activeOutboxScopeRef.current = outboxScopeKey;
     localOutboxUpdatesRef.current.clear();
     reconciledOutboxKeyRef.current = null;
+    reconciledOutboxSnapshotRef.current = null;
     return () => {
       loadOlderOutboxSeqRef.current += 1;
       reconcileOutboxSeqRef.current += 1;
@@ -637,8 +639,14 @@ export function ProjectHubOverviewTab({
     if (activeOutboxReconcileKey === null || activeOutboxRequestKey === null) {
       return;
     }
-    if (reconciledOutboxKeyRef.current === activeOutboxReconcileKey) return;
+    if (
+      reconciledOutboxKeyRef.current === activeOutboxReconcileKey &&
+      reconciledOutboxSnapshotRef.current === snapshot
+    ) {
+      return;
+    }
     reconciledOutboxKeyRef.current = activeOutboxReconcileKey;
+    reconciledOutboxSnapshotRef.current = snapshot;
     const seq = reconcileOutboxSeqRef.current + 1;
     reconcileOutboxSeqRef.current = seq;
     let cancelled = false;
@@ -710,12 +718,6 @@ export function ProjectHubOverviewTab({
             error: null,
           };
         });
-      } else {
-        setPagedOutbox((prev) =>
-          prev === null || prev.scopeKey !== scopeKey || prev.requestKey !== requestKey
-            ? prev
-            : { ...prev, syncedSnapshotSignature: targetSnapshotSignature },
-        );
       }
     })();
 
@@ -723,6 +725,7 @@ export function ProjectHubOverviewTab({
       cancelled = true;
       if (!settled && reconciledOutboxKeyRef.current === reconcileKey) {
         reconciledOutboxKeyRef.current = null;
+        reconciledOutboxSnapshotRef.current = null;
       }
     };
   }, [
@@ -736,6 +739,7 @@ export function ProjectHubOverviewTab({
     activeOutboxReconcileKey,
     outboxLoadedCount,
     outboxLoadedPages,
+    snapshot,
   ]);
 
   const visibleOutbox =
@@ -1110,6 +1114,7 @@ export function ProjectHubOverviewTab({
     loadOlderOutboxSeqRef.current = seq;
     reconcileOutboxSeqRef.current += 1;
     reconciledOutboxKeyRef.current = null;
+    reconciledOutboxSnapshotRef.current = null;
     const targetScopeKey = outboxScopeKey;
     const targetFilter = outboxFilter;
 

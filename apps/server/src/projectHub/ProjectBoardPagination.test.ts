@@ -910,3 +910,64 @@ it.effect("applies channelId filter when paginating task-scoped Board posts", ()
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("task-channel-filter"))),
 );
+
+it.effect("hashes task cursor scope so 800-char labels stay under MAX_HUB_CURSOR_LENGTH", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const board = yield* ProjectBoardService.ProjectBoardService;
+    const fs = yield* FileSystem.FileSystem;
+
+    const projectId = ProjectId.make("proj-long-label");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+    const longLabelA = `label-${"a".repeat(800)}`;
+    const longLabelB = `label-${"b".repeat(800)}`;
+    const t1 = yield* board.createTask({
+      projectId,
+      title: "Long label task 1",
+      labels: [longLabelA],
+    });
+    const t2 = yield* board.createTask({
+      projectId,
+      title: "Long label task 2",
+      labels: [longLabelA],
+    });
+    const t3 = yield* board.createTask({
+      projectId,
+      title: "Long label task 3",
+      labels: [longLabelA],
+    });
+
+    const page1 = yield* board.listTasksPage(projectId, {
+      label: longLabelA,
+      limit: 2,
+    });
+    expect(page1.totalCount).toBe(3);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).not.toBeNull();
+    expect(page1.nextCursor!.length).toBeLessThanOrEqual(256);
+
+    const page2 = yield* board.listTasksPage(projectId, {
+      label: longLabelA,
+      cursor: page1.nextCursor!,
+      limit: 2,
+    });
+    expect(page2.totalCount).toBe(3);
+    expect(page2.hasMore).toBe(false);
+    expect(new Set([...page1.tasks, ...page2.tasks].map((t) => t.id))).toEqual(
+      new Set([t1.id, t2.id, t3.id]),
+    );
+
+    const wrongScope = yield* Effect.flip(
+      board.listTasksPage(projectId, {
+        label: longLabelB,
+        cursor: page1.nextCursor!,
+        limit: 2,
+      }),
+    );
+    expect(wrongScope._tag).toBe("ProjectHubValidationError");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("task-long-label-cursor"))),
+);

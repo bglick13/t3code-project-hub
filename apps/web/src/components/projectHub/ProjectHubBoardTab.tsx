@@ -403,36 +403,45 @@ export function ProjectHubBoardTab({
       setLoadOlderPostsError(null);
     }
   } else if (allPostsHistory !== null && allPostsHistory.scopeKey === allPostsScopeKey) {
-    const mergedAllPosts = mergeScopedBoardPosts({
-      snapshotPosts: snapshot.recentPosts,
-      scopedPosts: allPostsHistory.posts,
-      channelId: null,
-      taskId: null,
-    });
-    activeAllPosts = mergedAllPosts;
     const prevIds = new Set(allPostsHistory.posts.map((post) => post.id));
-    let addedCount = 0;
-    for (const post of mergedAllPosts) {
-      if (!prevIds.has(post.id)) {
-        addedCount += 1;
-      }
-    }
-    const nextTotalCount =
-      snapshot.recentPostsTotalCount !== undefined
-        ? Math.max(mergedAllPosts.length, snapshot.recentPostsTotalCount)
-        : allPostsHistory.totalCount === null
-          ? null
-          : Math.max(mergedAllPosts.length, allPostsHistory.totalCount + addedCount);
-    if (
-      addedCount > 0 ||
-      mergedAllPosts.length !== allPostsHistory.posts.length ||
-      nextTotalCount !== allPostsHistory.totalCount
-    ) {
-      setAllPostsHistory({
-        ...allPostsHistory,
-        posts: mergedAllPosts,
-        totalCount: nextTotalCount,
+    const snapshotHasGap =
+      snapshot.recentPosts.length > 0 &&
+      allPostsHistory.posts.length > 0 &&
+      (snapshot.recentPostsNextCursor ?? null) !== null &&
+      !snapshot.recentPosts.some((post) => prevIds.has(post.id));
+    if (snapshotHasGap) {
+      setAllPostsHistory(null);
+    } else {
+      const mergedAllPosts = mergeScopedBoardPosts({
+        snapshotPosts: snapshot.recentPosts,
+        scopedPosts: allPostsHistory.posts,
+        channelId: null,
+        taskId: null,
       });
+      activeAllPosts = mergedAllPosts;
+      let addedCount = 0;
+      for (const post of mergedAllPosts) {
+        if (!prevIds.has(post.id)) {
+          addedCount += 1;
+        }
+      }
+      const nextTotalCount =
+        snapshot.recentPostsTotalCount !== undefined
+          ? Math.max(mergedAllPosts.length, snapshot.recentPostsTotalCount)
+          : allPostsHistory.totalCount === null
+            ? null
+            : Math.max(mergedAllPosts.length, allPostsHistory.totalCount + addedCount);
+      if (
+        addedCount > 0 ||
+        mergedAllPosts.length !== allPostsHistory.posts.length ||
+        nextTotalCount !== allPostsHistory.totalCount
+      ) {
+        setAllPostsHistory({
+          ...allPostsHistory,
+          posts: mergedAllPosts,
+          totalCount: nextTotalCount,
+        });
+      }
     }
   }
 

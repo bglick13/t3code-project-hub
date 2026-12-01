@@ -272,6 +272,7 @@ export function ProjectHubBoardTab(props: {
     const accumulatedAllPosts = accumulateLiveBoardPostsIntoAllPosts(allPostsState, {
       scopeKey: allPostsScopeKey,
       snapshotPosts: snapshot.recentPosts,
+      snapshotNextCursor: snapshot.recentPostsNextCursor,
       snapshotTotalCount: snapshot.recentPostsTotalCount,
     });
     if (accumulatedAllPosts !== allPostsState) {

@@ -1484,6 +1484,15 @@ describe("mobile scoped Board history pagination", () => {
     expect(allState?.nextCursor).toBe("cursor-below-010");
     expect(allState?.totalCount).toBe(255);
 
+    // 4. If a truncated snapshot advances disjointly (>100 posts with zero overlap), reset to null so Load older walks from snapshot.recentPostsNextCursor with no gap.
+    const resetOnGap = accumulateLiveBoardPostsIntoAllPosts(allState, {
+      scopeKey: allScopeKey,
+      snapshotPosts: [makePost({ id: "post-400-disjoint", createdAt: "2026-12-01T14:00:00.000Z" })],
+      snapshotNextCursor: "cursor-below-400",
+      snapshotTotalCount: 400,
+    });
+    expect(resetOnGap).toBeNull();
+
     // Same guarantee for channel-scoped history between refreshes.
     const scopedScopeKey = buildScopedBoardHistoryScopeKey({
       environmentId: "env-1",

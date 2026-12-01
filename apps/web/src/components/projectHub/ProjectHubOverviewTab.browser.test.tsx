@@ -1242,8 +1242,9 @@ it("reconciles older paged Outbox alerts on remote cross-device reads and retain
   await expect.element(page.getByText("Older Paged Alert Marked Read Remotely")).toBeVisible();
 
   // 2. Remote device marks olderPagedAlert read -> outboxCounts.unread drops 120 -> 119 while
-  // snapshot.outbox still only contains newestAlert. Reconciliation drops olderPagedAlert from Unread!
-  serverState = "older_marked_read";
+  // snapshot.outbox still only contains newestAlert. If the first reconciliation attempt fails,
+  // a later snapshot with the exact same signature still retries and drops olderPagedAlert!
+  serverState = "rolled_over";
   await screen.rerender(
     <ProjectHubOverviewTab
       environmentId={ENV_ID}
@@ -1253,6 +1254,17 @@ it("reconciles older paged Outbox alerts on remote cross-device reads and retain
     />,
   );
   await expect.element(page.getByText("119 unread")).toBeVisible();
+  await expect.element(page.getByText("Older Paged Alert Marked Read Remotely")).toBeVisible();
+
+  serverState = "older_marked_read";
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([newestAlert], 119, 11)}
+      catchUpBrief={null}
+    />,
+  );
   await expect
     .element(page.getByText("Older Paged Alert Marked Read Remotely"))
     .not.toBeInTheDocument();
