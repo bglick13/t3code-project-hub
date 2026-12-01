@@ -229,6 +229,12 @@ export const threadLinkFor = (
     : hostedThreadLink(ref, hostedAppUrl);
 };
 
+export const pendingUploadOwner = (scope: McpInvocationScope): string =>
+  scope.thread?.threadId ??
+  (scope.client?.senderThread !== undefined
+    ? `${scope.requestNamespace}:${scope.client.senderThread.environmentId}:${scope.client.senderThread.threadId}`
+    : scope.requestNamespace);
+
 export class McpInvocationContext extends Context.Service<
   McpInvocationContext,
   McpInvocationScope

@@ -119,7 +119,7 @@ const ProjectMemoryTool = Tool.make("project_memory", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectArtifactTool = Tool.make("project_artifact", {
-  description: `Project Hub shared versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content|attachmentId|sourcePath, summary?, tags?, pinned?, changeNote?; attachmentId is a text file ≤10 MB uploaded via t3_attachment_prepare_upload, for large files; sourcePath is an absolute path, for threads on this machine), pin (artifactId, pinned), archive (artifactId, archived), list_comments (artifactId, includeResolved?), reply_comment (anchorId, body, mentions?), resolve_comment (anchorId, resolved). ${HUB_ACCESS}`,
+  description: `Project Hub shared versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content|attachmentId|sourcePath, summary?, tags?, pinned?, changeNote?; attachmentId is a text file ≤10 MB uploaded via t3_attachment_prepare_upload, for large files; sourcePath is an absolute path, for a full-access Coordinator on this machine), pin (artifactId, pinned), archive (artifactId, archived), list_comments (artifactId, includeResolved?), reply_comment (anchorId, body, mentions?), resolve_comment (anchorId, resolved). ${HUB_ACCESS}`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([

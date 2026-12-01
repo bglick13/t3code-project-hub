@@ -270,15 +270,17 @@ const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSende
 const invalidSenderThread = HttpServerResponse.jsonUnsafe(
   {
     error: "invalid_sender_thread",
-    message: "T3-Sender-Thread environmentId does not match the authenticated peer link.",
+    message:
+      "T3-Sender-Thread must be valid and bound to the authenticated peer link's environmentId.",
   },
   { status: 403, headers: { "cache-control": "no-store" } },
 );
 
 /**
  * Records the thread a linked environment calls for, strictly bound to the authenticated peer
- * link session's server-verified `peerEnvironmentId`. Returns undefined when the header claims
- * a mismatched or local environmentId.
+ * link session's server-verified `peerEnvironmentId`. Fails closed (undefined -> 403) when a
+ * linked request sends a malformed header, lacks a bound peerEnvironmentId, or claims a
+ * mismatched/local environmentId so a forwarded thread can never drop into threadless owner access.
  */
 const withSenderThread = (
   invocation: McpInvocationContext.McpInvocationScope,
@@ -286,10 +288,13 @@ const withSenderThread = (
 ): McpInvocationContext.McpInvocationScope | undefined => {
   const header = request.headers[McpInvocationContext.SENDER_THREAD_HEADER];
   if (header === undefined || invocation.client?.linked !== true) return invocation;
+  const boundPeerEnvironmentId = invocation.client.peerEnvironmentId;
+  if (boundPeerEnvironmentId === undefined) return undefined;
   const [environmentId, threadId, title, ...rest] = header.trim().split("/");
-  if (environmentId === undefined || threadId === undefined || title === undefined)
-    return invocation;
-  if (rest.length > 0) return invocation;
+  if (environmentId === undefined || threadId === undefined || title === undefined) {
+    return undefined;
+  }
+  if (rest.length > 0) return undefined;
   let decoded: Option.Option<OrchestrationV2LinkedSender>;
   try {
     decoded = decodeSenderThread({
@@ -298,17 +303,11 @@ const withSenderThread = (
       title: decodeURIComponent(title),
     });
   } catch {
-    return invocation;
-  }
-  if (Option.isNone(decoded)) return invocation;
-  if (decoded.value.environmentId === invocation.environmentId) {
     return undefined;
   }
-  const boundPeerEnvironmentId = invocation.client.peerEnvironmentId;
-  if (boundPeerEnvironmentId === undefined) {
-    // Legacy peer link session without a cryptographically bound peer environment ID: ignore
-    // caller-supplied sender identity rather than trusting an unverified environment ID.
-    return invocation;
+  if (Option.isNone(decoded)) return undefined;
+  if (decoded.value.environmentId === invocation.environmentId) {
+    return undefined;
   }
   if (decoded.value.environmentId !== boundPeerEnvironmentId) {
     return undefined;

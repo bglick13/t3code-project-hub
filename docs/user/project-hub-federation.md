@@ -22,7 +22,7 @@ When you have an existing Claude Project (custom instructions, project knowledge
    - `instructions`: project-wide operating rules written to `INSTRUCTIONS.md`.
    - `memory`: durable project knowledge written to `MEMORY.md`.
    - `channels`: optional extra channels (for example `["friction"]`).
-   - `artifacts`: optional initial pinned Artifacts (architecture notes, handoff docs, specs). Each takes inline `content`, or for a large document an `attachmentId` from `t3_attachment_prepare_upload` (a text file up to 10 MB, stored byte for byte). A thread on the same machine can pass `sourcePath` instead.
+   - `artifacts`: optional initial pinned Artifacts (architecture notes, handoff docs, specs). Each takes inline `content`, or for a large document an `attachmentId` from `t3_attachment_prepare_upload` (a text file up to 10 MB, stored byte for byte). A full-access Coordinator on the same machine can pass `sourcePath` instead.
    - `tasks`: optional initial Board tasks to seed the work queue.
    - `coordinatorModelSelection`, `workerModelPreferences`, `dreamConfig`: optional overrides. Without them, a new Hub uses Claude Opus for the Coordinator and implementation workers and GPT Sol for code review when those providers are ready, and turns Dreaming on with a nightly dream at 03:00.
    - `createCoordinatorThread`: defaults to `true`, launching the target project's Coordinator thread once all seeds commit. Pass `false` to check what was seeded first; the handoff waits until you call `project_hub` `start_coordinator` (or press **Create Coordinator Thread** in the Hub).

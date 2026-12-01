@@ -1043,6 +1043,11 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  /** Successful tool calls so far in this sample, for `$byArgs` entries with `after`. */
+  readonly completedCalls: Array<{
+    readonly tool: string;
+    readonly input: Readonly<Record<string, unknown>>;
+  }>;
 };
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
@@ -1101,17 +1106,31 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    completedCalls: [],
   };
 };
 
 /**
  * A `{"$sequence": [...]}` mock answers its nth call with the nth result, then repeats the last.
- * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
- * match the call partially, as `expect` matches them; with none, the runner's default.
+ * A `{"$byArgs": [{"args": {...}, "after"?: {"tool"?: ..., "args"?: {...}}, "result": ...}]}` mock
+ * answers with the first entry whose `args` match the call partially (and whose `after` clause, if
+ * present, matches an earlier successful call in this sample); with none, the runner's default.
  */
 const nextMock = (sample: Sample, name: string, mock: unknown, input: unknown) => {
   if (isRecord(mock) && Array.isArray(mock.$byArgs)) {
-    const hit = mock.$byArgs.find((entry) => isRecord(entry) && matches(entry.args ?? {}, input));
+    const hit = mock.$byArgs.find((entry) => {
+      if (!isRecord(entry) || !matches(entry.args ?? {}, input)) return false;
+      const after = entry.after;
+      if (after === undefined) return true;
+      return (
+        isRecord(after) &&
+        sample.completedCalls.some(
+          (prev) =>
+            (after.tool === undefined || prev.tool === after.tool) &&
+            matches(after.args ?? {}, prev.input),
+        )
+      );
+    });
     return isRecord(hit) ? hit.result : undefined;
   }
   if (!isRecord(mock) || !Array.isArray(mock.$sequence) || mock.$sequence.length === 0) return mock;
@@ -2376,6 +2395,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       if (number > 0) sample.openedPullRequest = number;
     }
     recordForgeChange(sample, name, input, mock);
+    sample.completedCalls.push({ tool: name, input });
     return toolResult(
       call.id,
       name === "orchestrator_capabilities"
@@ -2402,6 +2422,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     const value = t3Default(sample, name, input);
     if (name === "request_secret") savedSecretFile(sample, input, value);
     recordForgeChange(sample, name, input, value);
+    sample.completedCalls.push({ tool: name, input });
     return toolResult(
       call.id,
       name === "orchestrator_capabilities"

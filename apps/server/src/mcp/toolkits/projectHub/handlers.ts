@@ -7,11 +7,13 @@ import {
   type ProjectId,
   type ProjectMemoryActorKind,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import * as Upload from "../../../assets/AttachmentUpload.ts";
 import {
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
@@ -36,7 +38,7 @@ import {
 import { nowEpochMs } from "../../../projectHub/projectHubUtils.ts";
 import { runtimeModeRank } from "../../delegatedTaskModes.ts";
 import { assertNotLinked, assertSameLink, callerLinkOrigin } from "../../linkOrigin.ts";
-import type * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   assertBroadestAccess,
@@ -82,6 +84,15 @@ const mapDomainError = (error: ProjectHubDomainError): OrchestratorMcpFailure =>
 
 const isIn = <T extends string>(list: ReadonlyArray<T>, value: string): value is T =>
   (list as ReadonlyArray<string>).includes(value);
+
+const effectiveRuntimeMode = (caller: Caller) =>
+  caller.scope.runtimeModeCeiling !== undefined &&
+  runtimeModeRank(caller.scope.runtimeModeCeiling) < runtimeModeRank(caller.limits.runtimeMode)
+    ? caller.scope.runtimeModeCeiling
+    : caller.limits.runtimeMode;
+
+const isUnboundLegacyPeer = (caller: Caller) =>
+  caller.scope.client?.linked === true && caller.scope.client.peerEnvironmentId === undefined;
 
 const PROJECT_HUB_WRITE_ACCESS = { what: "change this environment's Project Hub" } as const;
 
@@ -205,22 +216,21 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     caller.scope.client?.linked === true &&
     linkedSender !== undefined &&
     (linkedSender.environmentId === caller.scope.environmentId ||
-      (boundLinkedEnvId !== undefined && linkedSender.environmentId !== boundLinkedEnvId))
+      boundLinkedEnvId === undefined ||
+      linkedSender.environmentId !== boundLinkedEnvId)
   ) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message:
         linkedSender.environmentId === caller.scope.environmentId
           ? "Linked sender header cannot claim this environment's local identity."
-          : "Linked sender environmentId does not match the authenticated peer link.",
+          : boundLinkedEnvId === undefined
+            ? "Linked sender identity cannot be verified without a bound peer link environmentId."
+            : "Linked sender environmentId does not match the authenticated peer link.",
     });
   }
   const effectiveLimits: PeerCallerLimits = {
-    runtimeMode:
-      caller.scope.runtimeModeCeiling !== undefined &&
-      runtimeModeRank(caller.scope.runtimeModeCeiling) < runtimeModeRank(caller.limits.runtimeMode)
-        ? caller.scope.runtimeModeCeiling
-        : caller.limits.runtimeMode,
+    runtimeMode: effectiveRuntimeMode(caller),
     interactionMode: caller.limits.interactionMode,
   };
   const isCoordinator =
@@ -333,11 +343,14 @@ const resolveProjectTitle = Effect.fn("ProjectHubMcp.resolveProjectTitle")(funct
 });
 
 /**
- * A caller with no thread behind it: an MCP client, or a linked environment's own request
- * (`T3-Sender-Thread` names a thread when a linked environment calls for one).
+ * A caller with no thread behind it: an MCP client, or a verified linked environment's own request
+ * (`T3-Sender-Thread` names a thread when a linked environment calls for one; legacy unbound peer
+ * links cannot verify forwarded identities so they never qualify as threadless owner control).
  */
 const actsForUser = (caller: Caller) =>
-  caller.caller === undefined && caller.scope.client?.senderThread === undefined;
+  caller.caller === undefined &&
+  caller.scope.client?.senderThread === undefined &&
+  !isUnboundLegacyPeer(caller);
 
 /** Who may change a Hub's settings or schedule its Coordinator's work. */
 const assertHubControl = Effect.fn("ProjectHubMcp.assertHubControl")(function* (
@@ -349,6 +362,12 @@ const assertHubControl = Effect.fn("ProjectHubMcp.assertHubControl")(function* (
   action: string,
 ) {
   if (access.isCoordinator || access.reachedFromOtherHub) return;
+  if (isUnboundLegacyPeer(access.caller)) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `This legacy peer link is not bound to a verified environmentId; re-pair the link before calling \`project_hub ${action}\`.`,
+    });
+  }
   if (actsForUser(access.caller)) {
     return yield* assertBroadestAccess(access.caller, `call \`project_hub ${action}\``);
   }
@@ -435,6 +454,12 @@ const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProje
         action,
         " (or a verified Coordinator on a linked environment), because the message names its source project",
       );
+    }
+    if (isUnboundLegacyPeer(caller)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: `This legacy peer link is not bound to a verified environmentId; re-pair the link before calling \`project_hub ${action}\`.`,
+      });
     }
     if (!actsForUser(caller)) {
       return yield* coordinatorOnly(
@@ -580,7 +605,107 @@ interface ArtifactSource {
   readonly sourcePath?: string | undefined;
 }
 
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+const canReadSourcePath = Effect.fn("ProjectHubMcp.canReadSourcePath")(function* (caller: Caller) {
+  if (
+    caller.caller === undefined ||
+    callerLinkOrigin(caller) !== undefined ||
+    caller.scope.client?.linked === true ||
+    caller.scope.projectHubRemoteOnly === true ||
+    effectiveRuntimeMode(caller) !== "full-access" ||
+    caller.limits.interactionMode !== "default"
+  ) {
+    return false;
+  }
+  const hub = yield* ProjectHubService.ProjectHubService;
+  const ownConfig = yield* hub
+    .getConfig(caller.caller.projectId)
+    .pipe(Effect.mapError(mapDomainError));
+  return (
+    ownConfig !== null && ownConfig.enabled && ownConfig.coordinatorThreadId === caller.caller.id
+  );
+});
+
+const readBoundedFile = Effect.fn("ProjectHubMcp.readBoundedFile")(function* (
+  fs: FileSystem.FileSystem,
+  filePath: string,
+  field: string,
+  label: string,
+) {
+  const maxBytes = ProjectArtifactService.MAX_ARTIFACT_BYTES;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const file = yield* fs
+        .open(filePath, { flag: "r" })
+        .pipe(Effect.mapError(() => invalid(`${field}: cannot read ${label}.`)));
+      const info = yield* file.stat.pipe(
+        Effect.mapError(() => invalid(`${field}: cannot read ${label}.`)),
+      );
+      if (info.type !== "File") {
+        return yield* invalid(`${field}: ${label} is not a file.`);
+      }
+      if (Number(info.size) > maxBytes) {
+        return yield* invalid(
+          `${field}: ${label} is ${info.size} bytes; an artifact holds at most ${maxBytes} bytes.`,
+        );
+      }
+      const chunks: Array<Uint8Array> = [];
+      let total = 0;
+      while (total <= maxBytes) {
+        const remaining = maxBytes + 1 - total;
+        const chunk = yield* file
+          .readAlloc(Math.min(remaining, 65_536))
+          .pipe(Effect.mapError(() => invalid(`${field}: cannot read ${label}.`)));
+        if (Option.isNone(chunk) || chunk.value.byteLength === 0) break;
+        total += chunk.value.byteLength;
+        if (total > maxBytes) {
+          return yield* invalid(
+            `${field}: ${label} exceeds ${maxBytes} bytes; an artifact holds at most ${maxBytes} bytes.`,
+          );
+        }
+        chunks.push(chunk.value);
+      }
+      const combined = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return combined;
+    }),
+  );
+});
+
+const consumePendingUploads = (
+  files: ArtifactFiles,
+  attachmentIds: ReadonlyArray<string | undefined>,
+) => {
+  const unique = Array.from(new Set(attachmentIds.filter((id): id is string => id !== undefined)));
+  return Effect.forEach(
+    unique,
+    (attachmentId) =>
+      Effect.gen(function* () {
+        Upload.deletePendingUploadOwner({
+          attachmentsDir: files.attachmentsDir,
+          attachmentId,
+        });
+        if (
+          parseThreadSegmentFromAttachmentId(attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT
+        ) {
+          return;
+        }
+        const attachmentPath = resolveAttachmentPathById({
+          attachmentsDir: files.attachmentsDir,
+          attachmentId,
+        });
+        if (attachmentPath === null) return;
+        yield* files.fs.remove(attachmentPath, { force: true }).pipe(Effect.ignore);
+        yield* files.fs.remove(`${attachmentPath}.txt`, { force: true }).pipe(Effect.ignore);
+      }),
+    { discard: true },
+  );
+};
 
 /** Artifact text from inline `content`, an uploaded attachment, or a file on this machine. */
 const resolveArtifactContent = Effect.fn("ProjectHubMcp.resolveArtifactContent")(function* (
@@ -601,6 +726,20 @@ const resolveArtifactContent = Effect.fn("ProjectHubMcp.resolveArtifactContent")
   let filePath: string;
   let label: string;
   if (source.attachmentId !== undefined) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const owner = McpInvocationContext.pendingUploadOwner(caller.scope);
+    if (
+      !Upload.isPendingUploadOwnedBy({
+        attachmentsDir: files.attachmentsDir,
+        attachmentId: source.attachmentId,
+        owner,
+        nowMs,
+      })
+    ) {
+      return yield* invalid(
+        `${field}: no pending upload owned by this caller for attachmentId '${source.attachmentId}'. Get one from \`t3_attachment_prepare_upload\` and POST the file's bytes to its uploadUrl first; uploads expire after 24 hours and are consumed on import.`,
+      );
+    }
     const attachmentPath =
       parseThreadSegmentFromAttachmentId(source.attachmentId) === PENDING_ATTACHMENT_THREAD_SEGMENT
         ? resolveAttachmentPathById({
@@ -617,10 +756,10 @@ const resolveArtifactContent = Effect.fn("ProjectHubMcp.resolveArtifactContent")
     label = `attachment '${source.attachmentId}'`;
   } else {
     const sourcePath = source.sourcePath!;
-    if (caller.caller === undefined || callerLinkOrigin(caller) !== undefined) {
+    if (!(yield* canReadSourcePath(caller))) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
-        message: `${field}: \`sourcePath\` reads a file on this machine, so only a thread running here may pass it. Upload the file with \`t3_attachment_prepare_upload\` and pass \`attachmentId\` instead.`,
+        message: `${field}: \`sourcePath\` reads a file on this machine, so only a Project Hub Coordinator running here at full-access/default mode may pass it. Upload the file with \`t3_attachment_prepare_upload\` and pass \`attachmentId\` instead.`,
       });
     }
     if (!files.path.isAbsolute(sourcePath)) {
@@ -629,20 +768,7 @@ const resolveArtifactContent = Effect.fn("ProjectHubMcp.resolveArtifactContent")
     filePath = sourcePath;
     label = `'${sourcePath}'`;
   }
-  const info = yield* files.fs
-    .stat(filePath)
-    .pipe(Effect.mapError(() => invalid(`${field}: cannot read ${label}.`)));
-  if (info.type !== "File") {
-    return yield* invalid(`${field}: ${label} is not a file.`);
-  }
-  if (Number(info.size) > ProjectArtifactService.MAX_ARTIFACT_BYTES) {
-    return yield* invalid(
-      `${field}: ${label} is ${info.size} bytes; an artifact holds at most ${ProjectArtifactService.MAX_ARTIFACT_BYTES} bytes.`,
-    );
-  }
-  const bytes = yield* files.fs
-    .readFile(filePath)
-    .pipe(Effect.mapError(() => invalid(`${field}: cannot read ${label}.`)));
+  const bytes = yield* readBoundedFile(files.fs, filePath, field, label);
   return yield* Effect.try({
     try: () => utf8.decode(bytes),
     catch: () =>
@@ -652,21 +778,34 @@ const resolveArtifactContent = Effect.fn("ProjectHubMcp.resolveArtifactContent")
   });
 });
 
-const resolveBootstrapArtifacts = (
+const resolveBootstrapArtifacts = Effect.fn("ProjectHubMcp.resolveBootstrapArtifacts")(function* (
   files: ArtifactFiles,
   caller: Caller,
   artifacts: ProjectHubToolInput["artifacts"],
-) =>
-  artifacts === undefined
-    ? Effect.undefined
-    : Effect.forEach(artifacts, ({ attachmentId, sourcePath, content, ...artifact }, index) =>
-        resolveArtifactContent(
-          files,
-          caller,
-          { content, attachmentId, sourcePath },
-          `artifacts[${index}]`,
-        ).pipe(Effect.map((resolved) => ({ ...artifact, content: resolved }))),
-      );
+) {
+  if (artifacts === undefined) return undefined;
+  const seenAttachmentIds = new Set<string>();
+  for (const [index, artifact] of artifacts.entries()) {
+    if (artifact.attachmentId !== undefined) {
+      if (seenAttachmentIds.has(artifact.attachmentId)) {
+        return yield* invalid(
+          `artifacts[${index}]: duplicate attachmentId '${artifact.attachmentId}'; prepare a separate upload for each artifact.`,
+        );
+      }
+      seenAttachmentIds.add(artifact.attachmentId);
+    }
+  }
+  return yield* Effect.forEach(
+    artifacts,
+    ({ attachmentId, sourcePath, content, ...artifact }, index) =>
+      resolveArtifactContent(
+        files,
+        caller,
+        { content, attachmentId, sourcePath },
+        `artifacts[${index}]`,
+      ).pipe(Effect.map((resolved) => ({ ...artifact, content: resolved }))),
+  );
+});
 
 const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFederationCall")(
   function* (files: ArtifactFiles, input: ProjectHubToolInput, targetEnvironmentId: EnvironmentId) {
@@ -719,8 +858,34 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
               replyToEventId: input.replyToEventId,
             })
           : undefined;
-      // Uploads and local files live here, so they travel as content.
-      const artifacts = yield* resolveBootstrapArtifacts(files, auth.caller, input.artifacts);
+      // Uploads and local files live here, so they travel as content. On a dedupeKey retry after
+      // the local upload/file is gone, check if the remote Hub already exists so the remote receipt
+      // can replay safely without risking creating a Hub missing its artifacts.
+      const hasDedupeKey =
+        input.dedupeKey !== undefined &&
+        input.dedupeKey !== null &&
+        input.dedupeKey.trim().length > 0;
+      const artifacts = yield* resolveBootstrapArtifacts(files, auth.caller, input.artifacts).pipe(
+        Effect.catchIf(
+          (error) => hasDedupeKey && error.code === "invalid_request",
+          (error) =>
+            Effect.gen(function* () {
+              const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+              if (Option.isNone(forwardingOpt)) return yield* error;
+              const remoteStatus = yield* forwardingOpt.value
+                .call(
+                  auth.caller.scope,
+                  ProjectHubControlTool,
+                  targetEnvironmentId,
+                  { action: "status", projectId: targetProjectId },
+                  federationSource === undefined ? {} : { federationSource },
+                )
+                .pipe(Effect.orElseSucceed(() => null));
+              if (remoteStatus?.config != null) return undefined;
+              return yield* error;
+            }),
+        ),
+      );
       return {
         auth,
         federationSource,
@@ -1045,23 +1210,23 @@ const makeHandlers = (
             },
             "publish",
           );
-          return {
-            content: yield* hub.artifacts
-              .publish({
-                projectId,
-                slug,
-                title,
-                kind,
-                ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
-                ...(input.summary === undefined ? {} : { summary: input.summary }),
-                ...(input.tags === undefined ? {} : { tags: input.tags }),
-                ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
-                content,
-                ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
-                sourceThreadId: threadId,
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
+          const published = yield* hub.artifacts
+            .publish({
+              projectId,
+              slug,
+              title,
+              kind,
+              ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
+              ...(input.summary === undefined ? {} : { summary: input.summary }),
+              ...(input.tags === undefined ? {} : { tags: input.tags }),
+              ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+              content,
+              ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
+              sourceThreadId: threadId,
+            })
+            .pipe(Effect.mapError(mapDomainError));
+          yield* consumePendingUploads(files, [input.attachmentId]);
+          return { content: published };
         }),
       PROJECT_HUB_WRITE_ACCESS,
     ),
@@ -1507,166 +1672,396 @@ const makeHandlers = (
     ),
   ),
 
-  project_hub: McpToolAccess.beforeForwarding(
-    McpToolAccess.either(
-      (input) => isIn(PROJECT_HUB_READ_ACTIONS, input.action),
-      McpToolAccess.reads((input) =>
-        Effect.gen(function* () {
-          if (input.action === "list_hubs") {
-            const caller = yield* readCaller();
-            const hub = yield* ProjectHubService.ProjectHubService;
-            const localHubs = yield* hub
-              .listHubs({ environmentId: caller.scope.environmentId })
-              .pipe(Effect.mapError(mapDomainError));
-            const allHubs: Array<ProjectHubDirectoryEntry> = [...localHubs];
-            if (
-              input.includeLinkedEnvironments === true &&
-              caller.scope.client?.linked !== true &&
-              caller.caller?.linkOrigin === undefined &&
-              caller.scope.linkedEnvironments !== false
-            ) {
-              const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-              if (Option.isSome(forwardingOpt)) {
-                // Linked environments on older versions list Hubs only for a verified Coordinator.
-                const coordinatorSource = yield* localCoordinatorSource(caller);
-                const linksResult = yield* forwardingOpt.value
-                  .links(caller.scope)
-                  .pipe(Effect.orElseSucceed(() => null));
-                for (const link of linksResult?.links ?? []) {
-                  if (link.status !== "reachable") continue;
-                  const remote = yield* forwardingOpt.value
-                    .call(
-                      caller.scope,
-                      ProjectHubControlTool,
-                      link.environmentId,
-                      { action: "list_hubs" },
-                      coordinatorSource === undefined
-                        ? {}
-                        : { federationSource: coordinatorSource },
-                    )
+  project_hub: McpToolAccess.afterForwarding(
+    McpToolAccess.beforeForwarding(
+      McpToolAccess.either(
+        (input) => isIn(PROJECT_HUB_READ_ACTIONS, input.action),
+        McpToolAccess.reads((input) =>
+          Effect.gen(function* () {
+            if (input.action === "list_hubs") {
+              const caller = yield* readCaller();
+              const hub = yield* ProjectHubService.ProjectHubService;
+              const localHubs = yield* hub
+                .listHubs({ environmentId: caller.scope.environmentId })
+                .pipe(Effect.mapError(mapDomainError));
+              const allHubs: Array<ProjectHubDirectoryEntry> = [...localHubs];
+              if (
+                input.includeLinkedEnvironments === true &&
+                caller.scope.client?.linked !== true &&
+                caller.caller?.linkOrigin === undefined &&
+                caller.scope.linkedEnvironments !== false
+              ) {
+                const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+                if (Option.isSome(forwardingOpt)) {
+                  // Linked environments on older versions list Hubs only for a verified Coordinator.
+                  const coordinatorSource = yield* localCoordinatorSource(caller);
+                  const linksResult = yield* forwardingOpt.value
+                    .links(caller.scope)
                     .pipe(Effect.orElseSucceed(() => null));
-                  for (const entry of remote?.hubs ?? []) {
-                    allHubs.push({
-                      ...entry,
-                      environmentId: link.environmentId,
-                      environmentLabel: link.label,
-                    });
+                  for (const link of linksResult?.links ?? []) {
+                    if (link.status !== "reachable") continue;
+                    const remote = yield* forwardingOpt.value
+                      .call(
+                        caller.scope,
+                        ProjectHubControlTool,
+                        link.environmentId,
+                        { action: "list_hubs" },
+                        coordinatorSource === undefined
+                          ? {}
+                          : { federationSource: coordinatorSource },
+                      )
+                      .pipe(Effect.orElseSucceed(() => null));
+                    for (const entry of remote?.hubs ?? []) {
+                      allHubs.push({
+                        ...entry,
+                        environmentId: link.environmentId,
+                        environmentLabel: link.label,
+                      });
+                    }
                   }
                 }
               }
+              return { hubs: allHubs };
             }
-            return { hubs: allHubs };
-          }
-          const { hub, projectId, config } = yield* resolveCallerProject(input.projectId, "read");
-          if (input.action === "list_timers") {
-            const [timers, nightlyDreamTimerId] = yield* Effect.all([
-              hub.timers.list(projectId),
-              hub.timers.nightlyDreamTimerId(projectId),
-            ]).pipe(Effect.mapError(mapDomainError));
-            return { timers, nightlyDreamTimerId };
-          }
-          if (input.action === "list_outbox") {
+            const { hub, projectId, config } = yield* resolveCallerProject(input.projectId, "read");
+            if (input.action === "list_timers") {
+              const [timers, nightlyDreamTimerId] = yield* Effect.all([
+                hub.timers.list(projectId),
+                hub.timers.nightlyDreamTimerId(projectId),
+              ]).pipe(Effect.mapError(mapDomainError));
+              return { timers, nightlyDreamTimerId };
+            }
+            if (input.action === "list_outbox") {
+              return {
+                outbox: yield* hub.outbox.list(projectId, 30).pipe(Effect.mapError(mapDomainError)),
+              };
+            }
+            if (input.action === "list_dreams") {
+              return {
+                dreamRuns: yield* hub
+                  .listDreamRuns(projectId, input.limit)
+                  .pipe(Effect.mapError(mapDomainError)),
+              };
+            }
+            const [pendingInboxCount, recentInbox, timers, nightlyDreamTimerId] = yield* Effect.all(
+              [
+                hub.inbox.countPending(projectId),
+                hub.inbox.listRecent(projectId, 20),
+                hub.timers.list(projectId),
+                hub.timers.nightlyDreamTimerId(projectId),
+              ],
+            ).pipe(Effect.mapError(mapDomainError));
             return {
-              outbox: yield* hub.outbox.list(projectId, 30).pipe(Effect.mapError(mapDomainError)),
+              config,
+              pendingInboxCount,
+              recentInbox,
+              timers,
+              nightlyDreamTimerId,
             };
-          }
-          if (input.action === "list_dreams") {
-            return {
-              dreamRuns: yield* hub
-                .listDreamRuns(projectId, input.limit)
-                .pipe(Effect.mapError(mapDomainError)),
-            };
-          }
-          const [pendingInboxCount, recentInbox, timers, nightlyDreamTimerId] = yield* Effect.all([
-            hub.inbox.countPending(projectId),
-            hub.inbox.listRecent(projectId, 20),
-            hub.timers.list(projectId),
-            hub.timers.nightlyDreamTimerId(projectId),
-          ]).pipe(Effect.mapError(mapDomainError));
-          return {
-            config,
-            pendingInboxCount,
-            recentInbox,
-            timers,
-            nightlyDreamTimerId,
-          };
-        }),
-      ),
-      McpToolAccess.writes(
-        (input) =>
-          Effect.gen(function* () {
-            if (input.action === "bootstrap_project") {
-              const auth = yield* authorizeCrossProjectCaller("bootstrap_project");
-              const remoteEnvId = PeerForwarding.remoteTarget(
-                auth.caller.scope,
-                input.targetEnvironmentId,
-              );
-              if (remoteEnvId !== undefined) {
-                const prepared = yield* prepareRemoteFederationCall(files, input, remoteEnvId);
-                const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-                if (Option.isNone(forwardingOpt)) {
-                  return yield* new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: "This environment cannot reach linked environments.",
-                  });
-                }
-                return yield* forwardingOpt.value.call(
+          }),
+        ),
+        McpToolAccess.writes(
+          (input) =>
+            Effect.gen(function* () {
+              if (input.action === "bootstrap_project") {
+                const auth = yield* authorizeCrossProjectCaller("bootstrap_project");
+                const remoteEnvId = PeerForwarding.remoteTarget(
                   auth.caller.scope,
-                  ProjectHubControlTool,
-                  remoteEnvId,
-                  prepared!.params,
-                  prepared!.federationSource === undefined
-                    ? {}
-                    : { federationSource: prepared!.federationSource },
+                  input.targetEnvironmentId,
                 );
+                if (remoteEnvId !== undefined) {
+                  const prepared = yield* prepareRemoteFederationCall(files, input, remoteEnvId);
+                  const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+                  if (Option.isNone(forwardingOpt)) {
+                    return yield* new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "This environment cannot reach linked environments.",
+                    });
+                  }
+                  const remoteResult = yield* forwardingOpt.value.call(
+                    auth.caller.scope,
+                    ProjectHubControlTool,
+                    remoteEnvId,
+                    prepared!.params,
+                    prepared!.federationSource === undefined
+                      ? {}
+                      : { federationSource: prepared!.federationSource },
+                  );
+                  yield* consumePendingUploads(
+                    files,
+                    (input.artifacts ?? []).map((artifact) => artifact.attachmentId),
+                  );
+                  return remoteResult;
+                }
+
+                const targetProjectId = yield* required(
+                  input.targetProjectId ?? input.projectId,
+                  "projectId",
+                );
+                // An MCP client acts for the user: its handoff is the user's, not another project's.
+                const source =
+                  auth.kind === "client"
+                    ? {}
+                    : {
+                        sourceProjectId: auth.sourceProjectId,
+                        sourceProjectTitle:
+                          auth.kind === "peer"
+                            ? auth.federationSource.projectTitle
+                            : yield* resolveProjectTitle(auth.sourceProjectId),
+                        sourceEnvironmentId:
+                          auth.kind === "peer"
+                            ? auth.federationSource.environmentId
+                            : auth.caller.scope.environmentId,
+                        sourceThreadId: auth.sourceThreadId,
+                      };
+                const bootstrapKey =
+                  input.dedupeKey !== undefined &&
+                  input.dedupeKey !== null &&
+                  input.dedupeKey.trim().length > 0
+                    ? input.dedupeKey.trim()
+                    : undefined;
+                if (bootstrapKey !== undefined) {
+                  const replayed = yield* auth.hub
+                    .replayBootstrapReceipt({
+                      projectId: targetProjectId,
+                      bootstrapKey,
+                      ...(input.coordinatorModelSelection === undefined
+                        ? {}
+                        : { coordinatorModelSelection: input.coordinatorModelSelection }),
+                      ...(input.createCoordinatorThread === undefined
+                        ? {}
+                        : { createCoordinatorThread: input.createCoordinatorThread }),
+                      ...(source.sourceProjectId === undefined
+                        ? {}
+                        : { sourceProjectId: source.sourceProjectId }),
+                      ...(source.sourceEnvironmentId === undefined
+                        ? {}
+                        : { sourceEnvironmentId: source.sourceEnvironmentId }),
+                    })
+                    .pipe(Effect.mapError(mapDomainError));
+                  if (replayed !== null) {
+                    return { bootstrap: replayed };
+                  }
+                }
+                const hasHandoffPrompt = (input.handoffPrompt?.trim().length ?? 0) > 0;
+                const hopCount =
+                  hasHandoffPrompt && auth.kind !== "client"
+                    ? yield* resolveCrossProjectHopCount({
+                        auth,
+                        requestedHopCount: input.hopCount,
+                        replyToEventId: input.replyToEventId,
+                      })
+                    : undefined;
+                const artifacts = yield* resolveBootstrapArtifacts(
+                  files,
+                  auth.caller,
+                  input.artifacts,
+                );
+                const bootstrap = yield* auth.hub
+                  .bootstrapProject({
+                    projectId: targetProjectId,
+                    ...(input.goal === undefined ? {} : { goal: input.goal }),
+                    ...(input.instructions === undefined
+                      ? {}
+                      : { instructions: input.instructions }),
+                    ...(input.memory === undefined ? {} : { memory: input.memory }),
+                    ...(input.allowCrossProjectMessages === undefined
+                      ? {}
+                      : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
+                    ...(input.channels === undefined ? {} : { channels: input.channels }),
+                    ...(artifacts === undefined ? {} : { artifacts }),
+                    ...(input.tasks === undefined ? {} : { tasks: input.tasks }),
+                    ...(input.coordinatorModelSelection === undefined
+                      ? {}
+                      : { coordinatorModelSelection: input.coordinatorModelSelection }),
+                    ...(input.workerModelPreferences === undefined
+                      ? {}
+                      : { workerModelPreferences: input.workerModelPreferences }),
+                    ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
+                    ...(input.createCoordinatorThread === undefined
+                      ? {}
+                      : { createCoordinatorThread: input.createCoordinatorThread }),
+                    ...(input.handoffPrompt === undefined
+                      ? {}
+                      : { handoffPrompt: input.handoffPrompt }),
+                    ...(hopCount === undefined ? {} : { hopCount }),
+                    dispatchModeLimit: {
+                      maxRuntimeMode: auth.caller.limits.runtimeMode,
+                      maxInteractionMode: auth.caller.limits.interactionMode,
+                    },
+                    ...(bootstrapKey === undefined ? {} : { bootstrapKey }),
+                    ...source,
+                  })
+                  .pipe(Effect.mapError(mapDomainError));
+                yield* consumePendingUploads(
+                  files,
+                  (input.artifacts ?? []).map((artifact) => artifact.attachmentId),
+                );
+                return { bootstrap };
               }
 
-              const targetProjectId = yield* required(
-                input.targetProjectId ?? input.projectId,
-                "projectId",
-              );
-              const hasHandoffPrompt = (input.handoffPrompt?.trim().length ?? 0) > 0;
-              const hopCount =
-                hasHandoffPrompt && auth.kind !== "client"
-                  ? yield* resolveCrossProjectHopCount({
-                      auth,
-                      requestedHopCount: input.hopCount,
-                      replyToEventId: input.replyToEventId,
+              if (input.action === "message_project") {
+                const auth = yield* authorizeCrossProjectCaller("message_project");
+                const remoteEnvId = PeerForwarding.remoteTarget(
+                  auth.caller.scope,
+                  input.targetEnvironmentId,
+                );
+                if (remoteEnvId !== undefined) {
+                  const prepared = yield* prepareRemoteFederationCall(files, input, remoteEnvId);
+                  const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+                  if (Option.isNone(forwardingOpt)) {
+                    return yield* new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "This environment cannot reach linked environments.",
+                    });
+                  }
+                  return yield* forwardingOpt.value.call(
+                    auth.caller.scope,
+                    ProjectHubControlTool,
+                    remoteEnvId,
+                    prepared!.params,
+                    prepared!.federationSource === undefined
+                      ? {}
+                      : { federationSource: prepared!.federationSource },
+                  );
+                }
+
+                const targetProjectId = yield* required(
+                  input.targetProjectId ?? input.projectId,
+                  "targetProjectId",
+                );
+                const body = yield* required(input.body, "body");
+                const hopCount = yield* resolveCrossProjectHopCount({
+                  auth,
+                  requestedHopCount: input.hopCount,
+                  replyToEventId: input.replyToEventId,
+                });
+                if (auth.kind === "client") return yield* coordinatorOnly("message_project");
+                const sourceProjectId = auth.sourceProjectId;
+                const sourceEnvironmentId =
+                  auth.kind === "peer"
+                    ? auth.federationSource.environmentId
+                    : auth.caller.scope.environmentId;
+                if (
+                  targetProjectId === sourceProjectId &&
+                  sourceEnvironmentId === auth.caller.scope.environmentId
+                ) {
+                  return yield* invalid(
+                    "Cannot send a cross-project message to the same project; use `project_board` directly.",
+                  );
+                }
+
+                // Prevent a narrowed local Coordinator from waking a broader destination Coordinator.
+                if (auth.kind === "local") {
+                  const targetConfig = yield* auth.hub
+                    .getConfig(targetProjectId)
+                    .pipe(Effect.mapError(mapDomainError));
+                  if (targetConfig !== null && targetConfig.enabled) {
+                    const targetShell =
+                      targetConfig.coordinatorThreadId === null
+                        ? null
+                        : yield* auth.caller.threads
+                            .getThreadShell(targetConfig.coordinatorThreadId)
+                            .pipe(Effect.orElseSucceed(() => null));
+                    if (targetShell !== null && targetShell.deletedAt !== null) {
+                      return yield* invalid(
+                        `Target project '${targetProjectId}' has no live Coordinator thread.`,
+                      );
+                    }
+                    if (targetShell !== null) {
+                      yield* assertTargetWithinLimits(auth.caller.limits, targetShell);
+                    } else if (auth.caller.limits.runtimeMode !== "full-access") {
+                      return yield* new OrchestratorMcpFailure({
+                        code: "capability_denied",
+                        message: `\`project_hub message_project\` requires full-access/default mode when the target Coordinator's runtime mode cannot be verified, but this Coordinator is limited to ${auth.caller.limits.runtimeMode}/${auth.caller.limits.interactionMode}.`,
+                      });
+                    }
+                  }
+                }
+
+                const sourceProjectTitle =
+                  auth.kind === "peer"
+                    ? auth.federationSource.projectTitle
+                    : yield* resolveProjectTitle(auth.sourceProjectId);
+                const crossProjectMessage = yield* auth.hub
+                  .sendCrossProjectMessage({
+                    targetProjectId,
+                    sourceProjectId,
+                    sourceProjectTitle,
+                    sourceThreadId: auth.sourceThreadId,
+                    sourceEnvironmentId,
+                    ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
+                    ...(input.subject === undefined ? {} : { subject: input.subject }),
+                    body,
+                    ...(input.postKind === undefined ? {} : { kind: input.postKind }),
+                    hopCount,
+                    dispatchModeLimit: {
+                      maxRuntimeMode: auth.caller.limits.runtimeMode,
+                      maxInteractionMode: auth.caller.limits.interactionMode,
+                    },
+                    ...(input.dedupeKey === undefined || input.dedupeKey === null
+                      ? {}
+                      : { dedupeKey: input.dedupeKey }),
+                  })
+                  .pipe(Effect.mapError(mapDomainError));
+                return { crossProjectMessage };
+              }
+
+              const access = yield* resolveCallerProject(input.projectId, "write");
+              yield* assertHubControl(access, input.action);
+              const { hub, projectId, threadId } = access;
+              if (input.action === "start_coordinator") {
+                return {
+                  config: yield* hub
+                    .startCoordinator({ projectId })
+                    .pipe(Effect.mapError(mapDomainError)),
+                };
+              }
+              if (input.action === "schedule_timer") {
+                const kind = input.kind ?? "followup";
+                const title = yield* required(input.title, "title");
+                const promptHint = yield* required(input.promptHint, "promptHint");
+                const schedule = yield* required(input.schedule, "schedule");
+                return {
+                  timer: yield* hub.timers
+                    .create({
+                      projectId,
+                      kind,
+                      title,
+                      promptHint,
+                      schedule,
+                      ...(input.cancelOnEventKey === undefined
+                        ? {}
+                        : { cancelOnEventKey: input.cancelOnEventKey }),
+                      createdByThreadId: threadId,
                     })
-                  : undefined;
-              const artifacts = yield* resolveBootstrapArtifacts(
-                files,
-                auth.caller,
-                input.artifacts,
-              );
-              // An MCP client acts for the user: its handoff is the user's, not another project's.
-              const source =
-                auth.kind === "client"
-                  ? {}
-                  : {
-                      sourceProjectId: auth.sourceProjectId,
-                      sourceProjectTitle:
-                        auth.kind === "peer"
-                          ? auth.federationSource.projectTitle
-                          : yield* resolveProjectTitle(auth.sourceProjectId),
-                      sourceEnvironmentId:
-                        auth.kind === "peer"
-                          ? auth.federationSource.environmentId
-                          : auth.caller.scope.environmentId,
-                      sourceThreadId: auth.sourceThreadId,
-                    };
-              const bootstrap = yield* auth.hub
-                .bootstrapProject({
-                  projectId: targetProjectId,
-                  ...(input.goal === undefined ? {} : { goal: input.goal }),
-                  ...(input.instructions === undefined ? {} : { instructions: input.instructions }),
-                  ...(input.memory === undefined ? {} : { memory: input.memory }),
-                  ...(input.allowCrossProjectMessages === undefined
-                    ? {}
-                    : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
-                  ...(input.channels === undefined ? {} : { channels: input.channels }),
-                  ...(artifacts === undefined ? {} : { artifacts }),
-                  ...(input.tasks === undefined ? {} : { tasks: input.tasks }),
+                    .pipe(Effect.mapError(mapDomainError)),
+                };
+              }
+              if (input.action === "update_timer") {
+                const timerId = yield* required(input.timerId, "timerId");
+                return {
+                  timer: yield* hub.timers
+                    .update({
+                      projectId,
+                      timerId,
+                      title: input.title,
+                      promptHint: input.promptHint,
+                      schedule: input.schedule,
+                      cancelOnEventKey: input.cancelOnEventKey,
+                    })
+                    .pipe(Effect.mapError(mapDomainError)),
+                };
+              }
+              if (input.action === "cancel_timer") {
+                const timerId = yield* required(input.timerId, "timerId");
+                yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
+                return {
+                  timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
+                };
+              }
+              if (input.action === "update_config") {
+                const patch = {
                   ...(input.coordinatorModelSelection === undefined
                     ? {}
                     : { coordinatorModelSelection: input.coordinatorModelSelection }),
@@ -1674,269 +2069,88 @@ const makeHandlers = (
                     ? {}
                     : { workerModelPreferences: input.workerModelPreferences }),
                   ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
-                  ...(input.createCoordinatorThread === undefined
+                  ...(input.nightlyDreamTime === undefined
                     ? {}
-                    : { createCoordinatorThread: input.createCoordinatorThread }),
-                  ...(input.handoffPrompt === undefined
+                    : { nightlyDreamTime: input.nightlyDreamTime }),
+                  ...(input.attentionPolicy === undefined
                     ? {}
-                    : { handoffPrompt: input.handoffPrompt }),
-                  ...(hopCount === undefined ? {} : { hopCount }),
-                  dispatchModeLimit: {
-                    maxRuntimeMode: auth.caller.limits.runtimeMode,
-                    maxInteractionMode: auth.caller.limits.interactionMode,
-                  },
-                  ...(input.dedupeKey === undefined || input.dedupeKey === null
-                    ? {}
-                    : { bootstrapKey: input.dedupeKey }),
-                  ...source,
-                })
-                .pipe(Effect.mapError(mapDomainError));
-              return { bootstrap };
-            }
-
-            if (input.action === "message_project") {
-              const auth = yield* authorizeCrossProjectCaller("message_project");
-              const remoteEnvId = PeerForwarding.remoteTarget(
-                auth.caller.scope,
-                input.targetEnvironmentId,
-              );
-              if (remoteEnvId !== undefined) {
-                const prepared = yield* prepareRemoteFederationCall(files, input, remoteEnvId);
-                const forwardingOpt = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-                if (Option.isNone(forwardingOpt)) {
-                  return yield* new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: "This environment cannot reach linked environments.",
-                  });
+                    : { attentionPolicy: input.attentionPolicy }),
+                };
+                if (Object.keys(patch).length === 0) {
+                  return yield* invalid(
+                    "`update_config` needs at least one of coordinatorModelSelection, workerModelPreferences, dreamConfig, nightlyDreamTime, attentionPolicy.",
+                  );
                 }
-                return yield* forwardingOpt.value.call(
-                  auth.caller.scope,
-                  ProjectHubControlTool,
-                  remoteEnvId,
-                  prepared!.params,
-                  prepared!.federationSource === undefined
-                    ? {}
-                    : { federationSource: prepared!.federationSource },
-                );
+                return {
+                  config: yield* hub
+                    .updateConfig({ projectId, ...patch })
+                    .pipe(Effect.mapError(mapDomainError)),
+                };
               }
-
-              const targetProjectId = yield* required(
-                input.targetProjectId ?? input.projectId,
-                "targetProjectId",
-              );
-              const body = yield* required(input.body, "body");
-              const hopCount = yield* resolveCrossProjectHopCount({
-                auth,
-                requestedHopCount: input.hopCount,
-                replyToEventId: input.replyToEventId,
-              });
-              if (auth.kind === "client") return yield* coordinatorOnly("message_project");
-              const sourceProjectId = auth.sourceProjectId;
-              const sourceEnvironmentId =
-                auth.kind === "peer"
-                  ? auth.federationSource.environmentId
-                  : auth.caller.scope.environmentId;
-              if (
-                targetProjectId === sourceProjectId &&
-                sourceEnvironmentId === auth.caller.scope.environmentId
-              ) {
-                return yield* invalid(
-                  "Cannot send a cross-project message to the same project; use `project_board` directly.",
-                );
+              if (input.action === "trigger_dream") {
+                return {
+                  dreamRun: yield* hub
+                    .triggerDream({
+                      projectId,
+                      ...(input.reason === undefined ? {} : { reason: input.reason }),
+                    })
+                    .pipe(Effect.mapError(mapDomainError)),
+                };
               }
-
-              // Prevent a narrowed local Coordinator from waking a broader destination Coordinator.
-              if (auth.kind === "local") {
-                const targetConfig = yield* auth.hub
-                  .getConfig(targetProjectId)
-                  .pipe(Effect.mapError(mapDomainError));
-                if (targetConfig !== null && targetConfig.enabled) {
-                  const targetShell =
-                    targetConfig.coordinatorThreadId === null
-                      ? null
-                      : yield* auth.caller.threads
-                          .getThreadShell(targetConfig.coordinatorThreadId)
-                          .pipe(Effect.orElseSucceed(() => null));
-                  if (targetShell !== null && targetShell.deletedAt !== null) {
-                    return yield* invalid(
-                      `Target project '${targetProjectId}' has no live Coordinator thread.`,
-                    );
-                  }
-                  if (targetShell !== null) {
-                    yield* assertTargetWithinLimits(auth.caller.limits, targetShell);
-                  } else if (auth.caller.limits.runtimeMode !== "full-access") {
-                    return yield* new OrchestratorMcpFailure({
-                      code: "capability_denied",
-                      message: `\`project_hub message_project\` requires full-access/default mode when the target Coordinator's runtime mode cannot be verified, but this Coordinator is limited to ${auth.caller.limits.runtimeMode}/${auth.caller.limits.interactionMode}.`,
-                    });
-                  }
-                }
-              }
-
-              const sourceProjectTitle =
-                auth.kind === "peer"
-                  ? auth.federationSource.projectTitle
-                  : yield* resolveProjectTitle(auth.sourceProjectId);
-              const crossProjectMessage = yield* auth.hub
-                .sendCrossProjectMessage({
-                  targetProjectId,
-                  sourceProjectId,
-                  sourceProjectTitle,
-                  sourceThreadId: auth.sourceThreadId,
-                  sourceEnvironmentId,
-                  ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
-                  ...(input.subject === undefined ? {} : { subject: input.subject }),
-                  body,
-                  ...(input.postKind === undefined ? {} : { kind: input.postKind }),
-                  hopCount,
-                  dispatchModeLimit: {
-                    maxRuntimeMode: auth.caller.limits.runtimeMode,
-                    maxInteractionMode: auth.caller.limits.interactionMode,
-                  },
-                  ...(input.dedupeKey === undefined || input.dedupeKey === null
-                    ? {}
-                    : { dedupeKey: input.dedupeKey }),
-                })
-                .pipe(Effect.mapError(mapDomainError));
-              return { crossProjectMessage };
-            }
-
-            const access = yield* resolveCallerProject(input.projectId, "write");
-            yield* assertHubControl(access, input.action);
-            const { hub, projectId, threadId } = access;
-            if (input.action === "start_coordinator") {
-              return {
-                config: yield* hub
-                  .startCoordinator({ projectId })
-                  .pipe(Effect.mapError(mapDomainError)),
-              };
-            }
-            if (input.action === "schedule_timer") {
-              const kind = input.kind ?? "followup";
+              const level = input.level ?? "attention";
               const title = yield* required(input.title, "title");
-              const promptHint = yield* required(input.promptHint, "promptHint");
-              const schedule = yield* required(input.schedule, "schedule");
+              const body = yield* required(input.body, "body");
+              const options = input.options ?? [];
+              if (input.options !== undefined) {
+                const problem = outboxOptionsProblem(options);
+                if (problem !== null) return yield* invalid(`\`options\`: ${problem}.`);
+                if (level !== "attention" && level !== "urgent") {
+                  return yield* invalid(
+                    "`options` need level `attention` or `urgent`; digest and silent messages are not shown as questions.",
+                  );
+                }
+              }
               return {
-                timer: yield* hub.timers
-                  .create({
+                outboxMessage: yield* hub.outbox
+                  .publish({
                     projectId,
-                    kind,
+                    level,
                     title,
-                    promptHint,
-                    schedule,
-                    ...(input.cancelOnEventKey === undefined
+                    body,
+                    ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
+                    ...(input.relatedTaskId === undefined
                       ? {}
-                      : { cancelOnEventKey: input.cancelOnEventKey }),
-                    createdByThreadId: threadId,
+                      : { relatedTaskId: input.relatedTaskId }),
+                    ...(input.relatedArtifactId === undefined
+                      ? {}
+                      : { relatedArtifactId: input.relatedArtifactId }),
+                    ...(options.length > 0 ? { options } : {}),
                   })
                   .pipe(Effect.mapError(mapDomainError)),
               };
-            }
-            if (input.action === "update_timer") {
-              const timerId = yield* required(input.timerId, "timerId");
-              return {
-                timer: yield* hub.timers
-                  .update({
-                    projectId,
-                    timerId,
-                    title: input.title,
-                    promptHint: input.promptHint,
-                    schedule: input.schedule,
-                    cancelOnEventKey: input.cancelOnEventKey,
-                  })
-                  .pipe(Effect.mapError(mapDomainError)),
-              };
-            }
-            if (input.action === "cancel_timer") {
-              const timerId = yield* required(input.timerId, "timerId");
-              yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
-              return {
-                timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
-              };
-            }
-            if (input.action === "update_config") {
-              const patch = {
-                ...(input.coordinatorModelSelection === undefined
-                  ? {}
-                  : { coordinatorModelSelection: input.coordinatorModelSelection }),
-                ...(input.workerModelPreferences === undefined
-                  ? {}
-                  : { workerModelPreferences: input.workerModelPreferences }),
-                ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
-                ...(input.nightlyDreamTime === undefined
-                  ? {}
-                  : { nightlyDreamTime: input.nightlyDreamTime }),
-                ...(input.attentionPolicy === undefined
-                  ? {}
-                  : { attentionPolicy: input.attentionPolicy }),
-              };
-              if (Object.keys(patch).length === 0) {
-                return yield* invalid(
-                  "`update_config` needs at least one of coordinatorModelSelection, workerModelPreferences, dreamConfig, nightlyDreamTime, attentionPolicy.",
-                );
-              }
-              return {
-                config: yield* hub
-                  .updateConfig({ projectId, ...patch })
-                  .pipe(Effect.mapError(mapDomainError)),
-              };
-            }
-            if (input.action === "trigger_dream") {
-              return {
-                dreamRun: yield* hub
-                  .triggerDream({
-                    projectId,
-                    ...(input.reason === undefined ? {} : { reason: input.reason }),
-                  })
-                  .pipe(Effect.mapError(mapDomainError)),
-              };
-            }
-            const level = input.level ?? "attention";
-            const title = yield* required(input.title, "title");
-            const body = yield* required(input.body, "body");
-            const options = input.options ?? [];
-            if (input.options !== undefined) {
-              const problem = outboxOptionsProblem(options);
-              if (problem !== null) return yield* invalid(`\`options\`: ${problem}.`);
-              if (level !== "attention" && level !== "urgent") {
-                return yield* invalid(
-                  "`options` need level `attention` or `urgent`; digest and silent messages are not shown as questions.",
-                );
-              }
-            }
-            return {
-              outboxMessage: yield* hub.outbox
-                .publish({
-                  projectId,
-                  level,
-                  title,
-                  body,
-                  ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
-                  ...(input.relatedTaskId === undefined
-                    ? {}
-                    : { relatedTaskId: input.relatedTaskId }),
-                  ...(input.relatedArtifactId === undefined
-                    ? {}
-                    : { relatedArtifactId: input.relatedArtifactId }),
-                  ...(options.length > 0 ? { options } : {}),
-                })
-                .pipe(Effect.mapError(mapDomainError)),
-            };
-          }),
-        PROJECT_HUB_WRITE_ACCESS,
+            }),
+          PROJECT_HUB_WRITE_ACCESS,
+        ),
       ),
+      (input, target) =>
+        Effect.gen(function* () {
+          const prepared = yield* prepareRemoteFederationCall(files, input, target);
+          if (prepared === undefined) return;
+          return McpToolAccess.forwardWith({
+            params: prepared.params,
+            ...(prepared.federationSource === undefined
+              ? {}
+              : { federationSource: prepared.federationSource }),
+          });
+        }),
     ),
-    (input, target) =>
-      Effect.gen(function* () {
-        const prepared = yield* prepareRemoteFederationCall(files, input, target);
-        if (prepared === undefined) return;
-        return McpToolAccess.forwardWith({
-          params: prepared.params,
-          ...(prepared.federationSource === undefined
-            ? {}
-            : { federationSource: prepared.federationSource }),
-        });
-      }),
+    (input, _target, result) =>
+      input.action === "bootstrap_project"
+        ? consumePendingUploads(
+            files,
+            (input.artifacts ?? []).map((artifact) => artifact.attachmentId),
+          ).pipe(Effect.as(result))
+        : Effect.succeed(result),
   ),
 });
 

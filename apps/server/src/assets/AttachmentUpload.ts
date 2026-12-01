@@ -38,6 +38,59 @@ export const ATTACHMENT_UPLOAD_ROUTE_PREFIX = "/api/attachments/upload";
 const PENDING_ATTACHMENT_SWEEP_INTERVAL_MS = 15 * 60_000;
 const lastPendingSweepByDirectory = new Map<string, number>();
 
+/** The 24-hour sweep starts at upload completion, possibly one upload-URL lifetime after issue. */
+const PENDING_UPLOAD_OWNER_TTL_MS = 24 * 60 * 60 * 1000 + ATTACHMENT_UPLOAD_URL_TTL_MS;
+
+const pendingUploadOwnersByDir = new Map<
+  string,
+  Map<string, { readonly owner: string; readonly issuedAt: number }>
+>();
+
+const pendingOwnersForDir = (attachmentsDir: string) => {
+  let owners = pendingUploadOwnersByDir.get(attachmentsDir);
+  if (owners === undefined) {
+    owners = new Map();
+    pendingUploadOwnersByDir.set(attachmentsDir, owners);
+  }
+  return owners;
+};
+
+export const recordPendingUploadOwner = (input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+  readonly owner: string;
+  readonly nowMs: number;
+}): void => {
+  const owners = pendingOwnersForDir(input.attachmentsDir);
+  for (const [id, entry] of owners) {
+    if (input.nowMs - entry.issuedAt > PENDING_UPLOAD_OWNER_TTL_MS) owners.delete(id);
+  }
+  owners.set(input.attachmentId, { owner: input.owner, issuedAt: input.nowMs });
+};
+
+export const isPendingUploadOwnedBy = (input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+  readonly owner: string;
+  readonly nowMs: number;
+}): boolean => {
+  const owners = pendingUploadOwnersByDir.get(input.attachmentsDir);
+  const entry = owners?.get(input.attachmentId);
+  if (entry === undefined) return false;
+  if (input.nowMs - entry.issuedAt > PENDING_UPLOAD_OWNER_TTL_MS) {
+    owners?.delete(input.attachmentId);
+    return false;
+  }
+  return entry.owner === input.owner;
+};
+
+export const deletePendingUploadOwner = (input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+}): void => {
+  pendingUploadOwnersByDir.get(input.attachmentsDir)?.delete(input.attachmentId);
+};
+
 const AttachmentUploadClaims = Schema.Struct({
   version: Schema.Literal(1),
   kind: Schema.Literal("attachment-upload"),
@@ -275,6 +328,7 @@ export const deletePendingAttachment = Effect.fn("AttachmentUpload.deletePending
   }
 
   const config = yield* ServerConfig.ServerConfig;
+  deletePendingUploadOwner({ attachmentsDir: config.attachmentsDir, attachmentId });
   const attachmentPath = resolveAttachmentPathById({
     attachmentsDir: config.attachmentsDir,
     attachmentId,

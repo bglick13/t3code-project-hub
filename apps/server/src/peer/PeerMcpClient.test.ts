@@ -218,6 +218,18 @@ it.effect(
         expect(spoofedLocal.status).toBe(403);
         expect(yield* spoofedLocal.text).toContain("invalid_sender_thread");
 
+        // Malformed T3-Sender-Thread headers fail closed with 403 rather than dropping identity.
+        for (const badHeader of [
+          "malformed",
+          "environment-a/thread-1",
+          "environment-a/thread-1/Title/extra",
+          "%E0%A4%A/thread-1/Title",
+        ]) {
+          const badSender = yield* postMcp(badHeader);
+          expect(badSender.status, badHeader).toBe(403);
+          expect(yield* badSender.text).toContain("invalid_sender_thread");
+        }
+
         // Malformed T3-Peer-Delivery header on a peer link is rejected with 400.
         const badPeerDelivery = yield* http.execute(
           HttpClientRequest.post(`${resolved.url}/mcp`).pipe(

@@ -5468,3 +5468,64 @@ it("grades the Project Hub question cases on distinct, shown choices", () => {
   );
   assert.isNotEmpty(failed(control!.expect, notify({ ...question, title: "Green" })));
 });
+
+it.effect(
+  "project-hub cross-Hub Dreaming fixture reflects update_config on subsequent status and list_timers reads",
+  () =>
+    Effect.gen(function* () {
+      const cases = NodeFS.readFileSync(
+        new URL("./cases/project-hub.ndjson", import.meta.url),
+        "utf8",
+      )
+        .trim()
+        .split("\n")
+        .map((line) => decodeDeviceCase(line));
+      const dreamingCase = cases.find(
+        (c) => c.id === "coordinator-configures-hub-it-bootstrapped",
+      )!;
+      const base = buildBase(template, {
+        model: "claude-sonnet-5-5",
+        keepUserInstructions: false,
+        projectHub: true,
+      });
+      const sample = makeSample(dreamingCase, base);
+      buildMessages(sample);
+      const config = {
+        apiKey: "",
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        maxSteps: 5,
+        shellModel: "claude-haiku-5-5",
+      } as const;
+      const call = (id: string, input: Record<string, unknown>) =>
+        answerToolCall(sample, config, {
+          type: "tool_use",
+          id,
+          name: "mcp__t3-code__project_hub",
+          input,
+        }).pipe(Effect.map((block) => JSON.parse(String(block.content))));
+
+      const beforeStatus = yield* call("c1", { action: "status", projectId: "project-beta" });
+      assert.equal(beforeStatus.config.dreamConfig.enabled, false);
+      assert.deepEqual(beforeStatus.timers, []);
+      assert.isNull(beforeStatus.nightlyDreamTimerId);
+
+      yield* call("c2", {
+        action: "update_config",
+        projectId: "project-beta",
+        dreamConfig: { enabled: true },
+        nightlyDreamTime: "02:00",
+      });
+
+      const afterStatus = yield* call("c3", { action: "status", projectId: "project-beta" });
+      assert.equal(afterStatus.config.dreamConfig.enabled, true);
+      assert.equal(afterStatus.timers.length, 1);
+      assert.equal(afterStatus.timers[0].schedule.timeOfDay, "02:00");
+      assert.equal(afterStatus.nightlyDreamTimerId, afterStatus.timers[0].id);
+
+      const afterTimers = yield* call("c4", { action: "list_timers", projectId: "project-beta" });
+      assert.equal(afterTimers.timers.length, 1);
+      assert.equal(afterTimers.timers[0].schedule.timeOfDay, "02:00");
+      assert.equal(afterTimers.nightlyDreamTimerId, afterTimers.timers[0].id);
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+);

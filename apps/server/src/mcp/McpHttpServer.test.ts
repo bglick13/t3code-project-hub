@@ -2831,17 +2831,44 @@ it.effect(
         expect(standaloneWithFed.status).toBe(403);
         expect(yield* standaloneWithFed.text).toContain("invalid_federation_source");
 
-        // (b1) Legacy unbound peer link without server-bound peerEnvironmentId is rejected with HTTP 403.
+        // (b1) Legacy unbound peer link without server-bound peerEnvironmentId is rejected with HTTP 403
+        //      on T3-Federation-Source and T3-Sender-Thread, and denied privileged Hub control without them.
         const legacyInit = yield* initialize(legacyUnboundPeer.token);
         expect(legacyInit.status).toBe(200);
+        const legacySessionId = legacyInit.headers["mcp-session-id"]!;
         const legacyWithFed = yield* callProjectHub(
           legacyUnboundPeer.token,
-          legacyInit.headers["mcp-session-id"]!,
+          legacySessionId,
           { action: "list_hubs" },
           { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
         );
         expect(legacyWithFed.status).toBe(403);
         expect(yield* legacyWithFed.text).toContain("invalid_federation_source");
+
+        const legacyWithSender = yield* callProjectHub(
+          legacyUnboundPeer.token,
+          legacySessionId,
+          { action: "update_config", projectId: targetProjectId, nightlyDreamTime: "04:00" },
+          {
+            [McpInvocationContext.SENDER_THREAD_HEADER]: [
+              peerEnvA,
+              sourceCoordThreadId,
+              "Legacy Worker",
+            ]
+              .map((part) => encodeURIComponent(part))
+              .join("/"),
+          },
+        );
+        expect(legacyWithSender.status).toBe(403);
+        expect(yield* legacyWithSender.text).toContain("invalid_sender_thread");
+
+        const legacyOwnerAttempt = yield* callProjectHub(legacyUnboundPeer.token, legacySessionId, {
+          action: "update_config",
+          projectId: targetProjectId,
+          nightlyDreamTime: "04:00",
+        });
+        expect(legacyOwnerAttempt.status).toBe(200);
+        expect(yield* legacyOwnerAttempt.text).toContain("capability_denied");
 
         // (b2) Authenticated peer link bound to peerEnvA CANNOT spoof sourceEnvironmentId = spoofedEnv.
         const peerFullInit = yield* initialize(boundPeerFull.token);

@@ -256,6 +256,14 @@ export class ProjectHubService extends Context.Service<
       readonly sourceEnvironmentId?: EnvironmentId | undefined;
       readonly sourceThreadId?: ThreadId | null | undefined;
     }) => Effect.Effect<ProjectHubBootstrapResult, ProjectHubDomainError>;
+    readonly replayBootstrapReceipt: (input: {
+      readonly projectId: ProjectId;
+      readonly bootstrapKey: string;
+      readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+      readonly createCoordinatorThread?: boolean | undefined;
+      readonly sourceProjectId?: ProjectId | undefined;
+      readonly sourceEnvironmentId?: EnvironmentId | undefined;
+    }) => Effect.Effect<ProjectHubBootstrapResult | null, ProjectHubDomainError>;
     readonly sendCrossProjectMessage: (input: {
       readonly targetProjectId: ProjectId;
       readonly sourceProjectId: ProjectId;
@@ -720,6 +728,57 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  // Tracks a Coordinator thread launched before its config save succeeds so retries adopt it.
+  const pendingLaunchedCoordinators = new Map<ProjectId, ThreadId>();
+
+  const isPendingCoordinatorReusable = (threadId: ThreadId) =>
+    Option.isNone(threadManagementOpt)
+      ? Effect.succeed(true)
+      : threadManagementOpt.value.getThreadShell(threadId).pipe(
+          Effect.map(
+            (shell) => shell === null || (shell.deletedAt === null && shell.archivedAt === null),
+          ),
+          Effect.orElseSucceed(() => true),
+        );
+
+  const launchOrAdoptCoordinator = Effect.fn("ProjectHubService.launchOrAdoptCoordinator")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly modelSelection: ModelSelection | null;
+      readonly commandId: CommandId;
+    }): Effect.fn.Return<ThreadId | null> {
+      const pendingThreadId = pendingLaunchedCoordinators.get(input.projectId);
+      if (pendingThreadId !== undefined) {
+        if (yield* isPendingCoordinatorReusable(pendingThreadId)) {
+          return pendingThreadId;
+        }
+        pendingLaunchedCoordinators.delete(input.projectId);
+      }
+      if (Option.isNone(threadLaunchOpt) || input.modelSelection === null) {
+        return null;
+      }
+      const launched = yield* threadLaunchOpt.value
+        .launch({
+          commandId: input.commandId,
+          projectId: input.projectId,
+          title: "Project Coordinator",
+          titleRenamed: true,
+          modelSelection: input.modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      if (launched === null) {
+        return null;
+      }
+      pendingLaunchedCoordinators.set(input.projectId, launched.threadId);
+      return launched.threadId;
+    },
+  );
+
   const enable: ProjectHubService["Service"]["enable"] = Effect.fn("ProjectHubService.enable")(
     function* (input) {
       let launchedCoordinator = false;
@@ -739,29 +798,18 @@ const make = Effect.gen(function* () {
           );
 
           let coordinatorThreadId = existing?.coordinatorThreadId ?? null;
-          if (
-            coordinatorThreadId === null &&
-            input.createCoordinatorThread !== false &&
-            Option.isSome(threadLaunchOpt) &&
-            modelSelection !== null
-          ) {
-            const commandId = CommandId.make(yield* nextUuid());
-            const launched = yield* threadLaunchOpt.value
-              .launch({
-                commandId,
-                projectId: input.projectId,
-                title: "Project Coordinator",
-                titleRenamed: true,
-                modelSelection,
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                workspaceStrategy: { type: "root" },
-                createdBy: "user",
-                creationSource: "web",
-              })
-              .pipe(Effect.orElseSucceed(() => null));
-            if (launched !== null) {
-              coordinatorThreadId = launched.threadId;
+          if (coordinatorThreadId === null && input.createCoordinatorThread !== false) {
+            const commandId =
+              existing !== null
+                ? CommandId.make(`hub-enable-coordinator:${input.projectId}:${existing.updatedAt}`)
+                : CommandId.make(yield* nextUuid());
+            const launchedThreadId = yield* launchOrAdoptCoordinator({
+              projectId: input.projectId,
+              modelSelection,
+              commandId,
+            });
+            if (launchedThreadId !== null) {
+              coordinatorThreadId = launchedThreadId;
               launchedCoordinator = true;
             }
           }
@@ -796,6 +844,7 @@ const make = Effect.gen(function* () {
               : { maxWakesPerHour: input.maxWakesPerHour }),
             ...(input.confirmMovedTo === undefined ? {} : { confirmMovedTo: input.confirmMovedTo }),
           });
+          pendingLaunchedCoordinators.delete(input.projectId);
           if (existing !== null && existing.coordinatorThreadId !== upserted.coordinatorThreadId) {
             rotation.clearDeferredRotation(input.projectId);
           }
@@ -833,12 +882,15 @@ const make = Effect.gen(function* () {
       );
     }
     const updated =
-      input.coordinatorThreadId !== undefined
+      input.coordinatorThreadId !== undefined || input.enabled !== undefined
         ? yield* rotation.withProjectLock(
             input.projectId,
             Effect.gen(function* () {
               const existing = yield* configService.get(input.projectId);
               const next = yield* configService.updateExisting(input);
+              if (input.coordinatorThreadId !== undefined) {
+                pendingLaunchedCoordinators.delete(input.projectId);
+              }
               if (existing !== null && existing.coordinatorThreadId !== next.coordinatorThreadId) {
                 rotation.clearDeferredRotation(input.projectId);
               }
@@ -1283,6 +1335,130 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const ensureCoordinatorAfterBootstrapCommit = Effect.fn(
+    "ProjectHubService.bootstrap.ensureCoordinator",
+  )(function* (input: {
+    readonly projectId: ProjectId;
+    readonly bootstrapKey: string | null;
+    readonly currentConfig: ProjectHubConfig;
+    readonly modelSelection: ModelSelection | null;
+    readonly shouldCreateCoordinator: boolean;
+  }): Effect.fn.Return<ProjectHubConfig, ProjectHubDomainError> {
+    if (
+      input.currentConfig.coordinatorThreadId !== null ||
+      !input.shouldCreateCoordinator ||
+      input.modelSelection === null
+    ) {
+      return input.currentConfig;
+    }
+    const commandId =
+      input.bootstrapKey !== null
+        ? CommandId.make(`hub-bootstrap:${input.projectId}:${input.bootstrapKey}`)
+        : CommandId.make(yield* nextUuid());
+    const coordinatorThreadId = yield* launchOrAdoptCoordinator({
+      projectId: input.projectId,
+      modelSelection: input.modelSelection,
+      commandId,
+    });
+    if (coordinatorThreadId === null) {
+      return input.currentConfig;
+    }
+    const updated = yield* configService.updateExisting({
+      projectId: input.projectId,
+      coordinatorThreadId,
+    });
+    pendingLaunchedCoordinators.delete(input.projectId);
+    return updated;
+  });
+
+  const replayBootstrapReceiptLocked = Effect.fn("ProjectHubService.replayBootstrapReceiptLocked")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly bootstrapKey: string;
+      readonly sourceEnvironmentId: EnvironmentId | null;
+      readonly sourceProjectId: ProjectId | null;
+      readonly requestedCreateCoordinator: boolean;
+      readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+    }): Effect.fn.Return<ProjectHubBootstrapResult | null, ProjectHubDomainError> {
+      const receiptRows = yield* db.sql<{
+        readonly source_environment_id: string | null;
+        readonly source_project_id: string | null;
+        readonly create_coordinator_thread: number;
+        readonly result_json: string;
+      }>`
+        SELECT source_environment_id, source_project_id, create_coordinator_thread, result_json
+        FROM hub_bootstrap_receipts
+        WHERE project_id = ${input.projectId} AND bootstrap_key = ${input.bootstrapKey}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "bootstrap.readReceipt", cause }),
+        ),
+      );
+      const receiptRow = receiptRows[0];
+      if (receiptRow === undefined) {
+        return null;
+      }
+      if (
+        receiptRow.source_environment_id !== input.sourceEnvironmentId ||
+        receiptRow.source_project_id !== input.sourceProjectId
+      ) {
+        return yield* new ProjectHubConflictError({
+          entity: "ProjectHubBootstrap",
+          id: `${input.projectId}:${input.bootstrapKey}`,
+          reason: "Bootstrap key belongs to a different source project or environment.",
+        });
+      }
+      const storedResult = decodeJson<ProjectHubBootstrapResult>(receiptRow.result_json);
+      const persistedCreateCoordinator = receiptRow.create_coordinator_thread === 1;
+      const currentConfig = (yield* configService.get(input.projectId)) ?? storedResult.config;
+      const hasCrossProjectHandoff =
+        storedResult.handoffEvent !== null &&
+        storedResult.handoffEvent.kind === "cross_project_message";
+      const allowReplayLaunch =
+        persistedCreateCoordinator &&
+        input.requestedCreateCoordinator &&
+        currentConfig.enabled &&
+        (!hasCrossProjectHandoff || currentConfig.allowCrossProjectMessages);
+      const modelSelection = yield* pickDefaultModelSelection(
+        input.projectId,
+        input.coordinatorModelSelection ?? currentConfig.coordinatorModelSelection,
+      );
+      const finalConfig = yield* ensureCoordinatorAfterBootstrapCommit({
+        projectId: input.projectId,
+        bootstrapKey: input.bootstrapKey,
+        currentConfig,
+        modelSelection,
+        shouldCreateCoordinator: allowReplayLaunch,
+      });
+      yield* memory.reconcileProjectDisk(input.projectId);
+      yield* timers.reconcileNightlyDream({ projectId: input.projectId });
+      return {
+        ...storedResult,
+        config: finalConfig,
+        channels: yield* board.listChannels(input.projectId),
+      } satisfies ProjectHubBootstrapResult;
+    },
+  );
+
+  const replayBootstrapReceipt: ProjectHubService["Service"]["replayBootstrapReceipt"] = Effect.fn(
+    "ProjectHubService.replayBootstrapReceipt",
+  )(function* (input) {
+    const bootstrapKey = input.bootstrapKey.trim();
+    if (bootstrapKey.length === 0) return null;
+    return yield* rotation.withProjectLock(
+      input.projectId,
+      replayBootstrapReceiptLocked({
+        projectId: input.projectId,
+        bootstrapKey,
+        sourceEnvironmentId: input.sourceEnvironmentId ?? null,
+        sourceProjectId: input.sourceProjectId ?? null,
+        requestedCreateCoordinator: input.createCoordinatorThread !== false,
+        coordinatorModelSelection: input.coordinatorModelSelection,
+      }),
+    );
+  });
+
   const bootstrapProject: ProjectHubService["Service"]["bootstrapProject"] = Effect.fn(
     "ProjectHubService.bootstrapProject",
   )(function* (input) {
@@ -1447,47 +1623,18 @@ const make = Effect.gen(function* () {
       row.source_environment_id === callerSourceEnvironmentId &&
       row.source_project_id === callerSourceProjectId;
 
-    const ensureCoordinatorAfterCommit = Effect.fn("ProjectHubService.bootstrap.ensureCoordinator")(
-      function* (
-        currentConfig: ProjectHubConfig,
-        modelSelection: ModelSelection | null,
-        shouldCreateCoordinator: boolean,
-      ): Effect.fn.Return<ProjectHubConfig, ProjectHubDomainError> {
-        if (
-          currentConfig.coordinatorThreadId !== null ||
-          !shouldCreateCoordinator ||
-          Option.isNone(threadLaunchOpt) ||
-          modelSelection === null
-        ) {
-          return currentConfig;
-        }
-        const commandId =
-          bootstrapKey !== null
-            ? CommandId.make(`hub-bootstrap:${input.projectId}:${bootstrapKey}`)
-            : CommandId.make(yield* nextUuid());
-        const launched = yield* threadLaunchOpt.value
-          .launch({
-            commandId,
-            projectId: input.projectId,
-            title: "Project Coordinator",
-            titleRenamed: true,
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            workspaceStrategy: { type: "root" },
-            createdBy: "user",
-            creationSource: "web",
-          })
-          .pipe(Effect.orElseSucceed(() => null));
-        if (launched === null) {
-          return currentConfig;
-        }
-        return yield* configService.updateExisting({
-          projectId: input.projectId,
-          coordinatorThreadId: launched.threadId,
-        });
-      },
-    );
+    const ensureCoordinatorAfterCommit = (
+      currentConfig: ProjectHubConfig,
+      modelSelection: ModelSelection | null,
+      shouldCreateCoordinator: boolean,
+    ) =>
+      ensureCoordinatorAfterBootstrapCommit({
+        projectId: input.projectId,
+        bootstrapKey,
+        currentConfig,
+        modelSelection,
+        shouldCreateCoordinator,
+      });
 
     // Runs on the first commit and on every replay, so an interrupted bootstrap still gets one.
     const ensureNightlyDream = () => timers.reconcileNightlyDream({ projectId: input.projectId });
@@ -1496,58 +1643,16 @@ const make = Effect.gen(function* () {
       input.projectId,
       Effect.gen(function* () {
         if (bootstrapKey !== null) {
-          const receiptRows = yield* db.sql<{
-            readonly source_environment_id: string | null;
-            readonly source_project_id: string | null;
-            readonly create_coordinator_thread: number;
-            readonly result_json: string;
-          }>`
-            SELECT source_environment_id, source_project_id, create_coordinator_thread, result_json
-            FROM hub_bootstrap_receipts
-            WHERE project_id = ${input.projectId} AND bootstrap_key = ${bootstrapKey}
-            LIMIT 1
-          `.pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "bootstrap.readReceipt", cause }),
-            ),
-          );
-          const receiptRow = receiptRows[0];
-          if (receiptRow !== undefined) {
-            if (!matchesBootstrapReceiptOwner(receiptRow)) {
-              return yield* new ProjectHubConflictError({
-                entity: "ProjectHubBootstrap",
-                id: `${input.projectId}:${bootstrapKey}`,
-                reason: "Bootstrap key belongs to a different source project or environment.",
-              });
-            }
-            const storedResult = decodeJson<ProjectHubBootstrapResult>(receiptRow.result_json);
-            const persistedCreateCoordinator = receiptRow.create_coordinator_thread === 1;
-            const currentConfig =
-              (yield* configService.get(input.projectId)) ?? storedResult.config;
-            const hasCrossProjectHandoff =
-              storedResult.handoffEvent !== null &&
-              storedResult.handoffEvent.kind === "cross_project_message";
-            const allowReplayLaunch =
-              persistedCreateCoordinator &&
-              requestedCreateCoordinator &&
-              currentConfig.enabled &&
-              (!hasCrossProjectHandoff || currentConfig.allowCrossProjectMessages);
-            const modelSelection = yield* pickDefaultModelSelection(
-              input.projectId,
-              input.coordinatorModelSelection ?? currentConfig.coordinatorModelSelection,
-            );
-            const finalConfig = yield* ensureCoordinatorAfterCommit(
-              currentConfig,
-              modelSelection,
-              allowReplayLaunch,
-            );
-            yield* memory.reconcileProjectDisk(input.projectId);
-            yield* ensureNightlyDream();
-            return {
-              ...storedResult,
-              config: finalConfig,
-              channels: yield* board.listChannels(input.projectId),
-            } satisfies ProjectHubBootstrapResult;
+          const replayed = yield* replayBootstrapReceiptLocked({
+            projectId: input.projectId,
+            bootstrapKey,
+            sourceEnvironmentId: callerSourceEnvironmentId,
+            sourceProjectId: callerSourceProjectId,
+            requestedCreateCoordinator,
+            coordinatorModelSelection: input.coordinatorModelSelection,
+          });
+          if (replayed !== null) {
+            return replayed;
           }
         }
 
@@ -2530,26 +2635,55 @@ const make = Effect.gen(function* () {
   const startCoordinator: ProjectHubService["Service"]["startCoordinator"] = Effect.fn(
     "ProjectHubService.startCoordinator",
   )(function* (input) {
-    const config = yield* configService.get(input.projectId);
-    if (config === null) {
-      return yield* new ProjectHubNotFoundError({
-        entity: "ProjectHubConfig",
-        id: input.projectId,
-      });
+    let launchedCoordinator = false;
+    const saved = yield* rotation.withProjectLock(
+      input.projectId,
+      Effect.gen(function* () {
+        const config = yield* configService.get(input.projectId);
+        if (config === null) {
+          return yield* new ProjectHubNotFoundError({
+            entity: "ProjectHubConfig",
+            id: input.projectId,
+          });
+        }
+        if (!config.enabled) {
+          return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+        }
+        if (config.coordinatorThreadId !== null) {
+          pendingLaunchedCoordinators.delete(input.projectId);
+          return config;
+        }
+        const modelSelection = yield* pickDefaultModelSelection(
+          input.projectId,
+          config.coordinatorModelSelection,
+        );
+        const coordinatorThreadId = yield* launchOrAdoptCoordinator({
+          projectId: input.projectId,
+          modelSelection,
+          commandId: CommandId.make(`hub-start-coordinator:${input.projectId}:${config.updatedAt}`),
+        });
+        if (coordinatorThreadId === null) {
+          return yield* new ProjectHubValidationError({
+            field: "coordinatorModelSelection",
+            reason:
+              "no ready provider model can run the Coordinator; set coordinatorModelSelection with update_config, then retry",
+          });
+        }
+        const updated = yield* configService.updateExisting({
+          projectId: input.projectId,
+          coordinatorThreadId,
+          coordinatorModelSelection: modelSelection,
+        });
+        pendingLaunchedCoordinators.delete(input.projectId);
+        rotation.clearDeferredRotation(input.projectId);
+        launchedCoordinator = true;
+        return updated;
+      }),
+    );
+    if (launchedCoordinator && (yield* inbox.countPending(input.projectId)) > 0) {
+      yield* inbox.notifyEnqueued(input.projectId, 0);
     }
-    if (!config.enabled) {
-      return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
-    }
-    if (config.coordinatorThreadId !== null) return config;
-    const started = yield* enable({ projectId: input.projectId, createCoordinatorThread: true });
-    if (started.coordinatorThreadId === null) {
-      return yield* new ProjectHubValidationError({
-        field: "coordinatorModelSelection",
-        reason:
-          "no ready provider model can run the Coordinator; set coordinatorModelSelection with update_config, then retry",
-      });
-    }
-    return started;
+    return saved;
   });
 
   const resetCircuitBreaker: ProjectHubService["Service"]["resetCircuitBreaker"] = Effect.fn(
@@ -2712,6 +2846,7 @@ const make = Effect.gen(function* () {
     resumeAttentionSuppression,
     listHubs,
     bootstrapProject,
+    replayBootstrapReceipt,
     sendCrossProjectMessage,
     wake,
     startCoordinator,
@@ -3023,6 +3158,7 @@ export const layerDisabled = Layer.succeed(
       return yield* Effect.succeed([]);
     }),
     bootstrapProject: disabledFail,
+    replayBootstrapReceipt: disabledFail,
     sendCrossProjectMessage: disabledFail,
     wake: disabledFail,
     startCoordinator: disabledFail,

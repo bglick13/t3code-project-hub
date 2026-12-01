@@ -154,15 +154,18 @@ Hub an MCP call reaches; the server decides, never the tool listing.
   A thread at full access already runs as the OS user, so a narrower rule would not be a boundary.
   Board changes on another Hub go through `message_project`, which records the source project.
 - **A caller with no thread behind it acts for the user**: an MCP client such as a claude.ai
-  connector, or a linked environment's own request. It reads every Hub, and at the broadest
+  connector, or a verified linked environment's own request. It reads every Hub, and at the broadest
   access here it may also create a Hub with `bootstrap_project` and change a Hub's settings and
   schedule, because both start or wake a Coordinator that runs at full access. A linked request
-  made for a thread (`T3-Sender-Thread`) is that thread, not the user.
+  made for a thread (`T3-Sender-Thread`) is that thread, not the user; a malformed sender header
+  or a legacy peer link without a bound environment ID fails closed instead of dropping identity.
 - **`bootstrap_project` only initializes a project with no Hub.** Overwriting one stays refused.
   An MCP client's bootstrap names no source project, so its handoff is a plain wake rather than a
   cross-project message, and `message_project` stays with Coordinators.
-- **`sourcePath` content is for threads on this machine.** An outside client sends files as an
-  upload (`t3_attachment_prepare_upload`), so a remote caller cannot make the server read its disk.
+- **`sourcePath` content is for a full-access Coordinator on this machine.** Workers, narrowed
+  threads (including under a managed `maxRuntimeMode` ceiling), and outside clients send files
+  inline or via `t3_attachment_prepare_upload` (bound to the preparing caller and consumed on
+  import), so they cannot make the server read arbitrary local paths or another caller's upload.
 
 ## The environment is the filesystem boundary
 
