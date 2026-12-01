@@ -341,8 +341,6 @@ export function antigravityPermissionDisposition(
   request: EffectAcpSchema.RequestPermissionRequest,
   context?: AcpPermissionContext,
 ) {
-  const disposition = acpPermissionDisposition(policy, request);
-  if (disposition === "deny") return "deny";
   const structuredT3Tool = antigravityStructuredT3McpToolName(request, context?.mcpAllowedTools);
   const autoModeT3Tool =
     structuredT3Tool ?? antigravityTitleT3McpToolName(request, context?.mcpAllowedTools);
@@ -350,22 +348,28 @@ export function antigravityPermissionDisposition(
     tool !== undefined &&
     (context?.mcpAllowedTools === undefined || context.mcpAllowedTools.has(tool));
 
+  // Scoped workers (e.g. dreams) run in a read-only sandbox with approvalPolicy: "never" so
+  // native file edits and shell commands are denied while their scoped T3 MCP tool still runs.
+  if (
+    context?.mcpAllowedTools !== undefined &&
+    (policy.approvalPolicy === undefined || policy.approvalPolicy === "never")
+  ) {
+    const scopedTool =
+      policy.runtimeMode === "approval-required" ? structuredT3Tool : autoModeT3Tool;
+    if (scopedTool !== undefined && context.mcpAllowedTools.has(scopedTool)) {
+      return "allow";
+    }
+  }
+
+  const disposition = acpPermissionDisposition(policy, request);
+  if (disposition === "deny") return "deny";
+
   if (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") {
     // T3 authorizes its own MCP server in Auto and Auto-accept edits (narrowed to mcpAllowedTools
     // when the session is scoped).
     if (
       (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
       isAllowedInScope(autoModeT3Tool)
-    ) {
-      return "allow";
-    }
-    // In approval-required mode, only auto-approve scoped T3 MCP calls whose server and tool
-    // identity come from provider-supplied structured fields (never heuristic title-only matching).
-    if (
-      policy.runtimeMode === "approval-required" &&
-      context?.mcpAllowedTools !== undefined &&
-      structuredT3Tool !== undefined &&
-      context.mcpAllowedTools.has(structuredT3Tool)
     ) {
       return "allow";
     }

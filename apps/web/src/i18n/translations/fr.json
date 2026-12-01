@@ -14601,5 +14601,20 @@
   "6f5de4031f22a765": "Promouvoir en règle",
   "f81370897dcc6703": "Conserver",
   "7492154dd5e4243f": "Règles signées par l’humain",
-  "7f07417284b86b74": "Faits datés"
+  "7f07417284b86b74": "Faits datés",
+  "bd337c1e4975d3e6": "Dream",
+  "20d453d5eed42aa2": "Coordinateur",
+  "cff4b0db70ddc09e": "Worker",
+  "403abc43c7cad7ed": "Enregistrez ou annulez les modifications non enregistrées de INSTRUCTIONS.md avant de promouvoir",
+  "4ca8526d81992a73": "Enregistrez ou annulez les modifications non enregistrées de INSTRUCTIONS.md avant de promouvoir une habitude en règle.",
+  "c66fafef24a4c430": [
+    "INSTRUCTIONS.md a été mis à jour vers r",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pendant votre édition. Votre brouillon a été conservé."
+  ],
+  "33edc76d6c33d209": "Charger la dernière version"
 }

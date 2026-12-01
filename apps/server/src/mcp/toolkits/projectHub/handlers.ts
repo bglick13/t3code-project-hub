@@ -1453,7 +1453,6 @@ const makeHandlers = (
             };
           }
           if (
-            input.action === "promote_habit" ||
             input.action === "keep_habit" ||
             input.action === "dismiss_habit" ||
             input.action === "restore_habit" ||
@@ -1462,7 +1461,7 @@ const makeHandlers = (
             if (isDreamCaller) {
               return yield* new OrchestratorMcpFailure({
                 code: "capability_denied",
-                message: `Dream workers cannot call \`project_memory ${input.action}\`: reviewing or promoting provisional habits into INSTRUCTIONS.md requires human approval.`,
+                message: `Dream workers cannot call \`project_memory ${input.action}\`: reviewing provisional habits requires human or Coordinator control.`,
               });
             }
             yield* assertHubControl(
@@ -1480,15 +1479,6 @@ const makeHandlers = (
               };
             }
             const habitId = yield* required(input.habitId, "habitId");
-            if (input.action === "promote_habit") {
-              const result = yield* hub
-                .promoteProvisionalHabit({ projectId, habitId })
-                .pipe(Effect.mapError(mapDomainError));
-              return {
-                habit: result.habit,
-                file: result.instructionsFile,
-              };
-            }
             if (input.action === "keep_habit") {
               return {
                 habit: yield* hub

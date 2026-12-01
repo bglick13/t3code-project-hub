@@ -490,6 +490,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     >;
     readonly beforeOpen?: (input: {
       readonly providerSessionId: ProviderSessionId;
+      readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
       readonly initialProviderItemIdentityVersion?: 2;
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
@@ -673,6 +674,7 @@ function layerTest(input: {
   >;
   readonly beforeOpen?: (input: {
     readonly providerSessionId: ProviderSessionId;
+    readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
     readonly initialProviderItemIdentityVersion?: 2;
   }) => Effect.Effect<void>;
   readonly failReleaseEventWrites?: boolean;
@@ -6594,12 +6596,15 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
 );
 
 it.effect(
-  "ProviderSessionManagerV2 scopes dream worker MCP credentials strictly to project_memory with browser/device/user-MCP disabled",
+  "ProviderSessionManagerV2 scopes dream worker MCP credentials strictly to project_memory and enforces read-only never runtime policy",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
         ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const openPolicies = yield* Ref.make<
+        ReadonlyArray<ProviderAdapter.ProviderAdapterV2RuntimePolicy>
       >([]);
       const projectId = ProjectId.make("project-provider-session-manager-dream");
       const dreamThreadId = ThreadId.make("thread:dream:run-psm-scoped");
@@ -6644,6 +6649,8 @@ it.effect(
             state,
             idleTimeoutMs: 1_000,
             mcpConfigs,
+            beforeOpen: (openInput) =>
+              Ref.update(openPolicies, (policies) => [...policies, openInput.runtimePolicy]),
             projectHubDbLayer: fakeHubDb,
             projectServiceLayer: Layer.mock(ProjectService.ProjectService)({
               getById: (requestedProjectId) =>
@@ -6668,5 +6675,11 @@ it.effect(
       assert.isTrue(ordinaryConfig?.browserToolsAvailable);
       assert.isTrue(ordinaryConfig?.capabilities?.has("preview"));
       assert.isTrue(ordinaryConfig?.capabilities?.has("device"));
+
+      const [dreamPolicy, ordinaryPolicy] = yield* Ref.get(openPolicies);
+      assert.equal(dreamPolicy?.approvalPolicy, "never");
+      assert.deepEqual(dreamPolicy?.sandboxPolicy, { type: "readOnly" });
+      assert.isUndefined(ordinaryPolicy?.approvalPolicy);
+      assert.isUndefined(ordinaryPolicy?.sandboxPolicy);
     }),
 );

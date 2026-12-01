@@ -1772,6 +1772,8 @@ export function codexThreadRuntimeParams(input: {
 }): {
   readonly cwd?: string;
   readonly model?: string;
+  readonly sandbox?: CodexSchema.V2ThreadStartParams__SandboxMode;
+  readonly approvalPolicy?: CodexSchema.V2ThreadStartParams__AskForApproval;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession } = input;
@@ -1791,9 +1793,17 @@ export function codexThreadRuntimeParams(input: {
       .filter((server) => server.isStdio)
       .map((server) => server.name);
   const scopedStdioMcpServers = isScopedMcpSession ? [] : derivedStdioMcpServers;
+  const isReadOnlySandbox =
+    typeof input.runtimePolicy?.sandboxPolicy === "object" &&
+    input.runtimePolicy.sandboxPolicy !== null &&
+    "type" in input.runtimePolicy.sandboxPolicy &&
+    input.runtimePolicy.sandboxPolicy.type === "readOnly";
+  const neverApprovalPolicy = input.runtimePolicy?.approvalPolicy === "never";
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+    ...(isReadOnlySandbox ? { sandbox: "read-only" as const } : {}),
+    ...(isReadOnlySandbox && neverApprovalPolicy ? { approvalPolicy: "never" as const } : {}),
     config: {
       ...CODEX_THREAD_CONFIG,
       // One app-server serves many threads, so the id goes in per-thread shell config, not its env.

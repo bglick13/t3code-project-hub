@@ -619,3 +619,283 @@ it.effect("promoteProvisionalHabit is atomic when INSTRUCTIONS.md exceeds max si
     expect(habits.find((h) => h.id === habit.id)?.status).toBe("active");
   }).pipe(Effect.provide(testLayer())),
 );
+
+it.effect(
+  "promoteProvisionalHabit recovers post-commit INSTRUCTIONS.md mirror rename failures without leaving stale disk state",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "t3-memory-promote-rename-"),
+      );
+      let failInstructionsRenameRemaining = 0;
+      const faultFsLayer = Layer.effect(
+        FileSystem.FileSystem,
+        Effect.gen(function* () {
+          const realFs = yield* FileSystem.FileSystem;
+          return {
+            ...realFs,
+            rename: (oldPath: string, newPath: string) => {
+              if (failInstructionsRenameRemaining > 0 && newPath.endsWith("INSTRUCTIONS.md")) {
+                failInstructionsRenameRemaining -= 1;
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "Unknown",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: newPath,
+                    description: "simulated post-commit INSTRUCTIONS.md rename failure",
+                  }),
+                );
+              }
+              return realFs.rename(oldPath, newPath);
+            },
+          } satisfies FileSystem.FileSystem;
+        }),
+      ).pipe(Layer.provide(NodeServices.layer));
+
+      const layer = ProjectHubLayer.layerTest(rootDir).pipe(
+        Layer.provideMerge(Layer.merge(NodeServices.layer, faultFsLayer)),
+      );
+
+      yield* Effect.gen(function* () {
+        const { projectId, memory } = yield* setup();
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const memoryDir = db.memoryDir(projectId);
+
+        const firstHabit = yield* memory.proposeProvisionalHabit({
+          projectId,
+          title: "Transient rename habit",
+          ruleText: "Always run targeted checks first.",
+          source: "dream",
+        });
+        const secondHabit = yield* memory.proposeProvisionalHabit({
+          projectId,
+          title: "Persistent rename habit",
+          ruleText: "Keep migration numbers monotonic.",
+          source: "dream",
+        });
+
+        // 1. Transient failure: SQLite commits promotion, immediate post-commit reconcile heals disk.
+        failInstructionsRenameRemaining = 1;
+        const firstPromoted = yield* memory.promoteProvisionalHabit({
+          projectId,
+          habitId: firstHabit.id,
+        });
+        expect(firstPromoted.habit.status).toBe("promoted");
+        expect(NodeFS.readFileSync(NodePath.join(memoryDir, "INSTRUCTIONS.md"), "utf8")).toBe(
+          firstPromoted.instructionsFile.content,
+        );
+
+        // 2. Persistent failure: initial rename AND immediate reconcile both fail, yet promotion
+        //    succeeds cleanly (SQLite committed) and the next write reconciles the disk mirror.
+        failInstructionsRenameRemaining = 2;
+        const secondPromoted = yield* memory.promoteProvisionalHabit({
+          projectId,
+          habitId: secondHabit.id,
+        });
+        expect(secondPromoted.habit.status).toBe("promoted");
+        expect(
+          NodeFS.readFileSync(NodePath.join(memoryDir, "INSTRUCTIONS.md"), "utf8"),
+        ).not.toContain("Keep migration numbers monotonic.");
+
+        yield* memory.write({
+          projectId,
+          relPath: "topics/heal-mirror.md",
+          content: "# Heal mirror\n",
+          actorKind: "worker",
+        });
+        expect(NodeFS.readFileSync(NodePath.join(memoryDir, "INSTRUCTIONS.md"), "utf8")).toBe(
+          secondPromoted.instructionsFile.content,
+        );
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "enforces conditional atomic provisional habit state transitions under writeMutex and rejects forbidden transitions",
+  () =>
+    Effect.gen(function* () {
+      const { projectId, memory } = yield* setup();
+      const habitA = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Promoted guard",
+        ruleText: "Never overwrite promoted status.",
+        source: "dream",
+      });
+      const habitB = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Dismissed guard",
+        ruleText: "Must restore before promote or keep.",
+        source: "coordinator",
+      });
+      const habitC = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Concurrent race habit",
+        ruleText: "Only one terminal transition wins.",
+        source: "worker",
+      });
+
+      // Active habit cannot be restored.
+      const restoreActive = yield* Effect.exit(
+        memory.restoreProvisionalHabit({ projectId, habitId: habitA.id }),
+      );
+      expect(Exit.isFailure(restoreActive)).toBe(true);
+
+      // Promote habitA, then verify promote / keep / dismiss / restore all fail with Conflict.
+      const promotedA = yield* memory.promoteProvisionalHabit({ projectId, habitId: habitA.id });
+      expect(promotedA.habit.status).toBe("promoted");
+      const forbiddenAfterPromote = [
+        yield* Effect.exit(
+          memory.promoteProvisionalHabit({ projectId, habitId: habitA.id }).pipe(Effect.asVoid),
+        ),
+        yield* Effect.exit(
+          memory.keepProvisionalHabit({ projectId, habitId: habitA.id }).pipe(Effect.asVoid),
+        ),
+        yield* Effect.exit(
+          memory.dismissProvisionalHabit({ projectId, habitId: habitA.id }).pipe(Effect.asVoid),
+        ),
+        yield* Effect.exit(
+          memory.restoreProvisionalHabit({ projectId, habitId: habitA.id }).pipe(Effect.asVoid),
+        ),
+      ];
+      for (const res of forbiddenAfterPromote) {
+        expect(Exit.isFailure(res)).toBe(true);
+      }
+
+      // Dismiss habitB, then verify promote / keep / dismiss fail until restored.
+      const dismissedB = yield* memory.dismissProvisionalHabit({ projectId, habitId: habitB.id });
+      expect(dismissedB.status).toBe("dismissed");
+      const forbiddenAfterDismiss = [
+        yield* Effect.exit(
+          memory.promoteProvisionalHabit({ projectId, habitId: habitB.id }).pipe(Effect.asVoid),
+        ),
+        yield* Effect.exit(
+          memory.keepProvisionalHabit({ projectId, habitId: habitB.id }).pipe(Effect.asVoid),
+        ),
+        yield* Effect.exit(
+          memory.dismissProvisionalHabit({ projectId, habitId: habitB.id }).pipe(Effect.asVoid),
+        ),
+      ];
+      for (const res of forbiddenAfterDismiss) {
+        expect(Exit.isFailure(res)).toBe(true);
+      }
+
+      // Concurrent promote vs dismiss on habitC: serialized under writeMutex so exactly one wins.
+      const [promoteExit, dismissExit] = yield* Effect.all(
+        [
+          Effect.exit(
+            memory.promoteProvisionalHabit({ projectId, habitId: habitC.id }).pipe(Effect.asVoid),
+          ),
+          Effect.exit(
+            memory.dismissProvisionalHabit({ projectId, habitId: habitC.id }).pipe(Effect.asVoid),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const outcomes = [promoteExit, dismissExit];
+      expect(outcomes.filter((outcome) => Exit.isSuccess(outcome))).toHaveLength(1);
+      expect(outcomes.filter((outcome) => Exit.isFailure(outcome))).toHaveLength(1);
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.effect(
+  "listProvisionalHabits and getSnapshot are strictly read-only when projecting inactivity staleness, while pruneStaleProvisionalHabits dismisses inactive habits atomically",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T12:00:00.000Z"));
+      const { projectId, memory } = yield* setup();
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const db = yield* ProjectHubDb.ProjectHubDb;
+
+      const habit = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Read-only staleness check",
+        ruleText: "Keep list and snapshot calls side-effect free.",
+        source: "dream",
+      });
+
+      yield* TestClock.adjust("15 days");
+
+      // Both listProvisionalHabits and hub.getSnapshot project status='stale', staleReason='inactive'.
+      const listed = yield* memory.listProvisionalHabits(projectId);
+      expect(listed.find((h) => h.id === habit.id)).toMatchObject({
+        status: "stale",
+        staleReason: "inactive",
+      });
+      const snapshot = yield* hub.getSnapshot(projectId);
+      expect(snapshot.provisionalHabits?.find((h) => h.id === habit.id)).toMatchObject({
+        status: "stale",
+        staleReason: "inactive",
+      });
+
+      // Underlying SQLite row was NOT mutated by either read call.
+      const rowsAfterReads = yield* db.sql<{
+        readonly status: string;
+        readonly stale_reason: string | null;
+      }>`
+        SELECT status, stale_reason FROM hub_provisional_habits WHERE id = ${habit.id}
+      `;
+      expect(rowsAfterReads).toEqual([{ status: "active", stale_reason: null }]);
+
+      // Explicit pruneStaleProvisionalHabits dismisses inactive habits atomically in SQL.
+      const pruned = yield* memory.pruneStaleProvisionalHabits({ projectId });
+      expect(pruned.dismissedCount).toBe(1);
+      expect(pruned.habits[0]?.id).toBe(habit.id);
+      expect(pruned.habits[0]?.status).toBe("dismissed");
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.effect(
+  "out-of-order superseded composer model syncs do not mark habits stale for the superseded model",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T12:00:00.000Z"));
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-habits-model-watermark");
+      const coordThreadId = ThreadId.make("thread-coord-watermark");
+      const modelA = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-opus-5-5",
+      };
+      const modelB = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+      };
+
+      yield* hub.enable({
+        projectId,
+        coordinatorModelSelection: modelA,
+        createCoordinatorThread: false,
+      });
+      yield* hub.updateConfig({ projectId, coordinatorThreadId: coordThreadId });
+      // Advance to modelB via composer sequence 5.
+      expect(
+        yield* hub.syncCoordinatorModelFromComposer({
+          threadId: coordThreadId,
+          modelSelection: modelB,
+          eventSequence: 5,
+        }),
+      ).toBe(true);
+
+      const habitOnB = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Model B habit",
+        ruleText: "Keep model B habit active against stale events.",
+        source: "coordinator",
+      });
+      expect(habitOnB.sourceModelKey).toBe("antigravity/gemini-4-neon");
+
+      // Superseded composer event (sequence 2 < 5) trying to revert to modelA is ignored.
+      expect(
+        yield* hub.syncCoordinatorModelFromComposer({
+          threadId: coordThreadId,
+          modelSelection: modelA,
+          eventSequence: 2,
+        }),
+      ).toBe(false);
+
+      const habitsAfterStaleEvent = yield* memory.listProvisionalHabits(projectId);
+      expect(habitsAfterStaleEvent.find((h) => h.id === habitOnB.id)?.status).toBe("active");
+    }).pipe(Effect.provide(testLayer())),
+);

@@ -5288,6 +5288,20 @@ describe("OpenCodeAdapterV2", () => {
     assert.equal(permissionAction(readOnly, "unknown_plugin_tool"), "deny");
     assert.equal(permissionAction(readOnly, "external_directory"), "allow");
 
+    const dreamReadOnly = openCodePermissionRules(
+      runtimePolicy("full-access", {
+        approvalPolicy: "never",
+        sandboxPolicy: { type: "readOnly" },
+      }),
+      [],
+      new Set(["project_memory"]),
+    );
+    assert.equal(permissionAction(dreamReadOnly, "read"), "allow");
+    assert.equal(permissionAction(dreamReadOnly, "t3-code_project_memory"), "allow");
+    assert.equal(permissionAction(dreamReadOnly, "t3-code_project_board"), "deny");
+    assert.equal(permissionAction(dreamReadOnly, "edit"), "deny");
+    assert.equal(permissionAction(dreamReadOnly, "bash"), "deny");
+
     const workspaceWrite = openCodePermissionRules(
       runtimePolicy("auto-accept-edits", {
         approvalPolicy: "never",

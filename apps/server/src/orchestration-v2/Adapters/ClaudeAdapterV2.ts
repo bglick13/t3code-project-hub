@@ -766,6 +766,13 @@ export interface ClaudeAgentSdkQueryPresetTools {
 export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgentSdkQueryPresetTools;
 
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
+export const CLAUDE_READ_ONLY_DISALLOWED_TOOLS = [
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "Bash",
+] as const;
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -2924,6 +2931,7 @@ export function claudeMcpQueryOverrides(input: {
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly strictMcpConfig?: boolean;
   readonly sdkSettings?: ClaudeSdkSettings;
@@ -2939,12 +2947,14 @@ export function claudeMcpQueryOverrides(input: {
     : input.readOnlySandbox
       ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
       : [CLAUDE_T3_MCP_TOOL_WILDCARD];
-  // The user's servers are not pre-approved: full access already skips the
-  // prompt, so an allow rule would only bypass the modes that ask to approve.
-  // Scoped workers (e.g. dreams) enable --strict-mcp-config and omit user servers
-  // so project .mcp.json, user settings, and plugin MCP servers cannot load.
+  // User servers stay unapproved so full access skips prompts without bypassing approval modes.
+  // Scoped workers (e.g. dreams) enable --strict-mcp-config, omit user servers, and disallow
+  // native write/shell tools when running in a read-only sandbox.
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
+    ...(isScopedMcpSession && input.readOnlySandbox
+      ? { disallowedTools: CLAUDE_READ_ONLY_DISALLOWED_TOOLS }
+      : {}),
     mcpServers: {
       ...(isScopedMcpSession ? {} : claudeUserMcpServers(tools.servers)),
       [CLAUDE_T3_MCP_SERVER]: {
@@ -4200,6 +4210,7 @@ export function claudeEffectiveQueryPolicyKey(
   queryPolicy: ClaudeRuntimeQueryPolicy,
   mcpOverrides: {
     readonly allowedTools?: ReadonlyArray<string>;
+    readonly disallowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly strictMcpConfig?: boolean;
     readonly sdkSettings?: ClaudeSdkSettings;
@@ -4215,6 +4226,9 @@ export function claudeEffectiveQueryPolicyKey(
         ? {}
         : { allowedTools: mcpOverrides.allowedTools }),
     }),
+    ...(mcpOverrides.disallowedTools === undefined
+      ? {}
+      : { disallowedTools: mcpOverrides.disallowedTools }),
     mcpServers: mcpOverrides.mcpServers,
     strictMcpConfig: mcpOverrides.strictMcpConfig === true,
     // Skill switches load at process start, so a change reopens the query.
@@ -14431,6 +14445,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
+            ...(mcpOverrides.disallowedTools === undefined
+              ? {}
+              : { disallowedTools: mcpOverrides.disallowedTools }),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),

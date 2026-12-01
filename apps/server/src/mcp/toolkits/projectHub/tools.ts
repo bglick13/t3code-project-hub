@@ -75,8 +75,7 @@ export const PROJECT_HUB_READ_ACTIONS = [
 ] as const;
 
 // A thread reaches its own project's Hub; see resolveCallerProject in handlers.ts.
-const HUB_ACCESS =
-  "Threads use their own project's Hub; a full-access Coordinator or an MCP client may pass projectId for another.";
+const HUB_ACCESS = "Uses caller's Hub; full-access Coordinators/MCP clients may pass projectId.";
 
 const ArtifactFileFields = {
   attachmentId: Schema.optional(TrimmedNonEmptyString),
@@ -96,7 +95,7 @@ const sharedDeps = [
 ] as const;
 
 const ProjectMemoryTool = Tool.make("project_memory", {
-  description: `Project Hub shared memory (Human-Signed Laws in INSTRUCTIONS.md, Dated Facts in facts/*.md, and Provisional Habits in probation). Actions: list, read (relPath, default MEMORY.md; a long file comes back in pages: follow page.nextOffset with offset/limit lines, or pass section), search (query), history (relPath), list_habits (includeClosed?), edit (relPath, oldStr, newStr, expectedRevision; oldStr must match once), append (relPath, text), write (relPath, content, summary?, pinned?; replacing a file needs expectedRevision), revert (relPath, targetRevision), close_request (requestId, evidence; the only way to close an open \`- [ ] R-n\` request), reopen_request (requestId), propose_habit (title, ruleText, rationale?; records a provisional habit without editing INSTRUCTIONS.md), promote_habit (habitId; human-signed promotion into INSTRUCTIONS.md), keep_habit (habitId), dismiss_habit (habitId), restore_habit (habitId), prune_stale_habits. dream_inputs (limit?) and dream_finish (summary, proposedTasks?, proposedHabits?) are for the dream worker (which cannot modify INSTRUCTIONS.md). ${HUB_ACCESS}`,
+  description: `Project Hub memory (INSTRUCTIONS.md laws, facts/*.md facts, provisional habits). Actions: list, read (relPath=MEMORY.md, offset/limit/section), search (query), history (relPath), list_habits (includeClosed?), edit (relPath, oldStr, newStr, expectedRevision), append (relPath, text), write (relPath, content, summary?, pinned?, expectedRevision?), revert (relPath, targetRevision), close_request (requestId, evidence), reopen_request (requestId), propose_habit (title, ruleText, rationale?), keep_habit|dismiss_habit|restore_habit (habitId), prune_stale_habits, dream_inputs (limit?), dream_finish (summary, proposedTasks?, proposedHabits?). ${HUB_ACCESS}`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -108,7 +107,6 @@ const ProjectMemoryTool = Tool.make("project_memory", {
       "close_request",
       "reopen_request",
       "propose_habit",
-      "promote_habit",
       "keep_habit",
       "dismiss_habit",
       "restore_habit",
@@ -323,7 +321,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub controls. Hub timers (follow-ups, nightly dream) live only here via schedule_timer (not schedule_task/cron/OS). Access: reads as project_memory; list_hubs: anyone; mutations (timers, notify_user, trigger_dream, update_config, start_coordinator, disable): this Hub's Coordinator, or full-access Coordinator/MCP client; bootstrap_project: full-access Coordinator/MCP client; message_project: Coordinators. Actions: status (inboxEventId?), list_timers (both return nightlyDreamTimerId), list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place, never schedule+cancel), cancel_timer, resume_timer (re-enables paused recurring timer from now), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} for user decisions; one-tap reply, needs attention|urgent, arrives as user_message inbox event with payload.outboxAnswer), trigger_dream, update_config (coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, nightlyDreamTime? HH:MM, attentionPolicy?; omitted fields stay unchanged; dreamConfig.enabled toggles Dreaming & nightly dream reusing existing daily dream timer; move via nightlyDreamTime), start_coordinator (starts missing Coordinator to read held handoff), disable (turns Hub off, keeping data), bootstrap_project (no-Hub projects only; projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts? (slug, title, kind?, content|attachmentId|sourcePath), tasks?, coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, createCoordinatorThread? (false: seed first, then start_coordinator), handoffPrompt?, allowCrossProjectMessages? (default true), dedupeKey?, targetEnvironmentId?; omitted models/Dreaming get defaults; returns channels), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
+    "Project Hub controls. Hub timers live only here via schedule_timer (not schedule_task/cron/OS). Access: reads like project_memory; list_hubs: anyone; mutations: Hub Coordinator or full-access Coordinator/MCP client; bootstrap_project: full-access Coordinator/MCP client; message_project: Coordinators. Actions: status (inboxEventId?), list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place), cancel_timer, resume_timer, notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} for attention|urgent user decisions arriving as user_message with payload.outboxAnswer), trigger_dream, update_config (coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, nightlyDreamTime? HH:MM, attentionPolicy?; omitted fields stay unchanged), start_coordinator, disable (keeps data), bootstrap_project (no-Hub projects; projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([

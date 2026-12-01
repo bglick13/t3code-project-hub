@@ -14620,5 +14620,21 @@
   "6f5de4031f22a765": "Promote to Law",
   "f81370897dcc6703": "Keep",
   "7492154dd5e4243f": "Human-Signed Laws",
-  "7f07417284b86b74": "Dated Facts"
+  "7f07417284b86b74": "Dated Facts",
+  "bd337c1e4975d3e6": "Dream",
+  "20d453d5eed42aa2": "Coordinator",
+  "cff4b0db70ddc09e": "Worker",
+  "403abc43c7cad7ed": "Save or discard unsaved INSTRUCTIONS.md edits before promoting",
+  "4ca8526d81992a73": "Save or discard unsaved INSTRUCTIONS.md edits before promoting a habit to Law.",
+  "c66fafef24a4c430": [
+    "INSTRUCTIONS.md updated to r",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "while you were editing. Your draft was kept intact."
+  ],
+  "33edc76d6c33d209": "Load latest"
 }

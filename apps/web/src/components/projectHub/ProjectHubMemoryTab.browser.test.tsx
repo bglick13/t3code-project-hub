@@ -1004,6 +1004,8 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     // Expand the drawer to review individual habits.
     await userEvent.click(region.getByRole("button", { name: /Provisional Habits/ }));
     await expect.element(region.getByText("Stale · model changed")).toBeVisible();
+    await expect.element(region.getByText("Dream · claudeAgent/claude-opus-5-5")).toBeVisible();
+    await expect.element(region.getByText("Coordinator · antigravity/gemini-4-neon")).toBeVisible();
     await expect.element(region.getByText("Avoid Neon for blocking tasks.")).toBeVisible();
 
     // Keep stale habit.
@@ -1013,7 +1015,7 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
       input: { projectId: PROJECT_ID, habitId: "habit-stale" },
     });
 
-    // Promote to Law updates INSTRUCTIONS.md in place when INSTRUCTIONS.md is selected.
+    // Promote to Law updates INSTRUCTIONS.md in place when INSTRUCTIONS.md is selected and clean.
     await userEvent.click(region.getByRole("button", { name: "Promote to Law" }).first());
     expect(mockState.promoteHabit).toHaveBeenCalledWith({
       environmentId: ENV_ID,
@@ -1023,11 +1025,70 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     // Show dismissed and Restore (reverse state).
     await userEvent.click(region.getByRole("button", { name: /Show dismissed \(1\)/ }));
     await expect.element(region.getByText("Retired note")).toBeVisible();
+    await expect.element(region.getByText("Worker", { exact: true })).toBeVisible();
     await userEvent.click(region.getByRole("button", { name: "Restore", exact: true }));
     expect(mockState.restoreHabit).toHaveBeenCalledWith({
       environmentId: ENV_ID,
       input: { projectId: PROJECT_ID, habitId: "habit-dismissed" },
     });
+
+    // Unsaved INSTRUCTIONS.md edits disable Promote to Law and display a hint.
+    await userEvent.click(page.getByRole("button", { name: "Edit", exact: true }));
+    const editor = page.getByRole("textbox", { name: "Memory file content" });
+    await userEvent.type(editor, "\n- Draft law in progress");
+    await expect
+      .element(
+        region.getByText(
+          "Save or discard unsaved INSTRUCTIONS.md edits before promoting a habit to Law.",
+        ),
+      )
+      .toBeVisible();
+    await expect
+      .element(region.getByRole("button", { name: "Promote to Law" }).first())
+      .toBeDisabled();
+
+    // Cancel edit so INSTRUCTIONS.md is clean again, then start an in-flight Promote to Law
+    // and edit INSTRUCTIONS.md while promotion is pending: draft must NOT be overwritten.
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    let resolvePromote!: (value: {
+      readonly _tag: "Success";
+      readonly value: {
+        readonly habit: ProjectProvisionalHabit;
+        readonly instructionsFile: ProjectMemoryFile;
+      };
+    }) => void;
+    mockState.promoteHabit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePromote = resolve;
+        }),
+    );
+    await userEvent.click(region.getByRole("button", { name: "Promote to Law" }).first());
+    await userEvent.click(page.getByRole("button", { name: "Edit", exact: true }));
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Memory file content" }),
+      "# Project Instructions\n\n- Typed while promote in flight",
+    );
+    resolvePromote({
+      _tag: "Success",
+      value: {
+        habit: { ...habits[0]!, status: "promoted", staleReason: null },
+        instructionsFile: memoryFile(
+          "INSTRUCTIONS.md",
+          "# Project Instructions\n\n## Promoted Laws\n- Rule\n- Promoted from server\n",
+          3,
+        ),
+      },
+    });
+    await expect
+      .element(page.getByText(/INSTRUCTIONS\.md updated to r3 while you were editing/))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("textbox", { name: "Memory file content" }))
+      .toHaveValue("# Project Instructions\n\n- Typed while promote in flight");
+    // Clicking "Load latest" explicitly adopts the server's r3 promoted content.
+    await userEvent.click(page.getByRole("button", { name: "Load latest", exact: true }));
+    await expect.element(page.getByText("Promoted from server")).toBeVisible();
   }
 
   // 3. Read-only users (permissionAtom false) do not see mutation buttons.

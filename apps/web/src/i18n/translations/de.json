@@ -14604,5 +14604,20 @@
   "6f5de4031f22a765": "Zur Regel befördern",
   "f81370897dcc6703": "Behalten",
   "7492154dd5e4243f": "Vom Menschen unterzeichnete Regeln",
-  "7f07417284b86b74": "Datierte Fakten"
+  "7f07417284b86b74": "Datierte Fakten",
+  "bd337c1e4975d3e6": "Dream",
+  "20d453d5eed42aa2": "Koordinator",
+  "cff4b0db70ddc09e": "Worker",
+  "403abc43c7cad7ed": "Ungespeicherte Änderungen in INSTRUCTIONS.md vor der Hochstufung speichern oder verwerfen",
+  "4ca8526d81992a73": "Speichern oder verwerfen Sie ungespeicherte Änderungen in INSTRUCTIONS.md, bevor Sie eine Gewohnheit zur Regel hochstufen.",
+  "c66fafef24a4c430": [
+    "INSTRUCTIONS.md wurde während Ihrer Bearbeitung auf r",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " aktualisiert. Ihr Entwurf blieb erhalten."
+  ],
+  "33edc76d6c33d209": "Neueste Version laden"
 }

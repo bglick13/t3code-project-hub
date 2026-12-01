@@ -2592,6 +2592,34 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.notProperty(startConfig.config, "mcp_servers.t3-code-direct");
         assert.notProperty(startConfig.config, "mcp_servers.github");
         assert.notProperty(startConfig.config, "mcp_servers.native-stdio-mcp.env.T3CODE_THREAD_ID");
+
+        // Dream workers launched in full-access with read-only sandboxPolicy MUST receive
+        // sandbox: "read-only" on thread/start and sandboxPolicy: { type: "readOnly" } with
+        // approvalPolicy: "never" on turn/start (never dangerFullAccess).
+        const dreamReadOnlyPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: turnInput.runtimePolicy.cwd,
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        });
+        const dreamStartConfig = CodexAdapterV2.codexThreadRuntimeParams({
+          threadId: harness.threadId,
+          mcpSession: storedSession,
+          runtimePolicy: dreamReadOnlyPolicy,
+          modelSelection: turnInput.modelSelection,
+        });
+        assert.equal(dreamStartConfig.sandbox, "read-only");
+        assert.equal(dreamStartConfig.approvalPolicy, "never");
+        const dreamTurnParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-dream-readonly",
+          codexInput: [{ type: "text", text: "dream consolidation" }],
+          runtimePolicy: dreamReadOnlyPolicy,
+          modelSelection: turnInput.modelSelection,
+          hasT3Mcp: true,
+        });
+        assert.equal(dreamTurnParams.approvalPolicy, "never");
+        assert.deepEqual(dreamTurnParams.sandboxPolicy, { type: "readOnly" });
       }).pipe(
         Effect.scoped,
         Effect.provide(

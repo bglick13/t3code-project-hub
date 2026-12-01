@@ -14596,5 +14596,20 @@
   "6f5de4031f22a765": "Promover a regla",
   "f81370897dcc6703": "Conservar",
   "7492154dd5e4243f": "Reglas firmadas por humanos",
-  "7f07417284b86b74": "Hechos fechados"
+  "7f07417284b86b74": "Hechos fechados",
+  "bd337c1e4975d3e6": "Dream",
+  "20d453d5eed42aa2": "Coordinador",
+  "cff4b0db70ddc09e": "Trabajador",
+  "403abc43c7cad7ed": "Guarda o descarta los cambios sin guardar de INSTRUCTIONS.md antes de promover",
+  "4ca8526d81992a73": "Guarda o descarta los cambios sin guardar de INSTRUCTIONS.md antes de promover un hábito a Ley.",
+  "c66fafef24a4c430": [
+    "INSTRUCTIONS.md se actualizó a r",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " mientras editabas. Tu borrador se mantuvo intacto."
+  ],
+  "33edc76d6c33d209": "Cargar última versión"
 }

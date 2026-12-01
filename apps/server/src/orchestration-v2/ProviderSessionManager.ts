@@ -520,6 +520,24 @@ export const layerWithOptions = (
           ),
         );
       };
+      // Dream workers run unattended so MCP project_memory calls never block on prompts, while
+      // enforcing read-only / no-native-write sandboxing so they cannot bypass MCP to mutate disk.
+      const DREAM_WORKER_SANDBOX_POLICY = { type: "readOnly" } as const;
+      const enforceDreamWorkerRuntimePolicy = (
+        threadId: ThreadId,
+        runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+      ): Effect.Effect<ProviderAdapter.ProviderAdapterV2RuntimePolicy> =>
+        isDreamWorkerThread(threadId).pipe(
+          Effect.map((isDreamWorker) =>
+            isDreamWorker
+              ? {
+                  ...runtimePolicy,
+                  approvalPolicy: "never",
+                  sandboxPolicy: DREAM_WORKER_SANDBOX_POLICY,
+                }
+              : runtimePolicy,
+          ),
+        );
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -2805,129 +2823,171 @@ export const layerWithOptions = (
             subscribeEvents.pipe(Effect.map((subscription) => subscription.events)),
           ),
           ensureThread: (input) =>
-            observeActivity(
-              providerSessionId,
-              ensureThreadAttached({
-                providerSessionId,
-                threadId: input.threadId,
-                providerInstanceId: runtime.instanceId,
-              }),
-            ).pipe(
-              Effect.andThen(loadNatively(runtime.ensureThread(input))),
-              Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
-                markProviderThreadLoaded({
+            enforceDreamWorkerRuntimePolicy(input.threadId, input.runtimePolicy).pipe(
+              Effect.flatMap((effectiveRuntimePolicy) => {
+                const effectiveInput =
+                  effectiveRuntimePolicy === input.runtimePolicy
+                    ? input
+                    : { ...input, runtimePolicy: effectiveRuntimePolicy };
+                return observeActivity(
                   providerSessionId,
-                  threadId: input.threadId,
-                  providerThreadKey: providerThreadLoadKey({
-                    runtime,
-                    providerThread,
-                    modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
+                  ensureThreadAttached({
+                    providerSessionId,
+                    threadId: effectiveInput.threadId,
+                    providerInstanceId: runtime.instanceId,
                   }),
-                  linkedEnvironments,
-                }),
-              ),
-              Effect.map(({ loaded }) => loaded),
+                ).pipe(
+                  Effect.andThen(loadNatively(runtime.ensureThread(effectiveInput))),
+                  Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
+                    markProviderThreadLoaded({
+                      providerSessionId,
+                      threadId: effectiveInput.threadId,
+                      providerThreadKey: providerThreadLoadKey({
+                        runtime,
+                        providerThread,
+                        modelSelection: effectiveInput.modelSelection,
+                        runtimePolicy: effectiveInput.runtimePolicy,
+                      }),
+                      linkedEnvironments,
+                    }),
+                  ),
+                  Effect.map(({ loaded }) => loaded),
+                );
+              }),
             ),
           resumeThread: (input) => {
             const threadId = input.threadId ?? input.providerThread.appThreadId;
             if (threadId === null || threadId === undefined) {
               return runtime.resumeThread(input);
             }
-            const providerThreadKey = providerThreadLoadKey({
-              runtime,
-              providerThread: input.providerThread,
-              ...(input.modelSelection === undefined
-                ? {}
-                : { modelSelection: input.modelSelection }),
-              ...(input.runtimePolicy === undefined ? {} : { runtimePolicy: input.runtimePolicy }),
-            });
-            return observeActivity(
-              providerSessionId,
-              ensureThreadAttached({
-                providerSessionId,
-                threadId,
-                providerInstanceId: runtime.instanceId,
-              }),
+            return (
+              input.runtimePolicy === undefined
+                ? Effect.succeed(input)
+                : enforceDreamWorkerRuntimePolicy(threadId, input.runtimePolicy).pipe(
+                    Effect.map((effectiveRuntimePolicy) =>
+                      effectiveRuntimePolicy === input.runtimePolicy
+                        ? input
+                        : { ...input, runtimePolicy: effectiveRuntimePolicy },
+                    ),
+                  )
             ).pipe(
-              Effect.andThen(
-                holdThreadLoaded({
+              Effect.flatMap((effectiveInput) => {
+                const providerThreadKey = providerThreadLoadKey({
+                  runtime,
+                  providerThread: effectiveInput.providerThread,
+                  ...(effectiveInput.modelSelection === undefined
+                    ? {}
+                    : { modelSelection: effectiveInput.modelSelection }),
+                  ...(effectiveInput.runtimePolicy === undefined
+                    ? {}
+                    : { runtimePolicy: effectiveInput.runtimePolicy }),
+                });
+                return observeActivity(
                   providerSessionId,
-                  threadId,
-                  providerThread: input.providerThread,
-                }),
-              ),
-              Effect.andThen(
-                unloadForLinkedEnvironments({
-                  providerSessionId,
-                  threadId,
-                  providerThread: input.providerThread,
-                }),
-              ),
-              Effect.andThen(
-                isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
-              ),
-              Effect.flatMap((loaded) =>
-                loaded
-                  ? Effect.succeed({
-                      loaded: input.providerThread,
-                      linkedEnvironments: undefined,
-                    })
-                  : loadNatively(runtime.resumeThread(input)),
-              ),
-              Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
-                markProviderThreadLoaded({
-                  providerSessionId,
-                  threadId,
-                  providerThreadKey: providerThreadLoadKey({
-                    runtime,
-                    providerThread,
-                    ...(input.modelSelection === undefined
-                      ? {}
-                      : { modelSelection: input.modelSelection }),
-                    ...(input.runtimePolicy === undefined
-                      ? {}
-                      : { runtimePolicy: input.runtimePolicy }),
+                  ensureThreadAttached({
+                    providerSessionId,
+                    threadId,
+                    providerInstanceId: runtime.instanceId,
                   }),
-                  linkedEnvironments,
-                }),
-              ),
-              Effect.map(({ loaded }) => loaded),
+                ).pipe(
+                  Effect.andThen(
+                    holdThreadLoaded({
+                      providerSessionId,
+                      threadId,
+                      providerThread: effectiveInput.providerThread,
+                    }),
+                  ),
+                  Effect.andThen(
+                    unloadForLinkedEnvironments({
+                      providerSessionId,
+                      threadId,
+                      providerThread: effectiveInput.providerThread,
+                    }),
+                  ),
+                  Effect.andThen(
+                    isProviderThreadLoaded({ providerSessionId, threadId, providerThreadKey }),
+                  ),
+                  Effect.flatMap((loaded) =>
+                    loaded
+                      ? Effect.succeed({
+                          loaded: effectiveInput.providerThread,
+                          linkedEnvironments: undefined,
+                        })
+                      : loadNatively(runtime.resumeThread(effectiveInput)),
+                  ),
+                  Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
+                    markProviderThreadLoaded({
+                      providerSessionId,
+                      threadId,
+                      providerThreadKey: providerThreadLoadKey({
+                        runtime,
+                        providerThread,
+                        ...(effectiveInput.modelSelection === undefined
+                          ? {}
+                          : { modelSelection: effectiveInput.modelSelection }),
+                        ...(effectiveInput.runtimePolicy === undefined
+                          ? {}
+                          : { runtimePolicy: effectiveInput.runtimePolicy }),
+                      }),
+                      linkedEnvironments,
+                    }),
+                  ),
+                  Effect.map(({ loaded }) => loaded),
+                );
+              }),
             );
           },
           forkThread: (input) =>
-            observeActivity(
-              providerSessionId,
-              ensureThreadAttached({
-                providerSessionId,
-                threadId: input.targetThreadId,
-                providerInstanceId: runtime.instanceId,
-              }),
+            (input.runtimePolicy === undefined
+              ? Effect.succeed(input)
+              : enforceDreamWorkerRuntimePolicy(input.targetThreadId, input.runtimePolicy).pipe(
+                  Effect.map((effectiveRuntimePolicy) =>
+                    effectiveRuntimePolicy === input.runtimePolicy
+                      ? input
+                      : { ...input, runtimePolicy: effectiveRuntimePolicy },
+                  ),
+                )
             ).pipe(
-              Effect.andThen(loadNatively(runtime.forkThread(input))),
-              Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
-                markProviderThreadLoaded({
+              Effect.flatMap((effectiveInput) =>
+                observeActivity(
                   providerSessionId,
-                  threadId: input.targetThreadId,
-                  providerThreadKey: providerThreadLoadKey({
-                    runtime,
-                    providerThread,
-                    ...(input.modelSelection === undefined
-                      ? {}
-                      : { modelSelection: input.modelSelection }),
-                    ...(input.runtimePolicy === undefined
-                      ? {}
-                      : { runtimePolicy: input.runtimePolicy }),
+                  ensureThreadAttached({
+                    providerSessionId,
+                    threadId: effectiveInput.targetThreadId,
+                    providerInstanceId: runtime.instanceId,
                   }),
-                  linkedEnvironments,
-                }),
+                ).pipe(
+                  Effect.andThen(loadNatively(runtime.forkThread(effectiveInput))),
+                  Effect.tap(({ loaded: providerThread, linkedEnvironments }) =>
+                    markProviderThreadLoaded({
+                      providerSessionId,
+                      threadId: effectiveInput.targetThreadId,
+                      providerThreadKey: providerThreadLoadKey({
+                        runtime,
+                        providerThread,
+                        ...(effectiveInput.modelSelection === undefined
+                          ? {}
+                          : { modelSelection: effectiveInput.modelSelection }),
+                        ...(effectiveInput.runtimePolicy === undefined
+                          ? {}
+                          : { runtimePolicy: effectiveInput.runtimePolicy }),
+                      }),
+                      linkedEnvironments,
+                    }),
+                  ),
+                  Effect.map(({ loaded }) => loaded),
+                ),
               ),
-              Effect.map(({ loaded }) => loaded),
             ),
           startTurn: (input) =>
             busyTurn(input, () =>
-              agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+              Effect.all({
+                agentFeedback: agentFeedbackMode,
+                runtimePolicy: enforceDreamWorkerRuntimePolicy(input.threadId, input.runtimePolicy),
+              }).pipe(
+                Effect.flatMap(({ agentFeedback, runtimePolicy }) =>
+                  runtime.startTurn({ ...input, runtimePolicy, agentFeedback }),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -2936,7 +2996,10 @@ export const layerWithOptions = (
             : {
                 resumeTurn: (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
                   busyTurn(input, () =>
-                    runtime.resumeTurn!(input).pipe(
+                    enforceDreamWorkerRuntimePolicy(input.threadId, input.runtimePolicy).pipe(
+                      Effect.flatMap((runtimePolicy) =>
+                        runtime.resumeTurn!({ ...input, runtimePolicy }),
+                      ),
                       turnMetrics("resume", input.modelSelection.model),
                     ),
                   ),
@@ -2946,7 +3009,10 @@ export const layerWithOptions = (
             : {
                 compactThread: (input: ProviderAdapter.ProviderAdapterV2TurnInput) =>
                   busyTurn(input, () =>
-                    runtime.compactThread!(input).pipe(
+                    enforceDreamWorkerRuntimePolicy(input.threadId, input.runtimePolicy).pipe(
+                      Effect.flatMap((runtimePolicy) =>
+                        runtime.compactThread!({ ...input, runtimePolicy }),
+                      ),
                       turnMetrics("compact", input.modelSelection.model),
                     ),
                   ),
@@ -3493,6 +3559,10 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
+              const effectiveRuntimePolicy = yield* enforceDreamWorkerRuntimePolicy(
+                input.threadId,
+                input.runtimePolicy,
+              );
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3500,7 +3570,7 @@ export const layerWithOptions = (
                     threadId: input.threadId,
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
+                    runtimePolicy: effectiveRuntimePolicy,
                     promptSuggestions: promptSuggestionsEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}

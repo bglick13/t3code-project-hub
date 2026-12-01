@@ -215,7 +215,7 @@ it.effect(
         SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
       `;
         expect(migrations.map((m) => Number(m.version))).toEqual([
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
         ]);
 
         const columns = yield* db.sql<{ readonly name: string }>`
@@ -3517,7 +3517,15 @@ it.effect(
         yield* rotation.rotateCoordinator({ projectId, reason: "Ordinary rotation #1" });
         expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([codexNova]);
 
-        // 2. Queued human turn switching to Neon syncs on settle and stays sticky across next rotation.
+        // 2. Queued human turn switching to Neon syncs on settle, marks mismatched habits stale
+        //    atomically under lock, and stays sticky across next rotation.
+        const novaHabit = yield* hub.proposeProvisionalHabit({
+          projectId,
+          title: "Nova-specific habit",
+          ruleText: "Prefer narrow diff chunks for Codex Nova.",
+          source: "coordinator",
+        });
+        expect(novaHabit.status).toBe("active");
         yield* TestClock.adjust("1 second");
         const neonRequestedAt = yield* DateTime.now;
         const switchedOnSettle = yield* rotation.syncCoordinatorModelFromSettledRun({
@@ -3533,6 +3541,11 @@ it.effect(
         });
         expect(switchedOnSettle).toBe(true);
         expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(geminiNeon);
+        const habitsAfterSettledSwitch = yield* hub.listProvisionalHabits(projectId);
+        expect(habitsAfterSettledSwitch.find((h) => h.id === novaHabit.id)).toMatchObject({
+          status: "stale",
+          staleReason: "model_changed",
+        });
         yield* rotation.rotateCoordinator({ projectId, reason: "Ordinary rotation #2" });
         expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([
           codexNova,

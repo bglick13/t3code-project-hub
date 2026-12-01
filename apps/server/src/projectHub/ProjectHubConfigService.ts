@@ -5,6 +5,7 @@ import {
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   evaluateAttentionSuppression,
+  formatProvisionalHabitModelKey,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
@@ -1157,11 +1158,35 @@ const make = Effect.gen(function* () {
     projectId,
   ) => maxWakesPerHourByProject.get(projectId) ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR;
 
+  const markProvisionalHabitsStaleForModelChangeInTx = Effect.fn(
+    "ProjectHubConfigService.markProvisionalHabitsStaleForModelChangeInTx",
+  )(function* (
+    projectId: ProjectId,
+    previousModelSelection: ModelSelection | null | undefined,
+    nextModelSelection: ModelSelection | null | undefined,
+    now: string,
+  ) {
+    const previousKey = formatProvisionalHabitModelKey(previousModelSelection);
+    const nextKey = formatProvisionalHabitModelKey(nextModelSelection);
+    if (previousKey === nextKey) return 0;
+    const updated = yield* sql<{ readonly id: string }>`
+      UPDATE hub_provisional_habits
+      SET status = 'stale',
+          stale_reason = 'model_changed',
+          updated_at = ${now}
+      WHERE project_id = ${projectId}
+        AND status = 'active'
+        AND source_model_key IS NOT ${nextKey}
+      RETURNING id
+    `;
+    return updated.length;
+  });
+
   const upsertLocked = Effect.fn("ProjectHubConfigService.upsertLocked")(function* (
     input: Parameters<ProjectHubConfigService["Service"]["upsert"]>[0],
     requireExisting: boolean,
   ) {
-    const saved = yield* sql
+    const savedResult = yield* sql
       .withTransaction(
         Effect.gen(function* () {
           const existingRow = yield* getRow(input.projectId);
@@ -1366,24 +1391,37 @@ const make = Effect.gen(function* () {
               updated_at = excluded.updated_at
           `;
 
+          const staleHabitsCount =
+            existing !== null && input.coordinatorModelSelection !== undefined
+              ? yield* markProvisionalHabitsStaleForModelChangeInTx(
+                  input.projectId,
+                  existing.coordinatorModelSelection,
+                  coordinatorModelSelection,
+                  now,
+                )
+              : 0;
+
           return {
-            projectId: input.projectId,
-            enabled,
-            handoffTombstone,
-            goal,
-            coordinatorThreadId,
-            coordinatorModelSelection,
-            workerModelPreferences,
-            attentionPolicy,
-            dreamConfig,
-            rotationConfig,
-            reviewPolicy,
-            allowCrossProjectMessages,
-            maxWakesPerHour,
-            inboxCoalesceMs,
-            createdAt,
-            updatedAt: now,
-          } satisfies ProjectHubConfig;
+            saved: {
+              projectId: input.projectId,
+              enabled,
+              handoffTombstone,
+              goal,
+              coordinatorThreadId,
+              coordinatorModelSelection,
+              workerModelPreferences,
+              attentionPolicy,
+              dreamConfig,
+              rotationConfig,
+              reviewPolicy,
+              allowCrossProjectMessages,
+              maxWakesPerHour,
+              inboxCoalesceMs,
+              createdAt,
+              updatedAt: now,
+            } satisfies ProjectHubConfig,
+            staleHabitsCount,
+          };
         }),
       )
       .pipe(
@@ -1396,6 +1434,7 @@ const make = Effect.gen(function* () {
         ),
       );
 
+    const { saved, staleHabitsCount } = savedResult;
     if (saved.enabled) {
       enabledProjectIds.add(saved.projectId);
     } else {
@@ -1405,6 +1444,9 @@ const make = Effect.gen(function* () {
     maxWakesPerHourByProject.set(saved.projectId, saved.maxWakesPerHour);
     lifecycleVersion += 1;
     yield* notifyChange({ projectId: input.projectId, area: "config" });
+    if (staleHabitsCount > 0) {
+      yield* notifyChange({ projectId: input.projectId, area: "memory" });
+    }
     return saved;
   });
 
@@ -1774,8 +1816,15 @@ const make = Effect.gen(function* () {
                   AND enabled = 1
                   AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
               `;
+              const staleHabitsCount = yield* markProvisionalHabitsStaleForModelChangeInTx(
+                input.projectId,
+                existing.coordinatorModelSelection,
+                input.modelSelection,
+                now,
+              );
               return {
                 updated: true,
+                staleHabitsCount,
                 config: decodeRow({
                   ...existingRow,
                   coordinator_model_json: encodedModel,
@@ -1798,8 +1847,11 @@ const make = Effect.gen(function* () {
       );
       if (outcome.updated) {
         yield* notifyChange({ projectId: input.projectId, area: "config" });
+        if ("staleHabitsCount" in outcome && outcome.staleHabitsCount > 0) {
+          yield* notifyChange({ projectId: input.projectId, area: "memory" });
+        }
       }
-      return outcome;
+      return { updated: outcome.updated, config: outcome.config };
     });
 
   const savePendingRotationAttempt: ProjectHubConfigService["Service"]["savePendingRotationAttempt"] =
