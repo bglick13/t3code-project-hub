@@ -1841,6 +1841,40 @@ it.effect(
         deliveredByEnvironmentId: envRemote,
       });
 
+      // Local Coordinator force-delivering a remote claim whose threadId collides still preserves targetEnvironmentId.
+      const collidingTask = yield* board.createTask({
+        projectId,
+        title: "Remote claim with colliding threadId",
+        targetEnvironmentId: envRemote,
+      });
+      yield* board.claimTask({
+        projectId,
+        taskId: collidingTask.id,
+        claimedByThreadId: workerThread,
+      });
+      const collidingDelivered = yield* board.completeTask({
+        projectId,
+        taskId: collidingTask.id,
+        force: true,
+        actorThreadId: workerThread,
+        actorEnvironmentId: envLocal,
+        linkedBranch: "t3/colliding-env",
+        headSha: "ddddddd4444444",
+      });
+      expect(collidingDelivered.task.review).toMatchObject({
+        deliveredByThreadId: workerThread,
+        deliveredByEnvironmentId: envRemote,
+      });
+      const remoteFollowUp = yield* board.completeTask({
+        projectId,
+        taskId: collidingTask.id,
+        actorThreadId: workerThread,
+        actorEnvironmentId: envRemote,
+        deliveryId: collidingDelivered.task.review!.deliveryId,
+        headSha: "eeeeeee5555555",
+      });
+      expect(remoteFollowUp.task.review?.headSha).toBe("eeeeeee5555555");
+
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("board-review-ownership"))),
 );

@@ -1809,18 +1809,15 @@ const make = Effect.gen(function* () {
               : "";
           const deliveredByThreadId =
             (existing.claimed_by_thread_id as ThreadId | null) ?? input.actorThreadId ?? null;
-          const actorMatchesClaimer =
-            existing.claimed_by_thread_id === null ||
-            (input.actorThreadId != null && existing.claimed_by_thread_id === input.actorThreadId);
           const deliveredByEnvironmentId =
             deliveredByThreadId === null
               ? null
-              : actorMatchesClaimer
-                ? (input.actorEnvironmentId ??
-                  (existing.target_environment_id as EnvironmentId | null) ??
-                  null)
-                : ((existing.target_environment_id as EnvironmentId | null) ??
+              : existing.claimed_by_thread_id !== null
+                ? ((existing.target_environment_id as EnvironmentId | null) ??
                   input.actorEnvironmentId ??
+                  null)
+                : (input.actorEnvironmentId ??
+                  (existing.target_environment_id as EnvironmentId | null) ??
                   null);
           const review: ProjectBoardTaskReview | null =
             deliveredBranch === ""

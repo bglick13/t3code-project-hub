@@ -174,7 +174,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectBoardTool = Tool.make("project_board", {
-  description: `Project Hub board. Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel (channelId?|taskId?|postId?), get_post (postId), list_peers, notify_peer (peer alert; skips Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (linkedBranch waits in review; fix: deliveryId + headSha (reviewRound?), merged: land: true, deliveryId: task.review.deliveryId), fail_task. Threads use own Hub; MCP clients may pass projectId; full-access Coordinators may read other boards.`,
+  description: `Project Hub board. Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel (channelId?|taskId?|postId?), get_post (postId), list_peers, notify_peer (peer alert; skips Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (linkedBranch + headSha waits in review; fix: deliveryId + headSha, reviewRound?; merged: land: true, deliveryId), fail_task. Threads use own Hub; MCP clients may pass projectId; full-access Coordinators may read other boards.`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
