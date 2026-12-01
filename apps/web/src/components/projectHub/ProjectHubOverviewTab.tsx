@@ -5,7 +5,14 @@ import {
   getProjectHubCatchUpState,
   subscribeProjectHubCatchUp,
 } from "@t3tools/client-runtime/project-hub-catch-up";
-import { isLongOutboxBody } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import {
+  isLongOutboxBody,
+  isProjectHubOutboxFilterTruncated,
+  matchesProjectHubOutboxFilter,
+  mergePagedOutboxMessages,
+  PROJECT_HUB_OUTBOX_PAGE_LIMIT,
+  resolveProjectHubOutboxCounts,
+} from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   buildQuietHoursPatch,
@@ -25,6 +32,7 @@ import {
   type ProjectHubTimerSchedule,
   type ProjectHubWorkerModelPreferences,
   type ProjectId,
+  type ProjectOutboxMessage,
 } from "@t3tools/contracts";
 import {
   createModelSelection,
@@ -278,6 +286,21 @@ export function ProjectHubOverviewTab({
   );
   const [waking, setWaking] = useState(false);
   const [outboxFilter, setOutboxFilter] = useState<OutboxFilter>("unread");
+  const [outboxHistoryRetryNonce, setOutboxHistoryRetryNonce] = useState(0);
+  const [pagedOutbox, setPagedOutbox] = useState<{
+    readonly scopeKey: string;
+    readonly requestKey: string;
+    readonly messages: ReadonlyArray<ProjectOutboxMessage> | null;
+    readonly nextCursor: string | null;
+    readonly hasMore: boolean;
+    readonly totalCount: number | null;
+    readonly error: string | null;
+  } | null>(null);
+  const [loadingOlderOutbox, setLoadingOlderOutbox] = useState(false);
+  const [loadOlderOutboxError, setLoadOlderOutboxError] = useState<string | null>(null);
+  const loadOlderOutboxSeqRef = useRef(0);
+  const activeOutboxScopeRef = useRef<string>("");
+  const fetchedOutboxRequestKeyRef = useRef<string | null>(null);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
@@ -302,6 +325,9 @@ export function ProjectHubOverviewTab({
     reportFailure: false,
   });
   const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake);
+  const listOutbox = useAtomCommand(serverEnvironment.projectHubOutboxList, {
+    reportFailure: false,
+  });
   const markOutboxRead = useAtomCommand(serverEnvironment.projectHubOutboxMarkRead);
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss);
   const canMarkOutboxRead = useAtomValue(
@@ -425,23 +451,146 @@ export function ProjectHubOverviewTab({
   const memoryFileCount = snapshot.memoryFiles.length;
   const activeArtifactCount = snapshot.artifacts.filter((a) => a.archivedAt === null).length;
 
+  const outboxCounts = resolveProjectHubOutboxCounts(snapshot);
+  const unreadOutboxCount = outboxCounts.unread;
+  const urgentUnreadCount = outboxCounts.urgentUnread;
+  const snapshotFilteredOutbox = snapshot.outbox.filter((item) =>
+    matchesProjectHubOutboxFilter(item, outboxFilter),
+  );
+  const outboxScopeKey = JSON.stringify([environmentId, projectId, outboxFilter]);
+  const outboxNeedsPagedHistory = isProjectHubOutboxFilterTruncated(snapshot, outboxFilter);
+  const activeOutboxRequestKey = outboxNeedsPagedHistory
+    ? JSON.stringify([outboxScopeKey, outboxHistoryRetryNonce])
+    : null;
+
+  const [trackedOutboxScopeKey, setTrackedOutboxScopeKey] = useState(outboxScopeKey);
+  if (trackedOutboxScopeKey !== outboxScopeKey) {
+    setTrackedOutboxScopeKey(outboxScopeKey);
+    if (pagedOutbox !== null) {
+      setPagedOutbox(null);
+    }
+    if (loadingOlderOutbox) {
+      setLoadingOlderOutbox(false);
+    }
+    if (loadOlderOutboxError !== null) {
+      setLoadOlderOutboxError(null);
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidates in-flight Load older Outbox requests on scope change or unmount.
+  useEffect(() => {
+    activeOutboxScopeRef.current = outboxScopeKey;
+    return () => {
+      loadOlderOutboxSeqRef.current += 1;
+    };
+  }, [outboxScopeKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches the first cursor-paginated Outbox page once per truncated scope/retry key when server outboxCounts exceed the bounded snapshot slice.
+  useEffect(() => {
+    if (activeOutboxRequestKey === null) {
+      fetchedOutboxRequestKeyRef.current = null;
+      return;
+    }
+    if (fetchedOutboxRequestKeyRef.current === activeOutboxRequestKey) return;
+    fetchedOutboxRequestKeyRef.current = activeOutboxRequestKey;
+    let cancelled = false;
+    let settled = false;
+    const scopeKey = outboxScopeKey;
+    const requestKey = activeOutboxRequestKey;
+
+    void (async () => {
+      const result = await listOutbox({
+        environmentId,
+        input: {
+          projectId,
+          ...(outboxFilter === "unread" ? { unreadOnly: true } : {}),
+          ...(outboxFilter === "urgent" ? { urgentOnly: true } : {}),
+          limit: PROJECT_HUB_OUTBOX_PAGE_LIMIT,
+        },
+      });
+      if (cancelled) return;
+      settled = true;
+      if (result._tag === "Success") {
+        setPagedOutbox({
+          scopeKey,
+          requestKey,
+          messages: result.value.messages,
+          nextCursor: result.value.nextCursor,
+          hasMore: result.value.hasMore,
+          totalCount: result.value.totalCount,
+          error: null,
+        });
+      } else {
+        setPagedOutbox({
+          scopeKey,
+          requestKey,
+          messages: null,
+          nextCursor: null,
+          hasMore: false,
+          totalCount: null,
+          error: formatEnvironmentQueryError(result.cause),
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (!settled && fetchedOutboxRequestKeyRef.current === requestKey) {
+        fetchedOutboxRequestKeyRef.current = null;
+      }
+    };
+  }, [listOutbox, environmentId, projectId, outboxFilter, outboxScopeKey, activeOutboxRequestKey]);
+
+  const matchingPagedOutbox =
+    pagedOutbox !== null && pagedOutbox.scopeKey === outboxScopeKey ? pagedOutbox : null;
+  const mergedPagedOutbox =
+    matchingPagedOutbox !== null && matchingPagedOutbox.messages !== null
+      ? mergePagedOutboxMessages({
+          pagedMessages: matchingPagedOutbox.messages,
+          snapshotMessages: snapshot.outbox,
+          filter: outboxFilter,
+          hasMore: matchingPagedOutbox.hasMore,
+        })
+      : null;
+
   const visibleOutbox =
+    mergedPagedOutbox !== null ? mergedPagedOutbox.messages : snapshotFilteredOutbox;
+  const outboxNextCursor =
+    matchingPagedOutbox !== null && matchingPagedOutbox.messages !== null
+      ? matchingPagedOutbox.nextCursor
+      : null;
+  const outboxHasMore =
+    matchingPagedOutbox !== null &&
+    matchingPagedOutbox.messages !== null &&
+    matchingPagedOutbox.hasMore &&
+    outboxNextCursor !== null;
+  const outboxTotalCount =
     outboxFilter === "all"
-      ? snapshot.outbox
-      : outboxFilter === "urgent"
-        ? snapshot.outbox.filter(
-            (item) =>
-              item.level === "urgent" &&
-              item.status !== "suppressed" &&
-              item.status !== "dismissed",
-          )
-        : snapshot.outbox.filter(
-            (item) => item.status === "delivered" || item.status === "pending",
-          );
-  const unreadOutboxCount = snapshot.outbox.filter((item) => item.status === "delivered").length;
-  const urgentUnreadCount = snapshot.outbox.filter(
-    (item) => item.status === "delivered" && item.level === "urgent",
-  ).length;
+      ? snapshot.outboxCounts !== undefined
+        ? Math.max(visibleOutbox.length, outboxCounts.total)
+        : matchingPagedOutbox?.totalCount != null
+          ? Math.max(visibleOutbox.length, matchingPagedOutbox.totalCount)
+          : visibleOutbox.length
+      : outboxFilter === "unread"
+        ? snapshot.outboxCounts !== undefined
+          ? Math.max(visibleOutbox.length, outboxCounts.delivered + outboxCounts.pending)
+          : matchingPagedOutbox?.totalCount != null
+            ? Math.max(visibleOutbox.length, matchingPagedOutbox.totalCount)
+            : visibleOutbox.length
+        : matchingPagedOutbox?.totalCount != null
+          ? Math.max(
+              visibleOutbox.length,
+              matchingPagedOutbox.totalCount +
+                (mergedPagedOutbox?.addedCount ?? 0) -
+                (mergedPagedOutbox?.removedCount ?? 0),
+            )
+          : visibleOutbox.length;
+  const outboxHistoryError =
+    activeOutboxRequestKey !== null &&
+    matchingPagedOutbox !== null &&
+    matchingPagedOutbox.requestKey === activeOutboxRequestKey
+      ? matchingPagedOutbox.error
+      : null;
   const activeTimers = snapshot.timers.filter((timer) => timer.enabled);
 
   const goalDirty = goalDraft !== serverGoal;
@@ -747,11 +896,83 @@ export function ProjectHubOverviewTab({
     }
   };
 
+  const applyOutboxMessageUpdate = (updated: ProjectOutboxMessage) => {
+    setPagedOutbox((prev) => {
+      if (prev === null || prev.scopeKey !== outboxScopeKey || prev.messages === null) return prev;
+      const nextMessages = matchesProjectHubOutboxFilter(updated, outboxFilter)
+        ? prev.messages.map((item) => (item.id === updated.id ? updated : item))
+        : prev.messages.filter((item) => item.id !== updated.id);
+      const removed = nextMessages.length < prev.messages.length ? 1 : 0;
+      return {
+        ...prev,
+        messages: nextMessages,
+        totalCount:
+          prev.totalCount === null
+            ? null
+            : Math.max(nextMessages.length, prev.totalCount - removed),
+      };
+    });
+  };
+
+  const handleLoadOlderOutbox = async () => {
+    if (outboxNextCursor === null || loadingOlderOutbox) return;
+    const seq = loadOlderOutboxSeqRef.current + 1;
+    loadOlderOutboxSeqRef.current = seq;
+    const targetScopeKey = outboxScopeKey;
+    const targetFilter = outboxFilter;
+
+    setLoadingOlderOutbox(true);
+    setLoadOlderOutboxError(null);
+    const result = await listOutbox({
+      environmentId,
+      input: {
+        projectId,
+        ...(targetFilter === "unread" ? { unreadOnly: true } : {}),
+        ...(targetFilter === "urgent" ? { urgentOnly: true } : {}),
+        cursor: outboxNextCursor,
+        limit: PROJECT_HUB_OUTBOX_PAGE_LIMIT,
+      },
+    });
+    if (loadOlderOutboxSeqRef.current !== seq) return;
+    setLoadingOlderOutbox(false);
+    if (result._tag !== "Success") {
+      setLoadOlderOutboxError(formatEnvironmentQueryError(result.cause, resolveMessage));
+      return;
+    }
+    setPagedOutbox((prev) => {
+      if (prev === null || prev.scopeKey !== targetScopeKey) return prev;
+      const byId = new Map<string, ProjectOutboxMessage>();
+      for (const item of prev.messages ?? []) {
+        byId.set(item.id, item);
+      }
+      for (const item of result.value.messages) {
+        if (!byId.has(item.id)) {
+          byId.set(item.id, item);
+        }
+      }
+      const nextMessages = [...byId.values()].sort((left, right) => {
+        const timeDiff = right.createdAt.localeCompare(left.createdAt);
+        return timeDiff !== 0 ? timeDiff : right.id.localeCompare(left.id);
+      });
+      return {
+        ...prev,
+        messages: nextMessages,
+        nextCursor: result.value.nextCursor,
+        hasMore: result.value.hasMore,
+        totalCount: Math.max(nextMessages.length, result.value.totalCount),
+        error: null,
+      };
+    });
+  };
+
   const handleMarkRead = async (messageId: string) => {
     if (!canMarkOutboxRead) return;
     setBusyOutboxId(messageId);
-    await markOutboxRead({ environmentId, input: { projectId, messageId } });
+    const result = await markOutboxRead({ environmentId, input: { projectId, messageId } });
     setBusyOutboxId(null);
+    if (result._tag === "Success") {
+      applyOutboxMessageUpdate(result.value);
+    }
   };
 
   const handleDismiss = async (messageId: string) => {
@@ -759,8 +980,11 @@ export function ProjectHubOverviewTab({
     setBusyOutboxId(messageId);
     const result = await dismissOutbox({ environmentId, input: { projectId, messageId } });
     setBusyOutboxId(null);
-    if (result._tag === "Success" && readingOutboxId === messageId) {
-      setReadingOutboxId(null);
+    if (result._tag === "Success") {
+      applyOutboxMessageUpdate(result.value);
+      if (readingOutboxId === messageId) {
+        setReadingOutboxId(null);
+      }
     }
   };
 
@@ -776,7 +1000,9 @@ export function ProjectHubOverviewTab({
   const readingOutboxMessage =
     readingOutboxId === null
       ? null
-      : (snapshot.outbox.find((item) => item.id === readingOutboxId) ?? null);
+      : (visibleOutbox.find((item) => item.id === readingOutboxId) ??
+        snapshot.outbox.find((item) => item.id === readingOutboxId) ??
+        null);
 
   const handleCancelTimer = async (timerId: string) => {
     setBusyTimerId(timerId);
@@ -1984,11 +2210,27 @@ export function ProjectHubOverviewTab({
               </Toggle>
               <Toggle value="all">
                 <T>
-                  All (<Var>{snapshot.outbox.length}</Var>)
+                  All (<Var>{outboxCounts.total}</Var>)
                 </T>
               </Toggle>
             </ToggleGroup>
           </div>
+
+          {outboxHistoryError !== null ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+            >
+              <span className="min-w-0 flex-1 wrap-anywhere">{outboxHistoryError}</span>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => setOutboxHistoryRetryNonce((nonce) => nonce + 1)}
+              >
+                <T>Retry</T>
+              </Button>
+            </div>
+          ) : null}
 
           {visibleOutbox.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">
@@ -2115,6 +2357,44 @@ export function ProjectHubOverviewTab({
                   </div>
                 );
               })}
+
+              {loadOlderOutboxError !== null ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                >
+                  <span className="min-w-0 flex-1 wrap-anywhere">{loadOlderOutboxError}</span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingOlderOutbox}
+                    onClick={() => void handleLoadOlderOutbox()}
+                  >
+                    <T>Retry</T>
+                  </Button>
+                </div>
+              ) : null}
+
+              {outboxHasMore || outboxTotalCount > visibleOutbox.length ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="text-xs text-muted-foreground">
+                    {gt("Showing {shown} of {total}", {
+                      shown: visibleOutbox.length,
+                      total: outboxTotalCount,
+                    })}
+                  </span>
+                  {outboxHasMore ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={loadingOlderOutbox}
+                      onClick={() => void handleLoadOlderOutbox()}
+                    >
+                      {loadingOlderOutbox ? <T>Loading older…</T> : <T>Load older</T>}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           )}
         </section>

@@ -15,6 +15,7 @@ const ENV_ID = EnvironmentId.make("env-mobile-overview");
 const PROJECT_ID = ProjectId.make("proj-mobile-overview");
 const markReadSpy = vi.fn();
 const dismissSpy = vi.fn();
+const listOutboxSpy = vi.fn();
 
 vi.mock("react-native", () => {
   const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -145,6 +146,10 @@ vi.mock("../../state/server", async () => {
       projectHubWake: {
         permissionAtom: () => allow,
       },
+      projectHubOutboxList: {
+        __mockKind: "listOutbox",
+        permissionAtom: () => allow,
+      },
       projectHubOutboxMarkRead: {
         __mockKind: "markRead",
         permissionAtom: () => allow,
@@ -158,6 +163,7 @@ vi.mock("../../state/server", async () => {
 });
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "listOutbox") return await listOutboxSpy(payload);
     if (cmd?.__mockKind === "markRead") markReadSpy(payload);
     if (cmd?.__mockKind === "dismiss") dismissSpy(payload);
     return { _tag: "Success" as const, value: {} };
@@ -357,6 +363,155 @@ it("renders custom project favicon and Project Settings action in Mobile Project
       settingsBtn!.click();
     });
     expect(onOpenProjectSettings).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("displays exact unread counts beyond snapshot caps and paginates older Outbox alerts on Mobile", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  listOutboxSpy.mockReset();
+
+  const base = makeSnapshot("Newest mobile alert");
+  const newestItem = base.outbox[0]!;
+  const olderUnreadItem: ProjectHubSnapshot["outbox"][number] = {
+    ...newestItem,
+    id: "brief-old-unread",
+    title: "Older Mobile Unread Alert",
+    body: "Older alert outside the 100-item snapshot cap.",
+    createdAt: "2026-11-25T03:00:00.000Z",
+    deliveredAt: "2026-11-25T03:00:00.000Z",
+  };
+  const olderReadItem: ProjectHubSnapshot["outbox"][number] = {
+    ...newestItem,
+    id: "brief-old-read",
+    title: "Older Mobile Read Alert",
+    body: "Older read message.",
+    status: "read",
+    createdAt: "2026-11-20T03:00:00.000Z",
+    deliveredAt: "2026-11-20T03:00:00.000Z",
+    readAt: "2026-11-20T04:00:00.000Z",
+  };
+
+  listOutboxSpy.mockImplementation(
+    async (payload: {
+      readonly input: { readonly unreadOnly?: boolean; readonly cursor?: string };
+    }) => {
+      if (payload.input.unreadOnly === true && payload.input.cursor === undefined) {
+        return {
+          _tag: "Success",
+          value: {
+            messages: [newestItem],
+            nextCursor: "mob-cur-unread",
+            hasMore: true,
+            totalCount: 114,
+            unreadCount: 114,
+            urgentUnreadCount: 0,
+          },
+        };
+      }
+      if (payload.input.unreadOnly === true && payload.input.cursor === "mob-cur-unread") {
+        return {
+          _tag: "Success",
+          value: {
+            messages: [olderUnreadItem],
+            nextCursor: null,
+            hasMore: false,
+            totalCount: 114,
+            unreadCount: 114,
+            urgentUnreadCount: 0,
+          },
+        };
+      }
+      if (payload.input.unreadOnly === undefined && payload.input.cursor === undefined) {
+        return {
+          _tag: "Success",
+          value: {
+            messages: [newestItem],
+            nextCursor: "mob-cur-all",
+            hasMore: true,
+            totalCount: 150,
+            unreadCount: 114,
+            urgentUnreadCount: 0,
+          },
+        };
+      }
+      return {
+        _tag: "Success",
+        value: {
+          messages: [olderReadItem],
+          nextCursor: null,
+          hasMore: false,
+          totalCount: 150,
+          unreadCount: 114,
+          urgentUnreadCount: 0,
+        },
+      };
+    },
+  );
+
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    outboxCounts: {
+      total: 150,
+      unread: 114,
+      urgentUnread: 0,
+      pending: 0,
+      delivered: 114,
+      read: 36,
+      dismissed: 0,
+      suppressed: 0,
+    },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          activeWorkerCount={1}
+          onJumpToCoordinator={() => {}}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    // Exact unread badge (114) and partial indicator render even though snapshot.outbox has 1 item.
+    expect(container.textContent).toContain("114");
+    expect(container.textContent).toContain("Showing 1 of 114");
+
+    const loadOlderUnread = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Load older",
+    );
+    expect(loadOlderUnread).toBeDefined();
+    await act(async () => {
+      loadOlderUnread!.click();
+    });
+    expect(container.textContent).toContain("Older Mobile Unread Alert");
+
+    // Switching to All loads older read history cleanly.
+    const allChip = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "All",
+    );
+    expect(allChip).toBeDefined();
+    await act(async () => {
+      allChip!.click();
+    });
+    expect(container.textContent).toContain("Showing 1 of 150");
+    const loadOlderAll = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Load older",
+    );
+    expect(loadOlderAll).toBeDefined();
+    await act(async () => {
+      loadOlderAll!.click();
+    });
+    expect(container.textContent).toContain("Older Mobile Read Alert");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

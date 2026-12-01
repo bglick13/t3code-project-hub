@@ -6427,5 +6427,8 @@
   "b0cbc9acb4698e63": "Color",
   "236f83dec2ef4eba": "Letters",
   "cd2acbace965052d": "One or two letters or numbers.",
-  "6ef24bba1cd07d9b": "Custom emoji"
+  "6ef24bba1cd07d9b": "Custom emoji",
+  "5d13bfceb6f86341": "Showing {shown} of {total}",
+  "05f0a0ab5686097d": "Loading older…",
+  "7b688b42f301c7b1": "Load older"
 }

@@ -218,3 +218,87 @@ export const truncateWithMarker = (
     omittedChars: totalChars - kept.length,
   };
 };
+
+const MAX_HUB_CURSOR_LENGTH = 512;
+
+const encodeBase64UrlJson = (payload: unknown): string =>
+  Buffer.from(encodeJson(payload), "utf8").toString("base64url");
+
+const decodeBase64UrlJson = (cursor: string): unknown | null => {
+  const trimmed = cursor.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_HUB_CURSOR_LENGTH) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  try {
+    const raw = Buffer.from(trimmed, "base64url").toString("utf8");
+    return decodeJson<unknown>(raw);
+  } catch {
+    return null;
+  }
+};
+
+export interface TimestampRowidCursor {
+  readonly createdAt: string;
+  readonly rowid: number;
+}
+
+const encodeTimestampRowidCursor = (kind: "post" | "outbox", createdAt: string, rowid: number) =>
+  encodeBase64UrlJson({ v: 1, k: kind, t: createdAt, r: rowid });
+
+const decodeTimestampRowidCursor = (
+  kind: "post" | "outbox",
+  cursor: string,
+): TimestampRowidCursor | null => {
+  const decoded = decodeBase64UrlJson(cursor);
+  if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return null;
+  const candidate = decoded as {
+    readonly v?: unknown;
+    readonly k?: unknown;
+    readonly t?: unknown;
+    readonly r?: unknown;
+  };
+  if (candidate.v !== 1 || candidate.k !== kind) return null;
+  if (typeof candidate.t !== "string" || candidate.t.trim().length === 0) return null;
+  if (typeof candidate.r !== "number" || !Number.isSafeInteger(candidate.r) || candidate.r < 1) {
+    return null;
+  }
+  return { createdAt: candidate.t, rowid: candidate.r };
+};
+
+export const encodeBoardPostCursor = (createdAt: string, rowid: number): string =>
+  encodeTimestampRowidCursor("post", createdAt, rowid);
+
+export const decodeBoardPostCursor = (cursor: string): TimestampRowidCursor | null =>
+  decodeTimestampRowidCursor("post", cursor);
+
+export const encodeOutboxCursor = (createdAt: string, rowid: number): string =>
+  encodeTimestampRowidCursor("outbox", createdAt, rowid);
+
+export const decodeOutboxCursor = (cursor: string): TimestampRowidCursor | null =>
+  decodeTimestampRowidCursor("outbox", cursor);
+
+export interface BoardTaskCursor {
+  readonly priority: number;
+  readonly seq: number;
+}
+
+export const encodeBoardTaskCursor = (priority: number, seq: number): string =>
+  encodeBase64UrlJson({ v: 1, k: "task", p: priority, s: seq });
+
+export const decodeBoardTaskCursor = (cursor: string): BoardTaskCursor | null => {
+  const decoded = decodeBase64UrlJson(cursor);
+  if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return null;
+  const candidate = decoded as {
+    readonly v?: unknown;
+    readonly k?: unknown;
+    readonly p?: unknown;
+    readonly s?: unknown;
+  };
+  if (candidate.v !== 1 || candidate.k !== "task") return null;
+  if (typeof candidate.p !== "number" || !Number.isSafeInteger(candidate.p) || candidate.p < 0) {
+    return null;
+  }
+  if (typeof candidate.s !== "number" || !Number.isSafeInteger(candidate.s) || candidate.s < 1) {
+    return null;
+  }
+  return { priority: candidate.p, seq: candidate.s };
+};

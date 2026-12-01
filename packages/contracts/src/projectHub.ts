@@ -1170,6 +1170,29 @@ export const DEFAULT_PROJECT_INBOX_STATUS_COUNTS: ProjectInboxStatusCounts = {
   superseded: 0,
 };
 
+export const ProjectOutboxCounts = Schema.Struct({
+  total: NonNegativeInt,
+  unread: NonNegativeInt,
+  urgentUnread: NonNegativeInt,
+  pending: NonNegativeInt,
+  delivered: NonNegativeInt,
+  read: NonNegativeInt,
+  dismissed: NonNegativeInt,
+  suppressed: NonNegativeInt,
+});
+export type ProjectOutboxCounts = typeof ProjectOutboxCounts.Type;
+
+export const DEFAULT_PROJECT_OUTBOX_COUNTS: ProjectOutboxCounts = {
+  total: 0,
+  unread: 0,
+  urgentUnread: 0,
+  pending: 0,
+  delivered: 0,
+  read: 0,
+  dismissed: 0,
+  suppressed: 0,
+};
+
 export const ProjectHubCircuitBreakerTripReason = Schema.Literals([
   "hourly_budget",
   "tight_loop",
@@ -1214,12 +1237,16 @@ export const ProjectHubSnapshot = Schema.Struct({
   channels: Schema.Array(ProjectBoardChannel),
   tasks: Schema.Array(ProjectBoardTask),
   recentPosts: Schema.Array(ProjectBoardPost),
+  // Servers predating T-94 omit post/outbox totals and cursors; clients fall back to snapshot slices.
+  recentPostsTotalCount: Schema.optional(NonNegativeInt),
+  recentPostsNextCursor: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   memoryFiles: Schema.Array(ProjectMemoryFileMeta),
   artifacts: Schema.Array(ProjectArtifactMeta),
   timers: Schema.Array(ProjectHubTimer),
   // The timer behind Dreaming's nightly dream; null until Dreaming first turns on, absent on older servers.
   nightlyDreamTimerId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   outbox: Schema.Array(ProjectOutboxMessage),
+  outboxCounts: Schema.optional(ProjectOutboxCounts),
   recentInbox: Schema.Array(ProjectInboxEvent),
   // Servers predating T-104 R1 omit inboxCounts in snapshots; clients fall back to recentInbox counts.
   inboxCounts: Schema.optional(ProjectInboxStatusCounts),
@@ -1562,12 +1589,17 @@ export const ProjectHubBoardListPostsInput = Schema.Struct({
   postId: Schema.optional(TrimmedNonEmptyString),
   channelId: Schema.optional(TrimmedNonEmptyString),
   taskId: Schema.optional(TrimmedNonEmptyString),
+  cursor: Schema.optional(TrimmedNonEmptyString),
   limit: Schema.optional(PositiveInt),
 });
 export type ProjectHubBoardListPostsInput = typeof ProjectHubBoardListPostsInput.Type;
 
 export const ProjectHubBoardListPostsResult = Schema.Struct({
   posts: Schema.Array(ProjectBoardPost),
+  // Optional for backwards compatibility with older servers that only return `{ posts }`.
+  nextCursor: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  hasMore: Schema.optional(Schema.Boolean),
+  totalCount: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubBoardListPostsResult = typeof ProjectHubBoardListPostsResult.Type;
 
@@ -1655,6 +1687,28 @@ export const ProjectHubTimerResumeInput = Schema.Struct({
   timerId: TrimmedNonEmptyString,
 });
 export type ProjectHubTimerResumeInput = typeof ProjectHubTimerResumeInput.Type;
+
+export const ProjectHubOutboxListInput = Schema.Struct({
+  projectId: ProjectId,
+  messageId: Schema.optional(TrimmedNonEmptyString),
+  status: Schema.optional(ProjectOutboxStatus),
+  level: Schema.optional(ProjectOutboxLevel),
+  unreadOnly: Schema.optional(Schema.Boolean),
+  urgentOnly: Schema.optional(Schema.Boolean),
+  cursor: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubOutboxListInput = typeof ProjectHubOutboxListInput.Type;
+
+export const ProjectHubOutboxListResult = Schema.Struct({
+  messages: Schema.Array(ProjectOutboxMessage),
+  nextCursor: Schema.NullOr(TrimmedNonEmptyString),
+  hasMore: Schema.Boolean,
+  totalCount: NonNegativeInt,
+  unreadCount: NonNegativeInt,
+  urgentUnreadCount: Schema.optional(NonNegativeInt),
+});
+export type ProjectHubOutboxListResult = typeof ProjectHubOutboxListResult.Type;
 
 export const ProjectHubOutboxActionInput = Schema.Struct({
   projectId: ProjectId,

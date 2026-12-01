@@ -7,6 +7,7 @@ import {
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_MODEL_DEFAULTS,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
+  DEFAULT_PROJECT_OUTBOX_COUNTS,
   EnvironmentId,
   evaluateAttentionSuppression,
   MAX_CROSS_PROJECT_HOP_COUNT,
@@ -481,6 +482,7 @@ export class ProjectHubService extends Context.Service<
         readonly limit?: number | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectBoardPost>, ProjectHubStorageError>;
+    readonly listPostsPage: ProjectBoardService.ProjectBoardService["Service"]["listPostsPage"];
     readonly listPeers: (
       projectId: ProjectId,
       options?: {
@@ -563,6 +565,7 @@ export class ProjectHubService extends Context.Service<
       timerId: string,
     ) => Effect.Effect<void, ProjectHubDomainError>;
     readonly resumeTimer: ProjectTimerService.ProjectTimerService["Service"]["resume"];
+    readonly listOutboxPage: ProjectOutboxService.ProjectOutboxService["Service"]["listPage"];
     readonly publishOutbox: (input: {
       readonly projectId: ProjectId;
       readonly level: ProjectOutboxLevel;
@@ -3026,11 +3029,14 @@ const make = Effect.gen(function* () {
         channels: [],
         tasks: [],
         recentPosts: [],
+        recentPostsTotalCount: 0,
+        recentPostsNextCursor: null,
         memoryFiles: [],
         artifacts: [],
         timers: [],
         nightlyDreamTimerId: null,
         outbox: [],
+        outboxCounts: DEFAULT_PROJECT_OUTBOX_COUNTS,
         recentInbox: [],
         inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
         recentDreamRuns: [],
@@ -3042,33 +3048,45 @@ const make = Effect.gen(function* () {
       };
     }
 
-    const [
+    const recentPostsPageEffect: Effect.Effect<
+      ProjectBoardService.ProjectBoardPostPage,
+      ProjectHubStorageError
+    > = board.listPostsPage(projectId, { limit: 100 }).pipe(
+      Effect.catchTags({
+        ProjectHubValidationError: (cause) =>
+          Effect.fail(new ProjectHubStorageError({ operation: "snapshot.recentPosts", cause })),
+      }),
+    );
+
+    const {
       channels,
       tasks,
-      recentPosts,
+      recentPostsPage,
       memoryFiles,
       artifactList,
       timerList,
       nightlyDreamTimerId,
       outboxList,
+      outboxCounts,
       recentInbox,
       inboxCounts,
       recentDreamRuns,
       coordinatorSessionState,
-    ] = yield* Effect.all([
-      board.listChannels(projectId),
-      board.listTasks(projectId),
-      board.listPosts(projectId, { limit: 100 }),
-      memory.list(projectId),
-      artifacts.list(projectId),
-      timers.list(projectId),
-      timers.nightlyDreamTimerId(projectId),
-      outbox.listForSnapshot(projectId, 50),
-      inbox.listForSnapshot(projectId, 40),
-      inbox.countByStatus(projectId),
-      dreams.listRuns(projectId, 20),
-      configService.getCoordinatorSessionState(projectId),
-    ]);
+    } = yield* Effect.all({
+      channels: board.listChannels(projectId),
+      tasks: board.listTasks(projectId),
+      recentPostsPage: recentPostsPageEffect,
+      memoryFiles: memory.list(projectId),
+      artifactList: artifacts.list(projectId),
+      timerList: timers.list(projectId),
+      nightlyDreamTimerId: timers.nightlyDreamTimerId(projectId),
+      outboxList: outbox.listForSnapshot(projectId, 50),
+      outboxCounts: outbox.counts(projectId),
+      recentInbox: inbox.listForSnapshot(projectId, 40),
+      inboxCounts: inbox.countByStatus(projectId),
+      recentDreamRuns: dreams.listRuns(projectId, 20),
+      coordinatorSessionState: configService.getCoordinatorSessionState(projectId),
+    });
 
     return {
       projectId,
@@ -3080,12 +3098,15 @@ const make = Effect.gen(function* () {
       },
       channels,
       tasks,
-      recentPosts,
+      recentPosts: recentPostsPage.posts,
+      recentPostsTotalCount: recentPostsPage.totalCount,
+      recentPostsNextCursor: recentPostsPage.nextCursor,
       memoryFiles,
       artifacts: artifactList,
       timers: timerList,
       nightlyDreamTimerId,
       outbox: outboxList,
+      outboxCounts,
       recentInbox: projectInboxForSnapshot(recentInbox, options),
       inboxCounts,
       recentDreamRuns,
@@ -3356,6 +3377,7 @@ const make = Effect.gen(function* () {
     createChannel: board.createChannel,
     createPost: board.post,
     listPosts: board.listPosts,
+    listPostsPage: board.listPostsPage,
     listPeers: Effect.fn("ProjectHubService.listPeers")(function* (projectId, options) {
       const [config, tasks, nowMs, localEnvironmentId] = yield* Effect.all([
         configService.get(projectId),
@@ -3404,6 +3426,7 @@ const make = Effect.gen(function* () {
     updateTimer: timers.update,
     cancelTimer: timers.cancel,
     resumeTimer: timers.resume,
+    listOutboxPage: outbox.listPage,
     publishOutbox: outbox.publish,
     markOutboxRead: outbox.markRead,
     dismissOutbox: outbox.dismiss,
@@ -3437,11 +3460,14 @@ const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => {
     channels: [],
     tasks: [],
     recentPosts: [],
+    recentPostsTotalCount: 0,
+    recentPostsNextCursor: null,
     memoryFiles: [],
     artifacts: [],
     timers: [],
     nightlyDreamTimerId: null,
     outbox: [],
+    outboxCounts: DEFAULT_PROJECT_OUTBOX_COUNTS,
     recentInbox: [],
     inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
     recentDreamRuns: [],
@@ -3534,6 +3560,14 @@ export const layerDisabled = Layer.succeed(
     listPosts: Effect.fn("ProjectHubService.disabled.listPosts")(function* () {
       return yield* Effect.succeed([]);
     }),
+    listPostsPage: Effect.fn("ProjectHubService.disabled.listPostsPage")(function* () {
+      return yield* Effect.succeed({
+        posts: [],
+        nextCursor: null,
+        hasMore: false,
+        totalCount: 0,
+      });
+    }),
     listPeers: Effect.fn("ProjectHubService.disabled.listPeers")(function* () {
       return yield* Effect.succeed([]);
     }),
@@ -3551,6 +3585,16 @@ export const layerDisabled = Layer.succeed(
       yield* Effect.void;
     }),
     resumeTimer: disabledFail,
+    listOutboxPage: Effect.fn("ProjectHubService.disabled.listOutboxPage")(function* () {
+      return yield* Effect.succeed({
+        messages: [],
+        nextCursor: null,
+        hasMore: false,
+        totalCount: 0,
+        unreadCount: 0,
+        urgentUnreadCount: 0,
+      });
+    }),
     publishOutbox: disabledFail,
     markOutboxRead: disabledFail,
     dismissOutbox: disabledFail,

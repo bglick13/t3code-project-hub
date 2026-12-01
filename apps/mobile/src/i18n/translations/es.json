@@ -6414,5 +6414,8 @@
   "b0cbc9acb4698e63": "Color",
   "236f83dec2ef4eba": "Letras",
   "cd2acbace965052d": "Una o dos letras o números.",
-  "6ef24bba1cd07d9b": "Emoji personalizado"
+  "6ef24bba1cd07d9b": "Emoji personalizado",
+  "5d13bfceb6f86341": "Mostrando {shown} de {total}",
+  "05f0a0ab5686097d": "Cargando anteriores…",
+  "7b688b42f301c7b1": "Cargar anteriores"
 }

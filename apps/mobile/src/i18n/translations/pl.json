@@ -6418,5 +6418,8 @@
   "b0cbc9acb4698e63": "Kolor",
   "236f83dec2ef4eba": "Litery",
   "cd2acbace965052d": "Jedna lub dwie litery albo cyfry.",
-  "6ef24bba1cd07d9b": "Własny emoji"
+  "6ef24bba1cd07d9b": "Własny emoji",
+  "5d13bfceb6f86341": "Wyświetlono {shown} z {total}",
+  "05f0a0ab5686097d": "Ładowanie starszych…",
+  "7b688b42f301c7b1": "Załaduj starsze"
 }

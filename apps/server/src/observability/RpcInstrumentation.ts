@@ -310,6 +310,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubTimerCancel]: "projectHub",
   [WS_METHODS.projectHubTimerResume]: "projectHub",
   [WS_METHODS.projectHubTimerUpdate]: "projectHub",
+  [WS_METHODS.projectHubOutboxList]: "projectHub",
   [WS_METHODS.projectHubOutboxMarkRead]: "projectHub",
   [WS_METHODS.projectHubOutboxDismiss]: "projectHub",
   [WS_METHODS.projectHubOutboxAnswer]: "projectHub",

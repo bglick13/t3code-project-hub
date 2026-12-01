@@ -21,10 +21,14 @@ import {
   ProjectHubArtifactPublishInput,
   ProjectHubArtifactReadInput,
   ProjectHubAttentionPolicy,
+  ProjectHubBoardListPostsInput,
+  ProjectHubBoardListPostsResult,
   ProjectHubCatchUpBrief,
   ProjectHubCircuitBreakerState,
   ProjectHubConfig,
   ProjectHubMemoryWriteInput,
+  ProjectHubOutboxListInput,
+  ProjectHubOutboxListResult,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
   ProjectHubTimerResumeInput,
@@ -821,5 +825,124 @@ describe("ProjectHubConfig wire compatibility", () => {
         expectedRevision: 0.5,
       }),
     ).toThrow();
+  });
+
+  it("decodes Board and Outbox pagination contracts and snapshot counts with legacy compatibility", () => {
+    const decodePostsIn = Schema.decodeUnknownSync(ProjectHubBoardListPostsInput);
+    const decodePostsOut = Schema.decodeUnknownSync(ProjectHubBoardListPostsResult);
+    const decodeOutboxIn = Schema.decodeUnknownSync(ProjectHubOutboxListInput);
+    const decodeOutboxOut = Schema.decodeUnknownSync(ProjectHubOutboxListResult);
+
+    expect(
+      decodePostsIn({
+        projectId: "proj-1",
+        channelId: "chan-1",
+        cursor: "eyJ2IjoxfQ",
+        limit: 25,
+      }),
+    ).toEqual({
+      projectId: "proj-1",
+      channelId: "chan-1",
+      cursor: "eyJ2IjoxfQ",
+      limit: 25,
+    });
+
+    // Legacy server returning only `{ posts }` still decodes cleanly.
+    expect(decodePostsOut({ posts: [] })).toEqual({ posts: [] });
+    expect(
+      decodePostsOut({
+        posts: [],
+        nextCursor: "eyJ2IjoxfQ",
+        hasMore: true,
+        totalCount: 57,
+      }),
+    ).toEqual({
+      posts: [],
+      nextCursor: "eyJ2IjoxfQ",
+      hasMore: true,
+      totalCount: 57,
+    });
+
+    expect(
+      decodeOutboxIn({
+        projectId: "proj-1",
+        unreadOnly: true,
+        status: "delivered",
+        level: "attention",
+        cursor: "eyJ2IjoxfQ",
+        limit: 30,
+      }),
+    ).toEqual({
+      projectId: "proj-1",
+      unreadOnly: true,
+      status: "delivered",
+      level: "attention",
+      cursor: "eyJ2IjoxfQ",
+      limit: 30,
+    });
+
+    expect(
+      decodeOutboxOut({
+        messages: [],
+        nextCursor: null,
+        hasMore: false,
+        totalCount: 120,
+        unreadCount: 112,
+        urgentUnreadCount: 4,
+      }),
+    ).toEqual({
+      messages: [],
+      nextCursor: null,
+      hasMore: false,
+      totalCount: 120,
+      unreadCount: 112,
+      urgentUnreadCount: 4,
+    });
+
+    const baseSnapshot = {
+      projectId: "proj-1",
+      config: null,
+      channels: [],
+      tasks: [],
+      recentPosts: [],
+      memoryFiles: [],
+      artifacts: [],
+      timers: [],
+      outbox: [],
+      recentInbox: [],
+      revision: 1,
+    };
+    const legacySnapshot = decodeProjectHubSnapshot(baseSnapshot);
+    expect(legacySnapshot.outboxCounts).toBeUndefined();
+    expect(legacySnapshot.recentPostsTotalCount).toBeUndefined();
+    expect(legacySnapshot.recentPostsNextCursor).toBeUndefined();
+
+    const upgradedSnapshot = decodeProjectHubSnapshot({
+      ...baseSnapshot,
+      recentPostsTotalCount: 240,
+      recentPostsNextCursor: "cursor-100",
+      outboxCounts: {
+        total: 180,
+        unread: 115,
+        urgentUnread: 3,
+        pending: 2,
+        delivered: 115,
+        read: 50,
+        dismissed: 10,
+        suppressed: 3,
+      },
+    });
+    expect(upgradedSnapshot.recentPostsTotalCount).toBe(240);
+    expect(upgradedSnapshot.recentPostsNextCursor).toBe("cursor-100");
+    expect(upgradedSnapshot.outboxCounts).toEqual({
+      total: 180,
+      unread: 115,
+      urgentUnread: 3,
+      pending: 2,
+      delivered: 115,
+      read: 50,
+      dismissed: 10,
+      suppressed: 3,
+    });
   });
 });

@@ -6420,5 +6420,8 @@
   "b0cbc9acb4698e63": "Färg",
   "236f83dec2ef4eba": "Bokstäver",
   "cd2acbace965052d": "En eller två bokstäver eller siffror.",
-  "6ef24bba1cd07d9b": "Anpassad emoji"
+  "6ef24bba1cd07d9b": "Anpassad emoji",
+  "5d13bfceb6f86341": "Visar {shown} av {total}",
+  "05f0a0ab5686097d": "Läser in äldre…",
+  "7b688b42f301c7b1": "Läs in äldre"
 }

@@ -11,10 +11,13 @@ import {
   isCustomOutboxAnswer,
   isLongCoordinatorQuestionBody,
   isLongOutboxBody,
+  isProjectHubOutboxFilterTruncated,
+  mergePagedOutboxMessages,
   openOutboxQuestions,
   outboxAnswerStaleCode,
   outboxMessageAnswerRevision,
   outboxQuestionChoices,
+  resolveProjectHubOutboxCounts,
 } from "./projectHubOutboxQuestions.ts";
 
 const message = (overrides: Partial<ProjectOutboxMessage>): ProjectOutboxMessage => ({
@@ -203,5 +206,135 @@ describe("outbox optimistic revision helpers", () => {
       ),
     ).toBeNull();
     expect(outboxAnswerStaleCode(Cause.fail(new Error("network")))).toBeNull();
+  });
+});
+
+describe("outbox exact counts and paged merge helpers", () => {
+  it("prefers authoritative server outboxCounts and falls back to snapshot.outbox on older hosts", () => {
+    const serverCounts = {
+      total: 180,
+      unread: 115,
+      urgentUnread: 4,
+      pending: 2,
+      delivered: 115,
+      read: 50,
+      dismissed: 10,
+      suppressed: 3,
+    };
+    expect(
+      resolveProjectHubOutboxCounts({
+        outbox: [message({ id: "m1", status: "delivered", level: "attention" })],
+        outboxCounts: serverCounts,
+      }),
+    ).toEqual(serverCounts);
+
+    expect(
+      resolveProjectHubOutboxCounts({
+        outbox: [
+          message({ id: "m1", status: "delivered", level: "urgent" }),
+          message({ id: "m2", status: "delivered", level: "attention" }),
+          message({ id: "m3", status: "pending", level: "digest" }),
+          message({ id: "m4", status: "read", level: "attention" }),
+          message({ id: "m5", status: "dismissed", level: "attention" }),
+          message({ id: "m6", status: "suppressed", level: "silent" }),
+        ],
+      }),
+    ).toEqual({
+      total: 6,
+      unread: 2,
+      urgentUnread: 1,
+      pending: 1,
+      delivered: 2,
+      read: 1,
+      dismissed: 1,
+      suppressed: 1,
+    });
+  });
+
+  it("detects when the active outbox filter is truncated beyond snapshot.outbox", () => {
+    const boundedSnapshot = {
+      outbox: [
+        message({ id: "m1", status: "delivered", level: "attention" }),
+        message({ id: "m2", status: "read", level: "attention" }),
+      ],
+      outboxCounts: {
+        total: 120,
+        unread: 110,
+        urgentUnread: 0,
+        pending: 0,
+        delivered: 110,
+        read: 10,
+        dismissed: 0,
+        suppressed: 0,
+      },
+    };
+    expect(isProjectHubOutboxFilterTruncated(boundedSnapshot, "all")).toBe(true);
+    expect(isProjectHubOutboxFilterTruncated(boundedSnapshot, "unread")).toBe(true);
+    expect(isProjectHubOutboxFilterTruncated(boundedSnapshot, "urgent")).toBe(true);
+
+    // Unread is NOT truncated when all delivered/pending items fit in snapshot.outbox, even if All is truncated.
+    const onlyAllTruncated = {
+      outbox: [
+        message({ id: "m1", status: "delivered", level: "attention" }),
+        message({ id: "m2", status: "read", level: "attention" }),
+      ],
+      outboxCounts: {
+        total: 80,
+        unread: 1,
+        urgentUnread: 0,
+        pending: 0,
+        delivered: 1,
+        read: 79,
+        dismissed: 0,
+        suppressed: 0,
+      },
+    };
+    expect(isProjectHubOutboxFilterTruncated(onlyAllTruncated, "unread")).toBe(false);
+    expect(isProjectHubOutboxFilterTruncated(onlyAllTruncated, "all")).toBe(true);
+
+    // Older servers without outboxCounts never trigger unexpected paging fetches.
+    expect(isProjectHubOutboxFilterTruncated({ outbox: boundedSnapshot.outbox }, "all")).toBe(
+      false,
+    );
+  });
+
+  it("merges live snapshot updates without pulling older priority-union items into an earlier page", () => {
+    const page1 = [
+      message({ id: "m10", status: "delivered", createdAt: "2026-11-29T10:10:00.000Z" }),
+      message({ id: "m09", status: "delivered", createdAt: "2026-11-29T10:09:00.000Z" }),
+    ];
+    const snapshotOutbox = [
+      message({ id: "m11", status: "delivered", createdAt: "2026-11-29T10:11:00.000Z" }),
+      message({ id: "m10", status: "read", createdAt: "2026-11-29T10:10:00.000Z" }),
+      // Old urgent item included by listForSnapshot union that belongs to a later page.
+      message({
+        id: "m01",
+        status: "delivered",
+        level: "urgent",
+        createdAt: "2026-11-29T01:00:00.000Z",
+      }),
+    ];
+
+    const unreadMerged = mergePagedOutboxMessages({
+      pagedMessages: page1,
+      snapshotMessages: snapshotOutbox,
+      filter: "unread",
+      hasMore: true,
+    });
+    expect(unreadMerged.messages.map((item) => item.id)).toEqual(["m11", "m09"]);
+    expect(unreadMerged.addedCount).toBe(1);
+    expect(unreadMerged.removedCount).toBe(1);
+
+    const allMerged = mergePagedOutboxMessages({
+      pagedMessages: page1,
+      snapshotMessages: snapshotOutbox,
+      filter: "all",
+      hasMore: true,
+    });
+    expect(allMerged.messages.map((item) => [item.id, item.status])).toEqual([
+      ["m11", "delivered"],
+      ["m10", "read"],
+      ["m09", "delivered"],
+    ]);
   });
 });

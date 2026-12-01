@@ -14576,5 +14576,8 @@
   "2ddb1f74236922a7": "Rename or change project icon",
   "8645583332ec940f": "Project name",
   "e3b549c6e3411ff2": "This connection cannot change this project.",
-  "ade88c2841e5a424": "Project settings"
+  "ade88c2841e5a424": "Project settings",
+  "5d13bfceb6f86341": "Showing {shown} of {total}",
+  "4379f16e1785edab": "Loading older…",
+  "8904f17cba147580": "Load older"
 }

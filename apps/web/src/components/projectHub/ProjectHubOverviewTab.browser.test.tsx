@@ -26,6 +26,18 @@ const PROJECT_ID = ProjectId.make("proj-overview");
 const updateConfigSpy = vi.fn();
 const disableHubSpy = vi.fn();
 const acknowledgeVisitSpy = vi.fn();
+const listOutboxMock = vi.fn<
+  (payload: {
+    readonly environmentId: EnvironmentId;
+    readonly input: {
+      readonly projectId: ProjectId;
+      readonly unreadOnly?: boolean;
+      readonly urgentOnly?: boolean;
+      readonly cursor?: string;
+      readonly limit?: number;
+    };
+  }) => Promise<unknown>
+>();
 let mockCanDisableHub = true;
 let mockAcknowledgeVisitResponse: Record<string, unknown> = {
   wasSuppressed: false,
@@ -80,6 +92,11 @@ vi.mock(import("../../state/server"), async (original) => {
         __mockKind: "acknowledgeVisit",
         permissionAtom: () => allowPermission,
       } as never,
+      projectHubOutboxList: {
+        ...actual.serverEnvironment.projectHubOutboxList,
+        __mockKind: "listOutbox",
+        permissionAtom: () => allowPermission,
+      } as never,
       projectHubOutboxMarkRead: {
         ...actual.serverEnvironment.projectHubOutboxMarkRead,
         __mockKind: "markOutboxRead",
@@ -101,6 +118,9 @@ vi.mock(import("../../state/server"), async (original) => {
 
 vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "listOutbox") {
+      return await listOutboxMock(payload as never);
+    }
     if (cmd?.__mockKind === "acknowledgeVisit") {
       acknowledgeVisitSpy(cmd, payload);
       return { _tag: "Success" as const, value: mockAcknowledgeVisitResponse };
@@ -930,4 +950,147 @@ it("expands long Outbox briefs inline and opens the scrollable full-brief reader
       input: { projectId: PROJECT_ID, messageId: "dream-brief-1" },
     }),
   );
+});
+
+it("displays exact server unread counts beyond snapshot caps and paginates older Outbox alerts", async () => {
+  const newestAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-newest",
+    projectId: PROJECT_ID,
+    level: "attention",
+    title: "Newest Outbox Alert",
+    body: "Recent alert inside the bounded snapshot.",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    createdAt: "2026-12-01T12:00:00.000Z",
+    deliveredAt: "2026-12-01T12:00:00.000Z",
+    readAt: null,
+  };
+  const olderUnreadAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-older-unread",
+    projectId: PROJECT_ID,
+    level: "attention",
+    title: "Older Unread Alert Beyond 100",
+    body: "This older alert was outside the snapshot cap.",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    createdAt: "2026-11-25T10:00:00.000Z",
+    deliveredAt: "2026-11-25T10:00:00.000Z",
+    readAt: null,
+  };
+  const olderReadAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-older-read",
+    projectId: PROJECT_ID,
+    level: "digest",
+    title: "Older Read Digest",
+    body: "Older archived read digest.",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "read",
+    createdAt: "2026-11-20T09:00:00.000Z",
+    deliveredAt: "2026-11-20T09:00:00.000Z",
+    readAt: "2026-11-20T10:00:00.000Z",
+  };
+
+  listOutboxMock.mockReset();
+  listOutboxMock.mockImplementation(async ({ input }) => {
+    if (input.unreadOnly === true && input.cursor === undefined) {
+      return {
+        _tag: "Success",
+        value: {
+          messages: [newestAlert],
+          nextCursor: "cursor-unread-1",
+          hasMore: true,
+          totalCount: 125,
+          unreadCount: 125,
+          urgentUnreadCount: 3,
+        },
+      };
+    }
+    if (input.unreadOnly === true && input.cursor === "cursor-unread-1") {
+      return {
+        _tag: "Success",
+        value: {
+          messages: [olderUnreadAlert],
+          nextCursor: null,
+          hasMore: false,
+          totalCount: 125,
+          unreadCount: 125,
+          urgentUnreadCount: 3,
+        },
+      };
+    }
+    if (input.unreadOnly === undefined && input.cursor === undefined) {
+      return {
+        _tag: "Success",
+        value: {
+          messages: [newestAlert],
+          nextCursor: "cursor-all-1",
+          hasMore: true,
+          totalCount: 180,
+          unreadCount: 125,
+          urgentUnreadCount: 3,
+        },
+      };
+    }
+    return {
+      _tag: "Success",
+      value: {
+        messages: [olderReadAlert],
+        nextCursor: null,
+        hasMore: false,
+        totalCount: 180,
+        unreadCount: 125,
+        urgentUnreadCount: 3,
+      },
+    };
+  });
+
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(true),
+    outbox: [newestAlert],
+    outboxCounts: {
+      total: 180,
+      unread: 125,
+      urgentUnread: 3,
+      pending: 0,
+      delivered: 125,
+      read: 50,
+      dismissed: 5,
+      suppressed: 0,
+    },
+  };
+
+  await using _screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshot}
+      catchUpBrief={null}
+    />,
+  );
+
+  // Badges and All toggle reflect exact server SQL counts, not the 1-item snapshot slice.
+  await expect.element(page.getByText("125 unread")).toBeVisible();
+  await expect.element(page.getByText("3 urgent")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "All (180)" })).toBeVisible();
+  await expect.element(page.getByText("Showing 1 of 125")).toBeVisible();
+
+  // Clicking "Load older" fetches page 2 in Unread view.
+  await userEvent.click(page.getByRole("button", { name: "Load older" }));
+  await expect.element(page.getByText("Older Unread Alert Beyond 100")).toBeVisible();
+  await expect.element(page.getByText("Showing 2 of 125")).toBeVisible();
+
+  // Switching to All loads older read messages via cursor pagination too.
+  await userEvent.click(page.getByRole("button", { name: "All (180)" }));
+  await expect.element(page.getByText("Showing 1 of 180")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Load older" }));
+  await expect.element(page.getByText("Older Read Digest")).toBeVisible();
 });

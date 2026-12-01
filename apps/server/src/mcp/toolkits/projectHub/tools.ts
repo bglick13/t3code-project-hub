@@ -39,6 +39,7 @@ import {
   ProjectOutboxLevel,
   ProjectOutboxMessage,
   ProjectOutboxOption,
+  ProjectOutboxStatus,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -222,7 +223,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectBoardTool = Tool.make("project_board", {
-  description: `Project Hub board. Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel (channelId?|taskId?|postId?), get_post (postId), list_peers, notify_peer (peer alert; skips Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (linkedBranch + headSha waits in review; fix: deliveryId + headSha, reviewRound?; merged: land: true, deliveryId), fail_task. Threads use own Hub; MCP clients may pass projectId; full-access Coordinators may read other boards.`,
+  description: `Project Hub board. Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel (channelId?|taskId?|postId?, cursor?, limit?), get_post (postId), list_peers, notify_peer (peer alert; skips Coordinator), create_task, list_tasks (status?, label?, channelId?, cursor?, limit?), get_task (taskId, cursor?, limit?), claim_task, renew_lease, release_lease, update_task, complete_task (linkedBranch + headSha waits in review; fix: deliveryId + headSha, reviewRound?; merged: land: true, deliveryId), fail_task. Threads use own Hub; MCP clients may pass projectId; full-access Coordinators may read other boards.`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -270,6 +271,7 @@ const ProjectBoardTool = Tool.make("project_board", {
     kind: Schema.optional(ProjectBoardPostKind),
     artifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    cursor: Schema.optional(TrimmedNonEmptyString),
     limit: Schema.optional(PositiveInt),
   }),
   success: Schema.Struct({
@@ -282,6 +284,12 @@ const ProjectBoardTool = Tool.make("project_board", {
     task: Schema.optional(ProjectBoardTask),
     unblockedTasks: Schema.optional(Schema.Array(ProjectBoardTask)),
     claim: Schema.optional(Schema.NullOr(ProjectBoardClaimResult)),
+    nextCursor: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    hasMore: Schema.optional(Schema.Boolean),
+    totalCount: Schema.optional(NonNegativeInt),
+    totalPostCount: Schema.optional(NonNegativeInt),
+    hasMorePosts: Schema.optional(Schema.Boolean),
+    nextPostCursor: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,
@@ -293,7 +301,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub controls. Hub timers (follow-ups, nightly dream) live only here via schedule_timer (not schedule_task/cron/OS). Access: reads as project_memory; list_hubs: anyone; mutations (timers, notify_user, trigger_dream, update_config, start_coordinator, disable): this Hub's Coordinator, or full-access Coordinator/MCP client; bootstrap_project: full-access Coordinator/MCP client; message_project: Coordinators. Actions: status (inboxEventId?), list_timers (both return nightlyDreamTimerId), list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place, never schedule+cancel), cancel_timer, resume_timer (re-enables paused recurring timer from now), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} for user decisions; one-tap reply, needs attention|urgent, arrives as user_message inbox event with payload.outboxAnswer), trigger_dream, update_config (coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, nightlyDreamTime? HH:MM, attentionPolicy?; omitted fields stay unchanged; dreamConfig.enabled toggles Dreaming & nightly dream reusing existing daily dream timer; move via nightlyDreamTime), start_coordinator (starts missing Coordinator to read held handoff), disable (turns Hub off, keeping data), bootstrap_project (no-Hub projects only; projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts? (slug, title, kind?, content|attachmentId|sourcePath), tasks?, coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, createCoordinatorThread? (false: seed first, then start_coordinator), handoffPrompt?, allowCrossProjectMessages? (default true), dedupeKey?, targetEnvironmentId?; omitted models/Dreaming get defaults; returns channels), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
+    "Project Hub controls. Hub timers (follow-ups, nightly dream) live only here via schedule_timer (not schedule_task/cron/OS). Access: reads as project_memory; list_hubs: anyone; mutations (timers, notify_user, trigger_dream, update_config, start_coordinator, disable): this Hub's Coordinator, or full-access Coordinator/MCP client; bootstrap_project: full-access Coordinator/MCP client; message_project: Coordinators. Actions: status (inboxEventId?), list_timers (both return nightlyDreamTimerId), list_outbox (messageId?, status?, level?, unreadOnly?, cursor?, limit?), list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place, never schedule+cancel), cancel_timer, resume_timer (re-enables paused recurring timer from now), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} for user decisions; one-tap reply, needs attention|urgent, arrives as user_message inbox event with payload.outboxAnswer), trigger_dream, update_config (coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, nightlyDreamTime? HH:MM, attentionPolicy?; omitted fields stay unchanged; dreamConfig.enabled toggles Dreaming & nightly dream reusing existing daily dream timer; move via nightlyDreamTime), start_coordinator (starts missing Coordinator to read held handoff), disable (turns Hub off, keeping data), bootstrap_project (no-Hub projects only; projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts? (slug, title, kind?, content|attachmentId|sourcePath), tasks?, coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, createCoordinatorThread? (false: seed first, then start_coordinator), handoffPrompt?, allowCrossProjectMessages? (default true), dedupeKey?, targetEnvironmentId?; omitted models/Dreaming get defaults; returns channels), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -312,6 +320,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     ]),
     projectId: Schema.optional(ProjectId),
     inboxEventId: Schema.optional(TrimmedNonEmptyString),
+    messageId: Schema.optional(TrimmedNonEmptyString),
     targetProjectId: Schema.optional(ProjectId),
     targetEnvironmentId: Schema.optional(EnvironmentId),
     includeLinkedEnvironments: Schema.optional(Schema.Boolean),
@@ -322,12 +331,15 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     schedule: Schema.optional(ProjectHubTimerSchedule),
     cancelOnEventKey: Schema.optional(Schema.NullOr(Schema.String)),
     level: Schema.optional(ProjectOutboxLevel),
+    status: Schema.optional(ProjectOutboxStatus),
+    unreadOnly: Schema.optional(Schema.Boolean),
     body: Schema.optional(Schema.String),
     dedupeKey: Schema.optional(Schema.NullOr(Schema.String)),
     relatedTaskId: Schema.optional(Schema.NullOr(Schema.String)),
     relatedArtifactId: Schema.optional(Schema.NullOr(Schema.String)),
     options: Schema.optional(Schema.Array(ProjectOutboxOption)),
     reason: Schema.optional(Schema.String),
+    cursor: Schema.optional(TrimmedNonEmptyString),
     limit: Schema.optional(PositiveInt),
     goal: Schema.optional(Schema.String),
     instructions: Schema.optional(Schema.String),
@@ -359,6 +371,11 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     timer: Schema.optional(ProjectHubTimer),
     outbox: Schema.optional(Schema.Array(ProjectOutboxMessage)),
     outboxMessage: Schema.optional(ProjectOutboxMessage),
+    nextCursor: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    hasMore: Schema.optional(Schema.Boolean),
+    totalCount: Schema.optional(NonNegativeInt),
+    unreadCount: Schema.optional(NonNegativeInt),
+    urgentUnreadCount: Schema.optional(NonNegativeInt),
     dreamRun: Schema.optional(ProjectDreamRun),
     dreamRuns: Schema.optional(Schema.Array(ProjectDreamRun)),
     hubs: Schema.optional(Schema.Array(ProjectHubDirectoryEntry)),

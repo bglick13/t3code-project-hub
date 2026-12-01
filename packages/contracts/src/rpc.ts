@@ -50,6 +50,8 @@ import {
   ProjectHubMemoryWriteInput,
   ProjectHubOutboxActionInput,
   ProjectHubOutboxAnswerInput,
+  ProjectHubOutboxListInput,
+  ProjectHubOutboxListResult,
   ProjectHubRequestError,
   ProjectHubResetCircuitBreakerInput,
   ProjectHubResetCircuitBreakerResult,
@@ -766,6 +768,7 @@ export const WS_METHODS = {
   projectHubTimerCancel: "projectHub.timerCancel",
   projectHubTimerResume: "projectHub.timerResume",
   projectHubTimerUpdate: "projectHub.timerUpdate",
+  projectHubOutboxList: "projectHub.outboxList",
   projectHubOutboxMarkRead: "projectHub.outboxMarkRead",
   projectHubOutboxDismiss: "projectHub.outboxDismiss",
   projectHubOutboxAnswer: "projectHub.outboxAnswer",
@@ -2758,6 +2761,12 @@ const WsProjectHubTimerResumeRpc = Rpc.make(WS_METHODS.projectHubTimerResume, {
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubOutboxListRpc = Rpc.make(WS_METHODS.projectHubOutboxList, {
+  payload: ProjectHubOutboxListInput,
+  success: ProjectHubOutboxListResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubOutboxMarkReadRpc = Rpc.make(WS_METHODS.projectHubOutboxMarkRead, {
   payload: ProjectHubOutboxActionInput,
   success: ProjectOutboxMessage,
@@ -3207,6 +3216,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubTimerCancelRpc,
   WsProjectHubTimerResumeRpc,
   WsProjectHubTimerUpdateRpc,
+  WsProjectHubOutboxListRpc,
   WsProjectHubOutboxMarkReadRpc,
   WsProjectHubOutboxDismissRpc,
   WsProjectHubOutboxAnswerRpc,

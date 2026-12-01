@@ -5074,3 +5074,291 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "project_board and project_hub MCP actions paginate tasks, posts, task discussions, and outbox with exact counts",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-pagination-" });
+        const projectId = ProjectId.make("proj-mcp-pagination");
+        const envId = EnvironmentId.make("env-mcp-pagination");
+        const coordinatorId = ThreadId.make("thread-coord-mcp-page");
+        const workerId = ThreadId.make("thread-worker-mcp-page");
+
+        const shells = new Map([
+          [
+            coordinatorId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordinatorId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Coordinator",
+            },
+          ],
+          [
+            workerId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Worker",
+            },
+          ],
+        ]);
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+        });
+        const env = projectHubHandlersLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(ProjectHubLayer.layerTest(rootDir), mockThreads, NodeCrypto.layer),
+          ),
+        );
+
+        const scopeFor = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+          environmentId: envId,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: `test:${threadId}`,
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const toolkit = yield* ProjectHubToolkit;
+          yield* hub.enable({
+            projectId,
+            goal: "Verify MCP pagination and exact unread counts",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordinatorId });
+
+          const runBoard = (params: Record<string, unknown>, actor = coordinatorId) =>
+            toolkit.handle("project_board", params as never).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((items) => items[0]!),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(actor)),
+            );
+
+          const runHub = (params: Record<string, unknown>, actor = coordinatorId) =>
+            toolkit.handle("project_hub", params as never).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((items) => items[0]!),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(actor)),
+            );
+
+          // 1. Create 58 tasks (55 ready, 3 blocked) -> default list_tasks caps at 50 and reports totalCount/hasMore/nextCursor.
+          const createdTasks: Array<{ readonly id: string }> = [];
+          for (let i = 1; i <= 58; i += 1) {
+            const task = yield* hub.board.createTask({
+              projectId,
+              title: `Paged Task #${i}`,
+              priority: i,
+            });
+            createdTasks.push(task);
+            if (i > 55) {
+              yield* hub.board.updateTask({
+                projectId,
+                taskId: task.id,
+                status: "blocked",
+                force: true,
+              });
+            }
+          }
+
+          const defaultListRes = yield* runBoard({ action: "list_tasks" });
+          expect(defaultListRes.isFailure).toBe(false);
+          const defaultList = defaultListRes.result as {
+            readonly tasks?: ReadonlyArray<{ readonly id: string }>;
+            readonly totalCount?: number;
+            readonly hasMore?: boolean;
+            readonly nextCursor?: string | null;
+          };
+          expect(defaultList.tasks).toHaveLength(50);
+          expect(defaultList.totalCount).toBe(58);
+          expect(defaultList.hasMore).toBe(true);
+          expect(defaultList.nextCursor).not.toBeNull();
+
+          const explicitLimitRes = yield* runBoard({
+            action: "list_tasks",
+            status: "ready",
+            limit: 5,
+          });
+          expect(explicitLimitRes.isFailure).toBe(false);
+          const explicitList = explicitLimitRes.result as {
+            readonly tasks?: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+            readonly totalCount?: number;
+            readonly hasMore?: boolean;
+            readonly nextCursor?: string | null;
+          };
+          expect(explicitList.tasks).toHaveLength(5);
+          expect(explicitList.tasks?.every((t) => t.status === "ready")).toBe(true);
+          expect(explicitList.totalCount).toBe(55);
+          expect(explicitList.hasMore).toBe(true);
+
+          const blockedRes = yield* runBoard({
+            action: "list_tasks",
+            status: "blocked",
+            limit: 10,
+          });
+          expect(blockedRes.isFailure).toBe(false);
+          const blockedList = blockedRes.result as {
+            readonly tasks?: ReadonlyArray<{ readonly status: string }>;
+            readonly totalCount?: number;
+            readonly hasMore?: boolean;
+          };
+          expect(blockedList.tasks).toHaveLength(3);
+          expect(blockedList.totalCount).toBe(3);
+          expect(blockedList.hasMore).toBe(false);
+
+          // 2. Task with 25 discussion posts -> get_task & claim_task surface totalPostCount=25, hasMorePosts=true, nextPostCursor!
+          const busyTask = createdTasks[0]!;
+          const channels = yield* hub.board.listChannels(projectId);
+          const general = channels.find((ch) => ch.name === "general")!;
+          yield* db.sql.withTransaction(
+            Effect.gen(function* () {
+              for (let i = 1; i <= 25; i += 1) {
+                const sec = String(i).padStart(2, "0");
+                yield* db.sql`
+                  INSERT INTO hub_posts (
+                    id, project_id, channel_id, task_id, author_kind, author_thread_id,
+                    author_label, kind, body, artifact_ids_json, mentions_json, created_at
+                  ) VALUES (
+                    ${`disc-${sec}`}, ${projectId}, ${general.id}, ${busyTask.id}, 'worker', NULL,
+                    'Worker', 'note', ${`Discussion post ${i}`}, '[]', '[]', ${`2026-11-30T15:00:${sec}.000Z`}
+                  )
+                `;
+              }
+            }),
+          );
+
+          const getTaskRes = yield* runBoard({ action: "get_task", taskId: busyTask.id });
+          expect(getTaskRes.isFailure).toBe(false);
+          const getTaskPayload = getTaskRes.result as {
+            readonly posts?: ReadonlyArray<{ readonly id: string }>;
+            readonly totalPostCount?: number;
+            readonly hasMorePosts?: boolean;
+            readonly nextPostCursor?: string | null;
+          };
+          expect(getTaskPayload.posts).toHaveLength(20);
+          expect(getTaskPayload.totalPostCount).toBe(25);
+          expect(getTaskPayload.hasMorePosts).toBe(true);
+          expect(getTaskPayload.nextPostCursor).not.toBeNull();
+
+          const olderDiscRes = yield* runBoard({
+            action: "read_channel",
+            taskId: busyTask.id,
+            cursor: getTaskPayload.nextPostCursor!,
+            limit: 20,
+          });
+          expect(olderDiscRes.isFailure).toBe(false);
+          const olderDisc = olderDiscRes.result as {
+            readonly posts?: ReadonlyArray<{ readonly id: string }>;
+            readonly totalCount?: number;
+            readonly hasMore?: boolean;
+            readonly nextCursor?: string | null;
+          };
+          expect(olderDisc.posts?.map((p) => p.id)).toEqual([
+            "disc-01",
+            "disc-02",
+            "disc-03",
+            "disc-04",
+            "disc-05",
+          ]);
+          expect(olderDisc.totalCount).toBe(25);
+          expect(olderDisc.hasMore).toBe(false);
+          expect(olderDisc.nextCursor).toBeNull();
+
+          const claimRes = yield* runBoard({ action: "claim_task", taskId: busyTask.id }, workerId);
+          expect(claimRes.isFailure).toBe(false);
+          const claimPayload = claimRes.result as {
+            readonly posts?: ReadonlyArray<{ readonly id: string }>;
+            readonly totalPostCount?: number;
+            readonly hasMorePosts?: boolean;
+            readonly nextPostCursor?: string | null;
+          };
+          expect(claimPayload.posts).toHaveLength(20);
+          expect(claimPayload.totalPostCount).toBe(25);
+          expect(claimPayload.hasMorePosts).toBe(true);
+          expect(claimPayload.nextPostCursor).not.toBeNull();
+
+          // 3. Outbox with 105 delivered attention alerts + 5 read alerts -> list_outbox returns exact unreadCount=105 & pages cleanly.
+          yield* db.sql.withTransaction(
+            Effect.gen(function* () {
+              for (let i = 1; i <= 105; i += 1) {
+                const minute = String(Math.floor(i / 60)).padStart(2, "0");
+                const second = String(i % 60).padStart(2, "0");
+                const ts = `2026-11-30T16:${minute}:${second}.000Z`;
+                yield* db.sql`
+                  INSERT INTO hub_outbox_messages (
+                    id, project_id, level, title, body, dedupe_key, source_run_id,
+                    related_task_id, related_artifact_id, status, deliver_after,
+                    digest_batch_id, options_json, created_at, delivered_at, read_at
+                  ) VALUES (
+                    ${`mcp-ob-${String(i).padStart(3, "0")}`}, ${projectId}, 'attention', ${`Alert ${i}`}, 'Body', NULL, NULL,
+                    NULL, NULL, 'delivered', NULL, NULL, NULL, ${ts}, ${ts}, NULL
+                  )
+                `;
+              }
+              for (let i = 1; i <= 5; i += 1) {
+                const ts = `2026-11-30T15:00:0${i}.000Z`;
+                yield* db.sql`
+                  INSERT INTO hub_outbox_messages (
+                    id, project_id, level, title, body, dedupe_key, source_run_id,
+                    related_task_id, related_artifact_id, status, deliver_after,
+                    digest_batch_id, options_json, created_at, delivered_at, read_at
+                  ) VALUES (
+                    ${`mcp-ob-read-${i}`}, ${projectId}, 'attention', ${`Read ${i}`}, 'Body', NULL, NULL,
+                    NULL, NULL, 'read', NULL, NULL, NULL, ${ts}, ${ts}, ${ts}
+                  )
+                `;
+              }
+            }),
+          );
+
+          const outboxPage1Res = yield* runHub({
+            action: "list_outbox",
+            unreadOnly: true,
+            limit: 40,
+          });
+          expect(outboxPage1Res.isFailure).toBe(false);
+          const outboxPage1 = outboxPage1Res.result as {
+            readonly outbox?: ReadonlyArray<{ readonly id: string }>;
+            readonly totalCount?: number;
+            readonly unreadCount?: number;
+            readonly hasMore?: boolean;
+            readonly nextCursor?: string | null;
+          };
+          expect(outboxPage1.outbox).toHaveLength(40);
+          expect(outboxPage1.totalCount).toBe(105);
+          expect(outboxPage1.unreadCount).toBe(105);
+          expect(outboxPage1.hasMore).toBe(true);
+          expect(outboxPage1.nextCursor).not.toBeNull();
+
+          const directMsgRes = yield* runHub({
+            action: "list_outbox",
+            messageId: "mcp-ob-001",
+          });
+          expect(directMsgRes.isFailure).toBe(false);
+          const directMsg = directMsgRes.result as {
+            readonly outbox?: ReadonlyArray<{ readonly id: string }>;
+            readonly totalCount?: number;
+            readonly unreadCount?: number;
+          };
+          expect(directMsg.outbox?.map((m) => m.id)).toEqual(["mcp-ob-001"]);
+          expect(directMsg.totalCount).toBe(1);
+          expect(directMsg.unreadCount).toBe(105);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);

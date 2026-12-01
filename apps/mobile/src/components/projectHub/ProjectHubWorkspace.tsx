@@ -9,6 +9,7 @@ import {
   markProjectHubCatchUpBriefAutoFocused,
   subscribeProjectHubCatchUp,
 } from "@t3tools/client-runtime/project-hub-catch-up";
+import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -329,9 +330,8 @@ export function ProjectHubWorkspace(props: {
   const coordinatorThreadId = props.snapshot.config?.coordinatorThreadId ?? null;
   const activeThreadId = resolveActiveProjectHubThreadId(viewState, coordinatorThreadId);
 
-  const unreadOutboxCount = props.snapshot.outbox.filter(
-    (item) => item.status === "pending" || item.status === "delivered",
-  ).length;
+  const outboxCounts = resolveProjectHubOutboxCounts(props.snapshot);
+  const unreadOutboxCount = outboxCounts.unread;
   const readyTaskCount = props.snapshot.tasks.filter((task) => task.status === "ready").length;
 
   const handleSelectThread = (threadId: ThreadId) => {

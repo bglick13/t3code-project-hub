@@ -36,7 +36,11 @@ import {
   type PeerDeliveryTarget,
 } from "./projectHubPeers.ts";
 import {
+  decodeBoardPostCursor,
+  decodeBoardTaskCursor,
   decodeJson,
+  encodeBoardPostCursor,
+  encodeBoardTaskCursor,
   encodeJson,
   isoFromEpochMs,
   makeUuidGenerator,
@@ -182,6 +186,24 @@ interface PostRow {
   readonly created_at: string;
 }
 
+interface PostRowWithRowid extends PostRow {
+  readonly _rowid: number;
+}
+
+export interface ProjectBoardPostPage {
+  readonly posts: ReadonlyArray<ProjectBoardPost>;
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+  readonly totalCount: number;
+}
+
+export interface ProjectBoardTaskPage {
+  readonly tasks: ReadonlyArray<ProjectBoardTask>;
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+  readonly totalCount: number;
+}
+
 const decodeChannel = (row: ChannelRow): ProjectBoardChannel => ({
   id: row.id,
   projectId: row.project_id as ProjectId,
@@ -325,6 +347,16 @@ export class ProjectBoardService extends Context.Service<
         readonly limit?: number | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectBoardPost>, ProjectHubStorageError>;
+    readonly listPostsPage: (
+      projectId: ProjectId,
+      options?: {
+        readonly postId?: string | undefined;
+        readonly channelId?: string | undefined;
+        readonly taskId?: string | undefined;
+        readonly cursor?: string | undefined;
+        readonly limit?: number | undefined;
+      },
+    ) => Effect.Effect<ProjectBoardPostPage, ProjectHubValidationError | ProjectHubStorageError>;
     readonly getPost: (
       projectId: ProjectId,
       postId: string,
@@ -355,6 +387,16 @@ export class ProjectBoardService extends Context.Service<
         readonly channelId?: string | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
+    readonly listTasksPage: (
+      projectId: ProjectId,
+      options?: {
+        readonly status?: ProjectBoardTaskStatus | undefined;
+        readonly label?: string | undefined;
+        readonly channelId?: string | undefined;
+        readonly cursor?: string | undefined;
+        readonly limit?: number | undefined;
+      },
+    ) => Effect.Effect<ProjectBoardTaskPage, ProjectHubValidationError | ProjectHubStorageError>;
     readonly getTask: (
       projectId: ProjectId,
       taskId: string,
@@ -775,9 +817,18 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const listPosts: ProjectBoardService["Service"]["listPosts"] = Effect.fn(
-    "ProjectBoardService.listPosts",
+  const listPostsPage: ProjectBoardService["Service"]["listPostsPage"] = Effect.fn(
+    "ProjectBoardService.listPostsPage",
   )(function* (projectId, options) {
+    const parsedCursor =
+      options?.cursor !== undefined ? decodeBoardPostCursor(options.cursor) : null;
+    if (options?.cursor !== undefined && parsedCursor === null) {
+      return yield* new ProjectHubValidationError({
+        field: "cursor",
+        reason: "invalid pagination cursor",
+      });
+    }
+
     const lookupTaskSeq = (taskId: string) =>
       db.sql<{ readonly seq: number }>`
         SELECT seq FROM hub_tasks
@@ -804,86 +855,156 @@ const make = Effect.gen(function* () {
         options.taskId !== undefined && rows.length > 0
           ? yield* lookupTaskSeq(options.taskId)
           : null;
-      return rows
+      const posts = rows
         .map(decodePost)
         .filter(
           (post) =>
             (options.channelId === undefined || post.channelId === options.channelId) &&
             (options.taskId === undefined || isPostLinkedToTask(post, options.taskId, taskSeq)),
         );
+      return {
+        posts,
+        nextCursor: null,
+        hasMore: false,
+        totalCount: posts.length,
+      };
     }
 
-    const limit = Math.max(1, Math.min(options?.limit ?? 50, 500));
+    const limit = Math.max(1, Math.min(Math.trunc(options?.limit ?? 50), 500));
+    const fetchLimit = limit + 1;
+
     if (options?.taskId !== undefined) {
       const taskId = options.taskId;
       const taskSeq = yield* lookupTaskSeq(taskId);
-      if (taskSeq === null) {
-        const rows = yield* db.sql<PostRow>`
-          SELECT * FROM hub_posts
-          WHERE project_id = ${projectId} AND task_id = ${taskId}
-          ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, rowid DESC
-          LIMIT ${limit}
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
-          ),
-        );
-        return rows.toReversed().map(decodePost);
-      }
+      const baseConditions =
+        taskSeq === null
+          ? [db.sql`project_id = ${projectId}`, db.sql`task_id = ${taskId}`]
+          : (() => {
+              // Match exact `task:#<seq>` boundaries and sort by UTC epoch inside SQLite so
+              // `LIMIT` bounds rows materialized in JS and handles imported non-UTC offsets accurately.
+              const exactMention = `task:#${taskSeq}`;
+              const bodyGlobPattern = `*[^a-z0-9_]task:#${taskSeq}[^0-9a-z_]*`;
+              return [
+                db.sql`project_id = ${projectId}`,
+                db.sql`(
+                  task_id = ${taskId}
+                  OR (
+                    json_valid(mentions_json)
+                    AND EXISTS (
+                      SELECT 1
+                      FROM json_each(mentions_json)
+                      WHERE trim(lower(CAST(value AS TEXT))) = ${exactMention}
+                    )
+                  )
+                  OR (' ' || lower(body) || ' ') GLOB ${bodyGlobPattern}
+                )`,
+              ];
+            })();
 
-      // Match exact `task:#<seq>` boundaries and sort by UTC epoch inside SQLite so
-      // `LIMIT` bounds rows materialized in JS and handles imported non-UTC offsets accurately.
-      const exactMention = `task:#${taskSeq}`;
-      const bodyGlobPattern = `*[^a-z0-9_]task:#${taskSeq}[^0-9a-z_]*`;
-      const rows = yield* db.sql<PostRow>`
-        SELECT * FROM hub_posts
-        WHERE project_id = ${projectId}
-          AND (
-            task_id = ${taskId}
-            OR (
-              json_valid(mentions_json)
-              AND EXISTS (
-                SELECT 1
-                FROM json_each(mentions_json)
-                WHERE trim(lower(CAST(value AS TEXT))) = ${exactMention}
-              )
-            )
-            OR (' ' || lower(body) || ' ') GLOB ${bodyGlobPattern}
-          )
-        ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, rowid DESC
-        LIMIT ${limit}
-      `.pipe(
+      const pageConditions =
+        parsedCursor === null
+          ? baseConditions
+          : [
+              ...baseConditions,
+              db.sql`(
+                (
+                  unixepoch(${parsedCursor.createdAt}, 'subsec') IS NOT NULL
+                  AND (
+                    unixepoch(created_at, 'subsec') < unixepoch(${parsedCursor.createdAt}, 'subsec')
+                    OR unixepoch(created_at, 'subsec') IS NULL
+                    OR (
+                      unixepoch(created_at, 'subsec') = unixepoch(${parsedCursor.createdAt}, 'subsec')
+                      AND rowid < ${parsedCursor.rowid}
+                    )
+                  )
+                )
+                OR (
+                  unixepoch(${parsedCursor.createdAt}, 'subsec') IS NULL
+                  AND unixepoch(created_at, 'subsec') IS NULL
+                  AND rowid < ${parsedCursor.rowid}
+                )
+              )`,
+            ];
+
+      const [rows, countRows] = yield* Effect.all([
+        db.sql<PostRowWithRowid>`
+          SELECT rowid AS _rowid, * FROM hub_posts
+          WHERE ${db.sql.and(pageConditions)}
+          ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, rowid DESC
+          LIMIT ${fetchLimit}
+        `,
+        db.sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM hub_posts
+          WHERE ${db.sql.and(baseConditions)}
+        `,
+      ]).pipe(
         Effect.mapError(
           (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
         ),
       );
-      return rows.toReversed().map(decodePost);
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const oldestRow = pageRows[pageRows.length - 1];
+      return {
+        posts: pageRows.toReversed().map(decodePost),
+        nextCursor:
+          hasMore && oldestRow !== undefined
+            ? encodeBoardPostCursor(oldestRow.created_at, Number(oldestRow._rowid))
+            : null,
+        hasMore,
+        totalCount: Number(countRows[0]?.count ?? 0),
+      };
     }
 
-    const rows =
+    const baseConditions =
       options?.channelId !== undefined
-        ? yield* db.sql<PostRow>`
-            SELECT * FROM hub_posts
-            WHERE project_id = ${projectId} AND channel_id = ${options.channelId}
-            ORDER BY created_at DESC, rowid DESC
-            LIMIT ${limit}
-          `.pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectHubStorageError({ operation: "board.listPosts.channel", cause }),
-            ),
-          )
-        : yield* db.sql<PostRow>`
-            SELECT * FROM hub_posts
-            WHERE project_id = ${projectId}
-            ORDER BY created_at DESC, rowid DESC
-            LIMIT ${limit}
-          `.pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "board.listPosts", cause }),
-            ),
-          );
-    return rows.map(decodePost);
+        ? [db.sql`project_id = ${projectId}`, db.sql`channel_id = ${options.channelId}`]
+        : [db.sql`project_id = ${projectId}`];
+    const pageConditions =
+      parsedCursor === null
+        ? baseConditions
+        : [
+            ...baseConditions,
+            db.sql`(created_at < ${parsedCursor.createdAt} OR (created_at = ${parsedCursor.createdAt} AND rowid < ${parsedCursor.rowid}))`,
+          ];
+    const opName = options?.channelId !== undefined ? "board.listPosts.channel" : "board.listPosts";
+
+    const [rows, countRows] = yield* Effect.all([
+      db.sql<PostRowWithRowid>`
+        SELECT rowid AS _rowid, * FROM hub_posts
+        WHERE ${db.sql.and(pageConditions)}
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ${fetchLimit}
+      `,
+      db.sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM hub_posts
+        WHERE ${db.sql.and(baseConditions)}
+      `,
+    ]).pipe(Effect.mapError((cause) => new ProjectHubStorageError({ operation: opName, cause })));
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const oldestRow = pageRows[pageRows.length - 1];
+    return {
+      posts: pageRows.map(decodePost),
+      nextCursor:
+        hasMore && oldestRow !== undefined
+          ? encodeBoardPostCursor(oldestRow.created_at, Number(oldestRow._rowid))
+          : null,
+      hasMore,
+      totalCount: Number(countRows[0]?.count ?? 0),
+    };
+  });
+
+  const listPosts: ProjectBoardService["Service"]["listPosts"] = Effect.fn(
+    "ProjectBoardService.listPosts",
+  )(function* (projectId, options) {
+    const page = yield* listPostsPage(projectId, options).pipe(
+      Effect.catchTags({
+        ProjectHubValidationError: (cause) =>
+          Effect.fail(new ProjectHubStorageError({ operation: "board.listPosts", cause })),
+      }),
+    );
+    return page.posts;
   });
 
   const getPost: ProjectBoardService["Service"]["getPost"] = Effect.fn(
@@ -945,6 +1066,81 @@ const make = Effect.gen(function* () {
         if (options?.label !== undefined && !task.labels.includes(options.label)) return false;
         return true;
       });
+  });
+
+  const listTasksPage: ProjectBoardService["Service"]["listTasksPage"] = Effect.fn(
+    "ProjectBoardService.listTasksPage",
+  )(function* (projectId, options) {
+    const parsedCursor =
+      options?.cursor !== undefined ? decodeBoardTaskCursor(options.cursor) : null;
+    if (options?.cursor !== undefined && parsedCursor === null) {
+      return yield* new ProjectHubValidationError({
+        field: "cursor",
+        reason: "invalid pagination cursor",
+      });
+    }
+
+    const limit = Math.max(1, Math.min(Math.trunc(options?.limit ?? 50), 200));
+    const fetchLimit = limit + 1;
+
+    const baseConditions = [
+      db.sql`project_id = ${projectId}`,
+      ...(options?.status !== undefined ? [db.sql`status = ${options.status}`] : []),
+      ...(options?.channelId !== undefined ? [db.sql`channel_id = ${options.channelId}`] : []),
+      ...(options?.label !== undefined
+        ? [
+            db.sql`(
+              json_valid(labels_json)
+              AND EXISTS (
+                SELECT 1
+                FROM json_each(labels_json)
+                WHERE CAST(value AS TEXT) = ${options.label}
+              )
+            )`,
+          ]
+        : []),
+    ];
+    const pageConditions =
+      parsedCursor === null
+        ? baseConditions
+        : [
+            ...baseConditions,
+            db.sql`(priority > ${parsedCursor.priority} OR (priority = ${parsedCursor.priority} AND seq > ${parsedCursor.seq}))`,
+          ];
+
+    const [rows, countRows] = yield* Effect.all([
+      db.sql<TaskRow>`
+        SELECT * FROM hub_tasks
+        WHERE ${db.sql.and(pageConditions)}
+        ORDER BY priority ASC, seq ASC
+        LIMIT ${fetchLimit}
+      `,
+      db.sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM hub_tasks
+        WHERE ${db.sql.and(baseConditions)}
+      `,
+    ]).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.listTasks", cause }),
+      ),
+    );
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const depsMap = yield* loadDepsMap(pageRows.map((r) => r.id)).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.listTasks.deps", cause }),
+      ),
+    );
+    const lastRow = pageRows[pageRows.length - 1];
+    return {
+      tasks: pageRows.map((row) => decodeTask(row, depsMap.get(row.id) ?? [])),
+      nextCursor:
+        hasMore && lastRow !== undefined
+          ? encodeBoardTaskCursor(Number(lastRow.priority), Number(lastRow.seq))
+          : null,
+      hasMore,
+      totalCount: Number(countRows[0]?.count ?? 0),
+    };
   });
 
   const createTask: ProjectBoardService["Service"]["createTask"] = Effect.fn(
@@ -2288,9 +2484,11 @@ const make = Effect.gen(function* () {
     createChannel,
     post,
     listPosts,
+    listPostsPage,
     getPost,
     createTask,
     listTasks,
+    listTasksPage,
     getTask,
     updateTask,
     claimTask,
