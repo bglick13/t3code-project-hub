@@ -1326,6 +1326,11 @@ const makeHandlers = (
           );
           const relPath = yield* required(input.relPath, "relPath");
           if (input.action === "append") {
+            if (input.expectedRevision !== undefined) {
+              return yield* invalid(
+                "`expectedRevision` is only supported for `write`, not `append`.",
+              );
+            }
             const text = yield* required(input.text, "text");
             return {
               file: yield* hub.memory
@@ -1341,6 +1346,11 @@ const makeHandlers = (
             };
           }
           if (input.action === "revert") {
+            if (input.expectedRevision !== undefined) {
+              return yield* invalid(
+                "`expectedRevision` is only supported for `write`, not `revert`.",
+              );
+            }
             const targetRevision = yield* required(input.targetRevision, "targetRevision");
             return {
               file: yield* hub.memory

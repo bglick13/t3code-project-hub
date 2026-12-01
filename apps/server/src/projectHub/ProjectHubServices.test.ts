@@ -279,6 +279,174 @@ it.effect(
     }).pipe(Effect.provide(makeTestEnv("mem-atomic-create"))),
 );
 
+it.effect(
+  "memory service: expectedRevision 0 refuses disk-only files (and case collisions) without touching SQLite or disk, while allowing recreate after clean delete",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-mem-disk-only");
+
+      yield* hub.enable({
+        projectId,
+        goal: "Disk-only create guard",
+        createCoordinatorThread: false,
+      });
+
+      const memoryDir = db.memoryDir(projectId);
+      const diskOnlyPath = path.join(memoryDir, "disk-only.md");
+      yield* fs.writeFileString(diskOnlyPath, "# Original disk-only bytes");
+
+      const diskOnlyExit = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "disk-only.md",
+          content: "# Overwrite attempt",
+          expectedRevision: 0,
+          actorKind: "user",
+        }),
+      );
+      expect(Exit.isFailure(diskOnlyExit)).toBe(true);
+      if (Exit.isFailure(diskOnlyExit)) {
+        const err = Cause.squash(diskOnlyExit.cause) as { readonly _tag?: string };
+        expect(err._tag).toBe("ProjectHubConflictError");
+      }
+
+      expect(yield* fs.readFileString(diskOnlyPath)).toBe("# Original disk-only bytes");
+      const diskOnlyRows = yield* db.sql<{ readonly rel_path: string }>`
+        SELECT rel_path FROM hub_memory_files
+        WHERE project_id = ${projectId} AND rel_path = ${"disk-only.md"}
+      `;
+      expect(diskOnlyRows).toHaveLength(0);
+      expect(yield* memory.history(projectId, "disk-only.md")).toHaveLength(0);
+
+      // Case-colliding disk-only file in a subdirectory must also be refused.
+      yield* fs.makeDirectory(path.join(memoryDir, "topics"), { recursive: true });
+      const diskCasePath = path.join(memoryDir, "topics", "DiskCase.md");
+      yield* fs.writeFileString(diskCasePath, "# Disk case bytes");
+
+      const diskCaseExit = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "Topics/diskcase.md",
+          content: "# Colliding write",
+          expectedRevision: 0,
+          actorKind: "user",
+        }),
+      );
+      expect(Exit.isFailure(diskCaseExit)).toBe(true);
+      if (Exit.isFailure(diskCaseExit)) {
+        const err = Cause.squash(diskCaseExit.cause) as { readonly _tag?: string };
+        expect(err._tag).toBe("ProjectHubConflictError");
+      }
+      expect(yield* fs.readFileString(diskCasePath)).toBe("# Disk case bytes");
+      expect(yield* memory.history(projectId, "Topics/diskcase.md")).toHaveLength(0);
+
+      // Cleanly deleted file (no live SQLite row and no file on disk) can be recreated with expectedRevision 0.
+      const created = yield* memory.write({
+        projectId,
+        relPath: "topics/recreate.md",
+        content: "# First life",
+        expectedRevision: 0,
+        actorKind: "user",
+      });
+      expect(created.revision).toBe(1);
+      yield* memory.remove({
+        projectId,
+        relPath: "topics/recreate.md",
+        expectedRevision: 1,
+      });
+      const recreated = yield* memory.write({
+        projectId,
+        relPath: "topics/recreate.md",
+        content: "# Second life",
+        expectedRevision: 0,
+        actorKind: "user",
+      });
+      expect(recreated.revision).toBe(2);
+      expect(recreated.content).toBe("# Second life");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("mem-disk-only"))),
+);
+
+it.effect(
+  "memory service: seedDefaults uses atomic expectedRevision 0 and never overwrites a concurrent create or disk-only file",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-mem-seed-race");
+
+      yield* hub.enable({
+        projectId,
+        goal: "Initial seed",
+        createCoordinatorThread: false,
+      });
+      // Remove default files so seedDefaults will attempt to seed them again.
+      yield* memory.remove({ projectId, relPath: "INSTRUCTIONS.md", expectedRevision: 1 });
+      yield* memory.remove({ projectId, relPath: "MEMORY.md", expectedRevision: 1 });
+      yield* memory.remove({ projectId, relPath: "decisions.md", expectedRevision: 1 });
+
+      // Plant a disk-only decisions.md to prove seedDefaults skips disk-only files without clobbering.
+      const diskOnlyDecisionsPath = path.join(db.memoryDir(projectId), "decisions.md");
+      yield* fs.writeFileString(diskOnlyDecisionsPath, "# Disk-only decisions");
+
+      const lockAcquired = yield* Deferred.make<void>();
+      const releaseLock = yield* Deferred.make<void>();
+
+      const lockHolder = yield* Effect.forkChild(
+        memory.withWriteLock((locked) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(lockAcquired, undefined);
+            yield* Deferred.await(releaseLock);
+            yield* locked.write({
+              projectId,
+              relPath: "MEMORY.md",
+              content: "# Custom concurrent memory",
+              expectedRevision: 0,
+              actorKind: "user",
+            });
+          }),
+        ),
+        { startImmediately: true },
+      );
+      yield* Deferred.await(lockAcquired);
+
+      // Start seedDefaults while writeMutex is held: it snapshots list(projectId) === []
+      // and queues on writeMutex before MEMORY.md is created.
+      const seedFiber = yield* Effect.forkChild(memory.seedDefaults(projectId, "Concurrent seed"), {
+        startImmediately: true,
+      });
+
+      yield* Deferred.succeed(releaseLock, undefined);
+      yield* Fiber.join(lockHolder);
+      yield* Fiber.join(seedFiber);
+
+      const memoryFile = yield* memory.read(projectId, "MEMORY.md");
+      expect(memoryFile.revision).toBe(2);
+      expect(memoryFile.content).toBe("# Custom concurrent memory");
+
+      const instructionsFile = yield* memory.read(projectId, "INSTRUCTIONS.md");
+      expect(instructionsFile.content).toContain("Concurrent seed");
+
+      expect(yield* fs.readFileString(diskOnlyDecisionsPath)).toBe("# Disk-only decisions");
+      const decisionsRows = yield* db.sql<{ readonly rel_path: string }>`
+        SELECT rel_path FROM hub_memory_files
+        WHERE project_id = ${projectId} AND rel_path = ${"decisions.md"}
+      `;
+      expect(decisionsRows).toHaveLength(0);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("mem-seed-race"))),
+);
+
 it.effect("artifact service: publish, versioning, pin, archive, and HTML viewport guard", () =>
   Effect.gen(function* () {
     const db = yield* ProjectHubDb.ProjectHubDb;

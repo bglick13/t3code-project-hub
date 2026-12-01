@@ -175,6 +175,55 @@ it.effect(
           expect(readResult.file?.content).toBe("# MCP Integration\nProvider-agnostic tools.");
         }
 
+        const [memAppendWithExpectedRev] = yield* toolkit
+          .handle("project_memory", {
+            action: "append",
+            relPath: "topics/mcp.md",
+            text: "Should not append",
+            expectedRevision: 0,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memAppendWithExpectedRev?.isFailure, JSON.stringify(memAppendWithExpectedRev)).toBe(
+          true,
+        );
+        if (memAppendWithExpectedRev?.isFailure) {
+          expect(memAppendWithExpectedRev.result).toMatchObject({
+            code: "invalid_request",
+          });
+        }
+
+        const [memRevertWithExpectedRev] = yield* toolkit
+          .handle("project_memory", {
+            action: "revert",
+            relPath: "topics/mcp.md",
+            targetRevision: 1,
+            expectedRevision: 0,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memRevertWithExpectedRev?.isFailure, JSON.stringify(memRevertWithExpectedRev)).toBe(
+          true,
+        );
+        if (memRevertWithExpectedRev?.isFailure) {
+          expect(memRevertWithExpectedRev.result).toMatchObject({
+            code: "invalid_request",
+          });
+        }
+
+        const [memReadAfterRejectedMutations] = yield* toolkit
+          .handle("project_memory", {
+            action: "read",
+            relPath: "topics/mcp.md",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memReadAfterRejectedMutations?.isFailure).toBe(false);
+        if (memReadAfterRejectedMutations && !memReadAfterRejectedMutations.isFailure) {
+          const readResult = memReadAfterRejectedMutations.result as {
+            readonly file?: { readonly content: string; readonly revision: number };
+          };
+          expect(readResult.file?.revision).toBe(1);
+          expect(readResult.file?.content).toBe("# MCP Integration\nProvider-agnostic tools.");
+        }
+
         const [memSearch] = yield* toolkit
           .handle("project_memory", {
             action: "search",

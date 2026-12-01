@@ -705,6 +705,85 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const readDirectoryOptional = (dirPath: string, operation: string) =>
+    fs.readDirectory(dirPath).pipe(
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => Effect.succeed([] as ReadonlyArray<string>),
+      ),
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })),
+    );
+
+  const findDiskPathCollision = Effect.fn("ProjectMemoryService.findDiskPathCollision")(function* (
+    memoryRoot: string,
+    relPath: string,
+    operation: string,
+  ) {
+    const safeRoot = yield* resolveSafeMemoryRoot(memoryRoot, {
+      createIfMissing: false,
+      operation,
+    });
+    if (safeRoot === null) {
+      return null;
+    }
+
+    const segments = relPath.split("/");
+    const parentSegments = segments.slice(0, -1);
+    const fileName = segments[segments.length - 1]!;
+    let currentDirs: Array<{ readonly absDir: string; readonly relPrefix: string }> = [
+      { absDir: memoryRoot, relPrefix: "" },
+    ];
+
+    for (const segment of parentSegments) {
+      const foldedSegment = foldMemoryRelPath(segment);
+      const nextDirs: Array<{ readonly absDir: string; readonly relPrefix: string }> = [];
+      for (const dir of currentDirs) {
+        const entries = yield* readDirectoryOptional(dir.absDir, operation);
+        for (const entry of entries) {
+          if (foldMemoryRelPath(entry) !== foldedSegment) {
+            continue;
+          }
+          const entryPath = path.join(dir.absDir, entry);
+          const entryInfo = yield* lstatOptional(entryPath, operation);
+          if (entryInfo === null || entryInfo.type !== "Directory") {
+            continue;
+          }
+          const realEntry = yield* fs
+            .realPath(entryPath)
+            .pipe(Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })));
+          if (!isWithinRoot(realEntry, safeRoot.memoryRootReal)) {
+            continue;
+          }
+          nextDirs.push({
+            absDir: entryPath,
+            relPrefix: dir.relPrefix.length === 0 ? entry : `${dir.relPrefix}/${entry}`,
+          });
+        }
+      }
+      if (nextDirs.length === 0) {
+        return null;
+      }
+      currentDirs = nextDirs;
+    }
+
+    const foldedLeaf = foldMemoryRelPath(fileName);
+    for (const dir of currentDirs) {
+      const entries = yield* readDirectoryOptional(dir.absDir, operation);
+      for (const entry of entries) {
+        if (foldMemoryRelPath(entry) !== foldedLeaf) {
+          continue;
+        }
+        const entryPath = path.join(dir.absDir, entry);
+        const entryInfo = yield* lstatOptional(entryPath, operation);
+        if (entryInfo !== null) {
+          return dir.relPrefix.length === 0 ? entry : `${dir.relPrefix}/${entry}`;
+        }
+      }
+    }
+
+    return null;
+  });
+
   const ensureSafeTempFilePath = Effect.fn("ProjectMemoryService.ensureSafeTempFilePath")(
     function* (
       memoryRoot: string,
@@ -1549,6 +1628,28 @@ const make = Effect.gen(function* () {
     };
 
     const memoryRoot = db.memoryDir(input.projectId);
+    if (input.expectedRevision === 0) {
+      const existingDisk = yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+        createDirs: false,
+        operation: "memory.createCheck",
+      });
+      if (existingDisk.targetExists) {
+        return yield* new ProjectHubConflictError({
+          entity: "MemoryFile",
+          id: relPath,
+          reason: `file '${relPath}' already exists on disk`,
+        });
+      }
+      const diskCollision = yield* findDiskPathCollision(memoryRoot, relPath, "memory.createCheck");
+      if (diskCollision !== null) {
+        return yield* new ProjectHubConflictError({
+          entity: "MemoryFile",
+          id: relPath,
+          reason: `path '${relPath}' collides with existing file '${diskCollision}' on disk under case/Unicode normalization`,
+        });
+      }
+    }
+
     const absPath = path.join(memoryRoot, relPath);
     const dirPath = path.dirname(absPath);
     const tempPath = path.join(dirPath, `.${path.basename(absPath)}.tmp-${revisionId}`);
@@ -1559,6 +1660,13 @@ const make = Effect.gen(function* () {
           createDirs: true,
           operation: "memory.mkdir",
         });
+        if (input.expectedRevision === 0 && prepared.targetExists) {
+          return yield* new ProjectHubConflictError({
+            entity: "MemoryFile",
+            id: relPath,
+            reason: `file '${relPath}' already exists on disk`,
+          });
+        }
         const expectedParentIdentity = prepared.parentIdentity;
         const staged = yield* acquireStagedTempFile({
           memoryRoot,
@@ -1687,11 +1795,19 @@ const make = Effect.gen(function* () {
                 }),
               );
 
-            yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+            const commitTarget = yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
               createDirs: false,
               operation: "memory.commitFile",
               expectedParentIdentity,
             });
+            if (input.expectedRevision === 0 && commitTarget.targetExists) {
+              return yield* new ProjectHubStorageError({
+                operation: "memory.commitFile",
+                cause: new Error(
+                  `Refusing memory create commit: target '${absPath}' already exists on disk`,
+                ),
+              });
+            }
             yield* ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
               allowMissing: false,
               operation: "memory.commitFile",
@@ -2467,43 +2583,54 @@ const make = Effect.gen(function* () {
     "ProjectMemoryService.seedDefaults",
   )(function* (projectId, goal) {
     const existing = yield* list(projectId);
-    const names = new Set(existing.map((file) => file.relPath));
+    const names = new Set(existing.map((file) => foldMemoryRelPath(file.relPath)));
 
-    if (!names.has("INSTRUCTIONS.md")) {
-      yield* write({
+    const seedIfAbsent = (input: {
+      readonly relPath: string;
+      readonly content: string;
+      readonly summary: string;
+      readonly pinned: boolean;
+    }) => {
+      if (names.has(foldMemoryRelPath(input.relPath))) {
+        return Effect.void;
+      }
+      return write({
         projectId,
-        relPath: "INSTRUCTIONS.md",
-        content: defaultInstructionsContent(goal),
-        summary: "Static project mission and operating rules",
-        pinned: true,
+        relPath: input.relPath,
+        content: input.content,
+        summary: input.summary,
+        pinned: input.pinned,
+        expectedRevision: 0,
         reason: "Initial Project Hub seed",
         actorKind: "system",
-      });
-    }
+      }).pipe(
+        Effect.asVoid,
+        Effect.catchTags({
+          ProjectHubConflictError: () => Effect.void,
+        }),
+      );
+    };
 
-    if (!names.has("MEMORY.md")) {
-      yield* write({
-        projectId,
-        relPath: "MEMORY.md",
-        content: defaultMemoryContent(goal),
-        summary: "Compact pointer index to project knowledge",
-        pinned: true,
-        reason: "Initial Project Hub seed",
-        actorKind: "system",
-      });
-    }
+    yield* seedIfAbsent({
+      relPath: "INSTRUCTIONS.md",
+      content: defaultInstructionsContent(goal),
+      summary: "Static project mission and operating rules",
+      pinned: true,
+    });
 
-    if (!names.has("decisions.md")) {
-      yield* write({
-        projectId,
-        relPath: "decisions.md",
-        content: DEFAULT_DECISIONS_CONTENT,
-        summary: "Chronological architectural decision log",
-        pinned: false,
-        reason: "Initial Project Hub seed",
-        actorKind: "system",
-      });
-    }
+    yield* seedIfAbsent({
+      relPath: "MEMORY.md",
+      content: defaultMemoryContent(goal),
+      summary: "Compact pointer index to project knowledge",
+      pinned: true,
+    });
+
+    yield* seedIfAbsent({
+      relPath: "decisions.md",
+      content: DEFAULT_DECISIONS_CONTENT,
+      summary: "Chronological architectural decision log",
+      pinned: false,
+    });
   });
 
   return ProjectMemoryService.of({
