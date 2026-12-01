@@ -15,7 +15,7 @@ import { m } from "../../i18n/messages";
 
 import { isElectron } from "../../env";
 import { runConnectMcpApproval } from "../../state/connectMcpApproval";
-import { resolveClerkSignInProps } from "../clerk/authRedirect";
+import { markPendingRedirectSignIn, resolveClerkSignInProps } from "../clerk/authRedirect";
 import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -95,8 +95,10 @@ export function ApproveAgentSurface() {
   const session = useAtomValue(managedRelaySessionAtom);
   const signInOpened = useRef(false);
 
-  const openSignIn = () =>
+  const openSignIn = () => {
+    markPendingRedirectSignIn();
     clerk.openSignIn(resolveClerkSignInProps(window.location.href, isElectron));
+  };
   const openSignInOnLoad = useEffectEvent(openSignIn);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens Clerk sign-in once Clerk has loaded and nobody is signed in

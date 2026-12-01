@@ -53,6 +53,7 @@ import { managedTunnelStartupAction } from "./managedTunnelStartup.ts";
 import * as ManagedEndpointRuntime from "./ManagedEndpointRuntime.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 
 const storeFailure = (tag: "AlreadyExists" | "PermissionDenied") =>
   new ServerSecretStore.SecretStorePersistError({
@@ -152,6 +153,10 @@ describe("releaseManagedTunnelOnShutdown", () => {
     readonly getExisting?: CliTokenManager.CloudCliTokenManager["Service"]["getExisting"];
     readonly latestReachability?: ConnectReachability.ConnectReachability["Service"]["latest"];
     readonly connector?: ManagedEndpointRuntime.ConnectorFacts;
+    readonly recordedAnalytics?: Array<{
+      readonly event: string;
+      readonly properties: Readonly<Record<string, unknown>> | undefined;
+    }>;
   }
 
   const writeLauncherState = (update: ServiceUpdateRecord) =>
@@ -234,6 +239,22 @@ describe("releaseManagedTunnelOnShutdown", () => {
           EnvironmentAuth.EnvironmentAuth,
           EnvironmentAuth.EnvironmentAuth.of({} as EnvironmentAuth.EnvironmentAuth["Service"]),
         ),
+        (eff) =>
+          harness.recordedAnalytics
+            ? Effect.provideService(
+                eff,
+                AnalyticsService.AnalyticsService,
+                AnalyticsService.AnalyticsService.of({
+                  record: (event, properties) =>
+                    Effect.sync(() => {
+                      harness.recordedAnalytics!.push({ event, properties });
+                      return true;
+                    }),
+                  flush: Effect.void,
+                  recordOwners: () => Effect.void,
+                }),
+              )
+            : eff,
         Effect.provideService(
           CliTokenManager.CloudCliTokenManager,
           CliTokenManager.CloudCliTokenManager.of({
@@ -1307,4 +1328,150 @@ describe("releaseManagedTunnelOnShutdown", () => {
       }),
     );
   });
+
+  const testCloudMintPublicKeyPem =
+    "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMY09Vo5CzEA6aEkhB/0h27t4Qs71SHS1fTSI4K0KvZQ=\n-----END PUBLIC KEY-----\n";
+
+  it.effect(
+    "emits zero onboarding.relay_link.completed events during CLI startup reconciliation and retries",
+    () => {
+      const recordedAnalytics: Array<{
+        readonly event: string;
+        readonly properties: Readonly<Record<string, unknown>> | undefined;
+      }> = [];
+      const { store } = makeMemorySecretStore([
+        [CLOUD_CLI_DESIRED_LINK_SECRET, "publish_only"],
+        [RELAY_ENVIRONMENT_CREDENTIAL_SECRET, "existing-cred"],
+        [CLOUD_LINKED_USER_ID, "user_1"],
+        [RELAY_URL_SECRET, "https://relay.example.test"],
+      ]);
+      let attempt = 0;
+      const respond = () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response("temporarily unavailable", { status: 503 });
+        }
+        if (attempt === 2) {
+          return Response.json({ challenge: "challenge-1", expiresAt: "2026-12-02T00:00:00.000Z" });
+        }
+        return Response.json({
+          ok: true,
+          cloudUserId: "user_1",
+          environmentId: "env_123",
+          endpoint: {
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773",
+            providerKind: "manual",
+          },
+          endpointRuntime: null,
+          relayIssuer: "https://relay.example.test",
+          environmentCredential: "env-cred-reconciled",
+          cloudMintPublicKey: testCloudMintPublicKeyPem,
+        });
+      };
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        // First startup attempt fails (simulating retry loop).
+        yield* link.reconcileDesiredLinkIfStillDesired("http://127.0.0.1:3773").pipe(Effect.flip);
+        // Second attempt succeeds on publish_only restart.
+        const mode = yield* link.reconcileDesiredLinkIfStillDesired("http://127.0.0.1:3773");
+        expect(mode).toBe("publish_only");
+        expect(
+          recordedAnalytics.filter((entry) => entry.event === "onboarding.relay_link.completed"),
+        ).toEqual([]);
+        expect(recordedAnalytics).toEqual([]);
+      }).pipe(
+        provideReleaseHarness({
+          store,
+          applyConfigCalls: [],
+          requests: [],
+          respond,
+          recordedAnalytics,
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "emits onboarding.relay_link.completed succeeded only after tunnel confirmation and ignores analytics secret read failures",
+    () => {
+      const recordedFailureAnalytics: Array<{
+        readonly event: string;
+        readonly properties: Readonly<Record<string, unknown>> | undefined;
+      }> = [];
+      const { store: baseStore } = makeMemorySecretStore([]);
+      let failNextCredentialRead = false;
+      const instrumentedStore: ServerSecretStore.ServerSecretStore["Service"] = {
+        ...baseStore,
+        get: (name) => {
+          if (name === RELAY_ENVIRONMENT_CREDENTIAL_SECRET && failNextCredentialRead) {
+            failNextCredentialRead = false;
+            return Effect.fail(storeFailure("PermissionDenied"));
+          }
+          return baseStore.get(name);
+        },
+      };
+
+      return Effect.gen(function* () {
+        const link = yield* CloudLink.CloudLink;
+        // Tunnel recovery returns recovery_required (not ready) -> must emit ONLY failed, never succeeded.
+        const err = yield* link
+          .applyRelayConfig({
+            relayUrl: "https://relay.example.test",
+            relayIssuer: "https://relay.example.test",
+            cloudUserId: "user_1",
+            environmentCredential: "env-cred-1",
+            cloudMintPublicKey: testCloudMintPublicKeyPem,
+            endpointRuntime: {
+              providerKind: "cloudflare_tunnel",
+              connectorToken: "token-1",
+              tunnelId: "tunnel-1",
+              tunnelName: "env-tunnel",
+            },
+          })
+          .pipe(Effect.flip);
+        expect(err._tag).toBe("CloudLinkEndpointUnavailableError");
+        expect(recordedFailureAnalytics).toEqual([
+          {
+            event: "onboarding.relay_link.completed",
+            properties: {
+              outcome: "failed",
+              mode: "managed_tunnel",
+              source: "client",
+              errorCategory: "endpoint_unavailable",
+            },
+          },
+        ]);
+
+        // Publish-only link succeeds even when best-effort analytics secret read fails.
+        failNextCredentialRead = true;
+        const publishOnlyResult = yield* link.applyRelayConfig({
+          relayUrl: "https://relay.example.test",
+          relayIssuer: "https://relay.example.test",
+          cloudUserId: "user_1",
+          environmentCredential: "env-cred-2",
+          cloudMintPublicKey: testCloudMintPublicKeyPem,
+          endpointRuntime: null,
+        });
+        expect(publishOnlyResult.ok).toBe(true);
+        expect(recordedFailureAnalytics.at(-1)).toEqual({
+          event: "onboarding.relay_link.completed",
+          properties: {
+            outcome: "succeeded",
+            mode: "publish_only",
+            source: "client",
+          },
+        });
+      }).pipe(
+        provideReleaseHarness({
+          store: instrumentedStore,
+          applyConfigCalls: [],
+          requests: [],
+          respond: () => Response.json({ status: "recovery_required" }),
+          recordedAnalytics: recordedFailureAnalytics,
+        }),
+      );
+    },
+  );
 });

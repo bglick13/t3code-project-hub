@@ -40,8 +40,18 @@ export interface BootstrapGrant {
   readonly subject: string;
   readonly label?: string;
   readonly proofKeyThumbprint?: string;
+  readonly requiresConnectApproval?: boolean;
+  readonly connectRequestedClientPresent?: boolean;
   readonly expiresAt: DateTime.DateTime;
 }
+
+export type ApproveConnectRequestResult =
+  | { readonly approved: false }
+  | {
+      readonly approved: true;
+      readonly newlyTrusted: boolean;
+      readonly client: AuthClientMetadata | null;
+    };
 
 export class UnknownBootstrapCredentialError extends Schema.TaggedError<UnknownBootstrapCredentialError>()(
   "UnknownBootstrapCredentialError",
@@ -268,10 +278,10 @@ export class PairingGrantStore extends Context.Service<
       pairingLinkId: string,
       client: AuthClientMetadata,
     ) => Effect.Effect<void, BootstrapCredentialInternalError>;
-    /** Trusts the device key behind a waiting request. False when it is gone or not a request. */
+    /** Trusts the device key behind a waiting request. */
     readonly approveConnectRequest: (
       pairingLinkId: string,
-    ) => Effect.Effect<boolean, BootstrapCredentialInternalError>;
+    ) => Effect.Effect<ApproveConnectRequestResult, BootstrapCredentialInternalError>;
     readonly isConnectDeviceTrusted: (
       proofKeyThumbprint: string,
     ) => Effect.Effect<boolean, BootstrapCredentialInternalError>;
@@ -670,6 +680,12 @@ const make = Effect.gen(function* () {
           ...(consumed.value.proofKeyThumbprint
             ? { proofKeyThumbprint: consumed.value.proofKeyThumbprint }
             : {}),
+          ...(consumed.value.requiresConnectApproval === 1
+            ? {
+                requiresConnectApproval: true,
+                connectRequestedClientPresent: consumed.value.requestedClient !== null,
+              }
+            : {}),
           expiresAt: consumed.value.expiresAt,
         } satisfies BootstrapGrant;
       }
@@ -779,8 +795,11 @@ const make = Effect.gen(function* () {
       row.value.requiresConnectApproval !== 1 ||
       row.value.proofKeyThumbprint === null
     ) {
-      return false;
+      return { approved: false } as const;
     }
+    const wasTrusted = yield* connectDevices
+      .isTrusted(row.value.proofKeyThumbprint)
+      .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
     yield* connectDevices
       .trust({
         proofKeyThumbprint: row.value.proofKeyThumbprint,
@@ -790,7 +809,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new ConnectDevicesError({ operation: "trust", cause })));
     yield* emitRemoved(pairingLinkId);
     yield* emitConnectDevicesChanged;
-    return true;
+    return {
+      approved: true,
+      newlyTrusted: !wasTrusted,
+      client: row.value.requestedClient,
+    } as const;
   });
 
   const isConnectDeviceTrusted: PairingGrantStore["Service"]["isConnectDeviceTrusted"] = (

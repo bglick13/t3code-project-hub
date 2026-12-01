@@ -276,6 +276,39 @@ function parseTextBlockError(text: string): AnalyticsMcpToolErrorCode | undefine
   return undefined;
 }
 
+function classifyMcpFailureErrorCode(failure: unknown): AnalyticsMcpToolErrorCode {
+  for (
+    let current: unknown = failure, depth = 0;
+    depth < 6 && current !== undefined && current !== null;
+    depth += 1
+  ) {
+    if (Schema.isSchemaError(current)) {
+      return "invalid_parameters";
+    }
+    if (typeof current !== "object") break;
+    const record = asFields(current);
+    const tag = stringField(record, "_tag");
+    const code = stringField(record, "code");
+    if (tag === "InvalidParams" || tag === "ToolParameterValidationError" || tag === "ParseError") {
+      return "invalid_parameters";
+    }
+    if (tag === "AiError" && record.reason !== undefined) {
+      const reasonTag = stringField(asFields(record.reason), "_tag");
+      if (reasonTag === "ToolParameterValidationError") {
+        return "invalid_parameters";
+      }
+    }
+    if (code !== undefined || tag !== undefined) {
+      const mapped = mapMcpToolErrorCode(code, tag);
+      if (mapped !== "unknown") {
+        return mapped;
+      }
+    }
+    current = record.cause;
+  }
+  return "exception";
+}
+
 /** Outcome of a tool call, with a closed-enum failure code when the call failed. */
 export function toolOutcome(
   result:
@@ -288,10 +321,16 @@ export function toolOutcome(
         }>;
       }
     | undefined,
+  failure?: unknown,
 ):
   | { readonly outcome: "ok" }
   | { readonly outcome: "error"; readonly errorCode: AnalyticsMcpToolErrorCode } {
-  if (result === undefined) return { outcome: "error", errorCode: "exception" };
+  if (result === undefined) {
+    return {
+      outcome: "error",
+      errorCode: failure === undefined ? "exception" : classifyMcpFailureErrorCode(failure),
+    };
+  }
   const content = asFields(result.structuredContent);
   const nestedError = asFields(content.error);
   // T3 tool failures are declared errors whose payload carries a closed `code` or `_tag`.

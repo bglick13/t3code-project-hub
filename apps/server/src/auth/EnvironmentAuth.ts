@@ -828,13 +828,20 @@ function isBrowserOriginAllowed(
 const isClientOs = Schema.is(ClientOs);
 const isClientDeviceType = Schema.is(ClientDeviceType);
 
-function isMobileClientMetadata(metadata: AuthClientMetadata | undefined): boolean {
+function isNativeMobileClientMetadata(metadata: AuthClientMetadata | undefined): boolean {
   if (metadata === undefined) return false;
+  if (metadata.surface !== undefined) {
+    return metadata.surface === "mobile";
+  }
+  // Older native mobile builds predate `client_surface` and identify with `T3 Code Mobile`
+  // and no browser User-Agent; mobile web browsers set `surface: "web"`, `browser`, or `T3 Code Web`.
   return (
-    metadata.deviceType === "mobile" ||
-    metadata.deviceType === "tablet" ||
-    metadata.os === "iOS" ||
-    metadata.os === "Android"
+    metadata.browser === undefined &&
+    metadata.label === "T3 Code Mobile" &&
+    (metadata.deviceType === "mobile" ||
+      metadata.deviceType === "tablet" ||
+      metadata.os === "iOS" ||
+      metadata.os === "Android")
   );
 }
 
@@ -1071,7 +1078,7 @@ export const make = Effect.gen(function* () {
 
   type ResolvedBootstrapGrant = Pick<
     PairingGrantStore.BootstrapGrant,
-    "scopes" | "subject" | "label"
+    "scopes" | "subject" | "label" | "requiresConnectApproval" | "connectRequestedClientPresent"
   > & {
     readonly method: PairingGrantStore.BootstrapGrant["method"] | "reusable-dev-token";
   };
@@ -1166,6 +1173,26 @@ export const make = Effect.gen(function* () {
     return yield* toAccessTokenResult(session);
   });
 
+  const recordMobilePaired = (
+    method: "pairing_code" | "connect",
+    metadata: AuthClientMetadata | null | undefined,
+  ) => {
+    if (
+      metadata == null ||
+      !isNativeMobileClientMetadata(metadata) ||
+      Option.isNone(analyticsOpt)
+    ) {
+      return Effect.void;
+    }
+    return analyticsOpt.value
+      .record("onboarding.mobile.paired", {
+        method,
+        clientOs: isClientOs(metadata.os) ? metadata.os : "unknown",
+        clientDeviceType: analyticsDeviceType(metadata.deviceType),
+      })
+      .pipe(Effect.ignoreCause);
+  };
+
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuth["Service"]["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) => {
       const exchangeSince = (revocationsAtStart: number) =>
@@ -1176,16 +1203,21 @@ export const make = Effect.gen(function* () {
         }).pipe(
           Effect.flatMap((grant) =>
             Effect.gen(function* () {
-              const isMobileClient = isMobileClientMetadata(requestMetadata);
+              const isMobileClient = isNativeMobileClientMetadata(requestMetadata);
               let newlyTrustedConnectDevice = false;
               // Every T3 Connect key that gets in is remembered, so turning approval on later
               // keeps the devices already in use and lists them for review.
               if (grant.subject === CLOUD_CONNECT_SUBJECT && input?.proofKeyThumbprint) {
                 if (isMobileClient && Option.isSome(analyticsOpt)) {
-                  const wasTrusted = yield* bootstrapCredentials
-                    .isConnectDeviceTrusted(input.proofKeyThumbprint)
-                    .pipe(Effect.orElseSucceed(() => true));
-                  newlyTrustedConnectDevice = !wasTrusted;
+                  if (grant.requiresConnectApproval === true) {
+                    // When approval had client metadata, `approveConnectDevice` already recorded it.
+                    newlyTrustedConnectDevice = grant.connectRequestedClientPresent !== true;
+                  } else {
+                    const wasTrusted = yield* bootstrapCredentials
+                      .isConnectDeviceTrusted(input.proofKeyThumbprint)
+                      .pipe(Effect.orElseSucceed(() => true));
+                    newlyTrustedConnectDevice = !wasTrusted;
+                  }
                 }
                 yield* bootstrapCredentials
                   .trustConnectDevice(input.proofKeyThumbprint, requestMetadata)
@@ -1231,22 +1263,10 @@ export const make = Effect.gen(function* () {
               const issued = yield* input?.proofKeyThumbprint
                 ? issue
                 : issueUnlessOthersRevokedSince(revocationsAtStart, issue);
-              if (isMobileClient && Option.isSome(analyticsOpt)) {
-                const pairingMethod =
-                  grant.method === "one-time-token" && grant.subject === PAIRING_LINK_SUBJECT
-                    ? ("pairing_code" as const)
-                    : newlyTrustedConnectDevice
-                      ? ("connect" as const)
-                      : undefined;
-                if (pairingMethod !== undefined) {
-                  yield* analyticsOpt.value
-                    .record("onboarding.mobile.paired", {
-                      method: pairingMethod,
-                      clientOs: isClientOs(requestMetadata?.os) ? requestMetadata.os : "unknown",
-                      clientDeviceType: analyticsDeviceType(requestMetadata?.deviceType),
-                    })
-                    .pipe(Effect.ignoreCause);
-                }
+              if (grant.method === "one-time-token" && grant.subject === PAIRING_LINK_SUBJECT) {
+                yield* recordMobilePaired("pairing_code", requestMetadata);
+              } else if (newlyTrustedConnectDevice) {
+                yield* recordMobilePaired("connect", requestMetadata);
               }
               return issued;
             }),
@@ -1383,6 +1403,12 @@ export const make = Effect.gen(function* () {
   ) =>
     bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
       Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+      Effect.tap((result) =>
+        result.approved && result.newlyTrusted
+          ? recordMobilePaired("connect", result.client)
+          : Effect.void,
+      ),
+      Effect.map((result) => result.approved),
       Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
     );
 

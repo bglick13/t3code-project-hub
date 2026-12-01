@@ -434,6 +434,7 @@ export const layer = HttpApiBuilder.group(
                     ? { deviceType: args.payload.client_device_type }
                     : {}),
                   ...(args.payload.client_os ? { os: args.payload.client_os } : {}),
+                  ...(args.payload.client_surface ? { surface: args.payload.client_surface } : {}),
                 },
               }),
               proof ? { proofKeyThumbprint: proof.thumbprint } : undefined,

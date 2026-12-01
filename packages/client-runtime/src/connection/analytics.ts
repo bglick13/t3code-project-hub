@@ -6,6 +6,7 @@ import {
   type EnvironmentId,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -16,11 +17,19 @@ import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 const isClientConnectionMethod = Schema.is(ClientConnectionMethod);
 
 const MAX_PENDING_CLIENT_EVENTS = 32;
+const DESKTOP_LOCAL_CONNECTION_ID_PREFIX = "local:";
+
+interface PendingClientAnalyticsEntry {
+  readonly event: ClientAnalyticsEventInput;
+  readonly targetEnvironmentId?: EnvironmentId;
+  inFlight: boolean;
+}
 
 const reportedSessionEnvironments = new Set<EnvironmentId>();
-const pendingClientEvents: Array<ClientAnalyticsEventInput> = [];
+const pendingClientEvents: Array<PendingClientAnalyticsEntry> = [];
 
 interface ActiveAnalyticsSink {
+  readonly environmentId: EnvironmentId;
   readonly isPrimary: boolean;
   readonly wake: () => void;
 }
@@ -32,7 +41,9 @@ export function environmentKindFromTarget(target: ConnectionTarget): AnalyticsEn
     case "PrimaryConnectionTarget":
       return "local";
     case "BearerConnectionTarget":
-      return "direct";
+      return target.connectionId.startsWith(DESKTOP_LOCAL_CONNECTION_ID_PREFIX)
+        ? "local"
+        : "direct";
     case "SshConnectionTarget":
       return "ssh";
     case "RelayConnectionTarget":
@@ -100,7 +111,9 @@ export function classifyClientRelayLinkError(error: unknown): AnalyticsRelayLink
     }
     if (
       record._tag === "EnvironmentHttpUnauthorizedError" ||
-      record._tag === "EnvironmentHttpForbiddenError"
+      record._tag === "EnvironmentHttpForbiddenError" ||
+      record._tag === "EnvironmentAuthInvalidError" ||
+      record._tag === "EnvironmentScopeRequiredError"
     ) {
       return "auth_missing";
     }
@@ -118,7 +131,15 @@ export function classifyClientRelayLinkError(error: unknown): AnalyticsRelayLink
   return "unknown";
 }
 
-function wakePreferredSink(): void {
+function wakeSinkForEntry(targetEnvironmentId: EnvironmentId | undefined): void {
+  if (targetEnvironmentId !== undefined) {
+    for (const sink of activeSinks) {
+      if (sink.environmentId === targetEnvironmentId) {
+        sink.wake();
+      }
+    }
+    return;
+  }
   let fallback: ActiveAnalyticsSink | undefined;
   for (const sink of activeSinks) {
     if (sink.isPrimary) {
@@ -131,32 +152,57 @@ function wakePreferredSink(): void {
 }
 
 /**
- * Enqueues a closed-enum client analytics event to be delivered through the first
- * connected T3 server (preferring the local primary server when present).
+ * Enqueues a closed-enum client analytics event to be delivered through a
+ * compatible connected T3 server. When `targetEnvironmentId` is provided, only
+ * that environment's connection may drain and record the event.
  */
-export function enqueueClientAnalyticsEvent(event: ClientAnalyticsEventInput): void {
+export function enqueueClientAnalyticsEvent(
+  event: ClientAnalyticsEventInput,
+  options?: { readonly targetEnvironmentId?: EnvironmentId },
+): void {
   if (pendingClientEvents.length >= MAX_PENDING_CLIENT_EVENTS) {
-    pendingClientEvents.shift();
-  }
-  pendingClientEvents.push(event);
-  wakePreferredSink();
-}
-
-function drainPendingEventsForSink(isPrimary: boolean): ReadonlyArray<ClientAnalyticsEventInput> {
-  if (pendingClientEvents.length === 0) return [];
-  if (!isPrimary) {
-    for (const sink of activeSinks) {
-      if (sink.isPrimary) return [];
+    const removableIndex = pendingClientEvents.findIndex((entry) => !entry.inFlight);
+    if (removableIndex !== -1) {
+      pendingClientEvents.splice(removableIndex, 1);
     }
   }
-  return pendingClientEvents.splice(0, pendingClientEvents.length);
+  pendingClientEvents.push({
+    event,
+    ...(options?.targetEnvironmentId === undefined
+      ? {}
+      : { targetEnvironmentId: options.targetEnvironmentId }),
+    inFlight: false,
+  });
+  wakeSinkForEntry(options?.targetEnvironmentId);
+}
+
+function claimNextPendingEntry(sink: ActiveAnalyticsSink): PendingClientAnalyticsEntry | undefined {
+  if (pendingClientEvents.length === 0) return undefined;
+  let anotherPrimaryActive = false;
+  if (!sink.isPrimary) {
+    for (const candidate of activeSinks) {
+      if (candidate !== sink && candidate.isPrimary) {
+        anotherPrimaryActive = true;
+        break;
+      }
+    }
+  }
+  for (const entry of pendingClientEvents) {
+    if (entry.inFlight) continue;
+    if (entry.targetEnvironmentId !== undefined) {
+      if (entry.targetEnvironmentId !== sink.environmentId) continue;
+    } else if (anotherPrimaryActive) {
+      continue;
+    }
+    entry.inFlight = true;
+    return entry;
+  }
+  return undefined;
 }
 
 /**
- * Runs for the lifetime of a connected environment lease:
- * 1. Emits `client.session.started` at most once per environment per client process
- *    (so reconnects and hourly T3 Connect renewals do not double-count).
- * 2. Flushes queued client onboarding events through the server's `AnalyticsService`.
+ * Emits `client.session.started` once per environment per process and drains queued client
+ * analytics events without discarding the shared queue if the server rejects this RPC.
  */
 export const runConnectedClientAnalytics = Effect.fn(
   "clientRuntime.connection.runConnectedClientAnalytics",
@@ -169,20 +215,30 @@ export const runConnectedClientAnalytics = Effect.fn(
     if (typeof rpc !== "function") return;
 
     const sendEvent = (event: ClientAnalyticsEventInput) =>
-      rpc(event).pipe(Effect.ignoreCause, Effect.asVoid);
+      rpc(event).pipe(
+        Effect.as("sent" as const),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed("failed" as const),
+        ),
+      );
 
     if (!reportedSessionEnvironments.has(input.prepared.environmentId)) {
-      reportedSessionEnvironments.add(input.prepared.environmentId);
-      yield* sendEvent({
+      const outcome = yield* sendEvent({
         event: "client.session.started",
         connectionMethod: connectionMethodFromPrepared(input.prepared),
         environmentKind: environmentKindFromTarget(input.prepared.target),
       });
+      if (outcome !== "sent") {
+        // Older servers or read-only tokens reject this RPC; leave queued onboarding events intact.
+        return;
+      }
+      reportedSessionEnvironments.add(input.prepared.environmentId);
     }
 
     const isPrimary = input.prepared.target._tag === "PrimaryConnectionTarget";
     const wakeQueue = yield* Queue.dropping<void>(1);
     const sink: ActiveAnalyticsSink = {
+      environmentId: input.prepared.environmentId,
       isPrimary,
       wake: () => {
         Queue.offerUnsafe(wakeQueue, undefined);
@@ -190,17 +246,37 @@ export const runConnectedClientAnalytics = Effect.fn(
     };
     activeSinks.add(sink);
     const flushNow = Effect.gen(function* () {
-      const batch = drainPendingEventsForSink(isPrimary);
-      for (const event of batch) {
-        yield* sendEvent(event);
+      while (true) {
+        const entry = claimNextPendingEntry(sink);
+        if (entry === undefined) return true;
+        const outcome = yield* sendEvent(entry.event).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              entry.inFlight = false;
+            }),
+          ),
+        );
+        if (outcome === "sent") {
+          const index = pendingClientEvents.indexOf(entry);
+          if (index !== -1) {
+            pendingClientEvents.splice(index, 1);
+          }
+          continue;
+        }
+        entry.inFlight = false;
+        activeSinks.delete(sink);
+        if (entry.targetEnvironmentId === undefined) {
+          wakeSinkForEntry(undefined);
+        }
+        return false;
       }
     });
 
     return yield* Effect.gen(function* () {
-      yield* flushNow;
+      if (!(yield* flushNow)) return;
       while (true) {
         yield* Queue.take(wakeQueue);
-        yield* flushNow;
+        if (!(yield* flushNow)) return;
       }
     }).pipe(
       Effect.ensuring(

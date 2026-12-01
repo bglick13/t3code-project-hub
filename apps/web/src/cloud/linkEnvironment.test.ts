@@ -372,4 +372,156 @@ describe("web cloud link environment client", () => {
       resetClientAnalyticsStateForTest();
     }),
   );
+
+  it.effect(
+    "records client-side failure when relayConfig fails pre-handler (401/transport) and suppresses when server handler answers 503",
+    () =>
+      Effect.gen(function* () {
+        resetClientAnalyticsStateForTest();
+        const makeFetch = (relayConfigResponse: () => Response | Promise<Response>) =>
+          vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url === "https://relay.example.test/v1/client/environment-link-challenges") {
+              return new Response(
+                JSON.stringify({ challenge: "challenge-1", expiresAt: "2026-04-01T00:05:00.000Z" }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (url === "http://127.0.0.1:3000/api/connect/link-proof") {
+              return new Response(JSON.stringify("signed-proof"), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+            }
+            if (url === "https://relay.example.test/v1/client/environment-links") {
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  environmentId: TARGET.environmentId,
+                  cloudUserId: "user_1",
+                  relayIssuer: "https://relay.example.test",
+                  environmentCredential: "env-cred-1",
+                  cloudMintPublicKey: "pub-key-1",
+                  endpoint: {
+                    httpBaseUrl: "https://env.relay.example.test",
+                    wsBaseUrl: "wss://env.relay.example.test",
+                    providerKind: "cloudflare_tunnel",
+                  },
+                  endpointRuntime: {
+                    providerKind: "cloudflare_tunnel",
+                    connectorToken: "tunnel-token-1",
+                    tunnelId: "tunnel-1",
+                    tunnelName: "env-tunnel",
+                  },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (url === "http://127.0.0.1:3000/api/connect/relay-config") {
+              return await relayConfigResponse();
+            }
+            throw new Error(`Unexpected URL ${url}`);
+          });
+
+        vi.stubGlobal("window", {
+          location: { origin: "t3code://app" },
+          desktopBridge: {
+            getLocalEnvironmentBearerToken: vi.fn().mockResolvedValue("desktop-bearer-token"),
+          } as unknown as DesktopBridge,
+        });
+
+        // Case 1: relayConfig returns 401 (pre-handler auth rejection) -> client records failure.
+        vi.stubGlobal(
+          "fetch",
+          makeFetch(
+            () =>
+              new Response(
+                JSON.stringify({
+                  _tag: "EnvironmentAuthInvalidError",
+                  code: "auth_invalid",
+                  reason: "invalid_credential",
+                  traceId: "trace-1",
+                }),
+                {
+                  status: 401,
+                  headers: { "content-type": "application/json" },
+                },
+              ),
+          ),
+        );
+        yield* withServices(
+          linkEnvironmentToCloud({
+            target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+            clerkToken: "clerk-token",
+            mode: "managed",
+          }),
+        ).pipe(Effect.flip);
+
+        // Case 2: relayConfig returns 503 from server's applyRelayConfig handler -> client suppresses duplicate.
+        vi.stubGlobal(
+          "fetch",
+          makeFetch(
+            () =>
+              new Response(
+                JSON.stringify({
+                  _tag: "EnvironmentCloudEndpointUnavailableError",
+                  message: "Tunnel unavailable",
+                  endpointRuntimeStatus: { status: "disabled" },
+                }),
+                { status: 503, headers: { "content-type": "application/json" } },
+              ),
+          ),
+        );
+        yield* withServices(
+          linkEnvironmentToCloud({
+            target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+            clerkToken: "clerk-token",
+            mode: "managed",
+          }),
+        ).pipe(Effect.flip);
+
+        const recorded: Array<ClientAnalyticsEventInput> = [];
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const fiber = yield* runConnectedClientAnalytics({
+              prepared: {
+                environmentId: EnvironmentId.make(TARGET.environmentId),
+                socketUrl: "ws://127.0.0.1:3000/ws?connectionMethod=direct",
+                target: new PrimaryConnectionTarget({
+                  environmentId: EnvironmentId.make(TARGET.environmentId),
+                  label: TARGET.label,
+                  httpBaseUrl: TARGET.httpBaseUrl,
+                  wsBaseUrl: TARGET.wsBaseUrl,
+                }),
+              },
+              client: {
+                [WS_METHODS.serverRecordClientAnalytics]: (event: ClientAnalyticsEventInput) =>
+                  Effect.sync(() => {
+                    recorded.push(event);
+                    return { recorded: true };
+                  }),
+              } as unknown as RpcSession["client"],
+            }).pipe(Effect.forkScoped);
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            yield* Fiber.interrupt(fiber);
+          }),
+        );
+
+        expect(recorded).toEqual([
+          {
+            event: "client.session.started",
+            connectionMethod: "direct",
+            environmentKind: "local",
+          },
+          {
+            event: "onboarding.relay_link.completed",
+            outcome: "failed",
+            mode: "managed_tunnel",
+            errorCategory: "auth_missing",
+          },
+        ]);
+        resetClientAnalyticsStateForTest();
+      }),
+  );
 });

@@ -425,18 +425,18 @@ export const layer = Layer.effect(
         const properties = ledger.settle(report, yield* labeler);
         if (properties !== undefined) {
           yield* analytics.record("provider.request.completed", properties);
-          if (
-            properties.requestKind === "user" &&
-            (report.status === "completed" ||
-              report.status === "failed" ||
-              report.status === "interrupted" ||
-              report.status === "cancelled")
-          ) {
-            yield* firstTurn.recordTurnCompleted({
-              terminalStatus: report.status,
-              provider: typeof properties.provider === "string" ? properties.provider : "unknown",
-            });
-          }
+        }
+        if (
+          report.status === "completed" ||
+          report.status === "failed" ||
+          report.status === "interrupted" ||
+          report.status === "cancelled"
+        ) {
+          yield* firstTurn.recordTurnCompleted({
+            runId: report.runId,
+            terminalStatus: report.status,
+            provider: typeof properties?.provider === "string" ? properties.provider : "unknown",
+          });
         }
       }),
     };

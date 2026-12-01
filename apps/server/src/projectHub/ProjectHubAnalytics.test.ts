@@ -17,6 +17,7 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
@@ -366,5 +367,88 @@ it.effect(
         expect(serialized).not.toContain(forbidden);
       }
     }).pipe(Effect.provide(makeAnalyticsHubEnv("full", recorded)));
+  },
+);
+
+it.effect(
+  "does not double-count completeTask retries, suppresses uncommitted creations, and emits bootstrap task creations once",
+  () => {
+    const recorded: Array<RecordedAnalyticsEvent> = [];
+    const projectId = ProjectId.make("proj-regression-1");
+    const bootstrapProjectId = ProjectId.make("proj-regression-bootstrap");
+
+    return Effect.gen(function* () {
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const db = yield* ProjectHubDb.ProjectHubDb;
+
+      yield* hub.enable({
+        projectId,
+        goal: "Regression test project",
+        createCoordinatorThread: false,
+      });
+
+      // P1-4: Retrying completeTask on an already-completed task emits `completed` only once.
+      const task = yield* board.createTask({ projectId, title: "Complete once" });
+      yield* board.completeTask({ projectId, taskId: task.id, force: true });
+      yield* board.completeTask({ projectId, taskId: task.id, force: true });
+      const completedEvents = recorded.filter(
+        (entry) =>
+          entry.event === "project_hub.board.task_event" &&
+          entry.properties?.action === "completed",
+      );
+      expect(completedEvents).toHaveLength(1);
+
+      // P2-6a: Suppressing analytics inside a rolled-back outer tx emits zero `created` events.
+      const createdBeforeRollback = recorded.filter(
+        (entry) =>
+          entry.event === "project_hub.board.task_event" && entry.properties?.action === "created",
+      ).length;
+      yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* board.createTask({
+              projectId,
+              title: "Will roll back",
+              suppressAnalytics: true,
+            });
+            return yield* Effect.fail("rollback" as const);
+          }),
+        )
+        .pipe(Effect.ignore);
+      const createdAfterRollback = recorded.filter(
+        (entry) =>
+          entry.event === "project_hub.board.task_event" && entry.properties?.action === "created",
+      ).length;
+      expect(createdAfterRollback).toBe(createdBeforeRollback);
+
+      // P2-6b: Hub bootstrap emits post-commit `created` events for initial tasks, and replay does not double-count.
+      const createdBeforeBootstrap = createdAfterRollback;
+      yield* hub.bootstrapProject({
+        projectId: bootstrapProjectId,
+        goal: "Bootstrapped tasks",
+        createCoordinatorThread: false,
+        bootstrapKey: "bootstrap-key-1",
+        tasks: [
+          { title: "Initial Task 1", description: "desc 1" },
+          { title: "Initial Task 2", description: "desc 2" },
+        ],
+      });
+      yield* hub.bootstrapProject({
+        projectId: bootstrapProjectId,
+        goal: "Bootstrapped tasks",
+        createCoordinatorThread: false,
+        bootstrapKey: "bootstrap-key-1",
+        tasks: [
+          { title: "Initial Task 1", description: "desc 1" },
+          { title: "Initial Task 2", description: "desc 2" },
+        ],
+      });
+      const createdAfterBootstrap = recorded.filter(
+        (entry) =>
+          entry.event === "project_hub.board.task_event" && entry.properties?.action === "created",
+      ).length;
+      expect(createdAfterBootstrap - createdBeforeBootstrap).toBe(2);
+    }).pipe(Effect.provide(makeAnalyticsHubEnv("regression", recorded)));
   },
 );

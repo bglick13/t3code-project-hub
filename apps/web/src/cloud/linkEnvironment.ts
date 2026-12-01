@@ -137,6 +137,17 @@ const isEnvironmentCloudApiError = Schema.is(
   ]),
 );
 
+// Only responses emitted by the server's instrumented `applyRelayConfig` handler
+// already recorded server-side failure analytics; transport/timeout/401/403 fail pre-handler.
+const isServerHandledRelayConfigError = Schema.is(
+  Schema.Union([
+    EnvironmentHttpBadRequestError,
+    EnvironmentHttpConflictError,
+    EnvironmentHttpInternalServerError,
+    EnvironmentCloudEndpointUnavailableError,
+  ]),
+);
+
 function decodedRelayClientError(message: string) {
   return (cause: ManagedRelay.ManagedRelayClientError) => {
     const failed = cause._tag === "ManagedRelayRequestFailedError" ? cause : undefined;
@@ -513,13 +524,21 @@ export const linkEnvironmentToCloud: (input: {
   }).pipe(
     Effect.tapError((error) =>
       Effect.sync(() => {
-        if (!reachedRelayConfig) {
-          enqueueClientAnalyticsEvent({
-            event: "onboarding.relay_link.completed",
-            outcome: "failed",
-            mode: analyticsMode,
-            errorCategory: classifyClientRelayLinkError(error),
-          });
+        const serverError = findEnvironmentCloudApiError(error);
+        const handledByServer =
+          reachedRelayConfig &&
+          serverError !== null &&
+          isServerHandledRelayConfigError(serverError);
+        if (!handledByServer) {
+          enqueueClientAnalyticsEvent(
+            {
+              event: "onboarding.relay_link.completed",
+              outcome: "failed",
+              mode: analyticsMode,
+              errorCategory: classifyClientRelayLinkError(error),
+            },
+            { targetEnvironmentId: input.target.environmentId },
+          );
         }
       }),
     ),

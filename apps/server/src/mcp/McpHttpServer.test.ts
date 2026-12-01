@@ -39,6 +39,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
@@ -306,7 +307,10 @@ it.effect("rejects a metadata-only response when the screenshot is saved", () =>
   ).pipe(Effect.provide(layerTest)),
 );
 
-const layerRecordingTools = (calls: Array<unknown>) => {
+const layerRecordingTools = (
+  calls: Array<unknown>,
+  extraLayer?: Layer.Layer<AnalyticsService.AnalyticsService>,
+) => {
   const RecordingToolkit = Toolkit.make(
     OrchestratorToolkit.tools.delegate_task,
     OrchestratorToolkit.tools.t3_thread_list,
@@ -354,9 +358,12 @@ const layerRecordingTools = (calls: Array<unknown>) => {
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(ServerSettings.ServerSettingsService)({}),
         Layer.mock(DocumentText.DocumentText)({}),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" }),
         NodeCrypto.layer,
+        ...(extraLayer ? [extraLayer] : []),
       ),
     ),
     Layer.provideMerge(NodeServices.layer),
@@ -752,6 +759,44 @@ it.effect("rejects arguments a tool does not declare instead of dropping them", 
     expect(wait.message).toContain('Unknown argument "timeout"');
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
+
+it.effect(
+  "records errorCode invalid_parameters instead of exception when a registered tool fails with InvalidParams",
+  () => {
+    const calls: Array<unknown> = [];
+    return Effect.gen(function* () {
+      const recordedEvent = yield* Deferred.make<{
+        readonly event: string;
+        readonly properties: unknown;
+      }>();
+      const analyticsLayer = Layer.succeed(
+        AnalyticsService.AnalyticsService,
+        AnalyticsService.AnalyticsService.of({
+          record: (event, properties) =>
+            Deferred.succeed(recordedEvent, { event, properties }).pipe(Effect.as(true)),
+          flush: Effect.void,
+          recordOwners: () => Effect.void,
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          callTool("t3_thread_wait", { threadId: "thread-invalid-arg", timeout: 5_000 }),
+        );
+        expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+      }).pipe(Effect.provide(layerRecordingTools(calls, analyticsLayer)));
+
+      const recorded = yield* Deferred.await(recordedEvent).pipe(Effect.timeout("5 seconds"));
+      expect(recorded).toEqual({
+        event: "mcp.tool.invoked",
+        properties: expect.objectContaining({
+          tool: "t3_thread_wait",
+          outcome: "error",
+          errorCode: "invalid_parameters",
+        }),
+      });
+    });
+  },
+);
 
 it.effect("accepts a nested key the merged advertised schema shows", () => {
   const calls: Array<unknown> = [];

@@ -1,5 +1,7 @@
 import { ProviderInstanceId, ThreadId, type ServerProvider } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+import { McpSchema } from "effect/ai";
+import * as Schema from "effect/Schema";
 
 import {
   type AgentThread,
@@ -7,6 +9,8 @@ import {
   handoffSettings,
   toolOutcome,
 } from "./ProviderDimensions.ts";
+
+const decodeCountStruct = Schema.decodeUnknownSync(Schema.Struct({ count: Schema.Number }));
 
 const provider = (
   instanceId: string,
@@ -180,4 +184,23 @@ it("reports only closed-enum failure codes and extracts OrchestratorMcpFailure f
     delivery: "queued",
   });
   expect(handoffSettings("t3_thread_send", {}, { delivery: "/Users/julius" })).toEqual({});
+  expect(
+    toolOutcome(undefined, new McpSchema.InvalidParams({ message: "bad /Users/secret/path" })),
+  ).toEqual({ outcome: "error", errorCode: "invalid_parameters" });
+  const schemaFailure = (() => {
+    try {
+      decodeCountStruct({ count: "nope" });
+      return undefined;
+    } catch (error) {
+      return error;
+    }
+  })();
+  expect(toolOutcome(undefined, schemaFailure)).toEqual({
+    outcome: "error",
+    errorCode: "invalid_parameters",
+  });
+  expect(toolOutcome(undefined, new Error("unexpected boom"))).toEqual({
+    outcome: "error",
+    errorCode: "exception",
+  });
 });

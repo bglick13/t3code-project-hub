@@ -2153,6 +2153,7 @@ const make = Effect.gen(function* () {
         ]),
       ).slice(0, 6);
       // Waiting, so no worker claims it and the Coordinator is not woken.
+      // Analytics emit post-commit in `closeRun` so rolled-back runs never count tasks.
       const task = yield* boardService.createTask({
         projectId,
         title,
@@ -2162,6 +2163,7 @@ const make = Effect.gen(function* () {
         priority: DREAM_PROPOSED_TASK_PRIORITY,
         labels,
         initialStatus: "waiting",
+        suppressAnalytics: true,
       });
       created.push(task);
     }
@@ -2431,6 +2433,14 @@ const make = Effect.gen(function* () {
           proposedTasksBucket: bucketAnalyticsZeroCount(created.length),
         })
         .pipe(Effect.ignoreCause);
+      for (const task of created) {
+        yield* analyticsOpt.value
+          .record("project_hub.board.task_event", {
+            action: "created",
+            hasDependencies: task.dependsOn.length > 0,
+          })
+          .pipe(Effect.ignoreCause);
+      }
     }
 
     const remainingInputCount = (yield* uncoveredInputs(projectId).pipe(

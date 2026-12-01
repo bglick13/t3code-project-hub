@@ -2732,6 +2732,12 @@ const make = Effect.gen(function* () {
             bootstrapped: true,
             isReenable: false,
           });
+          for (const _task of preparedTasks) {
+            yield* recordHubAnalytics("project_hub.board.task_event", {
+              action: "created",
+              hasDependencies: false,
+            });
+          }
         }
 
         return {

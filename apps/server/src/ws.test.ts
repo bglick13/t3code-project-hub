@@ -198,6 +198,7 @@ import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import {
   layerWsRpc,
+  readClientAnalyticsProps,
   resolveOpenDiscoveryForConfig,
   subscribeOrchestrationV2Shell,
   subscribeOrchestrationV2Thread,
@@ -3309,4 +3310,184 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it("readClientAnalyticsProps strips free-form client metadata and normalizes browser families to closed enums", () => {
+  const dirtyRequest = {
+    url: "/ws?clientSurface=web&clientOs=macOS&clientDeviceType=desktop&clientWebDeployment=hosted&clientAppVersion=alice%40example.com&clientBrowser=%2FUsers%2Falice%2Fsecret&clientDeviceModel=prod-host.internal&connectionMethod=relay",
+    headers: { host: "127.0.0.1:3773" },
+  } as never;
+  const parsed = readClientAnalyticsProps(dirtyRequest);
+  assert.deepEqual(parsed, {
+    surface: "web",
+    clientOs: "macOS",
+    clientDeviceType: "desktop",
+    webDeployment: "hosted",
+    connectionMethod: "relay",
+  });
+  const serialized = JSON.stringify(parsed);
+  assert.isFalse(serialized.includes("alice@example.com"));
+  assert.isFalse(serialized.includes("/Users/alice/secret"));
+  assert.isFalse(serialized.includes("prod-host.internal"));
+
+  const chromeRequest = {
+    url: "/ws?clientSurface=web&clientBrowser=Chrome&clientOs=Linux&clientDeviceType=desktop",
+    headers: { host: "127.0.0.1:3773" },
+  } as never;
+  assert.deepEqual(readClientAnalyticsProps(chromeRequest), {
+    surface: "web",
+    clientOs: "Linux",
+    clientDeviceType: "desktop",
+    clientBrowser: "chrome",
+  });
+});
+
+it.effect(
+  "server.recordClientAnalytics requires operate scope, sanitizes origin props, deduplicates session start, and enforces per-connection cap",
+  () =>
+    Effect.gen(function* () {
+      const clientAnalyticsRpcs = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (
+            tag,
+          ): tag is Exclude<
+            keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+            typeof WS_METHODS.serverRecordClientAnalytics
+          > => tag !== WS_METHODS.serverRecordClientAnalytics,
+        ),
+      );
+      const makeAnalyticsClient = (
+        scopes: ReadonlyArray<AuthEnvironmentScope>,
+        recorded: Array<{ readonly event: string; readonly properties: unknown }>,
+        dirtyOriginProps: Readonly<Record<string, unknown>>,
+      ) =>
+        Effect.gen(function* () {
+          const services = Layer.mergeAll(
+            layerUnusedConfigRpcServices,
+            Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+            Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+            Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/unused",
+            }),
+            Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+            Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+            Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+            Layer.mock(Workflows.Workflows)({}),
+            Layer.succeed(
+              AnalyticsService.AnalyticsService,
+              AnalyticsService.AnalyticsService.of({
+                record: (event, properties) =>
+                  Effect.sync(() => {
+                    recorded.push({ event, properties });
+                    return true;
+                  }),
+                flush: Effect.void,
+                recordOwners: () => Effect.void,
+              }),
+            ),
+          );
+          return yield* RpcTest.makeClient(clientAnalyticsRpcs).pipe(
+            Effect.provide(
+              layerWsRpc(
+                {
+                  sessionId: AuthSessionId.make("analytics-test"),
+                  subject: "analytics-test",
+                  method: "browser-session-cookie",
+                  scopes: [...scopes],
+                },
+                dirtyOriginProps,
+                yield* ServerBrowser.ServerBrowser,
+                () => Effect.void,
+                { secretReferences: true },
+              ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+            ),
+          );
+        });
+
+      // 1. Read-only scope is denied (requires AuthOrchestrationOperateScope).
+      const readOnlyRecorded: Array<{ readonly event: string; readonly properties: unknown }> = [];
+      const readOnlyClient = yield* makeAnalyticsClient(
+        [AuthOrchestrationReadScope],
+        readOnlyRecorded,
+        {},
+      );
+      const denied = yield* readOnlyClient[WS_METHODS.serverRecordClientAnalytics]({
+        event: "client.session.started",
+        connectionMethod: "direct",
+        environmentKind: "local",
+      }).pipe(Effect.flip);
+      assert.strictEqual(denied._tag, "EnvironmentAuthorizationError");
+      assert.deepEqual(readOnlyRecorded, []);
+
+      // 2. Operate scope: dirty origin props stripped, session.started deduped, 16-event cap enforced.
+      const recorded: Array<{ readonly event: string; readonly properties: unknown }> = [];
+      const client = yield* makeAnalyticsClient(
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        recorded,
+        {
+          surface: "web",
+          clientOs: "macOS",
+          clientDeviceType: "desktop",
+          webDeployment: "hosted",
+          clientBrowser: "alice@example.com",
+          clientAppVersion: "/Users/alice/app",
+          clientDeviceModel: "host.internal",
+        },
+      );
+
+      assert.deepEqual(
+        yield* client[WS_METHODS.serverRecordClientAnalytics]({
+          event: "client.session.started",
+          connectionMethod: "relay",
+          environmentKind: "relay",
+        }),
+        { recorded: true },
+      );
+      // Duplicate client.session.started on the same connection is rejected.
+      assert.deepEqual(
+        yield* client[WS_METHODS.serverRecordClientAnalytics]({
+          event: "client.session.started",
+          connectionMethod: "relay",
+          environmentKind: "relay",
+        }),
+        { recorded: false },
+      );
+      assert.deepEqual(recorded[0], {
+        event: "client.session.started",
+        properties: {
+          surface: "web",
+          clientOs: "macOS",
+          clientDeviceType: "desktop",
+          webDeployment: "hosted",
+          connectionMethod: "relay",
+          environmentKind: "relay",
+        },
+      });
+      const serializedFirst = JSON.stringify(recorded[0]);
+      assert.isFalse(serializedFirst.includes("alice@example.com"));
+      assert.isFalse(serializedFirst.includes("/Users/alice/app"));
+      assert.isFalse(serializedFirst.includes("host.internal"));
+
+      // 15 more events hit the 16-event per-connection cap; 17th+ are rejected without recording.
+      for (let index = 0; index < 15; index += 1) {
+        assert.deepEqual(
+          yield* client[WS_METHODS.serverRecordClientAnalytics]({
+            event: "onboarding.environment.added",
+            kind: "ssh",
+          }),
+          { recorded: true },
+        );
+      }
+      assert.deepEqual(
+        yield* client[WS_METHODS.serverRecordClientAnalytics]({
+          event: "onboarding.environment.added",
+          kind: "ssh",
+        }),
+        { recorded: false },
+      );
+      assert.strictEqual(recorded.length, 16);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

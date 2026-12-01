@@ -45,6 +45,11 @@ describe("client connection analytics", () => {
       httpBaseUrl: "http://127.0.0.1:3773",
       wsBaseUrl: "ws://127.0.0.1:3773/ws",
     });
+    const desktopLocal = new BearerConnectionTarget({
+      environmentId: envRemote,
+      label: "WSL Ubuntu",
+      connectionId: "local:wsl-ubuntu",
+    });
     const direct = new BearerConnectionTarget({
       environmentId: envRemote,
       label: "Direct",
@@ -61,6 +66,7 @@ describe("client connection analytics", () => {
     });
 
     expect(environmentKindFromTarget(primary)).toBe("local");
+    expect(environmentKindFromTarget(desktopLocal)).toBe("local");
     expect(environmentKindFromTarget(direct)).toBe("direct");
     expect(environmentKindFromTarget(ssh)).toBe("ssh");
     expect(environmentKindFromTarget(relay)).toBe("relay");
@@ -128,6 +134,151 @@ describe("client connection analytics", () => {
               kind: "ssh",
             },
           ]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "routes targetEnvironmentId events strictly to that environment and never to an unrelated primary",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const primaryRecorded: Array<ClientAnalyticsEventInput> = [];
+          const remoteRecorded: Array<ClientAnalyticsEventInput> = [];
+          const primaryPrepared = {
+            environmentId: envPrimary,
+            socketUrl: "ws://127.0.0.1:3773/ws?connectionMethod=direct",
+            target: new PrimaryConnectionTarget({
+              environmentId: envPrimary,
+              label: "Primary",
+              httpBaseUrl: "http://127.0.0.1:3773",
+              wsBaseUrl: "ws://127.0.0.1:3773/ws",
+            }),
+          };
+          const remotePrepared = {
+            environmentId: envRemote,
+            socketUrl: "wss://remote.example/ws?connectionMethod=direct",
+            target: new BearerConnectionTarget({
+              environmentId: envRemote,
+              label: "Remote",
+              connectionId: "bearer:remote",
+            }),
+          };
+
+          const primaryFiber = yield* runConnectedClientAnalytics({
+            prepared: primaryPrepared,
+            client: makeClient(primaryRecorded),
+          }).pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          enqueueClientAnalyticsEvent(
+            {
+              event: "onboarding.relay_link.completed",
+              outcome: "failed",
+              mode: "managed_tunnel",
+              errorCategory: "relay_unreachable",
+            },
+            { targetEnvironmentId: envRemote },
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          // Primary must never drain an event targeted at envRemote.
+          expect(primaryRecorded).toEqual([
+            {
+              event: "client.session.started",
+              connectionMethod: "direct",
+              environmentKind: "local",
+            },
+          ]);
+
+          const remoteFiber = yield* runConnectedClientAnalytics({
+            prepared: remotePrepared,
+            client: makeClient(remoteRecorded),
+          }).pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          expect(remoteRecorded).toEqual([
+            {
+              event: "client.session.started",
+              connectionMethod: "direct",
+              environmentKind: "direct",
+            },
+            {
+              event: "onboarding.relay_link.completed",
+              outcome: "failed",
+              mode: "managed_tunnel",
+              errorCategory: "relay_unreachable",
+            },
+          ]);
+
+          yield* Fiber.interrupt(primaryFiber);
+          yield* Fiber.interrupt(remoteFiber);
+        }),
+      ),
+  );
+
+  it.effect(
+    "preserves the shared onboarding queue when an older or unauthorized server rejects server.recordClientAnalytics",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const compatibleRecorded: Array<ClientAnalyticsEventInput> = [];
+          const unsupportedClient = {
+            [WS_METHODS.serverRecordClientAnalytics]: () =>
+              Effect.fail({ _tag: "UnsupportedRpcMethodError" } as const),
+          } as unknown as WsRpcProtocolClient;
+          const oldPrimaryPrepared = {
+            environmentId: envPrimary,
+            socketUrl: "ws://127.0.0.1:3773/ws?connectionMethod=direct",
+            target: new PrimaryConnectionTarget({
+              environmentId: envPrimary,
+              label: "Old Primary",
+              httpBaseUrl: "http://127.0.0.1:3773",
+              wsBaseUrl: "ws://127.0.0.1:3773/ws",
+            }),
+          };
+          const newRemotePrepared = {
+            environmentId: envRemote,
+            socketUrl: "wss://relay.example/ws?connectionMethod=relay",
+            target: new RelayConnectionTarget({
+              environmentId: envRemote,
+              label: "New Remote",
+            }),
+          };
+
+          enqueueClientAnalyticsEvent({ event: "onboarding.signed_in", isAccountSwitch: false });
+
+          const oldFiber = yield* runConnectedClientAnalytics({
+            prepared: oldPrimaryPrepared,
+            client: unsupportedClient,
+          }).pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const newFiber = yield* runConnectedClientAnalytics({
+            prepared: newRemotePrepared,
+            client: makeClient(compatibleRecorded),
+          }).pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          expect(compatibleRecorded).toEqual([
+            {
+              event: "client.session.started",
+              connectionMethod: "relay",
+              environmentKind: "relay",
+            },
+            {
+              event: "onboarding.signed_in",
+              isAccountSwitch: false,
+            },
+          ]);
+
+          yield* Fiber.interrupt(oldFiber);
+          yield* Fiber.interrupt(newFiber);
         }),
       ),
   );
