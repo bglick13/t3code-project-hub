@@ -1249,6 +1249,11 @@ export const ProjectHubEnableInput = Schema.Struct({
 });
 export type ProjectHubEnableInput = typeof ProjectHubEnableInput.Type;
 
+export const ProjectHubDisableInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubDisableInput = typeof ProjectHubDisableInput.Type;
+
 export const ProjectHubUpdateConfigInput = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.optional(Schema.Boolean),

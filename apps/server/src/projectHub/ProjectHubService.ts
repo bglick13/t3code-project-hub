@@ -68,6 +68,7 @@ import {
   type ThreadId,
   artifactLiveDataMode,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -206,6 +207,10 @@ export class ProjectHubService extends Context.Service<
       readonly maxWakesPerHour?: number | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
       readonly confirmMovedTo?: string | undefined;
+    }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
+    readonly disable: (input: {
+      readonly projectId: ProjectId;
+      readonly callerThreadId?: ThreadId | null | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly updateConfig: (input: {
       readonly projectId: ProjectId;
@@ -795,13 +800,195 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const DISABLE_COORDINATOR_QUIESCE_TIMEOUT_MS = 10_000;
+
+  const quiesceOnDisable = Effect.fn("ProjectHubService.quiesceOnDisable")(function* (
+    projectId: ProjectId,
+    coordinatorThreadId: ThreadId | null,
+    callerThreadId?: ThreadId | null,
+    snapshottedActiveRunId?: RunId | null,
+  ) {
+    yield* dreams.cancelActiveDream(projectId);
+    // Drain any pre-disable memory write whose SQLite commit already won before returning.
+    yield* memory.withWriteLock(() => Effect.void).pipe(Effect.ignore);
+    if (
+      coordinatorThreadId === null ||
+      Option.isNone(threadManagementOpt) ||
+      configService.isEnabledSync(projectId) ||
+      snapshottedActiveRunId === null
+    ) {
+      return;
+    }
+    const threadManagement = threadManagementOpt.value;
+    const interruptResult = yield* threadManagement
+      .interruptThread({
+        projectId,
+        commandId: CommandId.make(yield* nextUuid()),
+        threadId: coordinatorThreadId,
+        ...(snapshottedActiveRunId === undefined ? {} : { runId: snapshottedActiveRunId }),
+        reason: "Project Hub was turned off.",
+      })
+      .pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) {
+            return Effect.interrupt;
+          }
+          const squashed = Cause.squash(cause);
+          const tag =
+            typeof squashed === "object" && squashed !== null && "_tag" in squashed
+              ? (squashed as { readonly _tag?: unknown })._tag
+              : undefined;
+          if (
+            tag === "ThreadManagementThreadNotFoundError" ||
+            tag === "ThreadManagementThreadNotInterruptibleError" ||
+            tag === "ThreadManagementRunNotFoundError"
+          ) {
+            return Effect.succeed({ type: "no_active_run" as const });
+          }
+          return Effect.logWarning(
+            "ProjectHubService failed to interrupt in-flight Coordinator turn on disable",
+            {
+              projectId,
+              coordinatorThreadId,
+              cause: Cause.pretty(cause),
+            },
+          ).pipe(Effect.as({ type: "no_active_run" as const }));
+        }),
+      );
+    // Wait for the interrupted Coordinator turn to settle before reporting the Hub off, unless
+    // the Coordinator itself invoked disable from inside its own active turn.
+    if (interruptResult.type === "interrupt_requested" && callerThreadId !== coordinatorThreadId) {
+      const waited = yield* threadManagement
+        .waitForThread({
+          projectId,
+          threadId: coordinatorThreadId,
+          runId: interruptResult.run.id,
+          timeoutMs: DISABLE_COORDINATOR_QUIESCE_TIMEOUT_MS,
+        })
+        .pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) {
+              return Effect.interrupt;
+            }
+            return Effect.logWarning(
+              "ProjectHubService failed while waiting for Coordinator turn to stop on disable",
+              {
+                projectId,
+                coordinatorThreadId,
+                runId: interruptResult.run.id,
+                cause: Cause.pretty(cause),
+              },
+            ).pipe(Effect.as({ timedOut: true } as const));
+          }),
+        );
+      if (waited?.timedOut === true) {
+        return yield* new ProjectHubConflictError({
+          entity: "ProjectHubConfig",
+          id: projectId,
+          reason:
+            "Project Hub was turned off, but the Coordinator turn did not settle before timeout.",
+        });
+      }
+    }
+  });
+
+  /**
+   * Commits a disable transition and snapshots any active Coordinator run under the Coordinator's
+   * thread lock so Orchestrator queue promotion cannot slip in between checking `enabled` and
+   * committing a new run. Releases the thread lock before callers interrupt or await settlement.
+   */
+  const commitDisableAndSnapshotRun = Effect.fn("ProjectHubService.commitDisableAndSnapshotRun")(
+    function* (
+      projectId: ProjectId,
+      existingCoordinatorThreadId: ThreadId | null,
+      applyDisable: () => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>,
+    ) {
+      if (
+        existingCoordinatorThreadId === null ||
+        Option.isNone(threadManagementOpt) ||
+        !Object.hasOwn(threadManagementOpt.value, "withThreadLock") ||
+        !Object.hasOwn(threadManagementOpt.value, "getActiveRunId")
+      ) {
+        const next = yield* applyDisable();
+        return { next, activeRunId: undefined as RunId | null | undefined };
+      }
+      const threadManagement = threadManagementOpt.value;
+      return yield* threadManagement.withThreadLock(
+        existingCoordinatorThreadId,
+        Effect.gen(function* () {
+          const next = yield* applyDisable();
+          if (next.enabled || next.coordinatorThreadId !== existingCoordinatorThreadId) {
+            return { next, activeRunId: undefined as RunId | null | undefined };
+          }
+          const activeRunId = yield* threadManagement
+            .getActiveRunId({ projectId, threadId: existingCoordinatorThreadId })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.undefined,
+              ),
+            );
+          return { next, activeRunId };
+        }),
+      );
+    },
+  );
+
+  const nudgePendingWorkOnEnable = Effect.fn("ProjectHubService.nudgePendingWorkOnEnable")(
+    function* (
+      projectId: ProjectId,
+      coordinatorThreadId: ThreadId | null,
+      options: {
+        readonly nudgeInbox: boolean;
+        readonly nudgeDreams: boolean;
+        readonly resumeQueuedRuns: boolean;
+      },
+    ) {
+      if (options.nudgeInbox && coordinatorThreadId !== null) {
+        if ((yield* inbox.countPending(projectId)) > 0) {
+          yield* inbox.notifyEnqueued(projectId, 0);
+        }
+      }
+      if (
+        options.resumeQueuedRuns &&
+        coordinatorThreadId !== null &&
+        Option.isSome(threadManagementOpt)
+      ) {
+        yield* threadManagementOpt.value.resumeQueuedRunsForThread(coordinatorThreadId).pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(
+                  "ProjectHubService failed to resume queued Coordinator runs on enable",
+                  {
+                    projectId,
+                    coordinatorThreadId,
+                    cause: Cause.pretty(cause),
+                  },
+                ),
+          ),
+        );
+      }
+      if (options.nudgeDreams) {
+        const queuedProjects = yield* dreams
+          .listProjectsWithQueued()
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<ProjectId> => []));
+        if (queuedProjects.includes(projectId)) {
+          yield* configService.notifyChange({ projectId, area: "dreams" });
+        }
+      }
+    },
+  );
+
   const enable: ProjectHubService["Service"]["enable"] = Effect.fn("ProjectHubService.enable")(
     function* (input) {
       let launchedCoordinator = false;
+      let wasEnabled = false;
       const saved = yield* rotation.withProjectLock(
         input.projectId,
         Effect.gen(function* () {
           const existing = yield* configService.get(input.projectId);
+          wasEnabled = existing?.enabled ?? false;
           // Refuse before launching a Coordinator thread that the guarded upsert would orphan.
           yield* ProjectHubConfigService.assertHandoffReenableConfirmed({
             projectId: input.projectId,
@@ -880,12 +1067,44 @@ const make = Effect.gen(function* () {
       if (input.coordinatorModelSelection != null) {
         yield* applyCoordinatorModel(input.projectId);
       }
-      // Work queued while the Hub had no Coordinator, such as a held bootstrap handoff, waits for one.
-      if (launchedCoordinator && (yield* inbox.countPending(input.projectId)) > 0) {
-        yield* inbox.notifyEnqueued(input.projectId, 0);
-      }
+      // Wake pending inbox work and queued dreams immediately on re-enable (or when a new
+      // Coordinator is launched for held work), and always attempt queued-run resume so a retry
+      // on an already-enabled Hub rescues preserved queued runs after a transient resume failure.
+      yield* nudgePendingWorkOnEnable(input.projectId, saved.coordinatorThreadId, {
+        nudgeInbox: launchedCoordinator || !wasEnabled,
+        nudgeDreams: !wasEnabled,
+        resumeQueuedRuns: saved.enabled,
+      });
 
       return saved;
+    },
+  );
+
+  const disable: ProjectHubService["Service"]["disable"] = Effect.fn("ProjectHubService.disable")(
+    function* (input) {
+      return yield* rotation.withProjectLock(
+        input.projectId,
+        Effect.gen(function* () {
+          const existing = yield* configService.get(input.projectId);
+          const { next, activeRunId } = yield* commitDisableAndSnapshotRun(
+            input.projectId,
+            existing?.coordinatorThreadId ?? null,
+            () =>
+              configService.updateExisting({
+                projectId: input.projectId,
+                enabled: false,
+              }),
+          );
+          rotation.clearDeferredRotation(input.projectId);
+          yield* quiesceOnDisable(
+            input.projectId,
+            next.coordinatorThreadId,
+            input.callerThreadId,
+            activeRunId,
+          );
+          return next;
+        }),
+      );
     },
   );
 
@@ -899,6 +1118,7 @@ const make = Effect.gen(function* () {
         0,
       );
     }
+    let wasEnabled: boolean | null = null;
     const updated =
       input.coordinatorThreadId !== undefined ||
       input.enabled !== undefined ||
@@ -907,12 +1127,34 @@ const make = Effect.gen(function* () {
             input.projectId,
             Effect.gen(function* () {
               const existing = yield* configService.get(input.projectId);
-              const next = yield* configService.updateExisting(input);
+              wasEnabled = existing?.enabled ?? false;
+              const { next, activeRunId } =
+                input.enabled === false
+                  ? yield* commitDisableAndSnapshotRun(
+                      input.projectId,
+                      existing?.coordinatorThreadId ?? null,
+                      () => configService.updateExisting(input),
+                    )
+                  : {
+                      next: yield* configService.updateExisting(input),
+                      activeRunId: undefined as RunId | null | undefined,
+                    };
               if (input.coordinatorThreadId !== undefined) {
                 pendingLaunchedCoordinators.delete(input.projectId);
               }
-              if (existing !== null && existing.coordinatorThreadId !== next.coordinatorThreadId) {
+              if (
+                !next.enabled ||
+                (existing !== null && existing.coordinatorThreadId !== next.coordinatorThreadId)
+              ) {
                 rotation.clearDeferredRotation(input.projectId);
+              }
+              if (input.enabled === false && !next.enabled) {
+                yield* quiesceOnDisable(
+                  input.projectId,
+                  next.coordinatorThreadId,
+                  undefined,
+                  activeRunId,
+                );
               }
               return next;
             }),
@@ -936,6 +1178,13 @@ const make = Effect.gen(function* () {
       if (sessionState.session?.exitFallbackToDefault === true) {
         yield* applyCoordinatorModel(input.projectId);
       }
+    }
+    if (updated.enabled && (wasEnabled === false || input.enabled === true)) {
+      yield* nudgePendingWorkOnEnable(input.projectId, updated.coordinatorThreadId, {
+        nudgeInbox: wasEnabled === false,
+        nudgeDreams: wasEnabled === false,
+        resumeQueuedRuns: true,
+      });
     }
     return updated;
   });
@@ -2894,6 +3143,7 @@ const make = Effect.gen(function* () {
     isEnabled: configService.isEnabled,
     getConfig: configService.get,
     enable,
+    disable,
     updateConfig,
     syncCoordinatorModelFromComposer,
     acknowledgeUserVisit,
@@ -3208,6 +3458,7 @@ export const layerDisabled = Layer.succeed(
       return yield* Effect.succeed(null);
     }),
     enable: disabledFail,
+    disable: disabledFail,
     updateConfig: disabledFail,
     syncCoordinatorModelFromComposer: Effect.fn(
       "ProjectHubService.disabled.syncCoordinatorModelFromComposer",

@@ -2543,6 +2543,8 @@ export const layerWsRpc = (
           projectHub.watchSummaries.pipe(Stream.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubEnable]: (input) =>
           projectHub.enable(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubDisable]: (input) =>
+          projectHub.disable(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubUpdateConfig]: (input) =>
           projectHub.updateConfig(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubAcknowledgeVisit]: (input) =>

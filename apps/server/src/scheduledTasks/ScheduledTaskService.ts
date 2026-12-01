@@ -61,6 +61,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { forkParked } from "../serverActivation.ts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
 import {
@@ -459,12 +460,23 @@ const decodeRow = Effect.fnUntraced(
 
 export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(function* (
   now: DateTime.DateTime,
+  options?: { readonly pausedCoordinatorThreadIds?: ReadonlyArray<ThreadId> },
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const pausedCoordinatorThreadIds = options?.pausedCoordinatorThreadIds ?? [];
   const rows = yield* sql<ScheduledTaskRow>`
     SELECT * FROM scheduled_tasks
     WHERE enabled = 1 AND next_run_at IS NOT NULL
       AND next_run_at <= ${iso(now)} AND last_run_status <> 'running'
+      ${
+        pausedCoordinatorThreadIds.length === 0
+          ? sql``
+          : sql`AND (
+              thread_id IS NULL
+              OR COALESCE(json_extract(schedule_json, '$.type'), '') <> 'once'
+              OR thread_id NOT IN ${sql.in(pausedCoordinatorThreadIds)}
+            )`
+      }
     ORDER BY next_run_at ASC, task_id ASC
   `.pipe(NodeSqliteClient.readOnly);
   const tasks: ScheduledTask[] = [];
@@ -1113,80 +1125,6 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
-        // Waking the Coordinator of a disabled or handed-off Hub would run that Hub here again.
-        if (
-          active.threadId !== null &&
-          Option.isSome(projectHubFeeders) &&
-          (yield* projectHubFeeders.value.isDisabledHubCoordinator(ThreadId.make(active.threadId)))
-        ) {
-          if (webhook !== undefined) {
-            return yield* new WebhookDeliverySkipped({ reason: DISABLED_HUB_COORDINATOR_ERROR });
-          }
-          if (trigger !== "scheduled") {
-            return yield* taskError(DISABLED_HUB_COORDINATOR_ERROR, { taskId: active.id });
-          }
-          yield* rescheduleMissedRun(
-            active,
-            startedAt,
-            "Project Hub disabled",
-            DISABLED_HUB_COORDINATOR_ERROR,
-          );
-          return { task: active, threadId: null, dispatchFailed: false };
-        }
-        // A thread that stays busy would otherwise collect one copy of the
-        // prompt per interval. A failed read falls through to the normal send.
-        if (
-          trigger === "scheduled" &&
-          active.schedule.type !== "once" &&
-          active.threadId !== null
-        ) {
-          const occurrence = yield* queuedOccurrence(
-            active.id,
-            ThreadId.make(active.threadId),
-          ).pipe(Effect.orElseSucceed(() => null));
-          if (occurrence !== null) {
-            yield* rescheduleMissedRun(
-              active,
-              startedAt,
-              "previous occurrence still queued",
-              occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
-            );
-            return { task: active, threadId: null, dispatchFailed: false };
-          }
-        }
-        // Reject queued deliveries after pause, same-id recreation or trigger changes.
-        if (webhook !== undefined) {
-          const reason =
-            active.createdAt !== task.createdAt
-              ? "The task was replaced before this delivery ran."
-              : active.schedule.type !== "webhook"
-                ? "The task's trigger changed before this delivery ran."
-                : webhookPolicyBlock !== undefined
-                  ? webhookPolicyBlock
-                  : !active.enabled
-                    ? "The task was paused before this delivery ran."
-                    : null;
-          if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
-        }
-
-        if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
-        else
-          yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
-                // Recovery must distinguish this delivery from other windows waiting on the same task.
-                yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
-              }),
-            )
-            .pipe(
-              Effect.mapError((cause) =>
-                taskError("Could not start webhook run.", { taskId: task.id, cause }),
-              ),
-            );
-
-        yield* notifyChanged;
-
         const fireKey =
           webhook === undefined
             ? `${active.id}:${DateTime.toEpochMillis(startedAt)}:${trigger}`
@@ -1196,81 +1134,177 @@ export const layer = Layer.effect(
         const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
-        // A bound thread can move to another project (No project to a project) while
-        // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
-        const sendBound = (
-          threadId: ThreadId,
-          projectId: ProjectId,
-          retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
-          threadManagement
-            .sendToThread({
-              projectId,
-              commandId,
-              threadId,
-              messageId,
-              scheduledTaskId: active.id,
-              text: prompt,
-              attachments: [],
-              mode: "queue",
-              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
-              creationSource: active.creationSource,
-            })
-            .pipe(
-              Effect.catchTags({
-                ThreadManagementThreadNotFoundError: (error) =>
-                  retries === 0
-                    ? Effect.fail(error)
-                    : threadManagement.getThreadShell(threadId).pipe(
-                        Effect.orElseSucceed(() => null),
-                        Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
-                            ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
-                        ),
-                      ),
-              }),
+        // Inline dispatch body covered by the enclosing runTask span; runs under the Hub lifecycle
+        // lock so disable cannot commit between reading Hub state and dispatching to its Coordinator.
+        const dispatchAttempt = Effect.fnUntraced(function* (
+          hubDisableState: "enabled" | "disabled" | "handed_off",
+        ) {
+          // Waking the Coordinator of a disabled or handed-off Hub would run that Hub here again.
+          if (hubDisableState !== "enabled") {
+            if (webhook !== undefined) {
+              return yield* new WebhookDeliverySkipped({
+                reason: DISABLED_HUB_COORDINATOR_ERROR,
+              });
+            }
+            if (trigger !== "scheduled") {
+              return yield* taskError(DISABLED_HUB_COORDINATOR_ERROR, { taskId: active.id });
+            }
+            // Reversible disable preserves a due one-time occurrence so re-enabling can still run it;
+            // permanent handoff and recurring schedules advance via rescheduleMissedRun.
+            if (hubDisableState === "disabled" && active.schedule.type === "once") {
+              return { skipped: true as const, task: active };
+            }
+            yield* rescheduleMissedRun(
+              active,
+              startedAt,
+              hubDisableState === "handed_off" ? "Project Hub handed off" : "Project Hub disabled",
+              DISABLED_HUB_COORDINATOR_ERROR,
             );
+            return { skipped: true as const, task: active };
+          }
+          // A thread that stays busy would otherwise collect one copy of the
+          // prompt per interval. A failed read falls through to the normal send.
+          if (
+            trigger === "scheduled" &&
+            active.schedule.type !== "once" &&
+            active.threadId !== null
+          ) {
+            const occurrence = yield* queuedOccurrence(
+              active.id,
+              ThreadId.make(active.threadId),
+            ).pipe(Effect.orElseSucceed(() => null));
+            if (occurrence !== null) {
+              yield* rescheduleMissedRun(
+                active,
+                startedAt,
+                "previous occurrence still queued",
+                occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
+              );
+              return { skipped: true as const, task: active };
+            }
+          }
+          // Reject queued deliveries after pause, same-id recreation or trigger changes.
+          if (webhook !== undefined) {
+            const reason =
+              active.createdAt !== task.createdAt
+                ? "The task was replaced before this delivery ran."
+                : active.schedule.type !== "webhook"
+                  ? "The task's trigger changed before this delivery ran."
+                  : webhookPolicyBlock !== undefined
+                    ? webhookPolicyBlock
+                    : !active.enabled
+                      ? "The task was paused before this delivery ran."
+                      : null;
+            if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
+          }
 
-        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const result =
-          active.threadId === null
-            ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
-                  ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                  ),
-                ),
+          if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
+          else
+            yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  yield* markRunning(active.id, startedAtIso, webhook.deliveryId);
+                  // Recovery must distinguish this delivery from other windows waiting on the same task.
+                  yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'running' WHERE delivery_id = ${webhook.deliveryId}`;
+                }),
               )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.as(ThreadId.make(active.threadId)),
+              .pipe(
+                Effect.mapError((cause) =>
+                  taskError("Could not start webhook run.", { taskId: task.id, cause }),
                 ),
               );
+
+          yield* notifyChanged;
+
+          // A bound thread can move to another project (No project to a project) while
+          // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
+          const sendBound = (
+            threadId: ThreadId,
+            projectId: ProjectId,
+            retries: number,
+          ): ReturnType<typeof threadManagement.sendToThread> =>
+            threadManagement
+              .sendToThread({
+                projectId,
+                commandId,
+                threadId,
+                messageId,
+                scheduledTaskId: active.id,
+                text: prompt,
+                attachments: [],
+                mode: "queue",
+                ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+                createdBy: active.createdBy,
+                creationSource: active.creationSource,
+              })
+              .pipe(
+                Effect.catchTags({
+                  ThreadManagementThreadNotFoundError: (error) =>
+                    retries === 0
+                      ? Effect.fail(error)
+                      : threadManagement.getThreadShell(threadId).pipe(
+                          Effect.orElseSucceed(() => null),
+                          Effect.flatMap((shell) =>
+                            shell === null || shell.projectId === projectId
+                              ? Effect.fail(error)
+                              : sendBound(threadId, shell.projectId, retries - 1),
+                          ),
+                        ),
+                }),
+              );
+
+          // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+          const result =
+            active.threadId === null
+              ? yield* Effect.exit(
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                    Effect.flatMap((workspaceStrategy) =>
+                      threadLaunch.launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        runtimeMode: active.runtimeMode,
+                        interactionMode: active.interactionMode,
+                        workspaceStrategy,
+                        initialMessage: {
+                          messageId,
+                          scheduledTaskId: active.id,
+                          text: prompt,
+                          attachments: [],
+                        },
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                      }),
+                    ),
+                    Effect.map((launched) => launched.threadId),
+                    Effect.tap((threadId) =>
+                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    ),
+                  ),
+                )
+              : yield* Effect.exit(
+                  // The stored selection only seeds fresh threads. A bound run
+                  // follows the thread's current provider, so it passes none.
+                  sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                    Effect.as(ThreadId.make(active.threadId)),
+                  ),
+                );
+          return { skipped: false as const, result };
+        });
+
+        const dispatched =
+          active.threadId !== null && Option.isSome(projectHubFeeders)
+            ? yield* projectHubFeeders.value.withCoordinatorLifecycleGuard(
+                ThreadId.make(active.threadId),
+                dispatchAttempt,
+              )
+            : yield* dispatchAttempt("enabled");
+        if (dispatched.skipped) {
+          return { task: dispatched.task, threadId: null, dispatchFailed: false };
+        }
+        const { result } = dispatched;
 
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);
@@ -1450,9 +1484,24 @@ export const layer = Layer.effect(
         const nowMs = DateTime.toEpochMillis(now);
         if (yield* dueTasks.isIdle(nowMs)) return;
         const readVersion = yield* dueTasks.version;
+        const hubLifecycleVersionBefore = Option.isSome(projectHubFeeders)
+          ? projectHubFeeders.value.getCoordinatorLifecycleVersionSync()
+          : null;
+        const pausedCoordinatorThreadIds = Option.isSome(projectHubFeeders)
+          ? yield* projectHubFeeders.value.listPausedCoordinatorThreads()
+          : [];
         const [next] = yield* sql<{ next_run_at: string | null }>`
         SELECT MIN(next_run_at) AS next_run_at FROM scheduled_tasks
         WHERE enabled = 1 AND next_run_at IS NOT NULL AND last_run_status <> 'running'
+          ${
+            pausedCoordinatorThreadIds.length === 0
+              ? sql``
+              : sql`AND (
+                  thread_id IS NULL
+                  OR COALESCE(json_extract(schedule_json, '$.type'), '') <> 'once'
+                  OR thread_id NOT IN ${sql.in(pausedCoordinatorThreadIds)}
+                )`
+          }
       `.pipe(
           NodeSqliteClient.readOnly,
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
@@ -1464,12 +1513,16 @@ export const layer = Layer.effect(
             nextRunAt === null
               ? Option.some(Infinity)
               : DateTime.make(nextRunAt).pipe(Option.map(DateTime.toEpochMillis));
-          if (Option.isSome(nextDueAt) && nextDueAt.value > nowMs) {
+          const hubLifecycleUnchanged =
+            !Option.isSome(projectHubFeeders) ||
+            projectHubFeeders.value.getCoordinatorLifecycleVersionSync() ===
+              hubLifecycleVersionBefore;
+          if (Option.isSome(nextDueAt) && nextDueAt.value > nowMs && hubLifecycleUnchanged) {
             yield* dueTasks.record(readVersion, nextDueAt.value, nowMs);
           }
           return;
         }
-        const tasks = yield* listDueTasks(now).pipe(
+        const tasks = yield* listDueTasks(now, { pausedCoordinatorThreadIds }).pipe(
           Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
         );
         const due = tasks.flatMap((task) =>
@@ -1549,6 +1602,16 @@ export const layer = Layer.effect(
         Effect.logWarning("Could not reset interrupted schedule task runs", { cause }),
       ),
     );
+
+    // Re-enabling a reversibly disabled Hub invalidates the idle hint so preserved one-time tasks fire.
+    if (Option.isSome(projectHubFeeders)) {
+      yield* forkParked(
+        projectHubFeeders.value.coordinatorLifecycleChanges.pipe(
+          Stream.runForEach(() => dueTasks.invalidate),
+          Effect.ignoreCause,
+        ),
+      );
+    }
 
     yield* scheduler.register("scheduled-tasks", runDueTasks());
 

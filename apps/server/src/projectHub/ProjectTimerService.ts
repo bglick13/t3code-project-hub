@@ -944,13 +944,11 @@ const make = Effect.gen(function* () {
       // Re-enabling a Hub fires each overdue timer once: recurring timers advance from now rather
       // than replaying missed slots, and the inbox batches the events into one Coordinator wake.
       const dueRows = yield* db.sql<TimerRow>`
-      SELECT * FROM hub_timers
-      WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at <= ${currentIso}
-        AND NOT EXISTS (
-          SELECT 1 FROM hub_projects p
-          WHERE p.project_id = hub_timers.project_id AND p.enabled = 0
-        )
-      ORDER BY next_fire_at ASC
+      SELECT t.* FROM hub_timers t
+      INNER JOIN hub_projects p ON p.project_id = t.project_id
+      WHERE t.enabled = 1 AND t.next_fire_at IS NOT NULL AND t.next_fire_at <= ${currentIso}
+        AND p.enabled = 1 AND p.handoff_tombstone_json IS NULL
+      ORDER BY t.next_fire_at ASC
     `.pipe(
         Effect.mapError(
           (cause) => new ProjectHubStorageError({ operation: "timer.fireDue", cause }),
@@ -975,19 +973,33 @@ const make = Effect.gen(function* () {
           ? watchdogRunPeriodKey(timer.projectId, timer.nextFireAt ?? currentIso)
           : null;
 
-        // Advance the timer and (for dream/watchdog timers) persist a durable 'queued' run atomically.
-        yield* db.sql
+        // Atomically verify the Hub is still enabled and the exact due occurrence matches before
+        // advancing the timer or creating durable dream/watchdog runs.
+        const didFire = yield* db.sql
           .withTransaction(
             Effect.gen(function* () {
-              yield* db.sql`
-              UPDATE hub_timers
-              SET
-                enabled = ${stillEnabled ? 1 : 0},
-                last_fired_at = ${currentIso},
-                next_fire_at = ${nextAfterFire},
-                updated_at = ${currentIso}
-              WHERE id = ${timer.id}
-            `;
+              const updated = yield* db.sql<{ readonly id: string }>`
+                UPDATE hub_timers
+                SET
+                  enabled = ${stillEnabled ? 1 : 0},
+                  last_fired_at = ${currentIso},
+                  next_fire_at = ${nextAfterFire},
+                  updated_at = ${currentIso}
+                WHERE id = ${timer.id}
+                  AND project_id = ${timer.projectId}
+                  AND enabled = 1
+                  AND next_fire_at = ${timer.nextFireAt}
+                  AND EXISTS (
+                    SELECT 1 FROM hub_projects p
+                    WHERE p.project_id = hub_timers.project_id
+                      AND p.enabled = 1
+                      AND p.handoff_tombstone_json IS NULL
+                  )
+                RETURNING id
+              `;
+              if (updated.length === 0) {
+                return false;
+              }
               if (queuedDreamId !== null) {
                 yield* db.sql`
                 INSERT INTO hub_dream_runs (
@@ -1040,6 +1052,7 @@ const make = Effect.gen(function* () {
                 )
               `;
               }
+              return true;
             }),
           )
           .pipe(
@@ -1047,6 +1060,10 @@ const make = Effect.gen(function* () {
               (cause) => new ProjectHubStorageError({ operation: "timer.fireDue.update", cause }),
             ),
           );
+
+        if (!didFire) {
+          continue;
+        }
 
         if (timer.kind === "dream") {
           yield* configService.notifyChange({ projectId: timer.projectId, area: "dreams" });

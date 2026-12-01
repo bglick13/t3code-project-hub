@@ -25,7 +25,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
 
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -1348,8 +1347,6 @@ const make = Effect.gen(function* () {
   const rotationPort = yield* CoordinatorSessionRotationPort;
   const nextUuid = yield* makeUuidGenerator;
 
-  // Shared per-project lock serializes inbox drains, coordinator reassignment, and session rotations.
-  const projectLocks = new Map<ProjectId, Semaphore.Semaphore>();
   const deferredRotations = new Map<
     ProjectId,
     { readonly reason: string; readonly requestedAt: string }
@@ -1358,19 +1355,11 @@ const make = Effect.gen(function* () {
     (event: SweptProjectRotation) => Effect.Effect<void>
   >();
 
-  const getLock = (projectId: ProjectId): Semaphore.Semaphore => {
-    let lock = projectLocks.get(projectId);
-    if (lock === undefined) {
-      lock = Semaphore.makeUnsafe(1);
-      projectLocks.set(projectId, lock);
-    }
-    return lock;
-  };
-
+  // Delegate to ProjectHubConfigService so Hub lifecycle, rotations, drains, and scheduled tasks share one lock.
   const withProjectLock: ProjectCoordinatorRotationService["Service"]["withProjectLock"] = (
     projectId,
     effect,
-  ) => getLock(projectId).withPermits(1)(effect);
+  ) => configService.withProjectLock(projectId, effect);
 
   const appendCheckpointWithRetry = Effect.fn("ProjectCoordinatorRotationService.appendCheckpoint")(
     function* (input: {

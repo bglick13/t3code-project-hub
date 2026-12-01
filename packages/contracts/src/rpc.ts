@@ -35,6 +35,7 @@ import {
   ProjectHubBoardTaskActionInput,
   ProjectHubBoardUpdateTaskInput,
   ProjectHubConfig,
+  ProjectHubDisableInput,
   ProjectHubDreamListInput,
   ProjectHubDreamListResult,
   ProjectHubDreamRevertInput,
@@ -732,6 +733,7 @@ export const WS_METHODS = {
   projectHubSubscribe: "projectHub.subscribe",
   projectHubSummariesSubscribe: "projectHub.summariesSubscribe",
   projectHubEnable: "projectHub.enable",
+  projectHubDisable: "projectHub.disable",
   projectHubUpdateConfig: "projectHub.updateConfig",
   projectHubAcknowledgeVisit: "projectHub.acknowledgeVisit",
   projectHubWake: "projectHub.wake",
@@ -2556,6 +2558,12 @@ const WsProjectHubEnableRpc = Rpc.make(WS_METHODS.projectHubEnable, {
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubDisableRpc = Rpc.make(WS_METHODS.projectHubDisable, {
+  payload: ProjectHubDisableInput,
+  success: ProjectHubConfig,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubUpdateConfigRpc = Rpc.make(WS_METHODS.projectHubUpdateConfig, {
   payload: ProjectHubUpdateConfigInput,
   success: ProjectHubConfig,
@@ -3166,6 +3174,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubSubscribeRpc,
   WsProjectHubSummariesSubscribeRpc,
   WsProjectHubEnableRpc,
+  WsProjectHubDisableRpc,
   WsProjectHubUpdateConfigRpc,
   WsProjectHubAcknowledgeVisitRpc,
   WsProjectHubWakeRpc,

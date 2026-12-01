@@ -46,6 +46,7 @@ import {
   MoonIcon,
   PlayIcon,
   PlusIcon,
+  PowerIcon,
   RotateCcwIcon,
   Trash2Icon,
   XIcon,
@@ -68,6 +69,15 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -184,6 +194,9 @@ export function ProjectHubOverviewTab({
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
   );
+  const canDisableHub = useAtomValue(
+    serverEnvironment.projectHubDisable.permissionAtom(environmentId),
+  );
   const canAcknowledgeVisit = useAtomValue(
     serverEnvironment.projectHubAcknowledgeVisit.permissionAtom(environmentId),
   );
@@ -260,8 +273,13 @@ export function ProjectHubOverviewTab({
   const [timerTimeOfDay, setTimerTimeOfDay] = useState("09:00");
   const [timerCancelKey, setTimerCancelKey] = useState("");
   const [creatingTimer, setCreatingTimer] = useState(false);
+  const [confirmDisableOpen, setConfirmDisableOpen] = useState(false);
+  const [disablingHub, setDisablingHub] = useState(false);
 
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
+  const disableHub = useAtomCommand(serverEnvironment.projectHubDisable, {
+    reportFailure: false,
+  });
   const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
     reportFailure: false,
   });
@@ -448,6 +466,30 @@ export function ProjectHubOverviewTab({
       toastManager.add({
         type: "error",
         title: gt("Failed to update goal"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleConfirmDisableHub = async () => {
+    if (!canDisableHub || disablingHub) return;
+    setDisablingHub(true);
+    const result = await disableHub({
+      environmentId,
+      input: { projectId },
+    });
+    setDisablingHub(false);
+    if (result._tag === "Success") {
+      setConfirmDisableOpen(false);
+      toastManager.add({
+        type: "success",
+        title: gt("Project Hub turned off"),
+        description: gt("Your Memory, Board, and Artifacts remain preserved."),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to turn off Project Hub"),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -2230,7 +2272,76 @@ export function ProjectHubOverviewTab({
             )}
           </section>
         </div>
+
+        {canDisableHub ? (
+          <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-2">
+                <PowerIcon className="size-4 text-muted-foreground" />
+                <h2 className="text-sm font-semibold text-foreground">
+                  <T>Turn off Project Hub</T>
+                </h2>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Stop Coordinator wakes and scheduled timers for this project. All Memory, Board,
+                  Artifacts, and settings stay intact so you can turn it back on anytime.
+                </T>
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center">
+              <Button
+                size="sm"
+                variant="destructive-outline"
+                disabled={disablingHub}
+                onClick={() => setConfirmDisableOpen(true)}
+              >
+                <PowerIcon />
+                <T>Turn off Hub</T>
+              </Button>
+            </div>
+          </section>
+        ) : null}
       </div>
+
+      <AlertDialog
+        open={confirmDisableOpen}
+        onOpenChange={(open) => {
+          if (!open && !disablingHub) {
+            setConfirmDisableOpen(false);
+          }
+        }}
+      >
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <T>Turn off Project Hub?</T>
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              <T>
+                Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board,
+                and Artifact data stays intact so you can re-enable the Hub anytime.
+              </T>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose
+              render={
+                <Button variant="ghost" disabled={disablingHub}>
+                  <T>Cancel</T>
+                </Button>
+              }
+            />
+            <Button
+              variant="destructive"
+              disabled={disablingHub}
+              onClick={() => void handleConfirmDisableHub()}
+            >
+              {disablingHub ? <T>Turning off...</T> : <T>Turn off Hub</T>}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
     </ScrollArea>
   );
 }

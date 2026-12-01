@@ -24,6 +24,7 @@ import { parseGfmMarkdown } from "@t3tools/shared/markdownTaskList";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -1953,6 +1954,7 @@ export class ProjectDreamService extends Context.Service<
       projectId: ProjectId,
       overrideNowIso?: string | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectDreamRun>, ProjectHubStorageError>;
+    readonly cancelActiveDream: (projectId: ProjectId) => Effect.Effect<void>;
   }
 >()("t3/projectHub/ProjectDreamService") {}
 
@@ -2247,6 +2249,27 @@ const make = Effect.gen(function* () {
 
   // Single-flight per-project lock prevents overlapping dream runs or concurrent revert/dream races.
   const activeProjects = new Set<ProjectId>();
+  interface ActiveDreamCancellation {
+    readonly dreamRunId: string;
+    readonly cancelDeferred: Deferred.Deferred<void>;
+    cancelled: boolean;
+  }
+  const activeProjectDreams = new Map<ProjectId, ActiveDreamCancellation>();
+
+  const cancelActiveDream: ProjectDreamService["Service"]["cancelActiveDream"] = Effect.fn(
+    "ProjectDreamService.cancelActiveDream",
+  )(function* (projectId) {
+    const active = activeProjectDreams.get(projectId);
+    if (active !== undefined) {
+      active.cancelled = true;
+      yield* Deferred.succeed(active.cancelDeferred, undefined).pipe(Effect.ignore);
+    }
+  });
+
+  const isHubActive = (projectId: ProjectId) =>
+    configService
+      .get(projectId)
+      .pipe(Effect.map((cfg) => cfg !== null && cfg.enabled && cfg.handoffTombstone === null));
 
   const acquireProjectSlot = (
     projectId: ProjectId,
@@ -2271,16 +2294,20 @@ const make = Effect.gen(function* () {
       activeProjects.delete(projectId);
     }).pipe(
       Effect.andThen(
-        db.sql<{ readonly count: number }>`
-          SELECT COUNT(*) AS count FROM hub_dream_runs
-          WHERE project_id = ${projectId} AND status = 'queued'
-        `.pipe(
-          Effect.flatMap((rows) =>
-            Number(rows[0]?.count ?? 0) > 0
-              ? configService.notifyChange({ projectId, area: "dreams" })
-              : Effect.void,
-          ),
-          Effect.ignore,
+        Effect.suspend(() =>
+          configService.isEnabledSync(projectId)
+            ? db.sql<{ readonly count: number }>`
+                SELECT COUNT(*) AS count FROM hub_dream_runs
+                WHERE project_id = ${projectId} AND status = 'queued'
+              `.pipe(
+                Effect.flatMap((rows) =>
+                  Number(rows[0]?.count ?? 0) > 0
+                    ? configService.notifyChange({ projectId, area: "dreams" })
+                    : Effect.void,
+                ),
+                Effect.ignore,
+              )
+            : Effect.void,
         ),
       ),
     );
@@ -2645,148 +2672,123 @@ const make = Effect.gen(function* () {
       readonly nowIso?: string | undefined;
       readonly existingQueuedRunId?: string | undefined;
     }) {
-      const config = yield* configService.get(input.projectId);
-      if (config === null || !config.enabled) {
-        if (input.existingQueuedRunId !== undefined) {
-          const failedAt = input.nowIso ?? (yield* nowIso);
-          yield* db.sql`
-            UPDATE hub_dream_runs
-            SET
-              status = 'failed',
-              summary = '',
-              error_message = 'Project Hub is not enabled.',
-              completed_at = ${failedAt}
-            WHERE id = ${input.existingQueuedRunId} AND status = 'queued'
-          `.pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "dream.failQueued", cause }),
-            ),
-          );
-          yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
-        }
-        return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
-      }
-
       const dreamRunId = input.existingQueuedRunId ?? (yield* nextUuid());
       // Capture watermark BEFORE gathering inputs so concurrent activity during generation is never skipped.
       const watermarkAt = input.nowIso ?? (yield* nowIso);
       const startedAt = watermarkAt;
-      const modelSelection =
-        config.dreamConfig.modelSelection ?? config.coordinatorModelSelection ?? null;
-
-      if (input.existingQueuedRunId !== undefined) {
-        const claimed = yield* db.sql<{ readonly id: string }>`
-          UPDATE hub_dream_runs
-          SET
-            status = 'running',
-            model_selection_json = ${modelSelection === null ? null : encodeJson(modelSelection)},
-            summary = '',
-            changed_paths_json = '[]',
-            revisions_json = '[]',
-            error_message = NULL,
-            started_at = ${startedAt},
-            completed_at = NULL,
-            reverted_at = NULL
-          WHERE id = ${dreamRunId} AND status = 'queued'
-          RETURNING id
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "dream.claimQueued", cause }),
-          ),
-        );
-        if (claimed.length === 0) {
-          return yield* new ProjectHubConflictError({
-            entity: "ProjectDreamRun",
-            id: dreamRunId,
-            reason: "Queued dream run was already claimed.",
-          });
-        }
-      } else {
-        yield* db.sql`
-          INSERT INTO hub_dream_runs (
-            id,
-            project_id,
-            trigger,
-            status,
-            model_selection_json,
-            summary,
-            changed_paths_json,
-            revisions_json,
-            error_message,
-            started_at,
-            completed_at,
-            reverted_at
-          ) VALUES (
-            ${dreamRunId},
-            ${input.projectId},
-            ${input.trigger},
-            'running',
-            ${modelSelection === null ? null : encodeJson(modelSelection)},
-            '',
-            '[]',
-            '[]',
-            NULL,
-            ${startedAt},
-            NULL,
-            NULL
-          )
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "dream.insertRunning", cause }),
-          ),
-        );
-      }
-      yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
+      const cancelDeferred = yield* Deferred.make<void>();
+      const activeCancellation: ActiveDreamCancellation = {
+        dreamRunId,
+        cancelDeferred,
+        cancelled: false,
+      };
 
       const appliedRevisions: ProjectDreamRunRevision[] = [];
       let preDreamCodeDrift: ReadonlyArray<ProjectDreamCodeDriftFinding> = [];
+      let modelSelection: ModelSelection | null = null;
+      let claimedRow = false;
       let finalized = false;
+
+      const rollbackAndReconcile = Effect.fn("ProjectDreamService.rollbackAndReconcile")(
+        function* () {
+          // Read the persisted revisions committed inside the memory write transaction so even a
+          // post-commit fs.rename failure is included in rollback without any tracking gap.
+          const persistedRevisions = yield* db.sql<{ readonly revisions_json: string }>`
+            SELECT revisions_json FROM hub_dream_runs
+            WHERE id = ${dreamRunId}
+            LIMIT 1
+          `.pipe(
+            Effect.map((rows) => {
+              if (rows[0] === undefined) {
+                return appliedRevisions;
+              }
+              const parsed = parseDreamRevisions(rows[0].revisions_json);
+              if (parsed.invalidReasons.length > 0) {
+                return appliedRevisions;
+              }
+              const canonical: Array<ProjectDreamRunRevision> = [];
+              for (const entry of parsed.entries) {
+                if (entry.kind === "canonical") {
+                  canonical.push(entry.revision);
+                }
+              }
+              return canonical;
+            }),
+            Effect.orElseSucceed(() => appliedRevisions),
+          );
+          const remainingRevisions = yield* rollbackPartialDreamWrites(
+            input.projectId,
+            dreamRunId,
+            persistedRevisions,
+          );
+          yield* memoryService.reconcileProjectDisk(input.projectId).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                "ProjectDreamService failed to reconcile disk after dream rollback",
+                {
+                  projectId: input.projectId,
+                  dreamRunId,
+                  error: error.message,
+                },
+              ),
+            ),
+          );
+          return remainingRevisions;
+        },
+      );
+
+      const abortForDisabled = () =>
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            const remainingRevisions = yield* rollbackAndReconcile();
+            if (input.existingQueuedRunId !== undefined && remainingRevisions.length === 0) {
+              yield* db.sql`
+                UPDATE hub_dream_runs
+                SET
+                  status = 'queued',
+                  summary = ${input.reason ?? ""},
+                  changed_paths_json = '[]',
+                  revisions_json = '[]',
+                  error_message = NULL,
+                  completed_at = NULL,
+                  reverted_at = NULL
+                WHERE id = ${dreamRunId} AND status = 'running'
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "dream.requeueDisabled", cause }),
+                ),
+              );
+            } else {
+              const abortedAt = input.nowIso ?? (yield* nowIso);
+              const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
+              yield* db.sql`
+                UPDATE hub_dream_runs
+                SET
+                  status = 'failed',
+                  summary = '',
+                  changed_paths_json = ${encodeJson(remainingPaths)},
+                  revisions_json = ${encodeJson(remainingRevisions)},
+                  error_message = 'Cancelled because Project Hub was turned off.',
+                  completed_at = ${abortedAt}
+                WHERE id = ${dreamRunId}
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "dream.cancelDisabled", cause }),
+                ),
+              );
+            }
+            finalized = true;
+            yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
+            return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+          }),
+        );
 
       const persistFailure = (errorMessage: string) =>
         Effect.uninterruptible(
           Effect.gen(function* () {
-            // Read the persisted revisions committed inside the memory write transaction so even a
-            // post-commit fs.rename failure is included in rollback without any tracking gap.
-            const persistedRevisions = yield* db.sql<{ readonly revisions_json: string }>`
-              SELECT revisions_json FROM hub_dream_runs
-              WHERE id = ${dreamRunId}
-              LIMIT 1
-            `.pipe(
-              Effect.map((rows) => {
-                if (rows[0] === undefined) {
-                  return appliedRevisions;
-                }
-                const parsed = parseDreamRevisions(rows[0].revisions_json);
-                if (parsed.invalidReasons.length > 0) {
-                  return appliedRevisions;
-                }
-                const canonical: Array<ProjectDreamRunRevision> = [];
-                for (const entry of parsed.entries) {
-                  if (entry.kind === "canonical") {
-                    canonical.push(entry.revision);
-                  }
-                }
-                return canonical;
-              }),
-              Effect.orElseSucceed(() => appliedRevisions),
-            );
-            const remainingRevisions = yield* rollbackPartialDreamWrites(
-              input.projectId,
-              dreamRunId,
-              persistedRevisions,
-            );
-            yield* memoryService.reconcileProjectDisk(input.projectId).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning(
-                  "ProjectDreamService failed to reconcile disk after dream rollback",
-                  {
-                    projectId: input.projectId,
-                    dreamRunId,
-                    error: error.message,
-                  },
-                ),
-              ),
-            );
+            const remainingRevisions = yield* rollbackAndReconcile();
             const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
             const failedAt = input.nowIso ?? (yield* nowIso);
             const sanitizedErrorMessage = truncateErrorMessage(errorMessage);
@@ -2835,628 +2837,850 @@ const make = Effect.gen(function* () {
           }),
         );
 
-      return yield* Effect.gen(function* () {
-        const lastDreamAt = config.dreamConfig.lastDreamAt;
-        const [memoryMetas, allCompletedTasks, allArtifacts, workspaceRoot] = yield* Effect.all([
-          memoryService.list(input.projectId),
-          boardService.listTasks(input.projectId, { status: "completed" }),
-          artifactService.list(input.projectId),
-          resolveProjectWorkspaceRoot(input.projectId),
-        ]);
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          // Register run-scoped cancellation and claim the SQL row uninterruptibly so worker
+          // interruption can never leave a claimed row stuck in `running` without cleanup.
+          activeProjectDreams.set(input.projectId, activeCancellation);
 
-        const beforeStateByPath = new Map<
-          string,
-          {
-            readonly revision: number;
-            readonly revisionId: string | null;
-            readonly sha256: string;
-            readonly summary: string;
-            readonly pinned: boolean;
-          }
-        >();
-        const currentMemoryFiles: ProjectMemoryFile[] = [];
-        for (const meta of memoryMetas) {
-          const revisionId = yield* resolveAuthoritativeBeforeRevisionId(input.projectId, meta);
-          beforeStateByPath.set(meta.relPath, {
-            revision: meta.revision,
-            revisionId,
-            sha256: meta.sha256,
-            summary: meta.summary,
-            pinned: meta.pinned,
-          });
-          const file = yield* memoryService
-            .read(input.projectId, meta.relPath)
-            .pipe(Effect.orElseSucceed(() => null));
-          if (file !== null) {
-            currentMemoryFiles.push(file);
-          }
-        }
-
-        preDreamCodeDrift = yield* detectCodeDriftSafe(workspaceRoot, currentMemoryFiles);
-
-        const episodicMemoryFiles = currentMemoryFiles
-          .filter(
-            (file) =>
-              file.relPath.startsWith("episodic/") &&
-              !file.relPath.startsWith("episodic/weekly/") &&
-              file.updatedAt <= watermarkAt &&
-              (lastDreamAt === null || file.updatedAt > lastDreamAt),
-          )
-          .slice(0, MAX_EPISODIC_FILES);
-
-        const completedTasks = allCompletedTasks.filter(
-          (task) =>
-            task.completedAt !== null &&
-            task.completedAt <= watermarkAt &&
-            (lastDreamAt === null || task.completedAt > lastDreamAt),
-        );
-
-        const recentArtifactMetas = allArtifacts
-          .filter(
-            (artifact) =>
-              artifact.updatedAt <= watermarkAt &&
-              (lastDreamAt === null || artifact.updatedAt > lastDreamAt),
-          )
-          .slice(0, MAX_RECENT_ARTIFACTS);
-
-        const recentArtifacts: Array<{
-          readonly meta: ProjectArtifactMeta;
-          readonly contentPreview: string;
-        }> = [];
-        for (const meta of recentArtifactMetas) {
-          const readResult = yield* artifactService
-            .read(input.projectId, meta.id)
-            .pipe(Effect.orElseSucceed(() => null));
-          recentArtifacts.push({
-            meta,
-            contentPreview: (readResult?.content ?? meta.summary).slice(
-              0,
-              MAX_ARTIFACT_PREVIEW_CHARS,
-            ),
-          });
-        }
-
-        const dreamInput: ProjectDreamInput = {
-          projectId: input.projectId,
-          dreamRunId,
-          trigger: input.trigger,
-          goal: config.goal,
-          modelSelection,
-          lastDreamAt,
-          memoryIndexBudgetChars: MEMORY_INDEX_BUDGET_CHARS,
-          currentMemoryFiles,
-          episodicMemoryFiles,
-          completedTasks,
-          recentArtifacts,
-          ...(preDreamCodeDrift.length > 0 ? { codeDriftFindings: preDreamCodeDrift } : {}),
-          ...(input.reason === undefined ? {} : { reason: input.reason }),
-        };
-        // The same plan the executor's prompt is built from: what the model saw whole.
-        const promptPlan = planDreamPrompt(dreamInput);
-        const executionResult = yield* executor.consolidate(dreamInput).pipe(
-          Effect.map((output) => ({ ok: true as const, output })),
-          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-        );
-
-        if (!executionResult.ok) {
-          return yield* persistFailure(formatDreamErrorMessage(executionResult.error));
-        }
-
-        // Validate and canonicalize every path before mutating any file; protect INSTRUCTIONS.md case-insensitively.
-        const existingPathByFolded = new Map(
-          memoryMetas.map((meta) => [
-            ProjectMemoryService.foldMemoryRelPath(meta.relPath),
-            meta.relPath,
-          ]),
-        );
-        const dedupedUpdates = new Map<
-          string,
-          { readonly relPath: string; readonly update: ProjectDreamMemoryUpdate }
-        >();
-        // An existing file the model did not see whole can't be rewritten without losing what it
-        // never read, and an oversized MEMORY.md is not shown at all.
-        const fullyShownFolded = new Set(
-          [...promptPlan.fullyShownRelPaths].map(ProjectMemoryService.foldMemoryRelPath),
-        );
-        for (const update of executionResult.output.updates) {
-          const checked = yield* canonicalizeDreamRelPath(update.relPath).pipe(
-            Effect.map((ok) => ({ ok: true as const, value: ok })),
-            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-          );
-          if (!checked.ok) {
-            return yield* persistFailure(formatDreamErrorMessage(checked.error));
-          }
+          const config = yield* configService.get(input.projectId);
           if (
-            checked.value.kind === "blocked_instructions" ||
-            checked.value.kind === "blocked_weekly_rollup"
+            activeCancellation.cancelled ||
+            config === null ||
+            !config.enabled ||
+            config.handoffTombstone !== null
           ) {
-            continue;
+            // Leave any queued dream untouched while the Hub is disabled so re-enabling resumes it.
+            return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
           }
-          const folded = ProjectMemoryService.foldMemoryRelPath(checked.value.relPath);
-          if (existingPathByFolded.has(folded) && !fullyShownFolded.has(folded)) {
-            yield* Effect.logWarning("Dream update to a partially shown memory file dropped", {
-              projectId: input.projectId,
-              relPath: checked.value.relPath,
-            });
-            continue;
-          }
-          const canonicalRelPath = existingPathByFolded.get(folded) ?? checked.value.relPath;
-          dedupedUpdates.set(folded, {
-            relPath: canonicalRelPath,
-            update,
-          });
-        }
 
-        const weeklyRollupUpdates = buildWeeklyEpisodicRollupUpdates({
-          currentMemoryFiles,
-          watermarkAt,
-        });
-        const plannedWeeklyFoldedPaths = new Set<string>();
-        for (const rollupUpdate of weeklyRollupUpdates) {
-          const folded = ProjectMemoryService.foldMemoryRelPath(rollupUpdate.relPath);
-          const canonicalRelPath = existingPathByFolded.get(folded) ?? rollupUpdate.relPath;
-          plannedWeeklyFoldedPaths.add(folded);
-          dedupedUpdates.set(folded, {
-            relPath: canonicalRelPath,
-            update: rollupUpdate,
-          });
-        }
+          modelSelection =
+            config.dreamConfig.modelSelection ?? config.coordinatorModelSelection ?? null;
 
-        const currentContentByPath = new Map(
-          currentMemoryFiles.map((file) => [file.relPath, file.content]),
-        );
-        const updatedContentByPath = new Map(currentContentByPath);
-        const changedPaths: string[] = [];
-        const weeklyRollupPaths: string[] = [];
-        let preservedOpenUserRequests = false;
-
-        for (const { relPath, update } of dedupedUpdates.values()) {
-          let finalContent = update.content;
-          if (relPath === "MEMORY.md") {
-            const previousMemory = currentContentByPath.get("MEMORY.md");
-            const previousOpenRequests = extractOpenUserRequestsBlock(previousMemory);
-            const protectedMemory = enforceMemoryIndexBudgetPreservingOpenRequests(
-              previousMemory,
-              update.content,
-              MEMORY_INDEX_BUDGET_CHARS,
+          if (input.existingQueuedRunId !== undefined) {
+            const claimed = yield* db.sql<{ readonly id: string }>`
+              UPDATE hub_dream_runs
+              SET
+                status = 'running',
+                model_selection_json = ${modelSelection === null ? null : encodeJson(modelSelection)},
+                summary = '',
+                changed_paths_json = '[]',
+                revisions_json = '[]',
+                error_message = NULL,
+                started_at = ${startedAt},
+                completed_at = NULL,
+                reverted_at = NULL
+              WHERE id = ${dreamRunId} AND status = 'queued'
+                AND EXISTS (
+                  SELECT 1 FROM hub_projects p
+                  WHERE p.project_id = hub_dream_runs.project_id
+                    AND p.enabled = 1
+                    AND p.handoff_tombstone_json IS NULL
+                )
+              RETURNING id
+            `.pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "dream.claimQueued", cause }),
+              ),
             );
-            finalContent = protectedMemory.content;
-            if (previousOpenRequests !== null && previousOpenRequests.body.length > 0) {
-              const finalOpenRequests = extractOpenUserRequestsBlock(finalContent);
-              if (!areAllPinnedLinesPreserved(previousOpenRequests, finalOpenRequests)) {
-                return yield* persistFailure(
-                  "memory.write: Failed to preserve pinned Open User Requests section in MEMORY.md",
+            if (claimed.length === 0) {
+              if (activeCancellation.cancelled || !(yield* isHubActive(input.projectId))) {
+                return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+              }
+              return yield* new ProjectHubConflictError({
+                entity: "ProjectDreamRun",
+                id: dreamRunId,
+                reason: "Queued dream run was already claimed.",
+              });
+            }
+          } else {
+            const inserted = yield* db.sql<{ readonly id: string }>`
+              INSERT INTO hub_dream_runs (
+                id,
+                project_id,
+                trigger,
+                status,
+                model_selection_json,
+                summary,
+                changed_paths_json,
+                revisions_json,
+                error_message,
+                started_at,
+                completed_at,
+                reverted_at
+              )
+              SELECT
+                ${dreamRunId},
+                ${input.projectId},
+                ${input.trigger},
+                'running',
+                ${modelSelection === null ? null : encodeJson(modelSelection)},
+                '',
+                '[]',
+                '[]',
+                NULL,
+                ${startedAt},
+                NULL,
+                NULL
+              WHERE EXISTS (
+                SELECT 1 FROM hub_projects p
+                WHERE p.project_id = ${input.projectId}
+                  AND p.enabled = 1
+                  AND p.handoff_tombstone_json IS NULL
+              )
+              RETURNING id
+            `.pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "dream.insertRunning", cause }),
+              ),
+            );
+            if (inserted.length === 0) {
+              return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+            }
+          }
+          claimedRow = true;
+
+          if (activeCancellation.cancelled) {
+            return yield* abortForDisabled();
+          }
+
+          return yield* restore(
+            Effect.gen(function* () {
+              yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
+
+              const lastDreamAt = config.dreamConfig.lastDreamAt;
+              const [memoryMetas, allCompletedTasks, allArtifacts, workspaceRoot] =
+                yield* Effect.all([
+                  memoryService.list(input.projectId),
+                  boardService.listTasks(input.projectId, { status: "completed" }),
+                  artifactService.list(input.projectId),
+                  resolveProjectWorkspaceRoot(input.projectId),
+                ]);
+
+              const beforeStateByPath = new Map<
+                string,
+                {
+                  readonly revision: number;
+                  readonly revisionId: string | null;
+                  readonly sha256: string;
+                  readonly summary: string;
+                  readonly pinned: boolean;
+                }
+              >();
+              const currentMemoryFiles: ProjectMemoryFile[] = [];
+              for (const meta of memoryMetas) {
+                const revisionId = yield* resolveAuthoritativeBeforeRevisionId(
+                  input.projectId,
+                  meta,
+                );
+                beforeStateByPath.set(meta.relPath, {
+                  revision: meta.revision,
+                  revisionId,
+                  sha256: meta.sha256,
+                  summary: meta.summary,
+                  pinned: meta.pinned,
+                });
+                const file = yield* memoryService
+                  .read(input.projectId, meta.relPath)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (file !== null) {
+                  currentMemoryFiles.push(file);
+                }
+              }
+
+              preDreamCodeDrift = yield* detectCodeDriftSafe(workspaceRoot, currentMemoryFiles);
+
+              const episodicMemoryFiles = currentMemoryFiles
+                .filter(
+                  (file) =>
+                    file.relPath.startsWith("episodic/") &&
+                    !file.relPath.startsWith("episodic/weekly/") &&
+                    file.updatedAt <= watermarkAt &&
+                    (lastDreamAt === null || file.updatedAt > lastDreamAt),
+                )
+                .slice(0, MAX_EPISODIC_FILES);
+
+              const completedTasks = allCompletedTasks.filter(
+                (task) =>
+                  task.completedAt !== null &&
+                  task.completedAt <= watermarkAt &&
+                  (lastDreamAt === null || task.completedAt > lastDreamAt),
+              );
+
+              const recentArtifactMetas = allArtifacts
+                .filter(
+                  (artifact) =>
+                    artifact.updatedAt <= watermarkAt &&
+                    (lastDreamAt === null || artifact.updatedAt > lastDreamAt),
+                )
+                .slice(0, MAX_RECENT_ARTIFACTS);
+
+              const recentArtifacts: Array<{
+                readonly meta: ProjectArtifactMeta;
+                readonly contentPreview: string;
+              }> = [];
+              for (const meta of recentArtifactMetas) {
+                const readResult = yield* artifactService
+                  .read(input.projectId, meta.id)
+                  .pipe(Effect.orElseSucceed(() => null));
+                recentArtifacts.push({
+                  meta,
+                  contentPreview: (readResult?.content ?? meta.summary).slice(
+                    0,
+                    MAX_ARTIFACT_PREVIEW_CHARS,
+                  ),
+                });
+              }
+
+              if (activeCancellation.cancelled || !(yield* isHubActive(input.projectId))) {
+                return yield* abortForDisabled();
+              }
+
+              const dreamInput: ProjectDreamInput = {
+                projectId: input.projectId,
+                dreamRunId,
+                trigger: input.trigger,
+                goal: config.goal,
+                modelSelection,
+                lastDreamAt,
+                memoryIndexBudgetChars: MEMORY_INDEX_BUDGET_CHARS,
+                currentMemoryFiles,
+                episodicMemoryFiles,
+                completedTasks,
+                recentArtifacts,
+                ...(preDreamCodeDrift.length > 0 ? { codeDriftFindings: preDreamCodeDrift } : {}),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+              };
+              // The same plan the executor's prompt is built from: what the model saw whole.
+              const promptPlan = planDreamPrompt(dreamInput);
+              const executionResult = yield* Effect.raceFirst(
+                executor.consolidate(dreamInput).pipe(
+                  Effect.map((output) => ({ kind: "ok" as const, output })),
+                  Effect.catch((error) => Effect.succeed({ kind: "error" as const, error })),
+                ),
+                Deferred.await(activeCancellation.cancelDeferred).pipe(
+                  Effect.as({ kind: "cancelled" as const }),
+                ),
+              );
+
+              if (
+                activeCancellation.cancelled ||
+                executionResult.kind === "cancelled" ||
+                !(yield* isHubActive(input.projectId))
+              ) {
+                return yield* abortForDisabled();
+              }
+              if (executionResult.kind === "error") {
+                return yield* persistFailure(formatDreamErrorMessage(executionResult.error));
+              }
+
+              // Validate and canonicalize every path before mutating any file; protect INSTRUCTIONS.md case-insensitively.
+              const existingPathByFolded = new Map(
+                memoryMetas.map((meta) => [
+                  ProjectMemoryService.foldMemoryRelPath(meta.relPath),
+                  meta.relPath,
+                ]),
+              );
+              const dedupedUpdates = new Map<
+                string,
+                { readonly relPath: string; readonly update: ProjectDreamMemoryUpdate }
+              >();
+              // An existing file the model did not see whole can't be rewritten without losing what it
+              // never read, and an oversized MEMORY.md is not shown at all.
+              const fullyShownFolded = new Set(
+                [...promptPlan.fullyShownRelPaths].map(ProjectMemoryService.foldMemoryRelPath),
+              );
+              for (const update of executionResult.output.updates) {
+                const checked = yield* canonicalizeDreamRelPath(update.relPath).pipe(
+                  Effect.map((ok) => ({ ok: true as const, value: ok })),
+                  Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+                );
+                if (!checked.ok) {
+                  return yield* persistFailure(formatDreamErrorMessage(checked.error));
+                }
+                if (
+                  checked.value.kind === "blocked_instructions" ||
+                  checked.value.kind === "blocked_weekly_rollup"
+                ) {
+                  continue;
+                }
+                const folded = ProjectMemoryService.foldMemoryRelPath(checked.value.relPath);
+                if (existingPathByFolded.has(folded) && !fullyShownFolded.has(folded)) {
+                  yield* Effect.logWarning(
+                    "Dream update to a partially shown memory file dropped",
+                    {
+                      projectId: input.projectId,
+                      relPath: checked.value.relPath,
+                    },
+                  );
+                  continue;
+                }
+                const canonicalRelPath = existingPathByFolded.get(folded) ?? checked.value.relPath;
+                dedupedUpdates.set(folded, {
+                  relPath: canonicalRelPath,
+                  update,
+                });
+              }
+
+              const weeklyRollupUpdates = buildWeeklyEpisodicRollupUpdates({
+                currentMemoryFiles,
+                watermarkAt,
+              });
+              const plannedWeeklyFoldedPaths = new Set<string>();
+              for (const rollupUpdate of weeklyRollupUpdates) {
+                const folded = ProjectMemoryService.foldMemoryRelPath(rollupUpdate.relPath);
+                const canonicalRelPath = existingPathByFolded.get(folded) ?? rollupUpdate.relPath;
+                plannedWeeklyFoldedPaths.add(folded);
+                dedupedUpdates.set(folded, {
+                  relPath: canonicalRelPath,
+                  update: rollupUpdate,
+                });
+              }
+
+              const currentContentByPath = new Map(
+                currentMemoryFiles.map((file) => [file.relPath, file.content]),
+              );
+              const updatedContentByPath = new Map(currentContentByPath);
+              const changedPaths: string[] = [];
+              const weeklyRollupPaths: string[] = [];
+              let preservedOpenUserRequests = false;
+
+              for (const { relPath, update } of dedupedUpdates.values()) {
+                let finalContent = update.content;
+                if (relPath === "MEMORY.md") {
+                  const previousMemory = currentContentByPath.get("MEMORY.md");
+                  const previousOpenRequests = extractOpenUserRequestsBlock(previousMemory);
+                  const protectedMemory = enforceMemoryIndexBudgetPreservingOpenRequests(
+                    previousMemory,
+                    update.content,
+                    MEMORY_INDEX_BUDGET_CHARS,
+                  );
+                  finalContent = protectedMemory.content;
+                  if (previousOpenRequests !== null && previousOpenRequests.body.length > 0) {
+                    const finalOpenRequests = extractOpenUserRequestsBlock(finalContent);
+                    if (!areAllPinnedLinesPreserved(previousOpenRequests, finalOpenRequests)) {
+                      return yield* persistFailure(
+                        "memory.write: Failed to preserve pinned Open User Requests section in MEMORY.md",
+                      );
+                    }
+                    preservedOpenUserRequests = true;
+                  } else if (protectedMemory.preserved) {
+                    preservedOpenUserRequests = true;
+                  }
+                }
+
+                // Every Open User Requests entry, in any matching section, must survive the write.
+                if (!keepsAllOpenUserRequests(currentContentByPath.get(relPath), finalContent)) {
+                  if (relPath === "MEMORY.md") {
+                    return yield* persistFailure(
+                      "memory.write: Failed to preserve pinned Open User Requests section in MEMORY.md",
+                    );
+                  }
+                  yield* Effect.logWarning("Dream update dropping Open User Requests rejected", {
+                    projectId: input.projectId,
+                    relPath,
+                  });
+                  continue;
+                }
+
+                if (currentContentByPath.get(relPath) === finalContent) {
+                  continue;
+                }
+
+                const beforeState = beforeStateByPath.get(relPath) ?? null;
+                const beforeRevision = beforeState?.revision ?? null;
+                const beforeRevisionId = beforeState?.revisionId ?? null;
+                const beforeSha256 = beforeState?.sha256 ?? null;
+                const expectedRevision = beforeRevision ?? 0;
+
+                if (activeCancellation.cancelled || !configService.isEnabledSync(input.projectId)) {
+                  return yield* abortForDisabled();
+                }
+
+                // Record partial dream progress inside the SAME SQLite transaction as the memory write so
+                // a crash, disable race, or post-commit rename error can never leave an untracked write.
+                let committedEntry: ProjectDreamRunRevision | null = null;
+                let disabledDuringWrite = false;
+                const writeOutcome = yield* Effect.uninterruptible(
+                  memoryService
+                    .write({
+                      projectId: input.projectId,
+                      relPath,
+                      content: finalContent,
+                      expectedRevision,
+                      ...(update.summary === undefined ? {} : { summary: update.summary }),
+                      ...(update.pinned === undefined ? {} : { pinned: update.pinned }),
+                      reason: update.reason ?? `Dream consolidation (${dreamRunId})`,
+                      actorKind: "dream",
+                      onInTransaction: Effect.fn("ProjectDreamService.recordPartialRevision")(
+                        function* (written, before) {
+                          if (activeCancellation.cancelled) {
+                            disabledDuringWrite = true;
+                            return yield* new ProjectHubStorageError({
+                              operation: "dream.recordPartialRevision",
+                              cause: new Error(
+                                `Dream run '${dreamRunId}' was cancelled because Project Hub '${input.projectId}' was turned off`,
+                              ),
+                            });
+                          }
+                          const nextEntry: ProjectDreamRunRevision = {
+                            relPath: written.relPath,
+                            revisionId: written.revisionId,
+                            beforeRevision,
+                            ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
+                            ...(beforeSha256 === null ? {} : { beforeSha256 }),
+                            ...(before === null
+                              ? {}
+                              : {
+                                  beforeSummary: before.summary,
+                                  beforePinned: Boolean(before.pinned),
+                                }),
+                            afterRevision: written.revision,
+                          };
+                          committedEntry = nextEntry;
+                          const nextChangedPaths = [...changedPaths, written.relPath];
+                          const nextRevisions = [...appliedRevisions, nextEntry];
+                          const updated = yield* db.sql<{ readonly id: string }>`
+                            UPDATE hub_dream_runs
+                            SET
+                              changed_paths_json = ${encodeJson(nextChangedPaths)},
+                              revisions_json = ${encodeJson(nextRevisions)}
+                            WHERE id = ${dreamRunId} AND status = 'running'
+                              AND EXISTS (
+                                SELECT 1 FROM hub_projects p
+                                WHERE p.project_id = hub_dream_runs.project_id
+                                  AND p.enabled = 1
+                                  AND p.handoff_tombstone_json IS NULL
+                              )
+                            RETURNING id
+                          `.pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new ProjectHubStorageError({
+                                  operation: "dream.recordPartialRevision",
+                                  cause,
+                                }),
+                            ),
+                          );
+                          if (updated.length === 0) {
+                            disabledDuringWrite =
+                              activeCancellation.cancelled ||
+                              !configService.isEnabledSync(input.projectId);
+                            return yield* new ProjectHubStorageError({
+                              operation: "dream.recordPartialRevision",
+                              cause: new Error(
+                                disabledDuringWrite
+                                  ? `Project Hub '${input.projectId}' was disabled during dream write`
+                                  : `Dream run '${dreamRunId}' is no longer running`,
+                              ),
+                            });
+                          }
+                        },
+                      ),
+                    })
+                    .pipe(
+                      Effect.map((written) => ({ ok: true as const, written })),
+                      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+                    ),
+                );
+
+                if (!writeOutcome.ok) {
+                  if (
+                    disabledDuringWrite ||
+                    activeCancellation.cancelled ||
+                    !(yield* isHubActive(input.projectId))
+                  ) {
+                    return yield* abortForDisabled();
+                  }
+                  return yield* persistFailure(formatDreamErrorMessage(writeOutcome.error));
+                }
+
+                const { written } = writeOutcome;
+                changedPaths.push(written.relPath);
+                updatedContentByPath.set(written.relPath, finalContent);
+                if (
+                  plannedWeeklyFoldedPaths.has(
+                    ProjectMemoryService.foldMemoryRelPath(written.relPath),
+                  )
+                ) {
+                  weeklyRollupPaths.push(written.relPath);
+                }
+                appliedRevisions.push(
+                  committedEntry ?? {
+                    relPath: written.relPath,
+                    revisionId: written.revisionId,
+                    beforeRevision,
+                    ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
+                    ...(beforeSha256 === null ? {} : { beforeSha256 }),
+                    ...(beforeState === null
+                      ? {}
+                      : {
+                          beforeSummary: beforeState.summary,
+                          beforePinned: beforeState.pinned,
+                        }),
+                    afterRevision: written.revision,
+                  },
                 );
               }
-              preservedOpenUserRequests = true;
-            } else if (protectedMemory.preserved) {
-              preservedOpenUserRequests = true;
-            }
-          }
 
-          // Every Open User Requests entry, in any matching section, must survive the write.
-          if (!keepsAllOpenUserRequests(currentContentByPath.get(relPath), finalContent)) {
-            if (relPath === "MEMORY.md") {
-              return yield* persistFailure(
-                "memory.write: Failed to preserve pinned Open User Requests section in MEMORY.md",
+              const postDreamMemoryFiles = Array.from(updatedContentByPath.entries()).map(
+                ([relPath, content]) => ({ relPath, content }),
               );
-            }
-            yield* Effect.logWarning("Dream update dropping Open User Requests rejected", {
-              projectId: input.projectId,
-              relPath,
-            });
-            continue;
-          }
+              const postDreamCodeDrift =
+                changedPaths.length > 0
+                  ? yield* detectCodeDriftSafe(workspaceRoot, postDreamMemoryFiles)
+                  : preDreamCodeDrift;
 
-          if (currentContentByPath.get(relPath) === finalContent) {
-            continue;
-          }
+              const completedAt = input.nowIso ?? (yield* nowIso);
+              const summaryParts: Array<string> = [
+                executionResult.output.summary.trim() || "Memory consolidation completed.",
+              ];
+              if (
+                weeklyRollupPaths.length > 0 &&
+                !summaryParts[0]!.toLowerCase().includes("rollup")
+              ) {
+                summaryParts.push(
+                  `Rolled up ${weeklyRollupPaths.length} weekly episodic log(s): ${weeklyRollupPaths.slice(0, 4).join(", ")}.`,
+                );
+              }
+              if (postDreamCodeDrift.length > 0) {
+                const driftPreview = postDreamCodeDrift
+                  .slice(0, 5)
+                  .map((finding) => finding.citedPath)
+                  .join(", ");
+                const driftExtra =
+                  postDreamCodeDrift.length > 5 ? ` (+${postDreamCodeDrift.length - 5} more)` : "";
+                if (!summaryParts[0]!.includes(postDreamCodeDrift[0]!.citedPath)) {
+                  summaryParts.push(
+                    `Code drift (${postDreamCodeDrift.length} stale path(s)): ${driftPreview}${driftExtra}.`,
+                  );
+                }
+              }
+              if (promptPlan.memoryIndexOverBudget) {
+                summaryParts.push(MEMORY_OVER_BUDGET_NOTICE);
+              }
+              let summary = summaryParts.join(" ");
+              const revisionIds = appliedRevisions.map((entry) => entry.revisionId);
 
-          const beforeState = beforeStateByPath.get(relPath) ?? null;
-          const beforeRevision = beforeState?.revision ?? null;
-          const beforeRevisionId = beforeState?.revisionId ?? null;
-          const beforeSha256 = beforeState?.sha256 ?? null;
-          const expectedRevision = beforeRevision ?? 0;
-
-          // Record partial dream progress inside the SAME SQLite transaction as the memory write so
-          // a crash or post-commit rename error can never leave an untracked revision.
-          let committedEntry: ProjectDreamRunRevision | null = null;
-          const writeOutcome = yield* Effect.uninterruptible(
-            memoryService
-              .write({
-                projectId: input.projectId,
-                relPath,
-                content: finalContent,
-                expectedRevision,
-                ...(update.summary === undefined ? {} : { summary: update.summary }),
-                ...(update.pinned === undefined ? {} : { pinned: update.pinned }),
-                reason: update.reason ?? `Dream consolidation (${dreamRunId})`,
-                actorKind: "dream",
-                onInTransaction: Effect.fn("ProjectDreamService.recordPartialRevision")(
-                  function* (written, before) {
-                    const nextEntry: ProjectDreamRunRevision = {
-                      relPath: written.relPath,
-                      revisionId: written.revisionId,
-                      beforeRevision,
-                      ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
-                      ...(beforeSha256 === null ? {} : { beforeSha256 }),
-                      ...(before === null
-                        ? {}
-                        : {
-                            beforeSummary: before.summary,
-                            beforePinned: Boolean(before.pinned),
-                          }),
-                      afterRevision: written.revision,
-                    };
-                    committedEntry = nextEntry;
-                    const nextChangedPaths = [...changedPaths, written.relPath];
-                    const nextRevisions = [...appliedRevisions, nextEntry];
-                    const updated = yield* db.sql<{ readonly id: string }>`
+              // Commit the Dream run completion record durably BEFORE emitting notices or Board
+              // proposals so a cancelled or failed Dream rollback leaves zero orphaned side effects.
+              // Serialize with memoryService.withWriteLock so disable quiescence never races completion.
+              const completedRows = yield* Effect.uninterruptible(
+                memoryService.withWriteLock(() =>
+                  Effect.gen(function* () {
+                    if (activeCancellation.cancelled) {
+                      return [] as ReadonlyArray<{ readonly id: string }>;
+                    }
+                    return yield* db.sql<{ readonly id: string }>`
                       UPDATE hub_dream_runs
                       SET
-                        changed_paths_json = ${encodeJson(nextChangedPaths)},
-                        revisions_json = ${encodeJson(nextRevisions)}
+                        status = 'completed',
+                        summary = ${summary},
+                        changed_paths_json = ${encodeJson(changedPaths)},
+                        revisions_json = ${encodeJson(appliedRevisions)},
+                        completed_at = ${completedAt}
                       WHERE id = ${dreamRunId} AND status = 'running'
+                        AND EXISTS (
+                          SELECT 1 FROM hub_projects p
+                          WHERE p.project_id = hub_dream_runs.project_id
+                            AND p.enabled = 1
+                            AND p.handoff_tombstone_json IS NULL
+                        )
                       RETURNING id
                     `.pipe(
                       Effect.mapError(
                         (cause) =>
-                          new ProjectHubStorageError({
-                            operation: "dream.recordPartialRevision",
-                            cause,
-                          }),
+                          new ProjectHubStorageError({ operation: "dream.markCompleted", cause }),
+                      ),
+                      Effect.tap((rows) =>
+                        Effect.sync(() => {
+                          if (rows.length > 0) {
+                            finalized = true;
+                          }
+                        }),
                       ),
                     );
-                    if (updated.length === 0) {
-                      return yield* new ProjectHubStorageError({
-                        operation: "dream.recordPartialRevision",
-                        cause: new Error(`Dream run '${dreamRunId}' is no longer running`),
-                      });
-                    }
-                  },
-                ),
-              })
-              .pipe(
-                Effect.map((written) => ({ ok: true as const, written })),
-                Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-              ),
-          );
-
-          if (!writeOutcome.ok) {
-            return yield* persistFailure(formatDreamErrorMessage(writeOutcome.error));
-          }
-
-          const { written } = writeOutcome;
-          changedPaths.push(written.relPath);
-          updatedContentByPath.set(written.relPath, finalContent);
-          if (
-            plannedWeeklyFoldedPaths.has(ProjectMemoryService.foldMemoryRelPath(written.relPath))
-          ) {
-            weeklyRollupPaths.push(written.relPath);
-          }
-          appliedRevisions.push(
-            committedEntry ?? {
-              relPath: written.relPath,
-              revisionId: written.revisionId,
-              beforeRevision,
-              ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
-              ...(beforeSha256 === null ? {} : { beforeSha256 }),
-              ...(beforeState === null
-                ? {}
-                : {
-                    beforeSummary: beforeState.summary,
-                    beforePinned: beforeState.pinned,
                   }),
-              afterRevision: written.revision,
-            },
-          );
-        }
+                ),
+              );
+              if (completedRows.length === 0) {
+                return yield* abortForDisabled();
+              }
 
-        const postDreamMemoryFiles = Array.from(updatedContentByPath.entries()).map(
-          ([relPath, content]) => ({ relPath, content }),
-        );
-        const postDreamCodeDrift =
-          changedPaths.length > 0
-            ? yield* detectCodeDriftSafe(workspaceRoot, postDreamMemoryFiles)
-            : preDreamCodeDrift;
+              if (promptPlan.memoryIndexOverBudget) {
+                // Once a day, even after the first notice is handled: it needs manual or agentic work.
+                yield* inboxService
+                  .enqueueIfUnseen({
+                    projectId: input.projectId,
+                    kind: "dream_completed",
+                    sourceType: "system",
+                    sourceId: dreamRunId,
+                    dedupeKey: `dream:memory-over-budget:${watermarkAt.slice(0, 10)}`,
+                    priority: 40,
+                    payload: { dreamRunId, notice: MEMORY_OVER_BUDGET_NOTICE },
+                  })
+                  .pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning(
+                        "ProjectDreamService failed to report an over-budget MEMORY.md",
+                        {
+                          projectId: input.projectId,
+                          error: error.message,
+                        },
+                      ),
+                    ),
+                  );
+              }
 
-        const completedAt = input.nowIso ?? (yield* nowIso);
-        const summaryParts: Array<string> = [
-          executionResult.output.summary.trim() || "Memory consolidation completed.",
-        ];
-        if (weeklyRollupPaths.length > 0 && !summaryParts[0]!.toLowerCase().includes("rollup")) {
-          summaryParts.push(
-            `Rolled up ${weeklyRollupPaths.length} weekly episodic log(s): ${weeklyRollupPaths.slice(0, 4).join(", ")}.`,
-          );
-        }
-        if (postDreamCodeDrift.length > 0) {
-          const driftPreview = postDreamCodeDrift
-            .slice(0, 5)
-            .map((finding) => finding.citedPath)
-            .join(", ");
-          const driftExtra =
-            postDreamCodeDrift.length > 5 ? ` (+${postDreamCodeDrift.length - 5} more)` : "";
-          if (!summaryParts[0]!.includes(postDreamCodeDrift[0]!.citedPath)) {
-            summaryParts.push(
-              `Code drift (${postDreamCodeDrift.length} stale path(s)): ${driftPreview}${driftExtra}.`,
-            );
-          }
-        }
-        if (promptPlan.memoryIndexOverBudget) {
-          summaryParts.push(MEMORY_OVER_BUDGET_NOTICE);
-          // Once a day, even after the first notice is handled: it needs manual or agentic work.
-          yield* inboxService
-            .enqueueIfUnseen({
-              projectId: input.projectId,
-              kind: "dream_completed",
-              sourceType: "system",
-              sourceId: dreamRunId,
-              dedupeKey: `dream:memory-over-budget:${watermarkAt.slice(0, 10)}`,
-              priority: 40,
-              payload: { dreamRunId, notice: MEMORY_OVER_BUDGET_NOTICE },
-            })
-            .pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("ProjectDreamService failed to report an over-budget MEMORY.md", {
-                  projectId: input.projectId,
-                  error: error.message,
-                }),
-              ),
-            );
-        }
-        let summary = summaryParts.join(" ");
-        const revisionIds = appliedRevisions.map((entry) => entry.revisionId);
+              // Advance lastDreamAt to the input-gather watermark atomically so concurrent config edits stick.
+              yield* configService.setDreamLastRunAt(input.projectId, watermarkAt);
 
-        // Commit the Dream run completion record durably BEFORE creating Board proposals so an
-        // interrupted or failed Dream run rollback can never leave orphaned suggestions behind.
-        yield* Effect.uninterruptible(
-          db.sql`
-            UPDATE hub_dream_runs
-            SET
-              status = 'completed',
-              summary = ${summary},
-              changed_paths_json = ${encodeJson(changedPaths)},
-              revisions_json = ${encodeJson(appliedRevisions)},
-              completed_at = ${completedAt}
-            WHERE id = ${dreamRunId}
-          `.pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "dream.markCompleted", cause }),
-            ),
-            Effect.tap(() =>
-              Effect.sync(() => {
-                finalized = true;
-              }),
-            ),
-          ),
-        );
-
-        // Advance lastDreamAt to the input-gather watermark atomically so concurrent config edits stick.
-        yield* configService.setDreamLastRunAt(input.projectId, watermarkAt);
-
-        // Create bounded, strictly deduplicated zero-nag proposed tasks in `waiting` status
-        // so workers never auto-claim them and Coordinator is never woken.
-        // Fail closed when listing existing Board tasks fails so dedupe is never bypassed.
-        const candidateProposals: Array<ProjectDreamProposedTask> = [
-          ...(executionResult.output.proposedTasks ?? []),
-        ];
-        if (postDreamCodeDrift.length > 0) {
-          const alreadyHasDriftProposal = candidateProposals.some((candidate) => {
-            const slug = normalizeProposedTaskSlug(candidate.title);
-            const hasDriftLabel = (candidate.labels ?? []).some(
-              (label) => label.trim().toLowerCase() === "code-drift",
-            );
-            return hasDriftLabel || slug.includes("stale") || slug.includes("drift");
-          });
-          if (!alreadyHasDriftProposal) {
-            const driftTask = buildCodeDriftProposedTask(postDreamCodeDrift);
-            if (driftTask !== null) {
-              candidateProposals.push(driftTask);
-            }
-          }
-        }
-
-        const createdProposedTasks: Array<ProjectBoardTask> = [];
-        if (candidateProposals.length > 0) {
-          const existingTasksOpt = yield* boardService.listTasks(input.projectId).pipe(
-            Effect.asSome,
-            Effect.catch((error) =>
-              Effect.logWarning(
-                "ProjectDreamService skipped proposed task creation because board task lookup failed",
-                {
-                  projectId: input.projectId,
-                  dreamRunId,
-                  error: error.message,
-                },
-              ).pipe(Effect.as(Option.none<ReadonlyArray<ProjectBoardTask>>())),
-            ),
-          );
-          if (Option.isSome(existingTasksOpt)) {
-            const blockedSlugs = new Set<string>();
-            for (const task of existingTasksOpt.value) {
-              const isOpen =
-                task.status === "waiting" ||
-                task.status === "ready" ||
-                task.status === "claimed" ||
-                task.status === "blocked";
-              const isDreamProposed = task.labels.includes(DREAM_PROPOSED_TASK_LABEL);
-              if (isOpen || isDreamProposed) {
-                const slug = normalizeProposedTaskSlug(task.title);
-                if (slug.length > 0) {
-                  blockedSlugs.add(slug);
+              // Create bounded, strictly deduplicated zero-nag proposed tasks in `waiting` status
+              // so workers never auto-claim them and Coordinator is never woken.
+              // Fail closed when listing existing Board tasks fails so dedupe is never bypassed.
+              const candidateProposals: Array<ProjectDreamProposedTask> = [
+                ...(executionResult.output.proposedTasks ?? []),
+              ];
+              if (postDreamCodeDrift.length > 0) {
+                const alreadyHasDriftProposal = candidateProposals.some((candidate) => {
+                  const slug = normalizeProposedTaskSlug(candidate.title);
+                  const hasDriftLabel = (candidate.labels ?? []).some(
+                    (label) => label.trim().toLowerCase() === "code-drift",
+                  );
+                  return hasDriftLabel || slug.includes("stale") || slug.includes("drift");
+                });
+                if (!alreadyHasDriftProposal) {
+                  const driftTask = buildCodeDriftProposedTask(postDreamCodeDrift);
+                  if (driftTask !== null) {
+                    candidateProposals.push(driftTask);
+                  }
                 }
               }
-            }
 
-            for (const proposal of candidateProposals) {
-              if (createdProposedTasks.length >= MAX_PROPOSED_TASKS_PER_RUN) break;
-              const title = proposal.title.trim().slice(0, MAX_PROPOSED_TASK_TITLE_CHARS);
-              const slug = normalizeProposedTaskSlug(title);
-              if (title.length === 0 || slug.length === 0 || blockedSlugs.has(slug)) {
-                continue;
-              }
-              blockedSlugs.add(slug);
-              const labels = Array.from(
-                new Set([
-                  DREAM_PROPOSED_TASK_LABEL,
-                  ...(proposal.labels ?? [])
-                    .map((label) => label.trim())
-                    .filter((label) => label.length > 0 && label.length <= 48),
-                ]),
-              ).slice(0, 6);
-              const description = (proposal.description ?? "")
-                .trim()
-                .slice(0, MAX_PROPOSED_TASK_DESCRIPTION_CHARS);
-
-              const created = yield* boardService
-                .createTask({
-                  projectId: input.projectId,
-                  title,
-                  description,
-                  priority: DREAM_PROPOSED_TASK_PRIORITY,
-                  labels,
-                  initialStatus: "waiting",
-                })
-                .pipe(
+              const createdProposedTasks: Array<ProjectBoardTask> = [];
+              if (candidateProposals.length > 0) {
+                const existingTasksOpt = yield* boardService.listTasks(input.projectId).pipe(
                   Effect.asSome,
                   Effect.catch((error) =>
-                    Effect.logWarning("ProjectDreamService skipped proposed task creation", {
-                      projectId: input.projectId,
-                      dreamRunId,
-                      title,
-                      error: error.message,
-                    }).pipe(Effect.as(Option.none<ProjectBoardTask>())),
+                    Effect.logWarning(
+                      "ProjectDreamService skipped proposed task creation because board task lookup failed",
+                      {
+                        projectId: input.projectId,
+                        dreamRunId,
+                        error: error.message,
+                      },
+                    ).pipe(Effect.as(Option.none<ReadonlyArray<ProjectBoardTask>>())),
                   ),
                 );
-              if (Option.isSome(created)) {
-                createdProposedTasks.push(created.value);
+                if (Option.isSome(existingTasksOpt)) {
+                  const blockedSlugs = new Set<string>();
+                  for (const task of existingTasksOpt.value) {
+                    const isOpen =
+                      task.status === "waiting" ||
+                      task.status === "ready" ||
+                      task.status === "claimed" ||
+                      task.status === "blocked";
+                    const isDreamProposed = task.labels.includes(DREAM_PROPOSED_TASK_LABEL);
+                    if (isOpen || isDreamProposed) {
+                      const slug = normalizeProposedTaskSlug(task.title);
+                      if (slug.length > 0) {
+                        blockedSlugs.add(slug);
+                      }
+                    }
+                  }
+
+                  for (const proposal of candidateProposals) {
+                    if (createdProposedTasks.length >= MAX_PROPOSED_TASKS_PER_RUN) break;
+                    const title = proposal.title.trim().slice(0, MAX_PROPOSED_TASK_TITLE_CHARS);
+                    const slug = normalizeProposedTaskSlug(title);
+                    if (title.length === 0 || slug.length === 0 || blockedSlugs.has(slug)) {
+                      continue;
+                    }
+                    blockedSlugs.add(slug);
+                    const labels = Array.from(
+                      new Set([
+                        DREAM_PROPOSED_TASK_LABEL,
+                        ...(proposal.labels ?? [])
+                          .map((label) => label.trim())
+                          .filter((label) => label.length > 0 && label.length <= 48),
+                      ]),
+                    ).slice(0, 6);
+                    const description = (proposal.description ?? "")
+                      .trim()
+                      .slice(0, MAX_PROPOSED_TASK_DESCRIPTION_CHARS);
+
+                    const created = yield* boardService
+                      .createTask({
+                        projectId: input.projectId,
+                        title,
+                        description,
+                        priority: DREAM_PROPOSED_TASK_PRIORITY,
+                        labels,
+                        initialStatus: "waiting",
+                      })
+                      .pipe(
+                        Effect.asSome,
+                        Effect.catch((error) =>
+                          Effect.logWarning("ProjectDreamService skipped proposed task creation", {
+                            projectId: input.projectId,
+                            dreamRunId,
+                            title,
+                            error: error.message,
+                          }).pipe(Effect.as(Option.none<ProjectBoardTask>())),
+                        ),
+                      );
+                    if (Option.isSome(created)) {
+                      createdProposedTasks.push(created.value);
+                    }
+                  }
+                }
               }
-            }
-          }
-        }
 
-        if (createdProposedTasks.length > 0) {
-          summaryParts.push(
-            `Proposed ${createdProposedTasks.length} follow-up task(s) (${createdProposedTasks.map((t) => `#${t.seq}`).join(", ")}).`,
-          );
-          summary = summaryParts.join(" ");
-          yield* db.sql`
-            UPDATE hub_dream_runs
-            SET summary = ${summary}
-            WHERE id = ${dreamRunId} AND status = 'completed'
-          `.pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                "ProjectDreamService failed to append proposed task summary to completed run",
-                {
-                  projectId: input.projectId,
+              if (createdProposedTasks.length > 0) {
+                summaryParts.push(
+                  `Proposed ${createdProposedTasks.length} follow-up task(s) (${createdProposedTasks.map((t) => `#${t.seq}`).join(", ")}).`,
+                );
+                summary = summaryParts.join(" ");
+                yield* db.sql`
+                  UPDATE hub_dream_runs
+                  SET summary = ${summary}
+                  WHERE id = ${dreamRunId} AND status = 'completed'
+                `.pipe(
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      "ProjectDreamService failed to append proposed task summary to completed run",
+                      {
+                        projectId: input.projectId,
+                        dreamRunId,
+                        error: String(error),
+                      },
+                    ),
+                  ),
+                );
+              }
+
+              // Emit a bounded `digest` Morning/Nightly Brief only when meaningful findings occurred.
+              // Quiet runs stay completely silent; Quiet Hours / DND suppression is enforced by ProjectOutboxService.
+              let briefOutboxMessageId: string | null = null;
+              const hasMeaningfulFindings =
+                changedPaths.length > 0 ||
+                postDreamCodeDrift.length > 0 ||
+                preDreamCodeDrift.length > 0 ||
+                weeklyRollupPaths.length > 0 ||
+                createdProposedTasks.length > 0;
+              if (hasMeaningfulFindings && Option.isSome(outboxServiceOpt)) {
+                const brief = formatDreamBriefOutbox({
+                  trigger: input.trigger,
+                  summary,
+                  changedPaths,
+                  weeklyRollupPaths,
+                  preDrift: preDreamCodeDrift,
+                  postDrift: postDreamCodeDrift,
+                  proposedTasks: createdProposedTasks,
+                });
+                const dayKey = completedAt.slice(0, 10);
+                const publishedOpt = yield* outboxServiceOpt.value
+                  .publish({
+                    projectId: input.projectId,
+                    level: "digest",
+                    title: brief.title,
+                    body: brief.body,
+                    dedupeKey: `dream:brief:${dayKey}`,
+                    dedupeWindowMinutes: DREAM_BRIEF_DEDUPE_WINDOW_MINUTES,
+                    coalescePending: true,
+                    coalesceBodyMaxChars: MAX_DREAM_BRIEF_BODY_CHARS,
+                    nowIso: completedAt,
+                  })
+                  .pipe(
+                    Effect.asSome,
+                    Effect.catch((error) =>
+                      Effect.logWarning(
+                        "ProjectDreamService failed to publish dream digest brief",
+                        {
+                          projectId: input.projectId,
+                          dreamRunId,
+                          error: error.message,
+                        },
+                      ).pipe(Effect.as(Option.none())),
+                    ),
+                  );
+                if (Option.isSome(publishedOpt) && publishedOpt.value.status !== "suppressed") {
+                  briefOutboxMessageId = publishedOpt.value.id;
+                }
+              }
+
+              const diagnostics: ProjectDreamRunDiagnostics = {
+                codeDriftCount: postDreamCodeDrift.length,
+                codeDriftPaths: postDreamCodeDrift.map((finding) => finding.citedPath),
+                weeklyRollupPaths,
+                proposedTaskCount: createdProposedTasks.length,
+                preservedOpenUserRequests,
+                briefOutboxMessageId,
+                error: null,
+              };
+
+              // Audit record only: does not wake the Coordinator, preventing an infinite wake loop.
+              yield* inboxService.recordAuditEvent({
+                projectId: input.projectId,
+                kind: "dream_completed",
+                sourceType: "system",
+                sourceId: dreamRunId,
+                dedupeKey: `dream:${dreamRunId}`,
+                priority: 90,
+                payload: {
                   dreamRunId,
-                  error: String(error),
+                  trigger: input.trigger,
+                  summary,
+                  changedPaths,
+                  revisionIds,
+                  diagnostics,
                 },
-              ),
-            ),
+              });
+
+              yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
+
+              return {
+                id: dreamRunId,
+                projectId: input.projectId,
+                trigger: input.trigger,
+                status: "completed",
+                modelSelection,
+                summary,
+                changedPaths,
+                revisionIds,
+                revisions: appliedRevisions,
+                errorMessage: null,
+                diagnostics,
+                startedAt,
+                completedAt,
+                revertedAt: null,
+              } satisfies ProjectDreamRun;
+            }),
           );
-        }
-
-        // Emit a bounded `digest` Morning/Nightly Brief only when meaningful findings occurred.
-        // Quiet runs stay completely silent; Quiet Hours / DND suppression is enforced by ProjectOutboxService.
-        let briefOutboxMessageId: string | null = null;
-        const hasMeaningfulFindings =
-          changedPaths.length > 0 ||
-          postDreamCodeDrift.length > 0 ||
-          preDreamCodeDrift.length > 0 ||
-          weeklyRollupPaths.length > 0 ||
-          createdProposedTasks.length > 0;
-        if (hasMeaningfulFindings && Option.isSome(outboxServiceOpt)) {
-          const brief = formatDreamBriefOutbox({
-            trigger: input.trigger,
-            summary,
-            changedPaths,
-            weeklyRollupPaths,
-            preDrift: preDreamCodeDrift,
-            postDrift: postDreamCodeDrift,
-            proposedTasks: createdProposedTasks,
-          });
-          const dayKey = completedAt.slice(0, 10);
-          const publishedOpt = yield* outboxServiceOpt.value
-            .publish({
-              projectId: input.projectId,
-              level: "digest",
-              title: brief.title,
-              body: brief.body,
-              dedupeKey: `dream:brief:${dayKey}`,
-              dedupeWindowMinutes: DREAM_BRIEF_DEDUPE_WINDOW_MINUTES,
-              coalescePending: true,
-              coalesceBodyMaxChars: MAX_DREAM_BRIEF_BODY_CHARS,
-              nowIso: completedAt,
-            })
-            .pipe(
-              Effect.asSome,
-              Effect.catch((error) =>
-                Effect.logWarning("ProjectDreamService failed to publish dream digest brief", {
-                  projectId: input.projectId,
-                  dreamRunId,
-                  error: error.message,
-                }).pipe(Effect.as(Option.none())),
-              ),
-            );
-          if (Option.isSome(publishedOpt) && publishedOpt.value.status !== "suppressed") {
-            briefOutboxMessageId = publishedOpt.value.id;
-          }
-        }
-
-        const diagnostics: ProjectDreamRunDiagnostics = {
-          codeDriftCount: postDreamCodeDrift.length,
-          codeDriftPaths: postDreamCodeDrift.map((finding) => finding.citedPath),
-          weeklyRollupPaths,
-          proposedTaskCount: createdProposedTasks.length,
-          preservedOpenUserRequests,
-          briefOutboxMessageId,
-          error: null,
-        };
-
-        // Audit record only: does not wake the Coordinator, preventing an infinite wake loop.
-        yield* inboxService.recordAuditEvent({
-          projectId: input.projectId,
-          kind: "dream_completed",
-          sourceType: "system",
-          sourceId: dreamRunId,
-          dedupeKey: `dream:${dreamRunId}`,
-          priority: 90,
-          payload: {
-            dreamRunId,
-            trigger: input.trigger,
-            summary,
-            changedPaths,
-            revisionIds,
-            diagnostics,
-          },
-        });
-
-        yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
-
-        return {
-          id: dreamRunId,
-          projectId: input.projectId,
-          trigger: input.trigger,
-          status: "completed",
-          modelSelection,
-          summary,
-          changedPaths,
-          revisionIds,
-          revisions: appliedRevisions,
-          errorMessage: null,
-          diagnostics,
-          startedAt,
-          completedAt,
-          revertedAt: null,
-        } satisfies ProjectDreamRun;
-      }).pipe(
+        }),
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (activeProjectDreams.get(input.projectId) === activeCancellation) {
+              activeProjectDreams.delete(input.projectId);
+            }
+          }),
+        ),
         Effect.onExit((exit) => {
-          if (finalized || !Exit.isFailure(exit)) {
+          if (!claimedRow || finalized || !Exit.isFailure(exit)) {
             return Effect.void;
           }
-          return persistFailure(formatCauseMessage(exit.cause)).pipe(Effect.ignore);
+          if (activeCancellation.cancelled) {
+            return abortForDisabled().pipe(Effect.ignore);
+          }
+          return isHubActive(input.projectId).pipe(
+            Effect.orElseSucceed(() => true),
+            Effect.flatMap((active) =>
+              active
+                ? persistFailure(formatCauseMessage(exit.cause)).pipe(Effect.ignore)
+                : abortForDisabled().pipe(Effect.ignore),
+            ),
+          );
         }),
       );
     },
@@ -3466,7 +3690,7 @@ const make = Effect.gen(function* () {
     "ProjectDreamService.triggerDream",
   )(function* (input) {
     const config = yield* configService.get(input.projectId);
-    if (config === null || !config.enabled) {
+    if (config === null || !config.enabled || config.handoffTombstone !== null) {
       return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
     }
 
@@ -3480,9 +3704,12 @@ const make = Effect.gen(function* () {
   const listProjectsWithQueued: ProjectDreamService["Service"]["listProjectsWithQueued"] =
     Effect.fn("ProjectDreamService.listProjectsWithQueued")(function* () {
       const rows = yield* db.sql<{ readonly project_id: string }>`
-        SELECT DISTINCT project_id FROM hub_dream_runs
-        WHERE status = 'queued'
-        ORDER BY started_at ASC
+        SELECT DISTINCT r.project_id FROM hub_dream_runs r
+        INNER JOIN hub_projects p ON p.project_id = r.project_id
+        WHERE r.status = 'queued'
+          AND p.enabled = 1
+          AND p.handoff_tombstone_json IS NULL
+        ORDER BY r.started_at ASC
       `.pipe(
         Effect.mapError(
           (cause) =>
@@ -3499,20 +3726,22 @@ const make = Effect.gen(function* () {
     const completed: ProjectDreamRun[] = [];
     for (const row of rows) {
       const projectId = row.project_id as ProjectId;
+      const config = yield* configService.get(projectId);
+      if (config === null || !config.enabled || config.handoffTombstone !== null) {
+        // Keep queued dreams intact while the Hub is disabled; they resume immediately on re-enable.
+        continue;
+      }
       // Dreaming switched off after a timer fired: drop the queued scheduled run, keep manual ones.
-      if (row.trigger === "scheduled") {
-        const config = yield* configService.get(projectId);
-        if (config?.enabled === true && !config.dreamConfig.enabled) {
-          yield* db.sql`
-            DELETE FROM hub_dream_runs WHERE id = ${row.id} AND status = 'queued'
-          `.pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "dream.dropQueued", cause }),
-            ),
-          );
-          yield* configService.notifyChange({ projectId, area: "dreams" });
-          continue;
-        }
+      if (row.trigger === "scheduled" && !config.dreamConfig.enabled) {
+        yield* db.sql`
+          DELETE FROM hub_dream_runs WHERE id = ${row.id} AND status = 'queued'
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "dream.dropQueued", cause }),
+          ),
+        );
+        yield* configService.notifyChange({ projectId, area: "dreams" });
+        continue;
       }
       const acquired = yield* acquireProjectSlot(projectId, "queued").pipe(
         Effect.as(true),
@@ -3802,6 +4031,7 @@ const make = Effect.gen(function* () {
     listProjectsWithQueued,
     processQueuedDreams,
     processQueuedDreamsForProject,
+    cancelActiveDream,
   });
 });
 

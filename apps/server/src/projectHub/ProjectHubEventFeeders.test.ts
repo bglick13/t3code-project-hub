@@ -6,7 +6,13 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  CommandId,
+  MessageId,
   ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunId,
   ScheduledTaskId,
   ScheduledTaskUpsertInput,
@@ -16,19 +22,28 @@ import {
   type PullRequestComment,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -45,6 +60,7 @@ import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
+import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 
 const makeTestEnv = (
@@ -1047,6 +1063,7 @@ it.effect(
               isEnabledSync: () => true,
               findEnabledProjectByCoordinatorThreadSync: () => null,
               getMaxWakesPerHourSync: () => 50,
+              getLifecycleVersionSync: () => 0,
             }),
             Layer.mock(ProjectInboxService.ProjectInboxService)({
               enqueueIfUnseen: () => Effect.die(new Error("sqlite exploded")),
@@ -1106,6 +1123,11 @@ it.effect(
           return true;
         },
         isDisabledHubCoordinator: () => Effect.succeed(false),
+        getCoordinatorHubDisableState: () => Effect.succeed("enabled" as const),
+        listPausedCoordinatorThreads: () => Effect.succeed([]),
+        withCoordinatorLifecycleGuard: (_threadId, run) => run("enabled"),
+        getCoordinatorLifecycleVersionSync: () => 0,
+        coordinatorLifecycleChanges: Stream.empty,
         onPullRequestWatchTransition: () => Effect.die(new Error("pr watch defect")),
         onPullRequestEnded: () => Effect.die(new Error("pr end defect")),
         onThreadPullRequestsSynced: () => Effect.die(new Error("pr sync defect")),
@@ -1177,6 +1199,11 @@ it.effect(
           }),
         isEnabledFast: () => true,
         isDisabledHubCoordinator: () => Effect.succeed(false),
+        getCoordinatorHubDisableState: () => Effect.succeed("enabled" as const),
+        listPausedCoordinatorThreads: () => Effect.succeed([]),
+        withCoordinatorLifecycleGuard: (_threadId, run) => run("enabled"),
+        getCoordinatorLifecycleVersionSync: () => 0,
+        coordinatorLifecycleChanges: Stream.empty,
         onPullRequestWatchTransition: () => Effect.succeed({ enqueued: false, reason: "error" }),
         onPullRequestEnded: () => Effect.succeed({ enqueued: false, reason: "error" }),
         onThreadPullRequestsSynced: () => Effect.succeed([]),
@@ -3319,5 +3346,879 @@ it.effect(
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(env));
+    }),
+);
+
+it.effect(
+  "projectHub.disable stops wakes and timers without tombstone and preserves all data across re-enable",
+  () =>
+    Effect.gen(function* () {
+      const wokenPrompts: Array<string> = [];
+      const wokenQueue = yield* Queue.unbounded<string>();
+      const rootDir = yield* Effect.gen(function* () {
+        const path = yield* Path.Path;
+        return path.join(
+          NodeOS.tmpdir(),
+          `t3-project-hub-disable-roundtrip-${NodeCrypto.randomUUID()}`,
+        );
+      }).pipe(Effect.provide(NodeServices.layer));
+
+      const env = Layer.unwrap(
+        Effect.sync(() => {
+          const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+            wakeCoordinator: ({ prompt }) =>
+              Effect.gen(function* () {
+                wokenPrompts.push(prompt);
+                yield* Queue.offer(wokenQueue, prompt);
+                return { runId: RunId.make(`run-disable-${wokenPrompts.length}`) };
+              }),
+          });
+          return ProjectHubLayer.layerTest(rootDir, dispatcher);
+        }),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const feeders = yield* ProjectHubEventFeeders.ProjectHubEventFeeders;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+
+          // Disabling a project without a Hub fails with ProjectHubNotFoundError.
+          const missingError = yield* Effect.flip(
+            hub.disable({ projectId: ProjectId.make("proj-never-enabled") }),
+          );
+          expect(missingError._tag).toBe("ProjectHubNotFoundError");
+
+          const projectId = ProjectId.make("proj-disable-roundtrip");
+          const coordinatorThreadId = ThreadId.make("thread-coord-disable");
+          yield* hub.enable({
+            projectId,
+            goal: "Keep all Hub state across disable/re-enable",
+            createCoordinatorThread: false,
+            dreamConfig: { enabled: true },
+          });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 5_000,
+          });
+
+          // Seed Memory, Board channel/task/post, Artifact, and a scheduled Timer.
+          yield* hub.writeMemoryAsUser({
+            projectId,
+            relPath: "notes/architecture.md",
+            content: "# Architecture\nPreserve me across Hub disable.",
+            reason: "Seed memory before disable",
+          });
+          const customChannel = yield* hub.createChannel({
+            projectId,
+            name: "releases",
+            description: "Release coordination",
+          });
+          const task = yield* hub.createTask({
+            projectId,
+            channelName: customChannel.name,
+            title: "Verify clean turn-off",
+            description: "Ensure task survives disable and re-enable",
+          });
+          const post = yield* hub.createPost({
+            projectId,
+            channelId: customChannel.id,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "Ben",
+            kind: "note",
+            body: "Check preserved board history",
+          });
+          const publishedArtifact = yield* hub.publishArtifact({
+            projectId,
+            slug: "release-checklist",
+            title: "Release Checklist",
+            kind: "markdown",
+            content: "## Checklist\n- Preserve artifacts",
+            changeNote: "Initial version",
+          });
+          const scheduledTimer = yield* hub.createTimer({
+            projectId,
+            kind: "followup",
+            title: "Follow up on release",
+            promptHint: "Check release readiness",
+            schedule: { type: "once", runAt: "2020-01-01T00:01:00.000Z" },
+          });
+
+          // Settle any seed board/task wakes before testing disable isolation.
+          yield* TestClock.adjust("6 seconds");
+          yield* Effect.yieldNow;
+          yield* Queue.takeAll(wokenQueue);
+          const wakesBeforeDisable = wokenPrompts.length;
+
+          // Enqueue a coalesced event to arm a sleeping wake timer in ProjectHubRuntime, then disable before it fires.
+          yield* inbox.enqueue({
+            projectId,
+            kind: "manual_wake",
+            sourceType: "user",
+            priority: 40,
+            payload: { reason: "Armed before disable" },
+          });
+          yield* Effect.yieldNow;
+
+          const disabledConfig = yield* hub.disable({ projectId });
+          expect(disabledConfig.enabled).toBe(false);
+          expect(disabledConfig.handoffTombstone).toBeNull();
+          expect(disabledConfig.goal).toBe("Keep all Hub state across disable/re-enable");
+          expect(disabledConfig.coordinatorThreadId).toBe(coordinatorThreadId);
+          expect(config.isEnabledSync(projectId)).toBe(false);
+          expect(config.findEnabledProjectByCoordinatorThreadSync(coordinatorThreadId)).toBeNull();
+          expect(yield* config.isDisabledHubCoordinator(coordinatorThreadId)).toBe(true);
+          const disabledSummary = (yield* hub.listSummaries()).find(
+            (summary) => summary.projectId === projectId,
+          );
+          expect(disabledSummary?.enabled).toBe(false);
+          expect(disabledSummary?.handoffTombstone).toBeNull();
+
+          // While disabled: advancing past coalesce window, firing timers, sweeping, manual wake, and feeding PR events trigger zero wakes.
+          yield* TestClock.adjust("10 seconds");
+          yield* Effect.yieldNow;
+          yield* hub.wake({ projectId, reason: "Manual wake while disabled" });
+          yield* Effect.yieldNow;
+          const disabledSweep = yield* runtime.sweepOnce("2020-01-01T00:05:00.000Z");
+          expect(disabledSweep.firedTimers).toBe(0);
+          expect(disabledSweep.triggeredDreams).toBe(0);
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(false);
+          const feederWhileDisabled = yield* feeders.onPullRequestWatchTransition({
+            projectId,
+            threadId: ThreadId.make("thread-worker-disabled"),
+            link: SAMPLE_LINK,
+            detail: SAMPLE_DETAIL,
+            changes: [{ kind: "checks-failed", failed: [failedCheck("ci")] }],
+            nextWatch: {
+              headSha: "deadbeef1234",
+              remarksThrough: "2026-11-30T12:00:00.000Z",
+              remarkIds: [],
+            },
+          });
+          expect(feederWhileDisabled.enqueued).toBe(false);
+          expect(feederWhileDisabled.reason).toBe("not_enabled");
+          expect(wokenPrompts).toHaveLength(wakesBeforeDisable);
+          expect(wokenPrompts.some((p) => p.includes("Armed before disable"))).toBe(false);
+          expect(wokenPrompts.some((p) => p.includes("Manual wake while disabled"))).toBe(false);
+
+          // Re-enable without confirmMovedTo (no handoff tombstone) and verify all data & config are intact.
+          const reenabledConfig = yield* hub.enable({
+            projectId,
+            createCoordinatorThread: false,
+          });
+          expect(reenabledConfig.enabled).toBe(true);
+          expect(reenabledConfig.handoffTombstone).toBeNull();
+          expect(reenabledConfig.goal).toBe("Keep all Hub state across disable/re-enable");
+          expect(reenabledConfig.coordinatorThreadId).toBe(coordinatorThreadId);
+          expect(reenabledConfig.dreamConfig.enabled).toBe(true);
+          expect(config.isEnabledSync(projectId)).toBe(true);
+          expect(config.findEnabledProjectByCoordinatorThreadSync(coordinatorThreadId)).toBe(
+            projectId,
+          );
+
+          // Retained inbox event wakes the existing Coordinator immediately upon re-enable.
+          const retainedPrompt = yield* Queue.take(wokenQueue);
+          expect(retainedPrompt).toContain("Armed before disable");
+
+          const memoryFile = yield* hub.readMemory(projectId, "notes/architecture.md");
+          expect(memoryFile.content).toContain("Preserve me across Hub disable.");
+          const restoredArtifact = yield* hub.readArtifact(
+            projectId,
+            publishedArtifact.artifact.id,
+          );
+          expect(restoredArtifact.content).toContain("Preserve artifacts");
+          const snapshot = yield* hub.getSnapshot(projectId);
+          expect(snapshot.channels.some((channel) => channel.id === customChannel.id)).toBe(true);
+          expect(snapshot.tasks.some((candidate) => candidate.id === task.id)).toBe(true);
+          expect(snapshot.recentPosts.some((candidate) => candidate.id === post.id)).toBe(true);
+          expect(
+            snapshot.timers.some((timer) => timer.id === scheduledTimer.id && timer.enabled),
+          ).toBe(true);
+
+          // After re-enabling, both the follow-up timer and nightly dream timer fire and Coordinator wakes resume cleanly.
+          const reenabledSweep = yield* runtime.sweepOnce("2020-01-01T00:06:00.000Z");
+          expect(reenabledSweep.firedTimers).toBe(2);
+          yield* TestClock.adjust("5 seconds");
+          const resumedPrompt = yield* Queue.take(wokenQueue);
+          expect(resumedPrompt).toContain("Follow up on release");
+        }).pipe(Effect.scoped, Effect.provide(env)),
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      );
+    }),
+);
+it.effect(
+  "projectHub.disable interrupts an in-flight Hub-owned Coordinator turn and ignores no-active-turn cleanly",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = yield* Effect.gen(function* () {
+        const path = yield* Path.Path;
+        return path.join(
+          NodeOS.tmpdir(),
+          `t3-project-hub-disable-coord-interrupt-${NodeCrypto.randomUUID()}`,
+        );
+      }).pipe(Effect.provide(NodeServices.layer));
+
+      const interruptedCalls: Array<{
+        readonly projectId: ProjectId;
+        readonly threadId: ThreadId;
+        readonly reason?: string | undefined;
+      }> = [];
+      let hasActiveRun = true;
+
+      const threadManagementLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        interruptThread: (input) =>
+          Effect.sync(() => {
+            interruptedCalls.push({
+              projectId: input.projectId,
+              threadId: input.threadId,
+              reason: input.reason,
+            });
+            if (!hasActiveRun) {
+              return { type: "no_active_run" as const };
+            }
+            hasActiveRun = false;
+            return {
+              type: "interrupt_requested" as const,
+              run: { id: RunId.make("run-inflight-coord") } as never,
+              dispatch: { sequence: 1 } as never,
+            };
+          }),
+        waitForThread: (input) =>
+          Effect.succeed({
+            threadId: input.threadId,
+            run: {
+              id: input.runId ?? RunId.make("run-inflight-coord"),
+              status: "interrupted",
+            } as never,
+            timedOut: false,
+          }),
+        resumeQueuedRunsForThread: () => Effect.succeed(false),
+      });
+
+      const env = ProjectHubLayer.layerTest(rootDir).pipe(
+        Layer.provide(threadManagementLayer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const projectId = ProjectId.make("proj-coord-interrupt");
+          const coordinatorThreadId = ThreadId.make("thread-coord-inflight");
+
+          yield* hub.enable({
+            projectId,
+            goal: "Interrupt active Coordinator turn on disable",
+            createCoordinatorThread: false,
+          });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+          });
+
+          // Disable while a Coordinator turn is active: interruptThread is called for coordinatorThreadId.
+          const disabled = yield* hub.disable({ projectId });
+          expect(disabled.enabled).toBe(false);
+          expect(interruptedCalls).toHaveLength(1);
+          expect(interruptedCalls[0]!.projectId).toBe(projectId);
+          expect(interruptedCalls[0]!.threadId).toBe(coordinatorThreadId);
+          expect(interruptedCalls[0]!.reason).toContain("turned off");
+
+          // Re-enable and disable again when no turn is active: no_active_run is ignored cleanly.
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const disabledAgain = yield* hub.disable({ projectId });
+          expect(disabledAgain.enabled).toBe(false);
+          expect(interruptedCalls).toHaveLength(2);
+        }).pipe(Effect.provide(env)),
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      );
+    }),
+);
+
+it.effect(
+  "projectHub.disable serializes quiescence under the lifecycle lock so a concurrent re-enable cannot have its new Coordinator run interrupted",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = yield* Effect.gen(function* () {
+        const path = yield* Path.Path;
+        return path.join(
+          NodeOS.tmpdir(),
+          `t3-project-hub-disable-reenable-race-${NodeCrypto.randomUUID()}`,
+        );
+      }).pipe(Effect.provide(NodeServices.layer));
+
+      const interruptedRunIds: Array<RunId> = [];
+      let activeRunId: RunId | null = RunId.make("run-pre-disable");
+      const waitEntered = yield* Deferred.make<RunId>();
+      const releaseWait = yield* Deferred.make<void>();
+
+      const threadManagementLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        interruptThread: () =>
+          Effect.sync(() => {
+            if (activeRunId === null) {
+              return { type: "no_active_run" as const };
+            }
+            const target = activeRunId;
+            interruptedRunIds.push(target);
+            return {
+              type: "interrupt_requested" as const,
+              run: { id: target } as never,
+              dispatch: { sequence: interruptedRunIds.length } as never,
+            };
+          }),
+        waitForThread: (input) =>
+          Effect.gen(function* () {
+            const target = input.runId ?? activeRunId ?? RunId.make("run-unknown");
+            yield* Deferred.succeed(waitEntered, target).pipe(Effect.ignore);
+            yield* Deferred.await(releaseWait);
+            if (activeRunId === target) {
+              activeRunId = null;
+            }
+            return {
+              threadId: input.threadId,
+              run: { id: target, status: "interrupted" } as never,
+              timedOut: false,
+            };
+          }),
+        resumeQueuedRunsForThread: () => Effect.succeed(false),
+      });
+
+      const env = ProjectHubLayer.layerTest(rootDir).pipe(
+        Layer.provide(threadManagementLayer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const projectId = ProjectId.make("proj-coord-reenable-race");
+          const coordinatorThreadId = ThreadId.make("thread-coord-reenable-race");
+
+          yield* hub.enable({
+            projectId,
+            goal: "Serialize disable quiescence before re-enable",
+            createCoordinatorThread: false,
+          });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+          });
+
+          const memoryLockHeld = yield* Deferred.make<void>();
+          const releaseMemoryLock = yield* Deferred.make<void>();
+          const disabledConfigSignal = yield* Deferred.make<void>();
+
+          const signalWatcher = yield* Effect.forkScoped(
+            config.changes.pipe(
+              Stream.filter(
+                (signal) =>
+                  signal.projectId === projectId &&
+                  signal.area === "config" &&
+                  !config.isEnabledSync(projectId),
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+              Effect.andThen(Deferred.succeed(disabledConfigSignal, undefined)),
+            ),
+          );
+          yield* Effect.yieldNow;
+
+          // Hold memory.withWriteLock so disable commits `enabled=false` and blocks in quiesceOnDisable.
+          const memHolder = yield* Effect.forkScoped(
+            memory.withWriteLock(() =>
+              Deferred.succeed(memoryLockHeld, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseMemoryLock)),
+              ),
+            ),
+          );
+          yield* Deferred.await(memoryLockHeld);
+
+          const disableFiber = yield* Effect.forkScoped(hub.disable({ projectId }));
+          yield* Deferred.await(disabledConfigSignal);
+
+          // Concurrent re-enable via updateConfig must wait until disable quiescence completes.
+          const reenableFiber = yield* Effect.forkScoped(
+            hub.updateConfig({ projectId, enabled: true }).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  activeRunId = RunId.make("run-post-reenable");
+                }),
+              ),
+            ),
+          );
+          yield* Effect.yieldNow;
+          expect(reenableFiber.pollUnsafe()).toBeUndefined();
+          expect(config.isEnabledSync(projectId)).toBe(false);
+
+          // Releasing memory lock lets disable interrupt the pre-disable run, then wait for it to settle.
+          yield* Deferred.succeed(releaseMemoryLock, undefined);
+          const waitedRunId = yield* Deferred.await(waitEntered);
+          expect(waitedRunId).toBe(RunId.make("run-pre-disable"));
+          expect(disableFiber.pollUnsafe()).toBeUndefined();
+          expect(reenableFiber.pollUnsafe()).toBeUndefined();
+
+          // Once the pre-disable turn settles, disable finishes first and re-enable starts the new run safely.
+          yield* Deferred.succeed(releaseWait, undefined);
+          const disabled = yield* Fiber.join(disableFiber);
+          const reenabled = yield* Fiber.join(reenableFiber);
+          yield* Fiber.join(memHolder);
+          yield* Fiber.join(signalWatcher);
+
+          expect(disabled.enabled).toBe(false);
+          expect(reenabled.enabled).toBe(true);
+          expect(activeRunId).toBe(RunId.make("run-post-reenable"));
+          expect(interruptedRunIds).toEqual([RunId.make("run-pre-disable")]);
+        }).pipe(Effect.scoped, Effect.provide(env)),
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      );
+    }),
+);
+
+it.effect(
+  "Orchestrator fences queued Hub-owned Coordinator delivery while disabled and resumes it on re-enable after waiting for the active turn to stop",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const rootDir = yield* Effect.gen(function* () {
+          const path = yield* Path.Path;
+          return path.join(
+            NodeOS.tmpdir(),
+            `t3-project-hub-orchestrator-quiesce-${NodeCrypto.randomUUID()}`,
+          );
+        }).pipe(Effect.provide(NodeServices.layer));
+
+        const cwd = yield* checkpointWorkspace("hub-disable-orchestrator-quiesce");
+        const driver = ProviderDriverKind.make("codex");
+        const instanceId = ProviderInstanceId.make("codex");
+        const modelSelection = { instanceId, model: "test-model" };
+        const providerEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const startedTurns: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const secondTurnStarted =
+          yield* Deferred.make<ProviderAdapter.ProviderAdapterV2TurnInput>();
+        const interruptReceived =
+          yield* Deferred.make<ProviderAdapter.ProviderAdapterV2InterruptInput>();
+
+        const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+          instanceId,
+          driver,
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession: (input) =>
+            Effect.gen(function* () {
+              const now = yield* DateTime.now;
+              return {
+                instanceId,
+                driver,
+                providerSessionId: input.providerSessionId,
+                providerSession: {
+                  id: input.providerSessionId,
+                  driver,
+                  providerInstanceId: instanceId,
+                  status: "ready",
+                  cwd,
+                  model: modelSelection.model,
+                  capabilities: CodexProviderCapabilitiesV2,
+                  createdAt: now,
+                  updatedAt: now,
+                  lastError: null,
+                },
+                events: Stream.fromQueue(providerEvents),
+                ensureThread: ({ threadId }) =>
+                  Effect.succeed({
+                    id: ProviderThreadId.make(`provider-thread:codex:${threadId}`),
+                    driver,
+                    providerInstanceId: instanceId,
+                    providerSessionId: input.providerSessionId,
+                    appThreadId: threadId,
+                    ownerNodeId: null,
+                    nativeThreadRef: { driver, nativeId: "native-coord", strength: "strong" },
+                    nativeConversationHeadRef: null,
+                    status: "idle",
+                    firstRunOrdinal: null,
+                    lastRunOrdinal: null,
+                    handoffIds: [],
+                    forkedFrom: null,
+                    createdAt: now,
+                    updatedAt: now,
+                  }),
+                resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+                startTurn: (turn) =>
+                  Effect.gen(function* () {
+                    startedTurns.push(turn);
+                    if (startedTurns.length === 2) {
+                      yield* Deferred.succeed(secondTurnStarted, turn).pipe(Effect.ignore);
+                    }
+                    yield* Queue.offer(providerEvents, {
+                      type: "provider_turn.updated",
+                      driver,
+                      providerTurn: {
+                        id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                        providerThreadId: turn.providerThread.id,
+                        nodeId: turn.rootNodeId,
+                        runAttemptId: turn.attemptId,
+                        nativeTurnRef: {
+                          driver,
+                          nativeId: `native:${turn.attemptId}`,
+                          strength: "strong",
+                        },
+                        ordinal: turn.providerTurnOrdinal,
+                        status: "running",
+                        startedAt: now,
+                        completedAt: null,
+                      },
+                    });
+                  }),
+                steerTurn: () => Effect.die("unused"),
+                interruptTurn: (interrupt) =>
+                  Deferred.succeed(interruptReceived, interrupt).pipe(Effect.asVoid),
+                respondToRuntimeRequest: () => Effect.die("unused"),
+                readThreadSnapshot: () => Effect.die("unused"),
+                rollbackThread: () => Effect.die("unused"),
+                forkThread: () => Effect.die("unused"),
+              };
+            }),
+        };
+
+        const projectId = ProjectId.make("proj-orch-quiesce");
+        const coordinatorThreadId = ThreadId.make("thread-orch-coord");
+
+        const hubDbLayer = ProjectHubDb.layerMemory(rootDir).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        );
+        const hubConfigLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(hubDbLayer));
+        const hubInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(hubConfigLayer));
+        const hubFeedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(hubInboxLayer),
+          Layer.provide(NodePlatformCrypto.layer),
+        );
+        const replayLayer = ProviderReplayHarness.layerWithRegistry(
+          { name: "hub-disable-orchestrator-quiesce" },
+          ProviderAdapterRegistry.layerSingle(adapter),
+          { runEffectWorker: false },
+        ).pipe(Layer.provide(hubFeedersLayer));
+
+        yield* Effect.ensuring(
+          Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+            const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+            yield* config.upsert({
+              projectId,
+              enabled: true,
+              goal: "Fence queued Hub turns while disabled",
+              coordinatorThreadId,
+            });
+
+            const running1 = yield* Effect.forkScoped(
+              orchestrator.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "provider-turn.updated" && event.payload.status === "running",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              ),
+            );
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make("create-coord"),
+              threadId: coordinatorThreadId,
+              projectId,
+              title: "Project Coordinator",
+              modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: cwd,
+              createdBy: "system",
+              creationSource: "server",
+            });
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("coord-wake-1"),
+              threadId: coordinatorThreadId,
+              messageId: MessageId.make("msg-coord-wake-1"),
+              text: "First Hub wake",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "system",
+              creationSource: "server",
+            });
+            yield* worker.drain();
+            yield* Fiber.join(running1);
+
+            // Queue a second Hub-owned Coordinator wake behind the active turn.
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("coord-wake-2"),
+              threadId: coordinatorThreadId,
+              messageId: MessageId.make("msg-coord-wake-2"),
+              text: "Second Hub wake queued behind active turn",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "system",
+              creationSource: "server",
+            });
+            yield* worker.drain();
+
+            const beforeDisable = yield* orchestrator.getThreadProjection(coordinatorThreadId);
+            expect(beforeDisable.runs.map((run) => run.status)).toEqual(["running", "queued"]);
+            const activeRun = beforeDisable.runs[0]!;
+            const queuedRun = beforeDisable.runs[1]!;
+            const activeProviderTurn = beforeDisable.providerTurns[0]!;
+
+            // Disable the Hub and interrupt the active run.
+            yield* config.updateExisting({ projectId, enabled: false });
+            const interruptedEvent = yield* Effect.forkScoped(
+              orchestrator.streamDomainEvents.pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "run.updated" &&
+                    event.payload.id === activeRun.id &&
+                    event.payload.status === "interrupted",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              ),
+            );
+            yield* orchestrator.dispatch({
+              type: "run.interrupt",
+              commandId: CommandId.make("interrupt-coord-disable"),
+              threadId: coordinatorThreadId,
+              runId: activeRun.id,
+              reason: "Project Hub was turned off.",
+            });
+
+            // Drain the interrupt effect, wait for adapter.interruptTurn, then emit the provider's interrupted turn event.
+            const drainInterrupt = yield* Effect.forkScoped(worker.drain());
+            yield* Deferred.await(interruptReceived);
+            // Turn is still running until provider reports interrupted.
+            const midInterrupt = yield* orchestrator.getThreadProjection(coordinatorThreadId);
+            expect(midInterrupt.runs[0]!.status).toBe("running");
+
+            const interruptedAt = yield* DateTime.now;
+            yield* Queue.offer(providerEvents, {
+              type: "provider_turn.updated",
+              driver,
+              providerTurn: {
+                ...activeProviderTurn,
+                status: "interrupted",
+                completedAt: interruptedAt,
+              },
+            });
+            yield* Queue.offer(providerEvents, {
+              type: "turn.terminal",
+              driver,
+              providerThreadId: activeProviderTurn.providerThreadId,
+              providerTurnId: activeProviderTurn.id,
+              runOrdinal: activeRun.ordinal,
+              status: "interrupted",
+              failure: null,
+              threadDisposition: "reusable",
+            });
+            yield* Fiber.join(interruptedEvent);
+            yield* Fiber.join(drainInterrupt);
+            yield* worker.drain();
+
+            // While disabled, the queued Hub-owned run MUST stay queued (fenced) and MUST NOT start.
+            const whileDisabled = yield* orchestrator.getThreadProjection(coordinatorThreadId);
+            expect(whileDisabled.runs.map((run) => run.status)).toEqual(["interrupted", "queued"]);
+            expect(whileDisabled.runs[1]!.id).toBe(queuedRun.id);
+            expect(startedTurns).toHaveLength(1);
+
+            // Startup/manual queue recovery while disabled must also keep the Hub-owned run fenced.
+            yield* orchestrator.resumeQueuedRunsForThread(coordinatorThreadId);
+            yield* worker.drain();
+            expect(startedTurns).toHaveLength(1);
+            expect(
+              (yield* orchestrator.getThreadProjection(coordinatorThreadId)).runs[1]!.status,
+            ).toBe("queued");
+
+            // Re-enabling the Hub and nudging resumeQueuedRunsForThread starts the preserved queued run!
+            yield* config.updateExisting({ projectId, enabled: true });
+            const resumed = yield* orchestrator.resumeQueuedRunsForThread(coordinatorThreadId);
+            expect(resumed).toBe(true);
+            yield* worker.drain();
+            const secondTurn = yield* Deferred.await(secondTurnStarted);
+            expect(secondTurn.runId).toBe(queuedRun.id);
+            expect(startedTurns).toHaveLength(2);
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(Layer.mergeAll(replayLayer, hubFeedersLayer, NodeServices.layer)),
+          ),
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.remove(rootDir, { recursive: true, force: true });
+          }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+        );
+      }),
+    ),
+);
+
+it.effect(
+  "projectHub.disable serializes the disabled write and active-run snapshot with the Coordinator thread lock, fails explicitly on waitForThread timeout, and retries queued-run resume on re-enable",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = yield* Effect.gen(function* () {
+        const path = yield* Path.Path;
+        return path.join(NodeOS.tmpdir(), `t3-project-hub-r3-quiesce-${NodeCrypto.randomUUID()}`);
+      }).pipe(Effect.provide(NodeServices.layer));
+
+      const threadSemaphore = yield* Semaphore.make(1);
+      let threadLockHeld = false;
+      let activeRunId: RunId | null = null;
+      let waitTimedOut = false;
+      let resumeAttempts = 0;
+      let failFirstResume = true;
+      const interruptedRunIds: Array<RunId | undefined> = [];
+      let waitSawThreadLockHeld = false;
+
+      const threadManagementLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        withThreadLock: (_threadId, effect) =>
+          threadSemaphore.withPermits(1)(
+            Effect.acquireUseRelease(
+              Effect.sync(() => {
+                threadLockHeld = true;
+              }),
+              () => effect,
+              () =>
+                Effect.sync(() => {
+                  threadLockHeld = false;
+                }),
+            ),
+          ),
+        getActiveRunId: () => Effect.sync(() => activeRunId),
+        interruptThread: (input) =>
+          Effect.sync(() => {
+            interruptedRunIds.push(input.runId);
+            const target = input.runId ?? activeRunId;
+            if (target == null) {
+              return { type: "no_active_run" as const };
+            }
+            return {
+              type: "interrupt_requested" as const,
+              run: { id: target } as never,
+              dispatch: { sequence: interruptedRunIds.length } as never,
+            };
+          }),
+        waitForThread: (input) =>
+          Effect.sync(() => {
+            waitSawThreadLockHeld = threadLockHeld;
+            const target = input.runId ?? activeRunId ?? RunId.make("run-unknown");
+            if (!waitTimedOut && activeRunId === target) {
+              activeRunId = null;
+            }
+            return {
+              threadId: input.threadId,
+              run: {
+                id: target,
+                status: waitTimedOut ? "running" : "interrupted",
+              } as never,
+              timedOut: waitTimedOut,
+            };
+          }),
+        resumeQueuedRunsForThread: () =>
+          Effect.suspend(() => {
+            resumeAttempts += 1;
+            if (failFirstResume && resumeAttempts === 1) {
+              return Effect.fail(new Error("transient projection failure") as never);
+            }
+            return Effect.succeed(true);
+          }),
+      });
+
+      const env = ProjectHubLayer.layerTest(rootDir).pipe(
+        Layer.provide(threadManagementLayer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const projectId = ProjectId.make("proj-r3-quiesce");
+          const coordinatorThreadId = ThreadId.make("thread-r3-quiesce");
+
+          yield* hub.enable({
+            projectId,
+            goal: "Verify R3 disable/enable invariants",
+            createCoordinatorThread: false,
+          });
+          yield* config.updateExisting({ projectId, coordinatorThreadId });
+
+          // P1: Hold the thread lock as queue promotion would after reading enabled=true.
+          // Disable must wait for the lock before committing disabled + snapshotting activeRunId,
+          // then release the thread lock before calling waitForThread.
+          const promoHoldingLock = yield* Deferred.make<void>();
+          const releasePromo = yield* Deferred.make<void>();
+          const promotedRunId = RunId.make("run-promoted-during-disable");
+          const promoFiber = yield* Effect.forkChild(
+            threadSemaphore.withPermits(1)(
+              Effect.gen(function* () {
+                threadLockHeld = true;
+                yield* Deferred.succeed(promoHoldingLock, undefined);
+                yield* Deferred.await(releasePromo);
+                activeRunId = promotedRunId;
+                threadLockHeld = false;
+              }),
+            ),
+          );
+          yield* Deferred.await(promoHoldingLock);
+
+          const disableFiber = yield* Effect.forkChild(hub.disable({ projectId }));
+          yield* Effect.yieldNow;
+          // While queue promotion holds the thread lock, disable has not yet flipped enabled=false.
+          expect(config.isEnabledSync(projectId)).toBe(true);
+
+          yield* Deferred.succeed(releasePromo, undefined);
+          yield* Fiber.join(promoFiber);
+          const disabled = yield* Fiber.join(disableFiber);
+          expect(disabled.enabled).toBe(false);
+          expect(interruptedRunIds).toEqual([promotedRunId]);
+          expect(waitSawThreadLockHeld).toBe(false);
+          expect(activeRunId).toBeNull();
+
+          // P2-2: Transient resumeQueuedRunsForThread failure on enable can be retried on an already-enabled Hub.
+          resumeAttempts = 0;
+          failFirstResume = true;
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          expect(resumeAttempts).toBe(1);
+          expect(config.isEnabledSync(projectId)).toBe(true);
+          // Retrying enable on the already-enabled Hub invokes resumeQueuedRunsForThread again.
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          expect(resumeAttempts).toBe(2);
+
+          // P2-1: When waitForThread times out, disable fails explicitly with ProjectHubConflictError
+          // instead of silently succeeding while the Coordinator turn is still active.
+          activeRunId = RunId.make("run-stuck-coordinator");
+          waitTimedOut = true;
+          const timeoutError = yield* Effect.flip(hub.disable({ projectId }));
+          expect(timeoutError._tag).toBe("ProjectHubConflictError");
+          expect(config.isEnabledSync(projectId)).toBe(false);
+        }).pipe(Effect.provide(env)),
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      );
     }),
 );

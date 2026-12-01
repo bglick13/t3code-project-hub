@@ -193,6 +193,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             projectId={projectId}
             projectName={projectName}
             initialGoal={snapshot.config?.goal ?? ""}
+            hasExistingHub={snapshot.config !== null}
             handoffTombstone={snapshot.config?.handoffTombstone ?? null}
           />
         )}

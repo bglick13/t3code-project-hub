@@ -6366,5 +6366,14 @@
   "d6cd09664b83311a": "Otwórz istniejący",
   "91329207861b2d8b": "Dodaj kolejny",
   "796d721389ea170c": "Dodaj kolejny projekt",
-  "f388e6452a5ec4d5": "Podaj nazwę projektu."
+  "f388e6452a5ec4d5": "Podaj nazwę projektu.",
+  "3ee5735a65563a3e": "Project Hub jest wyłączony",
+  "eda19218acfe15b0": "Wybudzenia Coordinatora i zaplanowane timery są wstrzymane. Dane Memory, Board, Artifacts oraz ustawienia są zachowane i zostaną przywrócone po ponownym włączeniu Hubu.",
+  "cd1b72cd1bdbfc79": "Wyłączanie…",
+  "507d94fa50f0f4ba": "Wyłącz Hub",
+  "13e7606ab4993bb5": "Wyłączyć Project Hub?",
+  "cd1d8247e7cb4c79": "Wyłączenie Hubu zatrzymuje wybudzenia Coordinatora i zaplanowane timery. Wszystkie dane Memory, Board i Artifacts pozostają nienaruszone, więc możesz ponownie włączyć Hub w dowolnym momencie.",
+  "0fc90c754871e84e": "Nie udało się wyłączyć Project Hub",
+  "57bcf59cf0f172a3": "Wyłącz Project Hub",
+  "41dcc83157ad275b": "Zatrzymuje wybudzenia Coordinatora i zaplanowane timery dla tego projektu. Wszystkie dane Memory, Board, Artifacts i ustawienia pozostają nienaruszone, więc możesz włączyć Hub ponownie w dowolnym momencie."
 }

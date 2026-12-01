@@ -46,6 +46,8 @@ function createDeferred<T>(): Deferred<T> {
 
 const navigateSpy = vi.fn();
 const acknowledgeVisitSpy = vi.fn();
+const enableHubSpy = vi.fn();
+const disableHubSpy = vi.fn();
 let pendingAcknowledge: Deferred<{ readonly _tag: "Success"; readonly value: unknown }> | null =
   null;
 
@@ -138,6 +140,16 @@ vi.mock(import("../../state/server"), async (original) => {
         __mockKind: "acknowledgeVisit",
         permissionAtom: () => allowPermission,
       } as never,
+      projectHubEnable: {
+        ...actual.serverEnvironment.projectHubEnable,
+        __mockKind: "enableHub",
+        permissionAtom: () => allowPermission,
+      } as never,
+      projectHubDisable: {
+        ...actual.serverEnvironment.projectHubDisable,
+        __mockKind: "disableHub",
+        permissionAtom: () => allowPermission,
+      } as never,
       projectHubUpdateConfig: {
         ...actual.serverEnvironment.projectHubUpdateConfig,
         __mockKind: "updateConfig",
@@ -166,6 +178,14 @@ vi.mock(import("../../state/use-atom-command"), () => ({
           config: null,
         },
       };
+    }
+    if (cmd?.__mockKind === "enableHub") {
+      enableHubSpy(payload);
+      return { _tag: "Success" as const, value: {} };
+    }
+    if (cmd?.__mockKind === "disableHub") {
+      disableHubSpy(payload);
+      return { _tag: "Success" as const, value: {} };
     }
     return { _tag: "Success" as const, value: {} };
   }) as never,
@@ -697,3 +717,59 @@ it.each([
     }
   },
 );
+
+it("shows disabled state with preserved goal and Enable Project Hub action after turning off a Hub", async () => {
+  resetCatchUpTestState();
+  enableHubSpy.mockClear();
+  disableHubSpy.mockClear();
+
+  mockRouteParams = {
+    environmentId: LOCAL_ENV_ID,
+    projectId: LOCAL_PROJECT_ID,
+  };
+  mockRouteSearch = {};
+  mockServerConfigs = new Map([
+    [LOCAL_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+  ]);
+  mockProjectGroups = [];
+  mockSummariesByEnv = new Map([[LOCAL_ENV_ID, []]]);
+  mockSnapshot = {
+    ...makeCatchUpSnapshot(),
+    projectId: LOCAL_PROJECT_ID,
+    config: {
+      ...makeCatchUpSnapshot().config!,
+      projectId: LOCAL_PROJECT_ID,
+      enabled: false,
+      handoffTombstone: null,
+      goal: "Ship clean Hub disable",
+    },
+  };
+
+  await using screen = await render(<ProjectHubPage />);
+
+  await expect.element(screen.getByText("Project Hub is turned off")).toBeVisible();
+  await expect
+    .element(
+      screen.getByText(
+        "Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts, and settings are preserved and will be restored when you enable the Hub again.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(screen.getByLabelText("Project Goal (optional)"))
+    .toHaveValue("Ship clean Hub disable");
+
+  const enableButton = screen.getByRole("button", { name: "Enable Project Hub" });
+  await expect.element(enableButton).toBeVisible();
+  await userEvent.click(enableButton);
+
+  expect(enableHubSpy).toHaveBeenCalledTimes(1);
+  expect(enableHubSpy).toHaveBeenLastCalledWith({
+    environmentId: LOCAL_ENV_ID,
+    input: {
+      projectId: LOCAL_PROJECT_ID,
+      goal: "Ship clean Hub disable",
+      createCoordinatorThread: true,
+    },
+  });
+});

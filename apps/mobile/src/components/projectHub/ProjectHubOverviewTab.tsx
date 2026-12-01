@@ -35,6 +35,7 @@ import * as Dialog from "../ui/Dialog";
 import { SelectionRow } from "../ui/SelectionRow";
 import { Sheet } from "../ui/Sheet";
 import { OutboxQuestionChoices } from "./OutboxQuestion";
+import { requestDisableProjectHub } from "./projectHubLifecycle";
 import {
   applyCoordinatorModelOptionChange,
   buildCoordinatorModelUpdateInput,
@@ -101,6 +102,9 @@ export function ProjectHubOverviewTab(props: {
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
   );
+  const canDisableHub = useAtomValue(
+    serverEnvironment.projectHubDisable.permissionAtom(environmentId),
+  );
   const canWake = useAtomValue(serverEnvironment.projectHubWake.permissionAtom(environmentId));
   const canMarkOutbox = useAtomValue(
     serverEnvironment.projectHubOutboxMarkRead.permissionAtom(environmentId),
@@ -140,10 +144,14 @@ export function ProjectHubOverviewTab(props: {
   const [coordinatorPickerOpen, setCoordinatorPickerOpen] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
   const [waking, setWaking] = useState(false);
+  const [disablingHub, setDisablingHub] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
 
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig, {
+    reportFailure: false,
+  });
+  const disableHub = useAtomCommand(serverEnvironment.projectHubDisable, {
     reportFailure: false,
   });
   const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake, {
@@ -1343,6 +1351,61 @@ export function ProjectHubOverviewTab(props: {
           </View>
         )}
       </View>
+
+      {canDisableHub ? (
+        <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+          <View className="flex-row items-center gap-2">
+            <SymbolView name="slash.circle" size={17} tintColorClassName="accent-foreground" />
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              <T>Turn off Project Hub</T>
+            </Text>
+          </View>
+          <Text textRole="caption" className="text-foreground-muted">
+            <T>
+              Stop Coordinator wakes and scheduled timers for this project. All Memory, Board,
+              Artifacts, and settings stay intact so you can turn it back on anytime.
+            </T>
+          </Text>
+          <View className="flex-row">
+            <Button
+              label={disablingHub ? gt("Turning off…") : gt("Turn off Hub")}
+              icon="slash.circle"
+              tone="danger"
+              size="compact"
+              disabled={disablingHub}
+              loading={disablingHub}
+              onPress={() => {
+                requestDisableProjectHub({
+                  environmentId,
+                  projectId,
+                  canDisable: canDisableHub,
+                  disabling: disablingHub,
+                  config,
+                  confirm: (onConfirm) => {
+                    Dialog.confirm({
+                      title: gt("Turn off Project Hub?"),
+                      message: gt(
+                        "Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.",
+                      ),
+                      confirmText: gt("Turn off Hub"),
+                      destructive: true,
+                      onConfirm,
+                    });
+                  },
+                  setDisabling: setDisablingHub,
+                  disableHub,
+                  onError: (cause) => {
+                    Dialog.alert(
+                      gt("Failed to turn off Project Hub"),
+                      formatEnvironmentQueryError(cause, resolveMessage),
+                    );
+                  },
+                });
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
 
       {coordinatorPickerOpen ? (
         <Sheet

@@ -34,6 +34,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
@@ -8173,4 +8174,516 @@ it.effect(
         expect(findings).toEqual([{ citedPath: "Procfile", memoryRelPaths: ["MEMORY.md"] }]);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "projectHub.disable cancels and fences in-flight Dream consolidation so no shared memory is written afterward",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* fs.makeTempDirectory({ prefix: "t3-dream-disable-fence-" });
+      }).pipe(Effect.provide(NodeServices.layer));
+
+      const interruptibleEntered = yield* Deferred.make<void>();
+      const interruptibleInterrupted = yield* Deferred.make<void>();
+      const uninterruptibleEntered = yield* Deferred.make<void>();
+      const releaseUninterruptible = yield* Deferred.make<void>();
+      let mode: "interruptible" | "uninterruptible" = "interruptible";
+
+      const dreamExecutorLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+        consolidate: () => {
+          if (mode === "interruptible") {
+            return Deferred.succeed(interruptibleEntered, undefined).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() =>
+                Deferred.succeed(interruptibleInterrupted, undefined).pipe(Effect.asVoid),
+              ),
+              Effect.as({
+                summary: "Should be interrupted before writing",
+                updates: [
+                  {
+                    relPath: "topics/must-not-write.md",
+                    content: "# Must not write after interrupt\n",
+                  },
+                ],
+              }),
+            );
+          }
+          return Effect.uninterruptible(
+            Deferred.succeed(uninterruptibleEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseUninterruptible)),
+              Effect.as({
+                summary: "Returned after disable",
+                updates: [
+                  {
+                    relPath: "MEMORY.md",
+                    content: "# Corrupted post-disable write\n",
+                  },
+                  {
+                    relPath: "topics/post-disable-leak.md",
+                    content: "# Must never be written after disable\n",
+                  },
+                ],
+              }),
+            ),
+          );
+        },
+      });
+
+      const env = ProjectHubLayer.layerTest(rootDir, undefined, undefined, dreamExecutorLayer).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const projectId = ProjectId.make("proj-dream-disable-fence");
+
+          yield* hub.enable({
+            projectId,
+            goal: "Fence in-flight dreams on disable",
+            createCoordinatorThread: false,
+            dreamConfig: { enabled: true },
+          });
+          const memoryBefore = (yield* memory.read(projectId, "MEMORY.md")).content;
+
+          // Case 1: Interruptible consolidation is interrupted immediately by hub.disable.
+          mode = "interruptible";
+          const run1Fiber = yield* Effect.forkChild(
+            hub.triggerDream({ projectId, reason: "Race 1" }),
+          );
+          yield* Deferred.await(interruptibleEntered);
+
+          yield* hub.disable({ projectId });
+          yield* Deferred.await(interruptibleInterrupted);
+          const run1Exit = yield* Fiber.await(run1Fiber);
+          expect(Exit.isFailure(run1Exit)).toBe(true);
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memoryBefore);
+          expect(
+            (yield* memory.list(projectId)).some((f) => f.relPath === "topics/must-not-write.md"),
+          ).toBe(false);
+
+          // Case 2: Uninterruptible consolidation returns memory updates AFTER hub.disable returns.
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          mode = "uninterruptible";
+          const run2Fiber = yield* Effect.forkChild(
+            hub.triggerDream({ projectId, reason: "Race 2" }),
+          );
+          yield* Deferred.await(uninterruptibleEntered);
+
+          yield* hub.disable({ projectId });
+          yield* Deferred.succeed(releaseUninterruptible, undefined);
+          const run2Exit = yield* Fiber.await(run2Fiber);
+          expect(Exit.isFailure(run2Exit)).toBe(true);
+
+          // Zero shared memory writes occurred after disable, and run status is safely settled.
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memoryBefore);
+          expect(
+            (yield* memory.list(projectId)).some(
+              (f) => f.relPath === "topics/post-disable-leak.md",
+            ),
+          ).toBe(false);
+          const runs = yield* dreams.listRuns(projectId);
+          expect(runs).toHaveLength(2);
+          expect(runs.every((r) => r.status === "failed" && r.changedPaths.length === 0)).toBe(
+            true,
+          );
+        }).pipe(Effect.provide(env)),
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      );
+    }),
+);
+it.effect(
+  "re-enabling a disabled Hub preserves queued Dreams and immediately wakes both pending inbox and queued Dreams",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* fs.makeTempDirectory({ prefix: "t3-dream-reenable-wake-" });
+      }).pipe(Effect.provide(NodeServices.layer));
+
+      const wokenPrompts: Array<string> = [];
+      const wokenDeferred = yield* Deferred.make<string>();
+      const dreamRanDeferred = yield* Deferred.make<string>();
+
+      const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+        wakeCoordinator: ({ prompt }) =>
+          Effect.gen(function* () {
+            wokenPrompts.push(prompt);
+            yield* Deferred.succeed(wokenDeferred, prompt).pipe(Effect.ignore);
+            return { runId: RunId.make(`run-reenable-${wokenPrompts.length}`) };
+          }),
+      });
+      const dreamExecutor = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+        consolidate: (dreamInput) =>
+          Deferred.succeed(dreamRanDeferred, dreamInput.reason ?? "").pipe(
+            Effect.as({
+              summary: "Consolidated queued dream immediately after re-enable.",
+              updates: [],
+            }),
+          ),
+      });
+      const env = ProjectHubLayer.layerTest(rootDir, dispatcher, undefined, dreamExecutor).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          const projectId = ProjectId.make("proj-reenable-immediate");
+          const existingCoord = ThreadId.make("thread-existing-coord-reenable");
+
+          yield* hub.enable({
+            projectId,
+            goal: "Resume pending work immediately on re-enable",
+            createCoordinatorThread: false,
+            dreamConfig: { enabled: true },
+          });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId: existingCoord,
+            inboxCoalesceMs: 5_000,
+          });
+
+          // Disable the Hub BEFORE starting runtime, then seed preexisting queued Dream + pending inbox event.
+          yield* hub.disable({ projectId });
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message, started_at, completed_at, reverted_at
+            ) VALUES (
+              'queued-dream-preserved', ${projectId}, 'scheduled', 'queued', NULL, 'Nightly consolidation preserved',
+              '[]', '[]', NULL, '2020-01-01T00:00:00.000Z', NULL, NULL
+            )
+          `;
+          yield* inbox.enqueue({
+            projectId,
+            kind: "manual_wake",
+            sourceType: "user",
+            priority: 40,
+            payload: { reason: "Retained inbox wake for existing Coordinator" },
+          });
+
+          // Processing queued dreams while disabled MUST preserve the queued row & its summary untouched.
+          expect(yield* dreams.listProjectsWithQueued()).toEqual([]);
+          expect(yield* dreams.processQueuedDreams("2020-01-01T00:01:00.000Z")).toEqual([]);
+          const runsWhileDisabled = yield* dreams.listRuns(projectId);
+          expect(runsWhileDisabled).toHaveLength(1);
+          expect(runsWhileDisabled[0]!.status).toBe("queued");
+          expect(runsWhileDisabled[0]!.summary).toBe("Nightly consolidation preserved");
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+          expect(wokenPrompts).toHaveLength(0);
+
+          // Re-enable reusing the existing Coordinator thread (no new timer fire, no new inbox enqueue, no 5m sweep).
+          const reenabled = yield* hub.enable({
+            projectId,
+            createCoordinatorThread: false,
+          });
+          expect(reenabled.enabled).toBe(true);
+          expect(reenabled.coordinatorThreadId).toBe(existingCoord);
+
+          // Both the preexisting pending inbox event and the preserved queued Dream resume immediately.
+          const [prompt, dreamReason] = yield* Effect.all([
+            Deferred.await(wokenDeferred),
+            Deferred.await(dreamRanDeferred),
+          ]);
+          expect(prompt).toContain("Retained inbox wake for existing Coordinator");
+          expect(dreamReason).toBe("Nightly consolidation preserved");
+
+          // Let the dream run finish persisting completion before scope exits.
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const runsAfter = yield* dreams.listRuns(projectId);
+          expect(runsAfter[0]!.status).toBe("completed");
+        }).pipe(Effect.scoped, Effect.provide(env)),
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      );
+    }),
+);
+
+it.effect(
+  "dream cancellation closes claim-time interruption and post-consolidation disable/re-enable gaps",
+  () =>
+    Effect.gen(function* () {
+      const rootDir = yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        return yield* fs.makeTempDirectory({ prefix: "t3-dream-r2-barriers-" });
+      }).pipe(Effect.provide(NodeServices.layer));
+
+      let phase:
+        | "claim_barrier"
+        | "claim_resume"
+        | "post_consolidate_write"
+        | "post_consolidate_complete" = "claim_barrier";
+      let consolidateCalls = 0;
+
+      const claimEntered = yield* Deferred.make<void>();
+      const releaseClaim = yield* Deferred.make<void>();
+      const resumedCompleted = yield* Deferred.make<string>();
+
+      const beforeWriteEntered = yield* Deferred.make<void>();
+      const releaseBeforeWrite = yield* Deferred.make<void>();
+
+      const beforeCompleteLockEntered = yield* Deferred.make<void>();
+      const releaseBeforeCompleteLock = yield* Deferred.make<void>();
+      let interceptNextWriteLockForDream = false;
+
+      const dreamExecutorLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+        consolidate: (dreamInput) =>
+          Effect.gen(function* () {
+            consolidateCalls += 1;
+            if (phase === "claim_resume") {
+              yield* Deferred.succeed(resumedCompleted, dreamInput.reason ?? "").pipe(
+                Effect.ignore,
+              );
+              return { summary: "Resumed queued dream after claim interrupt.", updates: [] };
+            }
+            if (phase === "post_consolidate_write") {
+              return {
+                summary: "Stale consolidation write that must not commit after disable/re-enable.",
+                updates: [
+                  {
+                    relPath: "topics/stale-after-reenable.md",
+                    content: "# Stale\n\nMust never land after disable->re-enable.\n",
+                  },
+                ],
+              };
+            }
+            if (phase === "post_consolidate_complete") {
+              interceptNextWriteLockForDream = true;
+              return {
+                summary:
+                  "Stale no-op consolidation that must not complete after disable/re-enable.",
+                updates: [],
+              };
+            }
+            return { summary: "Unexpected consolidation during claim barrier.", updates: [] };
+          }),
+      });
+
+      const dbLayer = ProjectHubDb.layerMemory(rootDir).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      );
+      const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+      const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+      const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+        Layer.provideMerge(inboxLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const rawMemoryLayer = ProjectMemoryService.layer.pipe(
+        Layer.provideMerge(feedersLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const wrappedMemoryLayer = Layer.effect(
+        ProjectMemoryService.ProjectMemoryService,
+        Effect.gen(function* () {
+          const real = yield* ProjectMemoryService.ProjectMemoryService;
+          return ProjectMemoryService.ProjectMemoryService.of({
+            ...real,
+            list: (projectId) =>
+              Effect.gen(function* () {
+                if (phase === "claim_barrier") {
+                  yield* Deferred.succeed(claimEntered, undefined).pipe(Effect.ignore);
+                  yield* Deferred.await(releaseClaim);
+                }
+                return yield* real.list(projectId);
+              }),
+            write: (input) =>
+              Effect.gen(function* () {
+                if (phase === "post_consolidate_write" && input.actorKind === "dream") {
+                  yield* Deferred.succeed(beforeWriteEntered, undefined).pipe(Effect.ignore);
+                  yield* Deferred.await(releaseBeforeWrite);
+                }
+                return yield* real.write(input);
+              }),
+            withWriteLock: (fn) =>
+              Effect.gen(function* () {
+                if (phase === "post_consolidate_complete" && interceptNextWriteLockForDream) {
+                  interceptNextWriteLockForDream = false;
+                  yield* Deferred.succeed(beforeCompleteLockEntered, undefined).pipe(Effect.ignore);
+                  yield* Deferred.await(releaseBeforeCompleteLock);
+                }
+                return yield* real.withWriteLock(fn);
+              }),
+          });
+        }),
+      ).pipe(Layer.provide(rawMemoryLayer), Layer.provideMerge(feedersLayer));
+
+      const baseServices = Layer.mergeAll(
+        ProjectArtifactService.layer,
+        ProjectBoardService.layer,
+        ProjectTimerService.layer,
+        ProjectOutboxService.layer,
+      ).pipe(Layer.provideMerge(wrappedMemoryLayer), Layer.provide(NodeCrypto.layer));
+
+      const dreamLayer = ProjectDreamService.layer.pipe(
+        Layer.provide(dreamExecutorLayer),
+        Layer.provideMerge(baseServices),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+        Layer.provide(ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort),
+        Layer.provideMerge(dreamLayer),
+      );
+      const transferLayer = ProjectHubTransferService.layer.pipe(
+        Layer.provideMerge(rotationLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const hubLayer = ProjectHubService.layer.pipe(
+        Layer.provideMerge(transferLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const runtimeLayer = ProjectHubRuntime.layer.pipe(
+        Layer.provide(ProjectHubRuntime.layerDefaultCoordinatorDispatcher),
+        Layer.provideMerge(hubLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          const projectId = ProjectId.make("proj-dream-r2-barriers");
+          yield* hub.enable({
+            projectId,
+            goal: "Verify claim and post-consolidation dream cancellation barriers",
+            createCoordinatorThread: false,
+            dreamConfig: { enabled: true },
+          });
+          const memoryBefore = (yield* memory.read(projectId, "MEMORY.md")).content;
+
+          // Barrier 1: interrupt right after SQL claim commits `running` and clears summary.
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message, started_at, completed_at, reverted_at
+            ) VALUES (
+              'queued-claim-barrier', ${projectId}, 'scheduled', 'queued', NULL, 'Preserve summary across claim interrupt',
+              '[]', '[]', NULL, '2020-01-01T00:00:00.000Z', NULL, NULL
+            )
+          `;
+
+          const workerFiber = yield* Effect.forkScoped(
+            dreams.processQueuedDreamsForProject(projectId, "2020-01-01T00:01:00.000Z"),
+          );
+          yield* Deferred.await(claimEntered);
+
+          // Confirm the SQL row is committed `running` with cleared summary before disable/interrupt.
+          const rowAtClaim = yield* db.sql<{ readonly status: string; readonly summary: string }>`
+            SELECT status, summary FROM hub_dream_runs WHERE id = 'queued-claim-barrier'
+          `;
+          expect(rowAtClaim[0]).toEqual({ status: "running", summary: "" });
+          expect(consolidateCalls).toBe(0);
+
+          yield* hub.disable({ projectId });
+          yield* Fiber.interrupt(workerFiber);
+
+          // Row must NOT stay stuck `running`; it is restored to `queued` with original summary.
+          const rowAfterInterrupt = yield* db.sql<{
+            readonly status: string;
+            readonly summary: string;
+          }>`
+            SELECT status, summary FROM hub_dream_runs WHERE id = 'queued-claim-barrier'
+          `;
+          expect(rowAfterInterrupt[0]).toEqual({
+            status: "queued",
+            summary: "Preserve summary across claim interrupt",
+          });
+          expect(consolidateCalls).toBe(0);
+
+          // Re-enabling wakes the requeued dream immediately via the runtime enable nudge.
+          phase = "claim_resume";
+          const completedSignal = yield* Effect.forkScoped(
+            config.changes.pipe(
+              Stream.filter((s) => s.projectId === projectId && s.area === "dreams"),
+              Stream.mapEffect(() => dreams.listRuns(projectId)),
+              Stream.filter((runs) =>
+                runs.some((r) => r.id === "queued-claim-barrier" && r.status === "completed"),
+              ),
+              Stream.take(1),
+              Stream.runDrain,
+            ),
+          );
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          expect(yield* Deferred.await(resumedCompleted)).toBe(
+            "Preserve summary across claim interrupt",
+          );
+          yield* Fiber.join(completedSignal);
+
+          // Barrier 2A: manual Dream paused between consolidation and memory write across disable -> re-enable.
+          phase = "post_consolidate_write";
+          const writeRaceFiber = yield* Effect.forkScoped(
+            hub.triggerDream({ projectId, reason: "Post-consolidation write race" }),
+          );
+          yield* Deferred.await(beforeWriteEntered);
+
+          yield* hub.disable({ projectId });
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* Deferred.succeed(releaseBeforeWrite, undefined);
+
+          const writeRaceExit = yield* Fiber.await(writeRaceFiber);
+          expect(Exit.isFailure(writeRaceExit)).toBe(true);
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memoryBefore);
+          expect(
+            (yield* memory.list(projectId)).some(
+              (file) => file.relPath === "topics/stale-after-reenable.md",
+            ),
+          ).toBe(false);
+
+          // Barrier 2B: manual Dream with empty updates paused between consolidation and markCompleted across disable -> re-enable.
+          phase = "post_consolidate_complete";
+          const completeRaceFiber = yield* Effect.forkScoped(
+            hub.triggerDream({ projectId, reason: "Post-consolidation complete race" }),
+          );
+          yield* Deferred.await(beforeCompleteLockEntered);
+
+          yield* hub.disable({ projectId });
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* Deferred.succeed(releaseBeforeCompleteLock, undefined);
+
+          const completeRaceExit = yield* Fiber.await(completeRaceFiber);
+          expect(Exit.isFailure(completeRaceExit)).toBe(true);
+
+          const allRuns = yield* dreams.listRuns(projectId);
+          expect(allRuns).toHaveLength(3);
+          const failedRuns = allRuns.filter((r) => r.status === "failed");
+          expect(failedRuns).toHaveLength(2);
+          expect(
+            failedRuns.every(
+              (r) =>
+                r.changedPaths.length === 0 &&
+                r.errorMessage === "Cancelled because Project Hub was turned off.",
+            ),
+          ).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(runtimeLayer)),
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.remove(rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      );
+    }),
 );

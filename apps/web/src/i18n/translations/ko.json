@@ -14431,5 +14431,16 @@
   "b2be70822d55f16a": "열기",
   "796d721389ea170c": "다른 프로젝트 추가",
   "12aba66e9548f4ac": "{path} 공유",
-  "12e24585b500e366": "{environment}의 {path} 공유"
+  "12e24585b500e366": "{environment}의 {path} 공유",
+  "ef409c058750b566": "Project Hub를 껐습니다",
+  "e0722274ee9568c2": "Memory, Board 및 Artifacts 데이터는 그대로 유지됩니다.",
+  "0fc90c754871e84e": "Project Hub를 끄지 못했습니다",
+  "57bcf59cf0f172a3": "Project Hub 끄기",
+  "41dcc83157ad275b": "이 프로젝트의 Coordinator 깨우기 및 예약된 타이머를 중지합니다. Memory, Board, Artifacts 및 설정은 모두 유지되므로 언제든지 다시 켤 수 있습니다.",
+  "6160d16274d5f6e3": "Hub 끄기",
+  "f2dcbf88c986be4e": "Project Hub를 끄시겠습니까?",
+  "630f0e904e5729c1": "Hub를 끄면 Coordinator 깨우기와 예약된 타이머가 중지됩니다. Memory, Board 및 Artifacts 데이터는 모두 유지되므로 언제든지 Hub를 다시 활성화할 수 있습니다.",
+  "a7d6e011c6908d1a": "끄는 중...",
+  "3ee5735a65563a3e": "Project Hub가 꺼져 있습니다",
+  "eda19218acfe15b0": "Coordinator 깨우기와 예약된 타이머가 일시 중지되었습니다. Memory, Board, Artifacts 및 설정은 보존되며 Hub를 다시 활성화하면 복원됩니다."
 }

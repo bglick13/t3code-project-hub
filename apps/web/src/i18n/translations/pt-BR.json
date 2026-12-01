@@ -14505,5 +14505,16 @@
   "b2be70822d55f16a": "Abrir",
   "796d721389ea170c": "Adicionar outro projeto",
   "12aba66e9548f4ac": "Compartilha {path}",
-  "12e24585b500e366": "Compartilha {path} em {environment}"
+  "12e24585b500e366": "Compartilha {path} em {environment}",
+  "ef409c058750b566": "Project Hub desativado",
+  "e0722274ee9568c2": "Seus dados de Memory, Board e Artifacts permanecem preservados.",
+  "0fc90c754871e84e": "Falha ao desativar o Project Hub",
+  "57bcf59cf0f172a3": "Desativar Project Hub",
+  "41dcc83157ad275b": "Interrompe os despertares do Coordinator e os temporizadores agendados deste projeto. Todos os dados de Memory, Board, Artifacts e configurações permanecem intactos para que você possa reativá-lo a qualquer momento.",
+  "6160d16274d5f6e3": "Desativar Hub",
+  "f2dcbf88c986be4e": "Desativar Project Hub?",
+  "630f0e904e5729c1": "Desativar o Hub interrompe os despertares do Coordinator e os temporizadores agendados. Todos os dados de Memory, Board e Artifacts permanecem intactos para que você possa reativar o Hub a qualquer momento.",
+  "a7d6e011c6908d1a": "Desativando...",
+  "3ee5735a65563a3e": "O Project Hub está desativado",
+  "eda19218acfe15b0": "Os despertares do Coordinator e os temporizadores agendados estão pausados. Seus dados de Memory, Board, Artifacts e configurações estão preservados e serão restaurados quando você ativar o Hub novamente."
 }

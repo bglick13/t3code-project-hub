@@ -2424,6 +2424,16 @@ const makeHandlers = (
                   .pipe(Effect.mapError(mapDomainError)),
               };
             }
+            if (input.action === "disable") {
+              return {
+                config: yield* hub
+                  .disable({
+                    projectId,
+                    ...(threadId === null ? {} : { callerThreadId: threadId }),
+                  })
+                  .pipe(Effect.mapError(mapDomainError)),
+              };
+            }
             if (input.action === "schedule_timer") {
               const kind = input.kind ?? "followup";
               const title = yield* required(input.title, "title");

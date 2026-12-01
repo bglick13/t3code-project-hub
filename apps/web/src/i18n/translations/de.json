@@ -14508,5 +14508,16 @@
   "b2be70822d55f16a": "Öffnen",
   "796d721389ea170c": "Weiteres Projekt hinzufügen",
   "12aba66e9548f4ac": "Teilt {path}",
-  "12e24585b500e366": "Teilt {path} auf {environment}"
+  "12e24585b500e366": "Teilt {path} auf {environment}",
+  "ef409c058750b566": "Project Hub ausgeschaltet",
+  "e0722274ee9568c2": "Deine Inhalte in Memory, Board und Artifacts bleiben erhalten.",
+  "0fc90c754871e84e": "Project Hub konnte nicht ausgeschaltet werden",
+  "57bcf59cf0f172a3": "Project Hub ausschalten",
+  "41dcc83157ad275b": "Stoppt Coordinator-Wakes und geplante Timer für dieses Projekt. Alle Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten, sodass du es jederzeit wieder einschalten kannst.",
+  "6160d16274d5f6e3": "Hub ausschalten",
+  "f2dcbf88c986be4e": "Project Hub ausschalten?",
+  "630f0e904e5729c1": "Das Ausschalten des Hubs stoppt Coordinator-Wakes und geplante Timer. Alle Daten in Memory, Board und Artifacts bleiben erhalten, sodass du den Hub jederzeit wieder aktivieren kannst.",
+  "a7d6e011c6908d1a": "Wird ausgeschaltet...",
+  "3ee5735a65563a3e": "Project Hub ist ausgeschaltet",
+  "eda19218acfe15b0": "Coordinator-Wakes und geplante Timer sind pausiert. Deine Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten und werden wiederhergestellt, sobald du den Hub wieder aktivierst."
 }

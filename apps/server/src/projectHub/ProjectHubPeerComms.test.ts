@@ -3383,6 +3383,7 @@ it.effect(
             } as never);
           },
           isEnabledSync: () => false,
+          getLifecycleVersionSync: () => 0,
           findEnabledProjectByCoordinatorThreadSync: () => null,
           getMaxWakesPerHourSync: () => 50,
           notifyChange: () => Effect.void,

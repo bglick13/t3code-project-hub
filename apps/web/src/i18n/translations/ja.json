@@ -14433,5 +14433,16 @@
   "b2be70822d55f16a": "開く",
   "796d721389ea170c": "別のプロジェクトを追加",
   "12aba66e9548f4ac": "{path} を共有",
-  "12e24585b500e366": "{environment} の {path} を共有"
+  "12e24585b500e366": "{environment} の {path} を共有",
+  "ef409c058750b566": "Project Hubをオフにしました",
+  "e0722274ee9568c2": "Memory、Board、Artifactsのデータは保持されます。",
+  "0fc90c754871e84e": "Project Hubをオフにできませんでした",
+  "57bcf59cf0f172a3": "Project Hubをオフにする",
+  "41dcc83157ad275b": "このプロジェクトのCoordinatorの起動とスケジュールされたタイマーを停止します。Memory、Board、Artifacts、設定はすべて保持されるため、いつでも再度オンにできます。",
+  "6160d16274d5f6e3": "Hubをオフにする",
+  "f2dcbf88c986be4e": "Project Hubをオフにしますか？",
+  "630f0e904e5729c1": "Hubをオフにすると、Coordinatorの起動とスケジュールされたタイマーが停止します。Memory、Board、Artifactsのデータはすべて保持されるため、いつでもHubを再度有効にできます。",
+  "a7d6e011c6908d1a": "オフにしています...",
+  "3ee5735a65563a3e": "Project Hubはオフになっています",
+  "eda19218acfe15b0": "Coordinatorの起動とスケジュールされたタイマーは一時停止しています。Memory、Board、Artifacts、設定は保持されており、Hubを再度有効にすると復元されます。"
 }

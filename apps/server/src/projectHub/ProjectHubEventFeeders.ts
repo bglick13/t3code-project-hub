@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import { type PullRequestWatchChange } from "../orchestration-v2/pullRequestWatch.ts";
 import { type WebhookRequest } from "../scheduledTasks/webhookTemplate.ts";
@@ -1072,6 +1073,16 @@ export class ProjectHubEventFeeders extends Context.Service<
     readonly isEnabledFast: (projectId: ProjectId) => boolean;
     /** Reads persisted state, so a Hub disabled by another process (`export --handoff`) counts. */
     readonly isDisabledHubCoordinator: (threadId: ThreadId) => Effect.Effect<boolean>;
+    readonly getCoordinatorHubDisableState: (
+      threadId: ThreadId,
+    ) => Effect.Effect<"enabled" | "disabled" | "handed_off">;
+    readonly listPausedCoordinatorThreads: () => Effect.Effect<ReadonlyArray<ThreadId>>;
+    readonly withCoordinatorLifecycleGuard: <A, E, R>(
+      threadId: ThreadId,
+      run: (state: "enabled" | "disabled" | "handed_off") => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
+    readonly getCoordinatorLifecycleVersionSync: () => number;
+    readonly coordinatorLifecycleChanges: Stream.Stream<void>;
     readonly onPullRequestWatchTransition: (
       input: PullRequestWatchTransitionInput,
     ) => Effect.Effect<FeedResult>;
@@ -1346,6 +1357,54 @@ const make = Effect.gen(function* () {
           cause,
         }).pipe(Effect.as(false)),
       ),
+    );
+
+  const getCoordinatorHubDisableState: ProjectHubEventFeeders["Service"]["getCoordinatorHubDisableState"] =
+    (threadId) =>
+      configService.getCoordinatorHubDisableState(threadId).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("ProjectHub could not read Coordinator Hub disable state", {
+            threadId,
+            cause,
+          }).pipe(Effect.as("enabled" as const)),
+        ),
+      );
+
+  const listPausedCoordinatorThreads: ProjectHubEventFeeders["Service"]["listPausedCoordinatorThreads"] =
+    () =>
+      configService.listPausedCoordinatorThreads().pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("ProjectHub could not list paused Coordinator threads", {
+            cause,
+          }).pipe(Effect.as<ReadonlyArray<ThreadId>>([])),
+        ),
+      );
+
+  const withCoordinatorLifecycleGuard: ProjectHubEventFeeders["Service"]["withCoordinatorLifecycleGuard"] =
+    <A, E, R>(
+      threadId: ThreadId,
+      run: (state: "enabled" | "disabled" | "handed_off") => Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E, R> =>
+      configService
+        .withCoordinatorLifecycleGuard(threadId, (state) => Effect.exit(run(state)))
+        .pipe(
+          Effect.catchTags({
+            ProjectHubStorageError: (cause) =>
+              Effect.logWarning("ProjectHub could not guard Coordinator lifecycle dispatch", {
+                threadId,
+                cause,
+              }).pipe(Effect.andThen(Effect.exit(run("enabled")))),
+          }),
+          Effect.flatten,
+        );
+
+  const getCoordinatorLifecycleVersionSync: ProjectHubEventFeeders["Service"]["getCoordinatorLifecycleVersionSync"] =
+    () => configService.getLifecycleVersionSync();
+
+  const coordinatorLifecycleChanges: ProjectHubEventFeeders["Service"]["coordinatorLifecycleChanges"] =
+    Stream.suspend(() => configService.changes).pipe(
+      Stream.filter((signal) => signal.area === "config"),
+      Stream.map(() => undefined),
     );
 
   const isHubEnabled = (projectId: ProjectId): Effect.Effect<boolean> =>
@@ -1900,6 +1959,11 @@ const make = Effect.gen(function* () {
     persistWebhookDevOpsIntake,
     isEnabledFast,
     isDisabledHubCoordinator,
+    getCoordinatorHubDisableState,
+    listPausedCoordinatorThreads,
+    withCoordinatorLifecycleGuard,
+    getCoordinatorLifecycleVersionSync,
+    coordinatorLifecycleChanges,
     onPullRequestWatchTransition,
     onPullRequestEnded,
     onThreadPullRequestsSynced,

@@ -277,6 +277,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubSubscribe]: "projectHub",
   [WS_METHODS.projectHubSummariesSubscribe]: "projectHub",
   [WS_METHODS.projectHubEnable]: "projectHub",
+  [WS_METHODS.projectHubDisable]: "projectHub",
   [WS_METHODS.projectHubUpdateConfig]: "projectHub",
   [WS_METHODS.projectHubAcknowledgeVisit]: "projectHub",
   [WS_METHODS.projectHubWake]: "projectHub",

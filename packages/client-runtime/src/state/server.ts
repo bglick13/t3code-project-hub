@@ -2186,6 +2186,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:enable",
       tag: WS_METHODS.projectHubEnable,
     }),
+    projectHubDisable: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:disable",
+      tag: WS_METHODS.projectHubDisable,
+    }),
     projectHubUpdateConfig: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:update-config",
       tag: WS_METHODS.projectHubUpdateConfig,

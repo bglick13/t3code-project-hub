@@ -6375,5 +6375,14 @@
   "d6cd09664b83311a": "Open existing",
   "91329207861b2d8b": "Add another",
   "796d721389ea170c": "Add another project",
-  "f388e6452a5ec4d5": "Enter a project name."
+  "f388e6452a5ec4d5": "Enter a project name.",
+  "3ee5735a65563a3e": "Project Hub is turned off",
+  "eda19218acfe15b0": "Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts, and settings are preserved and will be restored when you enable the Hub again.",
+  "cd1b72cd1bdbfc79": "Turning off…",
+  "507d94fa50f0f4ba": "Turn off Hub",
+  "13e7606ab4993bb5": "Turn off Project Hub?",
+  "cd1d8247e7cb4c79": "Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.",
+  "0fc90c754871e84e": "Failed to turn off Project Hub",
+  "57bcf59cf0f172a3": "Turn off Project Hub",
+  "41dcc83157ad275b": "Stop Coordinator wakes and scheduled timers for this project. All Memory, Board, Artifacts, and settings stay intact so you can turn it back on anytime."
 }

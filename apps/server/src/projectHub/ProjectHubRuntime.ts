@@ -5061,19 +5061,46 @@ const make = Effect.gen(function* () {
         breakerShortenDelayMs: number | null;
         requestedDelayMs: number | null;
         isBreakerWait: boolean;
+        disabledCancelled: boolean;
         sleepWait: {
           readonly wake: Deferred.Deferred<
-            "urgent" | "shorter" | "breaker_reset" | "breaker_shorter"
+            "urgent" | "shorter" | "breaker_reset" | "breaker_shorter" | "disabled"
           >;
           readonly deadlineMs: number;
         } | null;
       }
       const drainStates = new Map<ProjectId, ProjectDrainState>();
       const checkDrainActive = (projectId: ProjectId): boolean => drainStates.has(projectId);
+      const cancelDrainForDisabled = Effect.fn("ProjectHubRuntime.cancelDrainForDisabled")(
+        function* (projectId: ProjectId) {
+          const existing = drainStates.get(projectId);
+          if (existing === undefined) return;
+          existing.disabledCancelled = true;
+          drainStates.delete(projectId);
+          if (existing.sleepWait !== null) {
+            yield* Deferred.succeed(existing.sleepWait.wake, "disabled").pipe(Effect.ignore);
+          }
+        },
+      );
       const dreamWorkers = yield* FiberMap.make<number>();
       const activeDreamDrains = new Map<ProjectId, number>();
       const pendingDreamDrains = new Set<ProjectId>();
+      const disabledProjects = new Set<ProjectId>();
       let nextDreamDrainId = 0;
+
+      const cancelDreamDrainForDisabled = Effect.fn(
+        "ProjectHubRuntime.cancelDreamDrainForDisabled",
+      )(function* (projectId: ProjectId) {
+        pendingDreamDrains.delete(projectId);
+        // Mark run-scoped cancellation BEFORE interrupting the worker fiber so its onExit
+        // cleanup always treats the interruption as a disable even across rapid re-enable.
+        yield* dreamService.cancelActiveDream(projectId);
+        const activeDrainId = activeDreamDrains.get(projectId);
+        if (activeDrainId !== undefined) {
+          activeDreamDrains.delete(projectId);
+          yield* FiberMap.remove(dreamWorkers, activeDrainId);
+        }
+      });
 
       const notifyExistingDrain = Effect.fn("ProjectHubRuntime.notifyExistingDrain")(function* (
         state: ProjectDrainState,
@@ -5144,6 +5171,7 @@ const make = Effect.gen(function* () {
           breakerShortenDelayMs: null,
           requestedDelayMs: null,
           isBreakerWait: isBreakerWaitRequest,
+          disabledCancelled: false,
           sleepWait: null,
         };
         drainStates.set(projectId, state);
@@ -5153,6 +5181,10 @@ const make = Effect.gen(function* () {
           let isBreakerWait = state.isBreakerWait;
 
           while (true) {
+            if (state.disabledCancelled) {
+              if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+              return;
+            }
             if (state.breakerResetPending) {
               state.breakerResetPending = false;
               state.breakerShortenDelayMs = null;
@@ -5167,6 +5199,7 @@ const make = Effect.gen(function* () {
             }
             while (
               sleepDelayMs > 0 &&
+              !state.disabledCancelled &&
               !state.breakerResetPending &&
               (isBreakerWait || !state.urgentPending)
             ) {
@@ -5176,16 +5209,21 @@ const make = Effect.gen(function* () {
                 if (sleepDelayMs <= 0) break;
               }
               const wake = yield* Deferred.make<
-                "urgent" | "shorter" | "breaker_reset" | "breaker_shorter"
+                "urgent" | "shorter" | "breaker_reset" | "breaker_shorter" | "disabled"
               >();
               const deadlineMs = (yield* nowEpochMs) + sleepDelayMs;
               state.sleepWait = { wake, deadlineMs };
               if (
+                state.disabledCancelled ||
                 state.breakerResetPending ||
                 (isBreakerWait && state.breakerShortenDelayMs !== null) ||
                 (!isBreakerWait && state.urgentPending)
               ) {
                 state.sleepWait = null;
+                if (state.disabledCancelled) {
+                  if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                  return;
+                }
                 if (isBreakerWait && state.breakerShortenDelayMs !== null) {
                   continue;
                 }
@@ -5203,6 +5241,10 @@ const make = Effect.gen(function* () {
                   }),
                 ),
               );
+              if (wakeReason === "disabled" || state.disabledCancelled) {
+                if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                return;
+              }
               if (wakeReason === "breaker_reset") {
                 state.breakerResetPending = false;
                 state.breakerShortenDelayMs = null;
@@ -5258,7 +5300,7 @@ const make = Effect.gen(function* () {
 
             const outcome = yield* drainProjectNowInternal(projectId);
 
-            if (outcome.status === "disabled") {
+            if (outcome.status === "disabled" || state.disabledCancelled) {
               if (drainStates.get(projectId) === state) drainStates.delete(projectId);
               return;
             }
@@ -5485,6 +5527,10 @@ const make = Effect.gen(function* () {
       // a newly queued one-shot dream can never be stranded.
       const scheduleDreamDrain = (projectId: ProjectId): Effect.Effect<void> =>
         Effect.suspend(() => {
+          if (!configService.isEnabledSync(projectId)) {
+            pendingDreamDrains.delete(projectId);
+            return Effect.void;
+          }
           if (activeDreamDrains.has(projectId)) {
             pendingDreamDrains.add(projectId);
             return Effect.void;
@@ -5495,6 +5541,12 @@ const make = Effect.gen(function* () {
 
           const runDrain = Effect.gen(function* () {
             while (true) {
+              if (!configService.isEnabledSync(projectId)) {
+                if (activeDreamDrains.get(projectId) === drainId) {
+                  activeDreamDrains.delete(projectId);
+                }
+                break;
+              }
               pendingDreamDrains.delete(projectId);
               const processed = yield* dreamService
                 .processQueuedDreamsForProject(projectId)
@@ -5517,7 +5569,11 @@ const make = Effect.gen(function* () {
                   activeDreamDrains.delete(projectId);
                 }
                 const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
-                if (!interrupted && pendingDreamDrains.delete(projectId)) {
+                if (
+                  !interrupted &&
+                  configService.isEnabledSync(projectId) &&
+                  pendingDreamDrains.delete(projectId)
+                ) {
                   return scheduleDreamDrain(projectId);
                 }
                 return Effect.void;
@@ -5565,6 +5621,33 @@ const make = Effect.gen(function* () {
         configService.changes.pipe(
           Stream.filter((signal) => signal.area === "dreams"),
           Stream.runForEach((signal) => scheduleDreamDrain(signal.projectId)),
+          Effect.ignoreCause,
+        ),
+      );
+
+      // Disabling a Hub cancels active dream/inbox drains immediately; re-enabling wakes both.
+      yield* forkParked(
+        configService.changes.pipe(
+          Stream.filter((signal) => signal.area === "config"),
+          Stream.runForEach((signal) =>
+            Effect.gen(function* () {
+              if (!configService.isEnabledSync(signal.projectId)) {
+                disabledProjects.add(signal.projectId);
+                yield* cancelDrainForDisabled(signal.projectId);
+                yield* cancelDreamDrainForDisabled(signal.projectId);
+                return;
+              }
+              if (disabledProjects.delete(signal.projectId)) {
+                const pendingCount = yield* inboxService
+                  .countPending(signal.projectId)
+                  .pipe(Effect.orElseSucceed(() => 0));
+                if (pendingCount > 0 || (stuckBatchIds.get(signal.projectId)?.size ?? 0) > 0) {
+                  yield* scheduleDrain(signal.projectId, 0);
+                }
+                yield* scheduleDreamDrain(signal.projectId);
+              }
+            }),
+          ),
           Effect.ignoreCause,
         ),
       );

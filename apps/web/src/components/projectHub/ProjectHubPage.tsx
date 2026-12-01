@@ -22,6 +22,7 @@ import {
   BotIcon,
   CheckIcon,
   ChevronDownIcon,
+  InfoIcon,
   KanbanIcon,
   LayersIcon,
   Maximize2Icon,
@@ -105,12 +106,14 @@ function ProjectHubOnboarding({
   projectId,
   projectName,
   initialGoal,
+  hasExistingHub,
   handoffTombstone,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectName: string;
   readonly initialGoal: string;
+  readonly hasExistingHub: boolean;
   readonly handoffTombstone: ProjectHubHandoffTombstone | null;
 }) {
   const gt = useGT();
@@ -118,11 +121,13 @@ function ProjectHubOnboarding({
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const [goal, setGoal] = useState(initialGoal);
   const [enabling, setEnabling] = useState(false);
+  const canEnable = useAtomValue(serverEnvironment.projectHubEnable.permissionAtom(environmentId));
   const enableHub = useAtomCommand(serverEnvironment.projectHubEnable);
   const movedAt =
     handoffTombstone === null ? "" : formatFullTimestamp(handoffTombstone.movedAt, timestampFormat);
 
   const handleEnable = async () => {
+    if (!canEnable || enabling) return;
     if (handoffTombstone !== null) {
       const confirmed = await requestConfirmDialog(
         gt(
@@ -212,6 +217,19 @@ function ProjectHubOnboarding({
               </T>
             </AlertDescription>
           </Alert>
+        ) : hasExistingHub ? (
+          <Alert variant="info">
+            <InfoIcon />
+            <AlertTitle>
+              <T>Project Hub is turned off</T>
+            </AlertTitle>
+            <AlertDescription>
+              <T>
+                Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts,
+                and settings are preserved and will be restored when you enable the Hub again.
+              </T>
+            </AlertDescription>
+          </Alert>
         ) : null}
         <div className="flex flex-col gap-5 rounded-xl border border-border bg-card p-6">
           <div className="flex items-start gap-3">
@@ -270,7 +288,7 @@ function ProjectHubOnboarding({
           </div>
 
           <div className="flex justify-end">
-            <Button disabled={enabling} onClick={() => void handleEnable()}>
+            <Button disabled={!canEnable || enabling} onClick={() => void handleEnable()}>
               <OrbitIcon />
               {enabling ? (
                 <T>Enabling Project Hub...</T>
@@ -1109,6 +1127,7 @@ export function ProjectHubPage() {
             projectId={projectId}
             projectName={projectName}
             initialGoal={snapshot.config?.goal ?? ""}
+            hasExistingHub={snapshot.config !== null}
             handoffTombstone={snapshot.config?.handoffTombstone ?? null}
           />
         )}

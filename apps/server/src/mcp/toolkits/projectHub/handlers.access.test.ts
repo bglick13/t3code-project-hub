@@ -1595,3 +1595,60 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "project_hub disable denies worker threads and narrowed clients, and allows authorized Hub-control callers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-access-disable-" });
+        const env = makeEnv(rootDir);
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+          yield* hub.enable({ projectId: projA, createCoordinatorThread: false, goal: "Alpha" });
+          yield* config.updateExisting({ projectId: projA, coordinatorThreadId: coordA });
+          yield* hub.enable({ projectId: projB, createCoordinatorThread: false, goal: "Beta" });
+
+          // Regular worker thread MUST be denied.
+          denied(
+            yield* call(threadScope(workerA), "project_hub", { action: "disable" }),
+            "capability_denied",
+          );
+          expect((yield* hub.getConfig(projA))?.enabled).toBe(true);
+
+          // Non-full-access MCP client MUST be denied.
+          denied(
+            yield* call(clientScope("auto"), "project_hub", {
+              action: "disable",
+              projectId: projA,
+            }),
+            "capability_denied",
+          );
+          expect((yield* hub.getConfig(projA))?.enabled).toBe(true);
+
+          // Authorized full-access MCP client can disable a Hub cleanly without handoff tombstone.
+          const clientDisabled = ok<{ config: { enabled: boolean; handoffTombstone: unknown } }>(
+            yield* call(fullClient, "project_hub", {
+              action: "disable",
+              projectId: projB,
+            }),
+          );
+          expect(clientDisabled.config.enabled).toBe(false);
+          expect(clientDisabled.config.handoffTombstone).toBeNull();
+          expect((yield* hub.getConfig(projB))?.enabled).toBe(false);
+
+          // Authorized Hub Coordinator can disable its own Hub cleanly.
+          const coordDisabled = ok<{ config: { enabled: boolean; handoffTombstone: unknown } }>(
+            yield* call(threadScope(coordA), "project_hub", { action: "disable" }),
+          );
+          expect(coordDisabled.config.enabled).toBe(false);
+          expect(coordDisabled.config.handoffTombstone).toBeNull();
+          expect((yield* hub.getConfig(projA))?.enabled).toBe(false);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

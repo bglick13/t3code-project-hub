@@ -6368,5 +6368,14 @@
   "d6cd09664b83311a": "Öppna befintligt",
   "91329207861b2d8b": "Lägg till ett till",
   "796d721389ea170c": "Lägg till ett till projekt",
-  "f388e6452a5ec4d5": "Ange ett projektnamn."
+  "f388e6452a5ec4d5": "Ange ett projektnamn.",
+  "3ee5735a65563a3e": "Project Hub är avstängd",
+  "eda19218acfe15b0": "Coordinator-väckningar och schemalagda timers är pausade. Dina data i Memory, Board, Artifacts och inställningar är bevarade och återställs när du aktiverar Hub igen.",
+  "cd1b72cd1bdbfc79": "Stänger av…",
+  "507d94fa50f0f4ba": "Stäng av Hub",
+  "13e7606ab4993bb5": "Stänga av Project Hub?",
+  "cd1d8247e7cb4c79": "Att stänga av Hub stoppar Coordinator-väckningar och schemalagda timers. All data i Memory, Board och Artifacts finns kvar så att du kan aktivera Hub igen när som helst.",
+  "0fc90c754871e84e": "Kunde inte stänga av Project Hub",
+  "57bcf59cf0f172a3": "Stäng av Project Hub",
+  "41dcc83157ad275b": "Stoppar Coordinator-väckningar och schemalagda timers för det här projektet. All data i Memory, Board, Artifacts samt inställningar finns kvar så att du kan slå på den igen när som helst."
 }

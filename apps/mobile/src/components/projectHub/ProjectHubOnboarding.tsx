@@ -11,12 +11,14 @@ import { SymbolView, type AppSymbolName } from "../ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import * as Dialog from "../ui/Dialog";
+import { resolveProjectHubOnboardingMode } from "./projectHubLifecycle";
 
 export function ProjectHubOnboarding(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectName: string;
   readonly initialGoal: string;
+  readonly hasExistingHub: boolean;
   readonly handoffTombstone: ProjectHubHandoffTombstone | null;
 }) {
   const gt = useGT();
@@ -31,6 +33,10 @@ export function ProjectHubOnboarding(props: {
   });
 
   const tombstone = props.handoffTombstone;
+  const onboardingMode = resolveProjectHubOnboardingMode({
+    hasExistingHub: props.hasExistingHub,
+    handoffTombstone: tombstone,
+  });
   const movedAt = tombstone === null ? "" : new Date(tombstone.movedAt).toLocaleString();
 
   const enable = async () => {
@@ -117,7 +123,7 @@ export function ProjectHubOnboarding(props: {
       contentContainerClassName="gap-4 px-5 py-6"
       keyboardShouldPersistTaps="handled"
     >
-      {tombstone !== null ? (
+      {onboardingMode === "handed_off" && tombstone !== null ? (
         <View className="flex-row items-start gap-3 rounded-2xl border border-warning-border bg-warning p-4">
           <SymbolView
             name="exclamationmark.triangle"
@@ -135,6 +141,21 @@ export function ProjectHubOnboarding(props: {
                 It was handed off on <Var>{movedAt}</Var> and is disabled here so only one server
                 coordinates this project. Re-enable it here only if the Hub on{" "}
                 <Var>{tombstone.movedTo}</Var> is disabled or gone.
+              </T>
+            </Text>
+          </View>
+        </View>
+      ) : onboardingMode === "disabled" ? (
+        <View className="flex-row items-start gap-3 rounded-2xl border border-border bg-card p-4">
+          <SymbolView name="info.circle" size={18} tintColorClassName="accent-foreground" />
+          <View className="min-w-0 flex-1 gap-1">
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              <T>Project Hub is turned off</T>
+            </Text>
+            <Text textRole="label" className="text-foreground-muted">
+              <T>
+                Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts,
+                and settings are preserved and will be restored when you enable the Hub again.
               </T>
             </Text>
           </View>

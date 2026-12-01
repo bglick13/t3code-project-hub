@@ -879,6 +879,27 @@ export class ProjectHubConfigService extends Context.Service<
     readonly isDisabledHubCoordinator: (
       threadId: ThreadId,
     ) => Effect.Effect<boolean, ProjectHubStorageError>;
+    /** Distinguishes reversible disable from permanent handoff for a Hub Coordinator thread. */
+    readonly getCoordinatorHubDisableState: (
+      threadId: ThreadId,
+    ) => Effect.Effect<"enabled" | "disabled" | "handed_off", ProjectHubStorageError>;
+    /** Coordinator threads belonging to reversibly disabled (not handed-off) Hubs. */
+    readonly listPausedCoordinatorThreads: () => Effect.Effect<
+      ReadonlyArray<ThreadId>,
+      ProjectHubStorageError
+    >;
+    /** Serializes Hub lifecycle transitions, inbox drains, rotations, and Coordinator dispatches per project. */
+    readonly withProjectLock: <A, E, R>(
+      projectId: ProjectId,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
+    /** Serializes a Coordinator-targeted operation against Hub lifecycle changes under the project lock. */
+    readonly withCoordinatorLifecycleGuard: <A, E, R>(
+      threadId: ThreadId,
+      run: (state: "enabled" | "disabled" | "handed_off") => Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | ProjectHubStorageError, R>;
+    /** Monotonic counter incremented synchronously on every Hub lifecycle config mutation. */
+    readonly getLifecycleVersionSync: () => number;
     readonly getPendingRotationAttempt: (
       projectId: ProjectId,
     ) => Effect.Effect<PendingCoordinatorRotationAttempt | null, ProjectHubStorageError>;
@@ -982,6 +1003,25 @@ const make = Effect.gen(function* () {
   const { sql } = yield* ProjectHubDb.ProjectHubDb;
   const hub = yield* PubSub.unbounded<ProjectHubChangeSignal>();
   const writeMutex = Semaphore.makeUnsafe(1);
+  const projectLocks = new Map<ProjectId, Semaphore.Semaphore>();
+  let lifecycleVersion = 0;
+
+  const getProjectLock = (projectId: ProjectId): Semaphore.Semaphore => {
+    let lock = projectLocks.get(projectId);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      projectLocks.set(projectId, lock);
+    }
+    return lock;
+  };
+
+  const withProjectLock: ProjectHubConfigService["Service"]["withProjectLock"] = (
+    projectId,
+    effect,
+  ) => getProjectLock(projectId).withPermits(1)(effect);
+
+  const getLifecycleVersionSync: ProjectHubConfigService["Service"]["getLifecycleVersionSync"] =
+    () => lifecycleVersion;
 
   const notifyChange: ProjectHubConfigService["Service"]["notifyChange"] = (signal) =>
     PubSub.publish(hub, signal).pipe(Effect.asVoid);
@@ -1099,6 +1139,7 @@ const make = Effect.gen(function* () {
       enabledProjectIds.delete(projectId);
       syncCoordinatorThreadCache(projectId, false, null);
       maxWakesPerHourByProject.delete(projectId);
+      lifecycleVersion += 1;
       return null;
     }
     const decoded = decodeRow(row);
@@ -1109,6 +1150,7 @@ const make = Effect.gen(function* () {
     }
     syncCoordinatorThreadCache(projectId, decoded.enabled, decoded.coordinatorThreadId);
     maxWakesPerHourByProject.set(projectId, decoded.maxWakesPerHour);
+    lifecycleVersion += 1;
     return decoded;
   });
   const getMaxWakesPerHourSync: ProjectHubConfigService["Service"]["getMaxWakesPerHourSync"] = (
@@ -1361,6 +1403,7 @@ const make = Effect.gen(function* () {
     }
     syncCoordinatorThreadCache(saved.projectId, saved.enabled, saved.coordinatorThreadId);
     maxWakesPerHourByProject.set(saved.projectId, saved.maxWakesPerHour);
+    lifecycleVersion += 1;
     yield* notifyChange({ projectId: input.projectId, area: "config" });
     return saved;
   });
@@ -1456,23 +1499,82 @@ const make = Effect.gen(function* () {
     );
     enabledProjectIds.delete(input.projectId);
     syncCoordinatorThreadCache(input.projectId, false, null);
+    lifecycleVersion += 1;
     yield* notifyChange({ projectId: input.projectId, area: "config" });
     return saved;
   });
 
-  const isDisabledHubCoordinator: ProjectHubConfigService["Service"]["isDisabledHubCoordinator"] =
-    Effect.fn("ProjectHubConfigService.isDisabledHubCoordinator")(function* (threadId) {
-      const rows = yield* sql<{ readonly project_id: string }>`
-        SELECT project_id FROM hub_projects
+  const getCoordinatorHubDisableState: ProjectHubConfigService["Service"]["getCoordinatorHubDisableState"] =
+    Effect.fn("ProjectHubConfigService.getCoordinatorHubDisableState")(function* (threadId) {
+      const rows = yield* sql<{ readonly handoff_tombstone_json: string | null }>`
+        SELECT handoff_tombstone_json FROM hub_projects
         WHERE coordinator_thread_id = ${threadId} AND enabled = 0
         LIMIT 1
       `.pipe(
         Effect.mapError(
           (cause) =>
-            new ProjectHubStorageError({ operation: "config.isDisabledHubCoordinator", cause }),
+            new ProjectHubStorageError({
+              operation: "config.getCoordinatorHubDisableState",
+              cause,
+            }),
         ),
       );
-      return rows.length > 0;
+      if (rows.length === 0) return "enabled" as const;
+      return rows[0]!.handoff_tombstone_json !== null
+        ? ("handed_off" as const)
+        : ("disabled" as const);
+    });
+
+  const isDisabledHubCoordinator: ProjectHubConfigService["Service"]["isDisabledHubCoordinator"] =
+    Effect.fn("ProjectHubConfigService.isDisabledHubCoordinator")(function* (threadId) {
+      return (yield* getCoordinatorHubDisableState(threadId)) !== "enabled";
+    });
+
+  const listPausedCoordinatorThreads: ProjectHubConfigService["Service"]["listPausedCoordinatorThreads"] =
+    Effect.fn("ProjectHubConfigService.listPausedCoordinatorThreads")(function* () {
+      const rows = yield* sql<{ readonly coordinator_thread_id: string }>`
+        SELECT coordinator_thread_id FROM hub_projects
+        WHERE enabled = 0
+          AND handoff_tombstone_json IS NULL
+          AND coordinator_thread_id IS NOT NULL
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "config.listPausedCoordinatorThreads",
+              cause,
+            }),
+        ),
+      );
+      return rows.map((row) => row.coordinator_thread_id as ThreadId);
+    });
+
+  const withCoordinatorLifecycleGuard: ProjectHubConfigService["Service"]["withCoordinatorLifecycleGuard"] =
+    Effect.fn("ProjectHubConfigService.withCoordinatorLifecycleGuard")(function* <A, E, R>(
+      threadId: ThreadId,
+      run: (state: "enabled" | "disabled" | "handed_off") => Effect.Effect<A, E, R>,
+    ): Effect.fn.Return<A, E | ProjectHubStorageError, R> {
+      const rows = yield* sql<{ readonly project_id: string }>`
+        SELECT project_id FROM hub_projects
+        WHERE coordinator_thread_id = ${threadId}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "config.findCoordinatorProject",
+              cause,
+            }),
+        ),
+      );
+      const projectId = rows[0]?.project_id as ProjectId | undefined;
+      if (projectId === undefined) {
+        return yield* run("enabled");
+      }
+      return yield* withProjectLock(
+        projectId,
+        getCoordinatorHubDisableState(threadId).pipe(Effect.flatMap(run)),
+      );
     });
 
   const getPendingRotationAttempt: ProjectHubConfigService["Service"]["getPendingRotationAttempt"] =
@@ -2445,6 +2547,11 @@ const make = Effect.gen(function* () {
     listEnabledConfigs,
     markHandedOff,
     isDisabledHubCoordinator,
+    getCoordinatorHubDisableState,
+    listPausedCoordinatorThreads,
+    withProjectLock,
+    withCoordinatorLifecycleGuard,
+    getLifecycleVersionSync,
     upsert,
     updateExisting,
     getPendingRotationAttempt,

@@ -24,7 +24,9 @@ import "../../index.css";
 const ENV_ID = EnvironmentId.make("env-overview");
 const PROJECT_ID = ProjectId.make("proj-overview");
 const updateConfigSpy = vi.fn();
+const disableHubSpy = vi.fn();
 const acknowledgeVisitSpy = vi.fn();
+let mockCanDisableHub = true;
 let mockAcknowledgeVisitResponse: Record<string, unknown> = {
   wasSuppressed: false,
   dndPaused: false,
@@ -68,6 +70,11 @@ vi.mock(import("../../state/server"), async (original) => {
         __mockKind: "updateConfig",
         permissionAtom: () => allowPermission,
       } as never,
+      projectHubDisable: {
+        ...actual.serverEnvironment.projectHubDisable,
+        __mockKind: "disableHub",
+        permissionAtom: () => Atom.make(mockCanDisableHub),
+      } as never,
       projectHubAcknowledgeVisit: {
         ...actual.serverEnvironment.projectHubAcknowledgeVisit,
         __mockKind: "acknowledgeVisit",
@@ -82,6 +89,10 @@ vi.mock(import("../../state/use-atom-command"), () => ({
     if (cmd?.__mockKind === "acknowledgeVisit") {
       acknowledgeVisitSpy(cmd, payload);
       return { _tag: "Success" as const, value: mockAcknowledgeVisitResponse };
+    }
+    if (cmd?.__mockKind === "disableHub") {
+      disableHubSpy(cmd, payload);
+      return { _tag: "Success" as const, value: {} };
     }
     updateConfigSpy(cmd, payload);
     return { _tag: "Success" as const, value: {} };
@@ -767,5 +778,66 @@ it("shows fallback status banner with one-click Return to primary and pending fa
     }
   } finally {
     mockEnvironmentProviders = [];
+  }
+});
+
+it("requires confirmation before turning off Project Hub and respects disable permission", async () => {
+  disableHubSpy.mockClear();
+  mockCanDisableHub = true;
+
+  try {
+    await using _screen = await render(
+      <ProjectHubOverviewTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeSnapshot(true)}
+      />,
+    );
+
+    const turnOffButton = page.getByRole("button", { name: "Turn off Hub" });
+    await expect.element(turnOffButton).toBeVisible();
+    await userEvent.click(turnOffButton);
+
+    await expect.element(page.getByText("Turn off Project Hub?")).toBeVisible();
+    await expect
+      .element(
+        page.getByText(
+          "Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.",
+        ),
+      )
+      .toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    expect(disableHubSpy).not.toHaveBeenCalled();
+
+    await userEvent.click(turnOffButton);
+    const dialog = page.getByRole("alertdialog");
+    await expect.element(dialog).toBeVisible();
+    await userEvent.click(dialog.getByRole("button", { name: "Turn off Hub" }));
+
+    expect(disableHubSpy).toHaveBeenCalledTimes(1);
+    expect(disableHubSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID },
+      }),
+    );
+
+    // Without disable permission, the Turn off Hub control is hidden.
+    mockCanDisableHub = false;
+    await using hiddenScreen = await render(
+      <ProjectHubOverviewTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeSnapshot(true)}
+      />,
+    );
+    await expect
+      .element(hiddenScreen.getByRole("button", { name: "Turn off Hub" }))
+      .not.toBeInTheDocument();
+  } finally {
+    mockCanDisableHub = true;
   }
 });
