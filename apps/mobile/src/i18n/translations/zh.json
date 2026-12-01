@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "获取 T3 Connect 登录 token 超时。",
   "b21daceadfa3effb": "T3 Connect 登录 token 不可用。",
   "7ae7e15d1b04a4cb": "请先登录 T3 Connect，再注销环境。",
-  "c175918da3a2e468": "请先登录 T3 Connect，再关联 T3 Chat。",
-  "6d028a6f416e215c": "请先登录 T3 Connect，再取消关联 T3 Chat。",
   "def33d4903a2ac9b": "请先登录 T3 Connect，再加载中继数据。",
   "853e3f409434d20f": "无法加载 T3 Connect 数据。",
   "815d11d0059f89b0": "此连接需要 {scope} 权限。",

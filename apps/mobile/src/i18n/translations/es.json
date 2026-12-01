@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Se agotó el tiempo al obtener el token de sesión de T3 Connect.",
   "b21daceadfa3effb": "El token de sesión de T3 Connect no está disponible.",
   "7ae7e15d1b04a4cb": "Inicia sesión en T3 Connect antes de dar de baja un entorno.",
-  "c175918da3a2e468": "Inicia sesión en T3 Connect antes de vincular T3 Chat.",
-  "6d028a6f416e215c": "Inicia sesión en T3 Connect antes de desvincular T3 Chat.",
   "def33d4903a2ac9b": "Inicia sesión en T3 Connect antes de cargar los datos del relay.",
   "853e3f409434d20f": "No se pudieron cargar los datos de T3 Connect.",
   "815d11d0059f89b0": "Esta conexión requiere {scope}.",

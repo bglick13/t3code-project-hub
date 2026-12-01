@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Zeitüberschreitung beim Abrufen des Sitzungstokens für T3 Connect.",
   "b21daceadfa3effb": "Das Sitzungstoken für T3 Connect ist nicht verfügbar.",
   "7ae7e15d1b04a4cb": "Melde dich bei T3 Connect an, bevor du eine Umgebung abmeldest.",
-  "c175918da3a2e468": "Melde dich bei T3 Connect an, bevor du T3 Chat verknüpfst.",
-  "6d028a6f416e215c": "Melde dich bei T3 Connect an, bevor du T3 Chat trennst.",
   "def33d4903a2ac9b": "Melde dich bei T3 Connect an, bevor du Relay-Daten lädst.",
   "853e3f409434d20f": "T3-Connect-Daten konnten nicht geladen werden.",
   "815d11d0059f89b0": "Diese Verbindung erfordert {scope}.",
@@ -5232,66 +5230,6 @@
     "."
   ],
   "3bd17825c03a079e": "Von diesem Gerät entfernen",
-  "0c908cde609c9b94": "Verknüpfe ein kostenpflichtiges T3-Chat-Konto für mehr T3-Connect-Tunnel: bis zu {pro} mit Pro, {premier} mit Premier.",
-  "fa83ec856513632c": "Nicht verknüpft",
-  "24bab46ab33849d8": "Du bestätigst die Verknüpfung auf t3.chat.",
-  "beee4f20216dd965": "Verknüpfung wird gelöst…",
-  "ce63a11bca54e095": "Verknüpfung lösen",
-  "33816562fde5450a": "Wird geöffnet…",
-  "059a4cf9769039b8": "T3 Chat verknüpfen",
-  "7a61689a0b789db0": [
-    "Premier · bis zu ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " Tunnel"
-  ],
-  "eadafc8408e122aa": [
-    "Pro · bis zu ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " Tunnel.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Auf T3 Chat upgraden"
-    },
-    " ",
-    "auf Premier für ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Auf T3 Chat upgraden"
-    },
-    " ",
-    "für mehr Tunnel"
-  ],
-  "c62b030942233a2e": "T3-Chat-Verknüpfung konnte nicht geladen werden",
-  "2b1386a3500f4e07": "Dieser T3-Connect-Server unterstützt keine T3-Chat-Verknüpfung.",
-  "ac298836b1483a1a": [
-    "Bestätige auf",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    " und wähle dann „Aktualisieren“."
-  ],
   "cf09d31e268af127": "T3 Connect erneut versuchen",
   "6fa695d3a822bb9e": "Bei T3 Connect anmelden",
   "b28a147f66b0e088": "Verknüpfungsdatum nicht verfügbar",
@@ -5318,13 +5256,10 @@
     "“ wird aus diesem Konto entfernt."
   ],
   "f5dfd8cd69fc27fd": "Der T3-Connect-Zugriff wird widerrufen, ein verwalteter Tunnel wird entfernt, und ein Host-Platz wird frei. Lokale Verbindungen auf deinen Geräten bleiben unverändert.",
-  "7364ee75aca1673d": "Auf T3 Chat upgraden",
   "aba7671e39196e96": "T3-Connect-Umgebungen konnten nicht geladen werden",
   "6e9c36110fff2893": "Umgebungen werden geladen…",
   "9a436356fa2081b5": "Keine T3-Connect-Umgebungen",
   "a781423e2493c002": "Verknüpfe eine Umgebung in ihren lokalen Einstellungen, um sie über T3 Connect verfügbar zu machen.",
-  "4ca5cd9620f5034e": "Verknüpfung konnte nicht gestartet werden",
-  "cb9a3a318d10fcbf": "Verknüpfung mit T3 Chat konnte nicht gelöst werden",
   "a8734a05e0d05791": "T3-Connect-Route hinzugefügt",
   "97e57975f9afd3b5": "Umgebung hinzugefügt",
   "b6631e5ea82c8714": "{environment} weicht auf T3 Connect aus, wenn die anderen Routen nicht erreichbar sind.",
@@ -5396,15 +5331,9 @@
     " herunter und installiert sie lokal."
   ],
   "f042fc0f38af7e57": "Herunterladen und installieren",
-  "ac6b00c217d156e2": "Verknüpfe T3 Chat Pro für bis zu {pro} Tunnel oder Premier für bis zu {premier}.",
-  "4c7f00b3a935fda0": "Upgrade auf T3 Chat Pro für bis zu {pro} Tunnel oder Premier für bis zu {premier}.",
-  "94d4efdfa061e791": "Upgrade auf T3 Chat Premier für bis zu {premier} Tunnel.",
   "c514527399c1187f": "{used} von {limit} Tunneln in Gebrauch",
   "e921179e6eb4fbd7": "T3-Connect-Tunnel in Gebrauch",
-  "43c211068ab48950": "Wechsle zu Tailscale oder hol dir mehr Tunnel, indem du dein T3-Chat-Abo verknüpfst (sorry!)",
-  "0d2e28cc30790c9f": "Wechsle zu Tailscale oder hol dir mehr Tunnel mit einem Upgrade deines T3-Chat-Abos (sorry!)",
   "897c43fea0cdd373": "Wechsle zu Tailscale oder melde eine Umgebung ab, die du nicht mehr nutzt (sorry!)",
-  "2e8204f5adb9ab51": "T3 Chat verknüpfen",
   "15d0b952ce2b6cf7": "Tunnel verwalten",
   "2851d4a61427a90d": "Du hast keine Tunnel mehr (sie kosten uns Geld).",
   "c752acb0b7088295": "Verbunden",
@@ -10394,9 +10323,7 @@
   "0be6b2546df12f66": "Stoppen",
   "7dbd7e8943e8931f": "Mikrofon wird geöffnet…",
   "efa31f38b611e912": "Diese Aufnahme konnte nicht abgespielt werden. Versuch erneut aufzunehmen.",
-  "0cebac0a2a6bdc99": "iPhone und iPad",
   "d797c9687a256a50": "Verbinde dich von deinem Smartphone oder Tablet mit deinem Server.",
-  "c21858dee1b62639": "{store}-Link",
   "cdcdc54a444a3636": "Mit der Kamera deines Smartphones scannen.",
   "73da41e93823fd71": [
     "Wir raten davon ab, mehrere ",
@@ -11150,7 +11077,6 @@
   "579a261154e2db62": "MCP-URL kopieren",
   "4a1e6124e121d54f": "Trace-ID kopieren",
   "ffd3cdd328e21c9d": "Kopieren",
-  "8693499e957364d1": "Mehr Tunnel erhalten",
   "903d91cbbe864b52": "Keine gespeicherten Remote-Umgebungen",
   "c6ecee717dfa118b": "So",
   "47ef4ce689384c76": "Mo",
@@ -13338,7 +13264,6 @@
   "0767c794edea8f03": "t3-Befehl",
   "46dd4dc08c1e552f": "cli terminal shell pfad installieren kommandozeile",
   "86479042bae0e2db": "Mobile App",
-  "dc2a999ca67ccf31": "telefon tablet iPhone iPad iOS Android App Store Google Play QR",
   "6310b97b04ef239f": "Willkommensseite",
   "df9fa3a9cb004b9b": "onboarding einrichtung erster start erste schritte agenten import projekte",
   "3188bc3b3c4508bc": "Datenschutzerklärung",
@@ -14560,5 +14485,9 @@
   "2ddb1f74236922a7": "Projekt umbenennen oder Symbol ändern",
   "8645583332ec940f": "Projektname",
   "e3b549c6e3411ff2": "Diese Verbindung kann dieses Projekt nicht ändern.",
-  "ade88c2841e5a424": "Projekteinstellungen"
+  "ade88c2841e5a424": "Projekteinstellungen",
+  "3699bc24c0d20234": "Link zur Einrichtungsanleitung fürs Handy",
+  "b9b9a9e08b141f38": "Handy-Einrichtung",
+  "8814a1aa62db432c": "Einrichtungsanleitung öffnen",
+  "6a5d538183744196": "telefon tablet iPhone iPad iOS Android TestFlight einrichtung anleitung QR"
 }

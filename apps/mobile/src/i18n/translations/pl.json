@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Przekroczono limit czasu uzyskiwania tokena sesji T3 Connect.",
   "b21daceadfa3effb": "Token sesji T3 Connect jest niedostępny.",
   "7ae7e15d1b04a4cb": "Zaloguj się do T3 Connect przed wyrejestrowaniem środowiska.",
-  "c175918da3a2e468": "Zaloguj się do T3 Connect przed połączeniem T3 Chat.",
-  "6d028a6f416e215c": "Zaloguj się do T3 Connect przed odłączeniem T3 Chat.",
   "def33d4903a2ac9b": "Zaloguj się do T3 Connect przed wczytaniem danych relaya.",
   "853e3f409434d20f": "Nie udało się wczytać danych T3 Connect.",
   "815d11d0059f89b0": "To połączenie wymaga {scope}.",

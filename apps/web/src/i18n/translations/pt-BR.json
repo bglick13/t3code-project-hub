@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Tempo esgotado ao obter o token de sessão do T3 Connect.",
   "b21daceadfa3effb": "O token de sessão do T3 Connect não está disponível.",
   "7ae7e15d1b04a4cb": "Entre no T3 Connect antes de cancelar o registro de um ambiente.",
-  "c175918da3a2e468": "Entre no T3 Connect antes de vincular o T3 Chat.",
-  "6d028a6f416e215c": "Entre no T3 Connect antes de desvincular o T3 Chat.",
   "def33d4903a2ac9b": "Entre no T3 Connect antes de carregar os dados do relay.",
   "853e3f409434d20f": "Não foi possível carregar os dados do T3 Connect.",
   "815d11d0059f89b0": "Esta conexão exige {scope}.",
@@ -5230,66 +5228,6 @@
     "."
   ],
   "3bd17825c03a079e": "Remover deste dispositivo",
-  "0c908cde609c9b94": "Vincule uma conta paga do T3 Chat para ter mais túneis do T3 Connect: até {pro} com o Pro e {premier} com o Premier.",
-  "fa83ec856513632c": "Não vinculado",
-  "24bab46ab33849d8": "Você confirma o vínculo no t3.chat.",
-  "beee4f20216dd965": "Desvinculando…",
-  "ce63a11bca54e095": "Desvincular",
-  "33816562fde5450a": "Abrindo…",
-  "059a4cf9769039b8": "Vincular T3 Chat",
-  "7a61689a0b789db0": [
-    "Premier · até ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " túneis"
-  ],
-  "eadafc8408e122aa": [
-    "Pro · até ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " túneis.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Faça upgrade no T3 Chat"
-    },
-    " ",
-    "para o Premier e tenha ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Faça upgrade no T3 Chat"
-    },
-    " ",
-    "para ter mais túneis"
-  ],
-  "c62b030942233a2e": "Não foi possível carregar o vínculo com o T3 Chat",
-  "2b1386a3500f4e07": "Este servidor do T3 Connect não permite vincular o T3 Chat.",
-  "ac298836b1483a1a": [
-    "Confirme no",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    " e selecione Atualizar."
-  ],
   "cf09d31e268af127": "Tentar o T3 Connect novamente",
   "6fa695d3a822bb9e": "Entrar no T3 Connect",
   "b28a147f66b0e088": "Data do vínculo indisponível",
@@ -5316,13 +5254,10 @@
     "” será removido desta conta."
   ],
   "f5dfd8cd69fc27fd": "O acesso ao T3 Connect será revogado, os túneis gerenciados serão removidos e um espaço de host ficará disponível. As conexões locais nos seus dispositivos não mudam.",
-  "7364ee75aca1673d": "Fazer upgrade no T3 Chat",
   "aba7671e39196e96": "Não foi possível carregar os ambientes do T3 Connect",
   "6e9c36110fff2893": "Carregando ambientes…",
   "9a436356fa2081b5": "Nenhum ambiente do T3 Connect",
   "a781423e2493c002": "Vincule um ambiente pelas Configurações locais dele para disponibilizá-lo pelo T3 Connect.",
-  "4ca5cd9620f5034e": "Não foi possível iniciar o vínculo",
-  "cb9a3a318d10fcbf": "Não foi possível desvincular o T3 Chat",
   "a8734a05e0d05791": "Rota do T3 Connect adicionada",
   "97e57975f9afd3b5": "Ambiente adicionado",
   "b6631e5ea82c8714": "{environment} usa o T3 Connect como alternativa quando as outras rotas estão inacessíveis.",
@@ -5394,15 +5329,9 @@
     " localmente."
   ],
   "f042fc0f38af7e57": "Baixar e instalar",
-  "ac6b00c217d156e2": "Vincule o T3 Chat Pro para ter até {pro} túneis ou o Premier para ter até {premier}.",
-  "4c7f00b3a935fda0": "Faça upgrade para o T3 Chat Pro para ter até {pro} túneis ou para o Premier para ter até {premier}.",
-  "94d4efdfa061e791": "Faça upgrade para o T3 Chat Premier para ter até {premier} túneis.",
   "c514527399c1187f": "{used} de {limit} túneis em uso",
   "e921179e6eb4fbd7": "Túneis do T3 Connect em uso",
-  "43c211068ab48950": "Mude para o Tailscale ou ganhe mais túneis vinculando sua assinatura do T3 Chat (desculpe!)",
-  "0d2e28cc30790c9f": "Mude para o Tailscale ou ganhe mais túneis fazendo upgrade da sua assinatura do T3 Chat (desculpe!)",
   "897c43fea0cdd373": "Mude para o Tailscale ou cancele o registro de um ambiente que você não usa mais (desculpe!)",
-  "2e8204f5adb9ab51": "Vincular T3 Chat",
   "15d0b952ce2b6cf7": "Gerenciar túneis",
   "2851d4a61427a90d": "Seus túneis acabaram (eles custam dinheiro para nós).",
   "c752acb0b7088295": "Conectado",
@@ -10392,9 +10321,7 @@
   "0be6b2546df12f66": "Parar",
   "7dbd7e8943e8931f": "Abrindo microfone…",
   "efa31f38b611e912": "Não foi possível reproduzir esta gravação. Tente gravar novamente.",
-  "0cebac0a2a6bdc99": "iPhone e iPad",
   "d797c9687a256a50": "Conecte-se ao seu servidor pelo celular ou tablet.",
-  "c21858dee1b62639": "Link da {store}",
   "cdcdc54a444a3636": "Escaneie com a câmera do celular.",
   "73da41e93823fd71": [
     "Não recomendamos gerenciar várias contas ",
@@ -11147,7 +11074,6 @@
   "579a261154e2db62": "Copiar URL do MCP",
   "4a1e6124e121d54f": "Copiar ID de rastreamento",
   "ffd3cdd328e21c9d": "Copiar",
-  "8693499e957364d1": "Obter mais túneis",
   "903d91cbbe864b52": "Nenhum ambiente remoto salvo",
   "c6ecee717dfa118b": "Do",
   "47ef4ce689384c76": "Se",
@@ -13335,7 +13261,6 @@
   "0767c794edea8f03": "Comando t3",
   "46dd4dc08c1e552f": "cli terminal shell path instalar linha de comando",
   "86479042bae0e2db": "App móvel",
-  "dc2a999ca67ccf31": "celular tablet iPhone iPad iOS Android App Store Google Play QR",
   "6310b97b04ef239f": "Página de boas-vindas",
   "df9fa3a9cb004b9b": "integração configuração primeira execução primeiros passos agentes importar projetos",
   "3188bc3b3c4508bc": "Política de privacidade",
@@ -14557,5 +14482,9 @@
   "2ddb1f74236922a7": "Renomear ou alterar o ícone do projeto",
   "8645583332ec940f": "Nome do projeto",
   "e3b549c6e3411ff2": "Esta conexão não pode alterar este projeto.",
-  "ade88c2841e5a424": "Configurações do projeto"
+  "ade88c2841e5a424": "Configurações do projeto",
+  "3699bc24c0d20234": "Link do guia de configuração no celular",
+  "b9b9a9e08b141f38": "Configuração no celular",
+  "8814a1aa62db432c": "Abrir guia de configuração",
+  "6a5d538183744196": "celular tablet iPhone iPad iOS Android TestFlight configuração guia QR"
 }

@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Tidsgränsen nåddes när sessionstoken för T3 Connect skulle hämtas.",
   "b21daceadfa3effb": "Sessionstoken för T3 Connect är inte tillgänglig.",
   "7ae7e15d1b04a4cb": "Logga in på T3 Connect innan du avregistrerar en miljö.",
-  "c175918da3a2e468": "Logga in på T3 Connect innan du länkar T3 Chat.",
-  "6d028a6f416e215c": "Logga in på T3 Connect innan du tar bort länken till T3 Chat.",
   "def33d4903a2ac9b": "Logga in på T3 Connect innan du läser in reläets data.",
   "853e3f409434d20f": "Kunde inte läsa in data från T3 Connect.",
   "815d11d0059f89b0": "Den här anslutningen kräver {scope}.",
@@ -5231,66 +5229,6 @@
     " för att avregistrera den där."
   ],
   "3bd17825c03a079e": "Ta bort från den här enheten",
-  "0c908cde609c9b94": "Länka ett betalt T3 Chat-konto för fler T3 Connect-tunnlar: upp till {pro} med Pro, {premier} med Premier.",
-  "fa83ec856513632c": "Inte länkat",
-  "24bab46ab33849d8": "Du bekräftar länken på t3.chat.",
-  "beee4f20216dd965": "Tar bort länk…",
-  "ce63a11bca54e095": "Ta bort länk",
-  "33816562fde5450a": "Öppnar…",
-  "059a4cf9769039b8": "Länka T3 Chat",
-  "7a61689a0b789db0": [
-    "Premier · upp till ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " tunnlar"
-  ],
-  "eadafc8408e122aa": [
-    "Pro · upp till ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " tunnlar.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Uppgradera på T3 Chat"
-    },
-    " ",
-    "till Premier för ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Uppgradera på T3 Chat"
-    },
-    " ",
-    "för fler tunnlar"
-  ],
-  "c62b030942233a2e": "Kunde inte läsa in T3 Chat-länken",
-  "2b1386a3500f4e07": "Den här T3 Connect-servern stöder inte länkning till T3 Chat.",
-  "ac298836b1483a1a": [
-    "Bekräfta på",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    " och välj sedan Uppdatera."
-  ],
   "cf09d31e268af127": "Försök med T3 Connect igen",
   "6fa695d3a822bb9e": "Logga in på T3 Connect",
   "b28a147f66b0e088": "Länkdatumet är inte tillgängligt",
@@ -5317,13 +5255,10 @@
     "” tas bort från det här kontot."
   ],
   "f5dfd8cd69fc27fd": "Åtkomsten till T3 Connect återkallas, eventuella hanterade tunnlar tas bort och en värdplats blir ledig. Lokala anslutningar på dina enheter ändras inte.",
-  "7364ee75aca1673d": "Uppgradera på T3 Chat",
   "aba7671e39196e96": "Kunde inte läsa in T3 Connect-miljöer",
   "6e9c36110fff2893": "Läser in miljöer…",
   "9a436356fa2081b5": "Inga T3 Connect-miljöer",
   "a781423e2493c002": "Länka en miljö från dess lokala inställningar för att göra den tillgänglig via T3 Connect.",
-  "4ca5cd9620f5034e": "Kunde inte starta länkningen",
-  "cb9a3a318d10fcbf": "Kunde inte ta bort länken till T3 Chat",
   "a8734a05e0d05791": "T3 Connect-rutt tillagd",
   "97e57975f9afd3b5": "Miljön lades till",
   "b6631e5ea82c8714": "{environment} faller tillbaka på T3 Connect när dess andra rutter inte kan nås.",
@@ -5395,15 +5330,9 @@
     " lokalt."
   ],
   "f042fc0f38af7e57": "Ladda ned och installera",
-  "ac6b00c217d156e2": "Länka T3 Chat Pro för upp till {pro} tunnlar eller Premier för upp till {premier}.",
-  "4c7f00b3a935fda0": "Uppgradera till T3 Chat Pro för upp till {pro} tunnlar eller Premier för upp till {premier}.",
-  "94d4efdfa061e791": "Uppgradera till T3 Chat Premier för upp till {premier} tunnlar.",
   "c514527399c1187f": "{used} av {limit} tunnlar används",
   "e921179e6eb4fbd7": "T3 Connect-tunnlar som används",
-  "43c211068ab48950": "Byt till Tailscale eller få fler tunnlar genom att länka ditt T3 Chat-abonnemang (förlåt!)",
-  "0d2e28cc30790c9f": "Byt till Tailscale eller få fler tunnlar genom att uppgradera ditt T3 Chat-abonnemang (förlåt!)",
   "897c43fea0cdd373": "Byt till Tailscale eller avregistrera en miljö som du inte längre använder (förlåt!)",
-  "2e8204f5adb9ab51": "Länka T3 Chat",
   "15d0b952ce2b6cf7": "Hantera tunnlar",
   "2851d4a61427a90d": "Du har slut på tunnlar (de kostar oss pengar).",
   "c752acb0b7088295": "Ansluten",
@@ -10399,9 +10328,7 @@
   "0be6b2546df12f66": "Stoppa",
   "7dbd7e8943e8931f": "Öppnar mikrofonen…",
   "efa31f38b611e912": "Kunde inte spela upp inspelningen. Försök spela in igen.",
-  "0cebac0a2a6bdc99": "iPhone och iPad",
   "d797c9687a256a50": "Anslut till din server från din telefon eller surfplatta.",
-  "c21858dee1b62639": "Länk till {store}",
   "cdcdc54a444a3636": "Skanna med telefonens kamera.",
   "73da41e93823fd71": [
     "Vi rekommenderar inte att du hanterar flera ",
@@ -11155,7 +11082,6 @@
   "579a261154e2db62": "Kopiera MCP-URL",
   "4a1e6124e121d54f": "Kopiera spårnings-ID",
   "ffd3cdd328e21c9d": "Kopiera",
-  "8693499e957364d1": "Skaffa fler tunnlar",
   "903d91cbbe864b52": "Inga sparade fjärrmiljöer",
   "c6ecee717dfa118b": "Sö",
   "47ef4ce689384c76": "Må",
@@ -13343,7 +13269,6 @@
   "0767c794edea8f03": "Kommandot t3",
   "46dd4dc08c1e552f": "cli terminal skal sökväg installera kommandorad",
   "86479042bae0e2db": "Mobilapp",
-  "dc2a999ca67ccf31": "telefon surfplatta iPhone iPad iOS Android App Store Google Play QR",
   "6310b97b04ef239f": "Välkomstsida",
   "df9fa3a9cb004b9b": "introduktion konfiguration första start kom igång agenter importera projekt",
   "3188bc3b3c4508bc": "Integritetspolicy",
@@ -14565,5 +14490,9 @@
   "2ddb1f74236922a7": "Byt namn eller ikon för projektet",
   "8645583332ec940f": "Projektnamn",
   "e3b549c6e3411ff2": "Den här anslutningen kan inte ändra projektet.",
-  "ade88c2841e5a424": "Projektinställningar"
+  "ade88c2841e5a424": "Projektinställningar",
+  "3699bc24c0d20234": "Länk till installationsguide för telefon",
+  "b9b9a9e08b141f38": "Telefoninställning",
+  "8814a1aa62db432c": "Öppna installationsguide",
+  "6a5d538183744196": "telefon surfplatta iPhone iPad iOS Android TestFlight installation guide QR"
 }

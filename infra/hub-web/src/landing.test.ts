@@ -18,6 +18,8 @@ const plainText = (html: string) =>
 
 const landing = readText("../landing/index.html");
 const startPage = readText("../landing/start/index.html");
+const privacyPage = readText("../landing/privacy-policy/index.html");
+const legalPage = readText("../landing/legal/index.html");
 const alchemyConfig = readText("../alchemy.run.ts");
 const brand = JSON.parse(readText("../../../brand/brand.json")) as {
   readonly urls: { readonly releases: string; readonly repository: string };
@@ -139,6 +141,30 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(startPage).not.toMatch(/<script\b/iu);
     expect(startPage).not.toMatch(/<link\b[^>]+rel=["']stylesheet["']/iu);
     expect(startPage).not.toMatch(/<img\b/iu);
+  });
+});
+
+describe("b3hub.dev /privacy-policy and /legal pages", () => {
+  it("serve privacy policy and legal notices with fork attribution and strict-CSP HTML", () => {
+    for (const [page, title] of [
+      [privacyPage, `Privacy Policy — ${FORK_PRODUCT_NAME}`],
+      [legalPage, `Legal — ${FORK_PRODUCT_NAME}`],
+    ] as const) {
+      const text = plainText(page);
+      expect(page).toContain(`<title>${title}</title>`);
+      expect(text).toContain(forkNoticeText());
+      expect(page).not.toMatch(/<script\b/iu);
+      expect(page).not.toMatch(/<link\b[^>]+rel=["']stylesheet["']/iu);
+      expect(page).not.toMatch(/<img\b/iu);
+      expect(page).not.toContain("t3.codes");
+    }
+
+    expect(privacyPage).toContain("relay.b3hub.dev");
+    expect(privacyPage).toContain("DO_NOT_TRACK=1");
+    expect(legalPage).toContain('href="/privacy-policy"');
+    expect(legalPage).toContain(`href="${brand.urls.repository}/blob/main/LICENSE"`);
+    expect(landing).toContain('href="/privacy-policy"');
+    expect(landing).toContain('href="/legal"');
   });
 });
 

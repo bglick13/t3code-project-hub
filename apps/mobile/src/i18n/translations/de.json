@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Zeitüberschreitung beim Abrufen des Sitzungstokens für T3 Connect.",
   "b21daceadfa3effb": "Das Sitzungstoken für T3 Connect ist nicht verfügbar.",
   "7ae7e15d1b04a4cb": "Melde dich bei T3 Connect an, bevor du eine Umgebung abmeldest.",
-  "c175918da3a2e468": "Melde dich bei T3 Connect an, bevor du T3 Chat verknüpfst.",
-  "6d028a6f416e215c": "Melde dich bei T3 Connect an, bevor du T3 Chat trennst.",
   "def33d4903a2ac9b": "Melde dich bei T3 Connect an, bevor du Relay-Daten lädst.",
   "853e3f409434d20f": "T3-Connect-Daten konnten nicht geladen werden.",
   "815d11d0059f89b0": "Diese Verbindung erfordert {scope}.",

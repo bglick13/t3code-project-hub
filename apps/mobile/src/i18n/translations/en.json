@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Timed out obtaining the T3 Connect session token.",
   "b21daceadfa3effb": "The T3 Connect session token is unavailable.",
   "7ae7e15d1b04a4cb": "Sign in to T3 Connect before deregistering an environment.",
-  "c175918da3a2e468": "Sign in to T3 Connect before linking T3 Chat.",
-  "6d028a6f416e215c": "Sign in to T3 Connect before unlinking T3 Chat.",
   "def33d4903a2ac9b": "Sign in to T3 Connect before loading relay data.",
   "853e3f409434d20f": "Could not load T3 Connect data.",
   "815d11d0059f89b0": "This connection requires {scope}.",

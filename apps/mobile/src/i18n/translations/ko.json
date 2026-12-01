@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "T3 Connect 세션 토큰을 가져오는 중 시간이 초과되었습니다.",
   "b21daceadfa3effb": "T3 Connect 세션 토큰을 사용할 수 없습니다.",
   "7ae7e15d1b04a4cb": "환경 등록을 해제하기 전에 T3 Connect에 로그인하세요.",
-  "c175918da3a2e468": "T3 Chat을 연결하기 전에 T3 Connect에 로그인하세요.",
-  "6d028a6f416e215c": "T3 Chat 연결을 해제하기 전에 T3 Connect에 로그인하세요.",
   "def33d4903a2ac9b": "릴레이 데이터를 불러오기 전에 T3 Connect에 로그인하세요.",
   "853e3f409434d20f": "T3 Connect 데이터를 불러올 수 없습니다.",
   "815d11d0059f89b0": "이 연결에는 {scope}이(가) 필요합니다.",

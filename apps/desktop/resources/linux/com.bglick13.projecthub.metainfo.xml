@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.bglick13.projecthub</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>B3 Project Hub</name>
+  <summary>Desktop GUI for coding agents</summary>
+  <developer id="com.bglick13">
+    <name>bglick13</name>
+  </developer>
+  <description>
+    <p>
+      B3 Project Hub is an unofficial open-source fork based on the T3 Code
+      source code (not affiliated with T3 Tools, Inc.). Work with your existing
+      agent subscriptions, review code changes, and run commands in your
+      projects.
+    </p>
+    <p>
+      Connect from desktop, web, or mobile to continue working remotely.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.bglick13.projecthub.desktop</launchable>
+  <icon type="stock">t3code</icon>
+  <provides>
+    <binary>t3code</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+  </categories>
+  <url type="homepage">https://b3hub.dev</url>
+  <url type="bugtracker">https://github.com/bglick13/t3code-project-hub/issues</url>
+  <url type="vcs-browser">https://github.com/bglick13/t3code-project-hub</url>
+</component>

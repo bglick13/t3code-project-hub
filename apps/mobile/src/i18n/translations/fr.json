@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Délai dépassé pour l’obtention du jeton de session T3 Connect.",
   "b21daceadfa3effb": "Le jeton de session T3 Connect n’est pas disponible.",
   "7ae7e15d1b04a4cb": "Connectez-vous à T3 Connect avant de désinscrire un environnement.",
-  "c175918da3a2e468": "Connectez-vous à T3 Connect avant d’associer T3 Chat.",
-  "6d028a6f416e215c": "Connectez-vous à T3 Connect avant de dissocier T3 Chat.",
   "def33d4903a2ac9b": "Connectez-vous à T3 Connect avant de charger les données du relais.",
   "853e3f409434d20f": "Impossible de charger les données T3 Connect.",
   "815d11d0059f89b0": "Cette connexion nécessite {scope}.",

@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Tidsgränsen nåddes när sessionstoken för T3 Connect skulle hämtas.",
   "b21daceadfa3effb": "Sessionstoken för T3 Connect är inte tillgänglig.",
   "7ae7e15d1b04a4cb": "Logga in på T3 Connect innan du avregistrerar en miljö.",
-  "c175918da3a2e468": "Logga in på T3 Connect innan du länkar T3 Chat.",
-  "6d028a6f416e215c": "Logga in på T3 Connect innan du tar bort länken till T3 Chat.",
   "def33d4903a2ac9b": "Logga in på T3 Connect innan du läser in reläets data.",
   "853e3f409434d20f": "Kunde inte läsa in data från T3 Connect.",
   "815d11d0059f89b0": "Den här anslutningen kräver {scope}.",

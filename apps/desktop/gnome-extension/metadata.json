@@ -1,8 +1,8 @@
 {
-  "uuid": "snap-shot@t3.codes",
-  "name": "T3 Code SnapShots",
-  "description": "Allows T3 Code to capture the focused window, identify it for optional accessibility text, and animate it into T3 Code. Disable this extension to revoke access.",
+  "uuid": "snap-shot@b3hub.dev",
+  "name": "B3 Project Hub SnapShots",
+  "description": "Allows B3 Project Hub to capture the focused window, identify it for optional accessibility text, and animate it into B3 Project Hub. Disable this extension to revoke access.",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
   "version": 3,
-  "url": "https://github.com/pingdotgg/t3code"
+  "url": "https://github.com/bglick13/t3code-project-hub"
 }

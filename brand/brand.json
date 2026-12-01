@@ -205,16 +205,6 @@
       "replace": "\"short_name\": \"{{shortName}}\""
     },
     {
-      "file": "apps/web/src/branding.ts",
-      "find": "\"https://t3.codes/download\"",
-      "replace": "\"{{urls.releases}}\""
-    },
-    {
-      "file": "apps/web/src/branding.ts",
-      "find": "\"https://t3.codes/mobile\"",
-      "replace": "\"{{urls.releases}}\""
-    },
-    {
       "file": "packages/shared/src/cliRelease.ts",
       "find": "export const CLI_RELEASE_REPOSITORY: string = UPSTREAM_CLI_RELEASE_REPOSITORY;",
       "replace": "export const CLI_RELEASE_REPOSITORY: string = \"{{releaseRepository}}\";"

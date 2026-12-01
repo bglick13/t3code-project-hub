@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Przekroczono limit czasu podczas uzyskiwania tokena sesji T3 Connect.",
   "b21daceadfa3effb": "Token sesji T3 Connect jest niedostępny.",
   "7ae7e15d1b04a4cb": "Zaloguj się do T3 Connect przed wyrejestrowaniem środowiska.",
-  "c175918da3a2e468": "Zaloguj się do T3 Connect przed powiązaniem T3 Chat.",
-  "6d028a6f416e215c": "Zaloguj się do T3 Connect przed usunięciem powiązania T3 Chat.",
   "def33d4903a2ac9b": "Zaloguj się do T3 Connect przed załadowaniem danych relay.",
   "853e3f409434d20f": "Nie udało się załadować danych T3 Connect.",
   "815d11d0059f89b0": "To połączenie wymaga {scope}.",
@@ -5232,66 +5230,6 @@
     "."
   ],
   "3bd17825c03a079e": "Usuń z tego urządzenia",
-  "0c908cde609c9b94": "Powiąż płatne konto T3 Chat, aby mieć więcej tuneli T3 Connect: do {pro} z Pro, {premier} z Premier.",
-  "fa83ec856513632c": "Niepowiązane",
-  "24bab46ab33849d8": "Powiązanie potwierdzisz na t3.chat.",
-  "beee4f20216dd965": "Odwiązywanie…",
-  "ce63a11bca54e095": "Odwiąż",
-  "33816562fde5450a": "Otwieranie…",
-  "059a4cf9769039b8": "Powiąż T3 Chat",
-  "7a61689a0b789db0": [
-    "Premier · do ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " tuneli"
-  ],
-  "eadafc8408e122aa": [
-    "Pro · do ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " tuneli.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Ulepsz w T3 Chat"
-    },
-    " ",
-    "do Premier za ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Ulepsz w T3 Chat"
-    },
-    " ",
-    "po więcej tuneli"
-  ],
-  "c62b030942233a2e": "Nie udało się wczytać powiązania T3 Chat",
-  "2b1386a3500f4e07": "Ten serwer T3 Connect nie obsługuje powiązania z T3 Chat.",
-  "ac298836b1483a1a": [
-    "Potwierdź na",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    ", a potem wybierz Odśwież."
-  ],
   "cf09d31e268af127": "Ponów T3 Connect",
   "6fa695d3a822bb9e": "Zaloguj się do T3 Connect",
   "b28a147f66b0e088": "Data powiązania niedostępna",
@@ -5318,13 +5256,10 @@
     "” zostanie usunięte z tego konta."
   ],
   "f5dfd8cd69fc27fd": "Dostęp T3 Connect zostanie cofnięty, każdy zarządzany tunel zostanie usunięty, a miejsce hosta stanie się dostępne. Lokalne połączenia na Twoich urządzeniach nie zostaną zmienione.",
-  "7364ee75aca1673d": "Ulepsz w T3 Chat",
   "aba7671e39196e96": "Nie udało się wczytać środowisk T3 Connect",
   "6e9c36110fff2893": "Wczytywanie środowisk…",
   "9a436356fa2081b5": "Brak środowisk T3 Connect",
   "a781423e2493c002": "Powiąż środowisko z jego lokalnych Ustawień, aby było dostępne przez T3 Connect.",
-  "4ca5cd9620f5034e": "Nie udało się rozpocząć powiązania",
-  "cb9a3a318d10fcbf": "Nie udało się odwiązać T3 Chat",
   "a8734a05e0d05791": "Trasa T3 Connect dodana",
   "97e57975f9afd3b5": "Środowisko dodane",
   "b6631e5ea82c8714": "{environment} przechodzi na T3 Connect, gdy jego pozostałe trasy są nieosiągalne.",
@@ -5396,15 +5331,9 @@
     " lokalnie."
   ],
   "f042fc0f38af7e57": "Pobierz i zainstaluj",
-  "ac6b00c217d156e2": "Powiąż T3 Chat Pro, aby mieć do {pro} tuneli, albo Premier, aby mieć do {premier}.",
-  "4c7f00b3a935fda0": "Ulepsz do T3 Chat Pro, aby mieć do {pro} tuneli, albo do Premier, aby mieć do {premier}.",
-  "94d4efdfa061e791": "Ulepsz do T3 Chat Premier, aby mieć do {premier} tuneli.",
   "c514527399c1187f": "{used} z {limit} tuneli w użyciu",
   "e921179e6eb4fbd7": "Tunele T3 Connect w użyciu",
-  "43c211068ab48950": "Przejdź na Tailscale albo zdobądź więcej tuneli, powiązując swoją subskrypcję T3 Chat (przepraszamy!)",
-  "0d2e28cc30790c9f": "Przejdź na Tailscale albo zdobądź więcej tuneli, ulepszając swoją subskrypcję T3 Chat (przepraszamy!)",
   "897c43fea0cdd373": "Przejdź na Tailscale albo wyrejestruj środowisko, z którego już nie korzystasz (przepraszamy!)",
-  "2e8204f5adb9ab51": "Powiąż T3 Chat",
   "15d0b952ce2b6cf7": "Zarządzaj tunelami",
   "2851d4a61427a90d": "Skończyły Ci się tunele (kosztują nas pieniądze).",
   "c752acb0b7088295": "Połączono",
@@ -10405,9 +10334,7 @@
   "0be6b2546df12f66": "Zatrzymaj",
   "7dbd7e8943e8931f": "Otwieranie mikrofonu…",
   "efa31f38b611e912": "Nie udało się odtworzyć tego nagrania. Spróbuj nagrać ponownie.",
-  "0cebac0a2a6bdc99": "iPhone i iPad",
   "d797c9687a256a50": "Połącz się ze swoim serwerem z telefonu lub tabletu.",
-  "c21858dee1b62639": "Link {store}",
   "cdcdc54a444a3636": "Zeskanuj aparatem telefonu.",
   "73da41e93823fd71": [
     "Nie zalecamy zarządzania wieloma kontami ",
@@ -11161,7 +11088,6 @@
   "579a261154e2db62": "Skopiuj adres URL MCP",
   "4a1e6124e121d54f": "Skopiuj Trace ID",
   "ffd3cdd328e21c9d": "Kopiuj",
-  "8693499e957364d1": "Uzyskaj więcej tuneli",
   "903d91cbbe864b52": "Brak zapisanych zdalnych środowisk",
   "c6ecee717dfa118b": "Nd",
   "47ef4ce689384c76": "Pn",
@@ -13349,7 +13275,6 @@
   "0767c794edea8f03": "komenda t3",
   "46dd4dc08c1e552f": "cli terminal shell ścieżka instalacja wiersz poleceń",
   "86479042bae0e2db": "Aplikacja mobilna",
-  "dc2a999ca67ccf31": "telefon tablet iPhone iPad iOS Android App Store Google Play QR",
   "6310b97b04ef239f": "Strona powitalna",
   "df9fa3a9cb004b9b": "onboarding konfiguracja pierwsze uruchomienie zaczynamy agenci import projekty",
   "3188bc3b3c4508bc": "Polityka prywatności",
@@ -14570,5 +14495,9 @@
   "2ddb1f74236922a7": "Zmień nazwę lub ikonę projektu",
   "8645583332ec940f": "Nazwa projektu",
   "e3b549c6e3411ff2": "To połączenie nie może zmieniać tego projektu.",
-  "ade88c2841e5a424": "Ustawienia projektu"
+  "ade88c2841e5a424": "Ustawienia projektu",
+  "3699bc24c0d20234": "Link do przewodnika konfiguracji telefonu",
+  "b9b9a9e08b141f38": "Konfiguracja telefonu",
+  "8814a1aa62db432c": "Otwórz przewodnik konfiguracji",
+  "6a5d538183744196": "telefon tablet iPhone iPad iOS Android TestFlight konfiguracja przewodnik QR"
 }

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy — B3 Project Hub</title>
+    <meta
+      name="description"
+      content="How B3 Project Hub handles your data across the desktop app, web app (app.b3hub.dev), mobile app, and B3 relay (relay.b3hub.dev)."
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fafaf9;
+        --fg: #1c1917;
+        --muted: #57534e;
+        --accent: #0f766e;
+        --line: #e7e5e4;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0c0a09;
+          --fg: #f5f5f4;
+          --muted: #a8a29e;
+          --accent: #2dd4bf;
+          --line: #292524;
+        }
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          16px/1.6 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+      }
+      main {
+        max-width: 42rem;
+        margin: 0 auto;
+        padding: 4rem 1.25rem 3rem;
+      }
+      .crumb {
+        font-size: 0.875rem;
+        color: var(--muted);
+        margin-bottom: 1.5rem;
+      }
+      h1 {
+        margin: 0;
+        font-size: 2rem;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        margin: 2rem 0 0.5rem;
+        font-size: 1.15rem;
+      }
+      .notice {
+        margin: 0.5rem 0 2rem;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+      ul {
+        padding-left: 1.25rem;
+      }
+      li {
+        margin: 0.4rem 0;
+      }
+      a {
+        color: var(--accent);
+        text-underline-offset: 0.18em;
+      }
+      a:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        border-radius: 0.2rem;
+      }
+      footer {
+        margin-top: 3rem;
+        border-top: 1px solid var(--line);
+        padding-top: 1rem;
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <p class="crumb"><a href="/">B3 Project Hub</a> / Privacy Policy</p>
+      <h1>Privacy Policy</h1>
+      <p class="notice">
+        An unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.
+      </p>
+
+      <h2>Local-first by default</h2>
+      <p>
+        B3 Project Hub runs your coding agents, git repositories, threads, and Project Hub state on
+        the machines you control. Your source code and session transcripts stay on your own
+        computers unless you explicitly send them to a third-party model provider or connect an
+        external MCP client.
+      </p>
+
+      <h2>Accounts and the B3 Relay</h2>
+      <p>
+        If you sign in to use remote access across desktop,
+        <a href="https://app.b3hub.dev">app.b3hub.dev</a>, or mobile, authentication is handled by
+        Clerk (<code>accounts.b3hub.dev</code>) and remote routing is handled by the self-hosted B3
+        relay (<code>relay.b3hub.dev</code>). The relay stores the minimum metadata required to
+        authenticate your account, link your environments and mobile devices, route managed tunnels,
+        and deliver optional push notifications.
+      </p>
+
+      <h2>Product usage analytics</h2>
+      <ul>
+        <li>B3 Project Hub never sends analytics or feedback to T3 Tools, Inc.</li>
+        <li>
+          Packaged B3 Project Hub builds may send pseudonymous product usage events (such as feature
+          usage and error counts—never source code or prompts) to B3 Project Hub&apos;s own
+          analytics project.
+        </li>
+        <li>
+          You can opt out at any time by disabling telemetry in Settings or by setting
+          <code>DO_NOT_TRACK=1</code> in your environment.
+        </li>
+      </ul>
+
+      <h2>Third-party AI providers</h2>
+      <p>
+        Coding agent CLIs and model providers you configure (such as Claude, Codex, Cursor, or
+        OpenCode) communicate directly from your machine under your own subscriptions and are
+        governed by each provider&apos;s own privacy policy.
+      </p>
+
+      <h2>Source code and contact</h2>
+      <p>
+        B3 Project Hub is open source under the MIT License at
+        <a href="https://github.com/bglick13/t3code-project-hub"
+          >github.com/bglick13/t3code-project-hub</a
+        >. For privacy or data-deletion questions, open an issue on that repository or contact the
+        maintainer directly.
+      </p>
+
+      <footer>
+        <p>
+          <a href="/">Home</a> · <a href="/start">Get started</a> · <a href="/legal">Legal</a> ·
+          <a href="https://github.com/bglick13/t3code-project-hub">GitHub</a>
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -697,8 +697,6 @@
   "d91acb30b4f6f764": "Se agotó el tiempo al obtener el token de sesión de T3 Connect.",
   "b21daceadfa3effb": "El token de sesión de T3 Connect no está disponible.",
   "7ae7e15d1b04a4cb": "Inicia sesión en T3 Connect antes de dar de baja un entorno.",
-  "c175918da3a2e468": "Inicia sesión en T3 Connect antes de vincular T3 Chat.",
-  "6d028a6f416e215c": "Inicia sesión en T3 Connect antes de desvincular T3 Chat.",
   "def33d4903a2ac9b": "Inicia sesión en T3 Connect antes de cargar los datos del relay.",
   "853e3f409434d20f": "No se pudieron cargar los datos de T3 Connect.",
   "815d11d0059f89b0": "Esta conexión requiere {scope}.",
@@ -5230,66 +5228,6 @@
     "."
   ],
   "3bd17825c03a079e": "Quitar de este dispositivo",
-  "0c908cde609c9b94": "Vincula una cuenta de pago de T3 Chat para tener más túneles de T3 Connect: hasta {pro} con Pro y {premier} con Premier.",
-  "fa83ec856513632c": "No vinculado",
-  "24bab46ab33849d8": "Confirmas el vínculo en t3.chat.",
-  "beee4f20216dd965": "Desvinculando…",
-  "ce63a11bca54e095": "Desvincular",
-  "33816562fde5450a": "Abriendo…",
-  "059a4cf9769039b8": "Vincular T3 Chat",
-  "7a61689a0b789db0": [
-    "Premier · hasta ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " túneles"
-  ],
-  "eadafc8408e122aa": [
-    "Pro · hasta ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " túneles.",
-    " ",
-    {
-      "t": "a",
-      "i": 2,
-      "c": "Mejora en T3 Chat"
-    },
-    " ",
-    "a Premier para tener ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    "."
-  ],
-  "b50f44cd6c5c9bfa": [
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Mejora en T3 Chat"
-    },
-    " ",
-    "para tener más túneles"
-  ],
-  "c62b030942233a2e": "No se pudo cargar el vínculo con T3 Chat",
-  "2b1386a3500f4e07": "Este servidor de T3 Connect no permite vincular T3 Chat.",
-  "ac298836b1483a1a": [
-    "Confirma en",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "t3.chat"
-    },
-    " y selecciona Actualizar."
-  ],
   "cf09d31e268af127": "Reintentar T3 Connect",
   "6fa695d3a822bb9e": "Iniciar sesión en T3 Connect",
   "b28a147f66b0e088": "Fecha de vinculación no disponible",
@@ -5316,13 +5254,10 @@
     "» se quitará de esta cuenta."
   ],
   "f5dfd8cd69fc27fd": "Se revocará el acceso a T3 Connect, se quitará cualquier túnel gestionado y quedará disponible una plaza de host. Las conexiones locales de tus dispositivos no cambian.",
-  "7364ee75aca1673d": "Mejora en T3 Chat",
   "aba7671e39196e96": "No se pudieron cargar los entornos de T3 Connect",
   "6e9c36110fff2893": "Cargando entornos…",
   "9a436356fa2081b5": "No hay entornos de T3 Connect",
   "a781423e2493c002": "Vincula un entorno desde sus ajustes locales para que esté disponible a través de T3 Connect.",
-  "4ca5cd9620f5034e": "No se pudo iniciar la vinculación",
-  "cb9a3a318d10fcbf": "No se pudo desvincular T3 Chat",
   "a8734a05e0d05791": "Ruta de T3 Connect añadida",
   "97e57975f9afd3b5": "Entorno añadido",
   "b6631e5ea82c8714": "{environment} recurre a T3 Connect cuando no se puede acceder a sus otras rutas.",
@@ -5394,15 +5329,9 @@
     " en local."
   ],
   "f042fc0f38af7e57": "Descargar e instalar",
-  "ac6b00c217d156e2": "Vincula T3 Chat Pro para tener hasta {pro} túneles, o Premier para hasta {premier}.",
-  "4c7f00b3a935fda0": "Mejora a T3 Chat Pro para tener hasta {pro} túneles, o a Premier para hasta {premier}.",
-  "94d4efdfa061e791": "Mejora a T3 Chat Premier para tener hasta {premier} túneles.",
   "c514527399c1187f": "{used} de {limit} túneles en uso",
   "e921179e6eb4fbd7": "Túneles de T3 Connect en uso",
-  "43c211068ab48950": "Cámbiate a Tailscale o consigue más túneles vinculando tu suscripción de T3 Chat (¡lo sentimos!)",
-  "0d2e28cc30790c9f": "Cámbiate a Tailscale o consigue más túneles mejorando tu suscripción de T3 Chat (¡lo sentimos!)",
   "897c43fea0cdd373": "Cámbiate a Tailscale o da de baja un entorno que ya no uses (¡lo sentimos!)",
-  "2e8204f5adb9ab51": "Vincular T3 Chat",
   "15d0b952ce2b6cf7": "Gestionar túneles",
   "2851d4a61427a90d": "Te has quedado sin túneles (nos cuestan dinero).",
   "c752acb0b7088295": "Conectado",
@@ -10391,9 +10320,7 @@
   "0be6b2546df12f66": "Detener",
   "7dbd7e8943e8931f": "Abriendo micrófono…",
   "efa31f38b611e912": "No se pudo reproducir esta grabación. Vuelve a grabar.",
-  "0cebac0a2a6bdc99": "iPhone y iPad",
   "d797c9687a256a50": "Conéctate a tu servidor desde el teléfono o la tableta.",
-  "c21858dee1b62639": "Enlace de {store}",
   "cdcdc54a444a3636": "Escanéalo con la cámara del teléfono.",
   "73da41e93823fd71": [
     "No recomendamos gestionar varias cuentas de ",
@@ -11145,7 +11072,6 @@
   "579a261154e2db62": "Copiar URL de MCP",
   "4a1e6124e121d54f": "Copiar ID de traza",
   "ffd3cdd328e21c9d": "Copiar",
-  "8693499e957364d1": "Obtener más túneles",
   "903d91cbbe864b52": "No hay entornos remotos guardados",
   "c6ecee717dfa118b": "Do",
   "47ef4ce689384c76": "Lu",
@@ -13330,7 +13256,6 @@
   "0767c794edea8f03": "Comando t3",
   "46dd4dc08c1e552f": "cli terminal shell ruta instalar línea de comandos",
   "86479042bae0e2db": "App móvil",
-  "dc2a999ca67ccf31": "teléfono tableta iPhone iPad iOS Android App Store Google Play QR",
   "6310b97b04ef239f": "Página de bienvenida",
   "df9fa3a9cb004b9b": "bienvenida configuración primer inicio primeros pasos agentes importar proyectos",
   "3188bc3b3c4508bc": "Política de privacidad",
@@ -14552,5 +14477,9 @@
   "2ddb1f74236922a7": "Renombrar o cambiar el icono del proyecto",
   "8645583332ec940f": "Nombre del proyecto",
   "e3b549c6e3411ff2": "Esta conexión no puede cambiar este proyecto.",
-  "ade88c2841e5a424": "Ajustes del proyecto"
+  "ade88c2841e5a424": "Ajustes del proyecto",
+  "3699bc24c0d20234": "Enlace a la guía de configuración móvil",
+  "b9b9a9e08b141f38": "Configuración móvil",
+  "8814a1aa62db432c": "Abrir guía de configuración",
+  "6a5d538183744196": "teléfono tableta iPhone iPad iOS Android TestFlight configuración guía QR"
 }

@@ -2,6 +2,8 @@ import type { DesktopBridge, DesktopCliCommandState, DesktopUpdateState } from "
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  BOOT_ERROR_DOWNLOAD_URL,
+  BOOT_ERROR_ISSUE_URL,
   type BootErrorEnvironment,
   buildErrorReport,
   resolveTriageCommand,
@@ -132,5 +134,12 @@ describe("updateActionFor", () => {
       expect(updateActionFor(state(status))).toBeNull();
     }
     expect(updateActionFor(undefined)).toBeNull();
+  });
+});
+
+describe("boot error links", () => {
+  it("points download and issue links at the B3 Project Hub repository", () => {
+    expect(BOOT_ERROR_DOWNLOAD_URL).toBe("https://github.com/bglick13/t3code-project-hub/releases");
+    expect(BOOT_ERROR_ISSUE_URL).toBe("https://github.com/bglick13/t3code-project-hub/issues/new");
   });
 });
