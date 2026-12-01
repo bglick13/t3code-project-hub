@@ -14487,20 +14487,27 @@
   "8814a1aa62db432c": "Ouvrir le guide de configuration",
   "6a5d538183744196": "téléphone tablette iPhone iPad iOS Android TestFlight configuration guide QR",
   "0f4bd6651c505688": "Linux (x64, arm64)",
-  "79e04617b4874cfe": [
-    "macOS (Apple Silicon) : installez l’application de bureau B3 Project Hub depuis",
+  "57f0d50654eb0927": [
+    "macOS (Apple Silicon) : installez l'application de bureau B3 Project Hub depuis",
     " ",
     {
       "t": "a",
       "i": 1,
       "c": "b3hub.dev/start"
     },
-    ", qui inclut ",
+    ", puis utilisez ",
+    {
+      "t": "strong",
+      "i": 2,
+      "c": "Paramètres → À propos → commande t3"
+    },
+    " pour installer",
+    " ",
     {
       "t": "code",
-      "i": 2,
+      "i": 3,
       "c": "t3"
     },
-    ". Aucun programme d’installation CLI pour Windows n’est encore publié."
+    " ou l'ajouter au PATH. Aucun installateur CLI Windows n'est encore publié."
   ]
 }

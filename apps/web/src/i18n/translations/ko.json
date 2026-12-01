@@ -14416,19 +14416,27 @@
   "8814a1aa62db432c": "설정 가이드 열기",
   "6a5d538183744196": "휴대폰 태블릿 iPhone iPad iOS Android TestFlight 설정 가이드 QR",
   "0f4bd6651c505688": "Linux (x64, arm64)",
-  "79e04617b4874cfe": [
-    "macOS (Apple Silicon): ",
+  "57f0d50654eb0927": [
+    "macOS(Apple Silicon):",
+    " ",
     {
       "t": "a",
       "i": 1,
       "c": "b3hub.dev/start"
     },
-    "에서 B3 Project Hub 데스크톱 앱을 설치하세요(",
+    " 에서 B3 Project Hub 데스크톱 앱을 설치한 뒤 ",
+    {
+      "t": "strong",
+      "i": 2,
+      "c": "설정 → 정보 → t3 명령"
+    },
+    "에서",
+    " ",
     {
       "t": "code",
-      "i": 2,
+      "i": 3,
       "c": "t3"
     },
-    " 포함). Windows CLI 설치 프로그램은 아직 게시되지 않았습니다."
+    "를 설치하거나 PATH에 추가하세요. Windows CLI 설치 프로그램은 아직 제공되지 않습니다."
   ]
 }

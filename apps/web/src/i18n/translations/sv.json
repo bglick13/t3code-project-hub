@@ -14495,7 +14495,7 @@
   "8814a1aa62db432c": "Öppna installationsguide",
   "6a5d538183744196": "telefon surfplatta iPhone iPad iOS Android TestFlight installation guide QR",
   "0f4bd6651c505688": "Linux (x64, arm64)",
-  "79e04617b4874cfe": [
+  "57f0d50654eb0927": [
     "macOS (Apple Silicon): installera skrivbordsappen B3 Project Hub från",
     " ",
     {
@@ -14503,12 +14503,19 @@
       "i": 1,
       "c": "b3hub.dev/start"
     },
-    ", som inkluderar ",
+    " och använd sedan ",
+    {
+      "t": "strong",
+      "i": 2,
+      "c": "Inställningar → Om → t3-kommando"
+    },
+    " för att installera",
+    " ",
     {
       "t": "code",
-      "i": 2,
+      "i": 3,
       "c": "t3"
     },
-    ". Ett CLI-installationsprogram för Windows har ännu inte publicerats."
+    " eller lägga till det i PATH. En CLI-installerare för Windows är inte publicerad ännu."
   ]
 }

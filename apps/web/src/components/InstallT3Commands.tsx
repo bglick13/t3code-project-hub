@@ -32,7 +32,8 @@ export function InstallT3Commands({
           >
             b3hub.dev/start
           </a>
-          , which bundles <code className="font-mono">t3</code>. A Windows CLI installer is not
+          , then use <strong>Settings → About → t3 command</strong> to install{" "}
+          <code className="font-mono">t3</code> or add it to PATH. A Windows CLI installer is not
           published yet.
         </T>
       </p>

@@ -14499,19 +14499,27 @@
   "8814a1aa62db432c": "打开设置指南",
   "6a5d538183744196": "手机 平板 iPhone iPad iOS Android TestFlight 设置 指南 二维码 QR",
   "0f4bd6651c505688": "Linux (x64, arm64)",
-  "79e04617b4874cfe": [
-    "macOS (Apple Silicon)：请从 ",
+  "57f0d50654eb0927": [
+    "macOS（Apple Silicon）：从",
+    " ",
     {
       "t": "a",
       "i": 1,
       "c": "b3hub.dev/start"
     },
-    " 安装 B3 Project Hub 桌面应用，其中已内置 ",
+    " 安装 B3 Project Hub 桌面应用，然后在 ",
+    {
+      "t": "strong",
+      "i": 2,
+      "c": "设置 → 关于 → t3 命令"
+    },
+    " 中安装",
+    " ",
     {
       "t": "code",
-      "i": 2,
+      "i": 3,
       "c": "t3"
     },
-    "。Windows CLI 安装程序尚未发布。"
+    " 或将其添加到 PATH。Windows CLI 安装程序尚未发布。"
   ]
 }
