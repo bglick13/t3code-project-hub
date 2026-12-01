@@ -432,7 +432,8 @@ it.effect(
       expect(snapshot.outbox.filter((m) => m.status === "delivered").length).toBeLessThan(118);
       expect(snapshot.outbox.some((m) => m.id === "attn-001")).toBe(false);
 
-      // Cursor paging with unreadOnly walks all 120 unread/pending items including attn-001!
+      // Cursor paging with unreadOnly walks the exact 118 delivered non-silent items (matching unreadCount === totalCount),
+      // excluding deferred pending digests and silent items.
       const walkedUnreadIds: string[] = [];
       let cursor: string | null = null;
       do {
@@ -441,17 +442,25 @@ it.effect(
           limit: 30,
           ...(cursor === null ? {} : { cursor }),
         });
-        expect(page.totalCount).toBe(120);
+        expect(page.totalCount).toBe(page.unreadCount);
+        expect(page.totalCount).toBe(118);
         expect(page.unreadCount).toBe(118);
         expect(page.urgentUnreadCount).toBe(3);
         walkedUnreadIds.push(...page.messages.map((m) => m.id));
         cursor = page.nextCursor;
       } while (cursor !== null);
 
-      expect(walkedUnreadIds).toHaveLength(120);
-      expect(new Set(walkedUnreadIds).size).toBe(120);
+      expect(walkedUnreadIds).toHaveLength(118);
+      expect(new Set(walkedUnreadIds).size).toBe(118);
       expect(walkedUnreadIds).toContain("attn-001");
-      expect(walkedUnreadIds).toContain("pending-1");
+      expect(walkedUnreadIds).not.toContain("pending-1");
+      expect(walkedUnreadIds).not.toContain("pending-2");
+
+      // Unfiltered listPage includes pending digests alongside delivered/read/dismissed/suppressed (total 138).
+      const allPage1 = yield* outbox.listPage(projectId, { limit: 200 });
+      expect(allPage1.totalCount).toBe(138);
+      expect(allPage1.messages.some((m) => m.id === "pending-1")).toBe(true);
+      expect(allPage1.messages.some((m) => m.id === "pending-2")).toBe(true);
 
       // Status filter + direct messageId lookup both work cleanly.
       const readPage = yield* outbox.listPage(projectId, { status: "read", limit: 5 });
@@ -475,4 +484,429 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("outbox-paging-counts"))),
+);
+
+it.effect(
+  "rejects cross-scope cursor reuse across projects, channels, tasks, and filter combinations",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectA = ProjectId.make("proj-cursor-scope-a");
+      const projectB = ProjectId.make("proj-cursor-scope-b");
+      yield* hub.enable({ projectId: projectA, createCoordinatorThread: false });
+      yield* hub.enable({ projectId: projectB, createCoordinatorThread: false });
+
+      const channelsA = yield* board.listChannels(projectA);
+      const generalA = channelsA.find((c) => c.name === "general")!;
+      const decisionsA = channelsA.find((c) => c.name === "decisions")!;
+      const task1 = yield* board.createTask({
+        projectId: projectA,
+        title: "Task One",
+        labels: ["alpha"],
+      });
+      const task2 = yield* board.createTask({
+        projectId: projectA,
+        title: "Task Two",
+        labels: ["alpha"],
+      });
+      yield* board.createTask({
+        projectId: projectA,
+        title: "Task Three",
+        labels: ["beta"],
+      });
+
+      yield* db.sql.withTransaction(
+        Effect.gen(function* () {
+          for (let i = 1; i <= 4; i += 1) {
+            const ts = isoFromEpochMs(Date.UTC(2026, 11, 1, 10, 0, i));
+            yield* db.sql`
+              INSERT INTO hub_posts (
+                id, project_id, channel_id, task_id, author_kind, author_thread_id,
+                author_label, kind, body, artifact_ids_json, mentions_json, created_at
+              ) VALUES (
+                ${`p-gen-${i}`}, ${projectA}, ${generalA.id}, ${task1.id}, 'worker', NULL,
+                'Worker', 'note', ${`Gen ${i}`}, '[]', '[]', ${ts}
+              )
+            `;
+            yield* db.sql`
+              INSERT INTO hub_outbox_messages (
+                id, project_id, level, title, body, dedupe_key, source_run_id,
+                related_task_id, related_artifact_id, status, deliver_after,
+                digest_batch_id, options_json, created_at, delivered_at, read_at
+              ) VALUES (
+                ${`o-${i}`}, ${projectA}, 'urgent', ${`Alert ${i}`}, 'Body', NULL, NULL,
+                NULL, NULL, 'delivered', NULL, NULL, NULL, ${ts}, ${ts}, NULL
+              )
+            `;
+          }
+        }),
+      );
+
+      // 1. BoardPost cursors reject cross-channel, cross-project, cross-task, and postId misuse.
+      const genPage = yield* board.listPostsPage(projectA, { channelId: generalA.id, limit: 2 });
+      expect(genPage.nextCursor).not.toBeNull();
+      const postCursor = genPage.nextCursor!;
+
+      expect(
+        (yield* Effect.flip(
+          board.listPostsPage(projectA, { channelId: decisionsA.id, cursor: postCursor }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect((yield* Effect.flip(board.listPostsPage(projectA, { cursor: postCursor })))._tag).toBe(
+        "ProjectHubValidationError",
+      );
+      expect(
+        (yield* Effect.flip(
+          board.listPostsPage(projectB, { channelId: generalA.id, cursor: postCursor }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          board.listPostsPage(projectA, {
+            channelId: generalA.id,
+            taskId: task1.id,
+            cursor: postCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          board.listPostsPage(projectA, {
+            channelId: generalA.id,
+            postId: "p-gen-1",
+            cursor: postCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+
+      const taskChannelPage = yield* board.listPostsPage(projectA, {
+        channelId: generalA.id,
+        taskId: task1.id,
+        limit: 2,
+      });
+      expect(taskChannelPage.nextCursor).not.toBeNull();
+      expect(
+        (yield* Effect.flip(
+          board.listPostsPage(projectA, {
+            channelId: decisionsA.id,
+            taskId: task1.id,
+            cursor: taskChannelPage.nextCursor!,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          board.listPostsPage(projectA, {
+            taskId: task1.id,
+            cursor: taskChannelPage.nextCursor!,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          board.listPostsPage(projectA, {
+            channelId: generalA.id,
+            taskId: task2.id,
+            cursor: taskChannelPage.nextCursor!,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+
+      // 2. BoardTask cursors reject cross-project, cross-status, cross-label, and cross-channel reuse.
+      const taskPage = yield* board.listTasksPage(projectA, {
+        status: "ready",
+        label: "alpha",
+        limit: 1,
+      });
+      expect(taskPage.nextCursor).not.toBeNull();
+      const taskCursor = taskPage.nextCursor!;
+
+      expect(
+        (yield* Effect.flip(
+          board.listTasksPage(projectB, {
+            status: "ready",
+            label: "alpha",
+            cursor: taskCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          board.listTasksPage(projectA, {
+            status: "blocked",
+            label: "alpha",
+            cursor: taskCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          board.listTasksPage(projectA, {
+            status: "ready",
+            label: "beta",
+            cursor: taskCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          board.listTasksPage(projectA, {
+            status: "ready",
+            label: "alpha",
+            channelId: generalA.id,
+            cursor: taskCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+
+      // 3. Outbox cursors reject cross-project and cross-filter reuse.
+      const outboxPage = yield* outbox.listPage(projectA, {
+        unreadOnly: true,
+        limit: 2,
+      });
+      expect(outboxPage.nextCursor).not.toBeNull();
+      const outboxCursor = outboxPage.nextCursor!;
+
+      expect(
+        (yield* Effect.flip(outbox.listPage(projectB, { unreadOnly: true, cursor: outboxCursor })))
+          ._tag,
+      ).toBe("ProjectHubValidationError");
+      expect((yield* Effect.flip(outbox.listPage(projectA, { cursor: outboxCursor })))._tag).toBe(
+        "ProjectHubValidationError",
+      );
+      expect(
+        (yield* Effect.flip(
+          outbox.listPage(projectA, {
+            unreadOnly: true,
+            urgentOnly: true,
+            cursor: outboxCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          outbox.listPage(projectA, {
+            unreadOnly: true,
+            level: "urgent",
+            cursor: outboxCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          outbox.listPage(projectA, {
+            unreadOnly: true,
+            status: "delivered",
+            cursor: outboxCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+      expect(
+        (yield* Effect.flip(
+          outbox.listPage(projectA, {
+            unreadOnly: true,
+            messageId: "o-1",
+            cursor: outboxCursor,
+          }),
+        ))._tag,
+      ).toBe("ProjectHubValidationError");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("cursor-scope-validation"))),
+);
+
+it.effect(
+  "orders Board posts and Outbox messages by UTC epoch with deterministic id DESC tie-breaker across page boundaries",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-epoch-id-ordering");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      const channels = yield* board.listChannels(projectId);
+      const general = channels.find((c) => c.name === "general")!;
+      const task = yield* board.createTask({ projectId, title: "Ordering task" });
+
+      // Insert out of id order (rowid DESC != id DESC) and with mixed timezone offsets
+      // where raw ISO string ordering disagrees with UTC epoch (`13:00+02:00` === 11:00Z < 12:00Z).
+      const fixtures: ReadonlyArray<{ readonly id: string; readonly createdAt: string }> = [
+        { id: "item-offset-old", createdAt: "2026-12-01T13:00:00.000+02:00" }, // 11:00Z
+        { id: "item-a", createdAt: "2026-12-01T12:00:00.000Z" }, // 12:00Z (rowid 2)
+        { id: "item-c", createdAt: "2026-12-01T14:00:00.000+02:00" }, // 12:00Z (rowid 3)
+        { id: "item-b", createdAt: "2026-12-01T12:00:00.000Z" }, // 12:00Z (rowid 4)
+        { id: "item-newest", createdAt: "2026-12-01T12:30:00.000Z" }, // 12:30Z
+      ];
+
+      yield* db.sql.withTransaction(
+        Effect.gen(function* () {
+          for (const row of fixtures) {
+            yield* db.sql`
+              INSERT INTO hub_posts (
+                id, project_id, channel_id, task_id, author_kind, author_thread_id,
+                author_label, kind, body, artifact_ids_json, mentions_json, created_at
+              ) VALUES (
+                ${row.id}, ${projectId}, ${general.id}, ${task.id}, 'worker', NULL,
+                'Worker', 'note', ${row.id}, '[]', '[]', ${row.createdAt}
+              )
+            `;
+            yield* db.sql`
+              INSERT INTO hub_outbox_messages (
+                id, project_id, level, title, body, dedupe_key, source_run_id,
+                related_task_id, related_artifact_id, status, deliver_after,
+                digest_batch_id, options_json, created_at, delivered_at, read_at
+              ) VALUES (
+                ${row.id}, ${projectId}, 'attention', ${row.id}, 'Body', NULL, NULL,
+                NULL, NULL, 'delivered', NULL, NULL, NULL, ${row.createdAt}, ${row.createdAt}, NULL
+              )
+            `;
+          }
+        }),
+      );
+
+      const expectedDesc = ["item-newest", "item-c", "item-b", "item-a", "item-offset-old"];
+
+      // Walk project-wide posts with limit=2 across the tied timestamp boundary.
+      const projectIds: string[] = [];
+      let postCursor: string | null = null;
+      do {
+        const page: ProjectBoardService.ProjectBoardPostPage = yield* board.listPostsPage(
+          projectId,
+          {
+            limit: 2,
+            ...(postCursor === null ? {} : { cursor: postCursor }),
+          },
+        );
+        projectIds.push(...page.posts.map((p) => p.id));
+        postCursor = page.nextCursor;
+      } while (postCursor !== null);
+      expect(projectIds).toEqual(expectedDesc);
+
+      // Walk channel-scoped posts with limit=2.
+      const channelIds: string[] = [];
+      let chanCursor: string | null = null;
+      do {
+        const page: ProjectBoardService.ProjectBoardPostPage = yield* board.listPostsPage(
+          projectId,
+          {
+            channelId: general.id,
+            limit: 2,
+            ...(chanCursor === null ? {} : { cursor: chanCursor }),
+          },
+        );
+        channelIds.push(...page.posts.map((p) => p.id));
+        chanCursor = page.nextCursor;
+      } while (chanCursor !== null);
+      expect(channelIds).toEqual(expectedDesc);
+
+      // Walk task-scoped posts with limit=2 (each page is reversed chronologically; reversing pages reconstructs DESC).
+      const taskDescIds: string[] = [];
+      let taskCursor: string | null = null;
+      do {
+        const page: ProjectBoardService.ProjectBoardPostPage = yield* board.listPostsPage(
+          projectId,
+          {
+            taskId: task.id,
+            limit: 2,
+            ...(taskCursor === null ? {} : { cursor: taskCursor }),
+          },
+        );
+        taskDescIds.push(...page.posts.toReversed().map((p) => p.id));
+        taskCursor = page.nextCursor;
+      } while (taskCursor !== null);
+      expect(taskDescIds).toEqual(expectedDesc);
+
+      // Walk Outbox messages with limit=2.
+      const outboxIds: string[] = [];
+      let outboxCursor: string | null = null;
+      do {
+        const page: ProjectOutboxService.ProjectOutboxPage = yield* outbox.listPage(projectId, {
+          unreadOnly: true,
+          limit: 2,
+          ...(outboxCursor === null ? {} : { cursor: outboxCursor }),
+        });
+        outboxIds.push(...page.messages.map((m) => m.id));
+        outboxCursor = page.nextCursor;
+      } while (outboxCursor !== null);
+      expect(outboxIds).toEqual(expectedDesc);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("epoch-id-ordering"))),
+);
+
+it.effect("applies channelId filter when paginating task-scoped Board posts", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const board = yield* ProjectBoardService.ProjectBoardService;
+
+    const projectId = ProjectId.make("proj-task-channel-filter");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const channels = yield* board.listChannels(projectId);
+    const general = channels.find((c) => c.name === "general")!;
+    const reviews = channels.find((c) => c.name === "reviews")!;
+    const task = yield* board.createTask({ projectId, title: "Channel+Task task" });
+
+    yield* db.sql.withTransaction(
+      Effect.gen(function* () {
+        for (let i = 1; i <= 3; i += 1) {
+          const tsGen = isoFromEpochMs(Date.UTC(2026, 11, 1, 10, 0, i));
+          yield* db.sql`
+            INSERT INTO hub_posts (
+              id, project_id, channel_id, task_id, author_kind, author_thread_id,
+              author_label, kind, body, artifact_ids_json, mentions_json, created_at
+            ) VALUES (
+              ${`gen-task-${i}`}, ${projectId}, ${general.id}, ${task.id}, 'worker', NULL,
+              'Worker', 'note', ${`General task note ${i}`}, '[]', '[]', ${tsGen}
+            )
+          `;
+          const tsRev = isoFromEpochMs(Date.UTC(2026, 11, 1, 11, 0, i));
+          yield* db.sql`
+            INSERT INTO hub_posts (
+              id, project_id, channel_id, task_id, author_kind, author_thread_id,
+              author_label, kind, body, artifact_ids_json, mentions_json, created_at
+            ) VALUES (
+              ${`rev-task-${i}`}, ${projectId}, ${reviews.id}, NULL, 'coordinator', NULL,
+              'Coordinator', 'review', ${`Review for task:#${task.seq} round ${i}`}, '[]', '[]', ${tsRev}
+            )
+          `;
+        }
+      }),
+    );
+
+    // Without channelId, task has all 6 posts across #general and #reviews.
+    const allTaskPosts = yield* board.listPostsPage(projectId, { taskId: task.id, limit: 10 });
+    expect(allTaskPosts.totalCount).toBe(6);
+
+    // With channelId = reviews.id, only the 3 #reviews posts mentioning task:#seq are returned & paged.
+    const revPage1 = yield* board.listPostsPage(projectId, {
+      channelId: reviews.id,
+      taskId: task.id,
+      limit: 2,
+    });
+    expect(revPage1.totalCount).toBe(3);
+    expect(revPage1.hasMore).toBe(true);
+    expect(revPage1.posts.map((p) => p.id)).toEqual(["rev-task-2", "rev-task-3"]);
+
+    const revPage2 = yield* board.listPostsPage(projectId, {
+      channelId: reviews.id,
+      taskId: task.id,
+      cursor: revPage1.nextCursor!,
+      limit: 2,
+    });
+    expect(revPage2.totalCount).toBe(3);
+    expect(revPage2.hasMore).toBe(false);
+    expect(revPage2.posts.map((p) => p.id)).toEqual(["rev-task-1"]);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("task-channel-filter"))),
 );

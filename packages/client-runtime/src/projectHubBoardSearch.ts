@@ -4,6 +4,7 @@ import {
   type ProjectBoardPostKind,
   type ProjectBoardTask,
   type ProjectBoardTaskDisplayStatus,
+  type ProjectHubSnapshot,
 } from "@t3tools/contracts";
 
 export type ProjectBoardTaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
@@ -701,6 +702,27 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
 export const PROJECT_HUB_BOARD_PAGE_LIMIT = 50;
 export const PROJECT_HUB_BOARD_HISTORY_LIMIT = 500;
 
+/** Uses bounded 50-item cursor pages on upgraded servers, preserving 500-item history on older hosts. */
+export function resolveBoardScopedPostsLimit(
+  snapshot: Pick<ProjectHubSnapshot, "recentPostsTotalCount">,
+): number {
+  return snapshot.recentPostsTotalCount !== undefined
+    ? PROJECT_HUB_BOARD_PAGE_LIMIT
+    : PROJECT_HUB_BOARD_HISTORY_LIMIT;
+}
+
+function compareBoardPostsDesc(
+  a: Pick<ProjectBoardPost, "createdAt" | "id">,
+  b: Pick<ProjectBoardPost, "createdAt" | "id">,
+): number {
+  const timeDiff = compareIsoTimestampsDesc(a.createdAt, b.createdAt);
+  if (timeDiff !== 0) {
+    return timeDiff;
+  }
+  if (a.id === b.id) return 0;
+  return b.id > a.id ? 1 : -1;
+}
+
 export function mergeScopedBoardPosts(input: {
   readonly snapshotPosts: ReadonlyArray<ProjectBoardPost>;
   readonly scopedPosts: ReadonlyArray<ProjectBoardPost> | null;
@@ -726,13 +748,7 @@ export function mergeScopedBoardPosts(input: {
       : null;
 
   const sortPostsDesc = (posts: ReadonlyArray<ProjectBoardPost>): ReadonlyArray<ProjectBoardPost> =>
-    [...posts].sort((a, b) => {
-      const timeDiff = compareIsoTimestampsDesc(a.createdAt, b.createdAt);
-      if (timeDiff !== 0) {
-        return timeDiff;
-      }
-      return b.id.localeCompare(a.id);
-    });
+    [...posts].sort(compareBoardPostsDesc);
 
   if (input.scopedPosts === null && pinned === null) {
     return sortPostsDesc(input.snapshotPosts.filter(matchesScope));

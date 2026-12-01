@@ -219,7 +219,7 @@ export const truncateWithMarker = (
   };
 };
 
-const MAX_HUB_CURSOR_LENGTH = 512;
+const MAX_HUB_CURSOR_LENGTH = 1024;
 
 const encodeBase64UrlJson = (payload: unknown): string =>
   Buffer.from(encodeJson(payload), "utf8").toString("base64url");
@@ -236,55 +236,127 @@ const decodeBase64UrlJson = (cursor: string): unknown | null => {
   }
 };
 
-export interface TimestampRowidCursor {
+const serializeCursorScope = (parts: ReadonlyArray<unknown>): string => encodeJson(parts);
+
+export interface TimestampIdCursor {
   readonly createdAt: string;
-  readonly rowid: number;
+  readonly id: string;
 }
 
-const encodeTimestampRowidCursor = (kind: "post" | "outbox", createdAt: string, rowid: number) =>
-  encodeBase64UrlJson({ v: 1, k: kind, t: createdAt, r: rowid });
+export interface BoardPostCursorScope {
+  readonly projectId: string;
+  readonly channelId: string | null;
+  readonly taskId: string | null;
+  readonly postId?: string | null;
+}
 
-const decodeTimestampRowidCursor = (
+export interface OutboxCursorScope {
+  readonly projectId: string;
+  readonly messageId: string | null;
+  readonly status: string | null;
+  readonly level: string | null;
+  readonly unreadOnly: boolean;
+  readonly urgentOnly: boolean;
+}
+
+export interface BoardTaskCursorScope {
+  readonly projectId: string;
+  readonly status: string | null;
+  readonly label: string | null;
+  readonly channelId: string | null;
+}
+
+const boardPostScopeKey = (scope: BoardPostCursorScope): string =>
+  serializeCursorScope([
+    "post",
+    scope.projectId,
+    scope.channelId,
+    scope.taskId,
+    scope.postId ?? null,
+  ]);
+
+const outboxScopeKey = (scope: OutboxCursorScope): string =>
+  serializeCursorScope([
+    "outbox",
+    scope.projectId,
+    scope.messageId,
+    scope.status,
+    scope.level,
+    scope.unreadOnly,
+    scope.urgentOnly,
+  ]);
+
+const boardTaskScopeKey = (scope: BoardTaskCursorScope): string =>
+  serializeCursorScope(["task", scope.projectId, scope.status, scope.label, scope.channelId]);
+
+const encodeTimestampIdCursor = (
+  kind: "post" | "outbox",
+  createdAt: string,
+  id: string,
+  scopeKey: string,
+) => encodeBase64UrlJson({ v: 2, k: kind, t: createdAt, i: id, sc: scopeKey });
+
+const decodeTimestampIdCursor = (
   kind: "post" | "outbox",
   cursor: string,
-): TimestampRowidCursor | null => {
+  expectedScopeKey: string,
+): TimestampIdCursor | null => {
   const decoded = decodeBase64UrlJson(cursor);
   if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return null;
   const candidate = decoded as {
     readonly v?: unknown;
     readonly k?: unknown;
     readonly t?: unknown;
-    readonly r?: unknown;
+    readonly i?: unknown;
+    readonly sc?: unknown;
   };
-  if (candidate.v !== 1 || candidate.k !== kind) return null;
+  if (candidate.v !== 2 || candidate.k !== kind) return null;
+  if (candidate.sc !== expectedScopeKey) return null;
   if (typeof candidate.t !== "string" || candidate.t.trim().length === 0) return null;
-  if (typeof candidate.r !== "number" || !Number.isSafeInteger(candidate.r) || candidate.r < 1) {
-    return null;
-  }
-  return { createdAt: candidate.t, rowid: candidate.r };
+  if (typeof candidate.i !== "string" || candidate.i.trim().length === 0) return null;
+  return { createdAt: candidate.t, id: candidate.i };
 };
 
-export const encodeBoardPostCursor = (createdAt: string, rowid: number): string =>
-  encodeTimestampRowidCursor("post", createdAt, rowid);
+export const encodeBoardPostCursor = (
+  createdAt: string,
+  id: string,
+  scope: BoardPostCursorScope,
+): string => encodeTimestampIdCursor("post", createdAt, id, boardPostScopeKey(scope));
 
-export const decodeBoardPostCursor = (cursor: string): TimestampRowidCursor | null =>
-  decodeTimestampRowidCursor("post", cursor);
+export const decodeBoardPostCursor = (
+  cursor: string,
+  expectedScope: BoardPostCursorScope,
+): TimestampIdCursor | null =>
+  decodeTimestampIdCursor("post", cursor, boardPostScopeKey(expectedScope));
 
-export const encodeOutboxCursor = (createdAt: string, rowid: number): string =>
-  encodeTimestampRowidCursor("outbox", createdAt, rowid);
+export const encodeOutboxCursor = (
+  createdAt: string,
+  id: string,
+  scope: OutboxCursorScope,
+): string => encodeTimestampIdCursor("outbox", createdAt, id, outboxScopeKey(scope));
 
-export const decodeOutboxCursor = (cursor: string): TimestampRowidCursor | null =>
-  decodeTimestampRowidCursor("outbox", cursor);
+export const decodeOutboxCursor = (
+  cursor: string,
+  expectedScope: OutboxCursorScope,
+): TimestampIdCursor | null =>
+  decodeTimestampIdCursor("outbox", cursor, outboxScopeKey(expectedScope));
 
 export interface BoardTaskCursor {
   readonly priority: number;
   readonly seq: number;
 }
 
-export const encodeBoardTaskCursor = (priority: number, seq: number): string =>
-  encodeBase64UrlJson({ v: 1, k: "task", p: priority, s: seq });
+export const encodeBoardTaskCursor = (
+  priority: number,
+  seq: number,
+  scope: BoardTaskCursorScope,
+): string =>
+  encodeBase64UrlJson({ v: 2, k: "task", p: priority, s: seq, sc: boardTaskScopeKey(scope) });
 
-export const decodeBoardTaskCursor = (cursor: string): BoardTaskCursor | null => {
+export const decodeBoardTaskCursor = (
+  cursor: string,
+  expectedScope: BoardTaskCursorScope,
+): BoardTaskCursor | null => {
   const decoded = decodeBase64UrlJson(cursor);
   if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return null;
   const candidate = decoded as {
@@ -292,8 +364,10 @@ export const decodeBoardTaskCursor = (cursor: string): BoardTaskCursor | null =>
     readonly k?: unknown;
     readonly p?: unknown;
     readonly s?: unknown;
+    readonly sc?: unknown;
   };
-  if (candidate.v !== 1 || candidate.k !== "task") return null;
+  if (candidate.v !== 2 || candidate.k !== "task") return null;
+  if (candidate.sc !== boardTaskScopeKey(expectedScope)) return null;
   if (typeof candidate.p !== "number" || !Number.isSafeInteger(candidate.p) || candidate.p < 0) {
     return null;
   }

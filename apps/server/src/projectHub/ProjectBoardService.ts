@@ -186,10 +186,6 @@ interface PostRow {
   readonly created_at: string;
 }
 
-interface PostRowWithRowid extends PostRow {
-  readonly _rowid: number;
-}
-
 export interface ProjectBoardPostPage {
   readonly posts: ReadonlyArray<ProjectBoardPost>;
   readonly nextCursor: string | null;
@@ -820,14 +816,40 @@ const make = Effect.gen(function* () {
   const listPostsPage: ProjectBoardService["Service"]["listPostsPage"] = Effect.fn(
     "ProjectBoardService.listPostsPage",
   )(function* (projectId, options) {
+    const cursorScope = {
+      projectId,
+      channelId: options?.channelId ?? null,
+      taskId: options?.taskId ?? null,
+      postId: options?.postId ?? null,
+    };
     const parsedCursor =
-      options?.cursor !== undefined ? decodeBoardPostCursor(options.cursor) : null;
+      options?.cursor !== undefined ? decodeBoardPostCursor(options.cursor, cursorScope) : null;
     if (options?.cursor !== undefined && parsedCursor === null) {
       return yield* new ProjectHubValidationError({
         field: "cursor",
         reason: "invalid pagination cursor",
       });
     }
+
+    const buildCursorCondition = (cursor: { readonly createdAt: string; readonly id: string }) =>
+      db.sql`(
+        (
+          unixepoch(${cursor.createdAt}, 'subsec') IS NOT NULL
+          AND (
+            unixepoch(created_at, 'subsec') < unixepoch(${cursor.createdAt}, 'subsec')
+            OR unixepoch(created_at, 'subsec') IS NULL
+            OR (
+              unixepoch(created_at, 'subsec') = unixepoch(${cursor.createdAt}, 'subsec')
+              AND id < ${cursor.id}
+            )
+          )
+        )
+        OR (
+          unixepoch(${cursor.createdAt}, 'subsec') IS NULL
+          AND unixepoch(created_at, 'subsec') IS NULL
+          AND id < ${cursor.id}
+        )
+      )`;
 
     const lookupTaskSeq = (taskId: string) =>
       db.sql<{ readonly seq: number }>`
@@ -876,9 +898,11 @@ const make = Effect.gen(function* () {
     if (options?.taskId !== undefined) {
       const taskId = options.taskId;
       const taskSeq = yield* lookupTaskSeq(taskId);
+      const channelConditions =
+        options.channelId !== undefined ? [db.sql`channel_id = ${options.channelId}`] : [];
       const baseConditions =
         taskSeq === null
-          ? [db.sql`project_id = ${projectId}`, db.sql`task_id = ${taskId}`]
+          ? [db.sql`project_id = ${projectId}`, ...channelConditions, db.sql`task_id = ${taskId}`]
           : (() => {
               // Match exact `task:#<seq>` boundaries and sort by UTC epoch inside SQLite so
               // `LIMIT` bounds rows materialized in JS and handles imported non-UTC offsets accurately.
@@ -886,6 +910,7 @@ const make = Effect.gen(function* () {
               const bodyGlobPattern = `*[^a-z0-9_]task:#${taskSeq}[^0-9a-z_]*`;
               return [
                 db.sql`project_id = ${projectId}`,
+                ...channelConditions,
                 db.sql`(
                   task_id = ${taskId}
                   OR (
@@ -904,33 +929,13 @@ const make = Effect.gen(function* () {
       const pageConditions =
         parsedCursor === null
           ? baseConditions
-          : [
-              ...baseConditions,
-              db.sql`(
-                (
-                  unixepoch(${parsedCursor.createdAt}, 'subsec') IS NOT NULL
-                  AND (
-                    unixepoch(created_at, 'subsec') < unixepoch(${parsedCursor.createdAt}, 'subsec')
-                    OR unixepoch(created_at, 'subsec') IS NULL
-                    OR (
-                      unixepoch(created_at, 'subsec') = unixepoch(${parsedCursor.createdAt}, 'subsec')
-                      AND rowid < ${parsedCursor.rowid}
-                    )
-                  )
-                )
-                OR (
-                  unixepoch(${parsedCursor.createdAt}, 'subsec') IS NULL
-                  AND unixepoch(created_at, 'subsec') IS NULL
-                  AND rowid < ${parsedCursor.rowid}
-                )
-              )`,
-            ];
+          : [...baseConditions, buildCursorCondition(parsedCursor)];
 
       const [rows, countRows] = yield* Effect.all([
-        db.sql<PostRowWithRowid>`
-          SELECT rowid AS _rowid, * FROM hub_posts
+        db.sql<PostRow>`
+          SELECT * FROM hub_posts
           WHERE ${db.sql.and(pageConditions)}
-          ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, rowid DESC
+          ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, id DESC
           LIMIT ${fetchLimit}
         `,
         db.sql<{ readonly count: number }>`
@@ -949,7 +954,7 @@ const make = Effect.gen(function* () {
         posts: pageRows.toReversed().map(decodePost),
         nextCursor:
           hasMore && oldestRow !== undefined
-            ? encodeBoardPostCursor(oldestRow.created_at, Number(oldestRow._rowid))
+            ? encodeBoardPostCursor(oldestRow.created_at, oldestRow.id, cursorScope)
             : null,
         hasMore,
         totalCount: Number(countRows[0]?.count ?? 0),
@@ -963,17 +968,14 @@ const make = Effect.gen(function* () {
     const pageConditions =
       parsedCursor === null
         ? baseConditions
-        : [
-            ...baseConditions,
-            db.sql`(created_at < ${parsedCursor.createdAt} OR (created_at = ${parsedCursor.createdAt} AND rowid < ${parsedCursor.rowid}))`,
-          ];
+        : [...baseConditions, buildCursorCondition(parsedCursor)];
     const opName = options?.channelId !== undefined ? "board.listPosts.channel" : "board.listPosts";
 
     const [rows, countRows] = yield* Effect.all([
-      db.sql<PostRowWithRowid>`
-        SELECT rowid AS _rowid, * FROM hub_posts
+      db.sql<PostRow>`
+        SELECT * FROM hub_posts
         WHERE ${db.sql.and(pageConditions)}
-        ORDER BY created_at DESC, rowid DESC
+        ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, id DESC
         LIMIT ${fetchLimit}
       `,
       db.sql<{ readonly count: number }>`
@@ -988,7 +990,7 @@ const make = Effect.gen(function* () {
       posts: pageRows.map(decodePost),
       nextCursor:
         hasMore && oldestRow !== undefined
-          ? encodeBoardPostCursor(oldestRow.created_at, Number(oldestRow._rowid))
+          ? encodeBoardPostCursor(oldestRow.created_at, oldestRow.id, cursorScope)
           : null,
       hasMore,
       totalCount: Number(countRows[0]?.count ?? 0),
@@ -1071,8 +1073,14 @@ const make = Effect.gen(function* () {
   const listTasksPage: ProjectBoardService["Service"]["listTasksPage"] = Effect.fn(
     "ProjectBoardService.listTasksPage",
   )(function* (projectId, options) {
+    const cursorScope = {
+      projectId,
+      status: options?.status ?? null,
+      label: options?.label ?? null,
+      channelId: options?.channelId ?? null,
+    };
     const parsedCursor =
-      options?.cursor !== undefined ? decodeBoardTaskCursor(options.cursor) : null;
+      options?.cursor !== undefined ? decodeBoardTaskCursor(options.cursor, cursorScope) : null;
     if (options?.cursor !== undefined && parsedCursor === null) {
       return yield* new ProjectHubValidationError({
         field: "cursor",
@@ -1136,7 +1144,7 @@ const make = Effect.gen(function* () {
       tasks: pageRows.map((row) => decodeTask(row, depsMap.get(row.id) ?? [])),
       nextCursor:
         hasMore && lastRow !== undefined
-          ? encodeBoardTaskCursor(Number(lastRow.priority), Number(lastRow.seq))
+          ? encodeBoardTaskCursor(Number(lastRow.priority), Number(lastRow.seq), cursorScope)
           : null,
       hasMore,
       totalCount: Number(countRows[0]?.count ?? 0),

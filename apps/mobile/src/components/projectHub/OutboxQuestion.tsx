@@ -36,6 +36,7 @@ export function OutboxQuestionChoices(props: {
   readonly onCustomReplyDraftChange?:
     | ((next: OutboxCustomReplyDraft | undefined) => void)
     | undefined;
+  readonly onAnswered?: ((updated: ProjectOutboxMessage) => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -115,6 +116,7 @@ export function OutboxQuestionChoices(props: {
     setPendingOptionId(null);
     if (result._tag === "Success") {
       setDraft(undefined);
+      props.onAnswered?.(result.value);
     } else {
       reportAnswerFailure(result);
     }
@@ -150,6 +152,7 @@ export function OutboxQuestionChoices(props: {
     setPendingOptionId(null);
     if (result._tag === "Success") {
       setDraft(undefined);
+      props.onAnswered?.(result.value);
     } else {
       reportAnswerFailure(result);
     }

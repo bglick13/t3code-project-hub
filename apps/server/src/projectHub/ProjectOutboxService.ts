@@ -76,10 +76,6 @@ interface OutboxRow {
   readonly answer_revision?: number | null;
 }
 
-interface OutboxRowWithRowid extends OutboxRow {
-  readonly _rowid: number;
-}
-
 export interface ProjectOutboxPage {
   readonly messages: ReadonlyArray<ProjectOutboxMessage>;
   readonly nextCursor: string | null;
@@ -943,7 +939,16 @@ const make = Effect.gen(function* () {
   const listPage: ProjectOutboxService["Service"]["listPage"] = Effect.fn(
     "ProjectOutboxService.listPage",
   )(function* (projectId, options) {
-    const parsedCursor = options?.cursor !== undefined ? decodeOutboxCursor(options.cursor) : null;
+    const cursorScope = {
+      projectId,
+      messageId: options?.messageId ?? null,
+      status: options?.status ?? null,
+      level: options?.level ?? null,
+      unreadOnly: options?.unreadOnly === true,
+      urgentOnly: options?.urgentOnly === true,
+    };
+    const parsedCursor =
+      options?.cursor !== undefined ? decodeOutboxCursor(options.cursor, cursorScope) : null;
     if (options?.cursor !== undefined && parsedCursor === null) {
       return yield* new ProjectHubValidationError({
         field: "cursor",
@@ -958,7 +963,9 @@ const make = Effect.gen(function* () {
       ...(options?.messageId !== undefined ? [db.sql`id = ${options.messageId}`] : []),
       ...(options?.status !== undefined ? [db.sql`status = ${options.status}`] : []),
       ...(options?.level !== undefined ? [db.sql`level = ${options.level}`] : []),
-      ...(options?.unreadOnly === true ? [db.sql`status IN ('delivered', 'pending')`] : []),
+      ...(options?.unreadOnly === true
+        ? [db.sql`status = 'delivered'`, db.sql`level IN ('digest', 'attention', 'urgent')`]
+        : []),
       ...(options?.urgentOnly === true
         ? [db.sql`level = 'urgent'`, db.sql`status NOT IN ('suppressed', 'dismissed')`]
         : []),
@@ -992,14 +999,31 @@ const make = Effect.gen(function* () {
         ? baseConditions
         : [
             ...baseConditions,
-            db.sql`(created_at < ${parsedCursor.createdAt} OR (created_at = ${parsedCursor.createdAt} AND rowid < ${parsedCursor.rowid}))`,
+            db.sql`(
+              (
+                unixepoch(${parsedCursor.createdAt}, 'subsec') IS NOT NULL
+                AND (
+                  unixepoch(created_at, 'subsec') < unixepoch(${parsedCursor.createdAt}, 'subsec')
+                  OR unixepoch(created_at, 'subsec') IS NULL
+                  OR (
+                    unixepoch(created_at, 'subsec') = unixepoch(${parsedCursor.createdAt}, 'subsec')
+                    AND id < ${parsedCursor.id}
+                  )
+                )
+              )
+              OR (
+                unixepoch(${parsedCursor.createdAt}, 'subsec') IS NULL
+                AND unixepoch(created_at, 'subsec') IS NULL
+                AND id < ${parsedCursor.id}
+              )
+            )`,
           ];
 
     const [rows, countRows] = yield* Effect.all([
-      db.sql<OutboxRowWithRowid>`
-        SELECT rowid AS _rowid, * FROM hub_outbox_messages
+      db.sql<OutboxRow>`
+        SELECT * FROM hub_outbox_messages
         WHERE ${db.sql.and(pageConditions)}
-        ORDER BY created_at DESC, rowid DESC
+        ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, id DESC
         LIMIT ${fetchLimit}
       `,
       db.sql<{ readonly count: number }>`
@@ -1018,7 +1042,7 @@ const make = Effect.gen(function* () {
       messages: pageRows.map(decodeRow),
       nextCursor:
         hasMore && oldestRow !== undefined
-          ? encodeOutboxCursor(oldestRow.created_at, Number(oldestRow._rowid))
+          ? encodeOutboxCursor(oldestRow.created_at, oldestRow.id, cursorScope)
           : null,
       hasMore,
       totalCount: Number(countRows[0]?.count ?? 0),
@@ -1033,7 +1057,7 @@ const make = Effect.gen(function* () {
       const rows = yield* db.sql<OutboxRow>`
         SELECT * FROM hub_outbox_messages
         WHERE project_id = ${projectId}
-        ORDER BY created_at DESC, rowid DESC
+        ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, id DESC
         LIMIT ${safeLimit}
       `.pipe(
         Effect.mapError((cause) => new ProjectHubStorageError({ operation: "outbox.list", cause })),
@@ -1053,7 +1077,7 @@ const make = Effect.gen(function* () {
           WHERE project_id = ${projectId}
             AND status = 'delivered'
             AND level = 'urgent'
-          ORDER BY COALESCE(delivered_at, created_at) DESC
+          ORDER BY unixepoch(COALESCE(delivered_at, created_at), 'subsec') DESC NULLS LAST, id DESC
           LIMIT 200
         )
         UNION
@@ -1062,14 +1086,14 @@ const make = Effect.gen(function* () {
           WHERE project_id = ${projectId}
             AND status = 'delivered'
             AND level IN ('attention', 'digest')
-          ORDER BY COALESCE(delivered_at, created_at) DESC
+          ORDER BY unixepoch(COALESCE(delivered_at, created_at), 'subsec') DESC NULLS LAST, id DESC
           LIMIT 100
         )
         UNION
         SELECT * FROM (
           SELECT * FROM hub_outbox_messages
           WHERE project_id = ${projectId}
-          ORDER BY created_at DESC
+          ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, id DESC
           LIMIT ${safeLimit}
         )
         UNION
@@ -1079,7 +1103,7 @@ const make = Effect.gen(function* () {
           WHERE project_id = ${projectId}
             AND options_json IS NOT NULL
             AND status != 'dismissed'
-          ORDER BY COALESCE(answered_at, created_at) DESC
+          ORDER BY unixepoch(COALESCE(answered_at, created_at), 'subsec') DESC NULLS LAST, id DESC
           LIMIT ${safeLimit}
         )
         UNION
@@ -1091,7 +1115,7 @@ const make = Effect.gen(function* () {
             AND level IN ('attention', 'urgent')
             AND options_json IS NOT NULL
             AND answered_at IS NULL
-          ORDER BY COALESCE(delivered_at, created_at) ASC, id ASC
+          ORDER BY unixepoch(COALESCE(delivered_at, created_at), 'subsec') ASC NULLS LAST, id ASC
           LIMIT ${safeLimit}
         )
         UNION
@@ -1103,11 +1127,11 @@ const make = Effect.gen(function* () {
             AND level IN ('attention', 'urgent')
             AND options_json IS NOT NULL
             AND answered_at IS NULL
-          ORDER BY read_at DESC, id ASC
+          ORDER BY unixepoch(read_at, 'subsec') DESC NULLS LAST, id ASC
           LIMIT ${safeLimit}
         )
       )
-      ORDER BY created_at DESC
+      ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, id DESC
     `.pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "outbox.listForSnapshot", cause }),

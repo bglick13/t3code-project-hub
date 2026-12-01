@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  accumulateLiveBoardPostsIntoAllPosts,
+  accumulateLiveBoardPostsIntoScopedHistory,
   appendScopedBoardHistoryPage,
   buildScopedBoardHistoryRequestKey,
   buildScopedBoardHistoryScopeKey,
@@ -16,12 +18,14 @@ import {
   reduceMemorySearchSuccess,
   resolveBoardHighlightScrollAction,
   resolveBoardPostById,
+  resolveBoardScopedPostsLimit,
   resolveScopedBoardPosts,
   retainScopedBoardHistoryOnScopeChange,
   seedScopedBoardHistoryPosts,
   settleScopedBoardHistoryError,
   settleScopedBoardHistorySuccess,
   shouldReloadArtifactVersion,
+  type AllBoardPostsHistoryState,
 } from "./projectHubRequestState";
 import { boardPostKindLabel } from "./projectHubUtils";
 
@@ -1438,5 +1442,84 @@ describe("mobile scoped Board history pagination", () => {
     expect(state.nextCursor).toBeNull();
     expect(state.hasMore).toBe(false);
     expect(state.totalCount).toBe(4);
+  });
+
+  it("retains live snapshot posts in Board All and scoped history after they age out of the bounded snapshot window", () => {
+    const allScopeKey = JSON.stringify(["env-1", "project-1", "all"]);
+    const pOlder = makePost({ id: "post-010", createdAt: "2026-11-27T10:00:00.000Z" });
+    const pInitialSnap = makePost({ id: "post-100", createdAt: "2026-11-27T11:00:00.000Z" });
+    const pLiveMid = makePost({ id: "post-101-live", createdAt: "2026-11-27T12:00:00.000Z" });
+    const pNewerSnap = makePost({ id: "post-205-newest", createdAt: "2026-11-27T13:00:00.000Z" });
+
+    // 1. User loaded an older page on Board All (retaining pInitialSnap + pOlder with cursor below pOlder).
+    let allState: AllBoardPostsHistoryState | null = {
+      scopeKey: allScopeKey,
+      posts: [pInitialSnap, pOlder],
+      nextCursor: "cursor-below-010",
+      hasMore: true,
+      totalCount: 150,
+    };
+
+    // 2. Live snapshot arrives with pLiveMid -> accumulated into retained allPostsState.
+    allState = accumulateLiveBoardPostsIntoAllPosts(allState, {
+      scopeKey: allScopeKey,
+      snapshotPosts: [pLiveMid, pInitialSnap],
+      snapshotTotalCount: 151,
+    });
+    expect(allState?.posts.map((p) => p.id)).toEqual(["post-101-live", "post-100", "post-010"]);
+    expect(allState?.totalCount).toBe(151);
+
+    // 3. 100+ newer posts arrive so pLiveMid ages out of snapshot.recentPosts -> pLiveMid stays visible & ordered!
+    allState = accumulateLiveBoardPostsIntoAllPosts(allState, {
+      scopeKey: allScopeKey,
+      snapshotPosts: [pNewerSnap],
+      snapshotTotalCount: 255,
+    });
+    expect(allState?.posts.map((p) => p.id)).toEqual([
+      "post-205-newest",
+      "post-101-live",
+      "post-100",
+      "post-010",
+    ]);
+    expect(allState?.nextCursor).toBe("cursor-below-010");
+    expect(allState?.totalCount).toBe(255);
+
+    // Same guarantee for channel-scoped history between refreshes.
+    const scopedScopeKey = buildScopedBoardHistoryScopeKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-general",
+      taskId: null,
+    })!;
+    let scopedState = settleScopedBoardHistorySuccess({
+      requestKey: "req-1",
+      scopeKey: scopedScopeKey,
+      posts: [pInitialSnap, pOlder],
+      nextCursor: "cursor-below-010",
+      hasMore: true,
+      totalCount: 50,
+    });
+    scopedState = accumulateLiveBoardPostsIntoScopedHistory(scopedState, {
+      scopeKey: scopedScopeKey,
+      snapshotPosts: [pLiveMid],
+      channelId: "chan-general",
+      taskId: null,
+    })!;
+    scopedState = accumulateLiveBoardPostsIntoScopedHistory(scopedState, {
+      scopeKey: scopedScopeKey,
+      snapshotPosts: [pNewerSnap],
+      channelId: "chan-general",
+      taskId: null,
+    })!;
+    expect(scopedState.posts?.map((p) => p.id)).toEqual([
+      "post-205-newest",
+      "post-101-live",
+      "post-100",
+      "post-010",
+    ]);
+
+    // Older servers without pagination fields keep limit: 500; upgraded servers use limit: 50.
+    expect(resolveBoardScopedPostsLimit({})).toBe(500);
+    expect(resolveBoardScopedPostsLimit({ recentPostsTotalCount: 150 })).toBe(50);
   });
 });
