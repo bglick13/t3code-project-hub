@@ -1424,3 +1424,250 @@ it.effect(
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );
+
+it.effect(
+  "finishDream defers archiving while the worker turn is active, then archives once settled without interfering with other runs",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, dreams } = yield* setup();
+      const first = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(first.threadId).not.toBeNull();
+
+      // Worker calls dream_finish while its turn is still running (isSettled === false).
+      const finished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: first.id,
+        summary: "Consolidated cleanly.",
+      });
+      expect(finished.status).toBe("completed");
+      expect(worker.state.archived).toEqual([]);
+      expect(worker.state.stopped).toEqual([]);
+
+      // Sweeps within the grace window must leave the still-settling worker thread alone.
+      expect(
+        yield* dreams.settleDreamWorkers(
+          isoAt(NOW + ProjectDreamService.DREAM_FINISH_ARCHIVE_GRACE_MS - 1_000),
+        ),
+      ).toEqual([]);
+      expect(worker.state.archived).toEqual([]);
+      expect(worker.state.stopped).toEqual([]);
+
+      // Starting another dream while the first thread is wrapping up must not be interfered with.
+      const second = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(second.status).toBe("running");
+      expect(second.threadId).not.toBe(first.threadId);
+
+      // Once the first worker settles, settleDreamWorkers archives only the first thread cleanly.
+      worker.state.settled.add(first.threadId!);
+      expect(yield* dreams.settleDreamWorkers(isoAt(NOW + 5_000))).toEqual([]);
+      expect(worker.state.archived).toEqual([first.threadId]);
+      expect(worker.state.stopped).toEqual([]);
+
+      // Subsequent sweeps do not re-archive the finished thread or disturb the second running run.
+      expect(yield* dreams.settleDreamWorkers(isoAt(NOW + 10_000))).toEqual([]);
+      expect(worker.state.archived).toEqual([first.threadId]);
+      expect((yield* dreams.listRuns(projectId)).find((r) => r.id === second.id)?.status).toBe(
+        "running",
+      );
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "a runaway worker that never settles after dream_finish is stopped and archived once the grace window elapses",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, dreams } = yield* setup();
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const finished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run.id,
+        summary: "Done, but worker hung afterwards.",
+      });
+      expect(finished.status).toBe("completed");
+      expect(worker.state.archived).toEqual([]);
+      expect(worker.state.stopped).toEqual([]);
+
+      // Still inside grace window: wait.
+      expect(
+        yield* dreams.settleDreamWorkers(
+          isoAt(NOW + ProjectDreamService.DREAM_FINISH_ARCHIVE_GRACE_MS - 1),
+        ),
+      ).toEqual([]);
+      expect(worker.state.archived).toEqual([]);
+      expect(worker.state.stopped).toEqual([]);
+
+      // Past grace window: stop and archive cleanly without leaking the thread or changing run status.
+      expect(
+        yield* dreams.settleDreamWorkers(
+          isoAt(NOW + ProjectDreamService.DREAM_FINISH_ARCHIVE_GRACE_MS),
+        ),
+      ).toEqual([]);
+      expect(worker.state.stopped).toEqual([run.threadId]);
+      expect(worker.state.archived).toEqual([run.threadId]);
+      expect((yield* dreams.listRuns(projectId)).find((r) => r.id === run.id)?.status).toBe(
+        "completed",
+      );
+
+      // Idempotent on subsequent sweeps.
+      expect(
+        yield* dreams.settleDreamWorkers(
+          isoAt(NOW + ProjectDreamService.DREAM_FINISH_ARCHIVE_GRACE_MS + 60_000),
+        ),
+      ).toEqual([]);
+      expect(worker.state.stopped).toEqual([run.threadId]);
+      expect(worker.state.archived).toEqual([run.threadId]);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "already-settled finishDream, hub.disable on a settling dream, and partial late finish archive once cleanly",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, hub, memory, dreams } = yield* setup();
+
+      // 1. Worker already settled before finishDream -> archives immediately without stopping.
+      const settledRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      worker.state.settled.add(settledRun.threadId!);
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: settledRun.id,
+        summary: "Already settled.",
+      });
+      expect(worker.state.archived).toEqual([settledRun.threadId]);
+      expect(worker.state.stopped).toEqual([]);
+
+      // 2. Partial run already archived during settleDreamWorkers -> late finishDream does not re-archive.
+      const partialRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      yield* memory.append({
+        projectId,
+        relPath: "decisions.md",
+        text: "- 2026-11-30: keep archive idempotent.",
+        actorKind: "dream",
+        dreamRunId: partialRun.id,
+      });
+      worker.state.settled.add(partialRun.threadId!);
+      const [partial] = yield* dreams.settleDreamWorkers();
+      expect(partial?.status).toBe("partial");
+      expect(worker.state.archived).toEqual([settledRun.threadId, partialRun.threadId]);
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: partialRun.id,
+        summary: "Late finish after partial.",
+      });
+      expect(worker.state.archived).toEqual([settledRun.threadId, partialRun.threadId]);
+
+      // 3. Hub disable while a finished dream worker is still settling -> stops and archives immediately.
+      const disablingRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: disablingRun.id,
+        summary: "Finished right before disable.",
+      });
+      expect(worker.state.archived).not.toContain(disablingRun.threadId);
+      yield* hub.disable({ projectId });
+      expect(worker.state.stopped).toEqual([disablingRun.threadId]);
+      expect(worker.state.archived).toEqual([
+        settledRun.threadId,
+        partialRun.threadId,
+        disablingRun.threadId,
+      ]);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "across a server restart, settleDreamWorkers archives unarchived finished dream threads and skips already-archived ones",
+  () => {
+    const rootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dream-restart-archive-"));
+    const settled = new Set<string>();
+    const archivedSet = new Set<string>();
+    const archiveCalls: Array<string> = [];
+    const stopCalls: Array<string> = [];
+    let threadCount = 0;
+
+    const executor: ProjectDreamService.ProjectDreamExecutorPort = {
+      start: () =>
+        Effect.sync(() => {
+          threadCount += 1;
+          return { threadId: ThreadId.make(`dream-restart-thread-${threadCount}`) };
+        }),
+      isSettled: (threadId) => Effect.sync(() => settled.has(threadId)),
+      isArchived: (threadId) => Effect.sync(() => archivedSet.has(threadId)),
+      stop: (input) =>
+        Effect.sync(() => {
+          stopCalls.push(input.threadId);
+        }),
+      archive: (threadId) =>
+        Effect.sync(() => {
+          archiveCalls.push(threadId);
+          archivedSet.add(threadId);
+        }),
+    };
+
+    const baseLayer = ProjectHubLayer.layerTest(
+      rootDir,
+      undefined,
+      undefined,
+      Layer.succeed(ProjectDreamService.ProjectDreamExecutor, executor),
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+
+    return Effect.gen(function* () {
+      const { projectId, dreams, db } = yield* setup();
+      const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+      // Run 1 finishes and settles cleanly before the restart -> already archived.
+      const run1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      settled.add(run1.threadId!);
+      yield* dreams.finishDream({ projectId, dreamRunId: run1.id, summary: "Run 1." });
+      expect(archiveCalls).toEqual([run1.threadId]);
+
+      // Run 2 finishes while unsettled; simulate a server restart before its thread is archived.
+      const run2 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      yield* dreams.finishDream({ projectId, dreamRunId: run2.id, summary: "Run 2." });
+      expect(archiveCalls).toEqual([run1.threadId]);
+
+      // Build a fresh ProjectDreamService instance against the same DB (empty in-memory maps).
+      const restartedLayer = Layer.fresh(ProjectDreamService.layer).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(ProjectHubDb.ProjectHubDb, db),
+            Layer.succeed(ProjectHubConfigService.ProjectHubConfigService, configService),
+            Layer.succeed(ProjectMemoryService.ProjectMemoryService, memory),
+            Layer.succeed(ProjectArtifactService.ProjectArtifactService, artifacts),
+            Layer.succeed(ProjectBoardService.ProjectBoardService, board),
+            Layer.succeed(ProjectInboxService.ProjectInboxService, inbox),
+            Layer.succeed(ProjectDreamService.ProjectDreamExecutor, executor),
+            NodeCrypto.layer,
+          ),
+        ),
+      );
+      const restartedContext = yield* Layer.build(restartedLayer).pipe(Effect.scoped);
+      const restartedDreams = Context.get(
+        restartedContext,
+        ProjectDreamService.ProjectDreamService,
+      );
+
+      // Run 2's thread settles after restart -> restarted service detects and archives run 2 only.
+      settled.add(run2.threadId!);
+      expect(yield* restartedDreams.settleDreamWorkers(isoAt(NOW + 5_000))).toEqual([]);
+      expect(archiveCalls).toEqual([run1.threadId, run2.threadId]);
+      expect(stopCalls).toEqual([]);
+
+      // Repeating settleDreamWorkers does not re-archive run 1 or run 2.
+      expect(yield* restartedDreams.settleDreamWorkers(isoAt(NOW + 120_000))).toEqual([]);
+      expect(archiveCalls).toEqual([run1.threadId, run2.threadId]);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(rootDir, { recursive: true, force: true }))),
+      Effect.provide(baseLayer),
+    );
+  },
+);
