@@ -1016,8 +1016,21 @@ function formatCrossProjectEventLine(
     trim: false,
     sourceHint,
   });
+  const baseLine = `${prefix}${subjectPrefix}${boundedBody.text}`;
+  const titleOnlyTruncated =
+    !boundedBody.truncated &&
+    !(subject?.truncated ?? false) &&
+    (fromProjectTitle?.truncated ?? false);
+  const titleNoteLine =
+    titleOnlyTruncated && fromProjectTitle
+      ? `  [truncated] (${Math.max(1, fromProjectTitle.omittedChars)} chars omitted; ${sourceHint})`
+      : null;
+  const line =
+    titleNoteLine !== null && baseLine.length + 1 + titleNoteLine.length <= maxLineChars
+      ? `${baseLine}\n${titleNoteLine}`
+      : baseLine;
   return {
-    line: `${prefix}${subjectPrefix}${boundedBody.text}`,
+    line,
     truncated:
       boundedBody.truncated ||
       (subject?.truncated ?? false) ||
@@ -1287,10 +1300,22 @@ interface ShrinkableStringSlot {
 const formatBoundedJsonPayload = (
   payload: unknown,
   maxJsonChars: number,
-): { readonly json: string; readonly truncated: boolean; readonly omittedChars: number } => {
+): {
+  readonly json: string;
+  readonly truncated: boolean;
+  readonly omittedChars: number;
+  readonly droppedMetadata: boolean;
+  readonly clippedArtifactQuote: boolean;
+} => {
   const rawJson = encodeJson(payload);
   if (rawJson.length <= maxJsonChars) {
-    return { json: rawJson, truncated: false, omittedChars: 0 };
+    return {
+      json: rawJson,
+      truncated: false,
+      omittedChars: 0,
+      droppedMetadata: false,
+      clippedArtifactQuote: false,
+    };
   }
   if (typeof payload === "string") {
     const fitted = truncateStringToJsonEncodedBudget(payload, maxJsonChars);
@@ -1298,6 +1323,8 @@ const formatBoundedJsonPayload = (
       json: encodeJson(fitted.value),
       truncated: fitted.truncated,
       omittedChars: fitted.omittedChars,
+      droppedMetadata: false,
+      clippedArtifactQuote: false,
     };
   }
   if (!isPlainJsonObject(payload)) {
@@ -1306,11 +1333,23 @@ const formatBoundedJsonPayload = (
       const preview = truncateStringToJsonEncodedBudget(rawJson, previewBudget + 2);
       const obj = encodeJson({ truncated: true, preview: preview.value });
       if (obj.length <= maxJsonChars) {
-        return { json: obj, truncated: true, omittedChars: preview.omittedChars };
+        return {
+          json: obj,
+          truncated: true,
+          omittedChars: preview.omittedChars,
+          droppedMetadata: true,
+          clippedArtifactQuote: false,
+        };
       }
     }
     const minimal = maxJsonChars >= 18 ? '{"truncated":true}' : "{}";
-    return { json: minimal, truncated: true, omittedChars: rawJson.length };
+    return {
+      json: minimal,
+      truncated: true,
+      omittedChars: rawJson.length,
+      droppedMetadata: true,
+      clippedArtifactQuote: false,
+    };
   }
 
   const clone: Record<string, unknown> = { ...payload };
@@ -1398,6 +1437,10 @@ const formatBoundedJsonPayload = (
   }
 
   let omittedChars = slots.reduce((sum, slot) => sum + slot.omittedChars, 0);
+  let droppedMetadata = false;
+  let clippedArtifactQuote = slots.some(
+    (slot) => slot.owner !== clone && slot.key === "quote" && slot.omittedChars > 0,
+  );
 
   // If non-string fields still exceed the cap, drop the largest non-protected keys to keep valid JSON.
   while (currentJson.length > maxJsonChars) {
@@ -1412,12 +1455,20 @@ const formatBoundedJsonPayload = (
       }
     }
     if (largestKey === null) break;
+    if (largestKey === "artifactComment") {
+      clippedArtifactQuote = true;
+    }
+    droppedMetadata = true;
     delete clone[largestKey];
     omittedChars += largestLen;
     currentJson = encodeJson(clone);
   }
 
   if (currentJson.length > maxJsonChars) {
+    droppedMetadata = true;
+    if (payload.artifactComment !== undefined) {
+      clippedArtifactQuote = true;
+    }
     const minimal: Record<string, unknown> = { truncated: true };
     for (const key of ["taskId", "seq", "postId", "review", "unblockedTaskSeqs"] as const) {
       if (clone[key] === undefined) continue;
@@ -1440,10 +1491,25 @@ const formatBoundedJsonPayload = (
     json: currentJson,
     truncated: true,
     omittedChars: Math.max(1, omittedChars),
+    droppedMetadata,
+    clippedArtifactQuote,
   };
 };
 
-const describeInboxEventSource = (event: ProjectInboxEvent): string => {
+const describeInboxEventSource = (
+  event: ProjectInboxEvent,
+  options?: {
+    readonly droppedMetadata?: boolean;
+    readonly clippedArtifactQuote?: boolean;
+  },
+): string => {
+  const withEventLookupIfDropped = (hint: string): string => {
+    const eventHint = inboxEventSourceHint(event.id);
+    if (options?.droppedMetadata !== true || hint.includes(eventHint)) {
+      return hint;
+    }
+    return `${hint}; ${eventHint}`;
+  };
   const payload = readPayloadRecord(event.payload);
   if (
     event.kind === "task_completed" ||
@@ -1456,7 +1522,7 @@ const describeInboxEventSource = (event: ProjectInboxEvent): string => {
     const seq =
       typeof payload.seq === "number" && Number.isInteger(payload.seq) ? payload.seq : null;
     if (taskId !== null) {
-      return boardTaskSourceHint(taskId, seq);
+      return withEventLookupIfDropped(boardTaskSourceHint(taskId, seq));
     }
   }
   if (event.kind === "board_mention" || event.kind === "board_comment") {
@@ -1464,28 +1530,41 @@ const describeInboxEventSource = (event: ProjectInboxEvent): string => {
     if (postId !== null) {
       const artifactComment = readPayloadRecord(payload.artifactComment);
       const anchorId = readNonEmptyString(artifactComment.anchorId);
-      return anchorId !== null
-        ? `postId=${postId}, anchorId=${anchorId}; ${boardPostSourceHint(postId)}`
-        : `postId=${postId}; ${boardPostSourceHint(postId)}`;
+      const artifactId = readNonEmptyString(artifactComment.artifactId);
+      const quoteClipped =
+        options?.clippedArtifactQuote === true || artifactComment.quoteTruncated === true;
+      const base =
+        anchorId !== null
+          ? `postId=${postId}, anchorId=${anchorId}; ${boardPostSourceHint(postId)}`
+          : `postId=${postId}; ${boardPostSourceHint(postId)}`;
+      const withQuote =
+        quoteClipped && artifactId !== null
+          ? `${base}; ${artifactCommentSourceHint(artifactId, anchorId ?? undefined)}`
+          : base;
+      return withEventLookupIfDropped(withQuote);
     }
   }
   if (event.kind === "cross_project_message") {
     const postId = readNonEmptyString(payload.postId);
     if (postId !== null) {
-      return `postId=${postId}; ${boardPostSourceHint(postId)}`;
+      return withEventLookupIfDropped(`postId=${postId}; ${boardPostSourceHint(postId)}`);
     }
     return `eventId=${event.id}; ${inboxEventSourceHint(event.id)}`;
   }
   const relPath = readNonEmptyString(payload.relPath);
   if (relPath !== null) {
-    return `memory file ${relPath}; read full file via \`project_memory\` (\`action: "read"\`, \`relPath: "${relPath}"\`)`;
+    return withEventLookupIfDropped(
+      `memory file ${relPath}; read full file via \`project_memory\` (\`action: "read"\`, \`relPath: "${relPath}"\`)`,
+    );
   }
   const artifactRef =
     readNonEmptyString(payload.artifactSlug) ??
     readNonEmptyString(payload.slug) ??
     readNonEmptyString(payload.artifactId);
   if (artifactRef !== null) {
-    return `artifact ${artifactRef}; read full artifact via \`project_artifact\` (\`action: "read"\`, \`artifactIdOrSlug: "${artifactRef}"\`)`;
+    return withEventLookupIfDropped(
+      `artifact ${artifactRef}; read full artifact via \`project_artifact\` (\`action: "read"\`, \`artifactIdOrSlug: "${artifactRef}"\`)`,
+    );
   }
   return `eventId=${event.id}${event.sourceId ? `, source=${event.sourceType}:${event.sourceId}` : ""}; ${inboxEventSourceHint(event.id)}`;
 };
@@ -1511,7 +1590,10 @@ const formatJsonInboxEventLine = (
       truncated: false,
     };
   }
-  const sourceHint = describeInboxEventSource(event);
+  const sourceHint = describeInboxEventSource(event, {
+    droppedMetadata: bounded.droppedMetadata,
+    clippedArtifactQuote: bounded.clippedArtifactQuote,
+  });
   const noteLine = `  [truncated] (${bounded.omittedChars} chars omitted; ${sourceHint})`;
   if (prefix.length + bounded.json.length + 1 + noteLine.length <= maxLineChars) {
     return {
@@ -1522,7 +1604,11 @@ const formatJsonInboxEventLine = (
   const tightenedPayloadBudget = maxLineChars - prefix.length - 1 - noteLine.length;
   if (tightenedPayloadBudget >= 40) {
     const tightened = formatBoundedJsonPayload(event.payload, tightenedPayloadBudget);
-    const tightenedNote = `  [truncated] (${tightened.omittedChars} chars omitted; ${sourceHint})`;
+    const tightenedSourceHint = describeInboxEventSource(event, {
+      droppedMetadata: tightened.droppedMetadata,
+      clippedArtifactQuote: tightened.clippedArtifactQuote,
+    });
+    const tightenedNote = `  [truncated] (${tightened.omittedChars} chars omitted; ${tightenedSourceHint})`;
     if (prefix.length + tightened.json.length + 1 + tightenedNote.length <= maxLineChars) {
       return {
         line: `${prefix}${tightened.json}\n${tightenedNote}`,

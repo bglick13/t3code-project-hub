@@ -516,6 +516,79 @@ it.effect(
           expect(String(parsedOversizedBoard.body)).toContain("...[truncated]");
           expect(oversizedBoardPrompt).not.toContain("BOARD_JSON_TAIL");
 
+          // 5d. Dropped metadata (e.g. huge unblockedTaskSeqs) includes project_hub status(inboxEventId)
+          //     and JSON-clipped artifactComment.quote includes project_artifact list_comments(includeResolved: true).
+          coordinatorWakes.length = 0;
+          const hugeUnblockedEvent = yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: longTitleTask.id,
+            priority: 10,
+            payload: {
+              taskId: longTitleTask.id,
+              seq: longTitleTask.seq,
+              title: "Huge fanout completion",
+              resultSummary: "Done",
+              unblockedTaskSeqs: Array.from({ length: 450 }, (_, idx) => idx + 100),
+            },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+          expect(coordinatorWakes).toHaveLength(1);
+          const hugeUnblockedPrompt = coordinatorWakes[0]!.prompt;
+          const parsedHugeUnblocked = extractEventJson(hugeUnblockedPrompt, "task_completed");
+          expect(parsedHugeUnblocked.taskId).toBe(longTitleTask.id);
+          expect(hugeUnblockedPrompt).toContain(
+            `\`project_hub\` (\`action: "status"\`, \`inboxEventId: "${hugeUnblockedEvent.id}"\`)`,
+          );
+
+          coordinatorWakes.length = 0;
+          yield* inbox.enqueue({
+            projectId,
+            kind: "board_comment",
+            sourceType: "board",
+            sourceId: "post-escaped-quote",
+            priority: 15,
+            payload: {
+              postId: "post-escaped-quote",
+              authorKind: "user",
+              authorLabel: "You",
+              body: "Short comment",
+              artifactComment: {
+                anchorId: "anc-escaped-1",
+                artifactId: "art-escaped-1",
+                quoteTruncated: false,
+                quote: '"\\'.repeat(800),
+              },
+            },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+          expect(coordinatorWakes).toHaveLength(1);
+          const escapedQuotePrompt = coordinatorWakes[0]!.prompt;
+          expect(escapedQuotePrompt).toContain(
+            `\`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "art-escaped-1"\`, \`includeResolved: true\`)`,
+          );
+
+          // 5e. Cross-project message whose sourceProjectTitle alone is clipped still emits a per-event status hint.
+          coordinatorWakes.length = 0;
+          const longSourceTitleEvent = yield* inbox.enqueue({
+            projectId,
+            kind: "cross_project_message",
+            sourceType: "system",
+            sourceId: "proj-long-title",
+            priority: 10,
+            payload: {
+              sourceProjectId: "proj-long-title",
+              sourceProjectTitle: `Source Project ${"T".repeat(200)}`,
+              body: "Short body",
+            },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+          expect(coordinatorWakes).toHaveLength(1);
+          expect(coordinatorWakes[0]!.prompt).toContain(
+            `\`project_hub\` (\`action: "status"\`, \`inboxEventId: "${longSourceTitleEvent.id}"\`)`,
+          );
+
           // 6. Clipped cross_project_message with channel includes postId and points to get_post.
           coordinatorWakes.length = 0;
           const longCrossBody = `${"Cross-project diagnostic report line. ".repeat(60)}CROSS_PROJECT_TAIL`;
@@ -808,10 +881,10 @@ it.effect(
           expect(manyCommentsCtx).toContain("Discussion item #8:");
           expect(manyCommentsCtx).not.toContain("Discussion item #1:");
           expect(manyCommentsCtx).toMatch(
-            /\.\.\.\(\+\d+ comments omitted; read full discussion with project_board get_task\(\{ taskId: "[^"]+" \}\)\)/,
+            /\.\.\.\(\+\d+ comments omitted; read full discussion with project_board read_channel\(\{ taskId: "[^"]+" \}\)\)/,
           );
           expect(manyCommentsCtx).toContain(
-            `project_board get_task({ taskId: "${manyCommentsTask.id}" })`,
+            `project_board read_channel({ taskId: "${manyCommentsTask.id}" })`,
           );
           // Count how many items rendered and confirm rendered + omitted === 8.
           const renderedCount = [1, 2, 3, 4, 5, 6, 7, 8].filter((i) =>
@@ -820,6 +893,43 @@ it.effect(
           const omittedMatch = /\.\.\.\(\+(\d+) comments omitted;/.exec(manyCommentsCtx);
           expect(omittedMatch).not.toBeNull();
           expect(renderedCount + Number(omittedMatch![1])).toBe(8);
+
+          // 6. Claimed Task Discussion across 4 claimed tasks emits valid individual read_channel calls
+          //    and notes tasks beyond the 3-task discussion preview cap.
+          const multiTaskWorker = ThreadId.make("thread:ctx-multi-task-worker");
+          const multiTasks = [];
+          for (let t = 1; t <= 4; t += 1) {
+            const createdTask = yield* board.createTask({
+              projectId,
+              title: `Claimed discussion task ${t}`,
+            });
+            yield* board.claimTask({
+              projectId,
+              taskId: createdTask.id,
+              claimedByThreadId: multiTaskWorker,
+            });
+            multiTasks.push(createdTask);
+            for (let i = 1; i <= 5; i += 1) {
+              yield* board.post({
+                projectId,
+                taskId: createdTask.id,
+                authorKind: "user",
+                authorLabel: "You",
+                kind: "note",
+                body: `Task ${t} comment #${i}: ${"M".repeat(120)}`,
+              });
+            }
+          }
+          const multiTaskCtx = yield* contextBuilder.buildTurnContext({
+            projectId,
+            threadId: multiTaskWorker,
+          });
+          expect(multiTaskCtx.length).toBeLessThanOrEqual(3_800);
+          expect(multiTaskCtx).toContain("+1 other claimed task not previewed");
+          expect(multiTaskCtx).toContain(
+            `project_board read_channel({ taskId: "${multiTasks[3]!.id}" })`,
+          );
+          expect(multiTaskCtx).not.toMatch(/get_task\(taskId:.*, taskId:/);
         }).pipe(Effect.provide(envLayer));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

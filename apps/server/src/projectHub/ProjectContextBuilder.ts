@@ -151,24 +151,37 @@ const formatDiscussionOmissionNotice = (
   omittedCount: number,
   omittedTasks: ReadonlyArray<ProjectBoardTask>,
   hasMoreBeyondFetchLimit: boolean,
+  extraUnfetchedTasks: ReadonlyArray<ProjectBoardTask> = [],
 ): string => {
-  const countLabel = hasMoreBeyondFetchLimit ? `${omittedCount}+` : `${omittedCount}`;
-  const noun = omittedCount === 1 && !hasMoreBeyondFetchLimit ? "comment" : "comments";
-  const taskRefs: string[] = [];
-  for (const task of omittedTasks) {
+  const countLabel =
+    hasMoreBeyondFetchLimit || extraUnfetchedTasks.length > 0
+      ? `${omittedCount}+`
+      : `${omittedCount}`;
+  const noun =
+    omittedCount === 1 && !hasMoreBeyondFetchLimit && extraUnfetchedTasks.length === 0
+      ? "comment"
+      : "comments";
+  const calls: string[] = [];
+  const seen = new Set<string>();
+  for (const task of [...omittedTasks, ...extraUnfetchedTasks]) {
     const safeTaskId = sanitizeExactRoutingId(task.id);
-    const ref = safeTaskId !== null ? `taskId: "${safeTaskId}"` : `#${task.seq}`;
-    if (!taskRefs.includes(ref)) {
-      taskRefs.push(ref);
+    const ref =
+      safeTaskId !== null
+        ? `project_board read_channel({ taskId: "${safeTaskId}" })`
+        : `task #${task.seq}`;
+    if (!seen.has(ref)) {
+      seen.add(ref);
+      calls.push(ref);
     }
   }
-  if (taskRefs.length === 1 && taskRefs[0]!.startsWith("taskId:")) {
-    return `- ...(+${countLabel} ${noun} omitted; read full discussion with project_board get_task({ ${taskRefs[0]} }))`;
+  const extraTaskSuffix =
+    extraUnfetchedTasks.length > 0
+      ? ` (+${extraUnfetchedTasks.length} other claimed ${extraUnfetchedTasks.length === 1 ? "task" : "tasks"} not previewed)`
+      : "";
+  if (calls.length > 0) {
+    return `- ...(+${countLabel} ${noun} omitted${extraTaskSuffix}; read full discussion with ${calls.join(" / ")})`;
   }
-  if (taskRefs.length > 0) {
-    return `- ...(+${countLabel} ${noun} omitted; read full discussion with project_board get_task(${taskRefs.join(", ")}))`;
-  }
-  return `- ...(+${countLabel} ${noun} omitted; read full discussion with project_board get_task)`;
+  return `- ...(+${countLabel} ${noun} omitted${extraTaskSuffix}; read full discussion with project_board read_channel)`;
 };
 
 const buildClaimedTaskDiscussion = (
@@ -179,6 +192,7 @@ const buildClaimedTaskDiscussion = (
     readonly hasMoreBeyondFetchLimit?: boolean;
   }>,
   maxChars: number = MAX_CLAIMED_TASK_DISCUSSION_CHARS,
+  extraUnfetchedTasks: ReadonlyArray<ProjectBoardTask> = [],
 ): string | null => {
   if (maxChars <= 0) return null;
   const headersByTask = new Map<string, string>();
@@ -226,7 +240,11 @@ const buildClaimedTaskDiscussion = (
       });
     }
   }
-  if (entries.length === 0) return null;
+  if (entries.length === 0) {
+    if (extraUnfetchedTasks.length === 0) return null;
+    const notice = formatDiscussionOmissionNotice(0, [], false, extraUnfetchedTasks);
+    return notice.length <= maxChars ? notice : null;
+  }
 
   // Measure the full section first so we only reserve omission-notice space when comments will be dropped.
   const seenTasksForTotal = new Set<string>();
@@ -245,12 +263,15 @@ const buildClaimedTaskDiscussion = (
   }
 
   const mightOmitComments =
-    extraOmittedCount > 0 || (entries.length > 1 && totalAllChars > maxChars);
+    extraOmittedCount > 0 ||
+    extraUnfetchedTasks.length > 0 ||
+    (entries.length > 1 && totalAllChars > maxChars);
   const worstNotice = mightOmitComments
     ? formatDiscussionOmissionNotice(
         entries.length + extraOmittedCount,
         tasksWithPosts,
         hasMoreBeyondFetchLimit,
+        extraUnfetchedTasks,
       )
     : "";
   const entriesBudget = mightOmitComments
@@ -324,11 +345,12 @@ const buildClaimedTaskDiscussion = (
     blocks.push(`${headersByTask.get(task.id)!}\n${selected.map((item) => item.line).join("\n")}`);
   }
 
-  if (omittedCount > 0) {
+  if (omittedCount > 0 || extraUnfetchedTasks.length > 0) {
     const omissionNotice = formatDiscussionOmissionNotice(
       omittedCount,
       omittedTasks,
       hasMoreBeyondFetchLimit,
+      extraUnfetchedTasks,
     );
     if (blocks.length > 0) {
       const candidate = `${blocks.join("\n")}\n${omissionNotice}`;
@@ -768,7 +790,11 @@ const make = Effect.gen(function* () {
       MAX_CLAIMED_TASK_DISCUSSION_CHARS,
       Math.max(0, remainingBeforeBoard - discussionSeparatorLen - discussionHeading.length - 1),
     );
-    const discussionText = buildClaimedTaskDiscussion(claimedTaskDiscussions, discussionBudget);
+    const discussionText = buildClaimedTaskDiscussion(
+      claimedTaskDiscussions,
+      discussionBudget,
+      claimedByThisThread.slice(MAX_CLAIMED_TASKS_WITH_POSTS),
+    );
     if (discussionText !== null) {
       pushPrecedingSection(`${discussionHeading}\n${discussionText}`);
     }
