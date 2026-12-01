@@ -66,7 +66,12 @@ import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotation
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
-import { ProjectHubStorageError, ProjectHubValidationError } from "./ProjectHubErrors.ts";
+import {
+  ProjectHubClaimLostError,
+  ProjectHubConflictError,
+  ProjectHubStorageError,
+  ProjectHubValidationError,
+} from "./ProjectHubErrors.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
@@ -76,6 +81,10 @@ import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
+
+const isProjectHubValidationError = Schema.is(ProjectHubValidationError);
+const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
+const isProjectHubClaimLostError = Schema.is(ProjectHubClaimLostError);
 
 const makeTestEnv = (
   suffix: string,
@@ -1351,244 +1360,489 @@ it.effect(
 it.effect(
   "board service + runtime: in-review task can record a new headSha and reviewRound after a fix round",
   () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+        const projectId = ProjectId.make("proj-board-review-fix-round");
+        const envLocal = EnvironmentId.make("env-local");
+        const envOther = EnvironmentId.make("env-other");
+        const workerThread = ThreadId.make("worker-deliverer");
+        const randomWorkerThread = ThreadId.make("worker-random");
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+        const completedEventTaskIds: Array<string> = [];
+        yield* board.events.pipe(
+          Stream.runForEach((event) =>
+            event.type === "task_completed"
+              ? Effect.sync(() => {
+                  completedEventTaskIds.push(event.task.id);
+                })
+              : Effect.void,
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        const parent = yield* board.createTask({ projectId, title: "Fix-round branch work" });
+        const child = yield* board.createTask({
+          projectId,
+          title: "Blocked until landing",
+          dependsOn: [parent.id],
+        });
+        const claim = yield* board.claimTask({
+          projectId,
+          taskId: parent.id,
+          claimedByThreadId: workerThread,
+        });
+
+        // Short or non-hex headSha is rejected on initial branch delivery without creating a review.
+        for (const badSha of ["abc12", "not-a-sha"]) {
+          const invalidInitialExit = yield* Effect.exit(
+            board.completeTask({
+              projectId,
+              taskId: parent.id,
+              leaseToken: claim!.leaseToken,
+              actorThreadId: workerThread,
+              actorEnvironmentId: envLocal,
+              linkedBranch: "t3/fix-round",
+              headSha: badSha,
+              reviewRound: 1,
+            }),
+          );
+          expect(Exit.isFailure(invalidInitialExit)).toBe(true);
+          expect(
+            Exit.isFailure(invalidInitialExit) &&
+              isProjectHubValidationError(Cause.squash(invalidInitialExit.cause)),
+          ).toBe(true);
+        }
+        expect((yield* board.getTask(projectId, parent.id)).review).toBeUndefined();
+
+        const r1 = yield* board.completeTask({
+          projectId,
+          taskId: parent.id,
+          leaseToken: claim!.leaseToken,
+          actorThreadId: workerThread,
+          actorEnvironmentId: envLocal,
+          linkedBranch: "t3/fix-round",
+          headSha: "1111111aaaaaaa",
+          reviewRound: 1,
+          resultSummary: "Initial implementation",
+        });
+        expect(r1.task.status).toBe("claimed");
+        expect(r1.task.reviewRound).toBe(1);
+        expect(r1.task.review).toMatchObject({
+          branch: "t3/fix-round",
+          headSha: "1111111aaaaaaa",
+          deliveredByThreadId: workerThread,
+          deliveredByEnvironmentId: envLocal,
+        });
+        const r1Delivery = r1.task.review!;
+
+        // First delivery enqueues an inbox event; mark it completed as if Coordinator processed R1.
+        yield* runtime.handleBoardEvent({
+          type: "task_delivered",
+          projectId,
+          task: r1.task,
+        });
+        const r1InboxBatch = yield* inbox.claimPendingBatch(projectId);
+        expect(r1InboxBatch?.events).toHaveLength(1);
+        expect(r1InboxBatch?.events[0]?.payload).toMatchObject({
+          taskId: parent.id,
+          reviewRound: 1,
+          review: { deliveryId: r1Delivery.deliveryId, headSha: "1111111aaaaaaa" },
+        });
+        yield* inbox.completeBatch(projectId, r1InboxBatch!.batchId);
+
+        // Unauthorized random worker cannot update the in-review delivery, even with matching deliveryId & branch.
+        const randomExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            actorThreadId: randomWorkerThread,
+            actorEnvironmentId: envLocal,
+            linkedBranch: "t3/fix-round",
+            deliveryId: r1Delivery.deliveryId,
+            headSha: "9999999fffffff",
+            reviewRound: 2,
+          }),
+        );
+        expect(Exit.isFailure(randomExit)).toBe(true);
+        expect(String(randomExit)).toContain("only the delivering thread or the local Coordinator");
+
+        // Cross-environment threadId spoof is also rejected.
+        const spoofExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            actorThreadId: workerThread,
+            actorEnvironmentId: envOther,
+            deliveryId: r1Delivery.deliveryId,
+            headSha: "8888888eeeeeee",
+          }),
+        );
+        expect(Exit.isFailure(spoofExit)).toBe(true);
+
+        // Plain complete without headSha is still rejected while in review.
+        const plainExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            actorThreadId: workerThread,
+            actorEnvironmentId: envLocal,
+          }),
+        );
+        expect(Exit.isFailure(plainExit)).toBe(true);
+
+        // Missing deliveryId on an in-review update is rejected with conflict (both worker and Coordinator).
+        const missingDeliveryWorkerExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            actorThreadId: workerThread,
+            actorEnvironmentId: envLocal,
+            headSha: "2222222bbbbbbb",
+            reviewRound: 2,
+          }),
+        );
+        expect(Exit.isFailure(missingDeliveryWorkerExit)).toBe(true);
+        expect(
+          Exit.isFailure(missingDeliveryWorkerExit) &&
+            isProjectHubConflictError(Cause.squash(missingDeliveryWorkerExit.cause)),
+        ).toBe(true);
+
+        const missingDeliveryCoordExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            force: true,
+            headSha: "2222222bbbbbbb",
+            reviewRound: 2,
+          }),
+        );
+        expect(Exit.isFailure(missingDeliveryCoordExit)).toBe(true);
+        expect(
+          Exit.isFailure(missingDeliveryCoordExit) &&
+            isProjectHubConflictError(Cause.squash(missingDeliveryCoordExit.cause)),
+        ).toBe(true);
+        expect((yield* board.getTask(projectId, parent.id)).review).toEqual(r1Delivery);
+
+        // Short or non-hex headSha is rejected on in-review updates without modifying the existing review.
+        for (const badSha of ["abc12", "not-a-sha"]) {
+          const invalidUpdateExit = yield* Effect.exit(
+            board.completeTask({
+              projectId,
+              taskId: parent.id,
+              actorThreadId: workerThread,
+              actorEnvironmentId: envLocal,
+              deliveryId: r1Delivery.deliveryId,
+              headSha: badSha,
+              reviewRound: 2,
+            }),
+          );
+          expect(Exit.isFailure(invalidUpdateExit)).toBe(true);
+          expect(
+            Exit.isFailure(invalidUpdateExit) &&
+              isProjectHubValidationError(Cause.squash(invalidUpdateExit.cause)),
+          ).toBe(true);
+        }
+        expect((yield* board.getTask(projectId, parent.id)).review).toEqual(r1Delivery);
+
+        // Stale deliveryId is rejected for both delivering thread and Coordinator.
+        const staleWorkerExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            actorThreadId: workerThread,
+            actorEnvironmentId: envLocal,
+            deliveryId: "stale-delivery-id",
+            headSha: "2222222bbbbbbb",
+            reviewRound: 2,
+          }),
+        );
+        expect(Exit.isFailure(staleWorkerExit)).toBe(true);
+        expect(String(staleWorkerExit)).toContain(r1Delivery.deliveryId);
+
+        const staleCoordinatorExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            force: true,
+            deliveryId: "stale-delivery-id",
+            headSha: "2222222bbbbbbb",
+          }),
+        );
+        expect(Exit.isFailure(staleCoordinatorExit)).toBe(true);
+
+        // Branch mismatch is rejected without reopening.
+        const wrongBranchExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            actorThreadId: workerThread,
+            actorEnvironmentId: envLocal,
+            deliveryId: r1Delivery.deliveryId,
+            linkedBranch: "t3/other-branch",
+            headSha: "2222222bbbbbbb",
+          }),
+        );
+        expect(Exit.isFailure(wrongBranchExit)).toBe(true);
+        expect(String(wrongBranchExit)).toContain("reopen it to deliver a different branch");
+
+        // Delivering thread updates headSha + reviewRound + metadata (even if still passing its old leaseToken).
+        const r2 = yield* board.completeTask({
+          projectId,
+          taskId: parent.id,
+          leaseToken: claim!.leaseToken,
+          actorThreadId: workerThread,
+          actorEnvironmentId: envLocal,
+          deliveryId: r1Delivery.deliveryId,
+          linkedBranch: "t3/fix-round",
+          headSha: "2222222bbbbbbb",
+          reviewRound: 2,
+          resultSummary: "Addressed R1 findings",
+          linkedPrUrl: "https://github.com/example/repo/pull/98",
+        });
+        expect(r2.task.status).toBe("claimed");
+        expect(r2.task.reviewRound).toBe(2);
+        expect(r2.task.resultSummary).toBe("Addressed R1 findings");
+        expect(r2.task.linkedPrUrl).toBe("https://github.com/example/repo/pull/98");
+        expect(r2.task.review).toMatchObject({
+          branch: "t3/fix-round",
+          headSha: "2222222bbbbbbb",
+          deliveredByThreadId: workerThread,
+          deliveredByEnvironmentId: envLocal,
+        });
+        const r2Delivery = r2.task.review!;
+        expect(r2Delivery.deliveryId).not.toBe(r1Delivery.deliveryId);
+        expect(r2.unblockedTasks).toEqual([]);
+        expect((yield* board.getTask(projectId, child.id)).status).toBe("waiting");
+
+        // Runtime emits a fresh pending inbox event with the updated headSha & reviewRound so Coordinator wakes.
+        yield* runtime.handleBoardEvent({
+          type: "task_delivered",
+          projectId,
+          task: r2.task,
+        });
+        const pendingInbox = (yield* inbox.listRecent(projectId, 10)).filter(
+          (event) =>
+            event.status === "pending" && event.dedupeKey === `task-delivered:${parent.id}`,
+        );
+        expect(pendingInbox).toHaveLength(1);
+        expect(pendingInbox[0]?.payload).toMatchObject({
+          taskId: parent.id,
+          reviewRound: 2,
+          review: { deliveryId: r2Delivery.deliveryId, headSha: "2222222bbbbbbb" },
+        });
+
+        // Coordinator can also update headSha + reviewRound, preserving original delivering thread ownership.
+        const r3 = yield* board.completeTask({
+          projectId,
+          taskId: parent.id,
+          force: true,
+          deliveryId: r2Delivery.deliveryId,
+          headSha: "3333333ccccccc",
+          reviewRound: 3,
+        });
+        const r3Delivery = r3.task.review!;
+        expect(r3.task.reviewRound).toBe(3);
+        expect(r3Delivery.headSha).toBe("3333333ccccccc");
+        expect(r3Delivery.deliveryId).not.toBe(r2Delivery.deliveryId);
+        expect(r3Delivery.deliveredByThreadId).toBe(workerThread);
+
+        // Stale R1/R2 landing intents fail; landing with R3 deliveryId + headSha succeeds and unblocks child.
+        const staleLandExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: parent.id,
+            force: true,
+            land: { deliveryId: r2Delivery.deliveryId, headSha: "2222222" },
+          }),
+        );
+        expect(Exit.isFailure(staleLandExit)).toBe(true);
+
+        const landed = yield* board.completeTask({
+          projectId,
+          taskId: parent.id,
+          force: true,
+          resultSummary: "Landed R3 on main",
+          land: { deliveryId: r3Delivery.deliveryId, headSha: "3333333" },
+        });
+        expect(landed.task.status).toBe("completed");
+        expect(landed.task.review).toBeUndefined();
+        expect(landed.task.reviewRound).toBe(3);
+        expect(landed.task.resultSummary).toBe("Landed R3 on main");
+        expect(landed.unblockedTasks.map((t) => t.id)).toEqual([child.id]);
+        yield* Effect.yieldNow;
+        expect(completedEventTaskIds).toEqual([parent.id]);
+
+        // A racing update against a landed task with stale deliveryId (worker or Coordinator) fails with conflict,
+        // preserves the landed result, and never emits another task_completed event.
+        for (const racingInput of [
+          {
+            projectId,
+            taskId: parent.id,
+            actorThreadId: workerThread,
+            actorEnvironmentId: envLocal,
+            deliveryId: r3Delivery.deliveryId,
+            headSha: "4444444ddddddd",
+            resultSummary: "Late worker overwrite",
+            reviewRound: 4,
+          },
+          {
+            projectId,
+            taskId: parent.id,
+            force: true,
+            deliveryId: r3Delivery.deliveryId,
+            headSha: "4444444ddddddd",
+            resultSummary: "Late coordinator overwrite",
+            reviewRound: 4,
+          },
+        ]) {
+          const postLandUpdate = yield* Effect.exit(board.completeTask(racingInput));
+          expect(Exit.isFailure(postLandUpdate)).toBe(true);
+          expect(
+            Exit.isFailure(postLandUpdate) &&
+              isProjectHubConflictError(Cause.squash(postLandUpdate.cause)),
+          ).toBe(true);
+        }
+        yield* Effect.yieldNow;
+        const afterRace = yield* board.getTask(projectId, parent.id);
+        expect(afterRace.status).toBe("completed");
+        expect(afterRace.review).toBeUndefined();
+        expect(afterRace.reviewRound).toBe(3);
+        expect(afterRace.resultSummary).toBe("Landed R3 on main");
+        expect(completedEventTaskIds).toEqual([parent.id]);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }),
+    ).pipe(Effect.provide(makeTestEnv("board-review-fix-round"))),
+);
+
+it.effect(
+  "board service: in-review worker updates require both deliveredByThreadId and deliveredByEnvironmentId",
+  () =>
     Effect.gen(function* () {
       const db = yield* ProjectHubDb.ProjectHubDb;
       const fs = yield* FileSystem.FileSystem;
       const hub = yield* ProjectHubService.ProjectHubService;
       const board = yield* ProjectBoardService.ProjectBoardService;
-      const inbox = yield* ProjectInboxService.ProjectInboxService;
-      const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
-      const projectId = ProjectId.make("proj-board-review-fix-round");
-      const envLocal = EnvironmentId.make("env-local");
-      const envOther = EnvironmentId.make("env-other");
-      const workerThread = ThreadId.make("worker-deliverer");
-      const randomWorkerThread = ThreadId.make("worker-random");
+      const projectId = ProjectId.make("proj-board-review-ownership");
+      const envLocal = EnvironmentId.make("env-local-owner");
+      const envRemote = EnvironmentId.make("env-remote-owner");
+      const workerThread = ThreadId.make("worker-owner-1");
       yield* hub.enable({ projectId, createCoordinatorThread: false });
 
-      const parent = yield* board.createTask({ projectId, title: "Fix-round branch work" });
-      const child = yield* board.createTask({
+      // Legacy/incomplete review record: deliveredByThreadId set, deliveredByEnvironmentId missing.
+      const legacyTask = yield* board.createTask({ projectId, title: "Legacy ownership task" });
+      const legacyClaim = yield* board.claimTask({
         projectId,
-        title: "Blocked until landing",
-        dependsOn: [parent.id],
-      });
-      const claim = yield* board.claimTask({
-        projectId,
-        taskId: parent.id,
+        taskId: legacyTask.id,
         claimedByThreadId: workerThread,
       });
-
-      const r1 = yield* board.completeTask({
+      const legacyDelivered = yield* board.completeTask({
         projectId,
-        taskId: parent.id,
-        leaseToken: claim!.leaseToken,
-        actorThreadId: workerThread,
-        actorEnvironmentId: envLocal,
-        linkedBranch: "t3/fix-round",
+        taskId: legacyTask.id,
+        leaseToken: legacyClaim!.leaseToken,
+        linkedBranch: "t3/legacy-ownership",
         headSha: "1111111aaaaaaa",
-        reviewRound: 1,
-        resultSummary: "Initial implementation",
       });
-      expect(r1.task.status).toBe("claimed");
-      expect(r1.task.reviewRound).toBe(1);
-      expect(r1.task.review).toMatchObject({
-        branch: "t3/fix-round",
-        headSha: "1111111aaaaaaa",
+      expect(legacyDelivered.task.review?.deliveredByThreadId).toBe(workerThread);
+      expect(legacyDelivered.task.review?.deliveredByEnvironmentId).toBeUndefined();
+      const legacyDeliveryId = legacyDelivered.task.review!.deliveryId;
+
+      // Non-force worker updates are rejected even when deliveredByThreadId matches.
+      for (const actorEnvironmentId of [envLocal, undefined]) {
+        const deniedExit = yield* Effect.exit(
+          board.completeTask({
+            projectId,
+            taskId: legacyTask.id,
+            actorThreadId: workerThread,
+            ...(actorEnvironmentId === undefined ? {} : { actorEnvironmentId }),
+            deliveryId: legacyDeliveryId,
+            headSha: "2222222bbbbbbb",
+            reviewRound: 2,
+          }),
+        );
+        expect(Exit.isFailure(deniedExit)).toBe(true);
+        expect(
+          Exit.isFailure(deniedExit) && isProjectHubClaimLostError(Cause.squash(deniedExit.cause)),
+        ).toBe(true);
+      }
+      expect((yield* board.getTask(projectId, legacyTask.id)).review?.headSha).toBe(
+        "1111111aaaaaaa",
+      );
+
+      // Coordinator (force: true) can still update the legacy review cleanly.
+      const coordUpdated = yield* board.completeTask({
+        projectId,
+        taskId: legacyTask.id,
+        force: true,
+        deliveryId: legacyDeliveryId,
+        headSha: "2222222bbbbbbb",
+        reviewRound: 2,
+      });
+      expect(coordUpdated.task.review?.headSha).toBe("2222222bbbbbbb");
+      expect(coordUpdated.task.review?.deliveredByThreadId).toBe(workerThread);
+      expect(coordUpdated.task.review?.deliveredByEnvironmentId).toBeUndefined();
+
+      // Local WS completion records actorEnvironmentId for a local claim so the worker retains update ownership.
+      const localWsTask = yield* board.createTask({ projectId, title: "Local WS completion" });
+      yield* board.claimTask({
+        projectId,
+        taskId: localWsTask.id,
+        claimedByThreadId: workerThread,
+      });
+      const localWsDelivered = yield* hub.completeTask({
+        projectId,
+        taskId: localWsTask.id,
+        actorEnvironmentId: envLocal,
+        linkedBranch: "t3/local-ws",
+        headSha: "aaaaaaa1111111",
+      });
+      expect(localWsDelivered.review).toMatchObject({
         deliveredByThreadId: workerThread,
         deliveredByEnvironmentId: envLocal,
       });
-      const r1Delivery = r1.task.review!;
-
-      // First delivery enqueues an inbox event; mark it completed as if Coordinator processed R1.
-      yield* runtime.handleBoardEvent({
-        type: "task_delivered",
+      const localWorkerFollowUp = yield* board.completeTask({
         projectId,
-        task: r1.task,
-      });
-      const r1InboxBatch = yield* inbox.claimPendingBatch(projectId);
-      expect(r1InboxBatch?.events).toHaveLength(1);
-      expect(r1InboxBatch?.events[0]?.payload).toMatchObject({
-        taskId: parent.id,
-        reviewRound: 1,
-        review: { deliveryId: r1Delivery.deliveryId, headSha: "1111111aaaaaaa" },
-      });
-      yield* inbox.completeBatch(projectId, r1InboxBatch!.batchId);
-
-      // Unauthorized random worker cannot update the in-review delivery, even with matching deliveryId & branch.
-      const randomExit = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          actorThreadId: randomWorkerThread,
-          actorEnvironmentId: envLocal,
-          linkedBranch: "t3/fix-round",
-          deliveryId: r1Delivery.deliveryId,
-          headSha: "9999999fffffff",
-          reviewRound: 2,
-        }),
-      );
-      expect(Exit.isFailure(randomExit)).toBe(true);
-      expect(String(randomExit)).toContain("only the delivering thread or the local Coordinator");
-
-      // Cross-environment threadId spoof is also rejected.
-      const spoofExit = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          actorThreadId: workerThread,
-          actorEnvironmentId: envOther,
-          deliveryId: r1Delivery.deliveryId,
-          headSha: "8888888eeeeeee",
-        }),
-      );
-      expect(Exit.isFailure(spoofExit)).toBe(true);
-
-      // Plain complete without headSha is still rejected while in review.
-      const plainExit = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          actorThreadId: workerThread,
-          actorEnvironmentId: envLocal,
-        }),
-      );
-      expect(Exit.isFailure(plainExit)).toBe(true);
-
-      // Stale deliveryId is rejected for both delivering thread and Coordinator.
-      const staleWorkerExit = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          actorThreadId: workerThread,
-          actorEnvironmentId: envLocal,
-          deliveryId: "stale-delivery-id",
-          headSha: "2222222bbbbbbb",
-          reviewRound: 2,
-        }),
-      );
-      expect(Exit.isFailure(staleWorkerExit)).toBe(true);
-      expect(String(staleWorkerExit)).toContain(r1Delivery.deliveryId);
-
-      const staleCoordinatorExit = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          force: true,
-          deliveryId: "stale-delivery-id",
-          headSha: "2222222bbbbbbb",
-        }),
-      );
-      expect(Exit.isFailure(staleCoordinatorExit)).toBe(true);
-
-      // Branch mismatch is rejected without reopening.
-      const wrongBranchExit = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          actorThreadId: workerThread,
-          actorEnvironmentId: envLocal,
-          linkedBranch: "t3/other-branch",
-          headSha: "2222222bbbbbbb",
-        }),
-      );
-      expect(Exit.isFailure(wrongBranchExit)).toBe(true);
-
-      // Delivering thread updates headSha + reviewRound + metadata (even if still passing its old leaseToken).
-      const r2 = yield* board.completeTask({
-        projectId,
-        taskId: parent.id,
-        leaseToken: claim!.leaseToken,
+        taskId: localWsTask.id,
         actorThreadId: workerThread,
         actorEnvironmentId: envLocal,
-        deliveryId: r1Delivery.deliveryId,
-        linkedBranch: "t3/fix-round",
-        headSha: "2222222bbbbbbb",
-        reviewRound: 2,
-        resultSummary: "Addressed R1 findings",
-        linkedPrUrl: "https://github.com/example/repo/pull/98",
+        deliveryId: localWsDelivered.review!.deliveryId,
+        headSha: "bbbbbbb2222222",
       });
-      expect(r2.task.status).toBe("claimed");
-      expect(r2.task.reviewRound).toBe(2);
-      expect(r2.task.resultSummary).toBe("Addressed R1 findings");
-      expect(r2.task.linkedPrUrl).toBe("https://github.com/example/repo/pull/98");
-      expect(r2.task.review).toMatchObject({
-        branch: "t3/fix-round",
-        headSha: "2222222bbbbbbb",
+      expect(localWorkerFollowUp.task.review?.headSha).toBe("bbbbbbb2222222");
+
+      // Local WS completion on a remote-targeted claim preserves targetEnvironmentId rather than local env.
+      const remoteWsTask = yield* board.createTask({
+        projectId,
+        title: "Remote WS completion",
+        targetEnvironmentId: envRemote,
+      });
+      yield* board.claimTask({
+        projectId,
+        taskId: remoteWsTask.id,
+        claimedByThreadId: workerThread,
+      });
+      const remoteWsDelivered = yield* hub.completeTask({
+        projectId,
+        taskId: remoteWsTask.id,
+        actorEnvironmentId: envLocal,
+        linkedBranch: "t3/remote-ws",
+        headSha: "ccccccc3333333",
+      });
+      expect(remoteWsDelivered.review).toMatchObject({
         deliveredByThreadId: workerThread,
-        deliveredByEnvironmentId: envLocal,
+        deliveredByEnvironmentId: envRemote,
       });
-      const r2Delivery = r2.task.review!;
-      expect(r2Delivery.deliveryId).not.toBe(r1Delivery.deliveryId);
-      expect(r2.unblockedTasks).toEqual([]);
-      expect((yield* board.getTask(projectId, child.id)).status).toBe("waiting");
-
-      // Runtime emits a fresh pending inbox event with the updated headSha & reviewRound so Coordinator wakes.
-      yield* runtime.handleBoardEvent({
-        type: "task_delivered",
-        projectId,
-        task: r2.task,
-      });
-      const pendingInbox = (yield* inbox.listRecent(projectId, 10)).filter(
-        (event) => event.status === "pending" && event.dedupeKey === `task-delivered:${parent.id}`,
-      );
-      expect(pendingInbox).toHaveLength(1);
-      expect(pendingInbox[0]?.payload).toMatchObject({
-        taskId: parent.id,
-        reviewRound: 2,
-        review: { deliveryId: r2Delivery.deliveryId, headSha: "2222222bbbbbbb" },
-      });
-
-      // Coordinator can also update headSha + reviewRound, preserving original delivering thread ownership.
-      const r3 = yield* board.completeTask({
-        projectId,
-        taskId: parent.id,
-        force: true,
-        deliveryId: r2Delivery.deliveryId,
-        headSha: "3333333ccccccc",
-        reviewRound: 3,
-      });
-      const r3Delivery = r3.task.review!;
-      expect(r3.task.reviewRound).toBe(3);
-      expect(r3Delivery.headSha).toBe("3333333ccccccc");
-      expect(r3Delivery.deliveryId).not.toBe(r2Delivery.deliveryId);
-      expect(r3Delivery.deliveredByThreadId).toBe(workerThread);
-
-      // Stale R1/R2 landing intents fail; landing with R3 deliveryId + headSha succeeds and unblocks child.
-      const staleLandExit = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          force: true,
-          land: { deliveryId: r2Delivery.deliveryId, headSha: "2222222" },
-        }),
-      );
-      expect(Exit.isFailure(staleLandExit)).toBe(true);
-
-      const landed = yield* board.completeTask({
-        projectId,
-        taskId: parent.id,
-        force: true,
-        land: { deliveryId: r3Delivery.deliveryId, headSha: "3333333" },
-      });
-      expect(landed.task.status).toBe("completed");
-      expect(landed.task.review).toBeUndefined();
-      expect(landed.task.reviewRound).toBe(3);
-      expect(landed.unblockedTasks.map((t) => t.id)).toEqual([child.id]);
-
-      // A late delivery update carrying deliveryId after landing is rejected as conflict.
-      const postLandUpdate = yield* Effect.exit(
-        board.completeTask({
-          projectId,
-          taskId: parent.id,
-          actorThreadId: workerThread,
-          actorEnvironmentId: envLocal,
-          deliveryId: r3Delivery.deliveryId,
-          headSha: "4444444ddddddd",
-        }),
-      );
-      expect(Exit.isFailure(postLandUpdate)).toBe(true);
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
-    }).pipe(Effect.provide(makeTestEnv("board-review-fix-round"))),
+    }).pipe(Effect.provide(makeTestEnv("board-review-ownership"))),
 );
 
 it.effect("fixed_time timers without a timezone use the Hub's Quiet Hours timezone", () =>

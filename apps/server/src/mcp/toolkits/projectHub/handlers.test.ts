@@ -4532,6 +4532,19 @@ it.effect(
           });
           yield* hub.updateConfig({ projectId, coordinatorThreadId: coordinatorId });
 
+          const completedEventTaskIds: Array<string> = [];
+          yield* hub.board.events.pipe(
+            Stream.runForEach((event) =>
+              event.type === "task_completed"
+                ? Effect.sync(() => {
+                    completedEventTaskIds.push(event.task.id);
+                  })
+                : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Effect.yieldNow;
+
           const task = yield* hub.board.createTask({ projectId, title: "Fix-round MCP test" });
 
           const [claimRes] = yield* toolkit
@@ -4591,6 +4604,26 @@ it.effect(
               ),
             );
           expect(unauthorizedRes?.isFailure).toBe(true);
+
+          // Missing deliveryId on an in-review update is rejected as conflict and leaves review untouched.
+          const [missingDeliveryRes] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              linkedBranch: "t3/mcp-fix-round",
+              headSha: "bbbbbbb2222222",
+              reviewRound: 2,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(workerId)),
+            );
+          expect(missingDeliveryRes?.isFailure).toBe(true);
+          expect(JSON.stringify(missingDeliveryRes)).toContain("Conflict");
+          expect((yield* hub.board.getTask(projectId, task.id)).review?.deliveryId).toBe(
+            r1DeliveryId,
+          );
 
           // Delivering worker records R2 fix headSha + reviewRound without a lease.
           const [r2Res] = yield* toolkit
@@ -4659,6 +4692,7 @@ it.effect(
               land: true,
               deliveryId: r3Task.review!.deliveryId,
               headSha: "ccccccc",
+              resultSummary: "Landed via MCP",
             })
             .pipe(
               Stream.unwrap,
@@ -4673,6 +4707,34 @@ it.effect(
           expect(landedTask.status).toBe("completed");
           expect(landedTask.review).toBeUndefined();
           expect(landedTask.reviewRound).toBe(3);
+          expect(landedTask.resultSummary).toBe("Landed via MCP");
+          yield* Effect.yieldNow;
+          expect(completedEventTaskIds).toEqual([task.id]);
+
+          // Racing update against a landed task with stale deliveryId fails with conflict,
+          // preserves the landed result, and emits no extra task_completed event.
+          const [postLandRes] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              deliveryId: r3Task.review!.deliveryId,
+              headSha: "ddddddd4444444",
+              resultSummary: "Stale post-land overwrite",
+              reviewRound: 4,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(workerId)),
+            );
+          expect(postLandRes?.isFailure).toBe(true);
+          expect(JSON.stringify(postLandRes)).toContain("Conflict");
+          yield* Effect.yieldNow;
+          const afterPostLand = yield* hub.board.getTask(projectId, task.id);
+          expect(afterPostLand.status).toBe("completed");
+          expect(afterPostLand.resultSummary).toBe("Landed via MCP");
+          expect(afterPostLand.reviewRound).toBe(3);
+          expect(completedEventTaskIds).toEqual([task.id]);
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

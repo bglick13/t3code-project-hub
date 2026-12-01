@@ -198,10 +198,17 @@ const normalizeReviewRound = (value: number | null | undefined): number => {
 const decodeReview = (row: TaskRow): ProjectBoardTaskReview | null =>
   row.review_json == null ? null : decodeJson<ProjectBoardTaskReview>(row.review_json);
 
+const HEAD_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
+
+const normalizeHeadSha = (value: string): string | null => {
+  const normalized = value.trim().toLowerCase();
+  return HEAD_SHA_PATTERN.test(normalized) ? normalized : null;
+};
+
 const sameHeadSha = (recorded: string, expected: string): boolean => {
-  const a = recorded.trim().toLowerCase();
-  const b = expected.trim().toLowerCase();
-  return a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
+  const a = normalizeHeadSha(recorded);
+  const b = normalizeHeadSha(expected);
+  return a !== null && b !== null && (a.startsWith(b) || b.startsWith(a));
 };
 
 /** Why landing `intent` would not land the delivery under review, or null when it matches. */
@@ -433,6 +440,7 @@ export class ProjectBoardService extends Context.Service<
       | ProjectHubNotFoundError
       | ProjectHubClaimLostError
       | ProjectHubConflictError
+      | ProjectHubValidationError
       | ProjectHubStorageError
     >;
     readonly failTask: (input: {
@@ -1614,6 +1622,14 @@ const make = Effect.gen(function* () {
     "ProjectBoardService.completeTask",
   )(function* (input) {
     const force = input.force === true;
+    const normalizedHeadSha =
+      input.headSha === undefined ? undefined : normalizeHeadSha(input.headSha);
+    if (input.headSha !== undefined && normalizedHeadSha === null) {
+      return yield* new ProjectHubValidationError({
+        field: "headSha",
+        reason: "must be 7-64 hexadecimal characters",
+      });
+    }
     const outcome = yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
@@ -1641,13 +1657,14 @@ const make = Effect.gen(function* () {
               : normalizeReviewRound(existing.review_round);
           const currentReview = decodeReview(existing);
 
-          if (currentReview !== null && input.land === undefined) {
+          if (existing.status === "claimed" && currentReview !== null && input.land === undefined) {
             const isDeliveringThread =
-              currentReview.deliveredByThreadId !== undefined &&
+              currentReview.deliveredByThreadId != null &&
+              currentReview.deliveredByEnvironmentId != null &&
               input.actorThreadId != null &&
+              input.actorEnvironmentId != null &&
               currentReview.deliveredByThreadId === input.actorThreadId &&
-              (currentReview.deliveredByEnvironmentId === undefined ||
-                input.actorEnvironmentId === currentReview.deliveredByEnvironmentId);
+              currentReview.deliveredByEnvironmentId === input.actorEnvironmentId;
             if (!force && !isDeliveringThread) {
               return {
                 _tag: "claim_lost" as const,
@@ -1655,17 +1672,23 @@ const make = Effect.gen(function* () {
                   "task is in review; only the delivering thread or the local Coordinator can update its delivery",
               };
             }
-            const trimmedHeadSha = input.headSha?.trim() ?? "";
-            if (trimmedHeadSha.length === 0) {
+            if (normalizedHeadSha === undefined) {
               return {
                 _tag: "conflict" as const,
-                reason: `task is in review on '${currentReview.branch}'; pass headSha to record a new revision, land it with land: true, deliveryId: "${currentReview.deliveryId}", or reopen it`,
+                reason: `task is in review on '${currentReview.branch}'; pass deliveryId: "${currentReview.deliveryId}" and headSha to record a new revision, land it with land: true, deliveryId: "${currentReview.deliveryId}", or reopen it`,
               };
             }
-            if (input.deliveryId !== undefined && input.deliveryId !== currentReview.deliveryId) {
+            const expectedDeliveryId = input.deliveryId?.trim() ?? "";
+            if (expectedDeliveryId.length === 0) {
               return {
                 _tag: "conflict" as const,
-                reason: `the delivery in review is ${currentReview.deliveryId}, not ${input.deliveryId}; fetch the latest task state before updating`,
+                reason: `updating an in-review delivery requires deliveryId: "${currentReview.deliveryId}"; fetch the latest task state and pass deliveryId with headSha`,
+              };
+            }
+            if (expectedDeliveryId !== currentReview.deliveryId) {
+              return {
+                _tag: "conflict" as const,
+                reason: `the delivery in review is ${currentReview.deliveryId}, not ${expectedDeliveryId}; fetch the latest task state before updating`,
               };
             }
             if (
@@ -1680,11 +1703,11 @@ const make = Effect.gen(function* () {
             const nextReview: ProjectBoardTaskReview = {
               deliveryId: yield* nextUuid(),
               branch: currentReview.branch,
-              headSha: trimmedHeadSha,
+              headSha: normalizedHeadSha,
               deliveredAt: currentIso,
               ...(currentReview.deliveredByThreadId !== undefined
                 ? { deliveredByThreadId: currentReview.deliveredByThreadId }
-                : input.actorThreadId != null
+                : input.actorThreadId != null && input.actorEnvironmentId != null
                   ? { deliveredByThreadId: input.actorThreadId }
                   : {}),
               ...(currentReview.deliveredByEnvironmentId !== undefined
@@ -1733,19 +1756,33 @@ const make = Effect.gen(function* () {
               reason: `task is '${existing.status}' with no delivery in review; expected delivery ${input.deliveryId}`,
             };
           }
+          if (
+            input.land === undefined &&
+            existing.status === "completed" &&
+            normalizedHeadSha !== undefined
+          ) {
+            return {
+              _tag: "conflict" as const,
+              reason:
+                "task is already 'completed' with no delivery in review; cannot record a new headSha",
+            };
+          }
+          if (
+            input.land !== undefined &&
+            (existing.status !== "claimed" || currentReview === null)
+          ) {
+            return {
+              _tag: "conflict" as const,
+              reason: `task is '${existing.status}' with no delivery in review; land applies only to a delivered branch`,
+            };
+          }
           if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
             const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
             if (leaseError !== null) {
               return { _tag: "claim_lost" as const, reason: leaseError };
             }
           }
-          if (input.land !== undefined) {
-            if (currentReview === null) {
-              return {
-                _tag: "conflict" as const,
-                reason: `task is '${existing.status}' with no delivery in review; land applies only to a delivered branch`,
-              };
-            }
+          if (input.land !== undefined && currentReview !== null) {
             const mismatch = landIntentMismatch(currentReview, input.land);
             if (mismatch !== null) {
               return { _tag: "conflict" as const, reason: mismatch };
@@ -1772,17 +1809,18 @@ const make = Effect.gen(function* () {
               : "";
           const deliveredByThreadId =
             (existing.claimed_by_thread_id as ThreadId | null) ?? input.actorThreadId ?? null;
+          const actorMatchesClaimer =
+            existing.claimed_by_thread_id === null ||
+            (input.actorThreadId != null && existing.claimed_by_thread_id === input.actorThreadId);
           const deliveredByEnvironmentId =
             deliveredByThreadId === null
               ? null
-              : existing.claimed_by_thread_id !== null &&
-                  input.actorThreadId != null &&
-                  existing.claimed_by_thread_id !== input.actorThreadId
-                ? ((existing.target_environment_id as EnvironmentId | null) ??
-                  input.actorEnvironmentId ??
-                  null)
-                : (input.actorEnvironmentId ??
+              : actorMatchesClaimer
+                ? (input.actorEnvironmentId ??
                   (existing.target_environment_id as EnvironmentId | null) ??
+                  null)
+                : ((existing.target_environment_id as EnvironmentId | null) ??
+                  input.actorEnvironmentId ??
                   null);
           const review: ProjectBoardTaskReview | null =
             deliveredBranch === ""
@@ -1790,7 +1828,7 @@ const make = Effect.gen(function* () {
               : {
                   deliveryId: yield* nextUuid(),
                   branch: deliveredBranch,
-                  headSha: input.headSha?.trim() || null,
+                  headSha: normalizedHeadSha ?? null,
                   deliveredAt: currentIso,
                   ...(deliveredByThreadId === null ? {} : { deliveredByThreadId }),
                   ...(deliveredByEnvironmentId === null ? {} : { deliveredByEnvironmentId }),

@@ -2673,9 +2673,12 @@ export const layerWsRpc = (
         [WS_METHODS.projectHubBoardUpdateTask]: (input) =>
           projectHub.updateTask(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubBoardCompleteTask]: (input) =>
-          projectHub
-            .completeTask({ ...input, force: true })
-            .pipe(Effect.mapError(toProjectHubRequestError)),
+          serverEnvironment.getEnvironmentId.pipe(
+            Effect.flatMap((actorEnvironmentId) =>
+              projectHub.completeTask({ ...input, actorEnvironmentId, force: true }),
+            ),
+            Effect.mapError(toProjectHubRequestError),
+          ),
         [WS_METHODS.projectHubBoardFailTask]: (input) =>
           projectHub
             .failTask({ ...input, force: true })

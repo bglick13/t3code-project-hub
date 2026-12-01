@@ -519,6 +519,8 @@ export class ProjectHubService extends Context.Service<
     readonly completeTask: (input: {
       readonly projectId: ProjectId;
       readonly taskId: string;
+      readonly actorThreadId?: ThreadId | null | undefined;
+      readonly actorEnvironmentId?: EnvironmentId | null | undefined;
       readonly force?: boolean | undefined;
       readonly resultSummary?: string | undefined;
       readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
