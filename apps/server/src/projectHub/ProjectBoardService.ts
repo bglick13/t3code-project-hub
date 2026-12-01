@@ -808,7 +808,7 @@ const make = Effect.gen(function* () {
         const rows = yield* db.sql<PostRow>`
           SELECT * FROM hub_posts
           WHERE project_id = ${projectId} AND task_id = ${taskId}
-          ORDER BY created_at DESC, rowid DESC
+          ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, rowid DESC
           LIMIT ${limit}
         `.pipe(
           Effect.mapError(
@@ -818,34 +818,33 @@ const make = Effect.gen(function* () {
         return rows.toReversed().map(decodePost);
       }
 
-      // Narrow candidates in SQL before exact boundary matching so prefix traps (e.g. task:#10 for task:#1)
-      // never consume slots from `limit`.
-      const mentionPattern = `%task:#${taskSeq}%`;
-      const candidateRows = yield* db.sql<PostRow>`
+      // Match exact `task:#<seq>` boundaries and sort by UTC epoch inside SQLite so
+      // `LIMIT` bounds rows materialized in JS and handles imported non-UTC offsets accurately.
+      const exactMention = `task:#${taskSeq}`;
+      const bodyGlobPattern = `*[^a-z0-9_]task:#${taskSeq}[^0-9a-z_]*`;
+      const rows = yield* db.sql<PostRow>`
         SELECT * FROM hub_posts
         WHERE project_id = ${projectId}
           AND (
             task_id = ${taskId}
-            OR mentions_json LIKE ${mentionPattern}
-            OR body LIKE ${mentionPattern}
+            OR (
+              json_valid(mentions_json)
+              AND EXISTS (
+                SELECT 1
+                FROM json_each(mentions_json)
+                WHERE trim(lower(CAST(value AS TEXT))) = ${exactMention}
+              )
+            )
+            OR (' ' || lower(body) || ' ') GLOB ${bodyGlobPattern}
           )
-        ORDER BY created_at DESC, rowid DESC
+        ORDER BY unixepoch(created_at, 'subsec') DESC NULLS LAST, rowid DESC
+        LIMIT ${limit}
       `.pipe(
         Effect.mapError(
           (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
         ),
       );
-      const matched: ProjectBoardPost[] = [];
-      for (const row of candidateRows) {
-        const post = decodePost(row);
-        if (isPostLinkedToTask(post, taskId, taskSeq)) {
-          matched.push(post);
-          if (matched.length >= limit) {
-            break;
-          }
-        }
-      }
-      return matched.toReversed();
+      return rows.toReversed().map(decodePost);
     }
 
     const rows =

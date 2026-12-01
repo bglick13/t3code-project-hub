@@ -666,9 +666,7 @@ export function ProjectHubBoardTab({
     });
     setPostingDraftKeys((prev) => prev.filter((key) => key !== submittedDraftKey));
     if (result._tag === "Success") {
-      setComposerDrafts((prev) =>
-        clearSubmittedBoardComposerDraft(prev, submittedDraftKey, submittedBody),
-      );
+      setComposerDrafts((prev) => clearSubmittedBoardComposerDraft(prev, submittedDraftKey, draft));
     } else {
       toastManager.add({
         type: "error",

@@ -1076,7 +1076,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       taskId: "task-23",
       taskSeq: 23,
     });
-    expect(linkedTaskPosts.map((post) => post.id)).toEqual(["post-23", "post-23-mention"]);
+    expect(linkedTaskPosts.map((post) => post.id)).toEqual(["post-23-mention", "post-23"]);
 
     // Switching to Posts view clears focusedTaskId so the channel feed is shown cleanly.
     state = setBoardView(state, "posts");
@@ -1147,7 +1147,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       kind: "review",
     });
     const submittedKey = getActiveBoardComposerDraftKey(state);
-    const submittedBody = getActiveBoardComposerDraft(state).body;
+    const submittedDraft = getActiveBoardComposerDraft(state);
 
     // Switching to task B or Posts starts with a fresh composer; task A's draft never bleeds.
     state = openBoardTaskDetail(state, "task-b");
@@ -1158,19 +1158,31 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(getActiveBoardComposerDraft(postsState)).toEqual({ body: "", kind: "note" });
 
     // Resolving task A's in-flight send clears ONLY task A's body and preserves task B's draft.
-    const afterResolve = clearSubmittedBoardComposer(state, submittedKey, submittedBody);
+    const afterResolve = clearSubmittedBoardComposer(state, submittedKey, submittedDraft);
     expect(getActiveBoardComposerDraft(afterResolve)).toEqual({
       body: "Draft for task B",
       kind: "note",
     });
     expect(afterResolve.composerDrafts[submittedKey]).toEqual({ body: "", kind: "review" });
 
-    // If task A was edited before the in-flight send resolved, its newer text is preserved.
+    // If task A was edited (body or kind) before the in-flight send resolved, its newer draft is preserved.
     let editedTaskA = openBoardTaskDetail(state, "task-a");
     editedTaskA = setBoardComposerBody(editedTaskA, "@coordinator Reply for task A + follow-up");
-    const afterLateResolve = clearSubmittedBoardComposer(editedTaskA, submittedKey, submittedBody);
+    const afterLateResolve = clearSubmittedBoardComposer(editedTaskA, submittedKey, submittedDraft);
     expect(getActiveBoardComposerDraft(afterLateResolve).body).toBe(
       "@coordinator Reply for task A + follow-up",
     );
+
+    let kindChangedTaskA = openBoardTaskDetail(state, "task-a");
+    kindChangedTaskA = setBoardComposerKind(kindChangedTaskA, "decision");
+    const afterKindChange = clearSubmittedBoardComposer(
+      kindChangedTaskA,
+      submittedKey,
+      submittedDraft,
+    );
+    expect(getActiveBoardComposerDraft(afterKindChange)).toEqual({
+      body: "@coordinator Reply for task A",
+      kind: "decision",
+    });
   });
 });

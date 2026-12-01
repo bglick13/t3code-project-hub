@@ -1147,6 +1147,7 @@ it("keys composer drafts by destination and keeps newer edits safe across deferr
 
   let resolveTaskASend!: (value: unknown) => void;
   let resolveTaskAEditedSend!: (value: unknown) => void;
+  let resolveTaskAKindChangedSend!: (value: unknown) => void;
   mockPostCommand
     .mockImplementationOnce(
       () =>
@@ -1158,6 +1159,12 @@ it("keys composer drafts by destination and keeps newer edits safe across deferr
       () =>
         new Promise((resolve) => {
           resolveTaskAEditedSend = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTaskAKindChangedSend = resolve;
         }),
     );
 
@@ -1221,6 +1228,17 @@ it("keys composer drafts by destination and keeps newer edits safe across deferr
     expect(mockPostCommand).toHaveBeenCalledTimes(2);
   });
   await expect.element(composer).toHaveValue("First pass + follow-up edit");
+
+  // Changing only the post kind while a send is in flight also preserves the draft on resolution.
+  await userEvent.click(screen.getByRole("button", { name: "Post" }));
+  await userEvent.click(kindTrigger);
+  await userEvent.click(page.getByRole("option", { name: "Decision" }));
+  resolveTaskAKindChangedSend({ _tag: "Success", value: { id: "post-task-23-third" } });
+  await vi.waitFor(() => {
+    expect(mockPostCommand).toHaveBeenCalledTimes(3);
+  });
+  await expect.element(composer).toHaveValue("First pass + follow-up edit");
+  await expect.element(kindTrigger).toHaveTextContent("Decision");
 
   // Posts draft also survived untouched.
   await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));

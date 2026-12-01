@@ -729,7 +729,8 @@ describe("projectHubBoardSearch", () => {
       body: "Reply on task A",
       kind: "review",
     }));
-    expect(getBoardComposerDraft(drafts, taskAKey)).toEqual({
+    const submittedTaskADraft = getBoardComposerDraft(drafts, taskAKey);
+    expect(submittedTaskADraft).toEqual({
       body: "Reply on task A",
       kind: "review",
     });
@@ -745,7 +746,7 @@ describe("projectHubBoardSearch", () => {
     }));
 
     // When task A's send resolves, task A's body clears while task B's draft stays untouched.
-    const afterTaskASend = clearSubmittedBoardComposerDraft(drafts, taskAKey, "Reply on task A");
+    const afterTaskASend = clearSubmittedBoardComposerDraft(drafts, taskAKey, submittedTaskADraft);
     expect(getBoardComposerDraft(afterTaskASend, taskAKey)).toEqual({
       body: "",
       kind: "review",
@@ -763,11 +764,78 @@ describe("projectHubBoardSearch", () => {
     const afterLateResolve = clearSubmittedBoardComposerDraft(
       editedInFlight,
       taskAKey,
-      "Reply on task A",
+      submittedTaskADraft,
     );
     expect(afterLateResolve).toBe(editedInFlight);
     expect(getBoardComposerDraft(afterLateResolve, taskAKey).body).toBe(
       "Reply on task A + extra note",
     );
+
+    // Changing only the kind while in flight creates a new draft object and is not cleared.
+    const kindChangedInFlight = updateBoardComposerDraft(drafts, taskAKey, (prev) => ({
+      ...prev,
+      kind: "decision",
+    }));
+    const afterKindChangeResolve = clearSubmittedBoardComposerDraft(
+      kindChangedInFlight,
+      taskAKey,
+      submittedTaskADraft,
+    );
+    expect(afterKindChangeResolve).toBe(kindChangedInFlight);
+    expect(getBoardComposerDraft(afterKindChangeResolve, taskAKey)).toEqual({
+      body: "Reply on task A",
+      kind: "decision",
+    });
+
+    // Deleting and retyping the identical text while in flight also creates a new draft object.
+    const clearedInFlight = updateBoardComposerDraft(drafts, taskAKey, (prev) => ({
+      ...prev,
+      body: "",
+    }));
+    const retypedSameText = updateBoardComposerDraft(clearedInFlight, taskAKey, (prev) => ({
+      ...prev,
+      body: "Reply on task A",
+    }));
+    const afterRetypeResolve = clearSubmittedBoardComposerDraft(
+      retypedSameText,
+      taskAKey,
+      submittedTaskADraft,
+    );
+    expect(afterRetypeResolve).toBe(retypedSameText);
+    expect(getBoardComposerDraft(afterRetypeResolve, taskAKey).body).toBe("Reply on task A");
+  });
+
+  it("orders mixed-offset and invalid post timestamps consistently in snapshot-only and merged views", () => {
+    const olderOffset = makePost({
+      id: "post-offset-older",
+      createdAt: "2026-12-01T10:00:00.000+02:00",
+    });
+    const newerUtc = makePost({
+      id: "post-utc-newer",
+      createdAt: "2026-12-01T09:30:00.000Z",
+    });
+    const invalidDate = makePost({
+      id: "post-invalid",
+      createdAt: "not-a-date",
+    });
+
+    const snapshotOnly = mergeScopedBoardPosts({
+      snapshotPosts: [invalidDate, olderOffset, newerUtc],
+      scopedPosts: null,
+      channelId: null,
+      taskId: null,
+    });
+    const withScopedHistory = mergeScopedBoardPosts({
+      snapshotPosts: [invalidDate, olderOffset],
+      scopedPosts: [newerUtc],
+      channelId: null,
+      taskId: null,
+    });
+    expect(snapshotOnly.map((p) => p.id)).toEqual([
+      "post-utc-newer",
+      "post-offset-older",
+      "post-invalid",
+    ]);
+    expect(withScopedHistory.map((p) => p.id)).toEqual(snapshotOnly.map((p) => p.id));
   });
 });

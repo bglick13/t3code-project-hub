@@ -445,9 +445,13 @@ export function insertBoardComposerCoordinatorMention(
 export function clearSubmittedBoardComposer(
   prev: ProjectHubBoardState,
   draftKey: string,
-  submittedBody: string,
+  submittedDraft: ProjectBoardComposerDraft,
 ): ProjectHubBoardState {
-  const nextDrafts = clearSubmittedBoardComposerDraft(prev.composerDrafts, draftKey, submittedBody);
+  const nextDrafts = clearSubmittedBoardComposerDraft(
+    prev.composerDrafts,
+    draftKey,
+    submittedDraft,
+  );
   return nextDrafts === prev.composerDrafts ? prev : { ...prev, composerDrafts: nextDrafts };
 }
 

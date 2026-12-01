@@ -560,8 +560,8 @@ export function ProjectHubBoardTab(props: {
 
   const handlePostSubmit = async () => {
     const submittedDraftKey = activeComposerDraftKey;
-    const submittedBody = activeComposerDraft.body;
-    const trimmed = submittedBody.trim();
+    const submittedDraft = activeComposerDraft;
+    const trimmed = submittedDraft.body.trim();
     if (!trimmed || postingDraftKeys.includes(submittedDraftKey)) return;
     const mentions = extractMentions(trimmed);
     const targetTask = focusedTask;
@@ -578,7 +578,7 @@ export function ProjectHubBoardTab(props: {
         projectId,
         ...(targetChannel ? { channelId: targetChannel.id } : { channelName: "general" }),
         ...(targetTask ? { taskId: targetTask.id } : {}),
-        kind: activeComposerDraft.kind,
+        kind: submittedDraft.kind,
         body: trimmed,
         ...(mentions.length > 0 ? { mentions } : {}),
       },
@@ -586,7 +586,7 @@ export function ProjectHubBoardTab(props: {
     setPostingDraftKeys((prev) => prev.filter((key) => key !== submittedDraftKey));
     if (result._tag === "Success") {
       onBoardStateChange((prev) =>
-        clearSubmittedBoardComposer(prev, submittedDraftKey, submittedBody),
+        clearSubmittedBoardComposer(prev, submittedDraftKey, submittedDraft),
       );
     } else {
       Dialog.alert(

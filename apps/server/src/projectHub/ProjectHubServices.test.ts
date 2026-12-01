@@ -667,6 +667,32 @@ it.effect(
       });
       expect(postIdHit.map((p) => p.id)).toEqual(["post-mention-array"]);
 
+      // Mixed UTC offsets: 10:00+02:00 (08:00Z) is OLDER than 09:30Z even though "10:00" > "09:30" lexicographically.
+      const task2 = yield* board.createTask({
+        projectId,
+        title: "Mixed offset history ordering",
+      });
+      yield* db.sql`
+        INSERT INTO hub_posts (
+          id, project_id, channel_id, task_id, author_kind, author_thread_id,
+          author_label, kind, body, artifact_ids_json, mentions_json, created_at
+        ) VALUES
+          (
+            ${"post-offset-older"}, ${projectId}, ${generalChannel.id}, ${null}, ${"worker"}, ${null},
+            ${"Importer"}, ${"note"}, ${`Imported older note for task:#${task2.seq}`}, ${"[]"}, ${"[]"},
+            ${"2026-12-01T10:00:00.000+02:00"}
+          ),
+          (
+            ${"post-utc-newer"}, ${projectId}, ${generalChannel.id}, ${task2.id}, ${"user"}, ${null},
+            ${"You"}, ${"note"}, ${"Newer UTC note"}, ${"[]"}, ${"[]"},
+            ${"2026-12-01T09:30:00.000Z"}
+          )
+      `;
+      const newestOne = yield* board.listPosts(projectId, { taskId: task2.id, limit: 1 });
+      expect(newestOne.map((p) => p.id)).toEqual(["post-utc-newer"]);
+      const bothOrdered = yield* board.listPosts(projectId, { taskId: task2.id, limit: 10 });
+      expect(bothOrdered.map((p) => p.id)).toEqual(["post-offset-older", "post-utc-newer"]);
+
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("board-mentions-1"))),
 );

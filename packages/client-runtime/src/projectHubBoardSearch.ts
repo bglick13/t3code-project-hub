@@ -154,10 +154,10 @@ export function updateBoardComposerDraft(
 export function clearSubmittedBoardComposerDraft(
   drafts: ProjectBoardComposerDraftMap,
   key: string,
-  submittedBody: string,
+  submittedDraft: ProjectBoardComposerDraft,
 ): ProjectBoardComposerDraftMap {
   const current = getBoardComposerDraft(drafts, key);
-  if (current.body !== submittedBody) {
+  if (current !== submittedDraft) {
     return drafts;
   }
   return updateBoardComposerDraft(drafts, key, (prev) => ({
@@ -724,8 +724,17 @@ export function mergeScopedBoardPosts(input: {
       ? input.pinnedPost
       : null;
 
+  const sortPostsDesc = (posts: ReadonlyArray<ProjectBoardPost>): ReadonlyArray<ProjectBoardPost> =>
+    [...posts].sort((a, b) => {
+      const timeDiff = compareIsoTimestampsDesc(a.createdAt, b.createdAt);
+      if (timeDiff !== 0) {
+        return timeDiff;
+      }
+      return b.id.localeCompare(a.id);
+    });
+
   if (input.scopedPosts === null && pinned === null) {
-    return input.snapshotPosts.filter(matchesScope);
+    return sortPostsDesc(input.snapshotPosts.filter(matchesScope));
   }
 
   const byId = new Map<string, ProjectBoardPost>();
@@ -744,11 +753,5 @@ export function mergeScopedBoardPosts(input: {
   if (pinned !== null && !byId.has(pinned.id)) {
     byId.set(pinned.id, pinned);
   }
-  return [...byId.values()].sort((a, b) => {
-    const timeDiff = compareIsoTimestampsDesc(a.createdAt, b.createdAt);
-    if (timeDiff !== 0) {
-      return timeDiff;
-    }
-    return b.id.localeCompare(a.id);
-  });
+  return sortPostsDesc([...byId.values()]);
 }
