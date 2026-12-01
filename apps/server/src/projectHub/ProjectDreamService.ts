@@ -1078,6 +1078,7 @@ export class ProjectDreamService extends Context.Service<
       projectId: ProjectId,
       overrideNowIso?: string | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectDreamRun>, ProjectHubStorageError>;
+    readonly cancelActiveDream: (projectId: ProjectId) => Effect.Effect<void>;
     /** The running dream a thread is working for, if it is a dream worker. */
     readonly runningDreamForThread: (
       projectId: ProjectId,
@@ -1914,6 +1915,7 @@ const make = Effect.gen(function* () {
     readonly errorMessage?: string | undefined;
     readonly proposedTasks?: ReadonlyArray<ProjectDreamProposedTask> | undefined;
     readonly nowIso?: string | undefined;
+    readonly suppressOutbox?: boolean | undefined;
   }) {
     const { row } = input;
     const projectId = row.project_id as ProjectId;
@@ -2111,7 +2113,12 @@ const make = Effect.gen(function* () {
       created.length > 0 ||
       staleRequestIds.length > 0 ||
       status === "partial";
-    if (status !== "failed" && meaningful && Option.isSome(outboxServiceOpt)) {
+    if (
+      status !== "failed" &&
+      meaningful &&
+      input.suppressOutbox !== true &&
+      Option.isSome(outboxServiceOpt)
+    ) {
       const brief = formatDreamBriefOutbox({
         trigger,
         status,
@@ -2322,6 +2329,21 @@ const make = Effect.gen(function* () {
         codeDrift,
         staleRequestIds: requests.stale,
       });
+      const latestConfig = yield* configService.get(input.projectId);
+      if (
+        latestConfig === null ||
+        !latestConfig.enabled ||
+        latestConfig.handoffTombstone !== null
+      ) {
+        return yield* closeRun({
+          row: currentRow,
+          status: "failed",
+          summary: "",
+          errorMessage: "Cancelled because Project Hub was turned off.",
+          nowIso: input.nowIso,
+          suppressOutbox: true,
+        });
+      }
       // Persist the dream thread identity BEFORE dispatching the initial turn so early MCP calls
       // and session preparation always see this thread as a dream worker.
       const reservedThreadId = ThreadId.make(`thread:dream:${dreamRunId}`);
@@ -2753,12 +2775,45 @@ const make = Effect.gen(function* () {
       };
     });
 
+  const cancelActiveDream: ProjectDreamService["Service"]["cancelActiveDream"] = Effect.fn(
+    "ProjectDreamService.cancelActiveDream",
+  )(function* (projectId) {
+    const rows = yield* db.sql<DreamRunRow>`
+      SELECT * FROM hub_dream_runs
+      WHERE project_id = ${projectId} AND status = 'running'
+      ORDER BY started_at ASC
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DreamRunRow>));
+    for (const row of rows) {
+      if (row.thread_id !== null) {
+        yield* executor.stop({ projectId, threadId: ThreadId.make(row.thread_id) });
+      }
+      yield* closeRun({
+        row,
+        status: "failed",
+        summary: "",
+        errorMessage: "Cancelled because Project Hub was turned off.",
+        suppressOutbox: true,
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectDreamService could not cancel active dream run", {
+            projectId,
+            dreamRunId: row.id,
+            error: error.message,
+          }),
+        ),
+      );
+    }
+  });
+
   const listProjectsWithQueued: ProjectDreamService["Service"]["listProjectsWithQueued"] =
     Effect.fn("ProjectDreamService.listProjectsWithQueued")(function* () {
       const rows = yield* db.sql<{ readonly project_id: string }>`
-        SELECT DISTINCT project_id FROM hub_dream_runs
-        WHERE status = 'queued'
-        ORDER BY started_at ASC
+        SELECT DISTINCT r.project_id FROM hub_dream_runs r
+        INNER JOIN hub_projects p ON p.project_id = r.project_id
+        WHERE r.status = 'queued'
+          AND p.enabled = 1
+          AND p.handoff_tombstone_json IS NULL
+        ORDER BY r.started_at ASC
       `.pipe(Effect.mapError(storageError("dream.listProjectsWithQueued")));
       return rows.map((row) => row.project_id as ProjectId);
     });
@@ -2770,16 +2825,18 @@ const make = Effect.gen(function* () {
     const started: Array<ProjectDreamRun> = [];
     for (const row of rows) {
       const projectId = row.project_id as ProjectId;
+      const config = yield* configService.get(projectId);
+      if (config === null || !config.enabled || config.handoffTombstone !== null) {
+        // Keep queued dreams intact while the Hub is disabled; they resume on re-enable.
+        continue;
+      }
       // Dreaming switched off after a timer fired: drop the queued scheduled run, keep manual ones.
-      if (row.trigger === "scheduled") {
-        const config = yield* configService.get(projectId);
-        if (config?.enabled === true && !config.dreamConfig.enabled) {
-          yield* db.sql`
-            DELETE FROM hub_dream_runs WHERE id = ${row.id} AND status = 'queued'
-          `.pipe(Effect.mapError(storageError("dream.dropQueued")));
-          yield* configService.notifyChange({ projectId, area: "dreams" });
-          continue;
-        }
+      if (row.trigger === "scheduled" && !config.dreamConfig.enabled) {
+        yield* db.sql`
+          DELETE FROM hub_dream_runs WHERE id = ${row.id} AND status = 'queued'
+        `.pipe(Effect.mapError(storageError("dream.dropQueued")));
+        yield* configService.notifyChange({ projectId, area: "dreams" });
+        continue;
       }
       // Stays queued until the running dream ends.
       if (activeProjects.has(projectId) || (yield* hasRunningDream(projectId))) continue;
@@ -3032,6 +3089,7 @@ const make = Effect.gen(function* () {
     listProjectsWithQueued,
     processQueuedDreams,
     processQueuedDreamsForProject,
+    cancelActiveDream,
     runningDreamForThread,
     isDreamThread,
     dreamInputs,

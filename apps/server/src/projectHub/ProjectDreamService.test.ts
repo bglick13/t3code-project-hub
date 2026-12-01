@@ -1371,3 +1371,56 @@ it.effect("dream_inputs enforces the 48 KB page byte limit before appending the 
     expect(trailingPage.remaining).toBe(0);
   }).pipe(Effect.provide(testLayer(worker.executor)));
 });
+
+it.effect(
+  "hub.disable cancels an active dream worker, blocks subsequent dream writes, and keeps queued dreams paused until re-enable",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, hub, memory, dreams, db } = yield* setup();
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(run.status).toBe("running");
+      expect(run.threadId).not.toBeNull();
+
+      // Queue a follow-up dream run to ensure disable pauses queued work instead of deleting or running it.
+      yield* db.sql`
+        INSERT INTO hub_dream_runs (id, project_id, trigger, status, summary, started_at)
+        VALUES ('queued-while-disabled', ${projectId}, 'manual', 'queued', 'Resume after re-enable', ${isoAt(NOW + 1_000)})
+      `;
+
+      yield* hub.disable({ projectId });
+
+      // Active worker thread was stopped and archived, and the run closed as failed with no further dream writes allowed.
+      expect(worker.state.stopped).toContain(run.threadId);
+      expect(worker.state.archived).toContain(run.threadId);
+      const runsAfterDisable = yield* dreams.listRuns(projectId);
+      const cancelled = runsAfterDisable.find((entry) => entry.id === run.id);
+      expect(cancelled?.status).toBe("failed");
+      expect(cancelled?.errorMessage).toBe("Cancelled because Project Hub was turned off.");
+
+      const staleWriteExit = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "topics/after-disable.md",
+          content: "# Must not write after hub disable\n",
+          actorKind: "dream",
+          actorThreadId: run.threadId ?? undefined,
+          dreamRunId: run.id,
+        }),
+      );
+      expect(Exit.isFailure(staleWriteExit)).toBe(true);
+
+      // Queued dreams stay hidden from polling and untouched while disabled.
+      expect(yield* dreams.listProjectsWithQueued()).toEqual([]);
+      expect(yield* dreams.processQueuedDreamsForProject(projectId)).toEqual([]);
+
+      // Re-enabling makes the queued dream eligible again.
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      expect(yield* dreams.listProjectsWithQueued()).toEqual([projectId]);
+      const resumed = yield* dreams.processQueuedDreamsForProject(projectId);
+      expect(resumed).toHaveLength(1);
+      expect(resumed[0]?.id).toBe("queued-while-disabled");
+      expect(resumed[0]?.status).toBe("running");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
