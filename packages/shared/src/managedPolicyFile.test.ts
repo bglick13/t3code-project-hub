@@ -10,6 +10,7 @@ import { ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "./HostProcess.ts";
 
 import {
+  LEGACY_MACOS_MANAGED_PREFERENCES_PATH,
   MACOS_MANAGED_PREFERENCES_PATH,
   managedPolicyPath,
   readManagedPolicy,
@@ -161,6 +162,22 @@ describe("readManagedPolicy", () => {
       assert.include(
         yield* read("darwin", profile, { "/usr/bin/plutil": { stdout: "", exitCode: 1 } }),
         "cannot be read",
+      );
+
+      // Legacy .15 MDM profiles remain enforced when the primary profile is absent,
+      // and the primary profile takes precedence when both exist.
+      const legacyProfile = { [LEGACY_MACOS_MANAGED_PREFERENCES_PATH]: "<binary plist>" };
+      assert.equal(
+        yield* read("darwin", legacyProfile, plutil),
+        LEGACY_MACOS_MANAGED_PREFERENCES_PATH,
+      );
+      assert.equal(
+        yield* read("darwin", { ...legacyProfile, ...profile }, plutil),
+        MACOS_MANAGED_PREFERENCES_PATH,
+      );
+      assert.include(
+        yield* read("darwin", { ...legacyProfile, ...file }, plutil),
+        "deploy the policy one way",
       );
     }),
   );

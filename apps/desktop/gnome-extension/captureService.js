@@ -1,6 +1,6 @@
 export const CLIENT_NAMES = [
-  "com.bglick13.projecthub.SnapShot",
-  "com.bglick13.projecthub.Development.SnapShot",
+  "com.t3tools.T3Code.SnapShot",
+  "com.t3tools.T3Code.Development.SnapShot",
 ];
 
 export function isWaylandSession(meta) {

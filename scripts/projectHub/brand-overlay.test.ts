@@ -496,6 +496,7 @@ describe("brandOverlayEnv", () => {
       urlSchemes: ["projecthub"],
       runtimeOverlay: {
         mode: "replace",
+        appId: "com.bglick13.projecthub",
         productName: "B3 Project Hub",
         urlScheme: "projecthub",
       },

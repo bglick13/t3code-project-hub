@@ -50,6 +50,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         disableAutoUpdate: true,
         runtimeOverlay: {
           mode: "coexist",
+          appId: PERSONAL_COEXIST_APP_ID,
           productName: PERSONAL_COEXIST_PRODUCT_NAME,
           userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
           defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
@@ -362,6 +363,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         assert.equal(optedIn?.disableAutoUpdate, false);
         assert.deepStrictEqual(optedIn?.runtimeOverlay, {
           mode: "coexist",
+          appId: PERSONAL_COEXIST_APP_ID,
           productName: PERSONAL_COEXIST_PRODUCT_NAME,
           userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
           defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
@@ -511,6 +513,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         disableAutoUpdate: true,
         runtimeOverlay: {
           mode: "replace",
+          appId: "com.bglick13.projecthub",
           productName: "B3 Project Hub",
           urlScheme: "projecthub",
           extraUrlSchemes: ["t3code"],

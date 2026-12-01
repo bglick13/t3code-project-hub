@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "El relay no pudo vincular el entorno ({reason}).",
   "cf6c0a128ca2424d": "El relay no puede aprovisionar el endpoint gestionado ({reason}). Fase fallida: {stage}.",
   "b3ba3316beb56b56": "El relay no puede aprovisionar el endpoint gestionado ({reason}).",
-  "87f09c0263932b08": "El relay rechazó el vínculo: esta cuenta ya tiene el máximo de {maxTunnels} túneles gestionados. Desvincula un entorno o vincula una cuenta de pago de T3 Chat en los ajustes de tu cuenta de T3 Connect en la web o en el escritorio. Pro sube el límite predeterminado a {pro} y Premier a {premier}.",
   "3fa8dd65853cde4a": "El relay rechazó el vínculo: esta cuenta ya tiene el máximo de {maxTunnels} túneles gestionados. Desvincula un entorno para liberar uno.",
   "5860595dfbdb353d": "El relay rechazó una prueba caducada de publicación de actividad de agentes.",
   "a9c2a00bd53a7ad6": "El relay rechazó la prueba de publicación de actividad de agentes ({reason}).",

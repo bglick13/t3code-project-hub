@@ -60,7 +60,62 @@ describe("DesktopEnvironment", () => {
         environment.clientAssetsDir,
         "/install/resources/server.asar/apps/server/dist/client",
       );
+      assert.equal(environment.appUserModelId, "com.t3tools.t3code");
     }),
+  );
+
+  it.effect(
+    "derives Windows appUserModelId from the packaged overlay appId or falls back to upstream default",
+    () =>
+      Effect.gen(function* () {
+        const defaultProd = yield* makeEnvironment({ platform: "win32", isPackaged: true });
+        assert.equal(defaultProd.appUserModelId, "com.t3tools.t3code");
+
+        const defaultDev = yield* makeEnvironment(
+          { platform: "win32", isPackaged: false },
+          { VITE_DEV_SERVER_URL: "http://localhost:5173" },
+        );
+        assert.equal(defaultDev.appUserModelId, "com.t3tools.t3code.dev");
+
+        const brandedProd = yield* makeEnvironment({
+          platform: "win32",
+          isPackaged: true,
+          personalOverlay: {
+            mode: "replace",
+            appId: "com.bglick13.projecthub",
+            productName: "B3 Project Hub",
+          },
+        });
+        assert.equal(brandedProd.appUserModelId, "com.bglick13.projecthub");
+
+        const brandedDev = yield* makeEnvironment(
+          {
+            platform: "win32",
+            isPackaged: false,
+            personalOverlay: {
+              mode: "replace",
+              appId: "com.bglick13.projecthub",
+              productName: "B3 Project Hub",
+            },
+          },
+          { VITE_DEV_SERVER_URL: "http://localhost:5173" },
+        );
+        assert.equal(brandedDev.appUserModelId, "com.bglick13.projecthub.dev");
+
+        const overridden = yield* makeEnvironment(
+          {
+            platform: "win32",
+            isPackaged: true,
+            personalOverlay: {
+              mode: "replace",
+              appId: "com.bglick13.projecthub",
+              productName: "B3 Project Hub",
+            },
+          },
+          { T3CODE_DESKTOP_APP_USER_MODEL_ID: "com.custom.override" },
+        );
+        assert.equal(overridden.appUserModelId, "com.custom.override");
+      }),
   );
 
   it.effect("keeps implicit development state separate from production state", () =>

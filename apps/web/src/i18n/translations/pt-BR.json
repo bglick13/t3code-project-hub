@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "O relay não conseguiu vincular o ambiente ({reason}).",
   "cf6c0a128ca2424d": "O relay não consegue provisionar o endpoint gerenciado ({reason}). Etapa com falha: {stage}.",
   "b3ba3316beb56b56": "O relay não consegue provisionar o endpoint gerenciado ({reason}).",
-  "87f09c0263932b08": "O relay recusou o vínculo: esta conta já atingiu o máximo de {maxTunnels} túneis gerenciados. Desvincule um ambiente ou vincule uma conta paga do T3 Chat nas configurações da sua conta do T3 Connect na web ou no desktop. O Pro aumenta o limite padrão para {pro} e o Premier para {premier}.",
   "3fa8dd65853cde4a": "O relay recusou o vínculo: esta conta já atingiu o máximo de {maxTunnels} túneis gerenciados. Desvincule um ambiente para liberar um.",
   "5860595dfbdb353d": "O relay rejeitou uma prova de publicação de atividade dos agentes expirada.",
   "a9c2a00bd53a7ad6": "O relay rejeitou a prova de publicação de atividade dos agentes ({reason}).",
@@ -14486,5 +14485,22 @@
   "3699bc24c0d20234": "Link do guia de configuração no celular",
   "b9b9a9e08b141f38": "Configuração no celular",
   "8814a1aa62db432c": "Abrir guia de configuração",
-  "6a5d538183744196": "celular tablet iPhone iPad iOS Android TestFlight configuração guia QR"
+  "6a5d538183744196": "celular tablet iPhone iPad iOS Android TestFlight configuração guia QR",
+  "0f4bd6651c505688": "Linux (x64, arm64)",
+  "79e04617b4874cfe": [
+    "macOS (Apple Silicon): instale o aplicativo para desktop B3 Project Hub em",
+    " ",
+    {
+      "t": "a",
+      "i": 1,
+      "c": "b3hub.dev/start"
+    },
+    ", que já inclui ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "t3"
+    },
+    ". Ainda não há um instalador de CLI para Windows publicado."
+  ]
 }

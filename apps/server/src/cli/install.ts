@@ -53,12 +53,13 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   const runtime = yield* standaloneRuntime;
   const windows = platform === "win32";
   if (Option.isNone(runtime)) {
-    const script = windows
-      ? "irm https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.ps1 | iex"
-      : "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | sh";
-    return yield* new CliInstallError({
-      reason: `Only the standalone t3 can install itself. Use \`${script}\`, or Settings in the desktop app.`,
-    });
+    const reason =
+      platform === "linux"
+        ? "Only the standalone t3 can install itself. Use `curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh`, or Settings in the desktop app."
+        : platform === "darwin"
+          ? "Only the standalone t3 can install itself. On Apple Silicon macOS, install the B3 Project Hub desktop app from https://b3hub.dev/start and use Settings in the desktop app."
+          : "Only the standalone t3 can install itself. A Windows CLI installer is not published yet; see https://b3hub.dev/start for setup options.";
+    return yield* new CliInstallError({ reason });
   }
   const { executable, versionsDir, runtimeDir } = runtime.value;
   // cmd.exe expands `%` and reads the shim in the OEM code page, so such a path would not run.

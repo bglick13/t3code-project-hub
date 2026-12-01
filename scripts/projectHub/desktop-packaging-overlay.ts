@@ -16,6 +16,7 @@ export type PersonalDesktopOverlayMode = "coexist" | "replace";
 
 export interface PersonalDesktopRuntimeOverlay {
   readonly mode: PersonalDesktopOverlayMode;
+  readonly appId?: string;
   readonly productName?: string;
   readonly userDataDir?: string;
   readonly defaultBaseDir?: string;
@@ -397,6 +398,7 @@ export function resolvePersonalDesktopBuildOverlay(
       disableAutoUpdate,
       runtimeOverlay: {
         mode: "replace",
+        appId: appId!,
         productName: productName!,
         ...(urlScheme ? { urlScheme } : {}),
         ...(extraUrlSchemes.length > 0 ? { extraUrlSchemes } : {}),
@@ -433,6 +435,7 @@ export function resolvePersonalDesktopBuildOverlay(
   const urlScheme = rawUrlScheme!.toLowerCase();
   const runtimeOverlay: PersonalDesktopRuntimeOverlay = {
     mode: "coexist",
+    appId: appId!,
     productName: productName!,
     userDataDir: userDataDir!,
     defaultBaseDir: defaultBaseDir!,

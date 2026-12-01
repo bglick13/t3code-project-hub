@@ -6,6 +6,7 @@ export type DesktopPersonalOverlayMode = "coexist" | "replace";
 
 export interface DesktopPersonalOverlay {
   readonly mode?: DesktopPersonalOverlayMode | undefined;
+  readonly appId?: string | undefined;
   readonly productName?: string | undefined;
   readonly userDataDir?: string | undefined;
   readonly defaultBaseDir?: string | undefined;
@@ -33,6 +34,7 @@ const OFFICIAL_ELECTRON_PROFILE_NAMES_LOWER: ReadonlySet<string> = new Set(
 );
 const ALLOWED_OVERLAY_KEYS: ReadonlySet<string> = new Set([
   "mode",
+  "appId",
   "productName",
   "userDataDir",
   "defaultBaseDir",
@@ -41,6 +43,7 @@ const ALLOWED_OVERLAY_KEYS: ReadonlySet<string> = new Set([
   "disableAutoUpdate",
 ]);
 
+const APP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+$/u;
 const FORBIDDEN_PRODUCT_NAME_CHARS = /[/\\:*?"<>|]/u;
 // Keep in sync with the app-link parsers in packages/shared (promptLinks, remote, codexAuthHandoff).
 const URL_SCHEME_PATTERN = /^(?:t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?|projecthub)$/u;
@@ -132,6 +135,11 @@ function isOfficialUrlScheme(scheme: string): boolean {
   return scheme === "t3code" || scheme === "t3code-dev";
 }
 
+function isOfficialAppId(appId: string): boolean {
+  const lower = appId.toLowerCase();
+  return lower === "com.t3tools.t3code" || lower.startsWith("com.t3tools.t3code.");
+}
+
 function describeRawValue(value: unknown): string {
   if (typeof value === "string") return value;
   try {
@@ -216,6 +224,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
   }
 
   let mode: DesktopPersonalOverlayMode | undefined;
+  let appId: string | undefined;
   let productName: string | undefined;
   let userDataDir: string | undefined;
   let defaultBaseDir: string | undefined;
@@ -232,6 +241,19 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
       };
     }
     mode = record.mode;
+  }
+
+  if ("appId" in record && record.appId !== undefined) {
+    const parsed = validateNonEmptyStringField("appId", record.appId);
+    if (!parsed.ok) return { _tag: "Invalid", reason: parsed.reason, rawValue: parsed.rawValue };
+    if (!APP_ID_PATTERN.test(parsed.value)) {
+      return {
+        _tag: "Invalid",
+        reason: `Invalid baked personal overlay appId "${parsed.value}".`,
+        rawValue: parsed.value,
+      };
+    }
+    appId = parsed.value;
   }
 
   if ("productName" in record && record.productName !== undefined) {
@@ -328,12 +350,19 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
   }
 
   const hasCoexistIdentityFields = Boolean(
-    productName || userDataDir || defaultBaseDir || urlScheme,
+    appId || productName || userDataDir || defaultBaseDir || urlScheme,
   );
   const effectiveMode: DesktopPersonalOverlayMode =
     mode === "coexist" || (mode === undefined && hasCoexistIdentityFields) ? "coexist" : "replace";
 
   if (effectiveMode === "coexist") {
+    if (appId && isOfficialAppId(appId)) {
+      return {
+        _tag: "Invalid",
+        reason: `Invalid baked personal overlay appId "${appId}": collides with official app ID.`,
+        rawValue: appId,
+      };
+    }
     if (!userDataDir) {
       return {
         _tag: "Invalid",
@@ -376,6 +405,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
       _tag: "Valid",
       overlay: {
         mode: "coexist",
+        ...(appId ? { appId } : {}),
         ...(productName ? { productName } : {}),
         userDataDir,
         defaultBaseDir,
@@ -386,7 +416,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
     };
   }
 
-  if (!disableAutoUpdate && !productName && !urlScheme) {
+  if (!disableAutoUpdate && !appId && !productName && !urlScheme) {
     return {
       _tag: "Invalid",
       reason: "Invalid baked personal overlay: overlay object has no valid configuration fields.",
@@ -398,6 +428,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
     _tag: "Valid",
     overlay: {
       mode: "replace",
+      ...(appId ? { appId } : {}),
       ...(productName ? { productName } : {}),
       ...(urlScheme ? { urlScheme } : {}),
       ...(extraUrlSchemes ? { extraUrlSchemes } : {}),

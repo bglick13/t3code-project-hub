@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "中继无法关联环境（{reason}）。",
   "cf6c0a128ca2424d": "中继无法预配托管端点（{reason}）。失败阶段：{stage}。",
   "b3ba3316beb56b56": "中继无法配置托管端点（{reason}）。",
-  "87f09c0263932b08": "中继拒绝了关联：此账户的托管隧道已达上限 {maxTunnels} 个。请取消关联一个环境，或在网页版或桌面版的 T3 Connect 账户设置中关联付费 T3 Chat 账户。Pro 会将默认上限提高到 {pro} 个，Premier 提高到 {premier} 个。",
   "3fa8dd65853cde4a": "中继拒绝了关联：此账户的托管隧道已达上限 {maxTunnels} 个。请取消关联一个环境以腾出名额。",
   "5860595dfbdb353d": "中继拒绝了已过期的智能体活动发布证明。",
   "a9c2a00bd53a7ad6": "中继拒绝了智能体活动发布证明（{reason}）。",
@@ -14498,5 +14497,21 @@
   "3699bc24c0d20234": "手机设置指南链接",
   "b9b9a9e08b141f38": "手机设置",
   "8814a1aa62db432c": "打开设置指南",
-  "6a5d538183744196": "手机 平板 iPhone iPad iOS Android TestFlight 设置 指南 二维码 QR"
+  "6a5d538183744196": "手机 平板 iPhone iPad iOS Android TestFlight 设置 指南 二维码 QR",
+  "0f4bd6651c505688": "Linux (x64, arm64)",
+  "79e04617b4874cfe": [
+    "macOS (Apple Silicon)：请从 ",
+    {
+      "t": "a",
+      "i": 1,
+      "c": "b3hub.dev/start"
+    },
+    " 安装 B3 Project Hub 桌面应用，其中已内置 ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "t3"
+    },
+    "。Windows CLI 安装程序尚未发布。"
+  ]
 }

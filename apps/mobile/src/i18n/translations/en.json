@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "Relay could not link the environment ({reason}).",
   "cf6c0a128ca2424d": "Relay cannot provision the managed endpoint ({reason}). Failed stage: {stage}.",
   "b3ba3316beb56b56": "Relay cannot provision the managed endpoint ({reason}).",
-  "87f09c0263932b08": "Relay refused the link: this account already has its maximum of {maxTunnels} managed tunnels. Unlink an environment, or link a paid T3 Chat account in your T3 Connect account settings on web or desktop. Pro raises the default limit to {pro} and Premier to {premier}.",
   "3fa8dd65853cde4a": "Relay refused the link: this account already has its maximum of {maxTunnels} managed tunnels. Unlink an environment to free one up.",
   "5860595dfbdb353d": "Relay rejected an expired agent activity publish proof.",
   "a9c2a00bd53a7ad6": "Relay rejected the agent activity publish proof ({reason}).",

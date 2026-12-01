@@ -518,6 +518,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         });
         expect(intelRun.code, intelRun.output).not.toBe(0);
         expect(intelRun.output).toContain("no t3 CLI for Intel Macs");
+        expect(intelRun.output).toContain("Apple Silicon (arm64) only");
+        expect(intelRun.output).toContain("https://b3hub.dev/start");
+        expect(intelRun.output).not.toContain("/releases");
         expect(intelRun.output).not.toContain("On Apple Silicon Macs");
 
         const mirrorRun = await runDarwin({

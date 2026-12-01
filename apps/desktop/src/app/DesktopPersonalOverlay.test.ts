@@ -102,13 +102,14 @@ describe("DesktopPersonalOverlay", () => {
           );
         }
 
-        // A rebranded replacement shares upstream state but keeps its own name and app-link scheme.
+        // A rebranded replacement shares upstream state but keeps its own appId, name, and app-link scheme.
         assert.deepStrictEqual(
           readPackagedPersonalOverlaySync("/app.asar", () =>
             JSON.stringify({
               name: "t3code",
               t3codePersonalOverlay: {
                 mode: "replace",
+                appId: "com.bglick13.projecthub",
                 productName: "B3 Project Hub",
                 urlScheme: "projecthub",
                 extraUrlSchemes: ["t3code"],
@@ -120,6 +121,7 @@ describe("DesktopPersonalOverlay", () => {
             _tag: "Valid",
             overlay: {
               mode: "replace",
+              appId: "com.bglick13.projecthub",
               productName: "B3 Project Hub",
               urlScheme: "projecthub",
               extraUrlSchemes: ["t3code"],

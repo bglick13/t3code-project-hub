@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "Relay nie mogło powiązać środowiska ({reason}).",
   "cf6c0a128ca2424d": "Relay nie może zainicjować zarządzanego punktu końcowego ({reason}). Nieudany etap: {stage}.",
   "b3ba3316beb56b56": "Relay nie może zainicjować zarządzanego punktu końcowego ({reason}).",
-  "87f09c0263932b08": "Relay odmówiło powiązania: to konto ma już maksimum {maxTunnels} zarządzanych tuneli. Usuń powiązanie jakiegoś środowiska albo powiąż płatne konto T3 Chat w ustawieniach konta T3 Connect w wersji webowej lub desktopowej. Pro podnosi domyślny limit do {pro}, a Premier do {premier}.",
   "3fa8dd65853cde4a": "Relay odmówiło powiązania: to konto ma już maksimum {maxTunnels} zarządzanych tuneli. Usuń powiązanie jakiegoś środowiska, aby zwolnić miejsce.",
   "5860595dfbdb353d": "Relay odrzuciło wygasły dowód publikacji aktywności agenta.",
   "a9c2a00bd53a7ad6": "Relay odrzuciło dowód publikacji aktywności agenta ({reason}).",
@@ -14499,5 +14498,22 @@
   "3699bc24c0d20234": "Link do przewodnika konfiguracji telefonu",
   "b9b9a9e08b141f38": "Konfiguracja telefonu",
   "8814a1aa62db432c": "Otwórz przewodnik konfiguracji",
-  "6a5d538183744196": "telefon tablet iPhone iPad iOS Android TestFlight konfiguracja przewodnik QR"
+  "6a5d538183744196": "telefon tablet iPhone iPad iOS Android TestFlight konfiguracja przewodnik QR",
+  "0f4bd6651c505688": "Linux (x64, arm64)",
+  "79e04617b4874cfe": [
+    "macOS (Apple Silicon): zainstaluj aplikację desktopową B3 Project Hub z",
+    " ",
+    {
+      "t": "a",
+      "i": 1,
+      "c": "b3hub.dev/start"
+    },
+    ", która zawiera ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "t3"
+    },
+    ". Instalator CLI dla systemu Windows nie został jeszcze opublikowany."
+  ]
 }

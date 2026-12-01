@@ -19,7 +19,7 @@
       Connect from desktop, web, or mobile to continue working remotely.
     </p>
   </description>
-  <launchable type="desktop-id">com.bglick13.projecthub.desktop</launchable>
+  <launchable type="desktop-id">t3code.desktop</launchable>
   <icon type="stock">t3code</icon>
   <provides>
     <binary>t3code</binary>

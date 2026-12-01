@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 
 import { forkNoticeText, FORK_PRODUCT_NAME } from "@t3tools/shared/forkNotice";
+import { buildT3ProjectFileJsonSchema } from "@t3tools/shared/t3ProjectFile";
 import { describe, expect, it } from "vite-plus/test";
 
 import { LANDING_ASSETS_CONFIG, LANDING_HEADERS } from "./landingAssets.ts";
@@ -178,5 +179,20 @@ describe("b3hub.dev static asset routing config", () => {
     expect(LANDING_HEADERS).toContain("X-Content-Type-Options: nosniff");
     expect(LANDING_HEADERS).toContain("Referrer-Policy: strict-origin-when-cross-origin");
     expect(alchemyConfig).toContain("...LANDING_ASSETS_CONFIG");
+  });
+
+  it("publishes /schema/t3.json matching buildT3ProjectFileJsonSchema() and points root t3.json at it", () => {
+    const publishedSchema = JSON.parse(readText("../landing/schema/t3.json")) as Record<
+      string,
+      unknown
+    >;
+    const liveSchema = buildT3ProjectFileJsonSchema();
+    expect(publishedSchema).toEqual(liveSchema);
+    expect(publishedSchema.$id).toBe("https://b3hub.dev/schema/t3.json");
+
+    const rootProjectFile = JSON.parse(readText("../../../t3.json")) as {
+      readonly $schema?: string;
+    };
+    expect(rootProjectFile.$schema).toBe("https://b3hub.dev/schema/t3.json");
   });
 });

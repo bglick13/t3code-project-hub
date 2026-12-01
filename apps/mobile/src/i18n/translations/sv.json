@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "Reläet kunde inte länka miljön ({reason}).",
   "cf6c0a128ca2424d": "Reläet kan inte etablera den hanterade slutpunkten ({reason}). Misslyckat steg: {stage}.",
   "b3ba3316beb56b56": "Reläet kan inte etablera den hanterade slutpunkten ({reason}).",
-  "87f09c0263932b08": "Reläet nekade länken: kontot har redan sitt maximala antal på {maxTunnels} hanterade tunnlar. Ta bort länken till en miljö, eller länka ett betalt T3 Chat-konto i kontoinställningarna för T3 Connect på webben eller i skrivbordsappen. Pro höjer standardgränsen till {pro} och Premier till {premier}.",
   "3fa8dd65853cde4a": "Reläet nekade länken: kontot har redan sitt maximala antal på {maxTunnels} hanterade tunnlar. Ta bort länken till en miljö för att frigöra en.",
   "5860595dfbdb353d": "Reläet avvisade ett utgånget bevis för publicering av agentaktivitet.",
   "a9c2a00bd53a7ad6": "Reläet avvisade beviset för publicering av agentaktivitet ({reason}).",

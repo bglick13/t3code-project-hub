@@ -1,6 +1,11 @@
 import { msg } from "gt-i18n";
 import { MarkedText, messageFromError, translatableMessage } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  DEFAULT_MANAGED_TUNNEL_LIMIT,
+  T3CHAT_PLAN_TUNNEL_LIMITS,
+  type RelayT3ChatLinkResponse,
+} from "@t3tools/contracts/relay";
 import { decodeRelayJwt } from "@t3tools/shared/relayJwt";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -258,6 +263,25 @@ function describeManagedRelayFailure(cause: Cause.Cause<unknown>): {
   return error instanceof Error
     ? { ...messageFromError(error), traceId }
     : { ...translatableMessage(msg("Could not load T3 Connect data.")), traceId };
+}
+
+/** Mirrors the relay's effective managed tunnel cap: manual override takes precedence, otherwise a linked plan raises the default. */
+export function resolveManagedTunnelLimit(quota: RelayT3ChatLinkResponse): number {
+  if (quota.maxTunnelsOverride !== undefined) {
+    return quota.maxTunnelsOverride;
+  }
+  if (!quota.available) {
+    return DEFAULT_MANAGED_TUNNEL_LIMIT;
+  }
+  switch (quota.link?.plan) {
+    case "premier":
+      return Math.max(DEFAULT_MANAGED_TUNNEL_LIMIT, T3CHAT_PLAN_TUNNEL_LIMITS.premier);
+    case "pro":
+      return Math.max(DEFAULT_MANAGED_TUNNEL_LIMIT, T3CHAT_PLAN_TUNNEL_LIMITS.pro);
+    case "free":
+    case undefined:
+      return DEFAULT_MANAGED_TUNNEL_LIMIT;
+  }
 }
 
 export function readManagedRelaySnapshotState<A>(

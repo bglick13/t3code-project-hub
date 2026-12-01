@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "Relay nie mógł połączyć środowiska ({reason}).",
   "cf6c0a128ca2424d": "Relay nie może zaopatrzyć zarządzanego punktu końcowego ({reason}). Nieudany etap: {stage}.",
   "b3ba3316beb56b56": "Relay nie może zaopatrzyć zarządzanego punktu końcowego ({reason}).",
-  "87f09c0263932b08": "Relay odmówił połączenia: to konto ma już swoje maksimum {maxTunnels} zarządzanych tuneli. Odłącz środowisko albo podepnij płatne konto T3 Chat w ustawieniach konta T3 Connect na webie lub desktopie. Pro podnosi domyślny limit do {pro}, a Premier do {premier}.",
   "3fa8dd65853cde4a": "Relay odmówił połączenia: to konto ma już swoje maksimum {maxTunnels} zarządzanych tuneli. Odłącz środowisko, aby zwolnić miejsce.",
   "5860595dfbdb353d": "Relay odrzucił wygasły dowód publikacji aktywności agenta.",
   "a9c2a00bd53a7ad6": "Relay odrzucił dowód publikacji aktywności agenta ({reason}).",

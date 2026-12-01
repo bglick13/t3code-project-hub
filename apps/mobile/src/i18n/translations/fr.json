@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "Le relais n’a pas pu associer l’environnement ({reason}).",
   "cf6c0a128ca2424d": "Le relais ne peut pas provisionner le point de terminaison géré ({reason}). Étape en échec : {stage}.",
   "b3ba3316beb56b56": "Le relais ne peut pas provisionner le point de terminaison géré ({reason}).",
-  "87f09c0263932b08": "Le relais a refusé l’association : ce compte a déjà atteint son maximum de {maxTunnels} tunnels gérés. Dissociez un environnement, ou associez un compte T3 Chat payant dans les paramètres de votre compte T3 Connect sur le web ou sur desktop. Pro relève la limite par défaut à {pro} et Premier à {premier}.",
   "3fa8dd65853cde4a": "Le relais a refusé l’association : ce compte a déjà atteint son maximum de {maxTunnels} tunnels gérés. Dissociez un environnement pour en libérer un.",
   "5860595dfbdb353d": "Le relais a rejeté une preuve de publication d’activité d’agent expirée.",
   "a9c2a00bd53a7ad6": "Le relais a rejeté la preuve de publication d’activité d’agent ({reason}).",

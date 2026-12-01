@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "Relay could not link the environment ({reason}).",
   "cf6c0a128ca2424d": "Relay cannot provision the managed endpoint ({reason}). Failed stage: {stage}.",
   "b3ba3316beb56b56": "Relay cannot provision the managed endpoint ({reason}).",
-  "87f09c0263932b08": "Relay refused the link: this account already has its maximum of {maxTunnels} managed tunnels. Unlink an environment, or link a paid T3 Chat account in your T3 Connect account settings on web or desktop. Pro raises the default limit to {pro} and Premier to {premier}.",
   "3fa8dd65853cde4a": "Relay refused the link: this account already has its maximum of {maxTunnels} managed tunnels. Unlink an environment to free one up.",
   "5860595dfbdb353d": "Relay rejected an expired agent activity publish proof.",
   "a9c2a00bd53a7ad6": "Relay rejected the agent activity publish proof ({reason}).",
@@ -14505,5 +14504,22 @@
   "3699bc24c0d20234": "Phone setup guide link",
   "b9b9a9e08b141f38": "Phone setup",
   "8814a1aa62db432c": "Open setup guide",
-  "6a5d538183744196": "phone tablet iPhone iPad iOS Android TestFlight setup guide QR"
+  "6a5d538183744196": "phone tablet iPhone iPad iOS Android TestFlight setup guide QR",
+  "0f4bd6651c505688": "Linux (x64, arm64)",
+  "79e04617b4874cfe": [
+    "macOS (Apple Silicon): install the B3 Project Hub desktop app from",
+    " ",
+    {
+      "t": "a",
+      "i": 1,
+      "c": "b3hub.dev/start"
+    },
+    ", which bundles ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "t3"
+    },
+    ". A Windows CLI installer is not published yet."
+  ]
 }

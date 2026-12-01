@@ -5,13 +5,13 @@ import {
   ManagedRelay,
   managedRelaySessionAtom,
   readManagedRelaySnapshotState,
+  resolveManagedTunnelLimit,
 } from "@t3tools/client-runtime/relay";
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  DEFAULT_MANAGED_TUNNEL_LIMIT,
   type RelayClientDeviceRecord,
   type RelayClientEnvironmentRecord,
   type RelayT3ChatLinkResponse,
@@ -114,10 +114,6 @@ export function useManagedRelayDevices() {
   };
 }
 
-function managedTunnelLimit(quota: RelayT3ChatLinkResponse): number {
-  return quota.maxTunnelsOverride ?? DEFAULT_MANAGED_TUNNEL_LIMIT;
-}
-
 /** Refetches the account's environments and tunnel cap after a tunnel changes. */
 export function refreshManagedTunnelUsage() {
   const accountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId;
@@ -136,7 +132,8 @@ export function useManagedTunnelUsage() {
       : (environments.data?.filter(
           (environment) => environment.endpoint.providerKind === "cloudflare_tunnel",
         ).length ?? null);
-  const limit = quota.accountId !== null && quota.data ? managedTunnelLimit(quota.data) : null;
+  const limit =
+    quota.accountId !== null && quota.data ? resolveManagedTunnelLimit(quota.data) : null;
   const firstLoad = (query: { accountId: string | null; data: unknown; isPending: boolean }) =>
     query.accountId !== null && query.data === null && query.isPending;
   return {

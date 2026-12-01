@@ -635,7 +635,6 @@
   "95415031a0ab40f5": "Das Relay konnte die Umgebung nicht verknüpfen ({reason}).",
   "cf6c0a128ca2424d": "Das Relay kann den verwalteten Endpunkt nicht bereitstellen ({reason}). Fehlgeschlagener Schritt: {stage}.",
   "b3ba3316beb56b56": "Das Relay kann den verwalteten Endpunkt nicht bereitstellen ({reason}).",
-  "87f09c0263932b08": "Das Relay hat die Verknüpfung abgelehnt: Dieses Konto hat bereits das Maximum von {maxTunnels} verwalteten Tunneln. Löse eine Umgebung oder verknüpfe ein kostenpflichtiges T3-Chat-Konto in deinen T3-Connect-Kontoeinstellungen im Web oder auf dem Desktop. Pro hebt das Standardlimit auf {pro} an, Premier auf {premier}.",
   "3fa8dd65853cde4a": "Das Relay hat die Verknüpfung abgelehnt: Dieses Konto hat bereits das Maximum von {maxTunnels} verwalteten Tunneln. Löse eine Umgebung, um einen freizugeben.",
   "5860595dfbdb353d": "Das Relay hat einen abgelaufenen Nachweis zum Veröffentlichen von Agentenaktivität abgelehnt.",
   "a9c2a00bd53a7ad6": "Das Relay hat den Nachweis zum Veröffentlichen von Agentenaktivität abgelehnt ({reason}).",
@@ -14489,5 +14488,22 @@
   "3699bc24c0d20234": "Link zur Einrichtungsanleitung fürs Handy",
   "b9b9a9e08b141f38": "Handy-Einrichtung",
   "8814a1aa62db432c": "Einrichtungsanleitung öffnen",
-  "6a5d538183744196": "telefon tablet iPhone iPad iOS Android TestFlight einrichtung anleitung QR"
+  "6a5d538183744196": "telefon tablet iPhone iPad iOS Android TestFlight einrichtung anleitung QR",
+  "0f4bd6651c505688": "Linux (x64, arm64)",
+  "79e04617b4874cfe": [
+    "macOS (Apple Silicon): Installiere die B3 Project Hub Desktop-App von",
+    " ",
+    {
+      "t": "a",
+      "i": 1,
+      "c": "b3hub.dev/start"
+    },
+    ", die ",
+    {
+      "t": "code",
+      "i": 2,
+      "c": "t3"
+    },
+    " enthält. Ein Windows-CLI-Installer ist noch nicht veröffentlicht."
+  ]
 }
