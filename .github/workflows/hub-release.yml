@@ -298,8 +298,6 @@ jobs:
           DESKTOP: ${{ steps.plan.outputs.desktop }}
           LINUX: ${{ steps.plan.outputs.linux }}
           IOS: ${{ steps.plan.outputs.ios }}
-          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-          PUBLIC_RELAY: ${{ vars.PUBLIC_RELAY }}
           HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
           HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
           HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
@@ -310,27 +308,22 @@ jobs:
         run: |
           set -euo pipefail
           entries=()
-          # bundle builds both flavors for desktop or Linux, as before.
-          if [[ "$DESKTOP" == "true" || "$LINUX" == "true" ]]; then entries+=(personal-desktop public-desktop); fi
-          if [[ "$IOS" == "true" ]]; then entries+=(personal-ios); fi
+          if [[ "$DESKTOP" == "true" || "$LINUX" == "true" ]]; then entries+=(desktop); fi
+          if [[ "$IOS" == "true" ]]; then entries+=(ios); fi
           if [[ "${#entries[@]}" -eq 0 ]]; then
             echo "config={}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           node scripts/projectHub/relay-build-config.ts resolve --entries "$(IFS=,; echo "${entries[*]}")" --github-output "$GITHUB_OUTPUT"
 
-  # The server bundle, web client and Electron main, built once per flavor from
-  # the branded tree and shared with every packaging job (as upstream's build_bundle).
+  # The server bundle, web client and Electron main, built once from the branded
+  # tree and shared with every packaging job (as upstream's build_bundle).
   bundle:
-    name: Bundle (${{ matrix.flavor }})
+    name: Bundle
     needs: [plan]
     if: needs.plan.outputs.run == 'true' && (needs.plan.outputs.desktop == 'true' || needs.plan.outputs.linux == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy:
-      fail-fast: true
-      matrix:
-        flavor: [personal, public]
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -345,21 +338,20 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Apply brand overlay
-        run: node scripts/projectHub/brand-overlay.ts apply --flavor "${{ matrix.flavor }}" --worktree . --in-place
+        run: node scripts/projectHub/brand-overlay.ts apply --worktree . --in-place
 
-      # Flavors can carry their own patches (#43), so each one is typechecked.
       - name: Verify brand overlay
         run: node scripts/projectHub/brand-overlay.ts verify --worktree .
 
-      # The relay config the Plan job pinned for this flavor.
+      # The relay config the Plan job pinned for desktop and Linux builds.
       - name: Load relay config
         env:
           RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
-        run: node scripts/projectHub/relay-build-config.ts apply --entry "${{ matrix.flavor }}-desktop" --github-env "$GITHUB_ENV"
+        run: node scripts/projectHub/relay-build-config.ts apply --entry desktop --github-env "$GITHUB_ENV"
 
       - name: Load brand overlay env
         run: |
-          eval "$(node scripts/projectHub/brand-overlay.ts env --flavor "${{ matrix.flavor }}")"
+          eval "$(node scripts/projectHub/brand-overlay.ts env)"
           env | grep -E '^T3CODE_(DESKTOP|MOBILE)_' >> "$GITHUB_ENV"
 
       - name: Align package versions to release version
@@ -380,7 +372,7 @@ jobs:
       - name: Upload JS bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: js-bundle-${{ matrix.flavor }}
+          name: js-bundle
           path: |
             apps/server/dist
             apps/desktop/dist-electron
@@ -388,16 +380,12 @@ jobs:
           retention-days: 1
 
   desktop_mac:
-    name: macOS DMG (${{ matrix.flavor }})
+    name: macOS DMG
     needs: [plan, bundle]
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.desktop == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     environment: hub-release
-    strategy:
-      fail-fast: false
-      matrix:
-        flavor: [personal, public]
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
@@ -414,24 +402,20 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Apply brand overlay
-        run: node scripts/projectHub/brand-overlay.ts apply --flavor "${{ matrix.flavor }}" --worktree . --in-place
+        run: node scripts/projectHub/brand-overlay.ts apply --worktree . --in-place
 
-      # The relay config the Plan job pinned for this flavor.
+      # The relay config the Plan job pinned for desktop builds.
       - name: Load relay config
         env:
           RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
-        run: node scripts/projectHub/relay-build-config.ts apply --entry "${{ matrix.flavor }}-desktop" --github-env "$GITHUB_ENV"
+        run: node scripts/projectHub/relay-build-config.ts apply --entry desktop --github-env "$GITHUB_ENV"
 
-      # Personal builds follow this repository's releases. electron-updater reads them
-      # unauthenticated, so while the repo is private every check 404s and the app treats
-      # that as nothing to offer. Public builds stay feedless until #43 decides their distribution.
+      # Desktop builds follow this repository's releases.
       - name: Load brand overlay env
         run: |
-          eval "$(node scripts/projectHub/brand-overlay.ts env --flavor "${{ matrix.flavor }}")"
-          if [[ "${{ matrix.flavor }}" == "personal" ]]; then
-            export T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=0
-            export T3CODE_DESKTOP_UPDATE_REPOSITORY="$GITHUB_REPOSITORY"
-          fi
+          eval "$(node scripts/projectHub/brand-overlay.ts env)"
+          export T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=0
+          export T3CODE_DESKTOP_UPDATE_REPOSITORY="$GITHUB_REPOSITORY"
           env | grep -E '^T3CODE_(DESKTOP|MOBILE)_' | tee -a "$GITHUB_ENV"
 
       - name: Cache resource monitor
@@ -458,7 +442,7 @@ jobs:
       - name: Download JS bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: js-bundle-${{ matrix.flavor }}
+          name: js-bundle
           path: apps
 
       - name: Restore web asset manifest
@@ -511,12 +495,12 @@ jobs:
             codesign --verify --deep --strict --verbose=2 "$app"
             xcrun stapler validate "$app"
             spctl --assess --type execute --verbose=4 "$app"
-            echo "- ${{ matrix.flavor }}: Developer ID signed, notarized and stapled" >> "$GITHUB_STEP_SUMMARY"
+            echo "- macOS DMG: Developer ID signed, notarized and stapled" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "${{ needs.plan.outputs.publish }}" == "true" ]]; then
             echo "::error::The DMG's app is not Developer ID signed."
             exit 1
           else
-            echo "- ${{ matrix.flavor }}: unsigned" >> "$GITHUB_STEP_SUMMARY"
+            echo "- macOS DMG: unsigned" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # Opens the packaged app against a seeded database and opens a thread.
@@ -534,7 +518,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-launch-check-${{ matrix.flavor }}
+          name: desktop-launch-check
           path: ${{ runner.temp }}/desktop-launch-check
           if-no-files-found: ignore
 
@@ -548,27 +532,18 @@ jobs:
             cp "$file" release-publish/
           done
           ls -la release-publish
-          if [[ "${{ matrix.flavor }}" != "personal" ]]; then
-            # No updater reads this build, so no feed may ship with it.
-            feeds=(release-publish/*.yml)
-            if (( ${#feeds[@]} > 0 )); then
-              echo "::error::Auto-update is off for this build, but it produced ${feeds[*]}."
-              exit 1
-            fi
-          else
-            feed=latest-mac.yml
-            if [[ "${{ needs.plan.outputs.channel }}" == "nightly" ]]; then feed=nightly-mac.yml; fi
-            if [[ ! -f "release-publish/$feed" ]]; then
-              echo "::error::The personal build produced no $feed for electron-updater."
-              exit 1
-            fi
-            node scripts/projectHub/update-feed-check.ts release-publish "$feed"
+          feed=latest-mac.yml
+          if [[ "${{ needs.plan.outputs.channel }}" == "nightly" ]]; then feed=nightly-mac.yml; fi
+          if [[ ! -f "release-publish/$feed" ]]; then
+            echo "::error::The desktop build produced no $feed for electron-updater."
+            exit 1
           fi
+          node scripts/projectHub/update-feed-check.ts release-publish "$feed"
 
       - name: Upload desktop artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: desktop-mac-arm64-${{ matrix.flavor }}
+          name: desktop-mac-arm64
           path: release-publish/*
           if-no-files-found: error
           compression-level: 0
@@ -599,7 +574,7 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Apply brand overlay
-        run: node scripts/projectHub/brand-overlay.ts apply --flavor personal --worktree . --in-place
+        run: node scripts/projectHub/brand-overlay.ts apply --worktree . --in-place
 
       # build-ios-testflight.ts refuses to run unless upstream is fetch-only and
       # the fork remote points at this repository, as on a maintainer's Mac.
@@ -655,13 +630,11 @@ jobs:
           echo "IOS_SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           echo "- signing: imported distribution certificate" >> "$GITHUB_STEP_SUMMARY"
 
-      # Our relay (hub mode): the build keeps its cloud config and must be signed for push.
-      # Otherwise cloud config is stripped (Tailscale-direct, no push), as before; T3's relay
-      # cannot push to this bundle ID.
+      # Every build uses our relay (hub mode): keep cloud config and require push entitlements.
       - name: Load relay config
         env:
           RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
-        run: node scripts/projectHub/relay-build-config.ts apply --entry personal-ios --github-env "$GITHUB_ENV"
+        run: node scripts/projectHub/relay-build-config.ts apply --entry ios --github-env "$GITHUB_ENV"
 
       - name: Build and upload
         env:
@@ -678,7 +651,7 @@ jobs:
             echo "::error::iOS signing needs APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER."
             exit 1
           fi
-          eval "$(node scripts/projectHub/brand-overlay.ts env --flavor personal)"
+          eval "$(node scripts/projectHub/brand-overlay.ts env)"
           key_dir="$(mktemp -d "$RUNNER_TEMP/asc.XXXXXXXX")"
           trap 'rm -rf "$key_dir"' EXIT
           key_path="$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
@@ -741,14 +714,14 @@ jobs:
           if [[ "$PUBLISH" == "true" ]]; then
             args+=(--upload)
           fi
-          if [[ "${HUB_RELAY_MODE:-}" == "hub" ]]; then
-            # Export re-signs the archive, so the helper exports locally, checks the IPA's
-            # push entitlements, and only then uploads that IPA with altool.
-            args+=(--keep-cloud-config --require-push-entitlements --upload-method altool)
-            echo "- iOS relay: \`$T3CODE_RELAY_URL\` (exported IPA must carry push entitlements)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "- iOS relay: none (cloud config stripped)" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${HUB_RELAY_MODE:-}" != "hub" ]]; then
+            echo "::error::Expected HUB_RELAY_MODE=hub for iOS build, got \"${HUB_RELAY_MODE:-}\"."
+            exit 1
           fi
+          # Export re-signs the archive, so the helper exports locally, checks the IPA's
+          # push entitlements, and only then uploads that IPA with altool.
+          args+=(--keep-cloud-config --require-push-entitlements --upload-method altool)
+          echo "- iOS relay: \`$T3CODE_RELAY_URL\` (exported IPA must carry push entitlements)" >> "$GITHUB_STEP_SUMMARY"
           # xcodebuild's output is far past what a step log keeps, so keep it in a file.
           log="$RUNNER_TEMP/ios-build.log"
           status=0
@@ -820,7 +793,7 @@ jobs:
         uses: ./.github/actions/setup-ci-deps
 
       - name: Apply brand overlay
-        run: node scripts/projectHub/brand-overlay.ts apply --flavor personal --worktree . --in-place
+        run: node scripts/projectHub/brand-overlay.ts apply --worktree . --in-place
 
       - name: Cache resource monitor
         id: resource_monitor_cache
@@ -846,7 +819,7 @@ jobs:
       - name: Download JS bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: js-bundle-personal
+          name: js-bundle
           path: apps
 
       - name: Restore web asset manifest
@@ -864,12 +837,12 @@ jobs:
           if [[ "$VERSION" =~ -nightly\.[0-9]{8}\.[0-9]+$ ]]; then brand=nightly; fi
           node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
 
-      # The web client above came from js-bundle-personal, so the executable bakes in the same
-      # pinned personal config; a devbox can then `t3 connect link` to the relay its UI shows.
+      # The web client above came from js-bundle, so the executable bakes in the same
+      # pinned relay config; a devbox can then `t3 connect link` to the relay its UI shows.
       - name: Load relay config
         env:
           RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
-        run: node scripts/projectHub/relay-build-config.ts apply --entry personal-desktop --github-env "$GITHUB_ENV"
+        run: node scripts/projectHub/relay-build-config.ts apply --entry desktop --github-env "$GITHUB_ENV"
 
       - name: Build CLI single-executable
         env:
@@ -974,7 +947,6 @@ jobs:
 
   # Runs on dry runs too, so the asset list and notes are checked. It runs the
   # checked-out scripts, so it gets a read-only token; only publish can write.
-  # The public flavor is never attached (#43).
   assemble:
     name: Assemble
     needs: [plan, desktop_mac, ios, linux_runtime]
@@ -1000,11 +972,11 @@ jobs:
             packages/shared/src/forkNotice.ts
             scripts/
 
-      - name: Download personal desktop artifacts
+      - name: Download desktop artifacts
         if: needs.desktop_mac.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop-mac-arm64-personal
+          name: desktop-mac-arm64
           path: release-bundle/assets
 
       - name: Download CLI archives

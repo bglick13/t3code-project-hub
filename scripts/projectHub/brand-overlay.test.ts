@@ -17,7 +17,6 @@ import {
   assertDisposableWorktree,
   brandOverlayClearedDesktopEnv,
   brandOverlayEnv,
-  FLAVORS,
   FORK_NOTICE_SOURCE,
   globToRegExp,
   hashFiles,
@@ -25,7 +24,6 @@ import {
   manifestSha256,
   MARKER_FILE,
   overlayFreshnessProblems,
-  overlayPatches,
   parsePorcelainPaths,
   readManifest,
   rekeyCatalogs,
@@ -34,7 +32,6 @@ import {
   selectModelFacingFiles,
   selectSubstitutionFiles,
   substituteText,
-  type BrandFlavor,
   type BrandManifest,
 } from "./brand-overlay.ts";
 import { resolvePersonalDesktopBuildOverlay } from "./desktop-packaging-overlay.ts";
@@ -218,11 +215,9 @@ describe("brand/brand.json", () => {
         entry.file,
       ).toContain(entry.text);
     }
-    for (const flavor of FLAVORS) {
-      for (const patch of overlayPatches(manifest, flavor)) {
-        const text = NodeFS.readFileSync(NodePath.join(repoRoot, patch.file), "utf8");
-        expect(() => applyPatch(text, patch, manifest), `${flavor}: ${patch.file}`).not.toThrow();
-      }
+    for (const patch of manifest.patches) {
+      const text = NodeFS.readFileSync(NodePath.join(repoRoot, patch.file), "utf8");
+      expect(() => applyPatch(text, patch, manifest), patch.file).not.toThrow();
     }
     for (const file of tracked.filter((path) => path.startsWith("brand/files/"))) {
       const target = file.slice("brand/files/".length);
@@ -235,22 +230,20 @@ describe("brand/brand.json", () => {
 
   it("sends CLI installs, the SSH runner's install and server updates to this fork's releases", () => {
     const file = "packages/shared/src/cliRelease.ts";
-    for (const flavor of FLAVORS) {
-      const patched = overlayPatches(manifest, flavor)
-        .filter((patch) => patch.file === file)
-        .reduce(
-          (text, patch) => applyPatch(text, patch, manifest),
-          NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
-        );
-      expect(patched, flavor).toContain(
-        `export const CLI_RELEASE_REPOSITORY: string = "${manifest.releaseRepository}";`,
+    const patched = manifest.patches
+      .filter((patch) => patch.file === file)
+      .reduce(
+        (text, patch) => applyPatch(text, patch, manifest),
+        NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
       );
-      // Upstream's name stays only for the comparison that turns npm lookups off.
-      expect(patched.match(/pingdotgg/gu), flavor).toHaveLength(1);
-      expect(patched, flavor).toContain(
-        "CLI_RELEASES_ON_NPM = CLI_RELEASE_REPOSITORY === UPSTREAM_CLI_RELEASE_REPOSITORY;",
-      );
-    }
+    expect(patched).toContain(
+      `export const CLI_RELEASE_REPOSITORY: string = "${manifest.releaseRepository}";`,
+    );
+    // Upstream's name stays only for the comparison that turns npm lookups off.
+    expect(patched.match(/pingdotgg/gu)).toHaveLength(1);
+    expect(patched).toContain(
+      "CLI_RELEASES_ON_NPM = CLI_RELEASE_REPOSITORY === UPSTREAM_CLI_RELEASE_REPOSITORY;",
+    );
     expect(manifest.urls.releases).toBe(
       `https://github.com/${manifest.releaseRepository}/releases`,
     );
@@ -345,101 +338,36 @@ describe("brand/brand.json", () => {
     }
   });
 
-  it("rebrands the stack-rebase author, and limits sign-in to email code and turns analytics, relay traces and feedback off only in the public flavor", () => {
-    const patched = (flavor: BrandFlavor, file: string) =>
-      overlayPatches(manifest, flavor)
+  it("rebrands the stack-rebase author and carries no obsolete public-flavor Clerk or telemetry hacks", () => {
+    const patched = (file: string) =>
+      manifest.patches
         .filter((patch) => patch.file === file)
         .reduce(
           (text, patch) => applyPatch(text, patch, manifest),
           NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
         );
-    const both = (file: string) => ({
-      public: patched("public", file),
-      personal: patched("personal", file),
-    });
 
-    const appearance = both("apps/web/src/components/clerk/clerkAppearance.ts");
-    for (const element of [
-      "socialButtonsRoot",
-      "dividerRow",
-      "footerAction__usePasskey",
-      "profileSection__connectedAccounts",
-      "profileSection__passkeys",
+    for (const removedPatchTarget of [
+      "apps/web/src/components/clerk/clerkAppearance.ts",
+      "apps/web/src/components/clerk/ElectronManagedAuthShell.tsx",
+      "apps/web/src/components/clerk/BrowserManagedAuthShell.tsx",
+      "packages/shared/src/otelEnvironment.ts",
+      "apps/web/src/cloud/publicConfig.ts",
+      "apps/server/src/serverSettings.ts",
     ]) {
-      expect(appearance.public).toContain(`    ${element}: "hidden",\n`);
-      expect(appearance.personal).not.toContain(element);
+      expect(
+        manifest.patches.some((patch) => patch.file === removedPatchTarget),
+        removedPatchTarget,
+      ).toBe(false);
     }
-    const shell = both("apps/web/src/components/clerk/ElectronManagedAuthShell.tsx");
-    for (const check of [
-      "isSupported",
-      "isAutoFillSupported",
-      "isPlatformAuthenticatorSupported",
-    ]) {
-      expect(shell.public).toMatch(new RegExp(`\\n  ${check}: (async )?\\(\\) => false,\\n`, "u"));
-    }
-    expect(shell.public).toContain('\nReflect.deleteProperty(window, "PublicKeyCredential");\n');
-    expect(shell.public).toContain("passkeys={publicPasskeys}");
-    expect(shell.personal).toContain("passkeys={passkeys}");
-    expect(shell.personal).not.toContain("PublicKeyCredential");
-    // Browsers keep native WebAuthn, so the public browser shell filters Clerk's data instead.
-    const browserShell = both("apps/web/src/components/clerk/BrowserManagedAuthShell.tsx");
-    for (const filter of [
-      '["supported_first_factors", "supported_second_factors"]',
-      'factor.strategy !== "passkey"',
-      "attributes.passkey.enabled = false;",
-      "settings.allow_autofill = false;",
-      "settings.show_sign_in_button = false;",
-      'Reflect.set(window, "__internal_onAfterResponse",',
-    ]) {
-      expect(browserShell.public).toContain(filter);
-    }
-    expect(browserShell.public).not.toContain("PublicKeyCredential");
-    expect(browserShell.personal).not.toContain("__internal_onAfterResponse");
-
-    const doNotTrack = both("packages/shared/src/otelEnvironment.ts");
-    expect(doNotTrack.public).toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
-    expect(doNotTrack.personal).not.toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
-
-    // Neither the hosted-web default nor a primary server's answer may turn the web exporter on.
-    const relay = both("apps/web/src/cloud/publicConfig.ts");
-    expect(relay.public).toContain(
-      "export function relayTelemetryEnabled(): boolean | null {\n  return false;\n}\n",
-    );
-    expect(relay.public).toContain(
-      "export function setServerRelayTelemetry(_allowed: boolean | null): void {}\n",
-    );
-    expect(relay.public).not.toMatch(
-      /isHostedStaticApp|serverRelayTelemetry|desktopRelayTelemetry/u,
-    );
-    expect(relay.personal).toContain(
-      "return serverRelayTelemetry ?? (isHostedStaticApp() ? true : null);",
-    );
-
-    // Every settings value the service hands out, and the CLI's own read of the file, is clamped.
-    const settings = both("apps/server/src/serverSettings.ts");
-    expect(settings.public).toContain(
-      "  const toEffective = (settings: ServerSettings) =>\n    withAgentFeedbackOff(\n",
-    );
-    expect(settings.public).toContain(
-      "export const readServerSettingsFromDisk = Effect.gen(function* () {",
-    );
-    expect(settings.public).toContain("  return withAgentFeedbackOff(\n    managed.applyLocks(\n");
-    expect(settings.public.match(/withAgentFeedbackOff\(/gu)).toHaveLength(2);
-    expect(settings.personal).not.toContain("withAgentFeedbackOff");
 
     const stackRebase = "packages/source-control-github/src/server/githubStackRebase.ts";
-    for (const flavor of FLAVORS) {
-      expect(patched(flavor, stackRebase)).toContain(
-        `GIT_CONFIG_VALUE_1: "${manifest.displayName}",`,
-      );
-      expect(patched(flavor, stackRebase)).not.toContain("t3.codes");
-    }
+    expect(patched(stackRebase)).toContain(`GIT_CONFIG_VALUE_1: "${manifest.displayName}",`);
+    expect(patched(stackRebase)).not.toContain("t3.codes");
 
     const modelFacing = new Set(selectModelFacingFiles(tracked, manifest));
-    for (const flavor of FLAVORS) {
-      const files = overlayPatches(manifest, flavor).map((patch) => patch.file);
-      expect(files.filter((file) => modelFacing.has(file))).toEqual([]);
-    }
+    const files = manifest.patches.map((patch) => patch.file);
+    expect(files.filter((file) => modelFacing.has(file))).toEqual([]);
   });
 
   it("keeps every model-facing file that names the upstream out of the substitution", () => {
@@ -484,10 +412,14 @@ describe("brand/brand.json", () => {
           ["scripts/projectHub/brand-overlay.ts", ...args],
           { cwd: base, encoding: "utf8" },
         );
-      const env = cli("env", "--flavor", "public");
+      const env = cli("env");
       expect(env.stderr).toBe("");
       expect(env.status).toBe(0);
       expect(env.stdout).toContain("export T3CODE_DESKTOP_APP_ID=");
+      expect(env.stdout).toContain("unset T3CODE_DESKTOP_EXTRA_URL_SCHEMES");
+      const removedFlavor = cli("env", "--flavor", "public");
+      expect(removedFlavor.status).toBe(1);
+      expect(removedFlavor.stderr).toContain("--flavor is no longer supported");
       const notes = cli("release-notes");
       expect(notes.status).toBe(0);
       expect(notes.stdout).toContain(forkNoticeText());
@@ -543,51 +475,35 @@ describe("brand/brand.json", () => {
 });
 
 describe("brandOverlayEnv", () => {
-  it("names the desktop overlay keys each flavor clears", () => {
-    expect(brandOverlayClearedDesktopEnv(brandOverlayEnv(manifest, "personal"))).toEqual([
+  it("names the desktop overlay keys the single flavor clears", () => {
+    expect(brandOverlayClearedDesktopEnv(brandOverlayEnv(manifest))).toEqual([
       "T3CODE_DESKTOP_USER_DATA_DIR",
       "T3CODE_DESKTOP_DEFAULT_BASE_DIR",
-    ]);
-    expect(brandOverlayClearedDesktopEnv(brandOverlayEnv(manifest, "public"))).toEqual([
       "T3CODE_DESKTOP_EXTRA_URL_SCHEMES",
     ]);
   });
 
-  it("produces desktop env the T-207 overlay accepts for both flavors", () => {
-    const personal = brandOverlayEnv(manifest, "personal");
-    const personalOverlay = resolvePersonalDesktopBuildOverlay({
-      ...personal.desktop,
+  it("produces desktop env with replace mode and only the projecthub URL scheme", () => {
+    const env = brandOverlayEnv(manifest);
+    const desktopOverlay = resolvePersonalDesktopBuildOverlay({
+      ...env.desktop,
       HOME: "/Users/dev",
     });
-    expect(personalOverlay).toMatchObject({
+    expect(desktopOverlay).toMatchObject({
       mode: "replace",
       appId: "com.bglick13.projecthub",
       productName: "B3 Project Hub",
-      urlSchemes: ["projecthub", "t3code"],
+      urlSchemes: ["projecthub"],
       runtimeOverlay: {
         mode: "replace",
         productName: "B3 Project Hub",
         urlScheme: "projecthub",
-        extraUrlSchemes: ["t3code"],
       },
     });
-    expect(personal.mobile).toMatchObject({
+    expect(desktopOverlay?.runtimeOverlay?.extraUrlSchemes).toBeUndefined();
+    expect(env.mobile).toMatchObject({
       T3CODE_MOBILE_URL_SCHEME: "projecthub",
       T3CODE_MOBILE_APP_NAME: "Project Hub",
-    });
-
-    const publicOverlay = resolvePersonalDesktopBuildOverlay({
-      ...brandOverlayEnv(manifest, "public").desktop,
-      HOME: "/Users/dev",
-    });
-    expect(publicOverlay).toMatchObject({
-      mode: "coexist",
-      urlSchemes: ["projecthub"],
-      runtimeOverlay: {
-        mode: "coexist",
-        userDataDir: "projecthub",
-        defaultBaseDir: "~/.projecthub",
-      },
     });
   });
 });
@@ -667,7 +583,6 @@ describe("worktree guards", () => {
       const repo = makeRepo(base, "repo");
       NodeFS.writeFileSync(NodePath.join(repo, "a.txt"), "branded");
       const marker = {
-        flavor: "personal" as const,
         manifestSha256: manifestSha256(manifest),
         baseCommit: git(repo, "rev-parse", "HEAD").trim(),
         touched: ["a.txt"],

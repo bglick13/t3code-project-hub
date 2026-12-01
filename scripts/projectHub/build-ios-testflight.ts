@@ -1870,12 +1870,12 @@ const probeCommandExists = Effect.fn("projectHub.iosTestFlight.probeCommandExist
 
 /** Why a mode that builds an app cannot use this tree: Metro embeds the source as it is, so an
  * unbranded tree ships upstream's release repository and copy under the Hub identity. */
-export function personalOverlayProblem(
+export function brandOverlayProblem(
   mode: IosTestFlightBuildMode,
-  markerFlavor: string | undefined,
+  hasMarker: boolean,
 ): string | null {
-  if (mode === "prebuild-only" || markerFlavor === "personal") return null;
-  return `--mode ${mode} needs a worktree made by \`node scripts/projectHub/brand-overlay.ts apply --flavor personal\`${markerFlavor === undefined ? "" : ` (this one carries "${markerFlavor}")`}, or the app would install and update servers from upstream's releases.`;
+  if (mode === "prebuild-only" || hasMarker) return null;
+  return `--mode ${mode} needs a worktree made by \`node scripts/projectHub/brand-overlay.ts apply\`, or the app would install and update servers from upstream's releases.`;
 }
 
 export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight")(function* (
@@ -1920,8 +1920,8 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
     statusResult.stdout.trim().length > 0 &&
     isBrandOverlayOnlyDirt(readBrandMarker(repoRoot), parsePorcelainPaths(statusResult.stdout))
   ) {
-    // The personal defaults (app name, projecthub scheme, hub icon path) already match the overlay.
-    warnings.push(`Working tree carries the ${readBrandMarker(repoRoot)?.flavor} brand overlay.`);
+    // The defaults (app name, projecthub scheme, hub icon path) already match the overlay.
+    warnings.push("Working tree carries the brand overlay.");
     errors.push(...brandOverlayBuildProblems(repoRoot));
   } else if (statusResult.stdout.trim().length > 0) {
     if (options.allowDirty || options.dryRun) {
@@ -1932,7 +1932,7 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
   }
 
   const overlayProblem =
-    personalOverlayProblem(options.mode, readBrandMarker(repoRoot)?.flavor) ??
+    brandOverlayProblem(options.mode, readBrandMarker(repoRoot) !== undefined) ??
     (options.mode === "prebuild-only" ? null : releaseRepositoryProblem(repoRoot));
   if (overlayProblem !== null) (options.dryRun ? warnings : errors).push(overlayProblem);
 

@@ -23,7 +23,6 @@ import {
   validateReleaseOutputDir,
   validateStagingBaseDir,
 } from "./build-personal-release.ts";
-import { brandOverlayEnv, readManifest, type BrandFlavor } from "./brand-overlay.ts";
 import { resolvePersonalDesktopBuildOverlay } from "./desktop-packaging-overlay.ts";
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
 
@@ -882,50 +881,51 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
       }),
   );
 
-  it.effect("--flavor takes the desktop identity from brand/brand.json", () =>
+  it.effect("--branded takes the desktop identity from brand/brand.json", () =>
+    Effect.sync(() => {
+      const parsed = parseBuildPersonalReleaseArgs(["--target", "desktop-dmg", "--branded"]);
+      assert.equal(parsed.kind, "options");
+      if (parsed.kind !== "options") return;
+      assert.equal(parsed.options.branded, true);
+      assert.deepStrictEqual(resolveDesktopOverlaySetEnv(parsed.options), {
+        T3CODE_DESKTOP_COEXIST: "0",
+        T3CODE_DESKTOP_APP_ID: "com.bglick13.projecthub",
+        T3CODE_DESKTOP_PRODUCT_NAME: "B3 Project Hub",
+        T3CODE_DESKTOP_URL_SCHEME: "projecthub",
+        T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "1",
+      });
+      assert.equal(parseBuildPersonalReleaseArgs(["--flavor", "personal"]).kind, "error");
+      assert.equal(parseBuildPersonalReleaseArgs(["--flavor", "public"]).kind, "error");
+    }),
+  );
+
+  it.effect("--branded clears stale coexist and extra-scheme overlay env left in the shell", () =>
     Effect.sync(() => {
       const parsed = parseBuildPersonalReleaseArgs([
         "--target",
         "desktop-dmg",
-        "--flavor",
-        "personal",
+        "--branded",
+        "--arch",
+        "arm64",
       ]);
       assert.equal(parsed.kind, "options");
       if (parsed.kind !== "options") return;
-      assert.equal(parsed.options.flavor, "personal");
-      assert.deepInclude(resolveDesktopOverlaySetEnv(parsed.options), {
-        T3CODE_DESKTOP_COEXIST: "0",
-        T3CODE_DESKTOP_PRODUCT_NAME: "B3 Project Hub",
-        T3CODE_DESKTOP_URL_SCHEME: "projecthub",
+      const shellEnv = {
+        HOME: "/Users/dev",
+        T3CODE_DESKTOP_COEXIST: "1",
+        T3CODE_DESKTOP_USER_DATA_DIR: "projecthub",
+        T3CODE_DESKTOP_DEFAULT_BASE_DIR: "~/.projecthub",
         T3CODE_DESKTOP_EXTRA_URL_SCHEMES: "t3code",
-      });
-      assert.equal(parseBuildPersonalReleaseArgs(["--flavor", "nightly"]).kind, "error");
-    }),
-  );
-
-  it.effect("--flavor clears overlay env another flavor left in the shell, in both orders", () =>
-    Effect.sync(() => {
-      const manifest = readManifest(`${import.meta.dirname}/../..`);
-      for (const [sourced, flavor, mode] of [
-        ["personal", "public", "coexist"],
-        ["public", "personal", "replace"],
-      ] as const satisfies ReadonlyArray<readonly [BrandFlavor, BrandFlavor, string]>) {
-        const parsed = parseBuildPersonalReleaseArgs([
-          "--target",
-          "desktop-dmg",
-          "--flavor",
-          flavor,
-          "--arch",
-          "arm64",
-        ]);
-        assert.equal(parsed.kind, "options");
-        if (parsed.kind !== "options") return;
-        const shellEnv = { HOME: "/Users/dev", ...brandOverlayEnv(manifest, sourced).desktop };
-        const [build] = planPersonalReleaseCommands(parsed.options, shellEnv);
-        const childEnv: Record<string, string | undefined> = { ...shellEnv, ...build?.setEnv };
-        for (const key of build?.unsetEnv ?? []) delete childEnv[key];
-        assert.equal(resolvePersonalDesktopBuildOverlay(childEnv)?.mode, mode, sourced);
-      }
+      };
+      const [build] = planPersonalReleaseCommands(parsed.options, shellEnv);
+      const childEnv: Record<string, string | undefined> = { ...shellEnv, ...build?.setEnv };
+      for (const key of build?.unsetEnv ?? []) delete childEnv[key];
+      const resolved = resolvePersonalDesktopBuildOverlay(childEnv);
+      assert.equal(resolved?.mode, "replace");
+      assert.deepStrictEqual(resolved?.urlSchemes, ["projecthub"]);
+      assert.equal(childEnv.T3CODE_DESKTOP_USER_DATA_DIR, undefined);
+      assert.equal(childEnv.T3CODE_DESKTOP_DEFAULT_BASE_DIR, undefined);
+      assert.equal(childEnv.T3CODE_DESKTOP_EXTRA_URL_SCHEMES, undefined);
     }),
   );
 });

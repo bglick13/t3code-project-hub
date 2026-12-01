@@ -4,9 +4,9 @@
 // Rebrands a disposable build worktree from brand/brand.json. Trunk keeps upstream's "T3 Code"
 // source; only the overlaid copy says the fork's name. See the Hub artifact `rebrand-overlay-design`.
 //
-//   node scripts/projectHub/brand-overlay.ts apply --flavor personal|public [--worktree <dir>] [--in-place]
+//   node scripts/projectHub/brand-overlay.ts apply [--worktree <dir>] [--in-place]
 //   node scripts/projectHub/brand-overlay.ts verify --worktree <dir> [--skip-typecheck]
-//   node scripts/projectHub/brand-overlay.ts env --flavor personal|public
+//   node scripts/projectHub/brand-overlay.ts env
 //   node scripts/projectHub/brand-overlay.ts preview --out <dir>
 //   node scripts/projectHub/brand-overlay.ts release-notes
 import * as NodeChildProcess from "node:child_process";
@@ -21,8 +21,6 @@ import { PERSONAL_DESKTOP_OVERLAY_ENV_VARS } from "./desktop-overlay-env.ts";
 export const MARKER_FILE = ".brand-overlay.json";
 // Not imported from fork-safety.ts: `env` and `release-notes` run before `vp i`, without effect.
 const UPSTREAM_RELEASE_REPOSITORY = "pingdotgg/t3code";
-export const FLAVORS = ["personal", "public"] as const;
-export type BrandFlavor = (typeof FLAVORS)[number];
 
 export interface BrandPatch {
   readonly file: string;
@@ -36,7 +34,7 @@ export interface BrandLiteral {
   readonly text: string;
 }
 
-export interface BrandDesktopFlavor {
+export interface BrandDesktopIdentity {
   readonly mode: "replace" | "coexist";
   readonly appId: string;
   readonly urlSchemes: ReadonlyArray<string>;
@@ -60,21 +58,11 @@ export interface BrandManifest {
   readonly protect: ReadonlyArray<BrandLiteral>;
   readonly sentinels: ReadonlyArray<BrandLiteral>;
   readonly patches: ReadonlyArray<BrandPatch>;
-  readonly flavors: Readonly<
-    Record<
-      BrandFlavor,
-      {
-        readonly desktop: BrandDesktopFlavor;
-        readonly mobile?: { readonly scheme: string };
-        /** Applied after the shared patches, only for this flavor. */
-        readonly patches?: ReadonlyArray<BrandPatch>;
-      }
-    >
-  >;
+  readonly desktop: BrandDesktopIdentity;
+  readonly mobile?: { readonly scheme: string };
 }
 
 export interface BrandMarker {
-  readonly flavor: BrandFlavor;
   readonly manifestSha256: string;
   readonly baseCommit: string;
   readonly touched: ReadonlyArray<string>;
@@ -138,10 +126,8 @@ export function readManifest(repoRoot: string): BrandManifest {
   if (manifest.displayName.includes(manifest.upstreamName)) {
     throw new Error("FORK_PRODUCT_NAME must not contain FORK_UPSTREAM_NAME.");
   }
-  for (const flavor of FLAVORS) {
-    if (!manifest.flavors?.[flavor]?.desktop) {
-      throw new Error(`brand/brand.json: flavors.${flavor}.desktop is required.`);
-    }
+  if (!manifest.desktop) {
+    throw new Error("brand/brand.json: desktop is required.");
   }
   return manifest;
 }
@@ -241,11 +227,6 @@ export function applyPatch(text: string, patch: BrandPatch, manifest: BrandManif
   return text.replaceAll(patch.find, renderTemplate(patch.replace, manifest));
 }
 
-export const overlayPatches = (
-  manifest: BrandManifest,
-  flavor: BrandFlavor,
-): ReadonlyArray<BrandPatch> => [...manifest.patches, ...(manifest.flavors[flavor].patches ?? [])];
-
 const IDENTIFIER_SHAPED = /(?:name|title|client|agent|author|prefix|id|service)\s*[:=]/iu;
 
 export function identifierShapedLines(file: string, text: string, displayName: string): string[] {
@@ -337,9 +318,9 @@ export interface BrandEnv {
   readonly mobile: Readonly<Record<string, string>>;
 }
 
-/** The T-207/T-208 identity overlay env for a flavor. Desktop overlay keys it omits must be unset. */
-export function brandOverlayEnv(manifest: BrandManifest, flavor: BrandFlavor): BrandEnv {
-  const { desktop, mobile } = manifest.flavors[flavor];
+/** The T-207/T-208 identity overlay env. Desktop overlay keys it omits must be unset. */
+export function brandOverlayEnv(manifest: BrandManifest): BrandEnv {
+  const { desktop, mobile } = manifest;
   const [primaryScheme, ...extraSchemes] = desktop.urlSchemes;
   const desktopEnv: Record<string, string> = {
     T3CODE_DESKTOP_COEXIST: desktop.mode === "coexist" ? "1" : "0",
@@ -367,7 +348,7 @@ const MOBILE_OVERLAY_ENV_VARS = [
   "T3CODE_MOBILE_URL_SCHEME",
 ] as const;
 
-/** Desktop overlay env keys a flavor leaves unset; callers clear them so one flavor cannot leak into another. */
+/** Desktop overlay env keys the manifest leaves unset; callers clear them so stale shell env cannot leak in. */
 export function brandOverlayClearedDesktopEnv(env: BrandEnv): ReadonlyArray<string> {
   return PERSONAL_DESKTOP_OVERLAY_ENV_VARS.filter((key) => !Object.hasOwn(env.desktop, key));
 }
@@ -672,7 +653,6 @@ function catalogPaths(appDir: string) {
 
 export async function applyOverlay(input: {
   readonly worktree: string;
-  readonly flavor: BrandFlavor;
   readonly scriptRepoRoot: string;
   readonly inPlace?: boolean;
   readonly log?: (line: string) => void;
@@ -713,13 +693,12 @@ export async function applyOverlay(input: {
   }
   counts.replacedFiles = replacements.length;
 
-  const patches = overlayPatches(manifest, input.flavor);
-  for (const patch of patches) {
+  for (const patch of manifest.patches) {
     const file = NodePath.join(root, patch.file);
     NodeFS.writeFileSync(file, applyPatch(NodeFS.readFileSync(file, "utf8"), patch, manifest));
     touched.add(patch.file);
   }
-  counts.patches = patches.length;
+  counts.patches = manifest.patches.length;
 
   const tracked = run("git", ["ls-files"], root).stdout.split("\n").filter(Boolean);
   let substituted = 0;
@@ -760,7 +739,6 @@ export async function applyOverlay(input: {
 
   const sortedTouched = [...touched].toSorted();
   const marker: BrandMarker = {
-    flavor: input.flavor,
     manifestSha256: manifestSha256(manifest),
     baseCommit: git(root, "rev-parse", "HEAD"),
     touched: sortedTouched,
@@ -769,7 +747,7 @@ export async function applyOverlay(input: {
     identifierShaped,
   };
   writeJson(NodePath.join(root, MARKER_FILE), marker);
-  log(`Applied the ${input.flavor} brand overlay to ${root}.`);
+  log(`Applied the brand overlay to ${root}.`);
   log(JSON.stringify(counts, null, 2));
   log(`Identifier-shaped substitutions to review (${identifierShaped.length}):`);
   for (const line of identifierShaped) log(`  ${line}`);
@@ -890,7 +868,7 @@ export function releaseRepositoryProblem(root: string): string | null {
     .filter((line) => /^export const CLI_RELEASE_REPOSITORY\b/u.test(line));
   return live.length === 1 && live[0] === renderTemplate(patch.replace, manifest).trim()
     ? null
-    : `${RELEASE_REPOSITORY_SOURCE} does not declare ${manifest.releaseRepository} as its one release repository. Apply the personal brand overlay again.`;
+    : `${RELEASE_REPOSITORY_SOURCE} does not declare ${manifest.releaseRepository} as its one release repository. Apply the brand overlay again.`;
 }
 
 export function brandOverlayBuildProblems(root: string): ReadonlyArray<string> {
@@ -924,12 +902,10 @@ function readFlag(argv: ReadonlyArray<string>, flag: string): string | undefined
   return value;
 }
 
-function readFlavor(argv: ReadonlyArray<string>): BrandFlavor {
-  const flavor = readFlag(argv, "--flavor");
-  if (!flavor || !(FLAVORS as ReadonlyArray<string>).includes(flavor)) {
-    throw new Error(`Pass --flavor ${FLAVORS.join("|")}.`);
+function rejectRemovedFlavorFlag(argv: ReadonlyArray<string>): void {
+  if (argv.some((arg) => arg === "--flavor" || arg.startsWith("--flavor="))) {
+    throw new Error("--flavor is no longer supported; there is only one app flavor.");
   }
-  return flavor as BrandFlavor;
 }
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -938,7 +914,9 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
   const scriptRepoRoot = NodePath.resolve(import.meta.dirname, "../..");
   const [command, ...rest] = argv;
   if (command === "env") {
-    const env = brandOverlayEnv(readManifest(scriptRepoRoot), readFlavor(rest));
+    rejectRemovedFlavorFlag(rest);
+    if (rest.length > 0) throw new Error(`Unexpected argument for env: ${rest[0]}`);
+    const env = brandOverlayEnv(readManifest(scriptRepoRoot));
     const cleared = [
       ...brandOverlayClearedDesktopEnv(env),
       ...MOBILE_OVERLAY_ENV_VARS.filter((key) => !Object.hasOwn(env.mobile, key)),
@@ -962,17 +940,17 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
     return 0;
   }
   if (command === "apply") {
-    const flavor = readFlavor(rest);
+    rejectRemovedFlavorFlag(rest);
     const inPlace = rest.includes("--in-place");
     let worktree = readFlag(rest, "--worktree");
     if (inPlace && !worktree) throw new Error("--in-place needs --worktree <clone>.");
     if (!worktree) {
       const head = git(scriptRepoRoot, "rev-parse", "--short=12", "HEAD");
-      worktree = NodePath.resolve(scriptRepoRoot, "..", `t3code-brand-${flavor}-${head}`);
+      worktree = NodePath.resolve(scriptRepoRoot, "..", `t3code-brand-${head}`);
       git(scriptRepoRoot, "worktree", "add", "--detach", worktree, "HEAD");
       console.log(`Created ${worktree}. Remove it with: git worktree remove --force ${worktree}`);
     }
-    await applyOverlay({ worktree, flavor, scriptRepoRoot, inPlace });
+    await applyOverlay({ worktree, scriptRepoRoot, inPlace });
     return 0;
   }
   if (command === "verify") {
@@ -990,7 +968,7 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
     return 0;
   }
   console.error(
-    "Usage: brand-overlay.ts apply --flavor <f> [--worktree <dir>] [--in-place] | verify --worktree <dir> [--skip-typecheck] | env --flavor <f> | preview --out <dir> | release-notes",
+    "Usage: brand-overlay.ts apply [--worktree <dir>] [--in-place] | verify --worktree <dir> [--skip-typecheck] | env | preview --out <dir> | release-notes",
   );
   return 2;
 }

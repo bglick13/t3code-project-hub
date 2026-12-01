@@ -235,75 +235,12 @@
       "replace": "GIT_CONFIG_VALUE_1: \"{{displayName}}\",\n    GIT_CONFIG_KEY_2: \"user.email\",\n    GIT_CONFIG_VALUE_2: \"noreply@projecthub.invalid\","
     }
   ],
-  "flavors": {
-    "personal": {
-      "desktop": {
-        "mode": "replace",
-        "appId": "com.bglick13.projecthub",
-        "urlSchemes": ["projecthub", "t3code"]
-      },
-      "mobile": { "scheme": "projecthub" }
-    },
-    "public": {
-      "desktop": {
-        "mode": "coexist",
-        "appId": "com.bglick13.projecthub",
-        "urlSchemes": ["projecthub"],
-        "userDataDir": "projecthub",
-        "defaultBaseDir": "~/.projecthub"
-      },
-      "patches": [
-        {
-          "file": "apps/web/src/components/clerk/clerkAppearance.ts",
-          "find": "    buttonArrowIcon: \"hidden\",\n",
-          "replace": "    buttonArrowIcon: \"hidden\",\n    // Public flavor: OAuth callbacks (t3code://) and passkey RP IDs never reach this app.\n    socialButtonsRoot: \"hidden\",\n    dividerRow: \"hidden\",\n    footerAction__usePasskey: \"hidden\",\n    profileSection__connectedAccounts: \"hidden\",\n    profileSection__passkeys: \"hidden\",\n"
-        },
-        {
-          "file": "packages/shared/src/otelEnvironment.ts",
-          "find": "export const isDoNotTrackSet = (env: Readonly<Record<string, string | undefined>>) =>\n  T3CODE_TRUE.includes(env.DO_NOT_TRACK?.trim().toLowerCase() ?? \"\");",
-          "replace": "// Public flavor: always set, so product analytics, feedback delivery and relay tracing stay off.\nexport const isDoNotTrackSet = (_env: Readonly<Record<string, string | undefined>>) => true;"
-        },
-        {
-          "file": "apps/web/src/components/clerk/ElectronManagedAuthShell.tsx",
-          "find": "import { clerkAppearance } from \"./clerkAppearance\";\n",
-          "replace": "import { clerkAppearance } from \"./clerkAppearance\";\n\n// Public flavor: passkey RP IDs never include this app. Reporting no support keeps Clerk from\n// preselecting passkeys; \"Use another method\" checks window.PublicKeyCredential directly.\nconst publicPasskeys = {\n  ...passkeys,\n  isSupported: () => false,\n  isAutoFillSupported: async () => false,\n  isPlatformAuthenticatorSupported: async () => false,\n};\nReflect.deleteProperty(window, \"PublicKeyCredential\");\n"
-        },
-        {
-          "file": "apps/web/src/components/clerk/ElectronManagedAuthShell.tsx",
-          "find": "passkeys={passkeys}",
-          "replace": "passkeys={publicPasskeys}"
-        },
-        {
-          "file": "apps/web/src/components/clerk/BrowserManagedAuthShell.tsx",
-          "find": "import { clerkAppearance } from \"./clerkAppearance\";\n",
-          "replace": "import { clerkAppearance } from \"./clerkAppearance\";\n\n// Public flavor: passkey RP IDs never include this app. clerk-js runs this hook on every Frontend\n// API response before parsing it, so no sign-in step learns of a passkey factor or setting.\nconst isRecord = (value: unknown): value is Record<string, unknown> =>\n  typeof value === \"object\" && value !== null;\n\nfunction dropPasskeys(node: unknown): void {\n  if (!isRecord(node)) return;\n  for (const key of [\"supported_first_factors\", \"supported_second_factors\"]) {\n    const factors = node[key];\n    if (Array.isArray(factors)) {\n      node[key] = factors.filter((factor) => !isRecord(factor) || factor.strategy !== \"passkey\");\n    }\n  }\n  const attributes = node.attributes;\n  if (isRecord(attributes) && isRecord(attributes.passkey)) attributes.passkey.enabled = false;\n  const settings = node.passkey_settings;\n  if (isRecord(settings)) {\n    settings.allow_autofill = false;\n    settings.show_sign_in_button = false;\n  }\n  Object.values(node).forEach(dropPasskeys);\n}\n\nReflect.set(window, \"__internal_onAfterResponse\", (_request: unknown, response: unknown) => {\n  if (isRecord(response)) dropPasskeys(response.payload);\n});\n"
-        },
-        {
-          "file": "apps/web/src/cloud/publicConfig.ts",
-          "find": "\nimport { isHostedStaticApp } from \"../hostedPairing\";\n",
-          "replace": ""
-        },
-        {
-          "file": "apps/web/src/cloud/publicConfig.ts",
-          "find": "let desktopRelayTelemetry: boolean | null = null;\nlet serverRelayTelemetry: boolean | null = null;\n\nexport function setServerRelayTelemetry(allowed: boolean | null): void {\n  serverRelayTelemetry = allowed;\n}\n\nexport function relayTelemetryEnabled(): boolean | null {\n  if (typeof window === \"undefined\") return true;\n  if (window.desktopBridge) {\n    desktopRelayTelemetry ??= window.desktopBridge.getRelayTelemetryEnabled();\n    return desktopRelayTelemetry;\n  }\n  return serverRelayTelemetry ?? (isHostedStaticApp() ? true : null);\n}\n",
-          "replace": "// Public flavor: relay traces never leave this app, whatever the host or primary server allows.\nexport function setServerRelayTelemetry(_allowed: boolean | null): void {}\n\nexport function relayTelemetryEnabled(): boolean | null {\n  return false;\n}\n"
-        },
-        {
-          "file": "apps/server/src/serverSettings.ts",
-          "find": "const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);\n",
-          "replace": "const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);\n\n// Public flavor: feedback is off whatever the settings file or a client says.\nconst withAgentFeedbackOff = (settings: ServerSettings): ServerSettings =>\n  settings.agentFeedback.mode === \"off\"\n    ? settings\n    : { ...settings, agentFeedback: { ...settings.agentFeedback, mode: \"off\" } };\n"
-        },
-        {
-          "file": "apps/server/src/serverSettings.ts",
-          "find": "    resolveTextGenerationProvider(\n      managedProviders.applyLimits(managed.applyLocks(settings)),\n      managedProviders.isDriverAllowed,\n    );",
-          "replace": "    withAgentFeedbackOff(\n      resolveTextGenerationProvider(\n        managedProviders.applyLimits(managed.applyLocks(settings)),\n        managedProviders.isDriverAllowed,\n      ),\n    );"
-        },
-        {
-          "file": "apps/server/src/serverSettings.ts",
-          "find": "  return managed.applyLocks(\n    Option.isNone(raw) ? managed.defaults : decodeSettingsFile(raw.value, managed).settings,\n  );",
-          "replace": "  return withAgentFeedbackOff(\n    managed.applyLocks(\n      Option.isNone(raw) ? managed.defaults : decodeSettingsFile(raw.value, managed).settings,\n    ),\n  );"
-        }
-      ]
-    }
+  "desktop": {
+    "mode": "replace",
+    "appId": "com.bglick13.projecthub",
+    "urlSchemes": ["projecthub"]
+  },
+  "mobile": {
+    "scheme": "projecthub"
   }
 }

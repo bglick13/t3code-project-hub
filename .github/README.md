@@ -17,25 +17,23 @@ macOS is the only supported platform for now.
 1. Download the latest `.dmg` from [Releases](https://github.com/bglick13/t3code-project-hub/releases).
 2. Drag B3 Project Hub into Applications and open it.
 
-The app installs beside official T3 Code and keeps its own data in `~/.projecthub`.
+The app uses the `projecthub://` URL scheme and stores its data in `~/.t3` for seamless upgrades.
 
-## T3 Connect
+## Remote access
 
-Remote access through T3 Connect uses the T3 Connect relay run by T3 Tools, Inc. B3 Project Hub is not affiliated with T3 Tools. You can also connect over your local network or Tailscale without it.
-
-Sign in to T3 Connect with an email code. Apple, GitHub, Google, and Microsoft sign-in and passkeys aren't available in this app.
+Remote access uses the self-hosted B3 Project Hub relay (`relay.b3hub.dev`) and hosted web client (`app.b3hub.dev`). B3 Project Hub is not affiliated with T3 Tools. You can also connect over your local network or Tailscale without a relay.
 
 ## Privacy
 
-This app sends no product analytics or feedback reports.
+Source builds send no product analytics or feedback reports. Official B3 Project Hub releases only send analytics or opt-in feedback to our own PostHog project when configured at build time (never to T3 Tools), and respect Do Not Track and in-app settings.
 
 ## Building from source
 
 The source in this repository still says "T3 Code", so it rebases cleanly onto upstream. Release builds apply the B3 Project Hub name and icons from [`brand/`](../brand/brand.json) to a throwaway worktree:
 
 ```sh
-node scripts/projectHub/brand-overlay.ts apply --flavor public
-node scripts/projectHub/brand-overlay.ts verify --worktree ../t3code-brand-public-<sha>
+node scripts/projectHub/brand-overlay.ts apply
+node scripts/projectHub/brand-overlay.ts verify --worktree ../t3code-brand-<sha>
 ```
 
 ## License and trademarks

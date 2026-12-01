@@ -7,6 +7,7 @@ import * as NodeUtil from "node:util";
 
 import { describe, expect, it } from "vite-plus/test";
 
+import { OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID } from "./fork-safety.ts";
 import { formatGithubEnv, resolveRelayBuildConfig } from "./relay-build-config.ts";
 
 const SCRIPT = NodePath.join(import.meta.dirname, "relay-build-config.ts");
@@ -18,7 +19,7 @@ const envExample = NodeUtil.parseEnv(ENV_EXAMPLE_TEXT);
 
 const clerkKey = (frontendApi: string) => `pk_live_${btoa(`${frontendApi}$`)}`;
 const HUB_KEY = clerkKey("clerk.relay.example.dev");
-const T3_KEY = envExample.T3CODE_CLERK_PUBLISHABLE_KEY!;
+const T3_KEY = clerkKey("clerk.t3.codes");
 const HUB = {
   HUB_RELAY_URL: "https://relay.example.dev/",
   HUB_CLERK_PUBLISHABLE_KEY: HUB_KEY,
@@ -33,57 +34,64 @@ const HUB_ENV = {
   T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "ourClientId",
   T3CODE_HOSTED_APP_URL: "https://app.example.dev",
 };
-const T3_CLERK_VAR = { CLERK_PUBLISHABLE_KEY: T3_KEY };
+const DEFAULT_HUB_ENV = {
+  T3CODE_RELAY_URL: "https://relay.b3hub.dev",
+  T3CODE_CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsuYjNodWIuZGV2JA",
+  T3CODE_CLERK_JWT_TEMPLATE: "t3-relay",
+  T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "tcEQtgT1bQtW6QSl",
+  T3CODE_HOSTED_APP_URL: "https://app.b3hub.dev",
+};
 
-const personalDesktop = (vars: Record<string, string>) =>
-  resolveRelayBuildConfig({ flavor: "personal", target: "desktop", vars, envExample });
-const personalIos = (vars: Record<string, string>) =>
-  resolveRelayBuildConfig({ flavor: "personal", target: "ios", vars, envExample });
-const publicDesktop = (vars: Record<string, string>, example = envExample) =>
-  resolveRelayBuildConfig({ flavor: "public", target: "desktop", vars, envExample: example });
+const desktop = (vars: Record<string, string>, example = envExample) =>
+  resolveRelayBuildConfig({ target: "desktop", vars, envExample: example });
+const ios = (vars: Record<string, string>, example = envExample) =>
+  resolveRelayBuildConfig({ target: "ios", vars, envExample: example });
 
 describe("resolveRelayBuildConfig", () => {
-  it("maps every HUB_* var onto personal desktop and iOS", () => {
-    for (const config of [personalDesktop({ ...HUB, ...T3_CLERK_VAR }), personalIos(HUB)]) {
+  it("maps every HUB_* var onto desktop and iOS", () => {
+    for (const config of [desktop(HUB), ios(HUB)]) {
       expect(config.errors).toEqual([]);
       expect(config.mode).toBe("hub");
       expect(config.env).toEqual(HUB_ENV);
     }
   });
 
-  it("keeps the public flavor on T3 Connect by default, even with HUB_* set", () => {
-    const config = publicDesktop({ ...HUB, ...T3_CLERK_VAR });
-    expect(config.errors).toEqual([]);
-    expect(config.mode).toBe("t3-connect");
-    expect(config.env).toEqual({
-      T3CODE_CLERK_JWT_TEMPLATE: envExample.T3CODE_CLERK_JWT_TEMPLATE,
-      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: envExample.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID,
-      T3CODE_RELAY_URL: envExample.T3CODE_RELAY_URL,
-      T3CODE_CLERK_PUBLISHABLE_KEY: T3_KEY,
-      T3CODE_HOSTED_APP_URL: "https://app.t3.codes",
-    });
-    expect(publicDesktop({}).errors.join("\n")).toContain("CLERK_PUBLISHABLE_KEY");
+  it("falls back to our non-secret .env.example defaults when HUB_* vars are unset", () => {
+    for (const config of [desktop({}), ios({ HUB_RELAY_URL: "   " })]) {
+      expect(config.errors).toEqual([]);
+      expect(config.mode).toBe("hub");
+      expect(config.env).toEqual(DEFAULT_HUB_ENV);
+      expect(config.notices.join("\n")).toContain(".env.example defaults");
+    }
   });
 
-  it("keeps today's builds when no HUB_* is set", () => {
-    const desktop = personalDesktop({});
-    expect(desktop.errors).toEqual([]);
-    expect(desktop.mode).toBe("t3-connect");
-    expect(desktop.env.T3CODE_RELAY_URL).toBe(envExample.T3CODE_RELAY_URL);
-    expect(desktop.env.T3CODE_CLERK_PUBLISHABLE_KEY).toBe(T3_KEY);
-    expect(desktop.env.T3CODE_HOSTED_APP_URL).toBe("https://app.t3.codes");
-    expect(desktop.warnings.join("\n")).toContain("CLERK_PUBLISHABLE_KEY is unset");
-
-    const ios = personalIos({ ...T3_CLERK_VAR, HUB_RELAY_URL: "  " });
-    expect(ios.errors).toEqual([]);
-    expect(ios.mode).toBe("none");
-    expect(ios.env).toEqual({});
+  it("fails closed when HUB_* is unset and .env.example is incomplete or names T3", () => {
+    expect(
+      desktop({}, { T3CODE_RELAY_URL: "https://relay.b3hub.dev" }).errors.join("\n"),
+    ).toContain(".env.example is missing");
+    expect(
+      desktop({}, { ...envExample, T3CODE_RELAY_URL: "https://relay.t3.codes" }).errors.join("\n"),
+    ).toContain("is T3's relay");
+    expect(
+      desktop({}, { ...envExample, T3CODE_CLERK_PUBLISHABLE_KEY: T3_KEY }).errors.join("\n"),
+    ).toContain("is T3's Clerk instance");
+    expect(
+      desktop(
+        {},
+        { ...envExample, T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID },
+      ).errors.join("\n"),
+    ).toContain("is T3's OAuth client");
+    expect(
+      desktop({}, { ...envExample, T3CODE_HOSTED_APP_URL: "https://app.t3.codes" }).errors.join(
+        "\n",
+      ),
+    ).toContain("T3's hosted app");
   });
 
   it("fails when only some HUB_* are set", () => {
     for (const config of [
-      personalDesktop({ HUB_RELAY_URL: HUB.HUB_RELAY_URL, HUB_CLERK_JWT_TEMPLATE: "t3-relay" }),
-      personalIos({ HUB_RELAY_URL: HUB.HUB_RELAY_URL, HUB_CLERK_JWT_TEMPLATE: "t3-relay" }),
+      desktop({ HUB_RELAY_URL: HUB.HUB_RELAY_URL, HUB_CLERK_JWT_TEMPLATE: "t3-relay" }),
+      ios({ HUB_RELAY_URL: HUB.HUB_RELAY_URL, HUB_CLERK_JWT_TEMPLATE: "t3-relay" }),
     ]) {
       expect(config.errors.join("\n")).toContain(
         "missing HUB_CLERK_PUBLISHABLE_KEY, HUB_CLERK_CLI_OAUTH_CLIENT_ID, HUB_HOSTED_APP_URL",
@@ -108,8 +116,8 @@ describe("resolveRelayBuildConfig", () => {
       "https://t3.codes",
     ]) {
       for (const config of [
-        personalDesktop({ ...HUB, HUB_RELAY_URL: url }),
-        personalIos({ ...HUB, HUB_RELAY_URL: url }),
+        desktop({ ...HUB, HUB_RELAY_URL: url }),
+        ios({ ...HUB, HUB_RELAY_URL: url }),
       ]) {
         expect(config.errors.join("\n"), url).toContain("is T3's relay");
       }
@@ -130,11 +138,11 @@ describe("resolveRelayBuildConfig", () => {
       "https://app.example.dev#",
       "app.example.dev",
     ]) {
-      const config = personalDesktop({ ...HUB, HUB_HOSTED_APP_URL: url });
+      const config = desktop({ ...HUB, HUB_HOSTED_APP_URL: url });
       expect(config.errors.join("\n"), url).toContain("HUB_HOSTED_APP_URL");
       expect(config.env, url).toEqual({});
     }
-    const canonical = personalDesktop({
+    const canonical = desktop({
       ...HUB,
       HUB_HOSTED_APP_URL: "https://App.Example.dev:443",
     });
@@ -150,11 +158,11 @@ describe("resolveRelayBuildConfig", () => {
       "https://relay.example.dev/#x",
       "https://me@relay.example.dev",
     ]) {
-      expect(personalDesktop({ ...HUB, HUB_RELAY_URL: url }).errors.join("\n"), url).toContain(
+      expect(desktop({ ...HUB, HUB_RELAY_URL: url }).errors.join("\n"), url).toContain(
         "is not an https origin",
       );
     }
-    const canonical = personalDesktop({ ...HUB, HUB_RELAY_URL: "https://Relay.Example.dev:443/" });
+    const canonical = desktop({ ...HUB, HUB_RELAY_URL: "https://Relay.Example.dev:443/" });
     expect(canonical.errors).toEqual([]);
     expect(canonical.env.T3CODE_RELAY_URL).toBe("https://relay.example.dev");
   });
@@ -165,118 +173,37 @@ describe("resolveRelayBuildConfig", () => {
       clerkKey("CLERK.T3.CODES"),
       clerkKey("clerk.t3.codes."),
       clerkKey("clerk.t3.codes:443"),
+      clerkKey("nightly-clerk.t3.codes"),
     ]) {
-      expect(
-        personalDesktop({ ...HUB, HUB_CLERK_PUBLISHABLE_KEY: key }).errors.join("\n"),
-      ).toContain("is T3's Clerk instance");
+      expect(desktop({ ...HUB, HUB_CLERK_PUBLISHABLE_KEY: key }).errors.join("\n")).toContain(
+        "is T3's Clerk instance",
+      );
     }
     expect(
-      personalDesktop({ ...HUB, HUB_CLERK_PUBLISHABLE_KEY: "pk_live_notbase64!" }).errors.join(
-        "\n",
-      ),
+      desktop({ ...HUB, HUB_CLERK_PUBLISHABLE_KEY: "pk_live_notbase64!" }).errors.join("\n"),
     ).toContain("is not a Clerk publishable key");
     expect(
-      personalDesktop({
+      desktop({
         ...HUB,
-        HUB_CLERK_CLI_OAUTH_CLIENT_ID: envExample.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID!,
+        HUB_CLERK_CLI_OAUTH_CLIENT_ID: OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
       }).errors.join("\n"),
     ).toContain("is T3's OAuth client");
-  });
-
-  it("exports .env.example's relay as a canonical origin, or fails", () => {
-    for (const config of [
-      publicDesktop(T3_CLERK_VAR, {
-        ...envExample,
-        T3CODE_RELAY_URL: "https://Relay.T3.codes:443/",
-      }),
-      resolveRelayBuildConfig({
-        flavor: "personal",
-        target: "desktop",
-        vars: {},
-        envExample: { ...envExample, T3CODE_RELAY_URL: "https://relay.t3.codes/" },
-      }),
-    ]) {
-      expect(config.errors).toEqual([]);
-      expect(config.env.T3CODE_RELAY_URL).toBe("https://relay.t3.codes");
-    }
-    for (const relay of ["https://relay.t3.codes/path", "http://relay.t3.codes"]) {
-      const example = { ...envExample, T3CODE_RELAY_URL: relay };
-      for (const config of [
-        publicDesktop(T3_CLERK_VAR, example),
-        resolveRelayBuildConfig({
-          flavor: "personal",
-          target: "desktop",
-          vars: {},
-          envExample: example,
-        }),
-      ]) {
-        expect(config.errors.join("\n"), relay).toContain("is not an https origin");
-        expect(config.env).toEqual({});
-      }
-    }
-  });
-
-  it("rejects our Clerk key on the T3 Connect path", () => {
-    // F1: a Hub key copied into CLERK_PUBLISHABLE_KEY would pair our Clerk with T3's relay.
-    for (const config of [
-      publicDesktop({ CLERK_PUBLISHABLE_KEY: HUB_KEY }),
-      publicDesktop({ ...HUB, CLERK_PUBLISHABLE_KEY: HUB_KEY }),
-      personalDesktop({ CLERK_PUBLISHABLE_KEY: HUB_KEY }),
-    ]) {
-      expect(config.errors.join("\n")).toContain("is not T3's Clerk instance");
-    }
-  });
-
-  it("moves the public flavor to our relay with PUBLIC_RELAY=hub alone (F2)", () => {
-    // F2 changes one variable. CLERK_PUBLISHABLE_KEY may stay T3's or even hold ours.
-    for (const clerkVar of [T3_KEY, HUB_KEY]) {
-      const vars = { ...HUB, PUBLIC_RELAY: "hub", CLERK_PUBLISHABLE_KEY: clerkVar };
-      for (const config of [publicDesktop(vars), personalDesktop(vars), personalIos(vars)]) {
-        expect(config.errors).toEqual([]);
-        expect(config.mode).toBe("hub");
-        expect(config.env).toEqual(HUB_ENV);
-      }
-    }
-    expect(publicDesktop({ PUBLIC_RELAY: "hub", ...T3_CLERK_VAR }).errors.join("\n")).toContain(
-      "PUBLIC_RELAY=hub needs every HUB_*",
-    );
-    expect(publicDesktop({ PUBLIC_RELAY: "Hub", ...T3_CLERK_VAR }).errors.join("\n")).toContain(
-      'PUBLIC_RELAY must be "t3-connect" or "hub"',
-    );
-    expect(publicDesktop({ PUBLIC_RELAY: "t3-connect", ...T3_CLERK_VAR }).mode).toBe("t3-connect");
   });
 
   it("rejects a multi-line value on every path", () => {
     const injection = "\nNODE_OPTIONS=--require=/tmp/x";
     const configs = [
-      personalDesktop({ ...HUB, HUB_CLERK_JWT_TEMPLATE: `t3-relay${injection}` }),
-      personalIos({ ...HUB, HUB_CLERK_CLI_OAUTH_CLIENT_ID: `ourClientId\r${injection}` }),
-      publicDesktop({ CLERK_PUBLISHABLE_KEY: `${T3_KEY}${injection}` }),
-      personalDesktop({ CLERK_PUBLISHABLE_KEY: `${T3_KEY}${injection}` }),
-      publicDesktop(T3_CLERK_VAR, {
-        ...envExample,
-        T3CODE_CLERK_JWT_TEMPLATE: `t3-relay${injection}`,
-      }),
-      // The personal fallback reads its key from .env.example.
-      resolveRelayBuildConfig({
-        flavor: "personal",
-        target: "desktop",
-        vars: {},
-        envExample: { ...envExample, T3CODE_CLERK_PUBLISHABLE_KEY: `${T3_KEY}${injection}` },
-      }),
+      desktop({ ...HUB, HUB_CLERK_JWT_TEMPLATE: `t3-relay${injection}` }),
+      ios({ ...HUB, HUB_CLERK_CLI_OAUTH_CLIENT_ID: `ourClientId\r${injection}` }),
+      desktop({}, { ...envExample, T3CODE_CLERK_JWT_TEMPLATE: `t3-relay${injection}` }),
+      desktop({}, { ...envExample, T3CODE_CLERK_PUBLISHABLE_KEY: `${HUB_KEY}${injection}` }),
     ];
     for (const config of configs) {
       expect(config.errors.join("\n")).toMatch(/must be a single line/u);
     }
   });
 
-  it("refuses an iOS build for the public flavor", () => {
-    expect(
-      resolveRelayBuildConfig({ flavor: "public", target: "ios", vars: HUB, envExample }).errors,
-    ).toEqual(["iOS builds are personal-flavor only."]);
-  });
-
-  it("bakes our analytics destination into personal desktop builds only", () => {
+  it("bakes our analytics destination into desktop builds only", () => {
     const TELEMETRY = {
       HUB_TELEMETRY_KEY: "phc_ourProjectKey123",
       HUB_TELEMETRY_HOST: "https://US.i.posthog.com/",
@@ -285,19 +212,13 @@ describe("resolveRelayBuildConfig", () => {
       T3CODE_TELEMETRY_KEY: "phc_ourProjectKey123",
       T3CODE_TELEMETRY_HOST: "https://us.i.posthog.com",
     };
-    for (const config of [
-      personalDesktop({ ...HUB, ...TELEMETRY }),
-      personalDesktop({ ...T3_CLERK_VAR, ...TELEMETRY }),
-    ]) {
+    for (const config of [desktop({ ...HUB, ...TELEMETRY }), desktop(TELEMETRY)]) {
       expect(config.errors).toEqual([]);
       expect(config.env).toMatchObject(ours);
     }
-    expect(personalIos({ ...HUB, ...TELEMETRY }).env).toEqual(HUB_ENV);
-    expect(publicDesktop({ ...T3_CLERK_VAR, ...TELEMETRY }).env).not.toHaveProperty(
-      "T3CODE_TELEMETRY_KEY",
-    );
+    expect(ios({ ...HUB, ...TELEMETRY }).env).toEqual(HUB_ENV);
 
-    const off = personalDesktop(HUB);
+    const off = desktop(HUB);
     expect(off.errors).toEqual([]);
     expect(off.env).toEqual(HUB_ENV);
     expect(off.notices.join("\n")).toContain("sends no analytics");
@@ -336,7 +257,7 @@ describe("resolveRelayBuildConfig", () => {
       ],
     ];
     for (const [vars, error] of cases) {
-      const config = personalDesktop({ ...HUB, ...vars });
+      const config = desktop({ ...HUB, ...vars });
       expect(config.errors.join("\n"), JSON.stringify(vars)).toContain(error);
       expect(config.env).toEqual({});
     }
@@ -355,7 +276,7 @@ describe("resolveRelayBuildConfig", () => {
 });
 
 describe("relay-build-config CLI", () => {
-  const ENTRIES = "personal-desktop,public-desktop,personal-ios";
+  const ENTRIES = "desktop,ios";
   const baseEnv = () => {
     const env: Record<string, string> = {};
     for (const key of ["PATH", "HOME", "NODE_OPTIONS"]) {
@@ -412,53 +333,44 @@ describe("relay-build-config CLI", () => {
   };
 
   it("pins every entry in one output line, and apply writes exactly that entry", () => {
-    const resolved = resolve({ ...HUB, ...T3_CLERK_VAR });
+    const resolved = resolve(HUB);
     expect(resolved.status).toBe(0);
     expect(resolved.output.split("\n").filter(Boolean)).toHaveLength(2);
     const config = pinnedConfig(resolved.output);
     expect(JSON.parse(config)).toEqual({
-      "personal-desktop": { mode: "hub", env: HUB_ENV },
-      "public-desktop": {
-        mode: "t3-connect",
-        env: {
-          T3CODE_CLERK_JWT_TEMPLATE: envExample.T3CODE_CLERK_JWT_TEMPLATE,
-          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: envExample.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID,
-          T3CODE_RELAY_URL: envExample.T3CODE_RELAY_URL,
-          T3CODE_CLERK_PUBLISHABLE_KEY: T3_KEY,
-          T3CODE_HOSTED_APP_URL: "https://app.t3.codes",
-        },
-      },
-      "personal-ios": { mode: "hub", env: HUB_ENV },
+      desktop: { mode: "hub", env: HUB_ENV },
+      ios: { mode: "hub", env: HUB_ENV },
     });
 
-    const ios = apply(config, "personal-ios");
-    expect(ios.status).toBe(0);
-    expect(NodeUtil.parseEnv(ios.githubEnv)).toEqual({
+    const appliedIos = apply(config, "ios");
+    expect(appliedIos.status).toBe(0);
+    expect(NodeUtil.parseEnv(appliedIos.githubEnv)).toEqual({
       EXISTING: "1",
       ...HUB_ENV,
       HUB_RELAY_MODE: "hub",
     });
   });
 
-  it("resolves only the entries a run builds", () => {
-    // An iOS-only dry run does not need the public build's CLERK_PUBLISHABLE_KEY.
-    const resolved = resolve({}, "personal-ios");
+  it("resolves only the entries a run builds and falls back to .env.example defaults", () => {
+    const resolved = resolve({}, "ios");
     expect(resolved.status).toBe(0);
     const config = pinnedConfig(resolved.output);
-    expect(JSON.parse(config)).toEqual({ "personal-ios": { mode: "none", env: {} } });
-    expect(apply(config, "personal-ios").githubEnv).toBe("EXISTING=1\nHUB_RELAY_MODE=none\n");
-    expect(apply(config, "personal-desktop").status).toBe(1);
+    expect(JSON.parse(config)).toEqual({ ios: { mode: "hub", env: DEFAULT_HUB_ENV } });
+    expect(NodeUtil.parseEnv(apply(config, "ios").githubEnv)).toEqual({
+      EXISTING: "1",
+      ...DEFAULT_HUB_ENV,
+      HUB_RELAY_MODE: "hub",
+    });
+    expect(apply(config, "desktop").status).toBe(1);
   });
 
-  it("pins and applies our analytics destination for the personal desktop build", () => {
+  it("pins and applies our analytics destination for desktop builds", () => {
     const resolved = resolve(
       { ...HUB, HUB_TELEMETRY_KEY: "phc_ourKey", HUB_TELEMETRY_HOST: "https://us.i.posthog.com" },
-      "personal-desktop",
+      "desktop",
     );
     expect(resolved.status).toBe(0);
-    expect(
-      NodeUtil.parseEnv(apply(pinnedConfig(resolved.output), "personal-desktop").githubEnv),
-    ).toEqual({
+    expect(NodeUtil.parseEnv(apply(pinnedConfig(resolved.output), "desktop").githubEnv)).toEqual({
       EXISTING: "1",
       ...HUB_ENV,
       T3CODE_TELEMETRY_KEY: "phc_ourKey",
@@ -469,9 +381,10 @@ describe("relay-build-config CLI", () => {
 
   it("fails and writes nothing when any entry is invalid", () => {
     for (const vars of [
-      { HUB_RELAY_URL: HUB.HUB_RELAY_URL, ...T3_CLERK_VAR },
-      { CLERK_PUBLISHABLE_KEY: `${T3_KEY}\nNODE_OPTIONS=--require=/tmp/x` },
-      { ...HUB, ...T3_CLERK_VAR, HUB_RELAY_URL: "https://RELAY.T3.CODES:443/" },
+      { HUB_RELAY_URL: HUB.HUB_RELAY_URL },
+      { ...HUB, HUB_RELAY_URL: "https://RELAY.T3.CODES:443/" },
+      { ...HUB, HUB_CLERK_PUBLISHABLE_KEY: T3_KEY },
+      { ...HUB, HUB_HOSTED_APP_URL: "https://app.t3.codes" },
     ]) {
       const resolved = resolve(vars);
       expect(resolved.status).toBe(1);
@@ -480,25 +393,29 @@ describe("relay-build-config CLI", () => {
     }
   });
 
-  it("refuses a pinned config that is malformed or would inject", () => {
+  it("refuses a pinned config that is malformed, uses a removed mode, or would inject", () => {
     for (const config of [
       "",
       "not json",
-      JSON.stringify({ "personal-ios": { mode: "cloud", env: {} } }),
-      JSON.stringify({ "personal-ios": { mode: "hub", env: { NODE_OPTIONS: "--require=/x" } } }),
+      JSON.stringify({ ios: { mode: "t3-connect", env: {} } }),
+      JSON.stringify({ ios: { mode: "none", env: {} } }),
+      JSON.stringify({ ios: { mode: "cloud", env: {} } }),
+      JSON.stringify({ ios: { mode: "hub", env: { NODE_OPTIONS: "--require=/x" } } }),
       JSON.stringify({
-        "personal-ios": { mode: "hub", env: { T3CODE_RELAY_URL: "https://a\nNODE_OPTIONS=x" } },
+        ios: { mode: "hub", env: { T3CODE_RELAY_URL: "https://a\nNODE_OPTIONS=x" } },
       }),
     ]) {
-      const applied = apply(config, "personal-ios");
+      const applied = apply(config, "ios");
       expect(applied.status, config).toBe(1);
       expect(applied.githubEnv).toBe("EXISTING=1\n");
     }
   });
 
-  it("rejects bad arguments", () => {
-    const result = withScratch((dir) => spawn(dir, ["resolve", "--entries", "public-ios"], {}));
-    expect(result.status).toBe(2);
-    expect(result.stdout).toContain("::error::relay-build-config:");
+  it("rejects removed flavor entry names and bad arguments", () => {
+    for (const entry of ["public-desktop", "personal-desktop", "personal-ios", "public-ios"]) {
+      const result = withScratch((dir) => spawn(dir, ["resolve", "--entries", entry], {}));
+      expect(result.status, entry).toBe(2);
+      expect(result.stdout, entry).toContain("::error::relay-build-config:");
+    }
   });
 });

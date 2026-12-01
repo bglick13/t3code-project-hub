@@ -12,7 +12,7 @@ export const UPSTREAM_REPO_SLUG = "pingdotgg/t3code";
 export const PERSONAL_FORK_DEFAULT_REPO = "bglick13/t3code-project-hub";
 export const OFFICIAL_T3_RELAY_URL = "https://relay.t3.codes";
 export const OFFICIAL_T3_HOSTED_APP_URL = "https://app.t3.codes";
-/** T3 Connect's production Clerk Frontend API and CLI OAuth client, as .env.example ships them. */
+/** T3 Connect's official production Clerk Frontend API and CLI OAuth client. */
 export const OFFICIAL_T3_CLERK_FRONTEND_API = "clerk.t3.codes";
 export const OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID = "hzxSgY2cH10sDU2r";
 export const OFFICIAL_T3_APPLE_TEAM_ID = "ARK85ZXQ4Z";
@@ -56,7 +56,13 @@ export function isT3ClerkPublishableKey(
 ): boolean {
   const host = clerkPublishableKeyHost(key);
   if (host === undefined) return false;
-  if (host === OFFICIAL_T3_CLERK_FRONTEND_API) return true;
+  if (
+    host === OFFICIAL_T3_CLERK_FRONTEND_API ||
+    host === "t3.codes" ||
+    host.endsWith(".t3.codes")
+  ) {
+    return true;
+  }
   return extraKeys.some((other) => other !== undefined && clerkPublishableKeyHost(other) === host);
 }
 

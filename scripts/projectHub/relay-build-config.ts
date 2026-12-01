@@ -1,43 +1,32 @@
 #!/usr/bin/env node
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off - A one-shot CI step helper; synchronous Node APIs keep it small.
 //
-// Picks the relay and Clerk identifiers each hub-release build bakes in. The Plan job resolves
-// them once and pins them in its outputs; every build job applies its pinned entry, so a rerun
-// of failed jobs never rebuilds one part of a release against changed repository variables.
+// Picks the relay and Clerk identifiers each hub-release / hub-web-deploy build bakes in. The Plan
+// job resolves them once and pins them in its outputs; every build job applies its pinned entry,
+// so a rerun of failed jobs never rebuilds one part of a release against changed repository vars.
 //
-//   node scripts/projectHub/relay-build-config.ts resolve --entries <entry,...> --github-output <file>
-//   RELAY_CONFIG=<pinned json> node scripts/projectHub/relay-build-config.ts apply --entry <entry> --github-env <file>
+//   node scripts/projectHub/relay-build-config.ts resolve --entries desktop,ios --github-output <file>
+//   RELAY_CONFIG=<pinned json> node scripts/projectHub/relay-build-config.ts apply --entry desktop|ios --github-env <file>
 //
-// resolve reads the repository variables HUB_RELAY_URL, HUB_CLERK_PUBLISHABLE_KEY,
-// HUB_CLERK_JWT_TEMPLATE, HUB_CLERK_CLI_OAUTH_CLIENT_ID, HUB_HOSTED_APP_URL (our relay and the
-// hosted app that approves agent sign-ins through it), PUBLIC_RELAY and
-// CLERK_PUBLISHABLE_KEY (T3's key) from the environment, and T3 Connect's other identifiers
-// from .env.example.
+// Every build targets our self-hosted relay (mode "hub"):
+// - All HUB_* vars set: use those overrides (HUB_RELAY_URL, HUB_CLERK_PUBLISHABLE_KEY,
+//   HUB_CLERK_JWT_TEMPLATE, HUB_CLERK_CLI_OAUTH_CLIENT_ID, HUB_HOSTED_APP_URL).
+// - No HUB_* vars set: fall back to our non-secret defaults in .env.example.
+// - Some HUB_* vars set: fail closed so a build never mixes endpoints from two deployments.
+// Every resolved value is checked against T3's official identifiers in fork-safety.ts, failing
+// closed if any T3 domain, Clerk instance, or OAuth client is supplied.
 //
-// - public: T3 Connect unless PUBLIC_RELAY=hub, which moves it to the HUB_* tuple (decision F2).
-// - personal, all HUB_* set: our relay and Clerk; iOS keeps its cloud config.
-// - personal, no HUB_* set: today's build. Desktop stays on T3 Connect and iOS strips cloud config
-//   (Tailscale-direct, no push), so a build never pairs our Clerk with T3's relay.
-// - personal, some HUB_* set: the build fails.
-// T3's identity (relay host, Clerk instance, OAuth client) comes from fork-safety.ts and
-// .env.example, never from the variables above, so changing them cannot redefine it.
-//
-// Personal desktop builds (and the CLI built from them) also bake in our product analytics
-// destination from HUB_TELEMETRY_KEY and HUB_TELEMETRY_HOST: both or neither, never T3's.
-// Without them the build sends no analytics or agent feedback. Web, hosted web and mobile
-// load no analytics SDK; they report through the server, so they need neither.
+// Desktop/CLI builds also bake in our product analytics destination from HUB_TELEMETRY_KEY and
+// HUB_TELEMETRY_HOST: both or neither, never T3's. Without them the build sends no analytics or
+// agent feedback. Web, hosted web and mobile load no analytics SDK; they report through the
+// server, so they need neither.
 import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
 
 import { normalizeHostedAppOrigin } from "@t3tools/shared/connectAuth";
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 
 import {
-  isT3ClerkPublishableKey,
-  isT3RelayUrl,
-  clerkPublishableKeyHost,
   OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
-  OFFICIAL_T3_HOSTED_APP_URL,
   OFFICIAL_T3_TELEMETRY_KEY,
   T3_CONNECT_ENV_VARS,
   validateSelfHostedClerkKey,
@@ -54,25 +43,13 @@ export const HUB_RELAY_ENV_MAP = {
   HUB_HOSTED_APP_URL: "T3CODE_HOSTED_APP_URL",
 } as const;
 
-const T3_CONNECT_EXAMPLE_KEYS = [
-  "T3CODE_CLERK_JWT_TEMPLATE",
-  "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
-  "T3CODE_RELAY_URL",
-] as const;
-
-export type RelayBuildFlavor = "personal" | "public";
 export type RelayBuildTarget = "desktop" | "ios";
-/** `hub` = our relay, `t3-connect` = T3's relay, `none` = cloud config stripped (iOS only). */
-export type RelayBuildMode = "hub" | "t3-connect" | "none";
+export type RelayBuildMode = "hub";
 
 const RELAY_BUILD_ENTRIES = {
-  "personal-desktop": { flavor: "personal", target: "desktop" },
-  "public-desktop": { flavor: "public", target: "desktop" },
-  "personal-ios": { flavor: "personal", target: "ios" },
-} as const satisfies Record<
-  string,
-  { readonly flavor: RelayBuildFlavor; readonly target: RelayBuildTarget }
->;
+  desktop: { target: "desktop" },
+  ios: { target: "ios" },
+} as const satisfies Record<string, { readonly target: RelayBuildTarget }>;
 export type RelayBuildEntry = keyof typeof RELAY_BUILD_ENTRIES;
 const isRelayBuildEntry = (value: string): value is RelayBuildEntry =>
   Object.hasOwn(RELAY_BUILD_ENTRIES, value);
@@ -118,7 +95,7 @@ export const HUB_TELEMETRY_ENV_MAP = {
   HUB_TELEMETRY_HOST: "T3CODE_TELEMETRY_HOST",
 } as const;
 
-/** Our analytics destination for a personal desktop build: both HUB_TELEMETRY_* or neither. */
+/** Our analytics destination for a desktop/CLI build: both HUB_TELEMETRY_* or neither. */
 function resolveHubTelemetry(vars: Env) {
   const key = vars.HUB_TELEMETRY_KEY?.trim() || undefined;
   const host = vars.HUB_TELEMETRY_HOST?.trim() || undefined;
@@ -155,173 +132,106 @@ function resolveHubTelemetry(vars: Env) {
 }
 
 export function resolveRelayBuildConfig(input: {
-  readonly flavor: RelayBuildFlavor;
   readonly target: RelayBuildTarget;
   /** Repository variables as the workflow passes them. */
   readonly vars: Env;
-  /** Parsed .env.example: T3 Connect's public identifiers. */
+  /** Parsed .env.example: our non-secret relay/Clerk/hosted-app defaults. */
   readonly envExample: Env;
 }): RelayBuildConfig {
   const notices: Array<string> = [];
   const warnings: Array<string> = [];
   const errors: Array<string> = [];
   const value = (env: Env, key: string) => env[key]?.trim() || undefined;
-  const t3RelayUrls = [input.envExample.T3CODE_RELAY_URL];
-  const t3ClerkKeys = [input.envExample.T3CODE_CLERK_PUBLISHABLE_KEY];
-  const t3OAuthClients = [
-    OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
-    value(input.envExample, "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"),
-  ];
 
-  // Only the personal desktop server reports analytics; the public flavor forces DO_NOT_TRACK.
   const telemetry =
-    input.flavor === "personal" && input.target === "desktop"
+    input.target === "desktop"
       ? resolveHubTelemetry(input.vars)
       : { env: {}, notices: [], errors: [] };
   notices.push(...telemetry.notices);
   errors.push(...telemetry.errors);
 
-  const finish = (mode: RelayBuildMode, relayEnv: Record<string, string>): RelayBuildConfig => {
+  const finish = (relayEnv: Record<string, string>): RelayBuildConfig => {
     const env = { ...relayEnv, ...telemetry.env };
     for (const [key, val] of Object.entries(env)) {
       if (!isSingleLine(val)) errors.push(`${key} must be a single line.`);
     }
-    return { mode, env: errors.length > 0 ? {} : env, notices, warnings, errors };
+    return { mode: "hub", env: errors.length > 0 ? {} : env, notices, warnings, errors };
   };
 
-  if (input.target === "ios" && input.flavor !== "personal") {
-    errors.push("iOS builds are personal-flavor only.");
-    return finish("none", {});
+  const entries = Object.entries(HUB_RELAY_ENV_MAP) as ReadonlyArray<
+    readonly [
+      keyof typeof HUB_RELAY_ENV_MAP,
+      (typeof HUB_RELAY_ENV_MAP)[keyof typeof HUB_RELAY_ENV_MAP],
+    ]
+  >;
+  const missingVars = entries
+    .filter(([hubKey]) => !value(input.vars, hubKey))
+    .map(([hubKey]) => hubKey);
+
+  if (missingVars.length > 0 && missingVars.length < entries.length) {
+    errors.push(
+      `HUB_* relay variables are partly set; missing ${missingVars.join(", ")}. Set all of them or none, so a build never mixes endpoints from two deployments.`,
+    );
+    return finish({});
   }
 
-  const publicRelay = value(input.vars, "PUBLIC_RELAY") ?? "t3-connect";
-  if (publicRelay !== "t3-connect" && publicRelay !== "hub") {
-    errors.push(`PUBLIC_RELAY must be "t3-connect" or "hub" (got "${publicRelay}").`);
-    return finish("none", {});
-  }
+  const fromVars = missingVars.length === 0;
+  const label = (hubKey: keyof typeof HUB_RELAY_ENV_MAP) =>
+    fromVars ? hubKey : `.env.example's ${HUB_RELAY_ENV_MAP[hubKey]}`;
 
-  const t3Connect = (): RelayBuildConfig => {
-    const env: Record<string, string> = {};
-    for (const key of T3_CONNECT_EXAMPLE_KEYS) {
-      const example = value(input.envExample, key);
-      if (example) env[key] = example;
-      else errors.push(`.env.example has no ${key}, so the T3 Connect config is incomplete.`);
-    }
-    const exampleRelay = env.T3CODE_RELAY_URL;
-    if (exampleRelay !== undefined && isSingleLine(exampleRelay)) {
-      const origin = normalizeSecureRelayUrl(exampleRelay);
-      if (!isT3RelayUrl(exampleRelay)) {
-        errors.push(
-          `.env.example's T3CODE_RELAY_URL (${exampleRelay}) is not T3's relay, so it cannot be the T3 Connect config.`,
-        );
-      } else if (origin === null) {
-        errors.push(
-          `.env.example's T3CODE_RELAY_URL (${exampleRelay}) is not an https origin, so the clients would discard it.`,
-        );
-      } else {
-        env.T3CODE_RELAY_URL = origin;
-      }
-    }
-    let clerkKey = value(input.vars, "CLERK_PUBLISHABLE_KEY");
-    let clerkSource = "CLERK_PUBLISHABLE_KEY";
-    if (!clerkKey && input.flavor === "public") {
-      errors.push(
-        "The public build needs the CLERK_PUBLISHABLE_KEY repository variable (Settings > Secrets and variables > Actions > Variables).",
-      );
-    } else if (!clerkKey) {
-      clerkKey = value(input.envExample, "T3CODE_CLERK_PUBLISHABLE_KEY");
-      clerkSource = ".env.example's T3CODE_CLERK_PUBLISHABLE_KEY";
-      if (clerkKey) {
-        warnings.push(
-          "CLERK_PUBLISHABLE_KEY is unset, so the personal build uses .env.example's key.",
-        );
-      } else {
-        errors.push("Neither CLERK_PUBLISHABLE_KEY nor .env.example provides a Clerk key.");
-      }
-    }
-    if (clerkKey) {
-      env.T3CODE_CLERK_PUBLISHABLE_KEY = clerkKey;
-      if (isSingleLine(clerkKey) && !isT3ClerkPublishableKey(clerkKey, t3ClerkKeys)) {
-        errors.push(
-          `${clerkSource} is not T3's Clerk instance (it encodes ${clerkPublishableKeyHost(clerkKey) ?? "no Frontend API"}), and T3's relay only accepts T3's Clerk sessions. To move this build to our relay, set PUBLIC_RELAY=hub instead.`,
-        );
-      }
-    }
-    env.T3CODE_HOSTED_APP_URL = OFFICIAL_T3_HOSTED_APP_URL;
-    return finish("t3-connect", env);
-  };
-
-  const hub = (): RelayBuildConfig => {
-    const env: Record<string, string> = {};
-    for (const [hubKey, buildKey] of Object.entries(HUB_RELAY_ENV_MAP)) {
+  const env: Record<string, string> = {};
+  if (fromVars) {
+    for (const [hubKey, buildKey] of entries) {
       const raw = value(input.vars, hubKey);
       if (raw) env[buildKey] = raw;
     }
-
-    const relayUrl = env.T3CODE_RELAY_URL;
-    if (relayUrl !== undefined && isSingleLine(relayUrl)) {
-      const relay = validateSelfHostedRelayUrl(relayUrl, t3RelayUrls);
-      if (relay.ok) env.T3CODE_RELAY_URL = relay.origin;
-      else errors.push(`HUB_RELAY_URL: ${relay.error}`);
+  } else {
+    const missingDefaults: Array<string> = [];
+    for (const [, buildKey] of entries) {
+      const raw = value(input.envExample, buildKey);
+      if (raw) env[buildKey] = raw;
+      else missingDefaults.push(buildKey);
     }
-    const clerkKey = env.T3CODE_CLERK_PUBLISHABLE_KEY;
-    if (clerkKey !== undefined && isSingleLine(clerkKey)) {
-      const clerk = validateSelfHostedClerkKey(clerkKey, t3ClerkKeys);
-      if (!clerk.ok) errors.push(`HUB_CLERK_PUBLISHABLE_KEY ${clerk.error}`);
-    }
-    const hostedAppUrl = env.T3CODE_HOSTED_APP_URL;
-    if (hostedAppUrl !== undefined && isSingleLine(hostedAppUrl)) {
-      const hostedApp = validateHubHostedAppUrl(hostedAppUrl);
-      if (hostedApp.ok) env.T3CODE_HOSTED_APP_URL = hostedApp.origin;
-      else errors.push(`HUB_HOSTED_APP_URL ${hostedApp.error}`);
-    }
-    const clientId = env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID;
-    if (clientId !== undefined && t3OAuthClients.includes(clientId)) {
+    if (missingDefaults.length > 0) {
       errors.push(
-        "HUB_CLERK_CLI_OAUTH_CLIENT_ID is T3's OAuth client. Use our Clerk application's client ID.",
+        `HUB_* relay variables are unset and .env.example is missing ${missingDefaults.join(", ")}.`,
       );
+      return finish({});
     }
-
-    if (errors.length === 0) {
-      notices.push(
-        `This ${input.flavor} ${input.target} build uses our relay at ${env.T3CODE_RELAY_URL}.`,
-      );
-    }
-    return finish("hub", env);
-  };
-
-  const hubKeys = Object.keys(HUB_RELAY_ENV_MAP);
-  const missing = hubKeys.filter((key) => !value(input.vars, key));
-
-  if (input.flavor === "public") {
-    if (publicRelay === "t3-connect") return t3Connect();
-    if (missing.length > 0) {
-      errors.push(`PUBLIC_RELAY=hub needs every HUB_* variable; missing ${missing.join(", ")}.`);
-      return finish("hub", {});
-    }
-    return hub();
   }
 
-  if (missing.length === hubKeys.length) {
-    if (input.target === "ios") {
-      notices.push(
-        "HUB_* relay variables are unset, so this personal iOS build strips cloud config (Tailscale-direct pairing, no push or Live Activities).",
-      );
-      return finish("none", {});
-    }
-    notices.push(
-      "HUB_* relay variables are unset, so this personal desktop build stays on T3 Connect.",
-    );
-    return t3Connect();
+  const relayUrl = env.T3CODE_RELAY_URL;
+  if (relayUrl !== undefined && isSingleLine(relayUrl)) {
+    const relay = validateSelfHostedRelayUrl(relayUrl);
+    if (relay.ok) env.T3CODE_RELAY_URL = relay.origin;
+    else errors.push(`${label("HUB_RELAY_URL")}: ${relay.error}`);
   }
-
-  if (missing.length > 0) {
+  const clerkKey = env.T3CODE_CLERK_PUBLISHABLE_KEY;
+  if (clerkKey !== undefined && isSingleLine(clerkKey)) {
+    const clerk = validateSelfHostedClerkKey(clerkKey);
+    if (!clerk.ok) errors.push(`${label("HUB_CLERK_PUBLISHABLE_KEY")} ${clerk.error}`);
+  }
+  const hostedAppUrl = env.T3CODE_HOSTED_APP_URL;
+  if (hostedAppUrl !== undefined && isSingleLine(hostedAppUrl)) {
+    const hostedApp = validateHubHostedAppUrl(hostedAppUrl);
+    if (hostedApp.ok) env.T3CODE_HOSTED_APP_URL = hostedApp.origin;
+    else errors.push(`${label("HUB_HOSTED_APP_URL")} ${hostedApp.error}`);
+  }
+  const clientId = env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID;
+  if (clientId !== undefined && clientId === OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID) {
     errors.push(
-      `HUB_* relay variables are partly set; missing ${missing.join(", ")}. Set all of them or none, so a build never mixes our relay, Clerk or hosted app with T3's.`,
+      `${label("HUB_CLERK_CLI_OAUTH_CLIENT_ID")} is T3's OAuth client. Use our Clerk application's client ID.`,
     );
-    return finish("hub", {});
   }
-  return hub();
+
+  if (errors.length === 0) {
+    notices.push(
+      fromVars
+        ? `This ${input.target} build uses our relay at ${env.T3CODE_RELAY_URL}.`
+        : `HUB_* relay variables are unset; this ${input.target} build uses .env.example defaults (${env.T3CODE_RELAY_URL}).`,
+    );
+  }
+  return finish(env);
 }
 
 /** The only writer of $GITHUB_ENV here: one `KEY=value` line per entry, or it throws. */
@@ -340,7 +250,7 @@ const ALLOWED_BUILD_ENV: ReadonlySet<string> = new Set([
   "T3CODE_HOSTED_APP_URL",
   ...Object.values(HUB_TELEMETRY_ENV_MAP),
 ]);
-const MODES: ReadonlySet<string> = new Set<RelayBuildMode>(["hub", "t3-connect", "none"]);
+const MODES: ReadonlySet<string> = new Set<RelayBuildMode>(["hub"]);
 
 /** Reads one entry back from the Plan job's pinned JSON, refusing anything resolve never writes. */
 export function readPinnedEntry(

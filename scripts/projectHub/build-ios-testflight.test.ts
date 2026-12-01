@@ -24,9 +24,9 @@ import {
   formatExportOptionsPlist,
   formatOverlaySummary,
   formatPersonalEasSubmitConfig,
+  brandOverlayProblem,
   parseBuildIosTestFlightArgs,
   parseEasBuildIdFromJson,
-  personalOverlayProblem,
   planIosTestFlightCommands,
   keepCloudConfigProblems,
   pushEntitlementProblems,
@@ -43,14 +43,13 @@ import {
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
 
 it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
-  it("builds an app only from a tree with the personal brand overlay", () => {
+  it("builds an app only from a tree with the brand overlay", () => {
     for (const mode of ["xcodebuild", "eas-local", "eas-cloud"] as const) {
-      assert.match(personalOverlayProblem(mode, undefined) ?? "", /--flavor personal/);
-      assert.match(personalOverlayProblem(mode, "public") ?? "", /carries "public"/);
-      assert.equal(personalOverlayProblem(mode, "personal"), null);
+      assert.match(brandOverlayProblem(mode, false) ?? "", /brand-overlay\.ts apply/);
+      assert.equal(brandOverlayProblem(mode, true), null);
     }
     // Prebuild writes the native project and builds no app.
-    assert.equal(personalOverlayProblem("prebuild-only", undefined), null);
+    assert.equal(brandOverlayProblem("prebuild-only", false), null);
   });
 
   it.effect("parses flags strictly and rejects unknown or malformed arguments", () =>

@@ -7,9 +7,10 @@ name: Hub Web Deploy
 # Cloudflare token lives in the web-prod environment, whose deployment-branch policy (trunk only,
 # no tags) keeps it from other refs; the first step refuses to run without it.
 #
-# The web bundle is the personal-flavor web client pointed at our relay and Clerk, built from the
-# same HUB_* repository variables (and the same checks) as hub-release.yml. It never sets
-# VITE_HTTP_URL or VITE_WS_URL: the hosted app picks its backend at pairing time.
+# The web bundle is the branded web client pointed at our relay and Clerk, built from the
+# same HUB_* repository variables (falling back to .env.example defaults) and checks as
+# hub-release.yml. It never sets VITE_HTTP_URL or VITE_WS_URL: the hosted app picks its backend
+# at pairing time.
 
 on:
   workflow_dispatch:
@@ -94,10 +95,10 @@ jobs:
       - name: Apply brand overlay
         run: |
           set -euo pipefail
-          node scripts/projectHub/brand-overlay.ts apply --flavor personal --worktree . --in-place
+          node scripts/projectHub/brand-overlay.ts apply --worktree . --in-place
           node scripts/projectHub/brand-overlay.ts verify --worktree . --skip-typecheck
 
-      # Same validation as hub-release's personal desktop entry; the hosted app must be on our relay.
+      # Same validation as hub-release's desktop entry; the hosted app must be on our relay.
       - name: Resolve relay config
         env:
           HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
@@ -108,11 +109,11 @@ jobs:
         run: |
           set -euo pipefail
           resolved="$RUNNER_TEMP/relay-config.out"
-          node scripts/projectHub/relay-build-config.ts resolve --entries personal-desktop --github-output "$resolved"
+          node scripts/projectHub/relay-build-config.ts resolve --entries desktop --github-output "$resolved"
           RELAY_CONFIG="$(sed -n 's/^config=//p' "$resolved")" \
-            node scripts/projectHub/relay-build-config.ts apply --entry personal-desktop --github-env "$GITHUB_ENV"
+            node scripts/projectHub/relay-build-config.ts apply --entry desktop --github-env "$GITHUB_ENV"
           if ! grep -qx 'HUB_RELAY_MODE=hub' "$GITHUB_ENV"; then
-            echo "::error::The hosted app needs every HUB_* repository variable, so it runs on our relay and Clerk."
+            echo "::error::The hosted app must resolve in hub mode on our relay and Clerk."
             exit 1
           fi
 
