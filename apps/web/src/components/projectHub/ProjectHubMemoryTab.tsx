@@ -442,14 +442,21 @@ export function ProjectHubMemoryTab({
   };
 
   const handleCancelEdit = () => {
-    setPromotedConflictFile(null);
     if (isNewFileMode) {
+      setPromotedConflictFile(null);
       setNewFileMode(false);
       setIsEditing(false);
       setLoadingFile(sortedFiles.length > 0);
       selectPath(sortedFiles[0]?.relPath ?? null);
       return;
     }
+    if (promotedConflictFile !== null) {
+      setIsEditing(false);
+      applyCommittedFile(promotedConflictFile);
+      setReasonDraft("");
+      return;
+    }
+    setPromotedConflictFile(null);
     setIsEditing(false);
     if (loadedFile !== null) {
       setContentDraft(loadedFile.content);

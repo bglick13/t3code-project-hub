@@ -7841,6 +7841,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             request: Effect.Effect<AcpAdapterV2UserInputRequest>,
             transportRequestId: string,
           ) {
+            const currentTurn = yield* Ref.get(activeTurn);
+            const effectivePolicy = currentTurn?.input.runtimePolicy ?? latestRuntimePolicy;
+            if (effectivePolicy.approvalPolicy === "never") {
+              return { answers: null, acknowledgeNativeResponse: Effect.void };
+            }
             if (!(yield* awaitRequestTurn(generation))) {
               return { answers: null, acknowledgeNativeResponse: Effect.void };
             }
@@ -9513,7 +9518,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 option.id === id &&
                 (option.category === "mode" || option.category === "collaboration_mode"),
             );
+          const hasExplicitRuntimePolicy =
+            runtimePolicy.sandboxPolicy !== undefined || runtimePolicy.approvalPolicy !== undefined;
           const withinCeiling = (selection: { readonly id: string; readonly value: unknown }) => {
+            if (hasExplicitRuntimePolicy && isModeChoice(selection.id)) {
+              return false;
+            }
             if (ceiling === undefined || ceiling === "full-access" || !isModeChoice(selection.id)) {
               return true;
             }
@@ -9601,7 +9611,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* runtime.setConfigOption(selection.id, selection.value);
           }
           const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
-          const modeLocked = flavor.lockSessionModeToPolicy && policyMode !== undefined;
+          const modeLocked =
+            (flavor.lockSessionModeToPolicy || hasExplicitRuntimePolicy) &&
+            policyMode !== undefined;
           if (policyMode !== undefined) {
             yield* runtime.setMode(policyMode);
           }

@@ -1089,6 +1089,43 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     // Clicking "Load latest" explicitly adopts the server's r3 promoted content.
     await userEvent.click(page.getByRole("button", { name: "Load latest", exact: true }));
     await expect.element(page.getByText("Promoted from server")).toBeVisible();
+
+    // Clicking "Cancel" when an in-flight promotion committed also adopts the new r4 revision.
+    let resolvePromoteCancel!: (value: {
+      readonly _tag: "Success";
+      readonly value: {
+        readonly habit: ProjectProvisionalHabit;
+        readonly instructionsFile: ProjectMemoryFile;
+      };
+    }) => void;
+    mockState.promoteHabit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePromoteCancel = resolve;
+        }),
+    );
+    await userEvent.click(region.getByRole("button", { name: "Promote to Law" }).first());
+    await userEvent.click(page.getByRole("button", { name: "Edit", exact: true }));
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Memory file content" }),
+      "# Project Instructions\n\n- Draft to discard on cancel",
+    );
+    resolvePromoteCancel({
+      _tag: "Success",
+      value: {
+        habit: { ...habits[1]!, status: "promoted", staleReason: null },
+        instructionsFile: memoryFile(
+          "INSTRUCTIONS.md",
+          "# Project Instructions\n\n## Promoted Laws\n- Adopted on cancel r4\n",
+          4,
+        ),
+      },
+    });
+    await expect
+      .element(page.getByText(/INSTRUCTIONS\.md updated to r4 while you were editing/))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    await expect.element(page.getByText("Adopted on cancel r4")).toBeVisible();
   }
 
   // 3. Read-only users (permissionAtom false) do not see mutation buttons.
