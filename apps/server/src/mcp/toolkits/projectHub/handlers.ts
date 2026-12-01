@@ -1366,9 +1366,25 @@ const makeHandlers = (
               });
             }
             if (input.action === "dream_inputs") {
-              return yield* hub.dreams
-                .dreamInputs({ projectId, dreamRunId, limit: input.limit })
+              const result = yield* hub.dreams
+                .dreamInputs({
+                  projectId,
+                  dreamRunId,
+                  limit: input.limit,
+                  offset: input.offset,
+                })
                 .pipe(Effect.mapError(mapDomainError));
+              return {
+                inputs: result.inputs,
+                remaining: result.remaining,
+                capReached: result.capReached,
+                page: {
+                  offset: result.offset,
+                  limit: input.limit ?? 10,
+                  totalLines: result.inputs.length,
+                  nextOffset: result.remaining > 0 ? result.nextOffset : null,
+                },
+              };
             }
             return {
               dreamRun: yield* hub.dreams

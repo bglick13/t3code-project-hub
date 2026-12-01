@@ -69,7 +69,7 @@ const DREAM_INPUT_CONTENT_CHARS = 12_000;
 export const DREAM_ARTIFACT_CHUNK_BYTES = 12_000;
 /** Per-artifact UTF-8 byte budget within one dream run; larger artifacts stay uncovered. */
 export const DREAM_ARTIFACT_MAX_BYTES_PER_RUN = 48_000;
-const DREAM_INPUT_PAGE_MAX_BYTES = 48_000;
+export const DREAM_INPUT_PAGE_MAX_BYTES = 48_000;
 const DREAM_WALL_CLOCK_MS = 30 * 60_000;
 const UNLAUNCHED_RUN_GRACE_MS = 5 * 60_000;
 const MAX_PROPOSED_TASKS_PER_RUN = 3;
@@ -108,6 +108,8 @@ export interface ProjectDreamInputsPage {
   readonly inputs: ReadonlyArray<ProjectDreamInputItem>;
   readonly remaining: number;
   readonly capReached: boolean;
+  readonly offset: number;
+  readonly nextOffset: number;
 }
 
 /** Starts and watches the worker thread a dream runs in; tests swap in a scripted worker. */
@@ -1084,11 +1086,12 @@ export class ProjectDreamService extends Context.Service<
     ) => Effect.Effect<string | null, ProjectHubStorageError>;
     /** Whether a thread was ever started as a dream worker. */
     readonly isDreamThread: (threadId: ThreadId) => Effect.Effect<boolean, ProjectHubStorageError>;
-    /** Serves the next unread inputs and records them as covered. */
+    /** Serves the next unread inputs and records them as covered once acknowledged. */
     readonly dreamInputs: (input: {
       readonly projectId: ProjectId;
       readonly dreamRunId: string;
       readonly limit?: number | undefined;
+      readonly offset?: number | undefined;
     }) => Effect.Effect<ProjectDreamInputsPage, ProjectHubDomainError>;
     /** Closes a run its worker finished; refuses (twice) while MEMORY.md is over budget. */
     readonly finishDream: (input: {
@@ -1392,9 +1395,21 @@ const make = Effect.gen(function* () {
     readonly nextByteOffset: number;
     readonly chunkIndex: number;
   }
+  interface DreamRunPendingPage {
+    readonly offset: number;
+    readonly nextOffset: number;
+    readonly response: ProjectDreamInputsPage;
+    readonly coveredItems: ReadonlyArray<
+      Pick<CandidateInput, "id" | "version"> & { readonly kind: string }
+    >;
+    readonly nextSkippedKeys: ReadonlySet<string>;
+    readonly nextArtifactCursors: ReadonlyMap<string, DreamRunArtifactCursor>;
+  }
   interface DreamRunInputState {
     readonly skippedKeys: Set<string>;
     readonly artifactCursors: Map<string, DreamRunArtifactCursor>;
+    nextOffset: number;
+    pendingPage: DreamRunPendingPage | null;
   }
   const runInputStates = new Map<string, DreamRunInputState>();
   const getRunInputState = (dreamRunId: string): DreamRunInputState => {
@@ -1403,6 +1418,8 @@ const make = Effect.gen(function* () {
     const created: DreamRunInputState = {
       skippedKeys: new Set(),
       artifactCursors: new Map(),
+      nextOffset: 0,
+      pendingPage: null,
     };
     runInputStates.set(dreamRunId, created);
     return created;
@@ -1498,6 +1515,51 @@ const make = Effect.gen(function* () {
     return candidates.filter((c) => covered.get(coverageKey(c.kind, c.id)) !== c.version);
   });
 
+  const insertCoverageRowsInTx = Effect.fn("ProjectDreamService.insertCoverageRowsInTx")(function* (
+    projectId: ProjectId,
+    dreamRunId: string | null,
+    items: ReadonlyArray<Pick<CandidateInput, "id" | "version"> & { readonly kind: string }>,
+    coveredAt: string,
+  ) {
+    if (dreamRunId !== null) {
+      const runRows = yield* db.sql<{ readonly status: string }>`
+          SELECT status FROM hub_dream_runs
+          WHERE project_id = ${projectId} AND id = ${dreamRunId}
+          LIMIT 1
+        `;
+      const status = runRows[0]?.status ?? null;
+      if (status !== "running") {
+        return { recorded: false as const, status: status ?? "missing" };
+      }
+    }
+    for (const item of items) {
+      if (dreamRunId === null) {
+        yield* db.sql`
+            INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
+            VALUES (${projectId}, ${item.kind}, ${item.id}, ${item.version}, ${dreamRunId}, ${coveredAt})
+            ON CONFLICT(project_id, kind, item_id) DO UPDATE SET
+              version = excluded.version,
+              dream_run_id = excluded.dream_run_id,
+              covered_at = excluded.covered_at
+          `;
+      } else {
+        yield* db.sql`
+            INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
+            SELECT ${projectId}, ${item.kind}, ${item.id}, ${item.version}, ${dreamRunId}, ${coveredAt}
+            WHERE EXISTS (
+              SELECT 1 FROM hub_dream_runs
+              WHERE project_id = ${projectId} AND id = ${dreamRunId} AND status = 'running'
+            )
+            ON CONFLICT(project_id, kind, item_id) DO UPDATE SET
+              version = excluded.version,
+              dream_run_id = excluded.dream_run_id,
+              covered_at = excluded.covered_at
+          `;
+      }
+    }
+    return { recorded: true as const };
+  });
+
   const recordCoverage = Effect.fn("ProjectDreamService.recordCoverage")(function* (
     projectId: ProjectId,
     dreamRunId: string | null,
@@ -1505,48 +1567,39 @@ const make = Effect.gen(function* () {
   ) {
     const coveredAt = yield* nowIso;
     return yield* db.sql
-      .withTransaction(
-        Effect.gen(function* () {
-          if (dreamRunId !== null) {
-            const runRows = yield* db.sql<{ readonly status: string }>`
-              SELECT status FROM hub_dream_runs
-              WHERE project_id = ${projectId} AND id = ${dreamRunId}
-              LIMIT 1
-            `;
-            const status = runRows[0]?.status ?? null;
-            if (status !== "running") {
-              return { recorded: false as const, status: status ?? "missing" };
-            }
-          }
-          for (const item of items) {
-            if (dreamRunId === null) {
-              yield* db.sql`
-                INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
-                VALUES (${projectId}, ${item.kind}, ${item.id}, ${item.version}, ${dreamRunId}, ${coveredAt})
-                ON CONFLICT(project_id, kind, item_id) DO UPDATE SET
-                  version = excluded.version,
-                  dream_run_id = excluded.dream_run_id,
-                  covered_at = excluded.covered_at
-              `;
-            } else {
-              yield* db.sql`
-                INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
-                SELECT ${projectId}, ${item.kind}, ${item.id}, ${item.version}, ${dreamRunId}, ${coveredAt}
-                WHERE EXISTS (
-                  SELECT 1 FROM hub_dream_runs
-                  WHERE project_id = ${projectId} AND id = ${dreamRunId} AND status = 'running'
-                )
-                ON CONFLICT(project_id, kind, item_id) DO UPDATE SET
-                  version = excluded.version,
-                  dream_run_id = excluded.dream_run_id,
-                  covered_at = excluded.covered_at
-              `;
-            }
-          }
-          return { recorded: true as const };
-        }),
-      )
+      .withTransaction(insertCoverageRowsInTx(projectId, dreamRunId, items, coveredAt))
       .pipe(Effect.mapError(storageError("dream.coverage.write")));
+  });
+
+  const acknowledgePendingPage = Effect.fn("ProjectDreamService.acknowledgePendingPage")(function* (
+    projectId: ProjectId,
+    dreamRunId: string,
+  ) {
+    const runState = runInputStates.get(dreamRunId);
+    const pending = runState?.pendingPage ?? null;
+    if (runState === undefined || pending === null) {
+      return;
+    }
+    if (pending.coveredItems.length > 0) {
+      const committed = yield* recordCoverage(projectId, dreamRunId, pending.coveredItems);
+      if (!committed.recorded) {
+        runInputStates.delete(dreamRunId);
+        return yield* new ProjectHubValidationError({
+          field: "dreamRunId",
+          reason: `this dream run is ${committed.status}; call dream_finish`,
+        });
+      }
+    }
+    runState.skippedKeys.clear();
+    for (const key of pending.nextSkippedKeys) {
+      runState.skippedKeys.add(key);
+    }
+    runState.artifactCursors.clear();
+    for (const [id, cursor] of pending.nextArtifactCursors) {
+      runState.artifactCursors.set(id, cursor);
+    }
+    runState.nextOffset = pending.nextOffset;
+    runState.pendingPage = null;
   });
 
   const sliceUtf8ByByteRange = (
@@ -1583,13 +1636,32 @@ const make = Effect.gen(function* () {
         reason: `this dream run is ${row.status}; call dream_finish`,
       });
     }
+    const runState = getRunInputState(input.dreamRunId);
+    if (runState.pendingPage !== null) {
+      if (input.offset !== undefined && input.offset === runState.pendingPage.offset) {
+        // Replay the unacknowledged page without advancing cursors or recording coverage.
+        return runState.pendingPage.response;
+      }
+      if (input.offset !== undefined && input.offset !== runState.pendingPage.nextOffset) {
+        return yield* new ProjectHubValidationError({
+          field: "offset",
+          reason: `expected offset ${runState.pendingPage.offset} to replay the current page or ${runState.pendingPage.nextOffset} for the next page`,
+        });
+      }
+      yield* acknowledgePendingPage(input.projectId, input.dreamRunId);
+    } else if (input.offset !== undefined && input.offset !== runState.nextOffset) {
+      return yield* new ProjectHubValidationError({
+        field: "offset",
+        reason: `expected offset ${runState.nextOffset}`,
+      });
+    }
+
     const servedRows = yield* db.sql<{ readonly count: number }>`
       SELECT COUNT(*) AS count FROM hub_dream_coverage
       WHERE project_id = ${input.projectId} AND dream_run_id = ${input.dreamRunId}
     `.pipe(Effect.mapError(storageError("dream.coverage.count")));
     const served = Number(servedRows[0]?.count ?? 0);
     const uncovered = yield* uncoveredInputs(input.projectId);
-    const runState = getRunInputState(input.dreamRunId);
     const eligible = uncovered.filter(
       (item) => !runState.skippedKeys.has(coverageKey(item.kind, item.id)),
     );
@@ -1606,12 +1678,15 @@ const make = Effect.gen(function* () {
     const inputs: Array<ProjectDreamInputItem> = [];
     const coveredItems: Array<Pick<CandidateInput, "id" | "version"> & { readonly kind: string }> =
       [];
+    // Stage all cursor/skip transitions locally; runState only advances once the worker
+    // acknowledges this page and its coverage write succeeds.
+    const stagedSkippedKeys = new Set(runState.skippedKeys);
+    const stagedArtifactCursors = new Map(runState.artifactCursors);
     let pageBytes = 0;
     let newlySkipped = 0;
 
     for (const item of eligible) {
       if (inputs.length >= maxItems) break;
-      if (inputs.length > 0 && pageBytes >= DREAM_INPUT_PAGE_MAX_BYTES) break;
 
       if (item.kind === "episodic") {
         const file = yield* memoryService.read(input.projectId, item.id).pipe(
@@ -1625,7 +1700,7 @@ const make = Effect.gen(function* () {
           ),
         );
         if (file === null) {
-          runState.skippedKeys.add(coverageKey(item.kind, item.id));
+          stagedSkippedKeys.add(coverageKey(item.kind, item.id));
           newlySkipped += 1;
           continue;
         }
@@ -1633,17 +1708,19 @@ const make = Effect.gen(function* () {
           file.content.length <= DREAM_INPUT_CONTENT_CHARS
             ? file.content
             : `${file.content.slice(0, DREAM_INPUT_CONTENT_CHARS)}\n...[${file.content.length - DREAM_INPUT_CONTENT_CHARS} more characters: read the rest with project_memory read relPath=${item.id}]`;
+        const itemBytes = Buffer.byteLength(content, "utf8");
+        if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         const version = String(file.revision);
         inputs.push({ ...item, version, content });
         coveredItems.push({ kind: item.kind, id: item.id, version });
-        pageBytes += Buffer.byteLength(content, "utf8");
+        pageBytes += itemBytes;
         continue;
       }
 
       if (item.kind === "task") {
         const task = tasksById.get(item.id);
         if (task === undefined) {
-          runState.skippedKeys.add(coverageKey(item.kind, item.id));
+          stagedSkippedKeys.add(coverageKey(item.kind, item.id));
           newlySkipped += 1;
           continue;
         }
@@ -1657,9 +1734,11 @@ const make = Effect.gen(function* () {
         ]
           .filter((line) => line.length > 0)
           .join("\n");
+        const itemBytes = Buffer.byteLength(content, "utf8");
+        if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         inputs.push({ ...item, content });
         coveredItems.push({ kind: item.kind, id: item.id, version: item.version });
-        pageBytes += Buffer.byteLength(content, "utf8");
+        pageBytes += itemBytes;
         continue;
       }
 
@@ -1674,8 +1753,8 @@ const make = Effect.gen(function* () {
         ),
       );
       if (artifact === null) {
-        runState.skippedKeys.add(coverageKey(item.kind, item.id));
-        runState.artifactCursors.delete(item.id);
+        stagedSkippedKeys.add(coverageKey(item.kind, item.id));
+        stagedArtifactCursors.delete(item.id);
         newlySkipped += 1;
         continue;
       }
@@ -1688,7 +1767,7 @@ const make = Effect.gen(function* () {
       ].join("\n");
       const fullBuf = Buffer.from(fullText, "utf8");
       const totalBytes = fullBuf.byteLength;
-      const prevCursor = runState.artifactCursors.get(item.id);
+      const prevCursor = stagedArtifactCursors.get(item.id);
       const byteOffset =
         prevCursor !== undefined && prevCursor.version === actualVersion
           ? prevCursor.nextByteOffset
@@ -1699,7 +1778,8 @@ const make = Effect.gen(function* () {
           : 0;
 
       if (byteOffset === 0 && totalBytes <= DREAM_ARTIFACT_CHUNK_BYTES) {
-        runState.artifactCursors.delete(item.id);
+        if (inputs.length > 0 && pageBytes + totalBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
+        stagedArtifactCursors.delete(item.id);
         inputs.push({ ...item, version: actualVersion, content: fullText });
         coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
         pageBytes += totalBytes;
@@ -1718,79 +1798,74 @@ const make = Effect.gen(function* () {
 
       if (isComplete) {
         const content = `${header}${slice}`;
-        runState.artifactCursors.delete(item.id);
+        const itemBytes = Buffer.byteLength(content, "utf8");
+        if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
+        stagedArtifactCursors.delete(item.id);
         inputs.push({ ...item, version: actualVersion, content });
         coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
-        pageBytes += Buffer.byteLength(content, "utf8");
+        pageBytes += itemBytes;
       } else if (hitBudget) {
         const content = `${header}${slice}\n...[artifact clipped at ${DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream budget (${totalBytes - endByte} bytes unread); left uncovered for future dreams]`;
-        runState.artifactCursors.delete(item.id);
-        runState.skippedKeys.add(coverageKey(item.kind, item.id));
+        const itemBytes = Buffer.byteLength(content, "utf8");
+        if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
+        stagedArtifactCursors.delete(item.id);
+        stagedSkippedKeys.add(coverageKey(item.kind, item.id));
         newlySkipped += 1;
         inputs.push({ ...item, version: actualVersion, content });
-        pageBytes += Buffer.byteLength(content, "utf8");
+        pageBytes += itemBytes;
       } else {
         const content = `${header}${slice}\n...[artifact part ${chunkIndex + 1}: ${totalBytes - endByte} more bytes; call project_memory dream_inputs again for the next page]`;
-        runState.artifactCursors.set(item.id, {
+        const itemBytes = Buffer.byteLength(content, "utf8");
+        if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
+        stagedArtifactCursors.set(item.id, {
           version: actualVersion,
           nextByteOffset: endByte,
           chunkIndex: chunkIndex + 1,
         });
         inputs.push({ ...item, version: actualVersion, content });
-        pageBytes += Buffer.byteLength(content, "utf8");
+        pageBytes += itemBytes;
       }
     }
 
-    // Coverage is recorded ONLY for items whose full content was delivered, atomically conditioned
-    // on the dream run still being running.
-    if (coveredItems.length > 0) {
-      const committed = yield* recordCoverage(input.projectId, input.dreamRunId, coveredItems);
-      if (!committed.recorded) {
-        runInputStates.delete(input.dreamRunId);
-        return yield* new ProjectHubValidationError({
-          field: "dreamRunId",
-          reason: `this dream run is ${committed.status}; call dream_finish`,
-        });
-      }
-    } else {
-      const current = yield* loadRunRow(input.projectId, input.dreamRunId);
-      if (current.status !== "running") {
-        runInputStates.delete(input.dreamRunId);
-        return yield* new ProjectHubValidationError({
-          field: "dreamRunId",
-          reason: `this dream run is ${current.status}; call dream_finish`,
-        });
-      }
+    const current = yield* loadRunRow(input.projectId, input.dreamRunId);
+    if (current.status !== "running") {
+      runInputStates.delete(input.dreamRunId);
+      return yield* new ProjectHubValidationError({
+        field: "dreamRunId",
+        reason: `this dream run is ${current.status}; call dream_finish`,
+      });
     }
     const remaining = Math.max(0, eligible.length - coveredItems.length - newlySkipped);
-    return {
+    const pageOffset = runState.nextOffset;
+    const nextOffset = pageOffset + 1;
+    const response: ProjectDreamInputsPage = {
       inputs,
       remaining,
       capReached: remaining > 0 && served + coveredItems.length >= DREAM_MAX_INPUTS_PER_RUN,
+      offset: pageOffset,
+      nextOffset,
     };
+    runState.pendingPage = {
+      offset: pageOffset,
+      nextOffset,
+      response,
+      coveredItems,
+      nextSkippedKeys: stagedSkippedKeys,
+      nextArtifactCursors: stagedArtifactCursors,
+    };
+    return response;
   });
 
   const createProposedTasks = Effect.fn("ProjectDreamService.createProposedTasks")(function* (
     projectId: ProjectId,
-    dreamRunId: string,
     candidates: ReadonlyArray<ProjectDreamProposedTask>,
   ) {
     const created: Array<ProjectBoardTask> = [];
     if (candidates.length === 0) return created;
     // Fail closed: without the board's current tasks, dedupe can't be checked.
-    const existing = yield* boardService.listTasks(projectId).pipe(
-      Effect.asSome,
-      Effect.catch((error) =>
-        Effect.logWarning("ProjectDreamService skipped proposed tasks: board lookup failed", {
-          projectId,
-          dreamRunId,
-          error: error.message,
-        }).pipe(Effect.as(Option.none<ReadonlyArray<ProjectBoardTask>>())),
-      ),
-    );
-    if (Option.isNone(existing)) return created;
+    const existing = yield* boardService.listTasks(projectId);
     const blocked = new Set<string>();
-    for (const task of existing.value) {
+    for (const task of existing) {
       const open =
         task.status === "waiting" ||
         task.status === "ready" ||
@@ -1816,34 +1891,22 @@ const make = Effect.gen(function* () {
         ]),
       ).slice(0, 6);
       // Waiting, so no worker claims it and the Coordinator is not woken.
-      const task = yield* boardService
-        .createTask({
-          projectId,
-          title,
-          description: (proposal.description ?? "")
-            .trim()
-            .slice(0, MAX_PROPOSED_TASK_DESCRIPTION_CHARS),
-          priority: DREAM_PROPOSED_TASK_PRIORITY,
-          labels,
-          initialStatus: "waiting",
-        })
-        .pipe(
-          Effect.asSome,
-          Effect.catch((error) =>
-            Effect.logWarning("ProjectDreamService skipped a proposed task", {
-              projectId,
-              dreamRunId,
-              title,
-              error: error.message,
-            }).pipe(Effect.as(Option.none<ProjectBoardTask>())),
-          ),
-        );
-      if (Option.isSome(task)) created.push(task.value);
+      const task = yield* boardService.createTask({
+        projectId,
+        title,
+        description: (proposal.description ?? "")
+          .trim()
+          .slice(0, MAX_PROPOSED_TASK_DESCRIPTION_CHARS),
+        priority: DREAM_PROPOSED_TASK_PRIORITY,
+        labels,
+        initialStatus: "waiting",
+      });
+      created.push(task);
     }
     return created;
   });
 
-  /** Ends a run: records what it changed, then (unless it failed) proposes tasks and posts the brief. */
+  /** Ends a run: atomically records what it changed and any proposed tasks, then posts the brief. */
   const closeRun = Effect.fn("ProjectDreamService.closeRun")(function* (input: {
     readonly row: DreamRunRow;
     readonly status: "completed" | "partial" | "failed";
@@ -1865,17 +1928,65 @@ const make = Effect.gen(function* () {
     const errorMessage =
       input.errorMessage === undefined ? null : truncateErrorMessage(input.errorMessage);
 
-    // Serialize terminal revision capture and run closure with memory writes so no late dream
-    // write can land after revisions_json is snapshotted, and release coverage atomically with
-    // non-completed status transitions.
-    const { revisions, changedPaths, status, closed } = yield* memoryService.withWriteLock(() =>
+    // Serialize terminal revision capture, pending page coverage commit, proposed task creation,
+    // and run closure with memory writes so no late dream write can land after revisions_json is
+    // snapshotted, and a crash mid-finalization cannot leave status='completed' without proposals.
+    const {
+      revisions,
+      changedPaths,
+      status,
+      closed,
+      created,
+      baseSummary,
+      memoryIndexBytes,
+      codeDrift,
+      staleRequestIds,
+    } = yield* memoryService.withWriteLock(() =>
       Effect.gen(function* () {
         const revisions = yield* collectRunRevisions(projectId, row.id);
         const changedPaths = revisions.map((entry) => entry.relPath);
         const status = input.status === "failed" && revisions.length > 0 ? "partial" : input.status;
-        const closed = yield* db.sql
+        const memoryFiles = yield* readMemoryFiles(projectId).pipe(Effect.orElseSucceed(() => []));
+        const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");
+        const memoryIndexBytes = index === undefined ? 0 : Buffer.byteLength(index.content, "utf8");
+        const codeDrift = yield* detectCodeDriftSafe(projectId, memoryFiles);
+        const staleRequestIds =
+          index === undefined ? [] : ProjectMemoryRequests.staleRequestIds(index.content, today);
+        const proposalCandidates: ReadonlyArray<ProjectDreamProposedTask> =
+          status === "completed"
+            ? [
+                ...(input.proposedTasks ?? []),
+                ...(codeDrift.length > 0 &&
+                !(input.proposedTasks ?? []).some((task) =>
+                  (task.labels ?? []).some((label) => label.trim().toLowerCase() === "code-drift"),
+                )
+                  ? [buildCodeDriftProposedTask(codeDrift)].filter((task) => task !== null)
+                  : []),
+              ]
+            : [];
+        const pendingCoverage =
+          input.status === "completed"
+            ? (runInputStates.get(row.id)?.pendingPage?.coveredItems ?? [])
+            : [];
+
+        const txResult = yield* db.sql
           .withTransaction(
             Effect.gen(function* () {
+              if (pendingCoverage.length > 0) {
+                const cov = yield* insertCoverageRowsInTx(
+                  projectId,
+                  row.id,
+                  pendingCoverage,
+                  completedAt,
+                );
+                if (!cov.recorded) {
+                  return {
+                    closed: false as const,
+                    created: [] as ReadonlyArray<ProjectBoardTask>,
+                    baseSummary: initialSummary,
+                  };
+                }
+              }
               const updated =
                 input.status === "completed"
                   ? yield* db.sql<{ readonly id: string }>`
@@ -1902,21 +2013,61 @@ const make = Effect.gen(function* () {
                       WHERE id = ${row.id} AND status = 'running'
                       RETURNING id
                     `;
-              if (updated.length > 0 && input.status !== "completed") {
+              if (updated.length === 0) {
+                return {
+                  closed: false as const,
+                  created: [] as ReadonlyArray<ProjectBoardTask>,
+                  baseSummary: initialSummary,
+                };
+              }
+              if (input.status !== "completed") {
                 // Coverage stays tentative until dream_finish: release it atomically with closure.
                 yield* db.sql`
                   DELETE FROM hub_dream_coverage
                   WHERE project_id = ${projectId} AND dream_run_id = ${row.id}
                 `;
               }
-              return updated;
+              const created =
+                status === "completed"
+                  ? yield* createProposedTasks(projectId, proposalCandidates)
+                  : [];
+              const baseSummaryParts = [initialSummary].filter((part) => part.length > 0);
+              if (memoryIndexBytes > MEMORY_INDEX_BUDGET_BYTES) {
+                baseSummaryParts.push(
+                  `MEMORY.md is ${memoryIndexBytes} bytes, over its ${MEMORY_INDEX_BUDGET_BYTES}-byte budget.`,
+                );
+              }
+              if (created.length > 0) {
+                baseSummaryParts.push(
+                  `Proposed ${created.length} follow-up task(s) (${created.map((t) => `#${t.seq}`).join(", ")}).`,
+                );
+              }
+              const baseSummary = baseSummaryParts.join(" ");
+              if (baseSummary !== initialSummary) {
+                yield* db.sql`
+                  UPDATE hub_dream_runs SET summary = ${baseSummary} WHERE id = ${row.id}
+                `;
+              }
+              return { closed: true as const, created, baseSummary };
             }),
           )
-          .pipe(Effect.mapError(storageError("dream.close")));
-        return { revisions, changedPaths, status, closed };
+          .pipe(
+            Effect.catchTags({
+              SqlError: (cause) => Effect.fail(storageError("dream.close")(cause)),
+            }),
+          );
+        return {
+          revisions,
+          changedPaths,
+          status,
+          memoryIndexBytes,
+          codeDrift,
+          staleRequestIds,
+          ...txResult,
+        };
       }),
     );
-    if (closed.length === 0) {
+    if (!closed) {
       return yield* new ProjectHubConflictError({
         entity: "ProjectDreamRun",
         id: row.id,
@@ -1925,12 +2076,6 @@ const make = Effect.gen(function* () {
     }
     runInputStates.delete(row.id);
 
-    const memoryFiles = yield* readMemoryFiles(projectId).pipe(Effect.orElseSucceed(() => []));
-    const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");
-    const memoryIndexBytes = index === undefined ? 0 : Buffer.byteLength(index.content, "utf8");
-    const codeDrift = yield* detectCodeDriftSafe(projectId, memoryFiles);
-    const staleRequestIds =
-      index === undefined ? [] : ProjectMemoryRequests.staleRequestIds(index.content, today);
     const remainingInputCount = (yield* uncoveredInputs(projectId).pipe(
       Effect.orElseSucceed(() => []),
     )).length;
@@ -1947,26 +2092,13 @@ const make = Effect.gen(function* () {
     if (status !== "failed") {
       yield* configService.setDreamLastRunAt(projectId, completedAt);
     }
-
-    const created =
-      status === "completed"
-        ? yield* createProposedTasks(projectId, row.id, [
-            ...(input.proposedTasks ?? []),
-            ...(codeDrift.length > 0 &&
-            !(input.proposedTasks ?? []).some((task) =>
-              (task.labels ?? []).some((label) => label.trim().toLowerCase() === "code-drift"),
-            )
-              ? [buildCodeDriftProposedTask(codeDrift)].filter((task) => task !== null)
-              : []),
-          ])
-        : [];
     if (created.length > 0) {
       summaryParts.push(
         `Proposed ${created.length} follow-up task(s) (${created.map((t) => `#${t.seq}`).join(", ")}).`,
       );
     }
     const summary = summaryParts.join(" ");
-    if (summary !== initialSummary) {
+    if (summary !== baseSummary) {
       yield* db.sql`
         UPDATE hub_dream_runs SET summary = ${summary} WHERE id = ${row.id}
       `.pipe(Effect.ignore);

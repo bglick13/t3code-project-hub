@@ -1047,3 +1047,327 @@ it.effect(
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );
+
+it.effect(
+  "dream_inputs preserves artifact cursors across coverage write failures and replays unacknowledged chunked pages",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, memory, dreams, db } = yield* setup();
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+
+      yield* memory.write({
+        projectId,
+        relPath: "episodic/2026-11-28.md",
+        content: "# 2026-11-28\n- Early episodic note paired with chunked artifact.\n",
+        actorKind: "worker",
+      });
+      yield* TestClock.adjust("1 second");
+
+      const chunkSize = ProjectDreamService.DREAM_ARTIFACT_CHUNK_BYTES;
+      const chunk1Marker = "CHUNK_1_UNIQUE_MARKER";
+      const chunk2Marker = "CHUNK_2_UNIQUE_MARKER";
+      const chunk3Marker = "CHUNK_3_FINAL_MARKER";
+      const chunkedBody = [
+        chunk1Marker,
+        "A".repeat(chunkSize),
+        chunk2Marker,
+        "B".repeat(chunkSize),
+        chunk3Marker,
+      ].join("");
+      const published = yield* artifacts.publish({
+        projectId,
+        slug: "chunked-spec",
+        title: "Chunked Spec",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: chunkedBody,
+      });
+
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+
+      // 1. Page 0 delivers both the complete episodic note and chunk 1 of the artifact.
+      const page0 = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id, offset: 0 });
+      expect(page0.offset).toBe(0);
+      expect(page0.nextOffset).toBe(1);
+      expect(page0.inputs.map((item) => item.id)).toEqual([
+        "episodic/2026-11-28.md",
+        published.artifact.id,
+      ]);
+      expect(page0.inputs[1]?.content).toContain(chunk1Marker);
+      expect(page0.inputs[1]?.content).not.toContain(chunk2Marker);
+
+      // Nothing is marked covered before the worker acknowledges page 0.
+      const beforeAckRows = yield* db.sql<{ readonly item_id: string }>`
+        SELECT item_id FROM hub_dream_coverage
+        WHERE project_id = ${projectId} AND dream_run_id = ${run.id}
+      `;
+      expect(beforeAckRows).toEqual([]);
+
+      // 2. Simulated transport drop on page 0: retrying offset 0 replays chunk 1 intact.
+      const replay0 = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id, offset: 0 });
+      expect(replay0.inputs.map((item) => item.id)).toEqual([
+        "episodic/2026-11-28.md",
+        published.artifact.id,
+      ]);
+      expect(replay0.inputs[1]?.content).toContain(chunk1Marker);
+
+      // 3. Simulated coverage DB write failure when advancing to page 1 must NOT advance
+      //    artifactCursors or drop bytes on retry.
+      yield* db.sql`
+        CREATE TRIGGER fail_dream_coverage_insert
+        BEFORE INSERT ON hub_dream_coverage
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated coverage write failure');
+        END
+      `;
+      const failedAdvance = yield* Effect.exit(
+        dreams.dreamInputs({ projectId, dreamRunId: run.id, offset: 1 }),
+      );
+      expect(Exit.isFailure(failedAdvance)).toBe(true);
+      yield* db.sql`DROP TRIGGER fail_dream_coverage_insert`;
+
+      const afterFailedWriteRows = yield* db.sql<{ readonly item_id: string }>`
+        SELECT item_id FROM hub_dream_coverage
+        WHERE project_id = ${projectId} AND dream_run_id = ${run.id}
+      `;
+      expect(afterFailedWriteRows).toEqual([]);
+
+      // Retrying offset 0 still replays page 0 (chunk 1) because cursors were never mutated.
+      const replayAfterDbError = yield* dreams.dreamInputs({
+        projectId,
+        dreamRunId: run.id,
+        offset: 0,
+      });
+      expect(replayAfterDbError.inputs[1]?.content).toContain(chunk1Marker);
+
+      // 4. Advance through chunk 2 and final chunk 3; verify final chunk is not covered until
+      //    acknowledged (and replays cleanly if unacknowledged).
+      const page1 = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id, offset: 1 });
+      expect(page1.inputs).toHaveLength(1);
+      expect(page1.inputs[0]?.content).toContain(chunk2Marker);
+      expect(page1.remaining).toBe(1);
+
+      const page2 = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id, offset: 2 });
+      expect(page2.inputs).toHaveLength(1);
+      expect(page2.inputs[0]?.content).toContain(chunk3Marker);
+      expect(page2.remaining).toBe(0);
+
+      // Final chunk is still unacknowledged: artifact must NOT be marked covered yet.
+      const beforeFinalAck = yield* db.sql<{ readonly item_id: string }>`
+        SELECT item_id FROM hub_dream_coverage
+        WHERE project_id = ${projectId} AND dream_run_id = ${run.id} AND item_id = ${published.artifact.id}
+      `;
+      expect(beforeFinalAck).toEqual([]);
+
+      // Retrying offset 2 replays the final chunk instead of dropping it.
+      const replay2 = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id, offset: 2 });
+      expect(replay2.inputs[0]?.content).toContain(chunk3Marker);
+
+      // dream_finish acknowledges the final chunk atomically with run completion.
+      const finished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run.id,
+        summary: "Read all chunks safely.",
+      });
+      expect(finished.diagnostics?.remainingInputCount).toBe(0);
+      const afterFinish = yield* db.sql<{ readonly item_id: string }>`
+        SELECT item_id FROM hub_dream_coverage
+        WHERE project_id = ${projectId} AND dream_run_id = ${run.id} AND item_id = ${published.artifact.id}
+      `;
+      expect(afterFinish).toHaveLength(1);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "dream_finish persists proposed tasks atomically with run completion and survives crash/retry without duplication",
+  () => {
+    const worker = makeWorker();
+    const rootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dream-proposals-"));
+
+    return Effect.gen(function* () {
+      let createAttempts = 0;
+      let crashOnSecondTask = true;
+
+      const baseLayer = ProjectHubLayer.layerTest(
+        rootDir,
+        undefined,
+        undefined,
+        Layer.succeed(ProjectDreamService.ProjectDreamExecutor, worker.executor),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      yield* Effect.gen(function* () {
+        const { projectId, memory, db } = yield* setup();
+        const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const artifactService = yield* ProjectArtifactService.ProjectArtifactService;
+        const realBoard = yield* ProjectBoardService.ProjectBoardService;
+        const inboxService = yield* ProjectInboxService.ProjectInboxService;
+
+        const crashingBoard = ProjectBoardService.ProjectBoardService.of({
+          ...realBoard,
+          createTask: (input) =>
+            Effect.gen(function* () {
+              createAttempts += 1;
+              if (crashOnSecondTask && createAttempts === 2) {
+                return yield* new ProjectHubStorageError({
+                  operation: "board.createTask.simulatedCrash",
+                  cause: new Error("simulated crash mid-finalization"),
+                });
+              }
+              return yield* realBoard.createTask(input);
+            }),
+        });
+
+        const dreamLayer = Layer.fresh(ProjectDreamService.layer).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(ProjectHubDb.ProjectHubDb, db),
+              Layer.succeed(ProjectHubConfigService.ProjectHubConfigService, configService),
+              Layer.succeed(ProjectMemoryService.ProjectMemoryService, memory),
+              Layer.succeed(ProjectArtifactService.ProjectArtifactService, artifactService),
+              Layer.succeed(ProjectBoardService.ProjectBoardService, crashingBoard),
+              Layer.succeed(ProjectInboxService.ProjectInboxService, inboxService),
+              Layer.succeed(ProjectDreamService.ProjectDreamExecutor, worker.executor),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        const ctx = yield* Layer.build(dreamLayer).pipe(Effect.scoped);
+        const dreams = Context.get(ctx, ProjectDreamService.ProjectDreamService);
+
+        const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        const proposals = [
+          { title: "Add export audit trail", description: "Track CSV exports." },
+          { title: "Rotate stale API tokens", description: "Automate token rotation." },
+        ];
+
+        // 1. Simulated crash after task 1 during finishDream rolls back BOTH status='completed'
+        //    AND task 1 so proposals cannot be dropped or partially committed.
+        const crashedExit = yield* Effect.exit(
+          dreams.finishDream({
+            projectId,
+            dreamRunId: run.id,
+            summary: "Consolidated memory and proposed follow-ups.",
+            proposedTasks: proposals,
+          }),
+        );
+        expect(Exit.isFailure(crashedExit)).toBe(true);
+
+        const [runAfterCrash] = yield* db.sql<{ readonly status: string }>`
+          SELECT status FROM hub_dream_runs WHERE id = ${run.id}
+        `;
+        expect(runAfterCrash?.status).toBe("running");
+        expect(yield* realBoard.listTasks(projectId)).toEqual([]);
+
+        // 2. Retrying finishDream after recovery persists BOTH proposed tasks atomically with
+        //    status='completed' and zero duplicates.
+        crashOnSecondTask = false;
+        const completed = yield* dreams.finishDream({
+          projectId,
+          dreamRunId: run.id,
+          summary: "Consolidated memory and proposed follow-ups.",
+          proposedTasks: proposals,
+        });
+        expect(completed.status).toBe("completed");
+        const tasksAfterCommit = yield* realBoard.listTasks(projectId);
+        expect(tasksAfterCommit.map((task) => task.title)).toEqual([
+          "Add export audit trail",
+          "Rotate stale API tokens",
+        ]);
+        expect(tasksAfterCommit.every((task) => task.status === "waiting")).toBe(true);
+
+        // 3. A subsequent run proposing one duplicate and one new task creates only the new task.
+        const secondRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        yield* dreams.finishDream({
+          projectId,
+          dreamRunId: secondRun.id,
+          summary: "Second pass.",
+          proposedTasks: [
+            { title: "Add export audit trail", description: "Duplicate." },
+            { title: "Archive unused webhooks", description: "New proposal." },
+          ],
+        });
+        const tasksAfterSecond = yield* realBoard.listTasks(projectId);
+        expect(tasksAfterSecond.map((task) => task.title)).toEqual([
+          "Add export audit trail",
+          "Rotate stale API tokens",
+          "Archive unused webhooks",
+        ]);
+      }).pipe(Effect.provide(baseLayer));
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(rootDir, { recursive: true, force: true }))),
+    );
+  },
+);
+
+it.effect("dream_inputs enforces the 48 KB page byte limit before appending the next item", () => {
+  const worker = makeWorker();
+  return Effect.gen(function* () {
+    const { projectId, memory, board, dreams } = yield* setup();
+
+    // 5 notes of 11,500 bytes each: 4 fit under 48,000 bytes (46,000), the 5th would overshoot
+    // to 57,500 bytes and MUST be deferred to the next page.
+    for (let i = 1; i <= 5; i += 1) {
+      yield* memory.write({
+        projectId,
+        relPath: `episodic/2026-11-${String(10 + i).padStart(2, "0")}.md`,
+        content: `Note ${i}\n${"x".repeat(11_490)}`,
+        actorKind: "worker",
+      });
+      yield* TestClock.adjust("1 second");
+    }
+
+    const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+    const page0 = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id, limit: 10 });
+    const page0Bytes = page0.inputs.reduce(
+      (sum, item) => sum + Buffer.byteLength(item.content, "utf8"),
+      0,
+    );
+    expect(page0.inputs).toHaveLength(4);
+    expect(page0Bytes).toBeLessThanOrEqual(ProjectDreamService.DREAM_INPUT_PAGE_MAX_BYTES);
+    expect(page0.remaining).toBe(1);
+
+    const page1 = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id, limit: 10 });
+    expect(page1.inputs).toHaveLength(1);
+    expect(page1.inputs[0]?.id).toBe("episodic/2026-11-15.md");
+    expect(page1.remaining).toBe(0);
+    yield* dreams.finishDream({ projectId, dreamRunId: run.id, summary: "Done." });
+
+    // A single oversized item (> 48 KB) still makes progress when it is the first item on a page,
+    // while deferring any following item to the next page.
+    const hugeTask = yield* board.createTask({
+      projectId,
+      title: "Oversized completed task",
+      description: "Z".repeat(ProjectDreamService.DREAM_INPUT_PAGE_MAX_BYTES + 2_000),
+    });
+    const claimed = yield* board.claimTask({
+      projectId,
+      taskId: hugeTask.id,
+      claimedByThreadId: ThreadId.make("worker-huge"),
+    });
+    expect(claimed).not.toBeNull();
+    yield* board.completeTask({
+      projectId,
+      taskId: hugeTask.id,
+      leaseToken: claimed!.leaseToken,
+      resultSummary: "Completed oversized task.",
+    });
+    yield* TestClock.adjust("1 second");
+    yield* memory.write({
+      projectId,
+      relPath: "episodic/2026-11-20.md",
+      content: "Small trailing note.",
+      actorKind: "worker",
+    });
+
+    const run2 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+    const hugePage = yield* dreams.dreamInputs({ projectId, dreamRunId: run2.id, limit: 10 });
+    expect(hugePage.inputs.map((item) => item.id)).toEqual([hugeTask.id]);
+    expect(hugePage.remaining).toBe(1);
+    const trailingPage = yield* dreams.dreamInputs({ projectId, dreamRunId: run2.id, limit: 10 });
+    expect(trailingPage.inputs.map((item) => item.id)).toEqual(["episodic/2026-11-20.md"]);
+    expect(trailingPage.remaining).toBe(0);
+  }).pipe(Effect.provide(testLayer(worker.executor)));
+});
