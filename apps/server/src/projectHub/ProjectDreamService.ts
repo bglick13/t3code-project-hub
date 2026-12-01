@@ -88,7 +88,7 @@ export const DREAM_PROPOSED_TASK_PRIORITY = 900;
 const WEEKLY_ROLLUP_MIN_AGE_MS = 7 * 86_400_000;
 const MAX_WEEKLY_ROLLUPS_PER_RUN = 4;
 const MAX_WEEKLY_DAY_EXCERPT_CHARS = 500;
-const MAX_DREAM_BRIEF_BODY_CHARS = 900;
+const MAX_DREAM_BRIEF_BODY_CHARS = 16_000;
 const DREAM_BRIEF_DEDUPE_WINDOW_MINUTES = 24 * 60;
 const MAX_PROPOSED_TASK_TITLE_CHARS = 160;
 const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
@@ -472,9 +472,7 @@ const formatDreamBriefOutbox = (input: {
     );
   }
   if (input.changedPaths.length > 0) {
-    const shown = input.changedPaths.slice(0, 6).join(", ");
-    const extra = input.changedPaths.length > 6 ? ` (+${input.changedPaths.length - 6} more)` : "";
-    lines.push(`Memory updated (${input.changedPaths.length}): ${shown}${extra}`);
+    lines.push(`Memory updated (${input.changedPaths.length}): ${input.changedPaths.join(", ")}`);
   }
   if (input.staleRequestIds.length > 0) {
     lines.push(
@@ -482,15 +480,14 @@ const formatDreamBriefOutbox = (input: {
     );
   }
   if (input.remainingInputCount > 0) {
-    lines.push(`${input.remainingInputCount} new item(s) left for the next dream.`);
+    const remainingLine = `${input.remainingInputCount} new item(s) left for the next dream.`;
+    if (!input.summary.includes(remainingLine)) {
+      lines.push(remainingLine);
+    }
   }
   if (input.codeDrift.length > 0) {
-    const shown = input.codeDrift
-      .slice(0, 5)
-      .map((f) => f.citedPath)
-      .join(", ");
-    const extra = input.codeDrift.length > 5 ? ` (+${input.codeDrift.length - 5} more)` : "";
-    lines.push(`Code drift (${input.codeDrift.length} stale): ${shown}${extra}`);
+    const shown = input.codeDrift.map((f) => f.citedPath).join(", ");
+    lines.push(`Code drift (${input.codeDrift.length} stale): ${shown}`);
   }
   if (input.proposedTasks.length > 0) {
     const shown = input.proposedTasks.map((task) => `#${task.seq} ${task.title}`).join("; ");

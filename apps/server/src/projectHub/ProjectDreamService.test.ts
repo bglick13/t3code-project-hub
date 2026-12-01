@@ -33,6 +33,7 @@ import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
+import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
@@ -2223,6 +2224,77 @@ it.effect(
       );
       expect(Exit.isFailure(disabledFinish)).toBe(true);
       expect(yield* memory.listProvisionalHabits(projectId)).toHaveLength(1);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "publishes long Dream Briefs (>900 chars) untruncated with all updated files, proposed tasks, and no duplicate remaining-items line",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, dreams, memory } = yield* setup();
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+
+      // Update 8 topic files during the dream run so the brief exceeds the old 900-char cap.
+      const updatedPaths = Array.from({ length: 8 }, (_, i) => `topics/topic-detail-${i + 1}.md`);
+      for (const relPath of updatedPaths) {
+        yield* memory.write({
+          projectId,
+          relPath,
+          content: `# ${relPath}\n\nConsolidated details.\n`,
+          actorKind: "dream",
+          dreamRunId: run.id,
+        });
+      }
+
+      // Publish 2 new artifacts after the dream started so remainingInputCount === 2.
+      for (const idx of [1, 2]) {
+        yield* artifacts.publish({
+          projectId,
+          slug: `late-artifact-${idx}`,
+          title: `Late Artifact ${idx}`,
+          kind: "markdown",
+          content: "Arrived while dreaming.",
+        });
+      }
+
+      const longSummary =
+        "Consolidated the 2026-12-01 coordinator rotation episodic log and 14 imported project artifacts into structured topic files, appended 9 dated architectural and product decisions to decisions.md (resolving conflicts in favor of newer state), and refactored MEMORY.md into a lean 4.1 KB index preserving pinned rules and absolute dates. " +
+        "Additional verification notes: ".repeat(12) +
+        "All provenance links verified.";
+
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run.id,
+        summary: longSummary,
+        proposedTasks: [
+          { title: "Verify first follow-up task title" },
+          { title: "Verify second follow-up task title" },
+          { title: "Verify third follow-up task title" },
+        ],
+      });
+
+      const messages = yield* outbox.list(projectId);
+      const brief = messages.find((m) => m.title === "Dream Brief");
+      expect(brief).toBeDefined();
+      expect(brief!.body.length).toBeGreaterThan(900);
+      expect(brief!.body.endsWith("...")).toBe(false);
+      // All 8 updated memory files listed without "(+2 more)" clipping.
+      for (const relPath of updatedPaths) {
+        expect(brief!.body).toContain(relPath);
+      }
+      expect(brief!.body).not.toContain("(+2 more)");
+      // All 3 proposed follow-up tasks preserved at the bottom of the brief.
+      expect(brief!.body).toContain("Proposed follow-up tasks (waiting):");
+      expect(brief!.body).toContain("Verify first follow-up task title");
+      expect(brief!.body).toContain("Verify third follow-up task title");
+      // Remaining-items line appears once, not duplicated.
+      const remainingMatches =
+        brief!.body.match(/2 new item\(s\) left for the next dream\./g) ?? [];
+      expect(remainingMatches).toHaveLength(1);
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );

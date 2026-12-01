@@ -952,6 +952,59 @@ it("expands long Outbox briefs inline and opens the scrollable full-brief reader
   );
 });
 
+it("keeps a very long Dream Brief scrollable inside the Read full brief dialog", async () => {
+  const paragraphs = Array.from(
+    { length: 45 },
+    (_, i) =>
+      `Paragraph ${i + 1}: Consolidated topic memory, resolved contradictions, and kept dated provenance intact for the verification run.`,
+  );
+  const longBody = `${paragraphs.join("\n\n")}\n\nFINAL_BOTTOM_LINE_MARKER`;
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(true),
+    outbox: [
+      {
+        id: "dream-brief-long",
+        projectId: PROJECT_ID,
+        level: "digest",
+        title: "Dream Brief",
+        body: longBody,
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        createdAt: "2026-12-01T10:00:00.000Z",
+        deliveredAt: "2026-12-01T10:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  await using _screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshot}
+      catchUpBrief={null}
+    />,
+  );
+
+  await userEvent.click(page.getByRole("button", { name: "Read full brief" }));
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+
+  const dialogEl = dialog.element();
+  const viewportEl = dialogEl.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  expect(viewportEl).not.toBeNull();
+  const rect = dialogEl.getBoundingClientRect();
+  expect(rect.height).toBeLessThanOrEqual(window.innerHeight);
+  expect(viewportEl!.scrollHeight).toBeGreaterThan(viewportEl!.clientHeight);
+
+  viewportEl!.scrollTop = viewportEl!.scrollHeight;
+  expect(viewportEl!.scrollTop).toBeGreaterThan(0);
+  await expect.element(dialog.getByText(/FINAL_BOTTOM_LINE_MARKER/)).toBeVisible();
+});
+
 it("displays exact server unread counts beyond snapshot caps and paginates older Outbox alerts", async () => {
   const newestAlert: ProjectHubSnapshot["outbox"][number] = {
     id: "outbox-newest",
