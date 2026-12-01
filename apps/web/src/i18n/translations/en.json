@@ -14535,5 +14535,6 @@
   "630f0e904e5729c1": "Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.",
   "a7d6e011c6908d1a": "Turning off...",
   "3ee5735a65563a3e": "Project Hub is turned off",
-  "eda19218acfe15b0": "Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts, and settings are preserved and will be restored when you enable the Hub again."
+  "eda19218acfe15b0": "Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts, and settings are preserved and will be restored when you enable the Hub again.",
+  "75c3d8140abcd97c": "{path} already exists on the server."
 }

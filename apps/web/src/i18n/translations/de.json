@@ -14519,5 +14519,6 @@
   "630f0e904e5729c1": "Das Ausschalten des Hubs stoppt Coordinator-Wakes und geplante Timer. Alle Daten in Memory, Board und Artifacts bleiben erhalten, sodass du den Hub jederzeit wieder aktivieren kannst.",
   "a7d6e011c6908d1a": "Wird ausgeschaltet...",
   "3ee5735a65563a3e": "Project Hub ist ausgeschaltet",
-  "eda19218acfe15b0": "Coordinator-Wakes und geplante Timer sind pausiert. Deine Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten und werden wiederhergestellt, sobald du den Hub wieder aktivierst."
+  "eda19218acfe15b0": "Coordinator-Wakes und geplante Timer sind pausiert. Deine Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten und werden wiederhergestellt, sobald du den Hub wieder aktivierst.",
+  "75c3d8140abcd97c": "{path} existiert bereits auf dem Server."
 }

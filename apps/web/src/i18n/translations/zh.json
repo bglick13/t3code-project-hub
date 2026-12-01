@@ -14528,5 +14528,6 @@
   "630f0e904e5729c1": "关闭 Hub 会停止 Coordinator 唤醒和定时任务。所有 Memory、Board 和 Artifacts 数据都会完整保留，你可以随时重新启用 Hub。",
   "a7d6e011c6908d1a": "正在关闭...",
   "3ee5735a65563a3e": "Project Hub 已关闭",
-  "eda19218acfe15b0": "Coordinator 唤醒和定时任务已暂停。你的 Memory、Board、Artifacts 和设置均已保留，重新启用 Hub 后将完整恢复。"
+  "eda19218acfe15b0": "Coordinator 唤醒和定时任务已暂停。你的 Memory、Board、Artifacts 和设置均已保留，重新启用 Hub 后将完整恢复。",
+  "75c3d8140abcd97c": "{path} 已存在于服务器上。"
 }

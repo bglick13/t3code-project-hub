@@ -14444,5 +14444,6 @@
   "630f0e904e5729c1": "Hubをオフにすると、Coordinatorの起動とスケジュールされたタイマーが停止します。Memory、Board、Artifactsのデータはすべて保持されるため、いつでもHubを再度有効にできます。",
   "a7d6e011c6908d1a": "オフにしています...",
   "3ee5735a65563a3e": "Project Hubはオフになっています",
-  "eda19218acfe15b0": "Coordinatorの起動とスケジュールされたタイマーは一時停止しています。Memory、Board、Artifacts、設定は保持されており、Hubを再度有効にすると復元されます。"
+  "eda19218acfe15b0": "Coordinatorの起動とスケジュールされたタイマーは一時停止しています。Memory、Board、Artifacts、設定は保持されており、Hubを再度有効にすると復元されます。",
+  "75c3d8140abcd97c": "{path} はサーバー上に既に存在します。"
 }

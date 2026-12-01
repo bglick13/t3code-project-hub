@@ -329,7 +329,7 @@ export function ProjectHubMemoryTab({
     } else if (creating && isProjectHubConflictCause(result.cause)) {
       toastManager.add({
         type: "error",
-        title: gt("{path} already exists. Open it to edit.", { path: target.relPath }),
+        title: gt("{path} already exists on the server.", { path: target.relPath }),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     } else {

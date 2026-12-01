@@ -14524,5 +14524,6 @@
   "630f0e904e5729c1": "Att stänga av Hub stoppar Coordinator-väckningar och schemalagda timers. All data i Memory, Board och Artifacts finns kvar så att du kan aktivera Hub igen när som helst.",
   "a7d6e011c6908d1a": "Stänger av...",
   "3ee5735a65563a3e": "Project Hub är avstängd",
-  "eda19218acfe15b0": "Coordinator-väckningar och schemalagda timers är pausade. Dina data i Memory, Board, Artifacts och inställningar är bevarade och återställs när du aktiverar Hub igen."
+  "eda19218acfe15b0": "Coordinator-väckningar och schemalagda timers är pausade. Dina data i Memory, Board, Artifacts och inställningar är bevarade och återställs när du aktiverar Hub igen.",
+  "75c3d8140abcd97c": "{path} finns redan på servern."
 }

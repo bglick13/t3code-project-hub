@@ -40,7 +40,10 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import { vi } from "vite-plus/test";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
@@ -445,6 +448,306 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("mem-seed-race"))),
+);
+
+it.effect(
+  "memory service: expectedRevision 0 refuses late-arriving external disk file and case collision between preflight and publish without overwriting or committing SQLite, and rolls back claimed file on SQLite failure",
+  () => {
+    const lateHooks = new Map<string, () => Promise<void>>();
+    let hookFiredCount = 0;
+
+    const wrappedFsLayer = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        return {
+          ...baseFs,
+          realPath: (targetPath: string) =>
+            Effect.gen(function* () {
+              const resolved = yield* baseFs.realPath(targetPath);
+              for (const [needle, hook] of lateHooks.entries()) {
+                if (targetPath.includes(needle)) {
+                  lateHooks.delete(needle);
+                  hookFiredCount += 1;
+                  yield* Effect.promise(hook);
+                  break;
+                }
+              }
+              return resolved;
+            }),
+        } satisfies FileSystem.FileSystem;
+      }),
+    ).pipe(Layer.provide(NodeServices.layer));
+
+    const testLayer = Layer.unwrap(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-mem-late-arrival");
+        return ProjectHubLayer.layerTest(rootDir);
+      }),
+    ).pipe(Layer.provideMerge(wrappedFsLayer), Layer.provideMerge(NodeServices.layer));
+
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-mem-late-arrival");
+
+      yield* hub.enable({
+        projectId,
+        goal: "Late-arrival disk create safety",
+        createCoordinatorThread: false,
+      });
+
+      const topicsDir = path.join(db.memoryDir(projectId), "topics");
+
+      // 1. Exact path arrives externally after preflight and right before atomic disk claim.
+      const exactExternalPath = path.join(topicsDir, "late-arrival.md");
+      const exactExternalBytes = "# External late arrival bytes\n";
+      lateHooks.set(".late-arrival.md.tmp-", async () => {
+        await NodeFS.promises.writeFile(exactExternalPath, exactExternalBytes, "utf8");
+      });
+
+      const exactRaceExit = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "topics/late-arrival.md",
+          content: "# T3 create must not clobber external file",
+          expectedRevision: 0,
+          actorKind: "user",
+        }),
+      );
+      expect(hookFiredCount).toBe(1);
+      expect(Exit.isFailure(exactRaceExit)).toBe(true);
+      if (Exit.isFailure(exactRaceExit)) {
+        const err = Cause.squash(exactRaceExit.cause) as {
+          readonly _tag?: string;
+          readonly message?: string;
+        };
+        expect(err._tag).toBe("ProjectHubConflictError");
+        expect(err.message).toContain("already exists on disk");
+      }
+      expect(yield* fs.readFileString(exactExternalPath)).toBe(exactExternalBytes);
+      expect(
+        yield* db.sql<{ readonly rel_path: string }>`
+          SELECT rel_path FROM hub_memory_files
+          WHERE project_id = ${projectId} AND rel_path = ${"topics/late-arrival.md"}
+        `,
+      ).toHaveLength(0);
+      expect(
+        yield* db.sql<{ readonly rel_path: string }>`
+          SELECT rel_path FROM hub_memory_revisions
+          WHERE project_id = ${projectId} AND rel_path = ${"topics/late-arrival.md"}
+        `,
+      ).toHaveLength(0);
+      expect(
+        yield* db.sql<{ readonly rel_path: string }>`
+          SELECT rel_path FROM hub_memory_fts
+          WHERE project_id = ${projectId} AND rel_path = ${"topics/late-arrival.md"}
+        `,
+      ).toHaveLength(0);
+      const exactReadExit = yield* Effect.exit(memory.read(projectId, "topics/late-arrival.md"));
+      expect(Exit.isFailure(exactReadExit)).toBe(true);
+      if (Exit.isFailure(exactReadExit)) {
+        const err = Cause.squash(exactReadExit.cause) as { readonly _tag?: string };
+        expect(err._tag).toBe("ProjectHubNotFoundError");
+      }
+
+      // 2. Case-colliding file arrives externally after preflight and right before atomic disk claim.
+      const caseExternalPath = path.join(topicsDir, "LATE-CASE.md");
+      const caseExternalBytes = "# External late case bytes\n";
+      lateHooks.set(".late-case.md.tmp-", async () => {
+        await NodeFS.promises.writeFile(caseExternalPath, caseExternalBytes, "utf8");
+      });
+
+      const caseRaceExit = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "topics/late-case.md",
+          content: "# T3 case create must not clobber",
+          expectedRevision: 0,
+          actorKind: "user",
+        }),
+      );
+      expect(hookFiredCount).toBe(2);
+      expect(Exit.isFailure(caseRaceExit)).toBe(true);
+      if (Exit.isFailure(caseRaceExit)) {
+        const err = Cause.squash(caseRaceExit.cause) as { readonly _tag?: string };
+        expect(err._tag).toBe("ProjectHubConflictError");
+      }
+      expect(yield* fs.readFileString(caseExternalPath)).toBe(caseExternalBytes);
+      const caseEntries = (yield* fs.readDirectory(topicsDir)).filter(
+        (name) => name.toLowerCase() === "late-case.md",
+      );
+      expect(caseEntries).toEqual(["LATE-CASE.md"]);
+      expect(
+        yield* db.sql<{ readonly rel_path: string }>`
+          SELECT rel_path FROM hub_memory_files
+          WHERE project_id = ${projectId} AND rel_path = ${"topics/late-case.md"}
+        `,
+      ).toHaveLength(0);
+      expect(
+        yield* db.sql<{ readonly rel_path: string }>`
+          SELECT rel_path FROM hub_memory_revisions
+          WHERE project_id = ${projectId} AND rel_path = ${"topics/late-case.md"}
+        `,
+      ).toHaveLength(0);
+
+      // 3. SQLite commit rollback unlinks the newly claimed target file on disk.
+      const txRollbackPath = path.join(topicsDir, "tx-rollback.md");
+      const txFailExit = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "topics/tx-rollback.md",
+          content: "# Should roll back cleanly",
+          expectedRevision: 0,
+          actorKind: "user",
+          onInTransaction: () =>
+            Effect.fail(
+              new ProjectHubStorageError({
+                operation: "test.failTx",
+                cause: new Error("simulated SQLite rollback"),
+              }),
+            ),
+        }),
+      );
+      expect(Exit.isFailure(txFailExit)).toBe(true);
+      if (Exit.isFailure(txFailExit)) {
+        const err = Cause.squash(txFailExit.cause) as { readonly _tag?: string };
+        expect(err._tag).toBe("ProjectHubStorageError");
+      }
+      expect(yield* fs.exists(txRollbackPath)).toBe(false);
+      expect(
+        yield* db.sql<{ readonly rel_path: string }>`
+          SELECT rel_path FROM hub_memory_files
+          WHERE project_id = ${projectId} AND rel_path = ${"topics/tx-rollback.md"}
+        `,
+      ).toHaveLength(0);
+      expect((yield* fs.readDirectory(topicsDir)).some((name) => name.includes(".tmp-"))).toBe(
+        false,
+      );
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(testLayer));
+  },
+);
+
+it.effect(
+  "memory service: expectedRevision 0 falls back to O_CREAT|O_EXCL when hard links are unsupported and preserves late-arriving disk files",
+  () => {
+    const lateHooks = new Map<string, () => Promise<void>>();
+    let hookFiredCount = 0;
+
+    const wrappedFsLayer = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        return {
+          ...baseFs,
+          realPath: (targetPath: string) =>
+            Effect.gen(function* () {
+              const resolved = yield* baseFs.realPath(targetPath);
+              for (const [needle, hook] of lateHooks.entries()) {
+                if (targetPath.includes(needle)) {
+                  lateHooks.delete(needle);
+                  hookFiredCount += 1;
+                  yield* Effect.promise(hook);
+                  break;
+                }
+              }
+              return resolved;
+            }),
+        } satisfies FileSystem.FileSystem;
+      }),
+    ).pipe(Layer.provide(NodeServices.layer));
+
+    const testLayer = Layer.unwrap(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-mem-link-fallback");
+        return ProjectHubLayer.layerTest(rootDir);
+      }),
+    ).pipe(Layer.provideMerge(wrappedFsLayer), Layer.provideMerge(NodeServices.layer));
+
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-mem-link-fallback");
+
+      const linkSpy = vi
+        .spyOn(NodeFS.promises, "link")
+        .mockRejectedValue(Object.assign(new Error("Operation not permitted"), { code: "EPERM" }));
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* hub.enable({
+            projectId,
+            goal: "Hard-link fallback test",
+            createCoordinatorThread: false,
+          });
+
+          const created = yield* memory.write({
+            projectId,
+            relPath: "topics/fallback-ok.md",
+            content: "# Created via O_EXCL fallback\n",
+            expectedRevision: 0,
+            actorKind: "user",
+          });
+          expect(created.revision).toBe(1);
+          expect(linkSpy).toHaveBeenCalled();
+          expect(
+            yield* fs.readFileString(
+              path.join(db.memoryDir(projectId), "topics", "fallback-ok.md"),
+            ),
+          ).toBe("# Created via O_EXCL fallback\n");
+
+          const topicsDir = path.join(db.memoryDir(projectId), "topics");
+          const racePath = path.join(topicsDir, "fallback-race.md");
+          const externalBytes = "# External bytes before O_EXCL\n";
+          lateHooks.set(".fallback-race.md.tmp-", async () => {
+            await NodeFS.promises.writeFile(racePath, externalBytes, "utf8");
+          });
+
+          const raceExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/fallback-race.md",
+              content: "# Must not overwrite external bytes",
+              expectedRevision: 0,
+              actorKind: "user",
+            }),
+          );
+          expect(hookFiredCount).toBe(1);
+          expect(Exit.isFailure(raceExit)).toBe(true);
+          if (Exit.isFailure(raceExit)) {
+            const err = Cause.squash(raceExit.cause) as { readonly _tag?: string };
+            expect(err._tag).toBe("ProjectHubConflictError");
+          }
+          expect(yield* fs.readFileString(racePath)).toBe(externalBytes);
+          expect(
+            yield* db.sql<{ readonly rel_path: string }>`
+              SELECT rel_path FROM hub_memory_files
+              WHERE project_id = ${projectId} AND rel_path = ${"topics/fallback-race.md"}
+            `,
+          ).toHaveLength(0);
+          expect((yield* fs.readDirectory(topicsDir)).some((name) => name.includes(".tmp-"))).toBe(
+            false,
+          );
+        }),
+        Effect.sync(() => {
+          linkSpy.mockRestore();
+        }).pipe(
+          Effect.andThen(fs.remove(db.rootDir, { recursive: true, force: true })),
+          Effect.ignore,
+        ),
+      );
+    }).pipe(Effect.provide(testLayer));
+  },
 );
 
 it.effect("artifact service: publish, versioning, pin, archive, and HTML viewport guard", () =>

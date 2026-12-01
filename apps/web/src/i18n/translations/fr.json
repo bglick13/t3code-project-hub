@@ -14516,5 +14516,6 @@
   "630f0e904e5729c1": "La désactivation du Hub arrête les réveils du Coordinator et les minuteurs planifiés. Toutes les données Memory, Board et Artifacts restent intactes afin que vous puissiez réactiver le Hub à tout moment.",
   "a7d6e011c6908d1a": "Désactivation...",
   "3ee5735a65563a3e": "Project Hub est désactivé",
-  "eda19218acfe15b0": "Les réveils du Coordinator et les minuteurs planifiés sont en pause. Vos données Memory, Board, Artifacts et vos réglages sont conservés et seront restaurés lorsque vous réactiverez le Hub."
+  "eda19218acfe15b0": "Les réveils du Coordinator et les minuteurs planifiés sont en pause. Vos données Memory, Board, Artifacts et vos réglages sont conservés et seront restaurés lorsque vous réactiverez le Hub.",
+  "75c3d8140abcd97c": "{path} existe déjà sur le serveur."
 }

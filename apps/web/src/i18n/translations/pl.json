@@ -14529,5 +14529,6 @@
   "630f0e904e5729c1": "Wyłączenie Hubu zatrzymuje wybudzenia Coordinatora i zaplanowane timery. Wszystkie dane Memory, Board i Artifacts pozostają nienaruszone, więc możesz ponownie włączyć Hub w dowolnym momencie.",
   "a7d6e011c6908d1a": "Wyłączanie...",
   "3ee5735a65563a3e": "Project Hub jest wyłączony",
-  "eda19218acfe15b0": "Wybudzenia Coordinatora i zaplanowane timery są wstrzymane. Dane Memory, Board, Artifacts oraz ustawienia są zachowane i zostaną przywrócone po ponownym włączeniu Hubu."
+  "eda19218acfe15b0": "Wybudzenia Coordinatora i zaplanowane timery są wstrzymane. Dane Memory, Board, Artifacts oraz ustawienia są zachowane i zostaną przywrócone po ponownym włączeniu Hubu.",
+  "75c3d8140abcd97c": "{path} już istnieje na serwerze."
 }

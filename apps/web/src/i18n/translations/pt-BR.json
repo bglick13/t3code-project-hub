@@ -14516,5 +14516,6 @@
   "630f0e904e5729c1": "Desativar o Hub interrompe os despertares do Coordinator e os temporizadores agendados. Todos os dados de Memory, Board e Artifacts permanecem intactos para que você possa reativar o Hub a qualquer momento.",
   "a7d6e011c6908d1a": "Desativando...",
   "3ee5735a65563a3e": "O Project Hub está desativado",
-  "eda19218acfe15b0": "Os despertares do Coordinator e os temporizadores agendados estão pausados. Seus dados de Memory, Board, Artifacts e configurações estão preservados e serão restaurados quando você ativar o Hub novamente."
+  "eda19218acfe15b0": "Os despertares do Coordinator e os temporizadores agendados estão pausados. Seus dados de Memory, Board, Artifacts e configurações estão preservados e serão restaurados quando você ativar o Hub novamente.",
+  "75c3d8140abcd97c": "{path} já existe no servidor."
 }
