@@ -6286,5 +6286,64 @@
   "ad208e3e32c85029": "Hide all",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool calls in chat",
-  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show."
+  "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
+  "d91262b8b8e563d2": "Failed to update coordinator model",
+  "8d6bf5021384654a": "On fallback",
+  "e188e169c7e6c9ce": "Fallback pending",
+  "947e1f7f7308cc97": "Switch pending",
+  "908b2ed91f1480c3": "Coordinator model",
+  "5332e083b38afee8": "Inherit default",
+  "f62db7ca5ce71d28": "Enabled",
+  "0b236f40b2a852aa": "Disabled",
+  "8f8b655e290099fd": "Clear",
+  "4e38b8476f8aea5f": "Return to primary",
+  "fe77248db0a3e934": "Cancel fallback",
+  "f4e805d065279f0a": "Coordinator Model",
+  "5fe21b49f346ab07": "Use the project default model for Coordinator sessions.",
+  "d5b2b4436d9f0f28": "Coordinator Model",
+  "e10760e1963552d1": "Primary model for Coordinator sessions and rotations. Leave unset to inherit the project default.",
+  "2c2b437431e4cd1d": "No providers available",
+  "d6fc06d09d14a03a": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " instead of ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Currently running on a fallback model instead of",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Currently running on a fallback model.",
+  "1cb1801262c94318": "A switch to the fallback model is queued and will take effect once the current turn finishes.",
+  "4b21a46bcc6f0648": [
+    "Active session is running on ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; switching to",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " after the current turn finishes."
+  ]
 }

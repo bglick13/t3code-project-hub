@@ -4,29 +4,44 @@ import {
   evaluateAttentionSuppression,
   isValidIanaTimezone,
   type EnvironmentId,
+  type ModelSelection,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
   type ProjectId,
+  type ProviderOptionSelection,
   type ThreadId,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ProviderIcon } from "../ProviderIcon";
 import { StatusPill } from "../StatusPill";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
+import { SelectionRow } from "../ui/SelectionRow";
+import { Sheet } from "../ui/Sheet";
 import { OutboxQuestionChoices } from "./OutboxQuestion";
+import {
+  applyCoordinatorModelOptionChange,
+  buildCoordinatorModelUpdateInput,
+  formatMobileCoordinatorModelLabel,
+  resolveCoordinatorModelStatus,
+  shouldSkipCoordinatorModelSave,
+} from "./projectHubCoordinatorModel";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import {
   buildMobileQuietHoursPatch,
@@ -120,6 +135,8 @@ export function ProjectHubOverviewTab(props: {
 
   const [savingGoal, setSavingGoal] = useState(false);
   const [savingAttention, setSavingAttention] = useState(false);
+  const [savingCoordinatorModel, setSavingCoordinatorModel] = useState(false);
+  const [coordinatorPickerOpen, setCoordinatorPickerOpen] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
   const [waking, setWaking] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
@@ -180,6 +197,44 @@ export function ProjectHubOverviewTab(props: {
     return () => clearTimeout(timeoutId);
   }, [policyNowMs, serverAttention, snapshot.serverTimeZone]);
 
+  const serverConfig = useEnvironmentServerConfig(environmentId);
+  const coordinatorModelSelection = config?.coordinatorModelSelection ?? null;
+  const coordinatorModelOptions = buildModelOptions(
+    serverConfig,
+    coordinatorModelSelection,
+    undefined,
+    projectId,
+  );
+  const coordinatorProviderGroups = groupByProvider(coordinatorModelOptions);
+  const selectedCoordinatorOption =
+    coordinatorModelOptions.find(
+      (option) =>
+        coordinatorModelSelection !== null &&
+        option.selection.instanceId === coordinatorModelSelection.instanceId &&
+        option.selection.model === coordinatorModelSelection.model,
+    ) ?? null;
+  const coordinatorOptionDescriptors = resolveProviderOptionDescriptors({
+    capabilities: selectedCoordinatorOption?.capabilities,
+    selections: coordinatorModelSelection?.options,
+  });
+  const coordinatorModelStatus = resolveCoordinatorModelStatus({
+    configModelSelection: coordinatorModelSelection,
+    coordinatorSession: snapshot.coordinatorSession,
+  });
+  const coordinatorConfiguredLabel = formatMobileCoordinatorModelLabel(
+    coordinatorModelStatus.configuredModel,
+    coordinatorModelOptions,
+  );
+  const coordinatorActiveLabel = formatMobileCoordinatorModelLabel(
+    coordinatorModelStatus.activeModel,
+    coordinatorModelOptions,
+  );
+  const coordinatorPrimaryLabel = formatMobileCoordinatorModelLabel(
+    coordinatorModelStatus.returnToPrimaryTarget,
+    coordinatorModelOptions,
+  );
+  const coordinatorControlsDisabled = savingCoordinatorModel || config === null || !canUpdateConfig;
+
   const suppression = evaluateAttentionSuppression(
     policyNowMs,
     serverAttention,
@@ -212,6 +267,53 @@ export function ProjectHubOverviewTab(props: {
     (item) => item.status === "pending" || item.status === "delivered",
   );
   const visibleOutbox = showAllOutbox ? snapshot.outbox : unreadOutbox;
+
+  const handleSaveCoordinatorModel = async (
+    nextSelection: ModelSelection | null,
+    options?: { readonly closePicker?: boolean },
+  ): Promise<boolean> => {
+    if (!config || !canUpdateConfig) return false;
+    if (
+      shouldSkipCoordinatorModelSave({
+        currentSelection: coordinatorModelSelection,
+        nextSelection,
+        statusMode: coordinatorModelStatus.mode,
+      })
+    ) {
+      if (options?.closePicker) {
+        setCoordinatorPickerOpen(false);
+      }
+      return true;
+    }
+    setSavingCoordinatorModel(true);
+    const result = await updateConfig({
+      environmentId,
+      input: buildCoordinatorModelUpdateInput({ projectId, nextSelection }),
+    });
+    setSavingCoordinatorModel(false);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt("Failed to update coordinator model"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+      return false;
+    }
+    if (options?.closePicker) {
+      setCoordinatorPickerOpen(false);
+    }
+    return true;
+  };
+
+  const handleCoordinatorOptionChange = async (change: ProviderOptionSelection) => {
+    if (coordinatorModelSelection === null) return;
+    const nextSelection = applyCoordinatorModelOptionChange({
+      selection: coordinatorModelSelection,
+      descriptors: coordinatorOptionDescriptors,
+      change,
+    });
+    if (nextSelection === null) return;
+    await handleSaveCoordinatorModel(nextSelection);
+  };
 
   const handleSaveGoal = async () => {
     setSavingGoal(true);
@@ -687,6 +789,219 @@ export function ProjectHubOverviewTab(props: {
       <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
         <View className="flex-row items-center justify-between gap-2">
           <View className="flex-row items-center gap-2">
+            <SymbolView name="robot" size={16} tintColorClassName="accent-foreground" />
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              <T>Coordinator Model</T>
+            </Text>
+          </View>
+          {coordinatorModelStatus.mode === "fallback_active" ? (
+            <StatusPill
+              label={gt("On fallback")}
+              pillClassName="bg-warning"
+              textClassName="text-warning-foreground"
+              size="compact"
+            />
+          ) : coordinatorModelStatus.mode === "fallback_pending" ? (
+            <StatusPill
+              label={gt("Fallback pending")}
+              pillClassName="bg-update"
+              textClassName="text-update-foreground"
+              size="compact"
+            />
+          ) : coordinatorModelStatus.mode === "switch_pending" ? (
+            <StatusPill
+              label={gt("Switch pending")}
+              pillClassName="bg-update"
+              textClassName="text-update-foreground"
+              size="compact"
+            />
+          ) : null}
+        </View>
+
+        <Text textRole="caption" className="text-foreground-muted">
+          <T>
+            Primary model for Coordinator sessions and rotations. Leave unset to inherit the project
+            default.
+          </T>
+        </Text>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Coordinator model")}
+          disabled={coordinatorControlsDisabled || coordinatorProviderGroups.length === 0}
+          onPress={() => setCoordinatorPickerOpen(true)}
+          className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 py-2.5 active:opacity-70"
+        >
+          <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+            {selectedCoordinatorOption ? (
+              <ProviderIcon
+                iconUrl={selectedCoordinatorOption.providerIconUrl}
+                provider={selectedCoordinatorOption.providerDriver}
+                size={16}
+              />
+            ) : (
+              <SymbolView name="robot" size={16} tintColorClassName="accent-foreground-muted" />
+            )}
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className="font-t3-medium text-foreground"
+              >
+                {coordinatorConfiguredLabel ??
+                  gt("Inherit default", { $context: "coordinator model preference unset" })}
+              </Text>
+              {coordinatorProviderGroups.length === 0 ? (
+                <Text textRole="caption" className="text-foreground-muted">
+                  <T>No providers available</T>
+                </Text>
+              ) : null}
+            </View>
+          </View>
+          {canUpdateConfig && coordinatorProviderGroups.length > 0 ? (
+            <SymbolView
+              name="chevron.right"
+              size={14}
+              tintColorClassName="accent-foreground-muted"
+            />
+          ) : null}
+        </Pressable>
+
+        {coordinatorModelSelection !== null && coordinatorOptionDescriptors.length > 0 ? (
+          <View className="gap-2">
+            {coordinatorOptionDescriptors.map((descriptor) => (
+              <View key={descriptor.id} className="gap-1.5">
+                <Text textRole="caption" className="text-foreground-muted">
+                  {descriptor.label}
+                </Text>
+                {descriptor.type === "select" ? (
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {descriptor.options.map((option) => (
+                      <Chip
+                        key={option.id}
+                        label={option.label}
+                        size="small"
+                        selected={descriptor.currentValue === option.id}
+                        disabled={coordinatorControlsDisabled}
+                        onPress={() =>
+                          void handleCoordinatorOptionChange({
+                            id: descriptor.id,
+                            value: option.id,
+                          })
+                        }
+                      />
+                    ))}
+                  </View>
+                ) : (
+                  <View className="flex-row flex-wrap gap-1.5">
+                    <Chip
+                      label={descriptor.currentValue ? gt("Enabled") : gt("Disabled")}
+                      size="small"
+                      selected={descriptor.currentValue === true}
+                      disabled={coordinatorControlsDisabled}
+                      onPress={() =>
+                        void handleCoordinatorOptionChange({
+                          id: descriptor.id,
+                          value: !descriptor.currentValue,
+                        })
+                      }
+                    />
+                  </View>
+                )}
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {coordinatorModelSelection !== null && canUpdateConfig ? (
+          <View className="flex-row flex-wrap gap-2">
+            <Chip
+              label={gt("Clear", { $context: "clear model override" })}
+              icon="arrow.uturn.backward"
+              size="small"
+              disabled={coordinatorControlsDisabled}
+              onPress={() => void handleSaveCoordinatorModel(null)}
+            />
+          </View>
+        ) : null}
+
+        {coordinatorModelStatus.mode === "fallback_active" ? (
+          <View className="gap-2.5 rounded-xl border border-warning bg-warning/15 p-3">
+            <View className="flex-row items-start gap-2">
+              <SymbolView
+                name="exclamationmark.triangle"
+                size={15}
+                tintColorClassName="accent-warning-foreground"
+              />
+              <Text textRole="caption" className="flex-1 text-foreground">
+                {coordinatorActiveLabel && coordinatorPrimaryLabel ? (
+                  <T>
+                    Currently running on fallback model <Var>{coordinatorActiveLabel}</Var> instead
+                    of <Var>{coordinatorPrimaryLabel}</Var>.
+                  </T>
+                ) : coordinatorPrimaryLabel ? (
+                  <T>
+                    Currently running on a fallback model instead of{" "}
+                    <Var>{coordinatorPrimaryLabel}</Var>.
+                  </T>
+                ) : (
+                  <T>Currently running on a fallback model.</T>
+                )}
+              </Text>
+            </View>
+            {canUpdateConfig && coordinatorModelStatus.returnToPrimaryTarget !== null ? (
+              <View className="flex-row">
+                <Button
+                  label={gt("Return to primary")}
+                  icon="arrow.uturn.backward"
+                  tone="secondary"
+                  size="compact"
+                  disabled={coordinatorControlsDisabled}
+                  loading={savingCoordinatorModel}
+                  onPress={() =>
+                    void handleSaveCoordinatorModel(coordinatorModelStatus.returnToPrimaryTarget)
+                  }
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : coordinatorModelStatus.mode === "fallback_pending" ? (
+          <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-3">
+            <Text textRole="caption" className="text-foreground-muted">
+              <T>
+                A switch to the fallback model is queued and will take effect once the current turn
+                finishes.
+              </T>
+            </Text>
+            {canUpdateConfig ? (
+              <View className="flex-row">
+                <Button
+                  label={gt("Cancel fallback")}
+                  icon="xmark"
+                  tone="secondary"
+                  size="compact"
+                  disabled={coordinatorControlsDisabled}
+                  loading={savingCoordinatorModel}
+                  onPress={() => void handleSaveCoordinatorModel(coordinatorModelSelection)}
+                />
+              </View>
+            ) : null}
+          </View>
+        ) : coordinatorModelStatus.mode === "switch_pending" &&
+          coordinatorActiveLabel &&
+          coordinatorConfiguredLabel ? (
+          <Text textRole="caption" className="text-foreground-muted">
+            <T>
+              Active session is running on <Var>{coordinatorActiveLabel}</Var>; switching to{" "}
+              <Var>{coordinatorConfiguredLabel}</Var> after the current turn finishes.
+            </T>
+          </Text>
+        ) : null}
+      </View>
+
+      <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="flex-row items-center gap-2">
             <SymbolView name="moon" size={16} tintColorClassName="accent-foreground" />
             <Text textRole="footnote" className="font-t3-semibold text-foreground">
               <T>Politeness & DND</T>
@@ -1027,6 +1342,72 @@ export function ProjectHubOverviewTab(props: {
           </View>
         )}
       </View>
+
+      {coordinatorPickerOpen ? (
+        <Sheet
+          title={gt("Coordinator Model")}
+          dismissDisabled={savingCoordinatorModel}
+          onClose={() => setCoordinatorPickerOpen(false)}
+        >
+          <ScrollView
+            className="flex-1 bg-sheet"
+            contentContainerClassName="gap-4 px-4 py-4 pb-10"
+            contentInsetAdjustmentBehavior="automatic"
+          >
+            <View>
+              <SelectionRow
+                title={gt("Inherit default", { $context: "coordinator model preference unset" })}
+                subtitle={gt("Use the project default model for Coordinator sessions.")}
+                selected={coordinatorModelSelection === null}
+                isFirst
+                isLast
+                disabled={coordinatorControlsDisabled}
+                onPress={() => void handleSaveCoordinatorModel(null, { closePicker: true })}
+              />
+            </View>
+
+            {coordinatorProviderGroups.map((group) => (
+              <View key={group.providerKey} className="gap-1.5">
+                <Text
+                  textRole="caption"
+                  className="px-2 font-t3-semibold uppercase text-foreground-muted"
+                >
+                  {group.providerLabel}
+                </Text>
+                <View>
+                  {group.models.map((option, index) => {
+                    const isSelected =
+                      coordinatorModelSelection !== null &&
+                      option.selection.instanceId === coordinatorModelSelection.instanceId &&
+                      option.selection.model === coordinatorModelSelection.model;
+                    return (
+                      <SelectionRow
+                        key={option.key}
+                        title={option.label}
+                        subtitle={option.subtitle}
+                        leading={
+                          <ProviderIcon
+                            iconUrl={option.providerIconUrl}
+                            provider={option.providerDriver}
+                            size={18}
+                          />
+                        }
+                        selected={isSelected}
+                        isFirst={index === 0}
+                        isLast={index === group.models.length - 1}
+                        disabled={coordinatorControlsDisabled || option.isUnavailable}
+                        onPress={() =>
+                          void handleSaveCoordinatorModel(option.selection, { closePicker: true })
+                        }
+                      />
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+          </ScrollView>
+        </Sheet>
+      ) : null}
     </ScrollView>
   );
 }

@@ -14402,5 +14402,65 @@
   "27d76249d09eb69f": "Guia de revisão pronto",
   "faa3bb26abb39c93": "O guia de revisão falhou",
   "b7df38b7d8792d78": "Abrir guia",
-  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão"
+  "9e91e9a77b664e4e": "Não foi possível iniciar um guia de revisão",
+  "abadcf7348200d9a": "Retornando o coordenador ao modelo principal",
+  "3d3f7c9b6c06506e": "Troca pendente para o modelo reserva cancelada",
+  "c55d78c4f12d9df4": "Modelo do coordenador redefinido para o padrão",
+  "7d196e598c819ac8": "Modelo do coordenador atualizado",
+  "d91262b8b8e563d2": "Falha ao atualizar o modelo do coordenador",
+  "f4e805d065279f0a": "Modelo do coordenador",
+  "908b2ed91f1480c3": "Modelo do coordenador",
+  "5332e083b38afee8": "Herdar padrão",
+  "4ec4360324945a62": "Redefinir modelo do coordenador para o padrão",
+  "d5b2b4436d9f0f28": "Modelo do coordenador",
+  "12d674d1c7a5b7ba": "Em reserva",
+  "8509add840d68fc9": "Reserva pendente",
+  "e25f1761e5ce1052": "Troca pendente",
+  "0cd96a0b1f446aa9": "Escolha o modelo principal e o nível de raciocínio do coordenador do projeto. Salvar uma alteração inicia uma nova sessão do coordenador assim que o turno ativo terminar. Deixe vazio para herdar o modelo padrão.",
+  "763c85c3cc07836e": "Modelo principal",
+  "55c64b60668429ec": "Usado para sessões do coordenador e futuras rotações.",
+  "8135c4d199bd5cd2": "Herda o modelo padrão deste projeto.",
+  "50bf645e1dca74d3": [
+    "Executando atualmente no modelo reserva ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " em vez de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Executando atualmente em um modelo reserva em vez de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Executando atualmente em um modelo reserva.",
+  "532ac31ed71e9954": "Voltar ao principal",
+  "1cb1801262c94318": "Uma troca para o modelo reserva está na fila e entrará em vigor assim que o turno atual terminar.",
+  "5077cc3c85358fc7": "Cancelar reserva",
+  "4b21a46bcc6f0648": [
+    "A sessão ativa está em ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; mudando para ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " após o término do turno atual."
+  ]
 }

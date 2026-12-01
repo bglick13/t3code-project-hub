@@ -224,6 +224,10 @@ export class ProjectHubService extends Context.Service<
       readonly inboxCoalesceMs?: number | undefined;
       readonly confirmMovedTo?: string | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
+    readonly syncCoordinatorModelFromComposer: (input: {
+      readonly threadId: ThreadId;
+      readonly modelSelection: ModelSelection;
+    }) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly acknowledgeUserVisit: (input: {
       readonly projectId: ProjectId;
       readonly dismissBrief?: boolean | undefined;
@@ -918,6 +922,21 @@ const make = Effect.gen(function* () {
     }
     return updated;
   });
+
+  const syncCoordinatorModelFromComposer: ProjectHubService["Service"]["syncCoordinatorModelFromComposer"] =
+    Effect.fn("ProjectHubService.syncCoordinatorModelFromComposer")(function* (input) {
+      const projectId = configService.findEnabledProjectByCoordinatorThreadSync(input.threadId);
+      if (projectId === null) return false;
+      const outcome = yield* rotation.withProjectLock(
+        projectId,
+        configService.syncCoordinatorModelFromComposer({
+          projectId,
+          expectedCoordinatorThreadId: input.threadId,
+          modelSelection: input.modelSelection,
+        }),
+      );
+      return outcome.updated;
+    });
 
   const buildCatchUpBrief = Effect.fn("ProjectHubService.buildCatchUpBrief")(function* (input: {
     readonly projectId: ProjectId;
@@ -2764,6 +2783,7 @@ const make = Effect.gen(function* () {
       recentInbox,
       inboxCounts,
       recentDreamRuns,
+      coordinatorSessionState,
     ] = yield* Effect.all([
       board.listChannels(projectId),
       board.listTasks(projectId),
@@ -2776,11 +2796,17 @@ const make = Effect.gen(function* () {
       inbox.listForSnapshot(projectId, 40),
       inbox.countByStatus(projectId),
       dreams.listRuns(projectId, 20),
+      configService.getCoordinatorSessionState(projectId),
     ]);
 
     return {
       projectId,
       config,
+      coordinatorSession: {
+        activeModel: coordinatorSessionState.session?.model ?? null,
+        fallbackFor: coordinatorSessionState.session?.fallbackFor ?? null,
+        ...(coordinatorSessionState.fallbackRequest !== null ? { fallbackPending: true } : {}),
+      },
       channels,
       tasks,
       recentPosts,
@@ -2849,6 +2875,7 @@ const make = Effect.gen(function* () {
     getConfig: configService.get,
     enable,
     updateConfig,
+    syncCoordinatorModelFromComposer,
     acknowledgeUserVisit,
     resumeAttentionSuppression,
     listHubs,
@@ -3159,6 +3186,11 @@ export const layerDisabled = Layer.succeed(
     }),
     enable: disabledFail,
     updateConfig: disabledFail,
+    syncCoordinatorModelFromComposer: Effect.fn(
+      "ProjectHubService.disabled.syncCoordinatorModelFromComposer",
+    )(function* () {
+      return yield* Effect.succeed(false);
+    }),
     acknowledgeUserVisit: disabledFail,
     resumeAttentionSuppression: disabledFail,
     listHubs: Effect.fn("ProjectHubService.disabled.listHubs")(function* () {

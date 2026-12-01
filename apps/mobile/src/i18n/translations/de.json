@@ -6282,5 +6282,62 @@
   "ad208e3e32c85029": "Alle ausblenden",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Tool-Aufrufe im Chat",
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
+  "d91262b8b8e563d2": "Koordinator-Modell konnte nicht aktualisiert werden",
+  "8d6bf5021384654a": "Ausweichmodell aktiv",
+  "e188e169c7e6c9ce": "Ausweichmodell ausstehend",
+  "947e1f7f7308cc97": "Wechsel ausstehend",
+  "908b2ed91f1480c3": "Koordinator-Modell",
+  "5332e083b38afee8": "Standard übernehmen",
+  "f62db7ca5ce71d28": "Aktiviert",
+  "0b236f40b2a852aa": "Deaktiviert",
+  "8f8b655e290099fd": "Zurücksetzen",
+  "4e38b8476f8aea5f": "Zum primären zurückkehren",
+  "fe77248db0a3e934": "Ausweichwechsel abbrechen",
+  "f4e805d065279f0a": "Koordinator-Modell",
+  "5fe21b49f346ab07": "Das Projekt-Standardmodell für Koordinator-Sitzungen verwenden.",
+  "d5b2b4436d9f0f28": "Koordinator-Modell",
+  "e10760e1963552d1": "Primäres Modell für Koordinator-Sitzungen und Rotationen. Leer lassen, um den Projektstandard zu übernehmen.",
+  "2c2b437431e4cd1d": "Keine Anbieter verfügbar",
+  "d6fc06d09d14a03a": [
+    "Läuft derzeit mit Ausweichmodell ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " statt ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Läuft derzeit mit einem Ausweichmodell statt ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Läuft derzeit mit einem Ausweichmodell.",
+  "1cb1801262c94318": "Ein Wechsel zum Ausweichmodell ist in der Warteschlange und wird nach Abschluss des aktuellen Zugs wirksam.",
+  "4b21a46bcc6f0648": [
+    "Die aktive Sitzung läuft mit ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; Wechsel zu ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " nach Abschluss des aktuellen Zugs."
+  ]
 }

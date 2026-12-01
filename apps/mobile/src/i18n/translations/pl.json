@@ -6278,5 +6278,62 @@
   "ad208e3e32c85029": "Ukryj wszystko",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Wywołania narzędzi na czacie",
-  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne."
+  "8d545d54c0a9e950": "Ukrywa polecenia, edycje i wyszukiwania uruchamiane przez agentów. Ukryj udane zachowuje niepowodzenia. Zen pokazuje tylko końcowe odpowiedzi. Zatwierdzenia, pytania i błędy są zawsze widoczne.",
+  "d91262b8b8e563d2": "Nie udało się zaktualizować modelu koordynatora",
+  "8d6bf5021384654a": "Model zapasowy",
+  "e188e169c7e6c9ce": "Oczekuje na zapasowy",
+  "947e1f7f7308cc97": "Oczekuje na zmianę",
+  "908b2ed91f1480c3": "Model koordynatora",
+  "5332e083b38afee8": "Dziedzicz domyślny",
+  "f62db7ca5ce71d28": "Włączono",
+  "0b236f40b2a852aa": "Wyłączono",
+  "8f8b655e290099fd": "Wyczyść",
+  "4e38b8476f8aea5f": "Wróć do głównego",
+  "fe77248db0a3e934": "Anuluj zapasowy",
+  "f4e805d065279f0a": "Model koordynatora",
+  "5fe21b49f346ab07": "Użyj domyślnego modelu projektu dla sesji koordynatora.",
+  "d5b2b4436d9f0f28": "Model koordynatora",
+  "e10760e1963552d1": "Główny model dla sesji i rotacji koordynatora. Pozostaw puste, aby dziedziczyć domyślny model projektu.",
+  "2c2b437431e4cd1d": "Brak dostępnych dostawców",
+  "d6fc06d09d14a03a": [
+    "Obecnie działa na modelu zapasowym ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " zamiast ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Obecnie działa na modelu zapasowym zamiast ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Obecnie działa na modelu zapasowym.",
+  "1cb1801262c94318": "Przełączenie na model zapasowy jest w kolejce i zacznie obowiązywać po zakończeniu bieżącej tury.",
+  "4b21a46bcc6f0648": [
+    "Aktywna sesja działa na ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; przełączenie na ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " nastąpi po zakończeniu bieżącej tury."
+  ]
 }

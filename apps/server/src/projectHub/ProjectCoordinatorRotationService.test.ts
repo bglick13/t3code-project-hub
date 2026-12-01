@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+  MessageId,
   type ModelSelection,
   NodeId,
   ProjectId,
@@ -12,6 +13,7 @@ import {
   ProviderTurnId,
   RunId,
   ThreadId,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -66,6 +68,22 @@ interface MockRotationHarness {
   newerRunCounts?: Map<string, number>;
   /** Undefined resolves the built-in default; null means no fallback is enabled. */
   fallbackModelSelection?: ModelSelection | null;
+  runUserMessages?: Map<
+    MessageId,
+    Pick<
+      OrchestrationV2ConversationMessage,
+      | "id"
+      | "createdBy"
+      | "text"
+      | "delegatedCompletion"
+      | "notification"
+      | "scheduledTaskId"
+      | "senderThreadId"
+      | "linkedSender"
+      | "idleCompaction"
+      | "workflowScript"
+    >
+  >;
   readonly wakes: Array<{
     readonly projectId: ProjectId;
     readonly coordinatorThreadId: ThreadId;
@@ -142,6 +160,8 @@ const makeTestEnv = (suffix: string, harness: MockRotationHarness) =>
                 ? DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL
                 : harness.fallbackModelSelection,
             ),
+          getRunUserMessage: (input) =>
+            Effect.sync(() => harness.runUserMessages?.get(input.userMessageId) ?? null),
           resetSession: (input) =>
             Effect.gen(function* () {
               harness.timeline.push("resetSession");
@@ -3326,5 +3346,228 @@ it.effect(
           DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
         );
       }).pipe(Effect.provide(portLayer));
+    }),
+);
+
+it.effect(
+  "snapshot surfaces fallback state, and explicitly saving coordinatorModelSelection returns from fallback, cancels pending fallback, or clears to inherit",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+      const harness = makeModelHarness({ failedRuns: [failedRun("run-quota", codexAstra, 5)] });
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const projectId = ProjectId.make("proj-fallback-reverse-state");
+        yield* enableHubWithCoordinator({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-coord-fallback-reverse"),
+          model: codexAstra,
+        });
+        yield* rotation.alertCoordinatorFailures(projectId);
+
+        // Queue fallback while a turn is active -> snapshot exposes fallbackPending.
+        harness.stats = { ...harness.stats, hasActiveRun: true };
+        yield* answerFailureAlert(projectId, "run-quota", "switch_fallback");
+        yield* runtime.drainProjectNow(projectId);
+        const pendingSnapshot = yield* hub.getSnapshot(projectId);
+        expect(pendingSnapshot.coordinatorSession).toEqual({
+          activeModel: null,
+          fallbackFor: null,
+          fallbackPending: true,
+        });
+
+        // Turn settles -> fallback boots, snapshot exposes activeModel + fallbackFor.
+        harness.stats = { ...harness.stats, hasActiveRun: false };
+        yield* rotation.maybeRotateProject(projectId);
+        expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([
+          DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+        ]);
+        const fallbackSnapshot = yield* hub.getSnapshot(projectId);
+        expect(fallbackSnapshot.coordinatorSession).toEqual({
+          activeModel: DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+          fallbackFor: codexAstra,
+        });
+
+        // Re-saving the primary model via updateConfig exits fallback and rotates back immediately.
+        yield* hub.updateConfig({ projectId, coordinatorModelSelection: codexAstra });
+        expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([
+          DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+          codexAstra,
+        ]);
+        const returnedSnapshot = yield* hub.getSnapshot(projectId);
+        expect(returnedSnapshot.coordinatorSession).toEqual({
+          activeModel: codexAstra,
+          fallbackFor: null,
+        });
+
+        // Clearing coordinatorModelSelection sets it to null cleanly without forcing a rotation.
+        yield* hub.updateConfig({ projectId, coordinatorModelSelection: null });
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toBeNull();
+        expect(harness.resets).toHaveLength(2);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("fallback-reverse-state", harness)));
+    }),
+);
+
+it.effect(
+  "manual composer model switches stay sticky across session rotation while system/fallback runs and ordinary messages on fallback never overwrite coordinatorModelSelection",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+      const userSwitchMsgId = MessageId.make("msg-human-switch-neon");
+      const userSameModelMsgId = MessageId.make("msg-human-on-fallback");
+      const systemRotationMsgId = MessageId.make("project-hub-rotation-msg:attempt-1");
+      const inboxBatchMsgId = MessageId.make("message:project-hub:inbox:batch-1");
+      const geminiNeon: ModelSelection = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+      };
+      const harness = makeModelHarness({
+        failedRuns: [failedRun("run-quota-sticky", codexAstra, 5)],
+        runUserMessages: new Map([
+          [
+            userSwitchMsgId,
+            {
+              id: userSwitchMsgId,
+              createdBy: "user",
+              text: "Switch to Neon and implement task #58.",
+            },
+          ],
+          [
+            userSameModelMsgId,
+            {
+              id: userSameModelMsgId,
+              createdBy: "user",
+              text: "Check status while on fallback.",
+            },
+          ],
+          [
+            systemRotationMsgId,
+            {
+              id: systemRotationMsgId,
+              createdBy: "system",
+              text: "<project_coordinator_session_rotation>\nRotated\n</project_coordinator_session_rotation>",
+            },
+          ],
+          [
+            inboxBatchMsgId,
+            {
+              id: inboxBatchMsgId,
+              createdBy: "system",
+              text: "<project_inbox_batch>\nEvents\n</project_inbox_batch>",
+            },
+          ],
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const projectId = ProjectId.make("proj-composer-sticky");
+        const coordinatorThreadId = ThreadId.make("thread-coord-composer-sticky");
+        yield* enableHubWithCoordinator({
+          projectId,
+          coordinatorThreadId,
+          model: codexAstra,
+        });
+
+        // 1. Direct composer pick/send updates coordinatorModelSelection without an extra rotation.
+        expect(
+          yield* hub.syncCoordinatorModelFromComposer({
+            threadId: coordinatorThreadId,
+            modelSelection: codexNova,
+          }),
+        ).toBe(true);
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(codexNova);
+        expect(harness.resets).toHaveLength(0);
+
+        // Next rotation stays on codexNova instead of reverting to codexAstra.
+        yield* rotation.rotateCoordinator({ projectId, reason: "Ordinary rotation #1" });
+        expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([codexNova]);
+
+        // 2. Queued human turn switching to Neon syncs on settle and stays sticky across next rotation.
+        const switchedOnSettle = yield* rotation.syncCoordinatorModelFromSettledRun({
+          projectId,
+          coordinatorThreadId,
+          run: {
+            status: "completed",
+            startedAt: DateTime.makeUnsafe(FAILURE_TEST_NOW),
+            requestedAt: DateTime.makeUnsafe(FAILURE_TEST_NOW),
+            userMessageId: userSwitchMsgId,
+            modelSelection: geminiNeon,
+          },
+        });
+        expect(switchedOnSettle).toBe(true);
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(geminiNeon);
+        yield* rotation.rotateCoordinator({ projectId, reason: "Ordinary rotation #2" });
+        expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([
+          codexNova,
+          geminiNeon,
+        ]);
+
+        // 3. System rotation / inbox runs NEVER overwrite coordinatorModelSelection.
+        for (const systemMsgId of [systemRotationMsgId, inboxBatchMsgId]) {
+          expect(
+            yield* rotation.syncCoordinatorModelFromSettledRun({
+              projectId,
+              coordinatorThreadId,
+              run: {
+                status: "completed",
+                startedAt: DateTime.makeUnsafe(FAILURE_TEST_NOW),
+                requestedAt: DateTime.makeUnsafe(FAILURE_TEST_NOW),
+                userMessageId: systemMsgId,
+                modelSelection: DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+              },
+            }),
+          ).toBe(false);
+        }
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(geminiNeon);
+
+        // 4. While on a fallback session, an ordinary human chat message on the fallback model
+        // does NOT overwrite the primary coordinatorModelSelection.
+        yield* hub.updateConfig({ projectId, coordinatorModelSelection: codexAstra });
+        yield* rotation.alertCoordinatorFailures(projectId);
+        yield* answerFailureAlert(projectId, "run-quota-sticky", "switch_fallback");
+        yield* runtime.drainProjectNow(projectId);
+        expect((yield* hub.getSnapshot(projectId)).coordinatorSession).toEqual({
+          activeModel: DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+          fallbackFor: codexAstra,
+        });
+        expect(
+          yield* rotation.syncCoordinatorModelFromSettledRun({
+            projectId,
+            coordinatorThreadId,
+            run: {
+              status: "completed",
+              startedAt: DateTime.makeUnsafe(FAILURE_TEST_NOW),
+              requestedAt: DateTime.makeUnsafe(FAILURE_TEST_NOW),
+              userMessageId: userSameModelMsgId,
+              modelSelection: DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+            },
+          }),
+        ).toBe(false);
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(codexAstra);
+        expect((yield* hub.getSnapshot(projectId)).coordinatorSession?.fallbackFor).toEqual(
+          codexAstra,
+        );
+
+        // 5. A non-coordinator thread is ignored cleanly in O(1).
+        expect(
+          yield* hub.syncCoordinatorModelFromComposer({
+            threadId: ThreadId.make("thread-worker-other"),
+            modelSelection: geminiNeon,
+          }),
+        ).toBe(false);
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(codexAstra);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("composer-sticky", harness)));
     }),
 );

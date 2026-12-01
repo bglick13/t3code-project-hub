@@ -14397,5 +14397,65 @@
   "27d76249d09eb69f": "Guía de revisión lista",
   "faa3bb26abb39c93": "Falló la guía de revisión",
   "b7df38b7d8792d78": "Abrir guía",
-  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión"
+  "9e91e9a77b664e4e": "No se pudo iniciar una guía de revisión",
+  "abadcf7348200d9a": "Devolviendo el coordinador al modelo principal",
+  "3d3f7c9b6c06506e": "Cambio pendiente al modelo de respaldo cancelado",
+  "c55d78c4f12d9df4": "Modelo del coordinador restablecido al valor predeterminado",
+  "7d196e598c819ac8": "Modelo del coordinador actualizado",
+  "d91262b8b8e563d2": "No se pudo actualizar el modelo del coordinador",
+  "f4e805d065279f0a": "Modelo del coordinador",
+  "908b2ed91f1480c3": "Modelo del coordinador",
+  "5332e083b38afee8": "Heredar predeterminado",
+  "4ec4360324945a62": "Restablecer el modelo del coordinador al valor predeterminado",
+  "d5b2b4436d9f0f28": "Modelo del coordinador",
+  "12d674d1c7a5b7ba": "En respaldo",
+  "8509add840d68fc9": "Respaldo pendiente",
+  "e25f1761e5ce1052": "Cambio pendiente",
+  "0cd96a0b1f446aa9": "Elige el modelo principal y el nivel de razonamiento del coordinador del proyecto. Al guardar un cambio se inicia una nueva sesión del coordinador en cuanto termine cualquier turno activo. Déjalo sin definir para heredar el modelo predeterminado.",
+  "763c85c3cc07836e": "Modelo principal",
+  "55c64b60668429ec": "Se usa para las sesiones del coordinador y futuras rotaciones.",
+  "8135c4d199bd5cd2": "Hereda el modelo predeterminado de este proyecto.",
+  "50bf645e1dca74d3": [
+    "Ejecutándose actualmente en el modelo de respaldo ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " en lugar de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Ejecutándose actualmente en un modelo de respaldo en lugar de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Ejecutándose actualmente en un modelo de respaldo.",
+  "532ac31ed71e9954": "Volver al principal",
+  "1cb1801262c94318": "Hay un cambio al modelo de respaldo en cola que surtirá efecto cuando termine el turno actual.",
+  "5077cc3c85358fc7": "Cancelar respaldo",
+  "4b21a46bcc6f0648": [
+    "La sesión activa se ejecuta en ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; cambiará a ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " cuando termine el turno actual."
+  ]
 }

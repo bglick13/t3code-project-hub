@@ -14409,5 +14409,65 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "abadcf7348200d9a": "Återgår till primär modell för koordinatorn",
+  "3d3f7c9b6c06506e": "Väntande byte till reservmodell avbrutet",
+  "c55d78c4f12d9df4": "Koordinatorns modell återställd till standard",
+  "7d196e598c819ac8": "Koordinatorns modell uppdaterad",
+  "d91262b8b8e563d2": "Det gick inte att uppdatera koordinatorns modell",
+  "f4e805d065279f0a": "Koordinatormodell",
+  "908b2ed91f1480c3": "Koordinatormodell",
+  "5332e083b38afee8": "Ärv standard",
+  "4ec4360324945a62": "Återställ koordinatorns modell till standard",
+  "d5b2b4436d9f0f28": "Koordinatormodell",
+  "12d674d1c7a5b7ba": "På reservmodell",
+  "8509add840d68fc9": "Reservmodell väntar",
+  "e25f1761e5ce1052": "Byte väntar",
+  "0cd96a0b1f446aa9": "Välj primär modell och resonemangsnivå för projektkoordinatorn. Att spara en ändring startar en ny koordinatorsession så snart en aktiv tur avslutas. Lämna oangivet för att ärva standardmodellen.",
+  "763c85c3cc07836e": "Primär modell",
+  "55c64b60668429ec": "Används för koordinatorsessioner och framtida rotationer.",
+  "8135c4d199bd5cd2": "Ärver projektets standardmodell.",
+  "50bf645e1dca74d3": [
+    "Körs just nu på reservmodellen ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " i stället för ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Körs just nu på en reservmodell i stället för ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Körs just nu på en reservmodell.",
+  "532ac31ed71e9954": "Återgå till primär",
+  "1cb1801262c94318": "Ett byte till reservmodellen ligger i kö och träder i kraft när den aktuella turen är klar.",
+  "5077cc3c85358fc7": "Avbryt reservmodell",
+  "4b21a46bcc6f0648": [
+    "Den aktiva sessionen körs på ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; byter till ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " när den aktuella turen är klar."
+  ]
 }

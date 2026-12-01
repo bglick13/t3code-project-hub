@@ -5222,6 +5222,11 @@ const make = Effect.gen(function* () {
               // Never self-trigger on the Coordinator's own turns, but flush deferred/threshold rotations
               // and schedule any pending inbox rows once a turn settles.
               if (config.coordinatorThreadId === event.threadId) {
+                yield* rotationService.syncCoordinatorModelFromSettledRun({
+                  projectId: shell.projectId,
+                  coordinatorThreadId: event.threadId,
+                  run: event.payload,
+                });
                 yield* rotationService.alertCoordinatorFailures(shell.projectId, {
                   failedRunId: status === "failed" ? event.payload.id : undefined,
                 });

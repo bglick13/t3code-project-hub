@@ -2,11 +2,17 @@ import { resetProjectHubCatchUpStoreForTests } from "@t3tools/client-runtime/pro
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ModelSelection,
   type ProjectHubAttentionPolicy,
   type ProjectHubCatchUpBrief,
+  type ProjectHubCoordinatorSessionState,
   type ProjectHubSnapshot,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
@@ -29,6 +35,7 @@ let mockAcknowledgeVisitResponse: Record<string, unknown> = {
   config: null,
 };
 let mockProjectHubFederationCapability: boolean | undefined = true;
+let mockEnvironmentProviders: ReadonlyArray<ServerProvider> = [];
 
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -83,12 +90,13 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironmentProviders: () => new Map(),
+  useEnvironmentProviders: () =>
+    mockEnvironmentProviders.length > 0 ? new Map([[ENV_ID, mockEnvironmentProviders]]) : new Map(),
 }));
 
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
-  useEnvironmentSettings: (() => ({})) as never,
+  useEnvironmentSettings: (() => DEFAULT_SERVER_SETTINGS) as never,
 }));
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
@@ -513,4 +521,251 @@ it("renders out-of-hours Catch-Up Brief with linked PRs, merged PRs, one-click R
       },
     }),
   );
+});
+
+const TEST_PROVIDERS: ReadonlyArray<ServerProvider> = [
+  {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-11-28T15:00:00.000Z",
+    models: [
+      {
+        slug: "gpt-astra",
+        name: "GPT Astra",
+        isCustom: false,
+        capabilities: {},
+      },
+      {
+        slug: "gpt-nova",
+        name: "GPT Nova",
+        isCustom: false,
+        capabilities: {},
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  },
+  {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    driver: ProviderDriverKind.make("claudeAgent"),
+    displayName: "Claude",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-11-28T15:00:00.000Z",
+    models: [
+      {
+        slug: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        isCustom: false,
+        capabilities: {},
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  },
+];
+
+function makeSnapshotWithCoordinatorModel(input: {
+  readonly coordinatorModelSelection: ModelSelection | null;
+  readonly coordinatorSession?: ProjectHubCoordinatorSessionState | undefined;
+}): ProjectHubSnapshot {
+  const base = makeSnapshot(true);
+  return {
+    ...base,
+    config: {
+      ...base.config!,
+      coordinatorModelSelection: input.coordinatorModelSelection,
+    },
+    ...(input.coordinatorSession === undefined
+      ? {}
+      : { coordinatorSession: input.coordinatorSession }),
+  };
+}
+
+it("displays, updates, and clears the Coordinator Model via projectHubUpdateConfig", async () => {
+  mockEnvironmentProviders = TEST_PROVIDERS;
+  updateConfigSpy.mockClear();
+
+  try {
+    // 1. Unset -> shows Inherit default, allows picking a model.
+    {
+      await using _screen = await render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshotWithCoordinatorModel({ coordinatorModelSelection: null })}
+        />,
+      );
+
+      const trigger = page.getByRole("button", { name: "Coordinator model" });
+      await expect.element(trigger).toBeVisible();
+      await expect.element(trigger).toHaveTextContent("Inherit default");
+      await expect
+        .element(page.getByRole("button", { name: "Reset coordinator model to default" }))
+        .not.toBeInTheDocument();
+
+      await userEvent.click(trigger);
+      await userEvent.click(page.getByRole("option", { name: /GPT Nova/ }));
+
+      expect(updateConfigSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          environmentId: ENV_ID,
+          input: {
+            projectId: PROJECT_ID,
+            coordinatorModelSelection: {
+              instanceId: "codex",
+              model: "gpt-nova",
+            },
+          },
+        }),
+      );
+    }
+
+    // 2. Configured -> shows model and Clear button resetting to null.
+    {
+      updateConfigSpy.mockClear();
+      await using _screen = await render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshotWithCoordinatorModel({
+            coordinatorModelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-nova",
+            },
+            coordinatorSession: {
+              activeModel: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-nova",
+              },
+              fallbackFor: null,
+            },
+          })}
+        />,
+      );
+
+      await expect
+        .element(page.getByRole("button", { name: "Coordinator model" }))
+        .toHaveTextContent("Nova");
+      const clearButton = page.getByRole("button", { name: "Reset coordinator model to default" });
+      await expect.element(clearButton).toBeVisible();
+      await userEvent.click(clearButton);
+
+      expect(updateConfigSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          environmentId: ENV_ID,
+          input: {
+            projectId: PROJECT_ID,
+            coordinatorModelSelection: null,
+          },
+        }),
+      );
+    }
+  } finally {
+    mockEnvironmentProviders = [];
+  }
+});
+
+it("shows fallback status banner with one-click Return to primary and pending fallback cancel", async () => {
+  mockEnvironmentProviders = TEST_PROVIDERS;
+  updateConfigSpy.mockClear();
+
+  const primary: ModelSelection = {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-astra",
+  };
+  const fallback: ModelSelection = {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+  };
+
+  try {
+    // 1. Active fallback session -> shows On fallback badge, banner, and Return to primary button.
+    {
+      await using _screen = await render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshotWithCoordinatorModel({
+            coordinatorModelSelection: primary,
+            coordinatorSession: {
+              activeModel: fallback,
+              fallbackFor: primary,
+            },
+          })}
+        />,
+      );
+
+      await expect.element(page.getByText("On fallback")).toBeVisible();
+      await expect
+        .element(
+          page.getByText(
+            "Currently running on fallback model Claude/claude-opus-5-5 instead of Codex/gpt-astra.",
+          ),
+        )
+        .toBeVisible();
+      const returnBtn = page.getByRole("button", { name: "Return to primary" });
+      await expect.element(returnBtn).toBeVisible();
+      await userEvent.click(returnBtn);
+
+      expect(updateConfigSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          environmentId: ENV_ID,
+          input: {
+            projectId: PROJECT_ID,
+            coordinatorModelSelection: primary,
+          },
+        }),
+      );
+    }
+
+    // 2. Queued fallback switch -> shows Fallback pending badge and Cancel fallback button.
+    {
+      updateConfigSpy.mockClear();
+      await using _screen = await render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshotWithCoordinatorModel({
+            coordinatorModelSelection: primary,
+            coordinatorSession: {
+              activeModel: primary,
+              fallbackFor: null,
+              fallbackPending: true,
+            },
+          })}
+        />,
+      );
+
+      await expect.element(page.getByText("Fallback pending")).toBeVisible();
+      const cancelBtn = page.getByRole("button", { name: "Cancel fallback" });
+      await expect.element(cancelBtn).toBeVisible();
+      await userEvent.click(cancelBtn);
+
+      expect(updateConfigSpy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          environmentId: ENV_ID,
+          input: {
+            projectId: PROJECT_ID,
+            coordinatorModelSelection: primary,
+          },
+        }),
+      );
+    }
+  } finally {
+    mockEnvironmentProviders = [];
+  }
 });

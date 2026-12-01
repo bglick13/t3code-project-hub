@@ -6274,5 +6274,62 @@
   "ad208e3e32c85029": "Tout masquer",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Appels d’outils dans la discussion",
-  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours."
+  "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
+  "d91262b8b8e563d2": "Échec de la mise à jour du modèle du coordinateur",
+  "8d6bf5021384654a": "Sur le secours",
+  "e188e169c7e6c9ce": "Secours en attente",
+  "947e1f7f7308cc97": "Changement en attente",
+  "908b2ed91f1480c3": "Modèle du coordinateur",
+  "5332e083b38afee8": "Hériter par défaut",
+  "f62db7ca5ce71d28": "Activé",
+  "0b236f40b2a852aa": "Désactivé",
+  "8f8b655e290099fd": "Effacer",
+  "4e38b8476f8aea5f": "Revenir au principal",
+  "fe77248db0a3e934": "Annuler le secours",
+  "f4e805d065279f0a": "Modèle du coordinateur",
+  "5fe21b49f346ab07": "Utiliser le modèle par défaut du projet pour les sessions du coordinateur.",
+  "d5b2b4436d9f0f28": "Modèle du coordinateur",
+  "e10760e1963552d1": "Modèle principal pour les sessions et rotations du coordinateur. Laissez vide pour hériter du modèle par défaut du projet.",
+  "2c2b437431e4cd1d": "Aucun fournisseur disponible",
+  "d6fc06d09d14a03a": [
+    "Fonctionne actuellement sur le modèle de secours ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " au lieu de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Fonctionne actuellement sur un modèle de secours au lieu de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Fonctionne actuellement sur un modèle de secours.",
+  "1cb1801262c94318": "Une bascule vers le modèle de secours est en attente et prendra effet à la fin du tour en cours.",
+  "4b21a46bcc6f0648": [
+    "La session active utilise ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ; bascule vers ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " à la fin du tour en cours."
+  ]
 }

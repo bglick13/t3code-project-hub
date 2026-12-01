@@ -14403,5 +14403,65 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "abadcf7348200d9a": "Koordinator kehrt zum primären Modell zurück",
+  "3d3f7c9b6c06506e": "Ausstehender Wechsel zum Ausweichmodell abgebrochen",
+  "c55d78c4f12d9df4": "Koordinator-Modell auf Standard zurückgesetzt",
+  "7d196e598c819ac8": "Koordinator-Modell aktualisiert",
+  "d91262b8b8e563d2": "Koordinator-Modell konnte nicht aktualisiert werden",
+  "f4e805d065279f0a": "Koordinator-Modell",
+  "908b2ed91f1480c3": "Koordinator-Modell",
+  "5332e083b38afee8": "Standard übernehmen",
+  "4ec4360324945a62": "Koordinator-Modell auf Standard zurücksetzen",
+  "d5b2b4436d9f0f28": "Koordinator-Modell",
+  "12d674d1c7a5b7ba": "Ausweichmodell aktiv",
+  "8509add840d68fc9": "Ausweichmodell ausstehend",
+  "e25f1761e5ce1052": "Wechsel ausstehend",
+  "0cd96a0b1f446aa9": "Wähle das primäre Modell und die Reasoning-Stufe für den Projekt-Koordinator. Das Speichern einer Änderung startet eine neue Koordinator-Sitzung, sobald ein aktiver Zug beendet ist. Leer lassen, um das Standardmodell zu übernehmen.",
+  "763c85c3cc07836e": "Primäres Modell",
+  "55c64b60668429ec": "Wird für Koordinator-Sitzungen und künftige Rotationen verwendet.",
+  "8135c4d199bd5cd2": "Übernimmt das Standardmodell für dieses Projekt.",
+  "50bf645e1dca74d3": [
+    "Läuft derzeit mit Ausweichmodell ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " statt ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Läuft derzeit mit einem Ausweichmodell statt ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Läuft derzeit mit einem Ausweichmodell.",
+  "532ac31ed71e9954": "Zum primären zurückkehren",
+  "1cb1801262c94318": "Ein Wechsel zum Ausweichmodell ist in der Warteschlange und wird nach Abschluss des aktuellen Zugs wirksam.",
+  "5077cc3c85358fc7": "Ausweichwechsel abbrechen",
+  "4b21a46bcc6f0648": [
+    "Die aktive Sitzung läuft mit ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; Wechsel zu ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " nach Abschluss des aktuellen Zugs."
+  ]
 }

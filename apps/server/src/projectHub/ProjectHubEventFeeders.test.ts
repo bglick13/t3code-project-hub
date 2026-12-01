@@ -1045,6 +1045,7 @@ it.effect(
             NodePlatformCrypto.layer,
             Layer.mock(ProjectHubConfigService.ProjectHubConfigService)({
               isEnabledSync: () => true,
+              findEnabledProjectByCoordinatorThreadSync: () => null,
               getMaxWakesPerHourSync: () => 50,
             }),
             Layer.mock(ProjectInboxService.ProjectInboxService)({

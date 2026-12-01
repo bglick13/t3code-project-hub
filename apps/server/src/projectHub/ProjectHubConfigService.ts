@@ -773,6 +773,7 @@ export class ProjectHubConfigService extends Context.Service<
     ) => Effect.Effect<ProjectHubConfig | null, ProjectHubStorageError>;
     readonly isEnabled: (projectId: ProjectId) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly isEnabledSync: (projectId: ProjectId) => boolean;
+    readonly findEnabledProjectByCoordinatorThreadSync: (threadId: ThreadId) => ProjectId | null;
     readonly getMaxWakesPerHourSync: (projectId: ProjectId) => number;
     readonly listEnabledProjectIds: () => Effect.Effect<
       ReadonlyArray<ProjectId>,
@@ -846,6 +847,16 @@ export class ProjectHubConfigService extends Context.Service<
         current: CoordinatorFallbackRequest | null,
       ) => CoordinatorFallbackRequest | null;
     }) => Effect.Effect<boolean, ProjectHubNotFoundError | ProjectHubStorageError>;
+    /** Records a manual composer model switch on the Coordinator thread without triggering a rotation. */
+    readonly syncCoordinatorModelFromComposer: (input: {
+      readonly projectId: ProjectId;
+      readonly expectedCoordinatorThreadId: ThreadId;
+      readonly modelSelection: ModelSelection;
+      readonly runRequestedAtMs?: number | undefined;
+    }) => Effect.Effect<
+      { readonly updated: boolean; readonly config: ProjectHubConfig | null },
+      ProjectHubStorageError
+    >;
     readonly savePendingRotationAttempt: (input: {
       readonly projectId: ProjectId;
       readonly expectedCoordinatorThreadId: ThreadId;
@@ -956,6 +967,7 @@ const make = Effect.gen(function* () {
     } else {
       enabledProjectIds.delete(projectId);
     }
+    syncCoordinatorThreadCache(projectId, enabled, config?.coordinatorThreadId ?? null);
     return enabled;
   });
 
@@ -987,13 +999,37 @@ const make = Effect.gen(function* () {
   const initialRows = yield* sql<{
     readonly project_id: string;
     readonly enabled: number;
+    readonly coordinator_thread_id: string | null;
     readonly max_wakes_per_hour: number | null;
   }>`
-    SELECT project_id, enabled, max_wakes_per_hour FROM hub_projects ORDER BY created_at ASC
+    SELECT project_id, enabled, coordinator_thread_id, max_wakes_per_hour FROM hub_projects ORDER BY created_at ASC
   `.pipe(Effect.catchCause(() => Effect.succeed([])));
   const enabledProjectIds = new Set<ProjectId>(
     initialRows.filter((row) => row.enabled === 1).map((row) => row.project_id as ProjectId),
   );
+  const coordinatorProjectByThreadId = new Map<ThreadId, ProjectId>();
+  for (const row of initialRows) {
+    if (row.enabled === 1 && row.coordinator_thread_id !== null) {
+      coordinatorProjectByThreadId.set(
+        row.coordinator_thread_id as ThreadId,
+        row.project_id as ProjectId,
+      );
+    }
+  }
+  const syncCoordinatorThreadCache = (
+    projectId: ProjectId,
+    enabled: boolean,
+    coordinatorThreadId: ThreadId | null,
+  ) => {
+    for (const [threadId, mappedProjectId] of coordinatorProjectByThreadId) {
+      if (mappedProjectId === projectId && (!enabled || threadId !== coordinatorThreadId)) {
+        coordinatorProjectByThreadId.delete(threadId);
+      }
+    }
+    if (enabled && coordinatorThreadId !== null) {
+      coordinatorProjectByThreadId.set(coordinatorThreadId, projectId);
+    }
+  };
   const maxWakesPerHourByProject = new Map<ProjectId, number>(
     initialRows.map((row) => [
       row.project_id as ProjectId,
@@ -1005,6 +1041,8 @@ const make = Effect.gen(function* () {
   );
   const isEnabledSync: ProjectHubConfigService["Service"]["isEnabledSync"] = (projectId) =>
     enabledProjectIds.has(projectId);
+  const findEnabledProjectByCoordinatorThreadSync: ProjectHubConfigService["Service"]["findEnabledProjectByCoordinatorThreadSync"] =
+    (threadId) => coordinatorProjectByThreadId.get(threadId) ?? null;
   const getMaxWakesPerHourSync: ProjectHubConfigService["Service"]["getMaxWakesPerHourSync"] = (
     projectId,
   ) => maxWakesPerHourByProject.get(projectId) ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR;
@@ -1086,15 +1124,25 @@ const make = Effect.gen(function* () {
             coordinatorModelSelection !== null &&
             (existing.coordinatorModelSelection === null ||
               !modelSelectionsEqual(existing.coordinatorModelSelection, coordinatorModelSelection));
+          // Explicitly saving a Coordinator model exits fallback so re-saving the primary rotates back.
+          const explicitCoordinatorModelWrite = input.coordinatorModelSelection !== undefined;
+          const nextSession: CoordinatorSessionModel | null = coordinatorChanged
+            ? null
+            : seedsLegacySession
+              ? { model: existing.coordinatorModelSelection }
+              : explicitCoordinatorModelWrite &&
+                  coordinatorModelSelection !== null &&
+                  existingRotationState.session?.fallbackFor !== undefined
+                ? { model: existingRotationState.session.model }
+                : existingRotationState.session;
           const rotationConfigJson = encodeStoredRotationState({
             config: rotationConfig,
             pendingAttempt: nextPendingAttempt,
-            session: coordinatorChanged
-              ? null
-              : seedsLegacySession
-                ? { model: existing.coordinatorModelSelection }
-                : existingRotationState.session,
-            fallbackRequest: coordinatorChanged ? null : existingRotationState.fallbackRequest,
+            session: nextSession,
+            fallbackRequest:
+              coordinatorChanged || explicitCoordinatorModelWrite
+                ? null
+                : existingRotationState.fallbackRequest,
           });
           const reviewPolicy = mergeReviewPolicy(
             existing?.reviewPolicy ?? DEFAULT_REVIEW_POLICY,
@@ -1213,6 +1261,7 @@ const make = Effect.gen(function* () {
     } else {
       enabledProjectIds.delete(saved.projectId);
     }
+    syncCoordinatorThreadCache(saved.projectId, saved.enabled, saved.coordinatorThreadId);
     maxWakesPerHourByProject.set(saved.projectId, saved.maxWakesPerHour);
     yield* notifyChange({ projectId: input.projectId, area: "config" });
     return saved;
@@ -1308,6 +1357,7 @@ const make = Effect.gen(function* () {
         ),
     );
     enabledProjectIds.delete(input.projectId);
+    syncCoordinatorThreadCache(input.projectId, false, null);
     yield* notifyChange({ projectId: input.projectId, area: "config" });
     return saved;
   });
@@ -1344,7 +1394,7 @@ const make = Effect.gen(function* () {
 
   const updateFallbackRequest: ProjectHubConfigService["Service"]["updateFallbackRequest"] =
     Effect.fn("ProjectHubConfigService.updateFallbackRequest")(function* (input) {
-      return yield* writeMutex.withPermits(1)(
+      const outcome = yield* writeMutex.withPermits(1)(
         sql
           .withTransaction(
             Effect.gen(function* () {
@@ -1356,11 +1406,13 @@ const make = Effect.gen(function* () {
                 });
               }
               if (existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId) {
-                return false;
+                return { applied: false, changed: false };
               }
               const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
               const fallbackRequest = input.update(latestState.fallbackRequest);
-              if (fallbackRequest === latestState.fallbackRequest) return true;
+              if (fallbackRequest === latestState.fallbackRequest) {
+                return { applied: true, changed: false };
+              }
               const now = yield* nowIso;
               const encoded = encodeStoredRotationState({ ...latestState, fallbackRequest });
               yield* sql`
@@ -1370,7 +1422,7 @@ const make = Effect.gen(function* () {
                 WHERE project_id = ${input.projectId}
                   AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
               `;
-              return true;
+              return { applied: true, changed: true };
             }),
           )
           .pipe(
@@ -1381,6 +1433,108 @@ const make = Effect.gen(function* () {
             ),
           ),
       );
+      if (outcome.changed) {
+        yield* notifyChange({ projectId: input.projectId, area: "config" });
+      }
+      return outcome.applied;
+    });
+
+  const syncCoordinatorModelFromComposer: ProjectHubConfigService["Service"]["syncCoordinatorModelFromComposer"] =
+    Effect.fn("ProjectHubConfigService.syncCoordinatorModelFromComposer")(function* (input) {
+      const outcome = yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const existingRow = yield* getRow(input.projectId);
+              if (
+                existingRow === null ||
+                existingRow.enabled !== 1 ||
+                existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId
+              ) {
+                return { updated: false, config: null };
+              }
+              const existing = decodeRow(existingRow);
+              const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
+
+              if (input.runRequestedAtMs !== undefined) {
+                // Never let an older settled run clobber a newer pending Hub Settings model save.
+                const hasPendingConfigModelChange =
+                  existing.coordinatorModelSelection !== null &&
+                  latestState.session !== null &&
+                  latestState.session.fallbackFor === undefined &&
+                  (latestState.session.model === null ||
+                    !modelSelectionsEqual(
+                      latestState.session.model,
+                      existing.coordinatorModelSelection,
+                    ));
+                const configUpdatedMs = parseIsoEpochMs(existing.updatedAt);
+                if (
+                  hasPendingConfigModelChange &&
+                  (configUpdatedMs === null || input.runRequestedAtMs <= configUpdatedMs)
+                ) {
+                  return { updated: false, config: existing };
+                }
+                // For settled runs, only sync when the run actually switched off the active model,
+                // so ordinary user messages sent during a fallback session preserve the primary model.
+                const baseline = latestState.session?.model ?? existing.coordinatorModelSelection;
+                if (baseline === null || modelSelectionsEqual(baseline, input.modelSelection)) {
+                  return { updated: false, config: existing };
+                }
+              }
+
+              const alreadySynced =
+                existing.coordinatorModelSelection !== null &&
+                modelSelectionsEqual(existing.coordinatorModelSelection, input.modelSelection) &&
+                latestState.session?.model != null &&
+                modelSelectionsEqual(latestState.session.model, input.modelSelection) &&
+                latestState.session.fallbackFor === undefined &&
+                latestState.fallbackRequest === null;
+              if (alreadySynced) {
+                return { updated: false, config: existing };
+              }
+
+              const now = yield* nowIso;
+              const encodedModel = encodeJson(input.modelSelection);
+              const encodedRotation = encodeStoredRotationState({
+                ...latestState,
+                session: { model: input.modelSelection },
+                fallbackRequest: null,
+              });
+              yield* sql`
+                UPDATE hub_projects
+                SET coordinator_model_json = ${encodedModel},
+                    rotation_config_json = ${encodedRotation},
+                    updated_at = ${now}
+                WHERE project_id = ${input.projectId}
+                  AND enabled = 1
+                  AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
+              `;
+              return {
+                updated: true,
+                config: decodeRow({
+                  ...existingRow,
+                  coordinator_model_json: encodedModel,
+                  rotation_config_json: encodedRotation,
+                  updated_at: now,
+                }),
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({
+                    operation: "config.syncCoordinatorModelFromComposer",
+                    cause,
+                  }),
+            ),
+          ),
+      );
+      if (outcome.updated) {
+        yield* notifyChange({ projectId: input.projectId, area: "config" });
+      }
+      return outcome;
     });
 
   const savePendingRotationAttempt: ProjectHubConfigService["Service"]["savePendingRotationAttempt"] =
@@ -2120,6 +2274,7 @@ const make = Effect.gen(function* () {
     get,
     isEnabled,
     isEnabledSync,
+    findEnabledProjectByCoordinatorThreadSync,
     getMaxWakesPerHourSync,
     listEnabledProjectIds,
     listEnabledConfigs,
@@ -2130,6 +2285,7 @@ const make = Effect.gen(function* () {
     getPendingRotationAttempt,
     getCoordinatorSessionState,
     updateFallbackRequest,
+    syncCoordinatorModelFromComposer,
     savePendingRotationAttempt,
     clearPendingRotationAttempt,
     completeRotationAttempt,

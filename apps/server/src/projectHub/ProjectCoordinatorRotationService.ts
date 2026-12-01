@@ -3,6 +3,7 @@ import {
   DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2Actor,
   type OrchestrationV2Run,
@@ -173,6 +174,26 @@ export class CoordinatorSessionRotationPort extends Context.Service<
     readonly resolveFallbackModelSelection: (
       projectId: ProjectId,
     ) => Effect.Effect<ModelSelection | null>;
+    /** Reads the message that triggered a Coordinator run so human composer switches can be distinguished from system/fallback runs. */
+    readonly getRunUserMessage?: (input: {
+      readonly coordinatorThreadId: ThreadId;
+      readonly userMessageId: MessageId;
+    }) => Effect.Effect<
+      Pick<
+        OrchestrationV2ConversationMessage,
+        | "id"
+        | "createdBy"
+        | "text"
+        | "delegatedCompletion"
+        | "notification"
+        | "scheduledTaskId"
+        | "senderThreadId"
+        | "linkedSender"
+        | "idleCompaction"
+        | "workflowScript"
+      > | null,
+      ProjectHubStorageError
+    >;
   }
 >()("t3/projectHub/ProjectCoordinatorRotationService/CoordinatorSessionRotationPort") {}
 
@@ -609,6 +630,21 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
         }
         return null;
       }),
+
+      getRunUserMessage: Effect.fn("CoordinatorSessionRotationPort.getRunUserMessage")(
+        function* (input) {
+          if (Option.isNone(projectionStoreOpt)) return null;
+          const messages = yield* projectionStoreOpt.value
+            .getMessagesById(input.coordinatorThreadId, [input.userMessageId])
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({ operation: "coordinator.getRunUserMessage", cause }),
+              ),
+            );
+          return messages.get(input.userMessageId) ?? null;
+        },
+      ),
     });
   }),
 );
@@ -1187,6 +1223,18 @@ export class ProjectCoordinatorRotationService extends Context.Service<
     readonly applyFailureAlertAnswersUnlocked: (
       projectId: ProjectId,
     ) => Effect.Effect<void, ProjectHubDomainError>;
+    /**
+     * Syncs a manual human composer model switch from a settled Coordinator run (e.g. a queued
+     * turn whose provider/model changed) so subsequent rotations stay on the user's chosen model.
+     */
+    readonly syncCoordinatorModelFromSettledRun: (input: {
+      readonly projectId: ProjectId;
+      readonly coordinatorThreadId: ThreadId;
+      readonly run: Pick<
+        OrchestrationV2Run,
+        "status" | "startedAt" | "requestedAt" | "userMessageId" | "modelSelection"
+      >;
+    }) => Effect.Effect<boolean>;
     readonly hasDeferredRotation: (projectId: ProjectId) => boolean;
     readonly clearDeferredRotation: (projectId: ProjectId) => void;
     readonly onRotationCompleted: (
@@ -1983,6 +2031,53 @@ const make = Effect.gen(function* () {
       },
     );
 
+  const syncCoordinatorModelFromSettledRun: ProjectCoordinatorRotationService["Service"]["syncCoordinatorModelFromSettledRun"] =
+    Effect.fn("ProjectCoordinatorRotationService.syncCoordinatorModelFromSettledRun")(
+      function* (input) {
+        if (input.run.status === "cancelled" && input.run.startedAt === null) {
+          return false;
+        }
+        if (rotationPort.getRunUserMessage === undefined) {
+          return false;
+        }
+        const message = yield* rotationPort
+          .getRunUserMessage({
+            coordinatorThreadId: input.coordinatorThreadId,
+            userMessageId: input.run.userMessageId,
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          message === null ||
+          !isGenuineHumanUserMessage({
+            createdBy: message.createdBy,
+            text: message.text,
+            messageId: message.id,
+            delegatedCompletion: message.delegatedCompletion,
+            notification: message.notification,
+            scheduledTaskId: message.scheduledTaskId,
+            senderThreadId: message.senderThreadId,
+            linkedSender: message.linkedSender,
+            idleCompaction: message.idleCompaction,
+            workflowScript: message.workflowScript,
+          })
+        ) {
+          return false;
+        }
+        const outcome = yield* withProjectLock(
+          input.projectId,
+          configService
+            .syncCoordinatorModelFromComposer({
+              projectId: input.projectId,
+              expectedCoordinatorThreadId: input.coordinatorThreadId,
+              modelSelection: input.run.modelSelection,
+              runRequestedAtMs: DateTime.toEpochMillis(input.run.requestedAt),
+            })
+            .pipe(Effect.orElseSucceed(() => ({ updated: false, config: null }))),
+        );
+        return outcome.updated;
+      },
+    );
+
   const hasDeferredRotation = (projectId: ProjectId): boolean => deferredRotations.has(projectId);
 
   const clearDeferredRotation = (projectId: ProjectId): void => {
@@ -2010,6 +2105,7 @@ const make = Effect.gen(function* () {
     sweepDueRotations,
     alertCoordinatorFailures,
     applyFailureAlertAnswersUnlocked,
+    syncCoordinatorModelFromSettledRun,
     hasDeferredRotation,
     clearDeferredRotation,
     onRotationCompleted,

@@ -6274,5 +6274,62 @@
   "ad208e3e32c85029": "Ocultar todo",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Llamadas a herramientas en el chat",
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
+  "d91262b8b8e563d2": "No se pudo actualizar el modelo del coordinador",
+  "8d6bf5021384654a": "En respaldo",
+  "e188e169c7e6c9ce": "Respaldo pendiente",
+  "947e1f7f7308cc97": "Cambio pendiente",
+  "908b2ed91f1480c3": "Modelo del coordinador",
+  "5332e083b38afee8": "Heredar predeterminado",
+  "f62db7ca5ce71d28": "Activado",
+  "0b236f40b2a852aa": "Desactivado",
+  "8f8b655e290099fd": "Limpiar",
+  "4e38b8476f8aea5f": "Volver al principal",
+  "fe77248db0a3e934": "Cancelar respaldo",
+  "f4e805d065279f0a": "Modelo del coordinador",
+  "5fe21b49f346ab07": "Usa el modelo predeterminado del proyecto para las sesiones del coordinador.",
+  "d5b2b4436d9f0f28": "Modelo del coordinador",
+  "e10760e1963552d1": "Modelo principal para sesiones y rotaciones del coordinador. Déjalo sin definir para heredar el predeterminado del proyecto.",
+  "2c2b437431e4cd1d": "No hay proveedores disponibles",
+  "d6fc06d09d14a03a": [
+    "Ejecutándose actualmente en el modelo de respaldo ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " en lugar de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Ejecutándose actualmente en un modelo de respaldo en lugar de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Ejecutándose actualmente en un modelo de respaldo.",
+  "1cb1801262c94318": "Hay un cambio al modelo de respaldo en cola que surtirá efecto cuando termine el turno actual.",
+  "4b21a46bcc6f0648": [
+    "La sesión activa se ejecuta en ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; cambiará a ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " cuando termine el turno actual."
+  ]
 }

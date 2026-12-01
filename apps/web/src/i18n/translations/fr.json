@@ -14402,5 +14402,65 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "abadcf7348200d9a": "Retour du coordinateur au modèle principal",
+  "3d3f7c9b6c06506e": "Bascule en attente vers le modèle de secours annulée",
+  "c55d78c4f12d9df4": "Modèle du coordinateur réinitialisé par défaut",
+  "7d196e598c819ac8": "Modèle du coordinateur mis à jour",
+  "d91262b8b8e563d2": "Échec de la mise à jour du modèle du coordinateur",
+  "f4e805d065279f0a": "Modèle du coordinateur",
+  "908b2ed91f1480c3": "Modèle du coordinateur",
+  "5332e083b38afee8": "Hériter par défaut",
+  "4ec4360324945a62": "Réinitialiser le modèle du coordinateur par défaut",
+  "d5b2b4436d9f0f28": "Modèle du coordinateur",
+  "12d674d1c7a5b7ba": "Sur le secours",
+  "8509add840d68fc9": "Secours en attente",
+  "e25f1761e5ce1052": "Changement en attente",
+  "0cd96a0b1f446aa9": "Choisissez le modèle principal et le niveau de raisonnement du coordinateur de projet. L'enregistrement d'une modification démarre une nouvelle session du coordinateur dès la fin du tour en cours. Laissez vide pour hériter du modèle par défaut.",
+  "763c85c3cc07836e": "Modèle principal",
+  "55c64b60668429ec": "Utilisé pour les sessions du coordinateur et les rotations futures.",
+  "8135c4d199bd5cd2": "Hérite du modèle par défaut de ce projet.",
+  "50bf645e1dca74d3": [
+    "Fonctionne actuellement sur le modèle de secours ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " au lieu de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Fonctionne actuellement sur un modèle de secours au lieu de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Fonctionne actuellement sur un modèle de secours.",
+  "532ac31ed71e9954": "Revenir au principal",
+  "1cb1801262c94318": "Une bascule vers le modèle de secours est en attente et prendra effet à la fin du tour en cours.",
+  "5077cc3c85358fc7": "Annuler le secours",
+  "4b21a46bcc6f0648": [
+    "La session active utilise ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ; bascule vers ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " à la fin du tour en cours."
+  ]
 }

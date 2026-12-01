@@ -1159,9 +1159,18 @@ export const DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE: ProjectHubCircuitBreaker
   rapidWakesInWindow: 0,
 };
 
+export const ProjectHubCoordinatorSessionState = Schema.Struct({
+  activeModel: Schema.NullOr(ModelSelection),
+  fallbackFor: Schema.NullOr(ModelSelection),
+  fallbackPending: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubCoordinatorSessionState = typeof ProjectHubCoordinatorSessionState.Type;
+
 export const ProjectHubSnapshot = Schema.Struct({
   projectId: ProjectId,
   config: Schema.NullOr(ProjectHubConfig),
+  // Active Coordinator session/fallback state; absent on older servers or disabled Hubs.
+  coordinatorSession: Schema.optional(ProjectHubCoordinatorSessionState),
   channels: Schema.Array(ProjectBoardChannel),
   tasks: Schema.Array(ProjectBoardTask),
   recentPosts: Schema.Array(ProjectBoardPost),

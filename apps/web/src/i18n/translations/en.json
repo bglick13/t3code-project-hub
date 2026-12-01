@@ -14418,5 +14418,68 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "abadcf7348200d9a": "Returning Coordinator to primary model",
+  "3d3f7c9b6c06506e": "Pending fallback switch canceled",
+  "c55d78c4f12d9df4": "Coordinator model reset to default",
+  "7d196e598c819ac8": "Coordinator model updated",
+  "d91262b8b8e563d2": "Failed to update coordinator model",
+  "f4e805d065279f0a": "Coordinator Model",
+  "908b2ed91f1480c3": "Coordinator model",
+  "5332e083b38afee8": "Inherit default",
+  "4ec4360324945a62": "Reset coordinator model to default",
+  "d5b2b4436d9f0f28": "Coordinator Model",
+  "12d674d1c7a5b7ba": "On fallback",
+  "8509add840d68fc9": "Fallback pending",
+  "e25f1761e5ce1052": "Switch pending",
+  "0cd96a0b1f446aa9": "Choose the primary model and reasoning level for the Project Coordinator. Saving a change starts a fresh Coordinator session once any active turn finishes. Leave unset to inherit the default model.",
+  "763c85c3cc07836e": "Primary model",
+  "55c64b60668429ec": "Used for Coordinator sessions and future rotations.",
+  "8135c4d199bd5cd2": "Inherits the default model for this project.",
+  "50bf645e1dca74d3": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "instead of ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Currently running on a fallback model instead of",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Currently running on a fallback model.",
+  "532ac31ed71e9954": "Return to primary",
+  "1cb1801262c94318": "A switch to the fallback model is queued and will take effect once the current turn finishes.",
+  "5077cc3c85358fc7": "Cancel fallback",
+  "4b21a46bcc6f0648": [
+    "Active session is running on ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; switching to",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " after the current turn finishes."
+  ]
 }

@@ -55,7 +55,9 @@ import {
   type DiscoveredLocalServerList,
   type EditorId,
   type FileManagerRevealKind,
+  type ModelSelection,
   type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
   type GitActionProgressEvent,
   type GitManagerServiceError,
   type MessageId,
@@ -1522,6 +1524,39 @@ export const layerWsRpc = (
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       const projectHub = yield* ProjectHubService.ProjectHubService;
+      const syncCoordinatorModelFromClientCommand = (
+        command: OrchestrationV2Command,
+        storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
+      ) => {
+        if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
+          return projectHub
+            .syncCoordinatorModelFromComposer({
+              threadId: command.threadId,
+              modelSelection: command.modelSelection,
+            })
+            .pipe(Effect.asVoid, Effect.ignore);
+        }
+        if (command.type === "message.dispatch" && command.guestMessageId === undefined) {
+          let changedSelection: ModelSelection | null = null;
+          for (const entry of storedEvents) {
+            if (
+              entry.event.type === "thread.model-selection-updated" ||
+              entry.event.type === "thread.provider-switched"
+            ) {
+              changedSelection = entry.event.payload.modelSelection;
+            }
+          }
+          if (changedSelection !== null) {
+            return projectHub
+              .syncCoordinatorModelFromComposer({
+                threadId: command.threadId,
+                modelSelection: changedSelection,
+              })
+              .pipe(Effect.asVoid, Effect.ignore);
+          }
+        }
+        return Effect.void;
+      };
       const toProjectHubRequestError = (error: ProjectHubDomainError) => {
         const code =
           error._tag === "ProjectHubNotFoundError"
@@ -2121,7 +2156,15 @@ export const layerWsRpc = (
                 )
                 .pipe(
                   Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                    result.replayed
+                      ? Effect.void
+                      : Effect.all(
+                          [
+                            recordClientCommandAnalytics(command),
+                            syncCoordinatorModelFromClientCommand(command, result.storedEvents),
+                          ],
+                          { discard: true },
+                        ),
                   ),
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {

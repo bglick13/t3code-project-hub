@@ -6280,5 +6280,62 @@
   "ad208e3e32c85029": "Dölj alla",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "d91262b8b8e563d2": "Det gick inte att uppdatera koordinatorns modell",
+  "8d6bf5021384654a": "På reservmodell",
+  "e188e169c7e6c9ce": "Reservmodell väntar",
+  "947e1f7f7308cc97": "Byte väntar",
+  "908b2ed91f1480c3": "Koordinatormodell",
+  "5332e083b38afee8": "Ärv standard",
+  "f62db7ca5ce71d28": "Aktiverad",
+  "0b236f40b2a852aa": "Inaktiverad",
+  "8f8b655e290099fd": "Rensa",
+  "4e38b8476f8aea5f": "Återgå till primär",
+  "fe77248db0a3e934": "Avbryt reservmodell",
+  "f4e805d065279f0a": "Koordinatormodell",
+  "5fe21b49f346ab07": "Använd projektets standardmodell för koordinatorsessioner.",
+  "d5b2b4436d9f0f28": "Koordinatormodell",
+  "e10760e1963552d1": "Primär modell för koordinatorsessioner och rotationer. Lämna oangivet för att ärva projektets standard.",
+  "2c2b437431e4cd1d": "Inga leverantörer tillgängliga",
+  "d6fc06d09d14a03a": [
+    "Körs just nu på reservmodellen ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " i stället för ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6ab23a201c2f89f4": [
+    "Körs just nu på en reservmodell i stället för ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Körs just nu på en reservmodell.",
+  "1cb1801262c94318": "Ett byte till reservmodellen ligger i kö och träder i kraft när den aktuella turen är klar.",
+  "4b21a46bcc6f0648": [
+    "Den aktiva sessionen körs på ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "; byter till ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " när den aktuella turen är klar."
+  ]
 }

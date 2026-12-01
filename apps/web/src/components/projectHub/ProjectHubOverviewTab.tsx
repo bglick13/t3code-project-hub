@@ -24,7 +24,11 @@ import {
   type ProjectHubWorkerModelPreferences,
   type ProjectId,
 } from "@t3tools/contracts";
-import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import {
+  createModelSelection,
+  modelSelectionsEqual,
+  pickModelSelection,
+} from "@t3tools/shared/model";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -73,6 +77,7 @@ import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   DEFAULT_ATTENTION_POLICY,
+  formatCoordinatorModelLabel,
   formatHourLabel,
   formatQuietHoursWindow,
   isQuietHoursRangeValid,
@@ -236,6 +241,7 @@ export function ProjectHubOverviewTab({
 
   const [savingGoal, setSavingGoal] = useState(false);
   const [savingCrossProject, setSavingCrossProject] = useState(false);
+  const [savingCoordinatorModel, setSavingCoordinatorModel] = useState(false);
   const [busyWorkerRoles, setBusyWorkerRoles] = useState<ReadonlySet<WorkerModelRole>>(
     () => new Set(),
   );
@@ -562,6 +568,41 @@ export function ProjectHubOverviewTab({
     }
   };
 
+  const handleCoordinatorModelChange = async (
+    nextSelection: ModelSelection | null,
+    options?: { readonly mode?: "return_primary" | "cancel_fallback" },
+  ) => {
+    if (!config || !canUpdateConfig) return;
+    setSavingCoordinatorModel(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        coordinatorModelSelection: nextSelection,
+      },
+    });
+    setSavingCoordinatorModel(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title:
+          options?.mode === "return_primary"
+            ? gt("Returning Coordinator to primary model")
+            : options?.mode === "cancel_fallback"
+              ? gt("Pending fallback switch canceled")
+              : nextSelection === null
+                ? gt("Coordinator model reset to default")
+                : gt("Coordinator model updated"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to update coordinator model"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
   const handleWorkerModelChange = async (
     role: WorkerModelRole,
     nextSelection: ModelSelection | null,
@@ -737,6 +778,45 @@ export function ProjectHubOverviewTab({
     endHour: quietEndHour,
     ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
   });
+
+  const coordinatorModelSelection = config?.coordinatorModelSelection ?? null;
+  const coordinatorSession = snapshot.coordinatorSession ?? null;
+  const coordinatorActiveModel = coordinatorSession?.activeModel ?? null;
+  const coordinatorFallbackFor = coordinatorSession?.fallbackFor ?? null;
+  const isCoordinatorOnFallback = coordinatorFallbackFor !== null;
+  const isCoordinatorFallbackPending =
+    !isCoordinatorOnFallback && coordinatorSession?.fallbackPending === true;
+  const isCoordinatorSwitchPending =
+    !isCoordinatorOnFallback &&
+    !isCoordinatorFallbackPending &&
+    coordinatorActiveModel !== null &&
+    coordinatorModelSelection !== null &&
+    !modelSelectionsEqual(coordinatorActiveModel, coordinatorModelSelection);
+  const coordinatorPickerSelection = coordinatorModelSelection ?? fallbackWorkerSelection;
+  const coordinatorActiveEntry = coordinatorPickerSelection
+    ? (providerEntries.find(
+        (entry) => entry.instanceId === coordinatorPickerSelection.instanceId,
+      ) ?? null)
+    : null;
+  const coordinatorModelOptionsByInstance = coordinatorPickerSelection
+    ? getCustomModelOptionsByInstance(
+        environmentSettings,
+        providers,
+        coordinatorPickerSelection.instanceId,
+        coordinatorPickerSelection.model,
+      )
+    : null;
+  const coordinatorControlsDisabled = savingCoordinatorModel || config === null || !canUpdateConfig;
+  const coordinatorActiveLabel = coordinatorActiveModel
+    ? formatCoordinatorModelLabel(coordinatorActiveModel, providerEntries)
+    : null;
+  const coordinatorPrimaryTarget = coordinatorModelSelection ?? coordinatorFallbackFor;
+  const coordinatorPrimaryLabel = coordinatorPrimaryTarget
+    ? formatCoordinatorModelLabel(coordinatorPrimaryTarget, providerEntries)
+    : null;
+  const coordinatorConfiguredLabel = coordinatorModelSelection
+    ? formatCoordinatorModelLabel(coordinatorModelSelection, providerEntries)
+    : null;
 
   return (
     <ScrollArea className="min-h-0 flex-1">
@@ -1413,6 +1493,216 @@ export function ProjectHubOverviewTab({
               </div>
             ) : null}
           </div>
+        </section>
+
+        <section
+          aria-label={gt("Coordinator Model")}
+          data-overview-section="coordinator-model"
+          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+        >
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <CpuIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Coordinator Model</T>
+              </h2>
+              {isCoordinatorOnFallback ? (
+                <Badge variant="warning" size="sm">
+                  <T>On fallback</T>
+                </Badge>
+              ) : isCoordinatorFallbackPending ? (
+                <Badge variant="info" size="sm">
+                  <T>Fallback pending</T>
+                </Badge>
+              ) : isCoordinatorSwitchPending ? (
+                <Badge variant="info" size="sm">
+                  <T>Switch pending</T>
+                </Badge>
+              ) : null}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Choose the primary model and reasoning level for the Project Coordinator. Saving a
+                change starts a fresh Coordinator session once any active turn finishes. Leave unset
+                to inherit the default model.
+              </T>
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-sm font-medium text-foreground">
+                <T>Primary model</T>
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {coordinatorConfiguredLabel !== null ? (
+                  <T>Used for Coordinator sessions and future rotations.</T>
+                ) : (
+                  <T>Inherits the default model for this project.</T>
+                )}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+              {coordinatorPickerSelection && coordinatorModelOptionsByInstance ? (
+                <>
+                  <ProviderModelPicker
+                    environmentId={environmentId}
+                    workspaceCwd={workspaceRoot ?? null}
+                    activeInstanceId={coordinatorPickerSelection.instanceId}
+                    model={coordinatorPickerSelection.model}
+                    lockedProvider={null}
+                    instanceEntries={providerEntries}
+                    modelOptionsByInstance={coordinatorModelOptionsByInstance}
+                    isComposerOwned={false}
+                    disabled={coordinatorControlsDisabled}
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    triggerAriaLabel={gt("Coordinator model")}
+                    {...(coordinatorModelSelection === null
+                      ? {
+                          triggerLabel: gt("Inherit default", {
+                            $context: "coordinator model preference unset",
+                          }),
+                        }
+                      : {})}
+                    onOpenProviderSetup={(instanceId) => {
+                      void navigate({
+                        to: "/settings/providers",
+                        search: { environmentId, instanceId },
+                      });
+                    }}
+                    onInstanceModelChange={(instanceId, model) => {
+                      const nextSelection = pickModelSelection(
+                        coordinatorModelSelection,
+                        instanceId,
+                        model,
+                      );
+                      if (
+                        !isCoordinatorOnFallback &&
+                        !isCoordinatorFallbackPending &&
+                        coordinatorModelSelection !== null &&
+                        nextSelection === coordinatorModelSelection
+                      ) {
+                        return;
+                      }
+                      void handleCoordinatorModelChange(nextSelection);
+                    }}
+                  />
+                  {coordinatorModelSelection !== null && coordinatorActiveEntry !== null ? (
+                    <TraitsPicker
+                      provider={coordinatorActiveEntry.driverKind}
+                      instanceId={coordinatorModelSelection.instanceId}
+                      models={coordinatorActiveEntry.models}
+                      model={coordinatorModelSelection.model}
+                      modelOptions={coordinatorModelSelection.options ?? []}
+                      allowPromptInjectedEffort={false}
+                      disabled={coordinatorControlsDisabled}
+                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                      onModelOptionsChange={(options) =>
+                        void handleCoordinatorModelChange(
+                          createModelSelection(
+                            coordinatorModelSelection.instanceId,
+                            coordinatorModelSelection.model,
+                            options,
+                          ),
+                        )
+                      }
+                    />
+                  ) : null}
+                  {coordinatorModelSelection !== null ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={coordinatorControlsDisabled}
+                      aria-label={gt("Reset coordinator model to default")}
+                      onClick={() => void handleCoordinatorModelChange(null)}
+                    >
+                      <RotateCcwIcon />
+                      <T context="clear model override">Clear</T>
+                    </Button>
+                  ) : null}
+                </>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  <T>No providers available</T>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {isCoordinatorOnFallback ? (
+            <div
+              data-coordinator-fallback-banner="active"
+              className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
+                <p className="text-xs text-foreground">
+                  {coordinatorActiveLabel && coordinatorPrimaryLabel ? (
+                    <T>
+                      Currently running on fallback model <Var>{coordinatorActiveLabel}</Var>{" "}
+                      instead of <Var>{coordinatorPrimaryLabel}</Var>.
+                    </T>
+                  ) : coordinatorPrimaryLabel ? (
+                    <T>
+                      Currently running on a fallback model instead of{" "}
+                      <Var>{coordinatorPrimaryLabel}</Var>.
+                    </T>
+                  ) : (
+                    <T>Currently running on a fallback model.</T>
+                  )}
+                </p>
+              </div>
+              {canUpdateConfig && coordinatorPrimaryTarget !== null ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={coordinatorControlsDisabled}
+                  onClick={() =>
+                    void handleCoordinatorModelChange(coordinatorPrimaryTarget, {
+                      mode: "return_primary",
+                    })
+                  }
+                >
+                  <RotateCcwIcon />
+                  <T>Return to primary</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : isCoordinatorFallbackPending ? (
+            <div
+              data-coordinator-fallback-banner="pending"
+              className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  A switch to the fallback model is queued and will take effect once the current
+                  turn finishes.
+                </T>
+              </p>
+              {canUpdateConfig ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={coordinatorControlsDisabled}
+                  onClick={() =>
+                    void handleCoordinatorModelChange(coordinatorModelSelection, {
+                      mode: "cancel_fallback",
+                    })
+                  }
+                >
+                  <XIcon />
+                  <T>Cancel fallback</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : isCoordinatorSwitchPending && coordinatorActiveLabel && coordinatorConfiguredLabel ? (
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Active session is running on <Var>{coordinatorActiveLabel}</Var>; switching to{" "}
+                <Var>{coordinatorConfiguredLabel}</Var> after the current turn finishes.
+              </T>
+            </p>
+          ) : null}
         </section>
 
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
