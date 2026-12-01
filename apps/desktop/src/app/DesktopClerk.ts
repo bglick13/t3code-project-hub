@@ -172,6 +172,9 @@ export const make = Effect.gen(function* () {
           }),
       }).pipe(Effect.orDie),
   );
+  // @clerk/electron calls registerSchemesAsPrivileged([callbackScheme]), which replaces
+  // Electron's secure/cors/fetch switches and strips t3code://app privileges; restore the union.
+  yield* ElectronProtocol.registerDesktopSchemePrivileges([callbackScheme]);
 
   return DesktopClerk.of({
     configure: Effect.gen(function* () {

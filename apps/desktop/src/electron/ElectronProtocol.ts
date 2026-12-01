@@ -113,9 +113,27 @@ function withContentSecurityPolicy(response: Response, policy: string, url: stri
   });
 }
 
-// Must run synchronously before Electron emits ready.
-function registerDesktopSchemePrivilegesSync(): void {
-  Electron.protocol.registerSchemesAsPrivileged([
+function desktopSchemePrivileges(
+  extraSchemes: ReadonlyArray<string> = [],
+): ReadonlyArray<Electron.CustomScheme> {
+  const seen = new Set<string>([DESKTOP_PRODUCTION_SCHEME, DESKTOP_DEVELOPMENT_SCHEME]);
+  const extras: Array<Electron.CustomScheme> = [];
+  for (const rawScheme of extraSchemes) {
+    const scheme = rawScheme.trim().toLowerCase();
+    if (!scheme || seen.has(scheme)) continue;
+    seen.add(scheme);
+    extras.push({
+      scheme,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        corsEnabled: true,
+        stream: true,
+      },
+    });
+  }
+  return [
     {
       scheme: DESKTOP_PRODUCTION_SCHEME,
       privileges: {
@@ -138,14 +156,26 @@ function registerDesktopSchemePrivilegesSync(): void {
         stream: true,
       },
     },
-  ]);
+    ...extras,
+  ];
 }
 
-const registerDesktopSchemePrivileges = Effect.sync(registerDesktopSchemePrivilegesSync).pipe(
-  Effect.withSpan("desktop.electron.protocol.registerSchemePrivileges"),
-);
+// Must run synchronously before Electron emits ready.
+export function registerDesktopSchemePrivilegesSync(
+  extraSchemes: ReadonlyArray<string> = [],
+): void {
+  Electron.protocol.registerSchemesAsPrivileged([...desktopSchemePrivileges(extraSchemes)]);
+}
 
-export const layerSchemePrivileges = Layer.effectDiscard(registerDesktopSchemePrivileges);
+export function registerDesktopSchemePrivileges(
+  extraSchemes: ReadonlyArray<string> = [],
+): Effect.Effect<void> {
+  return Effect.sync(() => registerDesktopSchemePrivilegesSync(extraSchemes)).pipe(
+    Effect.withSpan("desktop.electron.protocol.registerSchemePrivileges"),
+  );
+}
+
+export const layerSchemePrivileges = Layer.effectDiscard(registerDesktopSchemePrivileges());
 
 class ElectronProtocolFetchError extends Schema.TaggedError<ElectronProtocolFetchError>()(
   "ElectronProtocolFetchError",

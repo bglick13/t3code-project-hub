@@ -17,17 +17,29 @@ afterAll(() => {
   NodeFS.rmSync(clerkStateDir, { recursive: true, force: true });
 });
 
-const { createClerkBridgeMock, requestSingleInstanceLockMock, storageAdapter, storageMock } =
-  vi.hoisted(() => ({
-    createClerkBridgeMock: vi.fn(),
-    requestSingleInstanceLockMock: vi.fn(() => true),
-    storageAdapter: {
-      getItem: vi.fn(),
-      setItem: vi.fn(),
-      removeItem: vi.fn(),
-    },
-    storageMock: vi.fn(),
-  }));
+const {
+  createClerkBridgeMock,
+  registerSchemesAsPrivilegedMock,
+  requestSingleInstanceLockMock,
+  storageAdapter,
+  storageMock,
+} = vi.hoisted(() => ({
+  createClerkBridgeMock: vi.fn(),
+  registerSchemesAsPrivilegedMock: vi.fn(),
+  requestSingleInstanceLockMock: vi.fn(() => true),
+  storageAdapter: {
+    getItem: vi.fn(),
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  },
+  storageMock: vi.fn(),
+}));
+
+vi.mock("electron", () => ({
+  protocol: {
+    registerSchemesAsPrivileged: registerSchemesAsPrivilegedMock,
+  },
+}));
 
 vi.mock("@clerk/electron", () => ({
   createClerkBridge: createClerkBridgeMock,
@@ -120,6 +132,7 @@ const layerDesktopClerk = (
 describe("DesktopClerk", () => {
   beforeEach(() => {
     createClerkBridgeMock.mockReset();
+    registerSchemesAsPrivilegedMock.mockReset();
     requestSingleInstanceLockMock.mockReset().mockReturnValue(true);
     storageMock.mockReset();
   });
@@ -158,6 +171,9 @@ describe("DesktopClerk", () => {
         events.push("createClerkBridge");
         return { cleanup: vi.fn(), isPrimaryInstance: true };
       });
+      registerSchemesAsPrivilegedMock.mockImplementation(() => {
+        events.push("registerSchemesAsPrivileged");
+      });
       // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- The assertion IS that the layer builds synchronously; it.effect would mask a regression to async.
       Effect.runSync(
         Effect.scoped(
@@ -173,6 +189,7 @@ describe("DesktopClerk", () => {
         "on:second-instance",
         "on:open-url",
         "createClerkBridge",
+        "registerSchemesAsPrivileged",
       ]);
       assert.deepEqual(storageMock.mock.calls, [
         [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
@@ -187,35 +204,73 @@ describe("DesktopClerk", () => {
       isDevelopment: false,
       personalOverlayUrlScheme: Option.some("projecthub"),
       expectedScheme: "projecthub",
+      expectedRegisteredSchemes: ["t3code", "t3code-dev", "projecthub"],
     },
     {
       name: "unbranded production",
       isDevelopment: false,
       personalOverlayUrlScheme: Option.none(),
       expectedScheme: "t3code",
+      expectedRegisteredSchemes: ["t3code", "t3code-dev"],
     },
     {
       name: "development with overlay scheme",
       isDevelopment: true,
       personalOverlayUrlScheme: Option.some("projecthub"),
       expectedScheme: "t3code-dev",
+      expectedRegisteredSchemes: ["t3code", "t3code-dev"],
     },
     {
       name: "unbranded development",
       isDevelopment: true,
       personalOverlayUrlScheme: Option.none(),
       expectedScheme: "t3code-dev",
+      expectedRegisteredSchemes: ["t3code", "t3code-dev"],
     },
   ])(
-    "passes the Clerk OAuth callback scheme for $name",
-    ({ isDevelopment, personalOverlayUrlScheme, expectedScheme }) => {
+    "passes the Clerk OAuth callback scheme and preserves desktop scheme privileges for $name",
+    ({ isDevelopment, personalOverlayUrlScheme, expectedScheme, expectedRegisteredSchemes }) => {
       storageMock.mockReturnValue(storageAdapter);
-      createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+      // Mirror @clerk/electron's internal registerSchemesAsPrivileged([scheme]) call.
+      createClerkBridgeMock.mockImplementation((options: { renderer: { scheme: string } }) => {
+        registerSchemesAsPrivilegedMock([
+          {
+            scheme: options.renderer.scheme,
+            privileges: {
+              standard: true,
+              secure: true,
+              supportFetchAPI: true,
+              corsEnabled: true,
+              stream: true,
+            },
+          },
+        ]);
+        return { cleanup: vi.fn(), isPrimaryInstance: true };
+      });
 
       return Effect.sync(() => {
         assert.deepEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.renderer, {
           scheme: expectedScheme,
           host: "app",
+        });
+        const finalCall = registerSchemesAsPrivilegedMock.mock.calls.at(-1)?.[0] as
+          | ReadonlyArray<{
+              readonly scheme: string;
+              readonly privileges?: Readonly<Record<string, boolean>>;
+            }>
+          | undefined;
+        assert.deepEqual(
+          finalCall?.map((entry) => entry.scheme),
+          expectedRegisteredSchemes,
+        );
+        const prodScheme = finalCall?.find((entry) => entry.scheme === "t3code");
+        assert.deepEqual(prodScheme?.privileges, {
+          standard: true,
+          secure: true,
+          supportFetchAPI: true,
+          corsEnabled: true,
+          stream: true,
+          codeCache: true,
         });
       }).pipe(
         Effect.provide(

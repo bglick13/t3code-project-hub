@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 
 import {
   deriveBuildVersionFromTag,
+  evaluateBrandedDesktopSkipBuildEnv,
   evaluateConnectEnv,
   evaluateDesktopUpdaterEnv,
   formatDevboxStatePreservationGuide,
@@ -1040,6 +1041,97 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         assert.equal(missingBranded.warnings.length, 1);
         assert.notMatch(missingBranded.warnings[0]!, /official T3 Connect/iu);
         assert.match(missingBranded.warnings[0]!, /B3 Project Hub relay/u);
+
+        const hubRelayWithoutHostedApp = {
+          T3CODE_RELAY_URL: "https://relay.b3hub.dev",
+          T3CODE_CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsuYjNodWIuZGV2JA",
+          T3CODE_CLERK_JWT_TEMPLATE: "t3-relay",
+          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "tcEQtgT1bQtW6QSl",
+        };
+        for (const [vercelOverride, pattern] of [
+          [{ VERCEL_URL: "app.t3.codes" }, /VERCEL_URL.*is T3's hosted app/u],
+          [
+            { VERCEL_ENV: "production", VERCEL_PROJECT_PRODUCTION_URL: "app.t3.codes" },
+            /VERCEL_PROJECT_PRODUCTION_URL.*is T3's hosted app/u,
+          ],
+          [
+            { VERCEL_PROJECT_PRODUCTION_URL: "app.t3.codes" },
+            /VERCEL_PROJECT_PRODUCTION_URL.*is T3's hosted app/u,
+          ],
+          [{ VERCEL_URL: "https://app.t3.codes" }, /VERCEL_URL/u],
+        ] as ReadonlyArray<readonly [Record<string, string>, RegExp]>) {
+          const report = evaluateConnectEnv(
+            { ...hubRelayWithoutHostedApp, ...vercelOverride },
+            { target: "desktop-dmg", skipConnectEnv: false, branded: true },
+          );
+          assert.match(
+            report.errors.join("\n"),
+            pattern,
+            `expected ${JSON.stringify(vercelOverride)} to fail closed when hosted-app env vars are unset`,
+          );
+        }
+
+        const acceptedVercelHub = evaluateConnectEnv(
+          {
+            ...hubRelayWithoutHostedApp,
+            VERCEL_ENV: "production",
+            VERCEL_PROJECT_PRODUCTION_URL: "app.b3hub.dev",
+            VERCEL_URL: "preview.b3hub.dev",
+          },
+          { target: "desktop-dmg", skipConnectEnv: false, branded: true },
+        );
+        assert.deepStrictEqual(acceptedVercelHub.errors, []);
+
+        const explicitHostedAppOverridesVercel = evaluateConnectEnv(
+          {
+            ...hubDefaultsEnv,
+            VERCEL_ENV: "production",
+            VERCEL_PROJECT_PRODUCTION_URL: "app.t3.codes",
+            VERCEL_URL: "app.t3.codes",
+          },
+          { target: "desktop-dmg", skipConnectEnv: false, branded: true },
+        );
+        assert.deepStrictEqual(explicitHostedAppOverridesVercel.errors, []);
+      }),
+  );
+
+  it.effect(
+    "--branded desktop builds reject truthy T3CODE_DESKTOP_SKIP_BUILD and scrub it from child env",
+    () =>
+      Effect.sync(() => {
+        for (const truthyValue of ["1", "true", "yes", "on", "y", "TRUE", "enabled"]) {
+          const errors = evaluateBrandedDesktopSkipBuildEnv({
+            T3CODE_DESKTOP_SKIP_BUILD: truthyValue,
+          });
+          assert.equal(
+            errors.length,
+            1,
+            `expected T3CODE_DESKTOP_SKIP_BUILD=${truthyValue} to be rejected`,
+          );
+          assert.match(errors[0]!, /T3CODE_DESKTOP_SKIP_BUILD.*not allowed for --branded/u);
+        }
+        for (const falsyValue of [undefined, "", "  ", "0", "false", "no", "off", "n", "FALSE"]) {
+          assert.deepStrictEqual(
+            evaluateBrandedDesktopSkipBuildEnv({ T3CODE_DESKTOP_SKIP_BUILD: falsyValue }),
+            [],
+            `expected T3CODE_DESKTOP_SKIP_BUILD=${String(falsyValue)} to be accepted`,
+          );
+        }
+
+        const parsed = parseBuildPersonalReleaseArgs([
+          "--target",
+          "desktop-dmg",
+          "--branded",
+          "--arch",
+          "arm64",
+        ]);
+        assert.equal(parsed.kind, "options");
+        if (parsed.kind !== "options") return;
+        const [build] = planPersonalReleaseCommands(parsed.options, {
+          HOME: "/Users/dev",
+          T3CODE_DESKTOP_SKIP_BUILD: "0",
+        });
+        assert.include(build?.unsetEnv ?? [], "T3CODE_DESKTOP_SKIP_BUILD");
       }),
   );
 
@@ -1181,6 +1273,48 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           env: { HOME: fakeHome },
         });
         assert.equal(hubOk, true);
+
+        // --branded desktop-dmg and check preflight MUST reject T3CODE_DESKTOP_SKIP_BUILD truthy variants.
+        for (const skipBuildValue of ["1", "true", "yes", "on", "y"]) {
+          const skipDmgOk = yield* runBuildPersonalRelease(
+            { ...baseOptions, target: "desktop-dmg" },
+            repoDir,
+            {
+              homeDir: fakeHome,
+              env: { HOME: fakeHome, T3CODE_DESKTOP_SKIP_BUILD: skipBuildValue },
+            },
+          ).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+          assert.equal(
+            skipDmgOk,
+            false,
+            `expected --branded desktop-dmg to reject T3CODE_DESKTOP_SKIP_BUILD=${skipBuildValue}`,
+          );
+
+          const skipCheckOk = yield* runBuildPersonalRelease(
+            { ...baseOptions, target: "check" },
+            repoDir,
+            {
+              homeDir: fakeHome,
+              env: { HOME: fakeHome, T3CODE_DESKTOP_SKIP_BUILD: skipBuildValue },
+            },
+          );
+          assert.equal(
+            skipCheckOk,
+            false,
+            `expected --branded check to reject T3CODE_DESKTOP_SKIP_BUILD=${skipBuildValue}`,
+          );
+        }
+
+        // Explicitly disabled T3CODE_DESKTOP_SKIP_BUILD=0 passes --branded desktop-dmg dry-run preflight.
+        const noSkipDmgOk = yield* runBuildPersonalRelease(
+          { ...baseOptions, target: "desktop-dmg" },
+          repoDir,
+          {
+            homeDir: fakeHome,
+            env: { HOME: fakeHome, T3CODE_DESKTOP_SKIP_BUILD: "0" },
+          },
+        ).pipe(Effect.provideService(HostProcess.Platform, "darwin"));
+        assert.equal(noSkipDmgOk, true);
       }),
   );
 });

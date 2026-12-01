@@ -9,7 +9,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import { vitePlusCommand } from "../check-changed-command.ts";
-import { loadRepoEnv } from "../lib/public-config.ts";
+import { loadRepoEnv, resolveBuildHostedAppUrl } from "../lib/public-config.ts";
 import {
   brandOverlayBuildProblems,
   brandOverlayClearedDesktopEnv,
@@ -136,6 +136,7 @@ const VALID_SIGNING_MODES: ReadonlySet<string> = new Set<DesktopSigningMode>([
 ]);
 
 const DESKTOP_UPDATER_ENV_VARS = ["T3CODE_DESKTOP_UPDATE_REPOSITORY", "GITHUB_REPOSITORY"] as const;
+const FALSY_CONFIG_BOOLEAN_VALUES: ReadonlySet<string> = new Set(["0", "false", "no", "off", "n"]);
 
 export const AD_HOC_SCRUBBED_SIGNING_ENV_VARS = [
   "T3CODE_DESKTOP_SIGNED",
@@ -544,6 +545,34 @@ export function evaluateConnectEnv(
       }
     }
 
+    const hasExplicitHostedAppUrl = Boolean(env.T3CODE_HOSTED_APP_URL?.trim() || viteHostedAppUrl);
+    if (!hasExplicitHostedAppUrl) {
+      for (const vercelKey of ["VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"] as const) {
+        const rawVercelHost = env[vercelKey]?.trim();
+        if (!rawVercelHost) continue;
+        if (/[\r\n]/u.test(rawVercelHost)) {
+          errors.push(`${vercelKey} must be a single line.`);
+          continue;
+        }
+        const vercelHostedApp = validateHubHostedAppUrl(`https://${rawVercelHost}`);
+        if (!vercelHostedApp.ok) {
+          errors.push(`${vercelKey} ${vercelHostedApp.error}`);
+        }
+      }
+      let resolvedWebHostedApp: string | undefined;
+      try {
+        resolvedWebHostedApp = resolveBuildHostedAppUrl(env, { includeVercel: true });
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      if (resolvedWebHostedApp !== undefined) {
+        const resolvedCheck = validateHubHostedAppUrl(resolvedWebHostedApp);
+        if (!resolvedCheck.ok && !errors.some((message) => message.includes(resolvedCheck.error))) {
+          errors.push(`Resolved web hosted app URL ${resolvedCheck.error}`);
+        }
+      }
+    }
+
     const telemetry = resolveHubTelemetryEnv({
       key: env.T3CODE_TELEMETRY_KEY,
       host: env.T3CODE_TELEMETRY_HOST,
@@ -579,6 +608,20 @@ export function evaluateConnectEnv(
   }
 
   return { mode, presentKeys, missingKeys, errors, warnings };
+}
+
+export function evaluateBrandedDesktopSkipBuildEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  const raw = env.T3CODE_DESKTOP_SKIP_BUILD;
+  if (raw === undefined) return [];
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "" || FALSY_CONFIG_BOOLEAN_VALUES.has(normalized)) {
+    return [];
+  }
+  return [
+    `T3CODE_DESKTOP_SKIP_BUILD=${JSON.stringify(raw)} is not allowed for --branded desktop builds: branded Hub builds must rebuild desktop/server/web bundles rather than packaging reused dist artifacts that might carry unverified or official T3 config. Unset T3CODE_DESKTOP_SKIP_BUILD and retry.`,
+  ];
 }
 
 function isUpstreamUpdaterValue(value: string): boolean {
@@ -722,6 +765,9 @@ export function planPersonalReleaseCommands(
       // The preset owns every overlay field: stale overlay env in the shell must not leak in.
       const cleared = brandOverlayClearedDesktopEnv(brandOverlayEnv(readManifest(BRAND_REPO_ROOT)));
       for (const key of cleared) if (env[key] !== undefined) unsetSet.add(key);
+      if ("T3CODE_DESKTOP_SKIP_BUILD" in env && env.T3CODE_DESKTOP_SKIP_BUILD !== undefined) {
+        unsetSet.add("T3CODE_DESKTOP_SKIP_BUILD");
+      }
     }
     if (disableAutoUpdate) {
       for (const key of DESKTOP_UPDATER_ENV_VARS) {
@@ -1304,6 +1350,9 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   warnings.push(...connectReport.warnings);
 
   if (options.target === "desktop-dmg" || options.target === "check") {
+    if (options.branded) {
+      errors.push(...evaluateBrandedDesktopSkipBuildEnv(mergedRepoEnv));
+    }
     const updaterReport = evaluateDesktopUpdaterEnv(baseEnv, options.allowUpstreamUpdater);
     if (options.target === "desktop-dmg") {
       errors.push(...updaterReport.errors);
@@ -1475,6 +1524,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     const extraUnset = [
       ...(step.unsetEnv ?? []),
       ...(validatedOutputDir ? ["T3CODE_DESKTOP_OUTPUT_DIR"] : []),
+      ...(options.branded && options.target === "desktop-dmg" ? ["T3CODE_DESKTOP_SKIP_BUILD"] : []),
       ...(options.target === "desktop-dmg" && (options.signing ?? "ad-hoc") === "ad-hoc"
         ? AD_HOC_SCRUBBED_SIGNING_ENV_VARS
         : []),
