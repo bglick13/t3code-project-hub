@@ -577,6 +577,100 @@ it.effect("board service: task DAG auto-unblock, atomic claim race, lease expiry
   }).pipe(Effect.provide(makeTestEnv("mem-1"))),
 );
 
+it.effect(
+  "board listPosts by taskId includes mention-only posts outside recent 100 snapshot without prefix false positives",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const fs = yield* FileSystem.FileSystem;
+
+      const projectId = ProjectId.make("proj-board-mentions");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const task1 = yield* board.createTask({
+        projectId,
+        title: "Board UI declutter",
+      });
+      expect(task1.seq).toBe(1);
+
+      const channels = yield* board.listChannels(projectId);
+      const generalChannel = channels.find((ch) => ch.name === "general")!;
+      const reviewsChannel = channels.find((ch) => ch.name === "reviews")!;
+
+      yield* db.sql.withTransaction(
+        Effect.gen(function* () {
+          yield* db.sql`
+          INSERT INTO hub_posts (
+            id, project_id, channel_id, task_id, author_kind, author_thread_id,
+            author_label, kind, body, artifact_ids_json, mentions_json, created_at
+          ) VALUES
+            (
+              ${"post-mention-array"}, ${projectId}, ${reviewsChannel.id}, ${null}, ${"worker"}, ${null},
+              ${"Reviewer"}, ${"review"}, ${"Round 1 findings ready."}, ${"[]"}, ${JSON.stringify(["task:#1"])},
+              ${"2026-11-28T00:01:00.000Z"}
+            ),
+            (
+              ${"post-body-mention"}, ${projectId}, ${reviewsChannel.id}, ${null}, ${"coordinator"}, ${null},
+              ${"Coordinator"}, ${"handoff"}, ${"Follow-up on TASK:#1, please verify."}, ${"[]"}, ${"[]"},
+              ${"2026-11-28T00:02:00.000Z"}
+            ),
+            (
+              ${"post-direct"}, ${projectId}, ${generalChannel.id}, ${task1.id}, ${"user"}, ${null},
+              ${"You"}, ${"note"}, ${"Direct comment on task."}, ${"[]"}, ${"[]"},
+              ${"2026-11-28T00:03:00.000Z"}
+            )
+        `;
+
+          for (let index = 1; index <= 120; index += 1) {
+            const body =
+              index % 3 === 0
+                ? `Discussing task:#10 update ${index}`
+                : index % 3 === 1
+                  ? `Subtask reference subtask:#1 item ${index}`
+                  : `Leading zero task:#01 noise ${index}`;
+            const mentions = index % 3 === 0 ? JSON.stringify(["task:#10"]) : "[]";
+            yield* db.sql`
+            INSERT INTO hub_posts (
+              id, project_id, channel_id, task_id, author_kind, author_thread_id,
+              author_label, kind, body, artifact_ids_json, mentions_json, created_at
+            ) VALUES (
+              ${`post-noise-${index}`}, ${projectId}, ${generalChannel.id}, ${null}, ${"worker"}, ${null},
+              ${"Worker"}, ${"note"}, ${body}, ${"[]"}, ${mentions},
+              ${`2026-11-28T01:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`}
+            )
+          `;
+          }
+        }),
+      );
+
+      const snapshotPosts = yield* board.listPosts(projectId, { limit: 100 });
+      expect(snapshotPosts).toHaveLength(100);
+      expect(snapshotPosts.some((p) => p.id === "post-mention-array")).toBe(false);
+      expect(snapshotPosts.some((p) => p.id === "post-body-mention")).toBe(false);
+      expect(snapshotPosts.some((p) => p.id === "post-direct")).toBe(false);
+
+      const taskPosts = yield* board.listPosts(projectId, { taskId: task1.id, limit: 500 });
+      expect(taskPosts.map((p) => p.id)).toEqual([
+        "post-mention-array",
+        "post-body-mention",
+        "post-direct",
+      ]);
+
+      const latestTwo = yield* board.listPosts(projectId, { taskId: task1.id, limit: 2 });
+      expect(latestTwo.map((p) => p.id)).toEqual(["post-body-mention", "post-direct"]);
+
+      const postIdHit = yield* board.listPosts(projectId, {
+        postId: "post-mention-array",
+        taskId: task1.id,
+      });
+      expect(postIdHit.map((p) => p.id)).toEqual(["post-mention-array"]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("board-mentions-1"))),
+);
+
 it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context builder & wake", () =>
   Effect.gen(function* () {
     const dispatched: Array<{ projectId: string; prompt: string }> = [];

@@ -1,6 +1,12 @@
 import {
+  clearSubmittedBoardComposerDraft,
+  getBoardComposerDraft,
+  getBoardComposerDraftKey,
   removeBoardSelectedLabel,
   toggleBoardSelectedLabel,
+  updateBoardComposerDraft,
+  type ProjectBoardComposerDraft,
+  type ProjectBoardComposerDraftMap,
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import type {
@@ -45,8 +51,7 @@ export interface ProjectHubBoardState {
   readonly pendingPostResolutionId: string | null;
   readonly pinnedPost: ProjectBoardPost | null;
   readonly postLookupNotice: ProjectHubBoardPostLookupNotice | null;
-  readonly postKind: ProjectBoardPostKind;
-  readonly postBody: string;
+  readonly composerDrafts: ProjectBoardComposerDraftMap;
 }
 
 /**
@@ -274,8 +279,7 @@ export function createInitialProjectHubBoardState(
     pendingPostResolutionId: postId,
     pinnedPost: null,
     postLookupNotice: null,
-    postKind: "note",
-    postBody: "",
+    composerDrafts: {},
   };
 }
 
@@ -386,7 +390,83 @@ export function clearBoardLabelFilters(prev: ProjectHubBoardState): ProjectHubBo
   };
 }
 
+export function getActiveBoardComposerDraftKey(state: ProjectHubBoardState): string {
+  return getBoardComposerDraftKey({
+    focusedTaskId: state.boardView === "tasks" ? state.focusedTaskId : null,
+    selectedChannelId: state.selectedChannelId,
+  });
+}
+
+export function getActiveBoardComposerDraft(
+  state: ProjectHubBoardState,
+): ProjectBoardComposerDraft {
+  return getBoardComposerDraft(state.composerDrafts, getActiveBoardComposerDraftKey(state));
+}
+
+export function setBoardComposerBody(
+  prev: ProjectHubBoardState,
+  body: string,
+  draftKey = getActiveBoardComposerDraftKey(prev),
+): ProjectHubBoardState {
+  const nextDrafts = updateBoardComposerDraft(prev.composerDrafts, draftKey, (current) => ({
+    ...current,
+    body,
+  }));
+  return nextDrafts === prev.composerDrafts ? prev : { ...prev, composerDrafts: nextDrafts };
+}
+
+export function setBoardComposerKind(
+  prev: ProjectHubBoardState,
+  kind: ProjectBoardPostKind,
+  draftKey = getActiveBoardComposerDraftKey(prev),
+): ProjectHubBoardState {
+  const nextDrafts = updateBoardComposerDraft(prev.composerDrafts, draftKey, (current) => ({
+    ...current,
+    kind,
+  }));
+  return nextDrafts === prev.composerDrafts ? prev : { ...prev, composerDrafts: nextDrafts };
+}
+
+export function insertBoardComposerCoordinatorMention(
+  prev: ProjectHubBoardState,
+  draftKey = getActiveBoardComposerDraftKey(prev),
+): ProjectHubBoardState {
+  const nextDrafts = updateBoardComposerDraft(prev.composerDrafts, draftKey, (current) => {
+    if (current.body.includes("@coordinator")) return current;
+    const trimmed = current.body.trimStart();
+    return {
+      ...current,
+      body: trimmed.length === 0 ? "@coordinator " : `@coordinator ${current.body}`,
+    };
+  });
+  return nextDrafts === prev.composerDrafts ? prev : { ...prev, composerDrafts: nextDrafts };
+}
+
+export function clearSubmittedBoardComposer(
+  prev: ProjectHubBoardState,
+  draftKey: string,
+  submittedBody: string,
+): ProjectHubBoardState {
+  const nextDrafts = clearSubmittedBoardComposerDraft(prev.composerDrafts, draftKey, submittedBody);
+  return nextDrafts === prev.composerDrafts ? prev : { ...prev, composerDrafts: nextDrafts };
+}
+
 export function clearBoardFilters(prev: ProjectHubBoardState): ProjectHubBoardState {
+  if (prev.boardView === "posts") {
+    if (prev.searchQuery === "" && prev.selectedChannelId === null) {
+      return prev;
+    }
+    return {
+      ...prev,
+      searchQuery: "",
+      selectedChannelId: null,
+      focusedTaskId: null,
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
+    };
+  }
   if (prev.searchQuery === "" && prev.statusFilter === "all" && prev.selectedLabels.length === 0) {
     return prev;
   }

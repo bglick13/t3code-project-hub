@@ -714,15 +714,21 @@ it("yields / to open dialogs, ignores Escape during IME composition, keeps 30+ l
       .getBoundingClientRect().height,
   ).toBeGreaterThan(0);
 
-  // Opening the Labels popover lets the user search 30+ labels, see counts, and toggle one to show ONLY its active pill.
-  await userEvent.click(screen.getByRole("button", { name: "Filter by labels" }));
+  // Opening the Labels popover lets the user search 30+ labels, see counts, and toggle one with keyboard semantics to show ONLY its active pill.
+  const labelsTrigger = screen.getByRole("button", { name: "Filter by labels" });
+  await userEvent.click(labelsTrigger);
   const labelSearch = page.getByRole("textbox", { name: "Filter labels" });
   await expect.element(labelSearch).toBeVisible();
   await userEvent.type(labelSearch, "label-27");
-  const labelOption = page.getByRole("menuitemcheckbox", { name: /label-27/ });
+  const labelOption = page.getByRole("checkbox", { name: /label-27/ });
   await expect.element(labelOption).toBeVisible();
-  await userEvent.click(labelOption);
+  await expect.element(labelOption).toHaveAttribute("aria-checked", "false");
+  await userEvent.tab();
+  await expect.element(labelOption).toHaveFocus();
+  await userEvent.keyboard(" ");
+  await expect.element(labelOption).toHaveAttribute("aria-checked", "true");
   await userEvent.keyboard("{Escape}");
+  await expect.element(labelSearch).not.toBeInTheDocument();
 
   expect(screen.container.querySelector("[data-board-active-labels]")).not.toBeNull();
   expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
@@ -1131,6 +1137,219 @@ it("opens task detail with both taskId-linked and task:#seq-mentioned posts and 
   await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
   await userEvent.click(screen.getByRole("button", { name: "Open task #24" }));
   expect(screen.container.querySelector('[data-board-task-detail="task-24"]')).not.toBeNull();
+});
+
+it("keys composer drafts by destination and keeps newer edits safe across deferred in-flight sends", async () => {
+  await page.viewport(1200, 800);
+  mockScopedBoardListPosts.mockReset();
+  mockScopedBoardListPosts.mockResolvedValue({ _tag: "Success", value: { posts: [] } });
+  mockPostCommand.mockReset();
+
+  let resolveTaskASend!: (value: unknown) => void;
+  let resolveTaskAEditedSend!: (value: unknown) => void;
+  mockPostCommand
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTaskASend = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveTaskAEditedSend = resolve;
+        }),
+    );
+
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={makeSearchSnapshot()}
+    />,
+    { container },
+  );
+
+  // Open Task #23, select Review kind, and type a draft.
+  await userEvent.click(screen.getByRole("button", { name: /Board Search & Filter Bar/ }));
+  const kindTrigger = screen.getByRole("combobox", { name: "Post kind" });
+  await userEvent.click(kindTrigger);
+  await userEvent.click(page.getByRole("option", { name: "Review" }));
+  const composer = screen.getByRole("textbox", { name: "Board post body" });
+  await userEvent.type(composer, "Draft for task 23");
+  await expect.element(composer).toHaveValue("Draft for task 23");
+
+  // Switching to Task #24 starts clean (no text or kind bleed from #23).
+  await userEvent.click(screen.getByRole("button", { name: /OAuth PKCE Refresh/ }));
+  await expect.element(composer).toHaveValue("");
+  await expect.element(kindTrigger).toHaveTextContent("Note");
+
+  // Switching to Posts also starts clean without bleeding task drafts.
+  await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
+  await expect.element(composer).toHaveValue("");
+  await userEvent.type(composer, "Channel announcement");
+
+  // Return to Task #23: its draft and kind are preserved. Start a deferred send.
+  await userEvent.click(screen.getByRole("button", { name: /^Tasks\b/ }));
+  await userEvent.click(screen.getByRole("button", { name: /Board Search & Filter Bar/ }));
+  await expect.element(composer).toHaveValue("Draft for task 23");
+  await expect.element(kindTrigger).toHaveTextContent("Review");
+  await userEvent.click(screen.getByRole("button", { name: "Post" }));
+
+  // While Task #23 send is in flight, switch to Task #24 and type a new draft.
+  await userEvent.click(screen.getByRole("button", { name: /OAuth PKCE Refresh/ }));
+  await userEvent.type(composer, "Draft for task 24");
+
+  // Resolving Task #23's send clears Task #23's draft without touching Task #24 or Posts drafts.
+  resolveTaskASend({ _tag: "Success", value: { id: "post-task-23-sent" } });
+  await vi.waitFor(() => {
+    expect(mockPostCommand).toHaveBeenCalledTimes(1);
+  });
+  await expect.element(composer).toHaveValue("Draft for task 24");
+
+  // Return to Task #23: body was cleared; start a second send and edit the draft while in flight.
+  await userEvent.click(screen.getByRole("button", { name: /Board Search & Filter Bar/ }));
+  await expect.element(composer).toHaveValue("");
+  await userEvent.type(composer, "First pass");
+  await userEvent.click(screen.getByRole("button", { name: "Post" }));
+  await userEvent.type(composer, " + follow-up edit");
+  resolveTaskAEditedSend({ _tag: "Success", value: { id: "post-task-23-second" } });
+  await vi.waitFor(() => {
+    expect(mockPostCommand).toHaveBeenCalledTimes(2);
+  });
+  await expect.element(composer).toHaveValue("First pass + follow-up edit");
+
+  // Posts draft also survived untouched.
+  await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
+  await expect.element(composer).toHaveValue("Channel announcement");
+});
+
+it("loads aged-out mention-only related posts, keeps Posts filters & counts isolated, and renders P0 badges", async () => {
+  await page.viewport(1200, 800);
+  const base = makeSearchSnapshot();
+  const reviewsChannel = {
+    id: "chan-reviews",
+    projectId: PROJECT_ID,
+    name: "reviews",
+    description: "Code reviews",
+    createdAt: "2026-11-28T10:00:00.000Z",
+  };
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    channels: [...base.channels, reviewsChannel],
+    tasks: [
+      {
+        ...base.tasks[0]!,
+        priority: 0,
+      },
+      base.tasks[1]!,
+    ],
+  };
+
+  const agedOutMentionPost: ProjectHubSnapshot["recentPosts"][number] = {
+    id: "post-aged-mention-23",
+    projectId: PROJECT_ID,
+    channelId: "chan-reviews",
+    taskId: null,
+    authorKind: "worker",
+    authorThreadId: null,
+    authorLabel: "Review Bot",
+    kind: "review",
+    body: "Aged-out review referencing task:#23 outside the recent 100 snapshot.",
+    artifactIds: [],
+    mentions: ["task:#23"],
+    createdAt: "2026-11-15T09:00:00.000Z",
+  };
+  const historicalChannelPosts: ProjectHubSnapshot["recentPosts"] = Array.from(
+    { length: 4 },
+    (_, index) => ({
+      id: `post-reviews-hist-${index + 1}`,
+      projectId: PROJECT_ID,
+      channelId: "chan-reviews",
+      taskId: null,
+      authorKind: "worker",
+      authorThreadId: null,
+      authorLabel: "Review Bot",
+      kind: "review",
+      body: `Historical review ${index + 1}`,
+      artifactIds: [],
+      mentions: [],
+      createdAt: `2026-11-1${index}T09:00:00.000Z`,
+    }),
+  );
+
+  mockScopedBoardListPosts.mockReset();
+  mockScopedBoardListPosts.mockImplementation(async (input) => {
+    if (input.taskId === "task-23") {
+      return { _tag: "Success", value: { posts: [agedOutMentionPost] } };
+    }
+    if (input.channelId === "chan-reviews") {
+      return { _tag: "Success", value: { posts: historicalChannelPosts } };
+    }
+    return { _tag: "Success", value: { posts: [] } };
+  });
+
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+    { container },
+  );
+
+  // P0 badge renders visibly on both the task card and task detail header.
+  const task23Card = screen.container.querySelector<HTMLElement>('[data-board-task-id="task-23"]');
+  expect(task23Card?.textContent).toContain("P0");
+
+  // Opening Task #23 fetches task-scoped history and surfaces the aged-out mention-only post from #reviews.
+  await userEvent.click(screen.getByRole("button", { name: /Board Search & Filter Bar/ }));
+  await vi.waitFor(() => {
+    const detail = screen.container.querySelector<HTMLElement>(
+      '[data-board-task-detail="task-23"]',
+    );
+    expect(detail).not.toBeNull();
+    expect(detail!.textContent).toContain("P0");
+    expect(detail!.querySelector('[data-board-post-id="post-aged-mention-23"]')).not.toBeNull();
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Close task details" }));
+
+  // Select task-only filters (status + picked label), then switch to Posts:
+  // Posts must NOT show "Clear filters", "Showing X of X posts", or task label pills.
+  await userEvent.click(screen.getByRole("button", { name: /^Claimed \(/ }));
+  await userEvent.click(screen.getByRole("button", { name: "area=web" }).first());
+  expect(screen.container.querySelector("[data-board-active-labels]")).not.toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
+  expect(screen.container.querySelector("[data-board-active-labels]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Clear filters" }).elements()).toHaveLength(0);
+  expect(screen.container.textContent).not.toContain("Showing 2 of 2 posts");
+
+  // Select #reviews in Posts: the Posts tab omits the jumping count badge and stays consistent on Tasks <-> Posts.
+  await userEvent.click(screen.getByRole("button", { name: "reviews" }));
+  await vi.waitFor(() => {
+    expect(
+      screen.container.querySelector('[data-board-post-id="post-reviews-hist-1"]'),
+    ).not.toBeNull();
+  });
+  const postsTab = screen.getByRole("button", { name: /^Posts\b/ });
+  expect(postsTab.element().textContent?.trim()).toBe("Posts");
+  await userEvent.click(screen.getByRole("button", { name: /^Tasks\b/ }));
+  expect(postsTab.element().textContent?.trim()).toBe("Posts");
+
+  // Return to Posts, clear Posts filters (#reviews channel), and verify task-only filters remain intact on Tasks!
+  await userEvent.click(postsTab);
+  await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+  await userEvent.click(screen.getByRole("button", { name: /^Tasks\b/ }));
+  expect(screen.container.querySelector("[data-board-active-labels]")).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-24"]')).toBeNull();
 });
 
 it("sorts tasks by Priority (default), Recently updated, Newest (#seq), and Oldest (#seq)", async () => {

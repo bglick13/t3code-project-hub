@@ -49,6 +49,38 @@ const CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const DEFAULT_LEASE_MS = DEFAULT_PROJECT_BOARD_LEASE_MS;
 const MIN_LEASE_MS = 1;
 const MAX_LEASE_MS = 60 * 60_000;
+const TASK_SEQ_MENTION_EXACT_REGEX = /^task:#(\d+)$/i;
+const TASK_SEQ_MENTION_IN_BODY_REGEX = /(?:^|[^a-z0-9_])task:#(\d+)(?=$|[^0-9a-z_])/gi;
+
+function postMentionsTaskSeq(post: ProjectBoardPost, taskSeq: number): boolean {
+  const expected = String(taskSeq);
+  for (const mention of post.mentions) {
+    const match = TASK_SEQ_MENTION_EXACT_REGEX.exec(mention.trim());
+    if (match?.[1] === expected) {
+      return true;
+    }
+  }
+  TASK_SEQ_MENTION_IN_BODY_REGEX.lastIndex = 0;
+  let bodyMatch = TASK_SEQ_MENTION_IN_BODY_REGEX.exec(post.body);
+  while (bodyMatch !== null) {
+    if (bodyMatch[1] === expected) {
+      return true;
+    }
+    bodyMatch = TASK_SEQ_MENTION_IN_BODY_REGEX.exec(post.body);
+  }
+  return false;
+}
+
+function isPostLinkedToTask(
+  post: ProjectBoardPost,
+  taskId: string,
+  taskSeq: number | null,
+): boolean {
+  if (post.taskId === taskId) {
+    return true;
+  }
+  return taskSeq !== null && postMentionsTaskSeq(post, taskSeq);
+}
 
 export const DEFAULT_BOARD_CHANNELS: ReadonlyArray<{
   readonly name: string;
@@ -733,6 +765,18 @@ const make = Effect.gen(function* () {
   const listPosts: ProjectBoardService["Service"]["listPosts"] = Effect.fn(
     "ProjectBoardService.listPosts",
   )(function* (projectId, options) {
+    const lookupTaskSeq = (taskId: string) =>
+      db.sql<{ readonly seq: number }>`
+        SELECT seq FROM hub_tasks
+        WHERE project_id = ${projectId} AND id = ${taskId}
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows[0]?.seq ?? null),
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.listPosts.taskLookup", cause }),
+        ),
+      );
+
     if (options?.postId !== undefined) {
       const rows = yield* db.sql<PostRow>`
         SELECT * FROM hub_posts
@@ -743,50 +787,90 @@ const make = Effect.gen(function* () {
           (cause) => new ProjectHubStorageError({ operation: "board.listPosts.post", cause }),
         ),
       );
+      const taskSeq =
+        options.taskId !== undefined && rows.length > 0
+          ? yield* lookupTaskSeq(options.taskId)
+          : null;
       return rows
         .map(decodePost)
         .filter(
           (post) =>
             (options.channelId === undefined || post.channelId === options.channelId) &&
-            (options.taskId === undefined || post.taskId === options.taskId),
+            (options.taskId === undefined || isPostLinkedToTask(post, options.taskId, taskSeq)),
         );
     }
 
     const limit = Math.max(1, Math.min(options?.limit ?? 50, 500));
+    if (options?.taskId !== undefined) {
+      const taskId = options.taskId;
+      const taskSeq = yield* lookupTaskSeq(taskId);
+      if (taskSeq === null) {
+        const rows = yield* db.sql<PostRow>`
+          SELECT * FROM hub_posts
+          WHERE project_id = ${projectId} AND task_id = ${taskId}
+          ORDER BY created_at DESC, rowid DESC
+          LIMIT ${limit}
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
+          ),
+        );
+        return rows.toReversed().map(decodePost);
+      }
+
+      // Narrow candidates in SQL before exact boundary matching so prefix traps (e.g. task:#10 for task:#1)
+      // never consume slots from `limit`.
+      const mentionPattern = `%task:#${taskSeq}%`;
+      const candidateRows = yield* db.sql<PostRow>`
+        SELECT * FROM hub_posts
+        WHERE project_id = ${projectId}
+          AND (
+            task_id = ${taskId}
+            OR mentions_json LIKE ${mentionPattern}
+            OR body LIKE ${mentionPattern}
+          )
+        ORDER BY created_at DESC, rowid DESC
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
+        ),
+      );
+      const matched: ProjectBoardPost[] = [];
+      for (const row of candidateRows) {
+        const post = decodePost(row);
+        if (isPostLinkedToTask(post, taskId, taskSeq)) {
+          matched.push(post);
+          if (matched.length >= limit) {
+            break;
+          }
+        }
+      }
+      return matched.toReversed();
+    }
+
     const rows =
-      options?.taskId !== undefined
-        ? (yield* db.sql<PostRow>`
+      options?.channelId !== undefined
+        ? yield* db.sql<PostRow>`
             SELECT * FROM hub_posts
-            WHERE project_id = ${projectId} AND task_id = ${options.taskId}
+            WHERE project_id = ${projectId} AND channel_id = ${options.channelId}
             ORDER BY created_at DESC, rowid DESC
             LIMIT ${limit}
           `.pipe(
             Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
+              (cause) =>
+                new ProjectHubStorageError({ operation: "board.listPosts.channel", cause }),
             ),
-          )).toReversed()
-        : options?.channelId !== undefined
-          ? yield* db.sql<PostRow>`
-              SELECT * FROM hub_posts
-              WHERE project_id = ${projectId} AND channel_id = ${options.channelId}
-              ORDER BY created_at DESC, rowid DESC
-              LIMIT ${limit}
-            `.pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectHubStorageError({ operation: "board.listPosts.channel", cause }),
-              ),
-            )
-          : yield* db.sql<PostRow>`
-              SELECT * FROM hub_posts
-              WHERE project_id = ${projectId}
-              ORDER BY created_at DESC, rowid DESC
-              LIMIT ${limit}
-            `.pipe(
-              Effect.mapError(
-                (cause) => new ProjectHubStorageError({ operation: "board.listPosts", cause }),
-              ),
-            );
+          )
+        : yield* db.sql<PostRow>`
+            SELECT * FROM hub_posts
+            WHERE project_id = ${projectId}
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ${limit}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "board.listPosts", cause }),
+            ),
+          );
     return rows.map(decodePost);
   });
 

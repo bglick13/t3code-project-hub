@@ -1,6 +1,7 @@
 import {
   boardTaskDisplayStatus,
   type ProjectBoardPost,
+  type ProjectBoardPostKind,
   type ProjectBoardTask,
   type ProjectBoardTaskDisplayStatus,
 } from "@t3tools/contracts";
@@ -8,6 +9,18 @@ import {
 export type ProjectBoardTaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 
 export type ProjectBoardTaskSort = "priority" | "updated" | "seq_desc" | "seq_asc";
+
+export interface ProjectBoardComposerDraft {
+  readonly body: string;
+  readonly kind: ProjectBoardPostKind;
+}
+
+export type ProjectBoardComposerDraftMap = Readonly<Record<string, ProjectBoardComposerDraft>>;
+
+export const DEFAULT_PROJECT_BOARD_COMPOSER_DRAFT: ProjectBoardComposerDraft = {
+  body: "",
+  kind: "note",
+};
 
 export interface ProjectBoardLabelFacet {
   readonly label: string;
@@ -57,7 +70,8 @@ export interface ProjectBoardFilterResult {
   readonly normalizedLabelFilter: string | null;
   readonly hasSearchQuery: boolean;
   readonly hasActiveFilters: boolean;
-  readonly availableLabels: ReadonlyArray<string>;
+  readonly hasActiveTaskFilters: boolean;
+  readonly hasActivePostFilters: boolean;
   readonly availableLabelFacets: ReadonlyArray<ProjectBoardLabelFacet>;
   readonly statusCounts: ProjectBoardStatusCounts;
   readonly tasks: ReadonlyArray<ProjectBoardTask>;
@@ -68,9 +82,89 @@ export interface ProjectBoardFilterResult {
   readonly matchedPostCount: number;
 }
 
-const BOARD_SEARCH_TOKEN_REGEX = /(?:^|\s)(?:label:(?:"([^"]*)"|'([^']*)'|(\S*))|(\S+))/gi;
+const LABEL_PREFIX = "label:";
 const TASK_SEQ_MENTION_IN_BODY_REGEX = /(?:^|[^a-z0-9_])task:#(\d+)(?=$|[^0-9a-z_])/gi;
 const TASK_SEQ_MENTION_EXACT_REGEX = /^task:#(\d+)$/i;
+
+function isWhitespaceChar(char: string): boolean {
+  return char.trim().length === 0;
+}
+
+function parseTimestampMs(iso: string): number | null {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function compareIsoTimestampsDesc(a: string, b: string): number {
+  const aMs = parseTimestampMs(a);
+  const bMs = parseTimestampMs(b);
+  if (aMs !== null && bMs !== null) {
+    return bMs - aMs;
+  }
+  if (aMs !== null) {
+    return -1;
+  }
+  if (bMs !== null) {
+    return 1;
+  }
+  return 0;
+}
+
+export function getBoardComposerDraftKey(input: {
+  readonly focusedTaskId: string | null;
+  readonly selectedChannelId: string | null;
+}): string {
+  if (input.focusedTaskId !== null) {
+    return `task:${input.focusedTaskId}`;
+  }
+  return `channel:${input.selectedChannelId ?? "all"}`;
+}
+
+export function getBoardComposerDraft(
+  drafts: ProjectBoardComposerDraftMap,
+  key: string,
+): ProjectBoardComposerDraft {
+  return Object.hasOwn(drafts, key) ? drafts[key]! : DEFAULT_PROJECT_BOARD_COMPOSER_DRAFT;
+}
+
+export function updateBoardComposerDraft(
+  drafts: ProjectBoardComposerDraftMap,
+  key: string,
+  updater: (prev: ProjectBoardComposerDraft) => ProjectBoardComposerDraft,
+): ProjectBoardComposerDraftMap {
+  const prev = getBoardComposerDraft(drafts, key);
+  const next = updater(prev);
+  if (next.body === prev.body && next.kind === prev.kind) {
+    return drafts;
+  }
+  if (next.body === "" && next.kind === DEFAULT_PROJECT_BOARD_COMPOSER_DRAFT.kind) {
+    if (!Object.hasOwn(drafts, key)) {
+      return drafts;
+    }
+    const copy = { ...drafts };
+    delete copy[key];
+    return copy;
+  }
+  return {
+    ...drafts,
+    [key]: next,
+  };
+}
+
+export function clearSubmittedBoardComposerDraft(
+  drafts: ProjectBoardComposerDraftMap,
+  key: string,
+  submittedBody: string,
+): ProjectBoardComposerDraftMap {
+  const current = getBoardComposerDraft(drafts, key);
+  if (current.body !== submittedBody) {
+    return drafts;
+  }
+  return updateBoardComposerDraft(drafts, key, (prev) => ({
+    ...prev,
+    body: "",
+  }));
+}
 
 function normalizeUniqueLabels(labels: ReadonlyArray<string>): ReadonlyArray<string> {
   const seen = new Set<string>();
@@ -105,30 +199,62 @@ export function parseBoardSearchQuery(query: string): ParsedBoardSearchQuery {
   const labelTokens: string[] = [];
   const seenLabels = new Set<string>();
 
-  BOARD_SEARCH_TOKEN_REGEX.lastIndex = 0;
-  let match = BOARD_SEARCH_TOKEN_REGEX.exec(trimmed);
-  while (match !== null) {
-    const rawToken = match[0].trim();
-    const quotedDouble = match[1];
-    const quotedSingle = match[2];
-    const bareLabel = match[3];
-    const plainToken = match[4];
+  const len = trimmed.length;
+  let index = 0;
 
-    if (plainToken !== undefined) {
-      const lower = plainToken.toLowerCase();
-      tokens.push(lower);
-      textTokens.push(lower);
-    } else {
-      const rawLabelValue = quotedDouble ?? quotedSingle ?? bareLabel ?? "";
-      const cleanedLabel = rawLabelValue.trim().toLowerCase();
+  while (index < len) {
+    while (index < len && isWhitespaceChar(trimmed[index]!)) {
+      index += 1;
+    }
+    if (index >= len) {
+      break;
+    }
+
+    if (trimmed.slice(index, index + LABEL_PREFIX.length).toLowerCase() === LABEL_PREFIX) {
+      const valueStart = index + LABEL_PREFIX.length;
+      const quoteChar = trimmed[valueStart];
+      if (quoteChar === '"' || quoteChar === "'") {
+        const closeQuoteIndex = trimmed.indexOf(quoteChar, valueStart + 1);
+        if (closeQuoteIndex !== -1) {
+          const rawToken = trimmed.slice(index, closeQuoteIndex + 1);
+          const cleanedLabel = trimmed
+            .slice(valueStart + 1, closeQuoteIndex)
+            .trim()
+            .toLowerCase();
+          tokens.push(rawToken.toLowerCase());
+          if (cleanedLabel.length > 0 && !seenLabels.has(cleanedLabel)) {
+            seenLabels.add(cleanedLabel);
+            labelTokens.push(cleanedLabel);
+          }
+          // Advance right past the closing quote so glued suffix text becomes the next token.
+          index = closeQuoteIndex + 1;
+          continue;
+        }
+      }
+
+      let end = valueStart;
+      while (end < len && !isWhitespaceChar(trimmed[end]!)) {
+        end += 1;
+      }
+      const rawToken = trimmed.slice(index, end);
+      const cleanedLabel = trimmed.slice(valueStart, end).trim().toLowerCase();
       tokens.push(rawToken.toLowerCase());
       if (cleanedLabel.length > 0 && !seenLabels.has(cleanedLabel)) {
         seenLabels.add(cleanedLabel);
         labelTokens.push(cleanedLabel);
       }
+      index = end;
+      continue;
     }
 
-    match = BOARD_SEARCH_TOKEN_REGEX.exec(trimmed);
+    let end = index;
+    while (end < len && !isWhitespaceChar(trimmed[end]!)) {
+      end += 1;
+    }
+    const lower = trimmed.slice(index, end).toLowerCase();
+    tokens.push(lower);
+    textTokens.push(lower);
+    index = end;
   }
 
   return { tokens, textTokens, labelTokens };
@@ -161,7 +287,7 @@ export function sortProjectBoardTasks(
         return a.seq - b.seq;
       }
       case "updated": {
-        const updatedDiff = b.updatedAt.localeCompare(a.updatedAt);
+        const updatedDiff = compareIsoTimestampsDesc(a.updatedAt, b.updatedAt);
         if (updatedDiff !== 0) {
           return updatedDiff;
         }
@@ -401,6 +527,7 @@ export function collectBoardLabels(tasks: ReadonlyArray<ProjectBoardTask>): Read
 
 export function collectBoardLabelFacets(
   tasks: ReadonlyArray<ProjectBoardTask>,
+  preservedLabels?: ReadonlyArray<string>,
 ): ReadonlyArray<ProjectBoardLabelFacet> {
   const byKey = new Map<string, { readonly label: string; count: number }>();
   for (const task of tasks) {
@@ -416,6 +543,16 @@ export function collectBoardLabelFacets(
         existing.count += 1;
       } else {
         byKey.set(key, { label: trimmed, count: 1 });
+      }
+    }
+  }
+  if (preservedLabels !== undefined) {
+    for (const label of preservedLabels) {
+      const trimmed = label.trim();
+      if (trimmed.length === 0) continue;
+      const key = trimmed.toLowerCase();
+      if (!byKey.has(key)) {
+        byKey.set(key, { label: trimmed, count: 0 });
       }
     }
   }
@@ -479,11 +616,10 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
   const activeLabelFiltersLower = activeLabelFilters.map((label) => label.toLowerCase());
   const normalizedLabelFilter = explicitLabels[0] ?? null;
   const hasSearchQuery = parsed.textTokens.length > 0 || parsed.labelTokens.length > 0;
-  const hasActiveFilters =
+  const hasActiveTaskFilters =
     hasSearchQuery || input.statusFilter !== "all" || activeLabelFilters.length > 0;
-
-  const availableLabels = collectBoardLabels(input.tasks);
-  const availableLabelFacets = collectBoardLabelFacets(input.tasks);
+  const hasActivePostFilters = hasSearchQuery;
+  const hasActiveFilters = hasActiveTaskFilters;
 
   const taskById = new Map<string, ProjectBoardTask>();
   const taskBySeq = new Map<number, ProjectBoardTask>();
@@ -524,6 +660,8 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
           (task) => boardTaskDisplayStatus(task) === input.statusFilter,
         );
 
+  const availableLabelFacets = collectBoardLabelFacets(statusFilteredTasks, explicitLabels);
+
   const tasks =
     input.sortBy !== undefined
       ? sortProjectBoardTasks(statusFilteredTasks, input.sortBy)
@@ -547,7 +685,8 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
     normalizedLabelFilter,
     hasSearchQuery,
     hasActiveFilters,
-    availableLabels,
+    hasActiveTaskFilters,
+    hasActivePostFilters,
     availableLabelFacets,
     statusCounts: counts,
     tasks,
@@ -605,5 +744,11 @@ export function mergeScopedBoardPosts(input: {
   if (pinned !== null && !byId.has(pinned.id)) {
     byId.set(pinned.id, pinned);
   }
-  return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return [...byId.values()].sort((a, b) => {
+    const timeDiff = compareIsoTimestampsDesc(a.createdAt, b.createdAt);
+    if (timeDiff !== 0) {
+      return timeDiff;
+    }
+    return b.id.localeCompare(a.id);
+  });
 }

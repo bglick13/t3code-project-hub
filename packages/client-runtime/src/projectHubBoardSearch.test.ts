@@ -7,12 +7,16 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  clearSubmittedBoardComposerDraft,
   collectBoardLabelFacets,
   collectBoardLabels,
   countLinkedBoardPostsByTaskId,
+  DEFAULT_PROJECT_BOARD_COMPOSER_DRAFT,
   extractTaskSeqMentionsFromPost,
   filterBoardLabelFacets,
   filterProjectHubBoard,
+  getBoardComposerDraft,
+  getBoardComposerDraftKey,
   getLinkedBoardPostsForTask,
   isBoardPostLinkedToTask,
   matchesProjectBoardPost,
@@ -23,6 +27,7 @@ import {
   sortProjectBoardTasks,
   toggleBoardSelectedLabel,
   tokenizeBoardSearchQuery,
+  updateBoardComposerDraft,
 } from "./projectHubBoardSearch.ts";
 
 const PROJECT_ID = ProjectId.make("proj-search");
@@ -369,6 +374,17 @@ describe("projectHubBoardSearch", () => {
       textTokens: ["my-label:foo"],
       labelTokens: [],
     });
+    // Glued suffix text after a closing quote is preserved as subsequent tokens instead of dropped.
+    expect(parseBoardSearchQuery('label:"release candidate"extra text')).toEqual({
+      tokens: ['label:"release candidate"', "extra", "text"],
+      textTokens: ["extra", "text"],
+      labelTokens: ["release candidate"],
+    });
+    expect(parseBoardSearchQuery("label:'area:web'label:\"ux polish\"tail")).toEqual({
+      tokens: ["label:'area:web'", 'label:"ux polish"', "tail"],
+      textTokens: ["tail"],
+      labelTokens: ["area:web", "ux polish"],
+    });
   });
 
   it("collects faceted label counts, filters label facets, and toggles multi-label selections", () => {
@@ -577,5 +593,181 @@ describe("projectHubBoardSearch", () => {
       "ready-p3",
       "waiting-p900",
     ]);
+  });
+
+  it("sorts updated timestamps by epoch across mixed UTC offsets and places invalid dates last", () => {
+    // 10:00+02:00 is 08:00Z, which is OLDER than 09:30Z even though "10:00" > "09:30" lexicographically.
+    const offsetOlder = makeTask({
+      id: "offset-older",
+      seq: 1,
+      updatedAt: "2026-11-30T10:00:00.000+02:00",
+    });
+    const utcNewer = makeTask({
+      id: "utc-newer",
+      seq: 2,
+      updatedAt: "2026-11-30T09:30:00.000Z",
+    });
+    const offsetEqualInstantHigherSeq = makeTask({
+      id: "offset-equal-high-seq",
+      seq: 9,
+      updatedAt: "2026-11-30T08:00:00.000Z",
+    });
+    const invalidLowSeq = makeTask({
+      id: "invalid-low",
+      seq: 3,
+      updatedAt: "not-a-timestamp",
+    });
+    const invalidHighSeq = makeTask({
+      id: "invalid-high",
+      seq: 8,
+      updatedAt: "",
+    });
+
+    expect(
+      sortProjectBoardTasks(
+        [invalidLowSeq, offsetOlder, invalidHighSeq, utcNewer, offsetEqualInstantHigherSeq],
+        "updated",
+      ).map((t) => t.id),
+    ).toEqual([
+      "utc-newer",
+      "offset-equal-high-seq",
+      "offset-older",
+      "invalid-high",
+      "invalid-low",
+    ]);
+  });
+
+  it("computes prospective label facet counts under text, status, and selected-label AND constraints while preserving zero-count selected labels", () => {
+    const redUiWeb = makeTask({
+      id: "t1",
+      seq: 1,
+      title: "Red button polish",
+      status: "ready",
+      labels: ["ui", "web"],
+    });
+    const redUiMobile = makeTask({
+      id: "t2",
+      seq: 2,
+      title: "Red modal polish",
+      status: "ready",
+      labels: ["ui", "mobile"],
+    });
+    const blueFailedRelease = makeTask({
+      id: "t3",
+      seq: 3,
+      title: "Blue release failure",
+      status: "failed",
+      labels: ["release"],
+    });
+    const redReadyRelease = makeTask({
+      id: "t4",
+      seq: 4,
+      title: "Red release ready",
+      status: "ready",
+      labels: ["release"],
+    });
+
+    // Ready + search "red" + selected label "ui": only t1 and t2 match, so "release" must NOT show a misleading count.
+    const scoped = filterProjectHubBoard({
+      tasks: [redUiWeb, redUiMobile, blueFailedRelease, redReadyRelease],
+      posts: [],
+      query: "red",
+      statusFilter: "ready",
+      selectedLabels: ["ui"],
+    });
+    expect(scoped.tasks.map((t) => t.id)).toEqual(["t1", "t2"]);
+    expect(scoped.availableLabelFacets).toEqual([
+      { label: "ui", count: 2 },
+      { label: "mobile", count: 1 },
+      { label: "web", count: 1 },
+    ]);
+
+    // Disjoint selected labels ("ui" + "release") yield 0 matches, yet both selected labels remain removable with count 0.
+    const disjoint = filterProjectHubBoard({
+      tasks: [redUiWeb, redUiMobile, blueFailedRelease, redReadyRelease],
+      posts: [],
+      query: "red",
+      statusFilter: "ready",
+      selectedLabels: ["ui", "release"],
+    });
+    expect(disjoint.tasks).toEqual([]);
+    expect(disjoint.availableLabelFacets).toEqual([
+      { label: "release", count: 0 },
+      { label: "ui", count: 0 },
+    ]);
+
+    // Task-only filters mark hasActiveTaskFilters without falsely marking hasActivePostFilters.
+    const taskOnly = filterProjectHubBoard({
+      tasks: [redUiWeb, redUiMobile],
+      posts: [makePost({ id: "p1", body: "General update" })],
+      query: "",
+      statusFilter: "ready",
+      selectedLabels: ["ui"],
+    });
+    expect(taskOnly.hasActiveTaskFilters).toBe(true);
+    expect(taskOnly.hasActivePostFilters).toBe(false);
+  });
+
+  it("keys composer drafts by destination and clears only matching submitted drafts", () => {
+    const taskAKey = getBoardComposerDraftKey({ focusedTaskId: "task-a", selectedChannelId: null });
+    const taskBKey = getBoardComposerDraftKey({ focusedTaskId: "task-b", selectedChannelId: null });
+    const channelAllKey = getBoardComposerDraftKey({
+      focusedTaskId: null,
+      selectedChannelId: null,
+    });
+    const channelReviewsKey = getBoardComposerDraftKey({
+      focusedTaskId: null,
+      selectedChannelId: "chan-reviews",
+    });
+
+    expect(taskAKey).toBe("task:task-a");
+    expect(taskBKey).toBe("task:task-b");
+    expect(channelAllKey).toBe("channel:all");
+    expect(channelReviewsKey).toBe("channel:chan-reviews");
+
+    let drafts = updateBoardComposerDraft({}, taskAKey, () => ({
+      body: "Reply on task A",
+      kind: "review",
+    }));
+    expect(getBoardComposerDraft(drafts, taskAKey)).toEqual({
+      body: "Reply on task A",
+      kind: "review",
+    });
+    expect(getBoardComposerDraft(drafts, taskBKey)).toEqual(DEFAULT_PROJECT_BOARD_COMPOSER_DRAFT);
+    expect(getBoardComposerDraft(drafts, channelAllKey)).toEqual(
+      DEFAULT_PROJECT_BOARD_COMPOSER_DRAFT,
+    );
+
+    // User switches to task B and types a separate draft while task A send is in flight.
+    drafts = updateBoardComposerDraft(drafts, taskBKey, (prev) => ({
+      ...prev,
+      body: "Draft on task B",
+    }));
+
+    // When task A's send resolves, task A's body clears while task B's draft stays untouched.
+    const afterTaskASend = clearSubmittedBoardComposerDraft(drafts, taskAKey, "Reply on task A");
+    expect(getBoardComposerDraft(afterTaskASend, taskAKey)).toEqual({
+      body: "",
+      kind: "review",
+    });
+    expect(getBoardComposerDraft(afterTaskASend, taskBKey)).toEqual({
+      body: "Draft on task B",
+      kind: "note",
+    });
+
+    // If the user edited task A before the in-flight send resolved, the newer text is preserved.
+    const editedInFlight = updateBoardComposerDraft(drafts, taskAKey, (prev) => ({
+      ...prev,
+      body: "Reply on task A + extra note",
+    }));
+    const afterLateResolve = clearSubmittedBoardComposerDraft(
+      editedInFlight,
+      taskAKey,
+      "Reply on task A",
+    );
+    expect(afterLateResolve).toBe(editedInFlight);
+    expect(getBoardComposerDraft(afterLateResolve, taskAKey).body).toBe(
+      "Reply on task A + extra note",
+    );
   });
 });

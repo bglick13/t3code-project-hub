@@ -5,6 +5,8 @@ import {
   countLinkedBoardPostsByTaskId,
   filterBoardLabelFacets,
   filterProjectHubBoard,
+  getBoardComposerDraft,
+  getBoardComposerDraftKey,
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -46,12 +48,16 @@ import {
   clearBoardHighlight,
   clearBoardLabelFilters,
   clearBoardTaskFocus,
+  clearSubmittedBoardComposer,
   completeBoardPostResolution,
   dismissBoardPostNotice,
+  insertBoardComposerCoordinatorMention,
   openBoardTaskDetail,
   removeBoardLabelFilter,
   retryBoardPostResolution,
   selectBoardChannel,
+  setBoardComposerBody,
+  setBoardComposerKind,
   setBoardSearchQuery,
   setBoardTaskSort,
   setBoardView,
@@ -123,12 +129,11 @@ export function ProjectHubBoardTab(props: {
     pendingPostResolutionId,
     pinnedPost,
     postLookupNotice,
-    postKind,
-    postBody,
+    composerDrafts,
   } = boardState;
 
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
-  const [posting, setPosting] = useState(false);
+  const [postingDraftKeys, setPostingDraftKeys] = useState<ReadonlyArray<string>>([]);
   const [labelPickerOpen, setLabelPickerOpen] = useState(false);
   const [labelPickerQuery, setLabelPickerQuery] = useState("");
 
@@ -405,7 +410,10 @@ export function ProjectHubBoardTab(props: {
         })
       : [];
 
-  const linkedPostCountByTaskId = countLinkedBoardPostsByTaskId(channelTasks, snapshot.recentPosts);
+  const linkedPostCountByTaskId =
+    boardView === "tasks"
+      ? countLinkedBoardPostsByTaskId(channelTasks, snapshot.recentPosts)
+      : new Map<string, number>();
 
   const boardFilter = filterProjectHubBoard({
     tasks: channelTasks,
@@ -423,18 +431,17 @@ export function ProjectHubBoardTab(props: {
   const selectedLabelsLower = new Set(
     boardFilter.selectedLabels.map((label) => label.toLowerCase()),
   );
-  const labelFacets = [
-    ...boardFilter.availableLabelFacets,
-    ...boardFilter.selectedLabels
-      .filter(
-        (selected) =>
-          !boardFilter.availableLabelFacets.some(
-            (facet) => facet.label.toLowerCase() === selected.toLowerCase(),
-          ),
-      )
-      .map((label) => ({ label, count: 0 })),
-  ];
+  const labelFacets = boardFilter.availableLabelFacets;
   const visibleLabelFacets = filterBoardLabelFacets(labelFacets, labelPickerQuery);
+  const hasActiveTaskFilters = boardFilter.hasActiveTaskFilters;
+  const hasActivePostFilters = boardFilter.hasActivePostFilters || activeChannel !== null;
+
+  const activeComposerDraftKey = getBoardComposerDraftKey({
+    focusedTaskId: focusedTask?.id ?? null,
+    selectedChannelId: activeChannel?.id ?? null,
+  });
+  const activeComposerDraft = getBoardComposerDraft(composerDrafts, activeComposerDraftKey);
+  const isPostingActiveDraft = postingDraftKeys.includes(activeComposerDraftKey);
 
   const feedItems: BoardFeedItem[] =
     boardView === "posts"
@@ -546,39 +553,41 @@ export function ProjectHubBoardTab(props: {
   };
 
   const handleInsertCoordinatorMention = () => {
-    onBoardStateChange((prev) => {
-      if (prev.postBody.includes("@coordinator")) return prev;
-      const trimmed = prev.postBody.trimStart();
-      return {
-        ...prev,
-        postBody: trimmed.length === 0 ? "@coordinator " : `@coordinator ${prev.postBody}`,
-      };
-    });
+    onBoardStateChange((prev) =>
+      insertBoardComposerCoordinatorMention(prev, activeComposerDraftKey),
+    );
   };
 
   const handlePostSubmit = async () => {
-    const trimmed = postBody.trim();
-    if (!trimmed || posting) return;
+    const submittedDraftKey = activeComposerDraftKey;
+    const submittedBody = activeComposerDraft.body;
+    const trimmed = submittedBody.trim();
+    if (!trimmed || postingDraftKeys.includes(submittedDraftKey)) return;
     const mentions = extractMentions(trimmed);
-    const targetChannel = focusedTask
-      ? (channelById.get(focusedTask.channelId) ?? defaultChannel)
+    const targetTask = focusedTask;
+    const targetChannel = targetTask
+      ? (channelById.get(targetTask.channelId) ?? defaultChannel)
       : defaultChannel;
 
-    setPosting(true);
+    setPostingDraftKeys((prev) =>
+      prev.includes(submittedDraftKey) ? prev : [...prev, submittedDraftKey],
+    );
     const result = await createPost({
       environmentId,
       input: {
         projectId,
         ...(targetChannel ? { channelId: targetChannel.id } : { channelName: "general" }),
-        ...(focusedTask ? { taskId: focusedTask.id } : {}),
-        kind: postKind,
+        ...(targetTask ? { taskId: targetTask.id } : {}),
+        kind: activeComposerDraft.kind,
         body: trimmed,
         ...(mentions.length > 0 ? { mentions } : {}),
       },
     });
-    setPosting(false);
+    setPostingDraftKeys((prev) => prev.filter((key) => key !== submittedDraftKey));
     if (result._tag === "Success") {
-      onBoardStateChange((prev) => ({ ...prev, postBody: "" }));
+      onBoardStateChange((prev) =>
+        clearSubmittedBoardComposer(prev, submittedDraftKey, submittedBody),
+      );
     } else {
       Dialog.alert(
         gt("Failed to post message"),
@@ -624,13 +633,11 @@ export function ProjectHubBoardTab(props: {
                 {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
                 size="compact"
               />
-              {task.priority > 0 ? (
-                <View className="rounded-full bg-subtle px-2 py-0.5">
-                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                    {gt("P{priority}", { priority: task.priority })}
-                  </Text>
-                </View>
-              ) : null}
+              <View className="rounded-full bg-subtle px-2 py-0.5">
+                <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                  {gt("P{priority}", { priority: task.priority })}
+                </Text>
+              </View>
             </View>
           </View>
         ) : null}
@@ -658,13 +665,11 @@ export function ProjectHubBoardTab(props: {
                   {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
                   size="compact"
                 />
-                {task.priority > 0 ? (
-                  <View className="rounded-full bg-subtle px-2 py-0.5">
-                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                      {gt("P{priority}", { priority: task.priority })}
-                    </Text>
-                  </View>
-                ) : null}
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {gt("P{priority}", { priority: task.priority })}
+                  </Text>
+                </View>
               </View>
               {linkedCount > 0 ? (
                 <View className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5">
@@ -930,7 +935,7 @@ export function ProjectHubBoardTab(props: {
               ))}
             </ScrollView>
 
-            {boardFilter.hasActiveFilters ? (
+            {hasActiveTaskFilters ? (
               <View className="flex-row flex-wrap items-center justify-between gap-2">
                 <Text textRole="caption" className="text-foreground-muted">
                   <T>
@@ -955,13 +960,13 @@ export function ProjectHubBoardTab(props: {
             <Text textRole="footnote" className="text-foreground-muted">
               {boardFilter.hasSearchQuery ? (
                 <T>No tasks match your search.</T>
-              ) : boardFilter.hasActiveFilters ? (
+              ) : hasActiveTaskFilters ? (
                 <T>No tasks match the current channel and status filter.</T>
               ) : (
                 <T>No tasks in this channel yet.</T>
               )}
             </Text>
-            {boardFilter.hasActiveFilters ? (
+            {hasActiveTaskFilters ? (
               <Chip
                 label={gt("Clear filters")}
                 icon="xmark"
@@ -982,14 +987,18 @@ export function ProjectHubBoardTab(props: {
         const postCount = focusedTask !== null ? taskDetailPosts.length : filteredPosts.length;
         return (
           <View className="gap-2 pt-1">
-            {boardView === "posts" && boardFilter.hasActiveFilters ? (
+            {boardView === "posts" && hasActivePostFilters ? (
               <View className="flex-row flex-wrap items-center justify-between gap-2">
-                <Text textRole="caption" className="text-foreground-muted">
-                  <T>
-                    Showing <Var>{boardFilter.matchedPostCount}</Var> of{" "}
-                    <Var>{boardFilter.totalPostCount}</Var> posts
-                  </T>
-                </Text>
+                {boardFilter.hasSearchQuery ? (
+                  <Text textRole="caption" className="text-foreground-muted">
+                    <T>
+                      Showing <Var>{boardFilter.matchedPostCount}</Var> of{" "}
+                      <Var>{boardFilter.totalPostCount}</Var> posts
+                    </T>
+                  </Text>
+                ) : (
+                  <View />
+                )}
                 <Chip
                   label={gt("Clear filters")}
                   icon="xmark"
@@ -1079,14 +1088,20 @@ export function ProjectHubBoardTab(props: {
           <View className="items-start gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
             <Text textRole="footnote" className="text-foreground-muted">
               {focusedTask !== null ? (
-                <T>No related posts yet. Reply below to link a note to this task.</T>
+                canPost ? (
+                  <T>No related posts yet. Reply below to link a note to this task.</T>
+                ) : (
+                  <T>No related posts yet.</T>
+                )
               ) : boardFilter.hasSearchQuery ? (
                 <T>No posts match your search.</T>
-              ) : (
+              ) : canPost ? (
                 <T>No posts here yet. Mention @coordinator below to wake the coordinator.</T>
+              ) : (
+                <T>No posts here yet.</T>
               )}
             </Text>
-            {focusedTask === null && boardFilter.hasSearchQuery ? (
+            {focusedTask === null && hasActivePostFilters ? (
               <Chip
                 label={gt("Clear filters")}
                 icon="xmark"
@@ -1213,7 +1228,10 @@ export function ProjectHubBoardTab(props: {
               },
               {
                 value: "posts",
-                label: gt("Posts ({count})", { count: boardFilter.matchedPostCount }),
+                label:
+                  activeChannel === null && pinnedResolvedPost === null
+                    ? gt("Posts ({count})", { count: boardFilter.matchedPostCount })
+                    : gt("Posts", { $context: "board view tab" }),
               },
             ]}
           />
@@ -1236,7 +1254,7 @@ export function ProjectHubBoardTab(props: {
         ref={listRef}
         className="flex-1"
         data={feedItems}
-        extraData={`${snapshot.revision}:${boardView}:${sortBy}:${statusFilter}:${searchQuery}:${selectedLabels.join(",")}:${boardFilter.matchedTaskCount}:${boardFilter.matchedPostCount}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
+        extraData={`${snapshot.revision}:${boardView}:${sortBy}:${statusFilter}:${searchQuery}:${selectedLabels.join(",")}:${boardFilter.matchedTaskCount}:${boardFilter.matchedPostCount}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}:${canPost}`}
         keyExtractor={(item) => item.key}
         renderItem={renderFeedItem}
         renderScrollComponent={NativeScrollView}
@@ -1285,12 +1303,15 @@ export function ProjectHubBoardTab(props: {
                 key={kind.value}
                 label={resolveMessage(kind.label)}
                 size="small"
-                selected={postKind === kind.value}
+                selected={activeComposerDraft.kind === kind.value}
                 onPress={() =>
-                  onBoardStateChange((prev) => ({
-                    ...prev,
-                    postKind: kind.value as ProjectBoardPostKind,
-                  }))
+                  onBoardStateChange((prev) =>
+                    setBoardComposerKind(
+                      prev,
+                      kind.value as ProjectBoardPostKind,
+                      activeComposerDraftKey,
+                    ),
+                  )
                 }
               />
             ))}
@@ -1301,19 +1322,23 @@ export function ProjectHubBoardTab(props: {
               accessibilityLabel={gt("Board post message")}
               multiline
               numberOfLines={2}
-              value={postBody}
-              onChangeText={(value) => onBoardStateChange((prev) => ({ ...prev, postBody: value }))}
+              value={activeComposerDraft.body}
+              onChangeText={(value) =>
+                onBoardStateChange((prev) =>
+                  setBoardComposerBody(prev, value, activeComposerDraftKey),
+                )
+              }
               placeholder={gt("Write a Markdown note… Mention @coordinator to wake it.")}
               textAlignVertical="top"
               className="max-h-28 min-h-11 min-w-0 flex-1 py-2"
             />
             <Button
-              label={posting ? gt("Posting…") : gt("Post")}
+              label={isPostingActiveDraft ? gt("Posting…") : gt("Post")}
               icon="arrow.up.circle"
               tone="primary"
               size="compact"
-              disabled={posting || postBody.trim().length === 0}
-              loading={posting}
+              disabled={isPostingActiveDraft || activeComposerDraft.body.trim().length === 0}
+              loading={isPostingActiveDraft}
               onPress={() => void handlePostSubmit()}
             />
           </View>

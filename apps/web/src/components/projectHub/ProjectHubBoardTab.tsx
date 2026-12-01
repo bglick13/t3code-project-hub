@@ -1,13 +1,18 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
+  clearSubmittedBoardComposerDraft,
   countLinkedBoardPostsByTaskId,
   filterBoardLabelFacets,
   filterProjectHubBoard,
+  getBoardComposerDraft,
+  getBoardComposerDraftKey,
   mergeScopedBoardPosts,
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
   removeBoardSelectedLabel,
   toggleBoardSelectedLabel,
+  updateBoardComposerDraft,
+  type ProjectBoardComposerDraftMap,
   type ProjectBoardTaskSort,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -225,9 +230,8 @@ export function ProjectHubBoardTab({
   const [creatingTask, setCreatingTask] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
-  const [postKind, setPostKind] = useState<ProjectBoardPostKind>("note");
-  const [postBody, setPostBody] = useState("");
-  const [posting, setPosting] = useState(false);
+  const [composerDrafts, setComposerDrafts] = useState<ProjectBoardComposerDraftMap>({});
+  const [postingDraftKeys, setPostingDraftKeys] = useState<ReadonlyArray<string>>([]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -320,6 +324,7 @@ export function ProjectHubBoardTab({
     scopedScopeKey === null ? null : JSON.stringify([scopedScopeKey, scopedHistoryRetryNonce]);
 
   const [trackedScopeKey, setTrackedScopeKey] = useState<string | null>(scopedScopeKey);
+  let activeScopedPosts: ReadonlyArray<ProjectBoardPost> | null = null;
   if (trackedScopeKey !== scopedScopeKey) {
     setTrackedScopeKey(scopedScopeKey);
     if (scopedHistory !== null) {
@@ -338,6 +343,7 @@ export function ProjectHubBoardTab({
       taskId: scopedTaskId,
       taskSeq: scopedTaskSeq,
     }).slice(0, PROJECT_HUB_BOARD_HISTORY_LIMIT);
+    activeScopedPosts = mergedLivePosts;
     const hasNewScopedPost =
       mergedLivePosts.length !== scopedHistory.posts.length ||
       mergedLivePosts.some((post, index) => post.id !== scopedHistory.posts![index]?.id);
@@ -412,31 +418,33 @@ export function ProjectHubBoardTab({
       ? scopedHistory.error
       : null;
 
-  const channelScopedPosts = mergeScopedBoardPosts({
-    snapshotPosts: snapshot.recentPosts,
-    scopedPosts:
-      boardView === "posts" && scopedScopeKey !== null && scopedHistory?.scopeKey === scopedScopeKey
-        ? scopedHistory.posts
-        : null,
-    channelId: activeChannel?.id ?? null,
-    taskId: null,
-  });
+  const channelScopedPosts =
+    boardView === "posts" && scopedChannelId !== null && activeScopedPosts !== null
+      ? activeScopedPosts
+      : mergeScopedBoardPosts({
+          snapshotPosts: snapshot.recentPosts,
+          scopedPosts: null,
+          channelId: activeChannel?.id ?? null,
+          taskId: null,
+        });
 
   const taskDetailPosts =
     focusedTask !== null
-      ? mergeScopedBoardPosts({
-          snapshotPosts: snapshot.recentPosts,
-          scopedPosts:
-            scopedScopeKey !== null && scopedHistory?.scopeKey === scopedScopeKey
-              ? scopedHistory.posts
-              : null,
-          channelId: null,
-          taskId: focusedTask.id,
-          taskSeq: focusedTask.seq,
-        })
+      ? activeScopedPosts !== null
+        ? activeScopedPosts
+        : mergeScopedBoardPosts({
+            snapshotPosts: snapshot.recentPosts,
+            scopedPosts: null,
+            channelId: null,
+            taskId: focusedTask.id,
+            taskSeq: focusedTask.seq,
+          })
       : [];
 
-  const linkedPostCountByTaskId = countLinkedBoardPostsByTaskId(channelTasks, snapshot.recentPosts);
+  const linkedPostCountByTaskId =
+    boardView === "tasks"
+      ? countLinkedBoardPostsByTaskId(channelTasks, snapshot.recentPosts)
+      : new Map<string, number>();
 
   const boardFilter = filterProjectHubBoard({
     tasks: channelTasks,
@@ -452,26 +460,26 @@ export function ProjectHubBoardTab({
   const filteredTasks = boardFilter.tasks;
   const filteredPosts = boardFilter.posts;
 
-  const labelFacets = [
-    ...boardFilter.availableLabelFacets,
-    ...boardFilter.selectedLabels
-      .filter(
-        (selected) =>
-          !boardFilter.availableLabelFacets.some(
-            (facet) => facet.label.toLowerCase() === selected.toLowerCase(),
-          ),
-      )
-      .map((label) => ({ label, count: 0 })),
-  ];
+  const labelFacets = boardFilter.availableLabelFacets;
   const visibleLabelFacets = filterBoardLabelFacets(labelFacets, labelSearchQuery);
   const selectedLabelsLower = new Set(
     boardFilter.selectedLabels.map((label) => label.toLowerCase()),
   );
 
-  const handleClearFilters = () => {
+  const hasActiveTaskFilters = boardFilter.hasActiveTaskFilters;
+  const hasActivePostFilters = boardFilter.hasActivePostFilters || activeChannel !== null;
+  const hasActiveVisibleFilters =
+    boardView === "tasks" ? hasActiveTaskFilters : hasActivePostFilters;
+
+  const handleClearVisibleFilters = () => {
+    if (boardView === "tasks") {
+      setSearchQuery("");
+      setStatusFilter("all");
+      setSelectedLabels([]);
+      return;
+    }
     setSearchQuery("");
-    setStatusFilter("all");
-    setSelectedLabels([]);
+    setSelectedChannelId(null);
   };
 
   const handleToggleLabel = (label: string) => {
@@ -628,29 +636,39 @@ export function ProjectHubBoardTab({
     }
   };
 
-  const handlePostSubmit = async () => {
-    const trimmed = postBody.trim();
-    if (!trimmed) return;
+  const handlePostSubmit = async (targetTask: ProjectBoardTask | null) => {
+    const submittedDraftKey = getBoardComposerDraftKey({
+      focusedTaskId: targetTask?.id ?? null,
+      selectedChannelId: activeChannel?.id ?? null,
+    });
+    const draft = getBoardComposerDraft(composerDrafts, submittedDraftKey);
+    const submittedBody = draft.body;
+    const trimmed = submittedBody.trim();
+    if (!trimmed || postingDraftKeys.includes(submittedDraftKey)) return;
     const mentions = extractMentions(trimmed);
-    const targetChannel = focusedTask
-      ? (channelById.get(focusedTask.channelId) ?? defaultChannel)
+    const targetChannel = targetTask
+      ? (channelById.get(targetTask.channelId) ?? defaultChannel)
       : defaultChannel;
 
-    setPosting(true);
+    setPostingDraftKeys((prev) =>
+      prev.includes(submittedDraftKey) ? prev : [...prev, submittedDraftKey],
+    );
     const result = await createPost({
       environmentId,
       input: {
         projectId,
         ...(targetChannel ? { channelId: targetChannel.id } : { channelName: "general" }),
-        ...(focusedTask ? { taskId: focusedTask.id } : {}),
-        kind: postKind,
+        ...(targetTask ? { taskId: targetTask.id } : {}),
+        kind: draft.kind,
         body: trimmed,
         ...(mentions.length > 0 ? { mentions } : {}),
       },
     });
-    setPosting(false);
+    setPostingDraftKeys((prev) => prev.filter((key) => key !== submittedDraftKey));
     if (result._tag === "Success") {
-      setPostBody("");
+      setComposerDrafts((prev) =>
+        clearSubmittedBoardComposerDraft(prev, submittedDraftKey, submittedBody),
+      );
     } else {
       toastManager.add({
         type: "error",
@@ -816,18 +834,34 @@ export function ProjectHubBoardTab({
     if (!canPost) {
       return null;
     }
+    const draftKey = getBoardComposerDraftKey({
+      focusedTaskId: targetTask?.id ?? null,
+      selectedChannelId: activeChannel?.id ?? null,
+    });
+    const draft = getBoardComposerDraft(composerDrafts, draftKey);
+    const isPosting = postingDraftKeys.includes(draftKey);
+    const activeKindLabel = POST_KINDS.find((item) => item.value === draft.kind)?.label;
     return (
       <div className="flex flex-col gap-2 border-t border-border bg-card/50 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="w-32">
             <Select
-              value={postKind}
+              value={draft.kind}
               onValueChange={(value) => {
-                if (value !== null) setPostKind(value as ProjectBoardPostKind);
+                if (value !== null) {
+                  setComposerDrafts((prev) =>
+                    updateBoardComposerDraft(prev, draftKey, (current) => ({
+                      ...current,
+                      kind: value as ProjectBoardPostKind,
+                    })),
+                  );
+                }
               }}
             >
               <SelectTrigger size="xs" aria-label={gt("Post kind")}>
-                <SelectValue />
+                <SelectValue>
+                  {activeKindLabel ? resolveMessage(activeKindLabel) : draft.kind}
+                </SelectValue>
               </SelectTrigger>
               <SelectPopup>
                 {POST_KINDS.map((kind) => (
@@ -842,12 +876,15 @@ export function ProjectHubBoardTab({
             size="micro"
             variant="ghost"
             onClick={() =>
-              setPostBody((prev) =>
-                prev.includes("@coordinator")
-                  ? prev
-                  : prev.length > 0
-                    ? `${prev} @coordinator `
-                    : "@coordinator ",
+              setComposerDrafts((prev) =>
+                updateBoardComposerDraft(prev, draftKey, (current) => ({
+                  ...current,
+                  body: current.body.includes("@coordinator")
+                    ? current.body
+                    : current.body.length > 0
+                      ? `${current.body} @coordinator `
+                      : "@coordinator ",
+                })),
               )
             }
           >
@@ -858,12 +895,20 @@ export function ProjectHubBoardTab({
         <Textarea
           rows={2}
           size="sm"
-          value={postBody}
-          onChange={(event) => setPostBody(event.target.value)}
+          value={draft.body}
+          onChange={(event) => {
+            const nextBody = event.target.value;
+            setComposerDrafts((prev) =>
+              updateBoardComposerDraft(prev, draftKey, (current) => ({
+                ...current,
+                body: nextBody,
+              })),
+            );
+          }}
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
               event.preventDefault();
-              void handlePostSubmit();
+              void handlePostSubmit(targetTask);
             }
           }}
           placeholder={
@@ -880,11 +925,11 @@ export function ProjectHubBoardTab({
         <div className="flex justify-end">
           <Button
             size="xs"
-            disabled={posting || !postBody.trim()}
-            onClick={() => void handlePostSubmit()}
+            disabled={isPosting || !draft.body.trim()}
+            onClick={() => void handlePostSubmit(targetTask)}
           >
             <SendIcon />
-            {posting ? <T>Posting...</T> : <T>Post</T>}
+            {isPosting ? <T>Posting...</T> : <T>Post</T>}
           </Button>
         </div>
       </div>
@@ -913,9 +958,11 @@ export function ProjectHubBoardTab({
             </Toggle>
             <Toggle value="posts">
               {gt("Posts", { $context: "board view tab" })}
-              <Badge variant="secondary" size="sm">
-                {boardFilter.matchedPostCount}
-              </Badge>
+              {activeChannel === null ? (
+                <Badge variant="secondary" size="sm">
+                  {boardFilter.matchedPostCount}
+                </Badge>
+              ) : null}
             </Toggle>
           </ToggleGroup>
 
@@ -1093,7 +1140,7 @@ export function ProjectHubBoardTab({
                               <button
                                 key={facet.label}
                                 type="button"
-                                role="menuitemcheckbox"
+                                role="checkbox"
                                 aria-checked={isSelected}
                                 onClick={() => handleToggleLabel(facet.label)}
                                 className={cn(
@@ -1161,22 +1208,24 @@ export function ProjectHubBoardTab({
             </>
           ) : null}
 
-          {boardFilter.hasActiveFilters ? (
+          {hasActiveVisibleFilters ? (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">
-                {boardView === "tasks" ? (
+              {boardView === "tasks" ? (
+                <span className="text-xs text-muted-foreground">
                   <T>
                     Showing <Var>{boardFilter.matchedTaskCount}</Var> of{" "}
                     <Var>{boardFilter.totalTaskCount}</Var> tasks
                   </T>
-                ) : (
+                </span>
+              ) : boardFilter.hasSearchQuery ? (
+                <span className="text-xs text-muted-foreground">
                   <T>
                     Showing <Var>{boardFilter.matchedPostCount}</Var> of{" "}
                     <Var>{boardFilter.totalPostCount}</Var> posts
                   </T>
-                )}
-              </span>
-              <Button size="xs" variant="ghost" onClick={handleClearFilters}>
+                </span>
+              ) : null}
+              <Button size="xs" variant="ghost" onClick={handleClearVisibleFilters}>
                 <XIcon />
                 <T>Clear filters</T>
               </Button>
@@ -1184,7 +1233,7 @@ export function ProjectHubBoardTab({
           ) : null}
         </div>
 
-        {boardFilter.selectedLabels.length > 0 ? (
+        {boardView === "tasks" && boardFilter.selectedLabels.length > 0 ? (
           <div data-board-active-labels="" className="flex flex-wrap items-center gap-1.5">
             {boardFilter.selectedLabels.map((label) => (
               <Badge
@@ -1343,14 +1392,14 @@ export function ProjectHubBoardTab({
                     <p className="text-xs text-muted-foreground">
                       {boardFilter.hasSearchQuery ? (
                         <T>No tasks match your search.</T>
-                      ) : boardFilter.hasActiveFilters ? (
+                      ) : hasActiveTaskFilters ? (
                         <T>No tasks match this filter.</T>
                       ) : (
                         <T>No tasks yet.</T>
                       )}
                     </p>
-                    {boardFilter.hasActiveFilters ? (
-                      <Button size="xs" variant="outline" onClick={handleClearFilters}>
+                    {hasActiveTaskFilters ? (
+                      <Button size="xs" variant="outline" onClick={handleClearVisibleFilters}>
                         <T>Clear filters</T>
                       </Button>
                     ) : null}
@@ -1390,11 +1439,9 @@ export function ProjectHubBoardTab({
                             <Badge variant={taskStatusBadgeVariant(displayStatus)} size="sm">
                               {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
                             </Badge>
-                            {task.priority > 0 ? (
-                              <Badge variant="outline" size="sm">
-                                {`P${task.priority}`}
-                              </Badge>
-                            ) : null}
+                            <Badge variant="outline" size="sm">
+                              {`P${task.priority}`}
+                            </Badge>
                             {channel && activeChannel === null ? (
                               <Badge variant="secondary" size="sm">
                                 #{channel.name}
@@ -1552,11 +1599,9 @@ export function ProjectHubBoardTab({
                     >
                       {resolveMessage(TASK_STATUS_LABELS[boardTaskDisplayStatus(focusedTask)])}
                     </Badge>
-                    {focusedTask.priority > 0 ? (
-                      <Badge variant="outline" size="sm">
-                        {`P${focusedTask.priority}`}
-                      </Badge>
-                    ) : null}
+                    <Badge variant="outline" size="sm">
+                      {`P${focusedTask.priority}`}
+                    </Badge>
                   </div>
                   <Button
                     size="icon-micro"
@@ -1770,8 +1815,8 @@ export function ProjectHubBoardTab({
                         <T>No posts yet. Mention @coordinator to wake the project coordinator.</T>
                       )}
                     </p>
-                    {boardFilter.hasSearchQuery ? (
-                      <Button size="xs" variant="outline" onClick={handleClearFilters}>
+                    {hasActivePostFilters ? (
+                      <Button size="xs" variant="outline" onClick={handleClearVisibleFilters}>
                         <T>Clear filters</T>
                       </Button>
                     ) : null}

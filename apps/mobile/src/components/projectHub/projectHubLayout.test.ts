@@ -16,11 +16,15 @@ import {
   clearBoardHighlight,
   clearBoardLabelFilters,
   clearBoardTaskFocus,
+  clearSubmittedBoardComposer,
   completeBoardPostResolution,
   createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
   deriveProjectHubDuoLayout,
   dismissBoardPostNotice,
+  getActiveBoardComposerDraft,
+  getActiveBoardComposerDraftKey,
+  insertBoardComposerCoordinatorMention,
   openArtifactInHub,
   openBoardTaskDetail,
   removeBoardLabelFilter,
@@ -31,6 +35,8 @@ import {
   selectCompactPane,
   selectHubTab,
   selectHubThread,
+  setBoardComposerBody,
+  setBoardComposerKind,
   setBoardSearchQuery,
   setBoardTaskSort,
   setBoardView,
@@ -447,10 +453,12 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       selectedChannelId: "chan-release",
       focusedTaskId: null,
       highlightedPostId: "post-99",
-      postBody: "",
     });
+    expect(getActiveBoardComposerDraft(boardState)).toEqual({ body: "", kind: "note" });
 
-    boardState = { ...boardState, postBody: "Draft update @coordinator" };
+    boardState = setBoardComposerBody(boardState, "Draft update @coordinator");
+    expect(getActiveBoardComposerDraftKey(boardState)).toBe("channel:chan-release");
+
     const updatedBoard = applyDeepLinkToBoardState(boardState, {
       taskId: "task-7",
       postId: "post-104",
@@ -459,8 +467,13 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       selectedChannelId: "chan-release",
       focusedTaskId: "task-7",
       highlightedPostId: "post-104",
-      postBody: "Draft update @coordinator",
     });
+    // Destination-keyed drafts do not bleed from #release into task-7, while #release's draft stays stored.
+    expect(getActiveBoardComposerDraftKey(updatedBoard)).toBe("task:task-7");
+    expect(getActiveBoardComposerDraft(updatedBoard)).toEqual({ body: "", kind: "note" });
+    expect(updatedBoard.composerDrafts["channel:chan-release"]?.body).toBe(
+      "Draft update @coordinator",
+    );
 
     const updatedView = applyDeepLinkToViewState(
       { ...viewState, activeTab: "memory", compactPane: "thread" },
@@ -470,7 +483,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(updatedView.compactPane).toBe("hub");
 
     // Navigating to a channelId deep link while a previous taskId filter is active clears the
-    // stale task filter so the target channel is not hidden.
+    // stale task filter so the target channel is not hidden, and preserves stored drafts.
     const switchedChannel = applyDeepLinkToBoardState(updatedBoard, {
       channelId: "chan-decisions",
       postId: "post-201",
@@ -479,8 +492,10 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       selectedChannelId: "chan-decisions",
       focusedTaskId: null,
       highlightedPostId: "post-201",
-      postBody: "Draft update @coordinator",
     });
+    expect(switchedChannel.composerDrafts["channel:chan-release"]?.body).toBe(
+      "Draft update @coordinator",
+    );
 
     // Navigating to a postId-only deep link while a task filter is active clears both stale
     // task and channel filters so the target post can be resolved and highlighted.
@@ -492,8 +507,10 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       focusedTaskId: null,
       highlightedPostId: "post-305",
       pendingPostResolutionId: "post-305",
-      postBody: "Draft update @coordinator",
     });
+    expect(postOnlyFromTask.composerDrafts["channel:chan-release"]?.body).toBe(
+      "Draft update @coordinator",
+    );
   });
 
   it("clears highlight and pending deep-link resolution when switching to All, another channel, or task filters", () => {
@@ -763,8 +780,8 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       pinnedPost: resolvedPost,
     });
 
-    // User types a draft, switches to Overview, switches back to Board, and taps "All".
-    boardState = { ...boardState, postBody: "Keep my unsent draft @coordinator" };
+    // User types a draft in #decisions, switches to Overview, switches back to Board, and taps "All".
+    boardState = setBoardComposerBody(boardState, "Keep my unsent draft @coordinator");
     viewState = selectHubTab(viewState, "overview");
     viewState = selectCompactPane(viewState, "thread");
     boardState = selectBoardChannel(boardState, null);
@@ -773,8 +790,12 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       highlightedPostId: null,
       pendingPostResolutionId: null,
       pinnedPost: null,
-      postBody: "Keep my unsent draft @coordinator",
     });
+    // All channels gets a clean composer; #decisions's draft stays preserved in composerDrafts.
+    expect(getActiveBoardComposerDraft(boardState).body).toBe("");
+    expect(boardState.composerDrafts["channel:chan-decisions"]?.body).toBe(
+      "Keep my unsent draft @coordinator",
+    );
 
     // Without a new linkEventId, the signature is unchanged so switching tabs / selecting All
     // never re-triggers the prior deep link.
@@ -782,7 +803,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
 
     // 2. Reopening the exact same link arrives with linkEventId = 2 -> signature changes and
     // reapplies tab, compact pane, channel, highlight, lookup, and increments highlightNonce
-    // while preserving the unsent draft.
+    // while restoring #decisions's unsent draft.
     const nextSig = buildProjectHubDeepLinkSignature(reopenedIdenticalLink);
     expect(nextSig).not.toBe(syncedSig);
     syncedSig = nextSig;
@@ -798,8 +819,8 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       pendingPostResolutionId: "post-99",
       pinnedPost: null,
       postLookupNotice: null,
-      postBody: "Keep my unsent draft @coordinator",
     });
+    expect(getActiveBoardComposerDraft(boardState).body).toBe("Keep my unsent draft @coordinator");
 
     // A stale completion from highlightNonce 1 is ignored; highlightNonce 2 completes cleanly.
     expect(
@@ -822,8 +843,8 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       highlightNonce: 2,
       pendingPostResolutionId: null,
       pinnedPost: resolvedPost,
-      postBody: "Keep my unsent draft @coordinator",
     });
+    expect(getActiveBoardComposerDraft(boardState).body).toBe("Keep my unsent draft @coordinator");
 
     // 3. A bare ProjectHub navigation (no tab/channel/task/post params) with a new linkEventId
     // leaves existing view/board state and draft untouched.
@@ -1062,22 +1083,38 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(state.boardView).toBe("posts");
     expect(state.focusedTaskId).toBeNull();
 
-    // Clear filters resets search, status, and labels while preserving sortBy and draft postBody.
-    state = {
-      ...state,
+    // Clear filters in Posts view clears search + channel without wiping task status/labels.
+    state = setBoardComposerBody(
+      {
+        ...state,
+        selectedChannelId: "chan-general",
+        statusFilter: "claimed",
+        selectedLabels: ["ux-polish"],
+        searchQuery: "#23",
+      },
+      "Keep unsent draft",
+    );
+    const clearedPosts = clearBoardFilters(state);
+    expect(clearedPosts).toMatchObject({
+      boardView: "posts",
+      selectedChannelId: null,
+      searchQuery: "",
       statusFilter: "claimed",
       selectedLabels: ["ux-polish"],
-      searchQuery: "#23",
-      postBody: "Keep unsent draft",
-    };
-    const cleared = clearBoardFilters(state);
-    expect(cleared).toMatchObject({
+      sortBy: "priority",
+    });
+    expect(clearedPosts.composerDrafts["channel:chan-general"]?.body).toBe("Keep unsent draft");
+
+    // Clear filters in Tasks view resets search, status, and labels while preserving sortBy and stored drafts.
+    const tasksCleared = clearBoardFilters(setBoardView(state, "tasks"));
+    expect(tasksCleared).toMatchObject({
+      boardView: "tasks",
       searchQuery: "",
       statusFilter: "all",
       selectedLabels: [],
       sortBy: "priority",
-      postBody: "Keep unsent draft",
     });
+    expect(tasksCleared.composerDrafts["channel:chan-general"]?.body).toBe("Keep unsent draft");
 
     // Deep-linking to a post opens Posts view and clears stale search/status/label filters.
     const deepLinked = applyDeepLinkToBoardState(state, { postId: "post-24" });
@@ -1087,15 +1124,53 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       statusFilter: "all",
       selectedLabels: [],
       highlightedPostId: "post-24",
-      postBody: "Keep unsent draft",
     });
+    expect(deepLinked.composerDrafts["channel:chan-general"]?.body).toBe("Keep unsent draft");
 
     // Deep-linking to a task opens Tasks view with that task focused.
     const deepLinkedTask = applyDeepLinkToBoardState(deepLinked, { taskId: "task-23" });
     expect(deepLinkedTask).toMatchObject({
       boardView: "tasks",
       focusedTaskId: "task-23",
-      postBody: "Keep unsent draft",
     });
+    expect(deepLinkedTask.composerDrafts["channel:chan-general"]?.body).toBe("Keep unsent draft");
+  });
+
+  it("isolates mobile composer drafts per destination and safely clears only matching in-flight sends", () => {
+    let state = createInitialProjectHubBoardState();
+    state = openBoardTaskDetail(state, "task-a");
+    state = setBoardComposerKind(state, "review");
+    state = setBoardComposerBody(state, "Reply for task A");
+    state = insertBoardComposerCoordinatorMention(state);
+    expect(getActiveBoardComposerDraft(state)).toEqual({
+      body: "@coordinator Reply for task A",
+      kind: "review",
+    });
+    const submittedKey = getActiveBoardComposerDraftKey(state);
+    const submittedBody = getActiveBoardComposerDraft(state).body;
+
+    // Switching to task B or Posts starts with a fresh composer; task A's draft never bleeds.
+    state = openBoardTaskDetail(state, "task-b");
+    expect(getActiveBoardComposerDraft(state)).toEqual({ body: "", kind: "note" });
+    state = setBoardComposerBody(state, "Draft for task B");
+
+    const postsState = setBoardView(state, "posts");
+    expect(getActiveBoardComposerDraft(postsState)).toEqual({ body: "", kind: "note" });
+
+    // Resolving task A's in-flight send clears ONLY task A's body and preserves task B's draft.
+    const afterResolve = clearSubmittedBoardComposer(state, submittedKey, submittedBody);
+    expect(getActiveBoardComposerDraft(afterResolve)).toEqual({
+      body: "Draft for task B",
+      kind: "note",
+    });
+    expect(afterResolve.composerDrafts[submittedKey]).toEqual({ body: "", kind: "review" });
+
+    // If task A was edited before the in-flight send resolved, its newer text is preserved.
+    let editedTaskA = openBoardTaskDetail(state, "task-a");
+    editedTaskA = setBoardComposerBody(editedTaskA, "@coordinator Reply for task A + follow-up");
+    const afterLateResolve = clearSubmittedBoardComposer(editedTaskA, submittedKey, submittedBody);
+    expect(getActiveBoardComposerDraft(afterLateResolve).body).toBe(
+      "@coordinator Reply for task A + follow-up",
+    );
   });
 });
