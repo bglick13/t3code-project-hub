@@ -494,11 +494,31 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         });
         expect(defaultRun.code, defaultRun.output).not.toBe(0);
         expect(defaultRun.output).toContain("Linux x64/arm64 CLI archives only");
-        expect(defaultRun.output).toContain("Apple Silicon desktop .dmg");
+        expect(defaultRun.output).toContain("On Apple Silicon Macs, install the desktop .dmg");
         expect(defaultRun.output).toContain(`https://github.com/${RELEASE_REPO}/releases`);
         expect(defaultRun.output).toContain("T3CODE_RELEASE_BASE_URL");
         expect(requestedUrls).toEqual([]);
         await expect(NodeFSP.access(defaultHome)).rejects.toThrow();
+
+        // Intel Macs still hit the Intel-specific message (not the Apple Silicon DMG message).
+        const intelFakeBin = NodePath.join(root, "fake-bin-intel");
+        await NodeFSP.mkdir(intelFakeBin, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(intelFakeBin, "uname"),
+          '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Darwin; else echo x86_64; fi\n',
+          { mode: 0o755 },
+        );
+        const intelRun = await runDarwin({
+          PATH: `${intelFakeBin}:${process.env.PATH}`,
+          T3CODE_CHANNEL: "",
+          T3CODE_VERSION: version,
+          T3CODE_RELEASE_BASE_URL: "",
+          T3CODE_HOME: NodePath.join(root, "home-intel"),
+          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-intel"),
+        });
+        expect(intelRun.code, intelRun.output).not.toBe(0);
+        expect(intelRun.output).toContain("no t3 CLI for Intel Macs");
+        expect(intelRun.output).not.toContain("On Apple Silicon Macs");
 
         const mirrorRun = await runDarwin({
           T3CODE_CHANNEL: "",
@@ -578,15 +598,17 @@ describe("install.ps1 release defaults parity", () => {
     expect(versionPattern!.endsWith("\\z")).toBe(true);
     expect(source).toContain("-cmatch $versionPattern");
 
-    // Both the default-URL platform guard and version validation must run before network or target-path work.
+    // Version validation runs before any home/bin path resolution or network work; the platform guard runs before network work.
     const guardIdx = guardMatch!.index;
     const validationIdx = source.indexOf("-cmatch $versionPattern");
+    const homeResolutionIdx = source.indexOf("$t3Home =");
     const firstNetworkIdx = source.indexOf("Invoke-RestMethod");
     const targetDirIdx = source.indexOf("$targetDir = Join-Path");
-    expect(guardIdx).toBeGreaterThan(-1);
-    expect(validationIdx).toBeGreaterThan(guardIdx);
-    expect(firstNetworkIdx).toBeGreaterThan(validationIdx);
-    expect(targetDirIdx).toBeGreaterThan(validationIdx);
+    expect(validationIdx).toBeGreaterThan(-1);
+    expect(homeResolutionIdx).toBeGreaterThan(validationIdx);
+    expect(guardIdx).toBeGreaterThan(validationIdx);
+    expect(firstNetworkIdx).toBeGreaterThan(guardIdx);
+    expect(targetDirIdx).toBeGreaterThan(guardIdx);
 
     const jsVersionRegex = new RegExp(`^${versionPattern!.slice(2, -2)}$`);
     const normalizePsVersion = (raw: string) => (/^v[0-9]/.test(raw) ? raw.slice(1) : raw);

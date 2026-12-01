@@ -16,17 +16,26 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$repo = "bglick13/t3code-project-hub"
-$baseUrl = if ($env:T3CODE_RELEASE_BASE_URL) { $env:T3CODE_RELEASE_BASE_URL.TrimEnd("/") } else { "https://github.com/$repo/releases/download" }
-$t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $HOME ".t3" }
-$binDir = if ($env:T3CODE_INSTALL_BIN_DIR) { $env:T3CODE_INSTALL_BIN_DIR } else { Join-Path $HOME ".local\bin" }
-# Absolute, so PATH never gets a folder that changes with the working directory.
-$binDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($binDir)
-
 function Fail([string] $message) {
   Write-Error "t3 install: $message"
   exit 1
 }
+
+$repo = "bglick13/t3code-project-hub"
+$baseUrl = if ($env:T3CODE_RELEASE_BASE_URL) { $env:T3CODE_RELEASE_BASE_URL.TrimEnd("/") } else { "https://github.com/$repo/releases/download" }
+$versionPattern = '\A[0-9]+\.[0-9]+\.[0-9]+(-hub\.[1-9][0-9]*|-(nightly|preview)\.[0-9]+\.[0-9]+)?\z'
+$version = $env:T3CODE_VERSION
+if ($version) {
+  if ($version -cmatch '\Av[0-9]') { $version = $version.Substring(1) }
+  if (-not ($version -cmatch $versionPattern)) {
+    Fail "invalid T3CODE_VERSION; expected X.Y.Z, X.Y.Z-hub.N, or X.Y.Z-(nightly|preview).<date>.<run>"
+  }
+}
+
+$t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $HOME ".t3" }
+$binDir = if ($env:T3CODE_INSTALL_BIN_DIR) { $env:T3CODE_INSTALL_BIN_DIR } else { Join-Path $HOME ".local\bin" }
+# Absolute, so PATH never gets a folder that changes with the working directory.
+$binDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($binDir)
 
 $terminal = -not [Console]::IsErrorRedirected -and $env:TERM -ne "dumb"
 $interactive = $terminal -and $Host.UI.SupportsVirtualTerminal
@@ -147,15 +156,8 @@ if (-not $env:T3CODE_RELEASE_BASE_URL) {
   Fail "B3 Project Hub releases currently publish Linux x64/arm64 CLI archives only. On Windows, use https://app.b3hub.dev, or set T3CODE_RELEASE_BASE_URL to use a custom release mirror."
 }
 
-$versionPattern = '\A[0-9]+\.[0-9]+\.[0-9]+(-hub\.[1-9][0-9]*|-(nightly|preview)\.[0-9]+\.[0-9]+)?\z'
 $channel = if ($env:T3CODE_CHANNEL) { $env:T3CODE_CHANNEL } else { "stable" }
-$version = $env:T3CODE_VERSION
-if ($version) {
-  if ($version -cmatch '\Av[0-9]') { $version = $version.Substring(1) }
-  if (-not ($version -cmatch $versionPattern)) {
-    Fail "invalid T3CODE_VERSION; expected X.Y.Z, X.Y.Z-hub.N, or X.Y.Z-(nightly|preview).<date>.<run>"
-  }
-} else {
+if (-not $version) {
   $tagPattern = switch ($channel) {
     "stable" { '^v\d+\.\d+\.\d+(-hub\.[1-9]\d*)?$' }
     "nightly" { '^v\d+\.\d+\.\d+-nightly\.\d+\.\d+$' }
