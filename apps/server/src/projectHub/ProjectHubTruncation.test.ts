@@ -2,19 +2,26 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
   type OrchestrationV2ThreadShell,
+  type OrchestratorMcpThreadReadResult,
   ProjectId,
   ProviderInstanceId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
@@ -61,12 +68,37 @@ it("truncateWithMarker emits exact omitted counts, source references, and respec
   expect(markerStart).toBeGreaterThan(0);
   expect(markerStart + clipped.omittedChars).toBe(clipped.totalChars);
 
-  // Surrogate pair right at the cut boundary must never leave a lone high surrogate.
+  // Tiny budgets (1..13) always show a visible ellipsis indicator, budgets >= 14 show ...[truncated],
+  // and surrogate pairs right at the cut boundary must never leave a lone high surrogate.
+  const tinyEmojiBody = `a🚀b🚀c${"d".repeat(40)}`;
+  for (let limit = 1; limit <= 16; limit += 1) {
+    const res = truncateWithMarker(tinyEmojiBody, limit, { sourceHint: "postId=tiny" });
+    expect(res.text.length).toBeLessThanOrEqual(limit);
+    expect(res.truncated).toBe(true);
+    if (limit === 1) {
+      expect(res.text).toBe("…");
+      expect(res.omittedChars).toBe(tinyEmojiBody.length);
+    } else if (limit < 14) {
+      expect(res.text.endsWith("…")).toBe(true);
+    } else {
+      expect(res.text).toContain("...[truncated]");
+    }
+    for (let i = 0; i < res.text.length; i += 1) {
+      const code = res.text.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = res.text.charCodeAt(i + 1);
+        expect(next).toBeGreaterThanOrEqual(0xdc00);
+        expect(next).toBeLessThanOrEqual(0xdfff);
+      }
+    }
+  }
+
   const emojiBody = `${"a".repeat(25)}🚀${"b".repeat(120)}`;
-  for (let limit = 16; limit <= 120; limit += 1) {
+  for (let limit = 1; limit <= 120; limit += 1) {
     const res = truncateWithMarker(emojiBody, limit, { sourceHint: "postId=emoji" });
     expect(res.text.length).toBeLessThanOrEqual(limit);
     expect(res.truncated).toBe(true);
+    expect(res.text.includes("...[truncated]") || res.text.endsWith("…")).toBe(true);
     for (let i = 0; i < res.text.length; i += 1) {
       const code = res.text.charCodeAt(i);
       if (code >= 0xd800 && code <= 0xdbff) {
@@ -241,7 +273,7 @@ it.effect(
             `\`project_board\` (\`action: "get_post"\`, \`postId: "${artifactRootPost.id}"\`)`,
           );
           expect(artifactNotice!.text).toContain(
-            `\`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "${published.artifact.id}"\`)`,
+            `\`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "${published.artifact.id}"\`, \`includeResolved: true\`)`,
           );
           expect(artifactNotice!.text).not.toContain("ARTIFACT_TAIL_CAVEAT");
           expect(artifactNotice!.text).not.toContain("QUOTE_TAIL_MARKER");
@@ -342,6 +374,7 @@ it.effect(
           expect(mentionArtifactPayload.quoteTruncated).toBe(true);
           expect(String(mentionArtifactPayload.quote)).toContain("...[truncated]");
           expect(String(mentionArtifactPayload.quote)).toContain(published.artifact.id);
+          expect(String(mentionArtifactPayload.quote)).toContain("`includeResolved: true`");
 
           expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
           expect(coordinatorWakes).toHaveLength(1);
@@ -352,18 +385,41 @@ it.effect(
           expect(boardWakePrompt).toContain(
             "If any item above was truncated, fetch the full text via the referenced MCP tool",
           );
+          const extractEventJson = (prompt: string, kind: string): Record<string, unknown> => {
+            const line = prompt.split("\n").find((l) => l.startsWith(`- [${kind}] (`));
+            expect(line, `missing ${kind} line in prompt:\n${prompt}`).toBeDefined();
+            const jsonIdx = line!.indexOf("): ");
+            expect(jsonIdx).toBeGreaterThan(0);
+            return JSON.parse(line!.slice(jsonIdx + 3)) as Record<string, unknown>;
+          };
+          const parsedBoardComment = extractEventJson(boardWakePrompt, "board_comment");
+          expect(parsedBoardComment.postId).toBe(unclaimedPost.id);
+          expect(parsedBoardComment.bodyTruncated).toBe(true);
+          const parsedBoardMention = extractEventJson(boardWakePrompt, "board_mention");
+          expect(parsedBoardMention.postId).toBe(replyPost.id);
+          expect(parsedBoardMention.bodyTruncated).toBe(true);
 
-          // 5. Clipped task resultSummary (> 1,500 chars) preserves unblockedTaskSeqs and points to get_task.
+          // 5. Clipped task resultSummary (> 1,500 chars) + long title preserves valid JSON and unblockedTaskSeqs.
           coordinatorWakes.length = 0;
+          const longTaskTitle = `Very descriptive task title ${"T".repeat(1_200)} TITLE_TAIL_SENTINEL`;
+          const longTitleTask = yield* board.createTask({
+            projectId,
+            title: longTaskTitle,
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: longTitleTask.id,
+            claimedByThreadId: workerA,
+          });
           const dependentTask = yield* board.createTask({
             projectId,
             title: "Blocked follow-up",
-            dependsOn: [claimedTask.id],
+            dependsOn: [longTitleTask.id],
           });
           const longResultSummary = `${"Verification log entry with checks passed. ".repeat(55)}RESULT_SUMMARY_TAIL_SENTINEL`;
           const completed = yield* board.completeTask({
             projectId,
-            taskId: claimedTask.id,
+            taskId: longTitleTask.id,
             force: true,
             resultSummary: longResultSummary,
           });
@@ -377,16 +433,90 @@ it.effect(
           expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
           expect(coordinatorWakes).toHaveLength(1);
           const taskWakePrompt = coordinatorWakes[0]!.prompt;
+          const parsedCompleted = extractEventJson(taskWakePrompt, "task_completed");
+          expect(parsedCompleted.taskId).toBe(longTitleTask.id);
+          expect(parsedCompleted.seq).toBe(longTitleTask.seq);
+          expect(parsedCompleted.unblockedTaskSeqs).toEqual([dependentTask.seq]);
+          expect(String(parsedCompleted.title)).toContain("...[truncated]");
+          expect(String(parsedCompleted.resultSummary)).toContain("...[truncated]");
           expect(taskWakePrompt).toContain(`"unblockedTaskSeqs":[${dependentTask.seq}]`);
           expect(taskWakePrompt).toContain("...[truncated]");
           expect(taskWakePrompt).toMatch(/\(\d+ chars omitted;/);
-          expect(taskWakePrompt).toContain(`task #${claimedTask.seq} (taskId=${claimedTask.id})`);
           expect(taskWakePrompt).toContain(
-            `\`project_board\` (\`action: "get_task"\`, \`taskId: "${claimedTask.id}"\`)`,
+            `task #${longTitleTask.seq} (taskId=${longTitleTask.id})`,
+          );
+          expect(taskWakePrompt).toContain(
+            `\`project_board\` (\`action: "get_task"\`, \`taskId: "${longTitleTask.id}"\`)`,
           );
           expect(taskWakePrompt).not.toContain("RESULT_SUMMARY_TAIL_SENTINEL");
+          expect(taskWakePrompt).not.toContain("TITLE_TAIL_SENTINEL");
 
-          // 6. Clipped cross_project_message includes postId and points to get_post.
+          // 5b. Clipped task_delivered with very long title + resultSummary preserves valid JSON and review metadata.
+          coordinatorWakes.length = 0;
+          const reviewTask = yield* board.createTask({
+            projectId,
+            title: `Long review task title ${"R".repeat(1_200)} REVIEW_TITLE_TAIL`,
+          });
+          const reviewClaim = yield* board.claimTask({
+            projectId,
+            taskId: reviewTask.id,
+            claimedByThreadId: workerA,
+          });
+          expect(reviewClaim).not.toBeNull();
+          const delivered = yield* board.completeTask({
+            projectId,
+            taskId: reviewTask.id,
+            leaseToken: reviewClaim!.leaseToken,
+            linkedBranch: "t3/review-branch",
+            headSha: "abcdef1234567890",
+            resultSummary: `${"Review delivery summary entry. ".repeat(65)}DELIVERY_TAIL_SENTINEL`,
+          });
+          expect(delivered.task.review).toBeDefined();
+          yield* runtime.handleBoardEvent({
+            type: "task_delivered",
+            projectId,
+            task: delivered.task,
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+          expect(coordinatorWakes).toHaveLength(1);
+          const deliveredWakePrompt = coordinatorWakes[0]!.prompt;
+          const parsedDelivered = extractEventJson(deliveredWakePrompt, "task_completed");
+          expect(parsedDelivered.taskId).toBe(reviewTask.id);
+          expect(parsedDelivered.review).toEqual(delivered.task.review);
+          expect(String(parsedDelivered.resultSummary)).toContain("...[truncated]");
+          expect(deliveredWakePrompt).not.toContain("DELIVERY_TAIL_SENTINEL");
+          expect(deliveredWakePrompt).not.toContain("REVIEW_TITLE_TAIL");
+
+          // 5c. Oversized board_comment payload (> 1,500 chars serialized) stays valid JSON and keeps postId/taskId.
+          coordinatorWakes.length = 0;
+          yield* inbox.enqueue({
+            projectId,
+            kind: "board_comment",
+            sourceType: "board",
+            sourceId: "post-oversized-json",
+            priority: 15,
+            payload: {
+              postId: "post-oversized-json",
+              taskId: longTitleTask.id,
+              taskSeq: longTitleTask.seq,
+              taskTitle: `Huge task title ${"H".repeat(1_100)}`,
+              authorKind: "user",
+              authorLabel: "You",
+              bodyTruncated: true,
+              body: `${"Oversized board comment body. ".repeat(70)}BOARD_JSON_TAIL`,
+            },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+          expect(coordinatorWakes).toHaveLength(1);
+          const oversizedBoardPrompt = coordinatorWakes[0]!.prompt;
+          const parsedOversizedBoard = extractEventJson(oversizedBoardPrompt, "board_comment");
+          expect(parsedOversizedBoard.postId).toBe("post-oversized-json");
+          expect(parsedOversizedBoard.taskId).toBe(longTitleTask.id);
+          expect(parsedOversizedBoard.bodyTruncated).toBe(true);
+          expect(String(parsedOversizedBoard.body)).toContain("...[truncated]");
+          expect(oversizedBoardPrompt).not.toContain("BOARD_JSON_TAIL");
+
+          // 6. Clipped cross_project_message with channel includes postId and points to get_post.
           coordinatorWakes.length = 0;
           const longCrossBody = `${"Cross-project diagnostic report line. ".repeat(60)}CROSS_PROJECT_TAIL`;
           const crossMsg = yield* hub.sendCrossProjectMessage({
@@ -409,6 +539,50 @@ it.effect(
             `\`project_board\` (\`action: "get_post"\`, \`postId: "${crossMsg.post!.id}"\`)`,
           );
           expect(crossWakePrompt).not.toContain("CROSS_PROJECT_TAIL");
+
+          // 6b. Clipped channel-less cross_project_message points to project_hub status with inboxEventId,
+          //     and structured cross_project_message payloads without string body remain valid JSON.
+          coordinatorWakes.length = 0;
+          const channelLessCrossMsg = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projectId,
+            sourceProjectId: otherProjectId,
+            sourceProjectTitle: "Source Hub",
+            sourceThreadId: ThreadId.make("thread:source-coord"),
+            subject: "Channel-less cross-project report",
+            body: `${"Channel-less diagnostic detail. ".repeat(65)}CHANNELLESS_CROSS_TAIL`,
+          });
+          expect(channelLessCrossMsg.post).toBeNull();
+          expect(channelLessCrossMsg.inboxEvent).not.toBeNull();
+          const structuredCrossEvent = yield* inbox.enqueue({
+            projectId,
+            kind: "cross_project_message",
+            sourceType: "system",
+            sourceId: otherProjectId,
+            priority: 25,
+            payload: {
+              sourceProjectId: otherProjectId,
+              hopCount: 1,
+              summary: `${"Structured cross-project payload entry. ".repeat(60)}STRUCTURED_CROSS_TAIL`,
+            },
+          });
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+          expect(coordinatorWakes).toHaveLength(1);
+          const channelLessPrompt = coordinatorWakes[0]!.prompt;
+          expect(channelLessPrompt).toContain(
+            `\`project_hub\` (\`action: "status"\`, \`inboxEventId: "${channelLessCrossMsg.inboxEvent!.id}"\`)`,
+          );
+          expect(channelLessPrompt).not.toContain("CHANNELLESS_CROSS_TAIL");
+          const structuredLine = channelLessPrompt
+            .split("\n")
+            .find((l) => l.includes(`eventId=${structuredCrossEvent.id}`));
+          expect(structuredLine).toBeDefined();
+          const structuredJson = JSON.parse(
+            structuredLine!.slice(structuredLine!.indexOf("): ") + 3),
+          ) as Record<string, unknown>;
+          expect(structuredJson.sourceProjectId).toBe(otherProjectId);
+          expect(structuredJson.hopCount).toBe(1);
+          expect(String(structuredJson.summary)).toContain("...[truncated]");
+          expect(channelLessPrompt).not.toContain("STRUCTURED_CROSS_TAIL");
         }).pipe(Effect.provide(runtimeLayer));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
@@ -602,7 +776,283 @@ it.effect(
           expect(emptyInstrCtx).toContain(
             'Read standing project rules via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`)',
           );
+
+          // 5. Claimed Task Discussion with many comments emits an explicit omission count and
+          //    project_board get_task pointer instead of silently dropping comments at the cap.
+          const manyCommentsWorker = ThreadId.make("thread:ctx-many-comments-worker");
+          const manyCommentsTask = yield* board.createTask({
+            projectId,
+            title: "Task with many discussion comments",
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: manyCommentsTask.id,
+            claimedByThreadId: manyCommentsWorker,
+          });
+          for (let i = 1; i <= 8; i += 1) {
+            yield* board.post({
+              projectId,
+              taskId: manyCommentsTask.id,
+              authorKind: "user",
+              authorLabel: "You",
+              kind: "note",
+              body: `Discussion item #${i}: ${"C".repeat(140)}`,
+            });
+          }
+          const manyCommentsCtx = yield* contextBuilder.buildTurnContext({
+            projectId,
+            threadId: manyCommentsWorker,
+          });
+          expect(manyCommentsCtx.length).toBeLessThanOrEqual(3_800);
+          expect(manyCommentsCtx).toContain("### Claimed Task Discussion");
+          expect(manyCommentsCtx).toContain("Discussion item #8:");
+          expect(manyCommentsCtx).not.toContain("Discussion item #1:");
+          expect(manyCommentsCtx).toMatch(
+            /\.\.\.\(\+\d+ comments omitted; read full discussion with project_board get_task\(\{ taskId: "[^"]+" \}\)\)/,
+          );
+          expect(manyCommentsCtx).toContain(
+            `project_board get_task({ taskId: "${manyCommentsTask.id}" })`,
+          );
+          // Count how many items rendered and confirm rendered + omitted === 8.
+          const renderedCount = [1, 2, 3, 4, 5, 6, 7, 8].filter((i) =>
+            manyCommentsCtx.includes(`Discussion item #${i}:`),
+          ).length;
+          const omittedMatch = /\.\.\.\(\+(\d+) comments omitted;/.exec(manyCommentsCtx);
+          expect(omittedMatch).not.toBeNull();
+          expect(renderedCount + Number(omittedMatch![1])).toBe(8);
         }).pipe(Effect.provide(envLayer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "ProjectHubRuntime remote peer notices cite owning Hub environmentId and projectId in post and artifact comment retrieval hints",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-remote-peer-trunc-" });
+        const projectId = ProjectId.make("proj-remote-peer-hub");
+        const hubEnvId = EnvironmentId.make("env-owning-hub");
+        const remoteEnvId = EnvironmentId.make("env-linked-worker");
+        const coordId = ThreadId.make("thread:remote-peer-coord");
+        const localSenderId = ThreadId.make("thread:remote-peer-sender");
+        const remoteWorkerId = ThreadId.make("thread:remote-peer-worker");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [coordId, makeThreadShell(projectId, coordId, "Coordinator")],
+          [localSenderId, makeThreadShell(projectId, localSenderId, "Local Sender")],
+        ]);
+
+        const deliveredNotices: Array<{
+          readonly workerThreadId: ThreadId;
+          readonly targetEnvironmentId: EnvironmentId | null | undefined;
+          readonly prompt: string;
+        }> = [];
+        let runSeq = 0;
+
+        const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: () =>
+            Effect.succeed({ dispatched: true as const, runId: RunId.make("run:coord") }),
+          notifyWorker: (input) =>
+            Effect.sync(() => {
+              runSeq += 1;
+              deliveredNotices.push({
+                workerThreadId: input.workerThreadId,
+                targetEnvironmentId: input.targetEnvironmentId,
+                prompt: input.prompt,
+              });
+              return { delivered: true as const, runId: RunId.make(`run:remote-${runSeq}`) };
+            }),
+        });
+
+        const remoteReadResult: OrchestratorMcpThreadReadResult = {
+          thread: {
+            threadId: remoteWorkerId,
+            projectId,
+            title: "Remote Peer Worker",
+            createdBy: "agent",
+            creationSource: "mcp",
+            status: "running",
+            latestRunId: RunId.make("run-remote-latest"),
+            activeRunId: RunId.make("run-remote-active"),
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            runtimeMode: "auto",
+            interactionMode: "default",
+            linkedPullRequest: null,
+            titleRegeneration: null,
+            branch: "feat/remote-worker",
+            worktreePath: null,
+            parentThreadId: null,
+            relationshipToParent: null,
+            delegatedFrom: {
+              environmentId: hubEnvId,
+              threadId: coordId,
+              title: "Coordinator",
+            },
+            runCount: NonNegativeInt.make(1),
+            itemCount: NonNegativeInt.make(1),
+            pendingRequestCount: NonNegativeInt.make(0),
+            archived: false,
+            settled: false,
+            settledAt: null,
+            snoozed: false,
+            snoozedUntil: null,
+            createdAt: IsoDateTime.make("2026-11-28T14:00:00.000Z"),
+            updatedAt: IsoDateTime.make("2026-11-28T15:00:00.000Z"),
+          },
+          recentRuns: [],
+          items: [],
+          nextPosition: null,
+          hasMore: false,
+        };
+
+        const runtimeLayer = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+          Layer.provideMerge(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+            }),
+          ),
+          Layer.provideMerge(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(hubEnvId),
+            }),
+          ),
+          Layer.provideMerge(
+            Layer.mock(PeerLinks.PeerLinks)({
+              enabled: Effect.succeed(true),
+              get: (envId) =>
+                Effect.succeed(
+                  envId === remoteEnvId
+                    ? Option.some({
+                        environmentId: remoteEnvId,
+                        label: "Remote Worker Box",
+                        urls: ["https://remote.local"],
+                        access: "full-access" as const,
+                        linkedAt: DateTime.makeUnsafe("2026-11-01T00:00:00.000Z"),
+                        expiresAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+                        lastReachedAt: null,
+                        lastError: null,
+                      })
+                    : Option.none(),
+                ),
+            }),
+          ),
+          Layer.provideMerge(
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: () => Effect.succeed(remoteReadResult as never),
+            }),
+          ),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({ projectId, coordinatorThreadId: coordId });
+
+          // Remote worker has a claimed task on remoteEnvId so resolvePeerMentionTargets routes to it.
+          const remoteTask = yield* board.createTask({
+            projectId,
+            title: "Remote worker build task",
+            targetEnvironmentId: remoteEnvId,
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: remoteTask.id,
+            claimedByThreadId: remoteWorkerId,
+          });
+
+          // 1. Clipped remote peer post cites owning Hub environmentId + projectId in project_board get_post.
+          const longRemotePeerPost = yield* board.post({
+            projectId,
+            authorKind: "worker",
+            authorThreadId: localSenderId,
+            authorLabel: "Local Sender",
+            kind: "handoff",
+            body: `${"Remote peer handoff checklist item. ".repeat(50)}REMOTE_PEER_POST_TAIL`,
+            mentions: [remoteWorkerId],
+          });
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: longRemotePeerPost,
+            peerDeliveryContext: {
+              explicitTargets: [{ threadId: remoteWorkerId, environmentId: remoteEnvId }],
+            },
+          });
+
+          const remotePostNotice = deliveredNotices.find(
+            (n) =>
+              n.workerThreadId === remoteWorkerId &&
+              n.targetEnvironmentId === remoteEnvId &&
+              n.prompt.includes(`postId=${longRemotePeerPost.id}`),
+          );
+          expect(remotePostNotice).toBeDefined();
+          expect(remotePostNotice!.prompt).toContain(
+            `\`project_board\` (\`action: "get_post"\`, \`postId: "${longRemotePeerPost.id}"\`, \`environmentId: "${hubEnvId}"\`, \`projectId: "${projectId}"\`)`,
+          );
+          expect(remotePostNotice!.prompt).not.toContain("REMOTE_PEER_POST_TAIL");
+
+          // 2. Clipped remote peer artifact comment cites owning Hub environmentId + projectId + includeResolved: true
+          //    in BOTH project_board get_post and project_artifact list_comments.
+          deliveredNotices.length = 0;
+          const longRemoteQuote = `${"Remote quoted specification requirement. ".repeat(18)}REMOTE_QUOTE_TAIL`;
+          const specContent = `# Remote Spec\n\n${longRemoteQuote}\n\nEnd.`;
+          const published = yield* artifacts.publish({
+            projectId,
+            slug: "remote-peer-spec",
+            title: "Remote Peer Spec",
+            kind: "markdown",
+            content: specContent,
+            sourceThreadId: localSenderId,
+          });
+          const quoteStart = specContent.indexOf(longRemoteQuote);
+          const commentThread = yield* hub.createArtifactComment({
+            projectId,
+            artifactId: published.artifact.id,
+            artifactVersion: published.version.version,
+            startOffset: quoteStart,
+            endOffset: quoteStart + longRemoteQuote.length,
+            quote: longRemoteQuote,
+            body: `${"Detailed remote peer artifact comment. ".repeat(45)}REMOTE_ARTIFACT_BODY_TAIL`,
+            authorKind: "worker",
+            authorThreadId: localSenderId,
+            authorLabel: "Local Sender",
+            mentions: [remoteWorkerId],
+          });
+          const artifactPeerPost = yield* board.getPost(projectId, commentThread.anchor.rootPostId);
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: artifactPeerPost,
+            peerDeliveryContext: {
+              explicitTargets: [{ threadId: remoteWorkerId, environmentId: remoteEnvId }],
+            },
+          });
+
+          const remoteArtifactNotice = deliveredNotices.find(
+            (n) =>
+              n.workerThreadId === remoteWorkerId &&
+              n.targetEnvironmentId === remoteEnvId &&
+              n.prompt.includes(`postId=${artifactPeerPost.id}`),
+          );
+          expect(remoteArtifactNotice).toBeDefined();
+          expect(remoteArtifactNotice!.prompt).toContain(
+            `\`project_board\` (\`action: "get_post"\`, \`postId: "${artifactPeerPost.id}"\`, \`environmentId: "${hubEnvId}"\`, \`projectId: "${projectId}"\`)`,
+          );
+          expect(remoteArtifactNotice!.prompt).toContain(
+            `\`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "${published.artifact.id}"\`, \`includeResolved: true\`, \`environmentId: "${hubEnvId}"\`, \`projectId: "${projectId}"\`)`,
+          );
+          expect(remoteArtifactNotice!.prompt).not.toContain("REMOTE_QUOTE_TAIL");
+          expect(remoteArtifactNotice!.prompt).not.toContain("REMOTE_ARTIFACT_BODY_TAIL");
+        }).pipe(Effect.provide(runtimeLayer));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );

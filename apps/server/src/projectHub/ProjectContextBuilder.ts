@@ -37,6 +37,7 @@ const MAX_GOAL_CHARS = 400;
 const MAX_WORKER_TARGET_CHARS = 320;
 const MAX_CLAIMED_TASK_DISCUSSION_CHARS = 700;
 const MAX_CLAIMED_TASK_POSTS_PER_TASK = 5;
+const MAX_CLAIMED_TASK_FETCH_POSTS_PER_TASK = 50;
 const MAX_CLAIMED_TASK_POST_BODY_CHARS = 220;
 const MAX_CLAIMED_TASKS_WITH_POSTS = 3;
 const MAX_SIBLING_WORKERS_CHARS = 520;
@@ -146,15 +147,45 @@ const sanitizeBoardInline = (text: string, maxChars: number, sourceHint?: string
   return `${neutralized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
 };
 
+const formatDiscussionOmissionNotice = (
+  omittedCount: number,
+  omittedTasks: ReadonlyArray<ProjectBoardTask>,
+  hasMoreBeyondFetchLimit: boolean,
+): string => {
+  const countLabel = hasMoreBeyondFetchLimit ? `${omittedCount}+` : `${omittedCount}`;
+  const noun = omittedCount === 1 && !hasMoreBeyondFetchLimit ? "comment" : "comments";
+  const taskRefs: string[] = [];
+  for (const task of omittedTasks) {
+    const safeTaskId = sanitizeExactRoutingId(task.id);
+    const ref = safeTaskId !== null ? `taskId: "${safeTaskId}"` : `#${task.seq}`;
+    if (!taskRefs.includes(ref)) {
+      taskRefs.push(ref);
+    }
+  }
+  if (taskRefs.length === 1 && taskRefs[0]!.startsWith("taskId:")) {
+    return `- ...(+${countLabel} ${noun} omitted; read full discussion with project_board get_task({ ${taskRefs[0]} }))`;
+  }
+  if (taskRefs.length > 0) {
+    return `- ...(+${countLabel} ${noun} omitted; read full discussion with project_board get_task(${taskRefs.join(", ")}))`;
+  }
+  return `- ...(+${countLabel} ${noun} omitted; read full discussion with project_board get_task)`;
+};
+
 const buildClaimedTaskDiscussion = (
   claimedTaskDiscussions: ReadonlyArray<{
     readonly task: ProjectBoardTask;
     readonly posts: ReadonlyArray<ProjectBoardPost>;
+    readonly extraOmitted?: number;
+    readonly hasMoreBeyondFetchLimit?: boolean;
   }>,
   maxChars: number = MAX_CLAIMED_TASK_DISCUSSION_CHARS,
 ): string | null => {
   if (maxChars <= 0) return null;
   const headersByTask = new Map<string, string>();
+  const tasksWithPosts: ProjectBoardTask[] = [];
+  const extraOmittedByTask = new Map<string, number>();
+  let extraOmittedCount = 0;
+  let hasMoreBeyondFetchLimit = false;
   const entries: Array<{
     readonly taskId: string;
     readonly postSourceHint: string;
@@ -164,9 +195,22 @@ const buildClaimedTaskDiscussion = (
   }> = [];
 
   let globalOrder = 0;
-  for (const { task, posts } of claimedTaskDiscussions) {
+  for (const {
+    task,
+    posts,
+    extraOmitted = 0,
+    hasMoreBeyondFetchLimit: taskHasMore = false,
+  } of claimedTaskDiscussions) {
     if (posts.length === 0) continue;
+    tasksWithPosts.push(task);
     headersByTask.set(task.id, `Task #${task.seq} (${sanitizeBoardInline(task.title, 120)}):`);
+    if (extraOmitted > 0) {
+      extraOmittedByTask.set(task.id, extraOmitted);
+      extraOmittedCount += extraOmitted;
+    }
+    if (taskHasMore) {
+      hasMoreBeyondFetchLimit = true;
+    }
     for (const post of posts) {
       const authorLabel = sanitizeBoardInline(post.authorLabel, 40) || post.authorKind;
       const safePostId = sanitizeExactRoutingId(post.id);
@@ -184,6 +228,35 @@ const buildClaimedTaskDiscussion = (
   }
   if (entries.length === 0) return null;
 
+  // Measure the full section first so we only reserve omission-notice space when comments will be dropped.
+  const seenTasksForTotal = new Set<string>();
+  let totalAllChars = 0;
+  for (const entry of entries) {
+    if (!seenTasksForTotal.has(entry.taskId)) {
+      totalAllChars +=
+        (seenTasksForTotal.size > 0 ? 1 : 0) +
+        headersByTask.get(entry.taskId)!.length +
+        1 +
+        entry.line.length;
+      seenTasksForTotal.add(entry.taskId);
+    } else {
+      totalAllChars += 1 + entry.line.length;
+    }
+  }
+
+  const mightOmitComments =
+    extraOmittedCount > 0 || (entries.length > 1 && totalAllChars > maxChars);
+  const worstNotice = mightOmitComments
+    ? formatDiscussionOmissionNotice(
+        entries.length + extraOmittedCount,
+        tasksWithPosts,
+        hasMoreBeyondFetchLimit,
+      )
+    : "";
+  const entriesBudget = mightOmitComments
+    ? Math.max(0, maxChars - (1 + worstNotice.length))
+    : maxChars;
+
   // Select complete entries newest-first so budget trimming never drops the newest comment.
   const newestFirst = entries.toSorted((a, b) => {
     if (a.createdAt !== b.createdAt) {
@@ -196,6 +269,7 @@ const buildClaimedTaskDiscussion = (
     string,
     Array<{ readonly postOrder: number; readonly line: string }>
   >();
+  const selectedOrders = new Set<number>();
   let usedChars = 0;
   for (const entry of newestFirst) {
     const existing = selectedByTask.get(entry.taskId);
@@ -204,9 +278,9 @@ const buildClaimedTaskDiscussion = (
       existing !== undefined
         ? 1 + entry.line.length
         : (selectedByTask.size > 0 ? 1 : 0) + header.length + 1 + entry.line.length;
-    if (usedChars + addedChars > maxChars) {
+    if (usedChars + addedChars > entriesBudget) {
       if (selectedByTask.size === 0) {
-        const maxLineChars = maxChars - header.length - 1;
+        const maxLineChars = entriesBudget - header.length - 1;
         if (maxLineChars >= 24) {
           selectedByTask.set(entry.taskId, [
             {
@@ -216,6 +290,7 @@ const buildClaimedTaskDiscussion = (
               }).text,
             },
           ]);
+          selectedOrders.add(entry.postOrder);
         }
       }
       break;
@@ -225,8 +300,21 @@ const buildClaimedTaskDiscussion = (
     } else {
       selectedByTask.set(entry.taskId, [{ postOrder: entry.postOrder, line: entry.line }]);
     }
+    selectedOrders.add(entry.postOrder);
     usedChars += addedChars;
   }
+
+  const omittedTaskIds = new Set<string>();
+  for (const [taskId, extra] of extraOmittedByTask) {
+    if (extra > 0) omittedTaskIds.add(taskId);
+  }
+  for (const entry of entries) {
+    if (!selectedOrders.has(entry.postOrder)) {
+      omittedTaskIds.add(entry.taskId);
+    }
+  }
+  const omittedCount = entries.length - selectedOrders.size + extraOmittedCount;
+  const omittedTasks = tasksWithPosts.filter((task) => omittedTaskIds.has(task.id));
 
   const blocks: string[] = [];
   for (const { task } of claimedTaskDiscussions) {
@@ -235,6 +323,25 @@ const buildClaimedTaskDiscussion = (
     selected.sort((a, b) => a.postOrder - b.postOrder);
     blocks.push(`${headersByTask.get(task.id)!}\n${selected.map((item) => item.line).join("\n")}`);
   }
+
+  if (omittedCount > 0) {
+    const omissionNotice = formatDiscussionOmissionNotice(
+      omittedCount,
+      omittedTasks,
+      hasMoreBeyondFetchLimit,
+    );
+    if (blocks.length > 0) {
+      const candidate = `${blocks.join("\n")}\n${omissionNotice}`;
+      if (candidate.length <= maxChars) {
+        return candidate;
+      }
+    }
+    if (omissionNotice.length <= maxChars) {
+      return omissionNotice;
+    }
+    return maxChars >= 16 ? truncateWithMarker(omissionNotice, maxChars).text : null;
+  }
+
   return blocks.length > 0 ? blocks.join("\n") : null;
 };
 
@@ -404,11 +511,20 @@ const make = Effect.gen(function* () {
               boardService
                 .listPosts(projectId, {
                   taskId: task.id,
-                  limit: MAX_CLAIMED_TASK_POSTS_PER_TASK,
+                  limit: MAX_CLAIMED_TASK_FETCH_POSTS_PER_TASK,
                 })
                 .pipe(
                   Effect.orElseSucceed(() => []),
-                  Effect.map((posts) => ({ task, posts })),
+                  Effect.map((fetched) => {
+                    const posts = fetched.slice(-MAX_CLAIMED_TASK_POSTS_PER_TASK);
+                    return {
+                      task,
+                      posts,
+                      extraOmitted: Math.max(0, fetched.length - posts.length),
+                      hasMoreBeyondFetchLimit:
+                        fetched.length >= MAX_CLAIMED_TASK_FETCH_POSTS_PER_TASK,
+                    };
+                  }),
                 ),
           );
     const readyCount = tasks.filter((t) => t.status === "ready").length;

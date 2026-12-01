@@ -2115,6 +2115,15 @@ const makeHandlers = (
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
+          if (input.inboxEventId !== undefined) {
+            const inboxEvent = yield* hub.inbox
+              .getEventById(projectId, input.inboxEventId)
+              .pipe(Effect.mapError(mapDomainError));
+            if (inboxEvent === null) {
+              return yield* invalid(`Inbox event '${input.inboxEventId}' not found.`);
+            }
+            return { inboxEvent };
+          }
           const [pendingInboxCount, recentInbox, timers, nightlyDreamTimerId] = yield* Effect.all([
             hub.inbox.countPending(projectId),
             hub.inbox.listRecent(projectId, 20),

@@ -4339,6 +4339,116 @@ it.effect(
             expect(payload.file?.content).toBe(fullInstructions);
             expect(payload.file?.content).toContain("FINAL_RULE_VERBATIM");
           }
+
+          // 7. project_hub status({ inboxEventId }) returns an older channel-less cross_project_message
+          //    even after it falls out of the 20-event recentInbox window, and enforces strict project isolation.
+          const callHub = (
+            caller: ThreadId,
+            args: Parameters<typeof toolkit.handle<"project_hub">>[1],
+          ) =>
+            toolkit.handle("project_hub", args).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((items) => items[0]!),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(caller)),
+            );
+
+          const fullCrossProjectBody = `${"Channel-less cross-project finding detail. ".repeat(140)}CROSS_INBOX_END_SENTINEL`;
+          expect(fullCrossProjectBody.length).toBeGreaterThan(5_000);
+          const olderCrossMsg = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projectId,
+            sourceProjectId: otherProjectId,
+            sourceProjectTitle: "Other Hub",
+            sourceThreadId: otherWorkerId,
+            subject: "Older channel-less finding",
+            body: fullCrossProjectBody,
+          });
+          expect(olderCrossMsg.post).toBeNull();
+          expect(olderCrossMsg.inboxEvent).not.toBeNull();
+          const olderEventId = olderCrossMsg.inboxEvent!.id;
+
+          for (let i = 0; i < 25; i += 1) {
+            yield* hub.inbox.enqueue({
+              projectId,
+              kind: "manual_wake",
+              sourceType: "system",
+              sourceId: `filler-${i}`,
+              payload: { fillerIndex: i },
+            });
+          }
+
+          const statusDefault = yield* callHub(coordId, { action: "status" });
+          expect(statusDefault.isFailure, JSON.stringify(statusDefault)).toBe(false);
+          if (!statusDefault.isFailure) {
+            const payload = statusDefault.result as {
+              readonly recentInbox?: ReadonlyArray<{ readonly id: string }>;
+            };
+            expect(payload.recentInbox?.some((e) => e.id === olderEventId)).toBe(false);
+          }
+
+          const statusByEventId = yield* callHub(coordId, {
+            action: "status",
+            inboxEventId: olderEventId,
+          });
+          expect(statusByEventId.isFailure, JSON.stringify(statusByEventId)).toBe(false);
+          if (!statusByEventId.isFailure) {
+            const payload = statusByEventId.result as {
+              readonly inboxEvent?: {
+                readonly id: string;
+                readonly kind: string;
+                readonly payload: { readonly body?: string };
+              };
+            };
+            expect(payload.inboxEvent?.id).toBe(olderEventId);
+            expect(payload.inboxEvent?.kind).toBe("cross_project_message");
+            expect(payload.inboxEvent?.payload.body).toBe(fullCrossProjectBody);
+            expect(payload.inboxEvent?.payload.body).toContain("CROSS_INBOX_END_SENTINEL");
+          }
+
+          // Unknown inboxEventId returns not found.
+          const unknownInboxEvent = yield* callHub(coordId, {
+            action: "status",
+            inboxEventId: "00000000-0000-4000-8000-000000000088",
+          });
+          expect(unknownInboxEvent.isFailure).toBe(true);
+          if (unknownInboxEvent.isFailure && isOrchestratorMcpFailure(unknownInboxEvent.result)) {
+            expect(unknownInboxEvent.result.code).toBe("invalid_request");
+            expect(unknownInboxEvent.result.message.toLowerCase()).toContain("not found");
+          }
+
+          // Cross-project isolation: querying projectId with another project's inbox event ID returns not found.
+          const otherProjectEvent = yield* hub.inbox.enqueue({
+            projectId: otherProjectId,
+            kind: "cross_project_message",
+            sourceType: "system",
+            sourceId: projectId,
+            payload: {
+              sourceProjectId: projectId,
+              hopCount: 1,
+              body: "OTHER_PROJECT_SECRET_PAYLOAD",
+            },
+          });
+          const crossProjectLookup = yield* callHub(coordId, {
+            action: "status",
+            inboxEventId: otherProjectEvent.id,
+          });
+          expect(crossProjectLookup.isFailure).toBe(true);
+          if (crossProjectLookup.isFailure && isOrchestratorMcpFailure(crossProjectLookup.result)) {
+            expect(crossProjectLookup.result.code).toBe("invalid_request");
+            expect(crossProjectLookup.result.message.toLowerCase()).toContain("not found");
+          }
+          const deniedOtherWorkerLookup = yield* callHub(otherWorkerId, {
+            action: "status",
+            projectId,
+            inboxEventId: olderEventId,
+          });
+          expect(deniedOtherWorkerLookup.isFailure).toBe(true);
+          if (
+            deniedOtherWorkerLookup.isFailure &&
+            isOrchestratorMcpFailure(deniedOtherWorkerLookup.result)
+          ) {
+            expect(deniedOtherWorkerLookup.result.code).toBe("capability_denied");
+          }
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

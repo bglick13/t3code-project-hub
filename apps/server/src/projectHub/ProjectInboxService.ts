@@ -2305,7 +2305,10 @@ const make = Effect.gen(function* () {
         (cause) => new ProjectHubStorageError({ operation: "inbox.getEventById", cause }),
       ),
     );
-    return rows[0] === undefined ? null : decodeRow(rows[0]);
+    const row = rows[0];
+    if (row === undefined) return null;
+    const decoded = decodeRow(row);
+    return isWorkerDeliveryMarkerInboxRow(decoded) ? null : decoded;
   });
 
   const getMaxActiveCrossProjectHopCount: ProjectInboxService["Service"]["getMaxActiveCrossProjectHopCount"] =

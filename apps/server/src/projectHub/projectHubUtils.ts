@@ -203,9 +203,9 @@ export const truncateWithMarker = (
     }
   }
 
-  const kept = safeSliceUtf16(text, maxChars);
+  const kept = safeSliceUtf16(text, maxChars - 1).trimEnd();
   return {
-    text: kept,
+    text: `${kept}…`,
     truncated: true,
     totalChars,
     omittedChars: totalChars - kept.length,
