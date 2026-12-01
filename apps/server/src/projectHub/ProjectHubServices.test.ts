@@ -180,6 +180,105 @@ it.effect("memory service: seed, optimistic concurrency, FTS search, history, an
   }).pipe(Effect.provide(makeTestEnv("mem-1"))),
 );
 
+it.effect(
+  "memory service: expectedRevision 0 creates atomically and refuses existing paths without overwriting",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-mem-atomic-create");
+
+      yield* hub.enable({
+        projectId,
+        goal: "Atomic memory create",
+        createCoordinatorThread: false,
+      });
+
+      const created = yield* hub.writeMemoryAsUser({
+        projectId,
+        relPath: "topics/atomic.md",
+        content: "# First writer wins",
+        expectedRevision: 0,
+        reason: "Initial creation",
+      });
+      expect(created.revision).toBe(1);
+      expect(created.content).toBe("# First writer wins");
+
+      const duplicateExit = yield* Effect.exit(
+        hub.writeMemoryAsUser({
+          projectId,
+          relPath: "topics/atomic.md",
+          content: "# Overwrite attempt",
+          expectedRevision: 0,
+        }),
+      );
+      expect(Exit.isFailure(duplicateExit)).toBe(true);
+      if (Exit.isFailure(duplicateExit)) {
+        const err = Cause.squash(duplicateExit.cause) as {
+          readonly _tag?: string;
+          readonly message?: string;
+        };
+        expect(err._tag).toBe("ProjectHubConflictError");
+        expect(err.message).toContain("expected revision 0, found 1");
+      }
+
+      const caseCollisionExit = yield* Effect.exit(
+        hub.writeMemoryAsUser({
+          projectId,
+          relPath: "Topics/ATOMIC.md",
+          content: "# Case collision overwrite",
+          expectedRevision: 0,
+        }),
+      );
+      expect(Exit.isFailure(caseCollisionExit)).toBe(true);
+      if (Exit.isFailure(caseCollisionExit)) {
+        const err = Cause.squash(caseCollisionExit.cause) as { readonly _tag?: string };
+        expect(err._tag).toBe("ProjectHubConflictError");
+      }
+
+      const persisted = yield* memory.read(projectId, "topics/atomic.md");
+      expect(persisted.revision).toBe(1);
+      expect(persisted.content).toBe("# First writer wins");
+
+      const [firstRace, secondRace] = yield* Effect.all(
+        [
+          Effect.exit(
+            hub.writeMemoryAsUser({
+              projectId,
+              relPath: "topics/race.md",
+              content: "# Racer A",
+              expectedRevision: 0,
+            }),
+          ),
+          Effect.exit(
+            hub.writeMemoryAsUser({
+              projectId,
+              relPath: "topics/race.md",
+              content: "# Racer B",
+              expectedRevision: 0,
+            }),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const successes = [firstRace, secondRace].filter(Exit.isSuccess);
+      const failures = [firstRace, secondRace].filter(Exit.isFailure);
+      expect(successes).toHaveLength(1);
+      expect(failures).toHaveLength(1);
+      const raceErr = Cause.squash(failures[0]!.cause) as { readonly _tag?: string };
+      expect(raceErr._tag).toBe("ProjectHubConflictError");
+
+      const racePersisted = yield* memory.read(projectId, "topics/race.md");
+      expect(racePersisted.revision).toBe(1);
+      expect(racePersisted.content).toBe(successes[0]!.value.content);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("mem-atomic-create"))),
+);
+
 it.effect("artifact service: publish, versioning, pin, archive, and HTML viewport guard", () =>
   Effect.gen(function* () {
     const db = yield* ProjectHubDb.ProjectHubDb;

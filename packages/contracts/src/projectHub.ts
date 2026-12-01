@@ -1374,7 +1374,7 @@ export const ProjectHubMemoryWriteInput = Schema.Struct({
   content: Schema.String,
   summary: Schema.optional(Schema.String),
   pinned: Schema.optional(Schema.Boolean),
-  expectedRevision: Schema.optional(PositiveInt),
+  expectedRevision: Schema.optional(NonNegativeInt),
   reason: Schema.optional(Schema.String),
 });
 export type ProjectHubMemoryWriteInput = typeof ProjectHubMemoryWriteInput.Type;

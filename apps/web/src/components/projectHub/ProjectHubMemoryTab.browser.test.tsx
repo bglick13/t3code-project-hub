@@ -684,6 +684,77 @@ it("selects the path the server stored after creating a file", async () => {
   await expect.element(page.getByRole("heading", { name: "Notes" })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "Edit" })).toBeEnabled();
   await expect.element(page.getByRole("button", { name: "Pin", exact: true })).toBeEnabled();
+  expect(mockState.write).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({
+        relPath: "topics/ notes.md",
+        expectedRevision: 0,
+      }),
+    }),
+  );
+});
+
+it("sends expectedRevision 0 on Create and surfaces server conflicts as already exists", async () => {
+  resetMocks();
+  const toastSpy = vi.spyOn(toastManager, "add");
+  mockState.write.mockResolvedValueOnce({
+    _tag: "Failure",
+    cause: Cause.fail(
+      new ProjectHubRequestError({
+        code: "conflict",
+        message: "Conflict updating MemoryFile 'topics/raced.md': expected revision 0, found 1",
+      }),
+    ),
+  });
+  try {
+    await using _screen = await renderTab();
+    await expect.element(page.getByRole("heading", { name: "Project Memory" })).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "New Memory File" }));
+    await userEvent.fill(page.getByLabelText("New memory file path"), "topics/raced.md");
+    await userEvent.click(page.getByRole("button", { name: "Create" }));
+    await userEvent.fill(page.getByLabelText("Memory file content"), "# My new draft");
+    await userEvent.click(page.getByRole("button", { name: "Save" }));
+
+    expect(mockState.write).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          relPath: "topics/raced.md",
+          content: "# My new draft",
+          expectedRevision: 0,
+        }),
+      }),
+    );
+    await expect
+      .poll(() => toastSpy.mock.calls.map(([toast]) => toast.title))
+      .toContain("topics/raced.md already exists. Open it to edit.");
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "error",
+        title: "topics/raced.md already exists. Open it to edit.",
+        description: expect.stringContaining("expected revision 0, found 1"),
+      }),
+    );
+    await expect.element(page.getByLabelText("Memory file content")).toHaveValue("# My new draft");
+    await expect.element(page.getByText("new file", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Save" })).toBeEnabled();
+
+    mockState.write.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(
+        new ProjectHubRequestError({
+          code: "invalid_request",
+          message: "Invalid relPath: must stay inside memory root",
+        }),
+      ),
+    });
+    await userEvent.click(page.getByRole("button", { name: "Save" }));
+    await expect
+      .poll(() => toastSpy.mock.calls.map(([toast]) => toast.title))
+      .toContain("Failed to save memory file");
+  } finally {
+    toastSpy.mockRestore();
+  }
 });
 
 it("drops a reload that started before a Pin landed", async () => {

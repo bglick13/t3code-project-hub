@@ -140,9 +140,40 @@ it.effect(
             action: "write",
             relPath: "topics/mcp.md",
             content: "# MCP Integration\nProvider-agnostic tools.",
+            expectedRevision: 0,
           })
           .pipe(Stream.unwrap, Stream.runCollect);
         expect(memWrite?.isFailure, JSON.stringify(memWrite)).toBe(false);
+
+        const [memWriteConflict] = yield* toolkit
+          .handle("project_memory", {
+            action: "write",
+            relPath: "topics/mcp.md",
+            content: "# Should not overwrite",
+            expectedRevision: 0,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memWriteConflict?.isFailure, JSON.stringify(memWriteConflict)).toBe(true);
+        if (memWriteConflict?.isFailure) {
+          expect((memWriteConflict.result as { readonly message?: string }).message).toContain(
+            "expected revision 0, found 1",
+          );
+        }
+
+        const [memReadAfterConflict] = yield* toolkit
+          .handle("project_memory", {
+            action: "read",
+            relPath: "topics/mcp.md",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memReadAfterConflict?.isFailure).toBe(false);
+        if (memReadAfterConflict && !memReadAfterConflict.isFailure) {
+          const readResult = memReadAfterConflict.result as {
+            readonly file?: { readonly content: string; readonly revision: number };
+          };
+          expect(readResult.file?.revision).toBe(1);
+          expect(readResult.file?.content).toBe("# MCP Integration\nProvider-agnostic tools.");
+        }
 
         const [memSearch] = yield* toolkit
           .handle("project_memory", {

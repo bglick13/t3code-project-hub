@@ -100,7 +100,7 @@ const ProjectMemoryTool = Tool.make("project_memory", {
     query: Schema.optional(TrimmedNonEmptyString),
     summary: Schema.optional(Schema.String),
     pinned: Schema.optional(Schema.Boolean),
-    expectedRevision: Schema.optional(PositiveInt),
+    expectedRevision: Schema.optional(NonNegativeInt),
     targetRevision: Schema.optional(PositiveInt),
     reason: Schema.optional(Schema.String),
     limit: Schema.optional(PositiveInt),

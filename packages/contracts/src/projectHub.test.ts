@@ -24,6 +24,7 @@ import {
   ProjectHubCatchUpBrief,
   ProjectHubCircuitBreakerState,
   ProjectHubConfig,
+  ProjectHubMemoryWriteInput,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
   ProjectHubTimerResumeInput,
@@ -772,5 +773,53 @@ describe("ProjectHubConfig wire compatibility", () => {
       artifactId: "art-1",
       archived: false,
     });
+  });
+
+  it("decodes ProjectHubMemoryWriteInput with expectedRevision 0 for atomic create and rejects negative values", () => {
+    const decodeWrite = Schema.decodeUnknownSync(ProjectHubMemoryWriteInput);
+
+    expect(
+      decodeWrite({
+        projectId: "proj-1",
+        relPath: "topics/notes.md",
+        content: "# Notes",
+        expectedRevision: 0,
+      }).expectedRevision,
+    ).toBe(0);
+
+    expect(
+      decodeWrite({
+        projectId: "proj-1",
+        relPath: "topics/notes.md",
+        content: "# Notes",
+        expectedRevision: 1,
+      }).expectedRevision,
+    ).toBe(1);
+
+    expect(
+      decodeWrite({
+        projectId: "proj-1",
+        relPath: "topics/notes.md",
+        content: "# Notes",
+      }).expectedRevision,
+    ).toBeUndefined();
+
+    expect(() =>
+      decodeWrite({
+        projectId: "proj-1",
+        relPath: "topics/notes.md",
+        content: "# Notes",
+        expectedRevision: -1,
+      }),
+    ).toThrow();
+
+    expect(() =>
+      decodeWrite({
+        projectId: "proj-1",
+        relPath: "topics/notes.md",
+        content: "# Notes",
+        expectedRevision: 0.5,
+      }),
+    ).toThrow();
   });
 });

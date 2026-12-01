@@ -13,6 +13,7 @@ import {
   normalizeMemoryPath,
   resolveMemoryLinkPath,
 } from "@t3tools/shared/memoryLinks";
+import * as Cause from "effect/Cause";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   FileTextIcon,
@@ -49,6 +50,18 @@ import {
   HUB_LIST_MAX_WIDTH,
   HUB_LIST_MIN_WIDTH,
 } from "./projectHubUtils";
+
+function isProjectHubConflictCause(cause: Cause.Cause<unknown>): boolean {
+  const error = Cause.squash(cause);
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "_tag" in error &&
+    error._tag === "ProjectHubRequestError" &&
+    "code" in error &&
+    error.code === "conflict"
+  );
+}
 
 export function ProjectHubMemoryTab({
   environmentId,
@@ -272,10 +285,11 @@ export function ProjectHubMemoryTab({
     readonly pinned: boolean;
     readonly reason: string;
   }) => {
-    const target = isNewFileMode
+    const creating = isNewFileMode;
+    const target = creating
       ? selectedPath === null
         ? null
-        : { relPath: selectedPath }
+        : { relPath: selectedPath, expectedRevision: 0 }
       : writableFile !== null
         ? { relPath: writableFile.relPath, expectedRevision: writableFile.revision }
         : null;
@@ -312,6 +326,12 @@ export function ProjectHubMemoryTab({
       if (showHistory) {
         void fetchHistory(result.value.relPath);
       }
+    } else if (creating && isProjectHubConflictCause(result.cause)) {
+      toastManager.add({
+        type: "error",
+        title: gt("{path} already exists. Open it to edit.", { path: target.relPath }),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
     } else {
       toastManager.add({
         type: "error",
