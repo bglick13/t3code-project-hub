@@ -48,7 +48,12 @@ import {
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
-import { makeUuidGenerator, nowIso, parseIsoEpochMs } from "./projectHubUtils.ts";
+import {
+  isOpenUserRequestsHeading,
+  makeUuidGenerator,
+  nowIso,
+  parseIsoEpochMs,
+} from "./projectHubUtils.ts";
 
 const ROTATION_PROMPT_TAG = "<project_coordinator_session_rotation>";
 const INBOX_BATCH_PROMPT_TAG = "<project_inbox_batch>";
@@ -274,6 +279,7 @@ export function extractOpenUserRequestsSection(
   let fenceChar: "`" | "~" | null = null;
   let fenceLength = 0;
   let sectionLevel: number | null = null;
+  let sectionHeading = "";
   const collected: Array<string> = [];
 
   for (const line of lines) {
@@ -305,8 +311,9 @@ export function extractOpenUserRequestsSection(
         const level = headingMatch[1]!.length;
         const headingText = headingMatch[2]!.trim();
         if (sectionLevel === null) {
-          if (/^open\s+user\s+requests$/i.test(headingText)) {
+          if (isOpenUserRequestsHeading(headingText)) {
             sectionLevel = level;
+            sectionHeading = headingText;
           }
           continue;
         }
@@ -325,7 +332,8 @@ export function extractOpenUserRequestsSection(
   const body = collected.join("\n").trim();
   if (body.length === 0) return null;
   if (body.length <= MAX_OPEN_USER_REQUESTS_CHARS) return body;
-  return `${body.slice(0, MAX_OPEN_USER_REQUESTS_CHARS - 14).trimEnd()}\n...[truncated]`;
+  const pointer = `...[truncated] Read the full \`${sectionHeading}\` section in \`MEMORY.md\` before acting.`;
+  return `${body.slice(0, MAX_OPEN_USER_REQUESTS_CHARS - pointer.length - 1).trimEnd()}\n${pointer}`;
 }
 
 const extractOutgoingConversationTurns = (

@@ -92,6 +92,13 @@ export const makeSha256Hasher: Effect.Effect<
     digester.digest(Digest.sha256, new TextEncoder().encode(text)).pipe(Effect.map(Hex.encode));
 });
 
+// Shared by rotation and Memory request guards. Only pinned labels count, so a "(Completed)" archive cannot shadow the live list.
+const OPEN_USER_REQUESTS_HEADING_PATTERN =
+  /^open\s+user\s+requests(?:\s*\(\s*pinned(?:\s+across\s+rotations)?\s*\))?$/i;
+
+export const isOpenUserRequestsHeading = (headingText: string): boolean =>
+  OPEN_USER_REQUESTS_HEADING_PATTERN.test(headingText.trim());
+
 export interface TruncatedTextResult {
   readonly text: string;
   readonly truncated: boolean;

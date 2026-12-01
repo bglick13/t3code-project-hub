@@ -2,12 +2,17 @@
 // `- [x] R-12 (2026-11-30) Ship export (closed 2026-12-02: PR #41 merged)`. The server assigns IDs,
 // refuses agent writes that drop or change an open line, and alone closes, archives or reopens one.
 
+import { isOpenUserRequestsHeading } from "./projectHubUtils.ts";
+
 export const REQUEST_ARCHIVE_DIR = "archive";
 export const CLOSED_REQUEST_ARCHIVE_DAYS = 7;
 export const STALE_REQUEST_DAYS = 30;
 
-const SECTION_HEADING = /^ {0,3}#{1,6}\s+open\s+user\s+requests\b/i;
-const ANY_HEADING = /^ {0,3}(#{1,6})\s/;
+const ANY_HEADING = /^ {0,3}(#{1,6})\s+(.+?)\s*#*$/;
+const isRequestSectionHeading = (text: string): boolean => {
+  const heading = ANY_HEADING.exec(text.endsWith("\r") ? text.slice(0, -1) : text);
+  return heading !== null && isOpenUserRequestsHeading(heading[2]!);
+};
 const OPEN_FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const CLOSE_FENCE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const REQUEST_LINE = /^- \[([ xX])\] (R-(\d+))\b(.*)$/;
@@ -61,10 +66,10 @@ const scanLines = (content: string): ReadonlyArray<Line> => {
       lines.push({ text, inFence: true, inRequestSection: sectionDepth !== null });
       continue;
     }
-    const heading = ANY_HEADING.exec(text);
+    const heading = ANY_HEADING.exec(line);
     if (heading !== null) {
       const depth = heading[1]!.length;
-      if (SECTION_HEADING.test(text)) sectionDepth = depth;
+      if (isOpenUserRequestsHeading(heading[2]!)) sectionDepth = depth;
       else if (sectionDepth !== null && depth <= sectionDepth) sectionDepth = null;
       lines.push({ text, inFence: false, inRequestSection: false });
       continue;
@@ -214,7 +219,7 @@ export const reopenedLine = (line: string): string =>
 /** Appends a line to the first Open User Requests section, adding the section if there is none. */
 export const appendToRequestSection = (content: string, line: string): string => {
   const scanned = scanLines(content);
-  const start = scanned.findIndex((entry) => !entry.inFence && SECTION_HEADING.test(entry.text));
+  const start = scanned.findIndex((entry) => !entry.inFence && isRequestSectionHeading(entry.text));
   if (start === -1) {
     const trimmed = content.trimEnd();
     return `${trimmed}${trimmed.length > 0 ? "\n\n" : ""}## Open User Requests\n${line}\n`;

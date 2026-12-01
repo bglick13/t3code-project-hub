@@ -51,6 +51,7 @@ import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
+import * as ProjectMemoryRequests from "./ProjectMemoryRequests.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 
@@ -3995,3 +3996,38 @@ it.effect(
       }).pipe(Effect.provide(makeTestEnv("guest-no-model-sync", harness)));
     }),
 );
+
+it("rotation and Memory request guards share the Open User Requests (Pinned Across Rotations) heading matcher and emit a truncation pointer", () => {
+  const memory = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests (Completed)",
+    "- [x] R-1 (2026-11-01) Archived request that must not shadow the live section",
+    "",
+    "## Open User Requests (Pinned Across Rotations)",
+    "- [ ] R-2 (2026-11-30) Keep the pinned list across rotations.",
+    "",
+    "## Key Files",
+    "- `decisions.md`",
+  ].join("\n");
+
+  expect(ProjectCoordinatorRotationService.extractOpenUserRequestsSection(memory)).toBe(
+    "- [ ] R-2 (2026-11-30) Keep the pinned list across rotations.",
+  );
+  expect(
+    ProjectMemoryRequests.parseRequests(memory, { sectionOnly: true }).map((entry) => entry.id),
+  ).toEqual(["R-2"]);
+
+  const overflowing = [
+    "## Open User Requests (Pinned Across Rotations)",
+    ...Array.from({ length: 80 }, (_, index) => `- Request ${index} with enough words to add up.`),
+  ].join("\n");
+  const clipped = ProjectCoordinatorRotationService.extractOpenUserRequestsSection(overflowing);
+  expect(clipped?.length).toBeLessThanOrEqual(2_400);
+  expect(clipped).toContain("- Request 0 ");
+  expect(
+    clipped?.endsWith(
+      "...[truncated] Read the full `Open User Requests (Pinned Across Rotations)` section in `MEMORY.md` before acting.",
+    ),
+  ).toBe(true);
+});
