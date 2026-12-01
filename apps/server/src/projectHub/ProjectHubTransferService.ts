@@ -2005,7 +2005,9 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       }
       seenOutboxIds.add(msg.id);
       const problem =
-        (msg.options === undefined ? null : outboxOptionsProblem(msg.options)) ??
+        (msg.options === undefined
+          ? null
+          : outboxOptionsProblem(msg.options, { allowReservedIds: true })) ??
         outboxAnswerProblem(msg.options, msg);
       if (problem !== null) {
         return yield* new ProjectHubValidationError({

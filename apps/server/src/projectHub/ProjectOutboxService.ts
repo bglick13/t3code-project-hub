@@ -87,38 +87,55 @@ export const decodeOutboxOptions = (
   }
 };
 
-const CUSTOM_ANSWER_STORAGE_PREFIX = `${PROJECT_OUTBOX_OTHER_OPTION_ID}:`;
+// Leading space cannot occur in a trimmed `ProjectOutboxOption.id`, so custom replies never collide with legacy `__other__:` ids.
+const CUSTOM_ANSWER_STORAGE_PREFIX = ` ${PROJECT_OUTBOX_OTHER_OPTION_ID}:`;
+const LEGACY_CUSTOM_ANSWER_STORAGE_PREFIX = `${PROJECT_OUTBOX_OTHER_OPTION_ID}:`;
+
+const encodeStoredCustomAnswer = (customText: string): string =>
+  `${CUSTOM_ANSWER_STORAGE_PREFIX}${customText}`;
 
 const decodeStoredCustomAnswer = (raw: string | null | undefined): string | null => {
-  if (typeof raw !== "string" || !raw.startsWith(CUSTOM_ANSWER_STORAGE_PREFIX)) return null;
-  const text = raw.slice(CUSTOM_ANSWER_STORAGE_PREFIX.length).trim();
+  if (typeof raw !== "string") return null;
+  const prefix = raw.startsWith(CUSTOM_ANSWER_STORAGE_PREFIX)
+    ? CUSTOM_ANSWER_STORAGE_PREFIX
+    : raw.startsWith(LEGACY_CUSTOM_ANSWER_STORAGE_PREFIX)
+      ? LEGACY_CUSTOM_ANSWER_STORAGE_PREFIX
+      : null;
+  if (prefix === null) return null;
+  const text = raw.slice(prefix.length).trim();
   return text.length > 0 && text.length <= MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS ? text : null;
 };
 
 const decodeStoredAnswerChoice = (
   options: ReadonlyArray<ProjectOutboxOption>,
   raw: string | null | undefined,
-): { readonly id: string; readonly label: string } | undefined => {
-  const customText = decodeStoredCustomAnswer(raw);
-  if (customText !== null) {
-    return { id: PROJECT_OUTBOX_OTHER_OPTION_ID, label: customText };
-  }
+): { readonly id: string; readonly label: string; readonly isCustom: boolean } | undefined => {
+  if (raw == null) return undefined;
+  // Check canned option ids first so legacy ids like `__other__:archive` are never misread as custom replies.
   const chosen = options.find((option) => option.id === raw);
-  return chosen === undefined ? undefined : { id: chosen.id, label: chosen.label };
+  if (chosen !== undefined) {
+    return { id: chosen.id, label: chosen.label, isCustom: false };
+  }
+  const customText = decodeStoredCustomAnswer(raw);
+  return customText === null
+    ? undefined
+    : { id: PROJECT_OUTBOX_OTHER_OPTION_ID, label: customText, isCustom: true };
 };
 
 /** Why `options` cannot be offered as one-tap choices, or null when they can. */
 export const outboxOptionsProblem = (
   options: ReadonlyArray<ProjectOutboxOption>,
+  config?: { readonly allowReservedIds?: boolean | undefined },
 ): string | null => {
   if (options.length < MIN_PROJECT_OUTBOX_OPTIONS || options.length > MAX_PROJECT_OUTBOX_OPTIONS) {
     return `give between ${MIN_PROJECT_OUTBOX_OPTIONS} and ${MAX_PROJECT_OUTBOX_OPTIONS} options`;
   }
   if (
+    config?.allowReservedIds !== true &&
     options.some(
       (option) =>
         option.id === PROJECT_OUTBOX_OTHER_OPTION_ID ||
-        option.id.startsWith(CUSTOM_ANSWER_STORAGE_PREFIX),
+        option.id.startsWith(LEGACY_CUSTOM_ANSWER_STORAGE_PREFIX),
     )
   ) {
     return `option id '${PROJECT_OUTBOX_OTHER_OPTION_ID}' is reserved`;
@@ -149,12 +166,13 @@ export const outboxAnswerProblem = (
   if (options === undefined || options.length === 0) {
     return `answer '${stored.answerOptionId}' is not one of the options`;
   }
+  if (options.some((option) => option.id === stored.answerOptionId)) {
+    return null;
+  }
   if (decodeStoredCustomAnswer(stored.answerOptionId) !== null) {
     return null;
   }
-  return options.some((option) => option.id === stored.answerOptionId)
-    ? null
-    : `answer '${stored.answerOptionId}' is not one of the options`;
+  return `answer '${stored.answerOptionId}' is not one of the options`;
 };
 
 const OUTBOX_ANSWER_QUESTION_CHARS = 300;
@@ -190,7 +208,9 @@ const SYSTEM_PRODUCER_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const systemMessageId = (producer: string, projectId: ProjectId, key: string): string =>
   `system:${producer}:${projectId}:${key}`;
 
-const decodeQuestion = (row: OutboxRow): Pick<ProjectOutboxMessage, "options" | "answer"> => {
+const decodeQuestion = (
+  row: OutboxRow,
+): Pick<ProjectOutboxMessage, "options" | "answer" | "answerRevision"> => {
   const options = decodeOutboxOptions(row.options_json);
   if (options.length === 0) return {};
   const chosen = decodeStoredAnswerChoice(options, row.answer_option_id);
@@ -200,6 +220,7 @@ const decodeQuestion = (row: OutboxRow): Pick<ProjectOutboxMessage, "options" | 
       chosen !== undefined && row.answered_at != null
         ? { optionId: chosen.id, label: chosen.label, answeredAt: row.answered_at }
         : null,
+    answerRevision: row.answer_revision ?? 0,
   };
 };
 
@@ -571,7 +592,7 @@ const make = Effect.gen(function* () {
                   status,
                   deliverAfter,
                   digestBatchId: null,
-                  ...(options.length > 0 ? { options, answer: null } : {}),
+                  ...(options.length > 0 ? { options, answer: null, answerRevision: 0 } : {}),
                   createdAt: now,
                   deliveredAt,
                   readAt: null,
@@ -1016,9 +1037,16 @@ const make = Effect.gen(function* () {
             reason: "this message has no options to choose from",
           });
         }
-        let chosen: { readonly id: string; readonly label: string };
+        let chosen: { readonly id: string; readonly label: string; readonly isCustom: boolean };
         let storedAnswerOptionId: string;
-        if (input.optionId === PROJECT_OUTBOX_OTHER_OPTION_ID) {
+        const matchedOption =
+          input.customText === undefined
+            ? options.find((option) => option.id === input.optionId)
+            : undefined;
+        if (matchedOption !== undefined) {
+          chosen = { id: matchedOption.id, label: matchedOption.label, isCustom: false };
+          storedAnswerOptionId = matchedOption.id;
+        } else if (input.optionId === PROJECT_OUTBOX_OTHER_OPTION_ID) {
           const trimmedCustom = input.customText?.trim() ?? "";
           if (trimmedCustom.length === 0) {
             return yield* new ProjectHubValidationError({
@@ -1032,8 +1060,8 @@ const make = Effect.gen(function* () {
               reason: `customText must be at most ${MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS} characters`,
             });
           }
-          chosen = { id: PROJECT_OUTBOX_OTHER_OPTION_ID, label: trimmedCustom };
-          storedAnswerOptionId = `${CUSTOM_ANSWER_STORAGE_PREFIX}${trimmedCustom}`;
+          chosen = { id: PROJECT_OUTBOX_OTHER_OPTION_ID, label: trimmedCustom, isCustom: true };
+          storedAnswerOptionId = encodeStoredCustomAnswer(trimmedCustom);
         } else {
           if (input.customText !== undefined) {
             return yield* new ProjectHubValidationError({
@@ -1041,17 +1069,18 @@ const make = Effect.gen(function* () {
               reason: `customText is only allowed when optionId is '${PROJECT_OUTBOX_OTHER_OPTION_ID}'`,
             });
           }
-          const matched = options.find((option) => option.id === input.optionId);
-          if (matched === undefined) {
-            return yield* new ProjectHubValidationError({
-              field: "optionId",
-              reason: `'${input.optionId}' is not one of this message's options`,
-            });
-          }
-          chosen = { id: matched.id, label: matched.label };
-          storedAnswerOptionId = matched.id;
+          return yield* new ProjectHubValidationError({
+            field: "optionId",
+            reason: `'${input.optionId}' is not one of this message's options`,
+          });
         }
-        if (row.answer_option_id === storedAnswerOptionId) {
+        const previous = decodeStoredAnswerChoice(options, row.answer_option_id);
+        if (
+          previous !== undefined &&
+          previous.isCustom === chosen.isCustom &&
+          previous.id === chosen.id &&
+          previous.label === chosen.label
+        ) {
           return row;
         }
         const previousRevision = row.answer_revision ?? 0;
@@ -1062,7 +1091,6 @@ const make = Effect.gen(function* () {
             reason: "this question was already answered",
           });
         }
-        const previous = decodeStoredAnswerChoice(options, row.answer_option_id);
         const revision = previousRevision + 1;
         const now = yield* nowIso;
         const detail = row.body.trim();

@@ -421,6 +421,7 @@ export function ProjectHubWorkspace(props: {
         <CoordinatorOutboxQuestions
           environmentId={props.environmentId}
           outbox={props.snapshot.outbox}
+          supportsCustomAnswer={props.snapshot.supportsOutboxCustomAnswer === true}
         />
       ) : null}
       {activeThreadId ? (

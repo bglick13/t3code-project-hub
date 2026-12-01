@@ -760,7 +760,11 @@ export function ProjectHubSplitWorkspace({
 
         {coordinatorThreadId ? (
           <>
-            <CoordinatorOutboxQuestions environmentId={environmentId} outbox={snapshot.outbox} />
+            <CoordinatorOutboxQuestions
+              environmentId={environmentId}
+              outbox={snapshot.outbox}
+              supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+            />
             <ProjectHubEmbeddedThread
               key={`${environmentId}:${coordinatorThreadId}`}
               environmentId={environmentId}

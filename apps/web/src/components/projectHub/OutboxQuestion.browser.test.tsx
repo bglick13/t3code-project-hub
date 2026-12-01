@@ -1,9 +1,11 @@
 import {
   EnvironmentId,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
+  ProjectHubRequestError,
   ProjectId,
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -14,6 +16,12 @@ const ENV_ID = EnvironmentId.make("env-questions");
 const answerSpy = vi.fn();
 const dismissSpy = vi.fn();
 const permission = vi.hoisted(() => ({ canAnswer: true, canDismiss: true }));
+const nextAnswerResult = vi.hoisted(() => ({
+  current: null as
+    | { readonly _tag: "Success"; readonly value: unknown }
+    | { readonly _tag: "Failure"; readonly cause: Cause.Cause<unknown> }
+    | null,
+}));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -42,8 +50,13 @@ vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
     if (cmd?.__mockKind === "dismiss") {
       dismissSpy(payload);
-    } else {
-      answerSpy(payload);
+      return { _tag: "Success" as const, value: {} };
+    }
+    answerSpy(payload);
+    if (nextAnswerResult.current !== null) {
+      const result = nextAnswerResult.current;
+      nextAnswerResult.current = null;
+      return result;
     }
     return { _tag: "Success" as const, value: {} };
   }) as never,
@@ -205,10 +218,10 @@ it("hides Dismiss on the Coordinator banner when the client lacks dismiss permis
   }
 });
 
-it("sends a free-form Other reply and displays custom answers cleanly", async () => {
+it("sends a free-form Other reply with expectedRevision and displays custom answers cleanly", async () => {
   answerSpy.mockClear();
   await using _screen = await render(
-    <OutboxQuestionChoices environmentId={ENV_ID} message={question()} />,
+    <OutboxQuestionChoices environmentId={ENV_ID} message={question()} supportsCustomAnswer />,
   );
 
   await page.getByRole("button", { name: "Other…" }).click();
@@ -229,16 +242,27 @@ it("sends a free-form Other reply and displays custom answers cleanly", async ()
       messageId: "q1",
       optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
       customText: "Let's discuss timeout vs mock tradeoffs in chat first.",
+      expectedRevision: 0,
     },
   });
+});
+
+it("hides the Other affordance on older hosts that do not advertise custom answer support", async () => {
+  await using _screen = await render(
+    <OutboxQuestionChoices environmentId={ENV_ID} message={question()} />,
+  );
+  await expect.element(page.getByRole("button", { name: /Mock the S3 client/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Other…" })).not.toBeInTheDocument();
 });
 
 it("shows a saved Other reply and pre-fills the composer when editing it", async () => {
   await using _screen = await render(
     <OutboxQuestionChoices
       environmentId={ENV_ID}
+      supportsCustomAnswer
       message={question({
         status: "read",
+        answerRevision: 2,
         answer: {
           optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
           label: "Let's defer until after the release",
@@ -262,4 +286,137 @@ it("shows a saved Other reply and pre-fills the composer when editing it", async
   const textarea = page.getByRole("textbox", { name: "Custom reply to Coordinator question" });
   await expect.element(textarea).toHaveValue("Let's defer until after the release");
   await expect.element(page.getByRole("button", { name: "Send reply" })).toBeDisabled();
+});
+
+it("captures expectedRevision when editing starts and surfaces conflicts without discarding draft", async () => {
+  answerSpy.mockClear();
+  const initialMessage = question({ answerRevision: 1 });
+  await using screen = await render(
+    <OutboxQuestionChoices environmentId={ENV_ID} message={initialMessage} supportsCustomAnswer />,
+  );
+
+  await page.getByRole("button", { name: "Other…" }).click();
+  const textarea = page.getByRole("textbox", { name: "Custom reply to Coordinator question" });
+  await userEvent.type(textarea, "Hold off until telemetry lands");
+
+  // Simulate another device answering and incrementing answerRevision before this user submits.
+  await screen.rerender(
+    <OutboxQuestionChoices
+      environmentId={ENV_ID}
+      supportsCustomAnswer
+      message={question({
+        answerRevision: 2,
+        status: "read",
+        answer: {
+          optionId: "mock",
+          label: "Mock the S3 client",
+          answeredAt: "2026-11-29T12:15:00.000Z",
+        },
+      })}
+    />,
+  );
+
+  nextAnswerResult.current = {
+    _tag: "Failure",
+    cause: Cause.fail(
+      new ProjectHubRequestError({
+        code: "conflict",
+        message: "this question was already answered",
+      }),
+    ),
+  };
+
+  await page.getByRole("button", { name: "Send reply" }).click();
+  expect(answerSpy).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: "proj-questions",
+      messageId: "q1",
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      customText: "Hold off until telemetry lands",
+      expectedRevision: 1,
+    },
+  });
+  await expect.element(page.getByRole("alert")).toBeVisible();
+  await expect.element(textarea).toHaveValue("Hold off until telemetry lands");
+});
+
+it("preserves custom reply draft across banner collapse and expand and clears it on submit", async () => {
+  answerSpy.mockClear();
+  await using _screen = await render(
+    <CoordinatorOutboxQuestions
+      environmentId={ENV_ID}
+      outbox={[question({ answerRevision: 0 })]}
+      supportsCustomAnswer
+    />,
+  );
+
+  await page.getByRole("button", { name: "Other…" }).click();
+  const textarea = page.getByRole("textbox", { name: "Custom reply to Coordinator question" });
+  await userEvent.type(textarea, "Draft reply preserved across collapse");
+
+  await page.getByRole("button", { name: "Collapse Coordinator question" }).click();
+  await expect.element(textarea).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "Expand Coordinator question" }).click();
+  const restoredTextarea = page.getByRole("textbox", {
+    name: "Custom reply to Coordinator question",
+  });
+  await expect.element(restoredTextarea).toBeVisible();
+  await expect.element(restoredTextarea).toHaveValue("Draft reply preserved across collapse");
+
+  await page.getByRole("button", { name: "Send reply" }).click();
+  expect(answerSpy).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: "proj-questions",
+      messageId: "q1",
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      customText: "Draft reply preserved across collapse",
+      expectedRevision: 0,
+    },
+  });
+  await expect.element(restoredTextarea).not.toBeInTheDocument();
+});
+
+it("bounds banner height in a 240x260 pane so chat stays visible and wraps long unbroken body text without horizontal overflow", async () => {
+  const longUnbrokenBody = `https://example.com/${"unbroken_segment_".repeat(16)}end`;
+  await using screen = await render(
+    <div style={{ width: 240, height: 260 }} className="flex flex-col overflow-hidden">
+      <CoordinatorOutboxQuestions
+        environmentId={ENV_ID}
+        supportsCustomAnswer
+        outbox={[
+          question({
+            id: "q-long",
+            title: `Investigate_${"very_long_unbroken_title_".repeat(6)}`,
+            body: longUnbrokenBody,
+            createdAt: "2026-11-29T12:02:00.000Z",
+          }),
+          question({
+            id: "q-second",
+            title: "Second open question?",
+            body: "Another pending choice for the Coordinator.",
+            createdAt: "2026-11-29T12:01:00.000Z",
+          }),
+        ]}
+      />
+      <div data-testid="chat-area" className="min-h-0 flex-1 overflow-auto">
+        Coordinator chat stays visible
+      </div>
+    </div>,
+  );
+
+  const banner = screen.container.querySelector<HTMLElement>(
+    'section[aria-label="Coordinator questions"]',
+  )!;
+  const chatArea = screen.container.querySelector<HTMLElement>('[data-testid="chat-area"]')!;
+  expect(banner.getBoundingClientRect().height).toBeLessThanOrEqual(120);
+  expect(chatArea.getBoundingClientRect().height).toBeGreaterThan(100);
+
+  await page.getByRole("button", { name: "Read more" }).click();
+  expect(banner.scrollWidth).toBeLessThanOrEqual(banner.clientWidth);
+  const bodyEl = page.getByText(longUnbrokenBody).element() as HTMLElement;
+  expect(bodyEl.scrollWidth).toBeLessThanOrEqual(bodyEl.clientWidth);
+  expect(chatArea.getBoundingClientRect().height).toBeGreaterThan(100);
 });

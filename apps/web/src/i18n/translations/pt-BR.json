@@ -14545,5 +14545,10 @@
   ],
   "36ebc3c4a41e0fb4": "Expandir",
   "3955ef75f35e88cf": "Recolher",
-  "53d2264445816208": "Ler resumo completo"
+  "53d2264445816208": "Ler resumo completo",
+  "2ba6876f3c204ebb": "Pergunta já respondida",
+  "f132e04de32d4fde": "Pergunta não está mais disponível",
+  "d46f66beab1f3429": "Não foi possível enviar sua resposta",
+  "4de56c0cb3554b83": "Esta pergunta já foi respondida enquanto você digitava. Revise a resposta mais recente antes de responder novamente.",
+  "d457b5075ca11d3f": "Esta pergunta foi dispensada antes que sua resposta fosse enviada."
 }

@@ -2107,7 +2107,11 @@ export function ProjectHubOverviewTab({
                       </div>
                     ) : null}
 
-                    <OutboxQuestionChoices environmentId={environmentId} message={message} />
+                    <OutboxQuestionChoices
+                      environmentId={environmentId}
+                      message={message}
+                      supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                    />
                   </div>
                 );
               })}
@@ -2469,6 +2473,7 @@ export function ProjectHubOverviewTab({
                 <OutboxQuestionChoices
                   environmentId={environmentId}
                   message={readingOutboxMessage}
+                  supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
                 />
               </DialogPanel>
               <DialogFooter>

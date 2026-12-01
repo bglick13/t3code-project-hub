@@ -4,9 +4,16 @@ import {
   type ProjectOutboxMessage,
   type ProjectOutboxOption,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 
 export interface OutboxQuestionChoice extends ProjectOutboxOption {
   readonly selected: boolean;
+}
+
+export interface OutboxCustomReplyDraft {
+  readonly open: boolean;
+  readonly text: string;
+  readonly expectedRevision: number | undefined;
 }
 
 const LONG_OUTBOX_BODY_CHARS = 280;
@@ -42,6 +49,30 @@ export function isCustomOutboxAnswer(
   answer: Pick<ProjectOutboxAnswer, "optionId"> | null | undefined,
 ): boolean {
   return answer?.optionId === PROJECT_OUTBOX_OTHER_OPTION_ID;
+}
+
+/** Answer revision for optimistic concurrency (0 when unanswered; undefined on older hosts once answered). */
+export function outboxMessageAnswerRevision(
+  message: Pick<ProjectOutboxMessage, "answer" | "answerRevision">,
+): number | undefined {
+  if (message.answerRevision !== undefined) return message.answerRevision;
+  return message.answer == null ? 0 : undefined;
+}
+
+/** Extracts `"conflict"` or `"not_found"` when an outbox answer fails because the question changed concurrently. */
+export function outboxAnswerStaleCode(
+  cause: Cause.Cause<unknown>,
+): "conflict" | "not_found" | null {
+  const error = Cause.squash(cause);
+  if (error === null || typeof error !== "object") return null;
+  const candidate = error as { readonly _tag?: unknown; readonly code?: unknown };
+  if (
+    candidate._tag === "ProjectHubRequestError" &&
+    (candidate.code === "conflict" || candidate.code === "not_found")
+  ) {
+    return candidate.code;
+  }
+  return null;
 }
 
 /** The message's one-tap choices with the current answer marked, or none for a plain notice. */

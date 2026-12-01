@@ -1,8 +1,10 @@
 import {
   PROJECT_OUTBOX_OTHER_OPTION_ID,
+  ProjectHubRequestError,
   type ProjectId,
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,6 +12,8 @@ import {
   isLongCoordinatorQuestionBody,
   isLongOutboxBody,
   openOutboxQuestions,
+  outboxAnswerStaleCode,
+  outboxMessageAnswerRevision,
   outboxQuestionChoices,
 } from "./projectHubOutboxQuestions.ts";
 
@@ -105,5 +109,42 @@ describe("outbox body length heuristics", () => {
     expect(isLongCoordinatorQuestionBody("Two options here.")).toBe(false);
     expect(isLongCoordinatorQuestionBody("b".repeat(181))).toBe(true);
     expect(isLongCoordinatorQuestionBody("line1\nline2\nline3\nline4")).toBe(true);
+  });
+});
+
+describe("outbox optimistic revision helpers", () => {
+  it("resolves answerRevision explicitly and defaults unanswered legacy messages to 0", () => {
+    expect(outboxMessageAnswerRevision({ answer: null, answerRevision: 0 })).toBe(0);
+    expect(
+      outboxMessageAnswerRevision({
+        answer: { optionId: "now", label: "Ship now", answeredAt: "2026-11-29T10:05:00.000Z" },
+        answerRevision: 3,
+      }),
+    ).toBe(3);
+    expect(outboxMessageAnswerRevision({ answer: null })).toBe(0);
+    expect(
+      outboxMessageAnswerRevision({
+        answer: { optionId: "now", label: "Ship now", answeredAt: "2026-11-29T10:05:00.000Z" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("extracts conflict and not_found codes from ProjectHubRequestError causes", () => {
+    expect(
+      outboxAnswerStaleCode(
+        Cause.fail(new ProjectHubRequestError({ code: "conflict", message: "already answered" })),
+      ),
+    ).toBe("conflict");
+    expect(
+      outboxAnswerStaleCode(
+        Cause.fail(new ProjectHubRequestError({ code: "not_found", message: "dismissed" })),
+      ),
+    ).toBe("not_found");
+    expect(
+      outboxAnswerStaleCode(
+        Cause.fail(new ProjectHubRequestError({ code: "internal", message: "boom" })),
+      ),
+    ).toBeNull();
+    expect(outboxAnswerStaleCode(Cause.fail(new Error("network")))).toBeNull();
   });
 });

@@ -14548,5 +14548,10 @@
   ],
   "36ebc3c4a41e0fb4": "Ausklappen",
   "3955ef75f35e88cf": "Einklappen",
-  "53d2264445816208": "Vollständigen Bericht lesen"
+  "53d2264445816208": "Vollständigen Bericht lesen",
+  "2ba6876f3c204ebb": "Frage bereits beantwortet",
+  "f132e04de32d4fde": "Frage nicht mehr verfügbar",
+  "d46f66beab1f3429": "Deine Antwort konnte nicht gesendet werden",
+  "4de56c0cb3554b83": "Diese Frage wurde bereits beantwortet, während du geschrieben hast. Prüfe die aktuelle Antwort, bevor du erneut antwortest.",
+  "d457b5075ca11d3f": "Diese Frage wurde verworfen, bevor deine Antwort gesendet wurde."
 }

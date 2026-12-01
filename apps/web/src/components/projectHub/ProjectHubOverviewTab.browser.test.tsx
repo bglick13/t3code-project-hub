@@ -874,6 +874,7 @@ it("expands long Outbox briefs inline and opens the scrollable full-brief reader
 
   const snapshot: ProjectHubSnapshot = {
     ...makeSnapshot(true),
+    supportsOutboxCustomAnswer: true,
     outbox: [
       {
         id: "dream-brief-1",

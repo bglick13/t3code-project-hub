@@ -1048,6 +1048,8 @@ export const ProjectOutboxMessage = Schema.Struct({
   /** One-tap choices for a question; absent on plain notifications. */
   options: Schema.optional(Schema.Array(ProjectOutboxOption)),
   answer: Schema.optional(Schema.NullOr(ProjectOutboxAnswer)),
+  /** Monotonic per-message answer revision (0 when unanswered); absent on older servers. */
+  answerRevision: Schema.optional(NonNegativeInt),
   createdAt: IsoDateTime,
   deliveredAt: Schema.NullOr(IsoDateTime),
   readAt: Schema.NullOr(IsoDateTime),
@@ -1220,6 +1222,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   serverTimeZone: Schema.optional(ProjectHubIanaTimezone),
   // True when outbox answers honor `expectedRevision`; older hosts drop it and overwrite.
   guardsOutboxAnswerRevision: Schema.optional(Schema.Boolean),
+  // True when outbox answers accept free-form "Other" customText replies; older hosts reject them.
+  supportsOutboxCustomAnswer: Schema.optional(Schema.Boolean),
   revision: NonNegativeInt,
 });
 export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;

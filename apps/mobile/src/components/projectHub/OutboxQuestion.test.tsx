@@ -2,9 +2,11 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
+  ProjectHubRequestError,
   ProjectId,
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
@@ -12,7 +14,14 @@ import { vi } from "vite-plus/test";
 const ENV_ID = EnvironmentId.make("env-mobile-outbox");
 const answerSpy = vi.fn();
 const dismissSpy = vi.fn();
+const alertSpy = vi.hoisted(() => vi.fn());
 const permission = vi.hoisted(() => ({ canAnswer: true, canDismiss: true }));
+const nextAnswerResult = vi.hoisted(() => ({
+  current: null as
+    | { readonly _tag: "Success"; readonly value: unknown }
+    | { readonly _tag: "Failure"; readonly cause: Cause.Cause<unknown> }
+    | null,
+}));
 
 vi.mock("react-native", () => {
   const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -120,7 +129,7 @@ vi.mock("../ui/Chip", () => ({
 }));
 
 vi.mock("../ui/Dialog", () => ({
-  alert: vi.fn(),
+  alert: alertSpy,
 }));
 
 vi.mock("../../state/query", () => ({
@@ -149,8 +158,13 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
     if (cmd?.__mockKind === "dismiss") {
       dismissSpy(payload);
-    } else {
-      answerSpy(payload);
+      return { _tag: "Success" as const, value: {} };
+    }
+    answerSpy(payload);
+    if (nextAnswerResult.current !== null) {
+      const result = nextAnswerResult.current;
+      nextAnswerResult.current = null;
+      return result;
     }
     return { _tag: "Success" as const, value: {} };
   }) as never,
@@ -205,7 +219,7 @@ it("collapses, expands, bounds overflow, and dismisses the mobile Coordinator qu
     const collapseButtons = container.querySelectorAll<HTMLButtonElement>(
       'button[aria-label="Collapse Coordinator question"]',
     );
-    expect(collapseButtons.length).toBeGreaterThan(0);
+    expect(collapseButtons).toHaveLength(1);
     act(() => {
       collapseButtons[0]!.click();
     });
@@ -216,7 +230,7 @@ it("collapses, expands, bounds overflow, and dismisses the mobile Coordinator qu
     const expandButtons = container.querySelectorAll<HTMLButtonElement>(
       'button[aria-label="Expand Coordinator question"]',
     );
-    expect(expandButtons.length).toBeGreaterThan(0);
+    expect(expandButtons).toHaveLength(1);
     act(() => {
       expandButtons[0]!.click();
     });
@@ -257,7 +271,7 @@ it("hides Dismiss on mobile Coordinator banner when dismiss permission is denied
   }
 });
 
-it("submits a free-form Other custom reply on mobile OutboxQuestionChoices", async () => {
+it("submits a free-form Other custom reply with expectedRevision on mobile OutboxQuestionChoices", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   answerSpy.mockClear();
   permission.canAnswer = true;
@@ -265,7 +279,13 @@ it("submits a free-form Other custom reply on mobile OutboxQuestionChoices", asy
   const root = createRoot(container);
   try {
     act(() => {
-      root.render(<OutboxQuestionChoices environmentId={ENV_ID} message={makeQuestion()} />);
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          message={makeQuestion({ answerRevision: 0 })}
+          supportsCustomAnswer
+        />,
+      );
     });
 
     const otherButton = container.querySelector<HTMLButtonElement>('button[aria-label="Other…"]');
@@ -299,8 +319,186 @@ it("submits a free-form Other custom reply on mobile OutboxQuestionChoices", asy
         messageId: "q-mobile-1",
         optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
         customText: "Hold rollout until we discuss telemetry metrics",
+        expectedRevision: 0,
       },
     });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hides Other chip on mobile when the host does not advertise custom answer support", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  permission.canAnswer = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<OutboxQuestionChoices environmentId={ENV_ID} message={makeQuestion()} />);
+    });
+    expect(container.textContent).toContain("Canary first");
+    expect(container.querySelector('button[aria-label="Other…"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("captures expectedRevision when mobile editing starts and surfaces conflict without losing draft", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  answerSpy.mockClear();
+  alertSpy.mockClear();
+  permission.canAnswer = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          message={makeQuestion({ answerRevision: 1 })}
+          supportsCustomAnswer
+        />,
+      );
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Other…"]')!.click();
+    });
+    const input = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    )!;
+    act(() => {
+      setTextareaValue(input, "Pause rollout until canary metrics stabilize");
+    });
+
+    // Another device answers and advances revision before submit.
+    act(() => {
+      root.render(
+        <OutboxQuestionChoices
+          environmentId={ENV_ID}
+          supportsCustomAnswer
+          message={makeQuestion({
+            answerRevision: 2,
+            status: "read",
+            answer: {
+              optionId: "canary",
+              label: "Canary first",
+              answeredAt: "2026-12-01T10:05:00.000Z",
+            },
+          })}
+        />,
+      );
+    });
+
+    nextAnswerResult.current = {
+      _tag: "Failure",
+      cause: Cause.fail(
+        new ProjectHubRequestError({
+          code: "conflict",
+          message: "this question was already answered",
+        }),
+      ),
+    };
+
+    const sendButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Send reply",
+    )!;
+    await act(async () => {
+      sendButton.click();
+    });
+
+    expect(answerSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: "proj-mobile",
+        messageId: "q-mobile-1",
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        customText: "Pause rollout until canary metrics stabilize",
+        expectedRevision: 1,
+      },
+    });
+    expect(alertSpy).toHaveBeenCalledWith(
+      "Question already answered",
+      "This question was already answered while you were typing. Review the latest answer before replying again.",
+    );
+    const preservedInput = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    );
+    expect(preservedInput?.value).toBe("Pause rollout until canary metrics stabilize");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves custom reply draft across mobile banner collapse and expand and clears it on submit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  answerSpy.mockClear();
+  permission.canAnswer = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <CoordinatorOutboxQuestions
+          environmentId={ENV_ID}
+          outbox={[makeQuestion({ answerRevision: 0 })]}
+          supportsCustomAnswer
+        />,
+      );
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Other…"]')!.click();
+    });
+    const input = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    )!;
+    act(() => {
+      setTextareaValue(input, "Mobile draft stays across collapse");
+    });
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Collapse Coordinator question"]')!
+        .click();
+    });
+    expect(
+      container.querySelector('textarea[aria-label="Custom reply to Coordinator question"]'),
+    ).toBeNull();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Expand Coordinator question"]')!
+        .click();
+    });
+    const restored = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    );
+    expect(restored?.value).toBe("Mobile draft stays across collapse");
+
+    const sendButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Send reply",
+    )!;
+    await act(async () => {
+      sendButton.click();
+    });
+
+    expect(answerSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: "proj-mobile",
+        messageId: "q-mobile-1",
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        customText: "Mobile draft stays across collapse",
+        expectedRevision: 0,
+      },
+    });
+    expect(
+      container.querySelector('textarea[aria-label="Custom reply to Coordinator question"]'),
+    ).toBeNull();
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

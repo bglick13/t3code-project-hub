@@ -14553,5 +14553,10 @@
   ],
   "36ebc3c4a41e0fb4": "Expandera",
   "3955ef75f35e88cf": "Fäll ihop",
-  "53d2264445816208": "Läs hela sammanfattningen"
+  "53d2264445816208": "Läs hela sammanfattningen",
+  "2ba6876f3c204ebb": "Frågan är redan besvarad",
+  "f132e04de32d4fde": "Frågan är inte längre tillgänglig",
+  "d46f66beab1f3429": "Det gick inte att skicka ditt svar",
+  "4de56c0cb3554b83": "Den här frågan besvarades redan medan du skrev. Granska det senaste svaret innan du svarar igen.",
+  "d457b5075ca11d3f": "Den här frågan avfärdades innan ditt svar skickades."
 }

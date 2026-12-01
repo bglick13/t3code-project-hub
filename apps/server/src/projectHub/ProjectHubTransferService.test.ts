@@ -768,6 +768,88 @@ it.effect(
 );
 
 it.effect(
+  "round-trips legacy __other__: canned option IDs and free-form custom replies cleanly across transfer export/import",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-q-legacy-src-" });
+        const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-q-legacy-dst-" });
+        const sourceProjectId = ProjectId.make("proj-q-legacy-src");
+        const destProjectId = ProjectId.make("proj-q-legacy-dst");
+
+        const exported = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          yield* hub.enable({ projectId: sourceProjectId, createCoordinatorThread: false });
+
+          const legacyQuestion = yield* outbox.publish({
+            projectId: sourceProjectId,
+            level: "attention",
+            title: "Legacy prefix question",
+            body: "Pick an archival action.",
+            options: [
+              { id: "__other__:archive", label: "Archive for review" },
+              { id: "keep", label: "Keep active" },
+            ],
+          });
+          yield* outbox.answer({
+            projectId: sourceProjectId,
+            messageId: legacyQuestion.id,
+            optionId: "__other__:archive",
+          });
+
+          const customQuestion = yield* outbox.publish({
+            projectId: sourceProjectId,
+            level: "attention",
+            title: "Custom reply question",
+            body: "Pick or write a custom reply.",
+            options: [
+              { id: "__other__:archive", label: "Archive for review" },
+              { id: "keep", label: "Keep active" },
+            ],
+          });
+          yield* outbox.answer({
+            projectId: sourceProjectId,
+            messageId: customQuestion.id,
+            optionId: "__other__",
+            customText: "archive",
+          });
+
+          const bundle = yield* transfer.exportProjectHubBundle(sourceProjectId);
+          return {
+            bundle,
+            legacyId: legacyQuestion.id,
+            customId: customQuestion.id,
+          };
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          yield* transfer.importProjectHubBundle(destProjectId, exported.bundle);
+
+          const imported = yield* outbox.list(destProjectId, 20);
+          const importedLegacy = imported.find((m) => m.id === exported.legacyId);
+          const importedCustom = imported.find((m) => m.id === exported.customId);
+
+          expect(importedLegacy?.answerRevision).toBe(1);
+          expect(importedLegacy?.answer).toMatchObject({
+            optionId: "__other__:archive",
+            label: "Archive for review",
+          });
+          expect(importedCustom?.answerRevision).toBe(1);
+          expect(importedCustom?.answer).toMatchObject({
+            optionId: "__other__",
+            label: "archive",
+          });
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
   "Finding 1: failed staged rename after backup restores original directory intact, and surfaces restore failures",
   () =>
     Effect.scoped(

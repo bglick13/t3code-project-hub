@@ -3037,6 +3037,7 @@ const make = Effect.gen(function* () {
         circuitBreaker,
         ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
         guardsOutboxAnswerRevision: true,
+        supportsOutboxCustomAnswer: true,
         revision,
       };
     }
@@ -3091,6 +3092,7 @@ const make = Effect.gen(function* () {
       circuitBreaker,
       ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
       guardsOutboxAnswerRevision: true,
+      supportsOutboxCustomAnswer: true,
       revision,
     };
   });

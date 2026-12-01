@@ -14558,5 +14558,10 @@
   ],
   "36ebc3c4a41e0fb4": "Rozwiń",
   "3955ef75f35e88cf": "Zwiń",
-  "53d2264445816208": "Przeczytaj cały raport"
+  "53d2264445816208": "Przeczytaj cały raport",
+  "2ba6876f3c204ebb": "Na pytanie już odpowiedziano",
+  "f132e04de32d4fde": "Pytanie nie jest już dostępne",
+  "d46f66beab1f3429": "Nie udało się wysłać odpowiedzi",
+  "4de56c0cb3554b83": "Na to pytanie udzielono już odpowiedzi, gdy pisałeś. Sprawdź najnowszą odpowiedź, zanim odpowiesz ponownie.",
+  "d457b5075ca11d3f": "To pytanie zostało odrzucone przed wysłaniem Twojej odpowiedzi."
 }

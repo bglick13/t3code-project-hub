@@ -1383,7 +1383,11 @@ export function ProjectHubOverviewTab(props: {
                     </View>
                   ) : null}
 
-                  <OutboxQuestionChoices environmentId={environmentId} message={item} />
+                  <OutboxQuestionChoices
+                    environmentId={environmentId}
+                    message={item}
+                    supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                  />
 
                   <View className="flex-row flex-wrap items-center gap-2 pt-1">
                     {item.relatedArtifactId ? (
@@ -1516,7 +1520,11 @@ export function ProjectHubOverviewTab(props: {
               />
             ) : null}
 
-            <OutboxQuestionChoices environmentId={environmentId} message={readingOutboxMessage} />
+            <OutboxQuestionChoices
+              environmentId={environmentId}
+              message={readingOutboxMessage}
+              supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+            />
 
             <View className="flex-row flex-wrap items-center gap-2 pt-2">
               {readingOutboxMessage.relatedArtifactId ? (

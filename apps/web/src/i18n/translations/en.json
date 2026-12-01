@@ -14564,5 +14564,10 @@
   ],
   "36ebc3c4a41e0fb4": "Expand",
   "3955ef75f35e88cf": "Collapse",
-  "53d2264445816208": "Read full brief"
+  "53d2264445816208": "Read full brief",
+  "2ba6876f3c204ebb": "Question already answered",
+  "f132e04de32d4fde": "Question no longer available",
+  "d46f66beab1f3429": "Could not send your answer",
+  "4de56c0cb3554b83": "This question was already answered while you were typing. Review the latest answer before replying again.",
+  "d457b5075ca11d3f": "This question was dismissed before your reply was sent."
 }

@@ -912,6 +912,7 @@ it.effect("getSnapshot keeps the question that leads the Coordinator's push", ()
     expect(lead?.title).toBe("Question 0");
     expect(snapshot.outbox.some((item) => item.id === lead?.id)).toBe(true);
     expect(snapshot.guardsOutboxAnswerRevision).toBe(true);
+    expect(snapshot.supportsOutboxCustomAnswer).toBe(true);
 
     // The push stays pinned to it after it is marked read, still unanswered.
     if (lead === null) return yield* Effect.die("the question should lead");
@@ -2410,6 +2411,15 @@ it.effect("outboxOptionsProblem rejects option sets the UI cannot offer as one t
       ProjectOutboxService.outboxOptionsProblem([a, { id: "__other__", label: "Custom" }]),
     ).toMatch(/reserved/);
     expect(
+      ProjectOutboxService.outboxOptionsProblem([a, { id: "__other__:archive", label: "Archive" }]),
+    ).toMatch(/reserved/);
+    expect(
+      ProjectOutboxService.outboxOptionsProblem(
+        [a, { id: "__other__:archive", label: "Archive" }],
+        { allowReservedIds: true },
+      ),
+    ).toBeNull();
+    expect(
       ProjectOutboxService.outboxOptionsProblem([
         { ...a, recommended: true },
         { ...b, recommended: true },
@@ -2523,6 +2533,13 @@ it.effect("free-form Other reply records custom answer, supports edits, and vali
     // Stored custom answer validates cleanly for hub transfer bundles.
     expect(
       ProjectOutboxService.outboxAnswerProblem(question.options, {
+        answerOptionId: " __other__:Let's discuss SQLite cache",
+        answeredAt: "2026-12-01T00:00:00.000Z",
+        answerRevision: 1,
+      }),
+    ).toBeNull();
+    expect(
+      ProjectOutboxService.outboxAnswerProblem(question.options, {
         answerOptionId: "__other__:Let's discuss SQLite cache",
         answeredAt: "2026-12-01T00:00:00.000Z",
         answerRevision: 1,
@@ -2538,4 +2555,84 @@ it.effect("free-form Other reply records custom answer, supports edits, and vali
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("question-other-answer"))),
+);
+
+it.effect(
+  "preserves legacy __other__: canned option IDs without colliding with free-form custom replies and exposes answerRevision",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-outbox-legacy-prefix");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      const legacyQuestion = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "What should happen to stale artifacts?",
+        body: "Choose how to handle them.",
+        options: [
+          { id: "__other__:archive", label: "Archive for review" },
+          { id: "delete", label: "Delete immediately" },
+        ],
+      });
+      expect(legacyQuestion.answerRevision).toBe(0);
+
+      // Selecting the legacy canned option preserves its id and displays "Archive for review".
+      const pickedLegacy = yield* outbox.answer({
+        projectId,
+        messageId: legacyQuestion.id,
+        optionId: "__other__:archive",
+        expectedRevision: 0,
+      });
+      expect(pickedLegacy.answerRevision).toBe(1);
+      expect(pickedLegacy.answer).toMatchObject({
+        optionId: "__other__:archive",
+        label: "Archive for review",
+      });
+      expect((yield* outbox.list(projectId, 10))[0]).toMatchObject({
+        answerRevision: 1,
+        answer: {
+          optionId: "__other__:archive",
+          label: "Archive for review",
+        },
+      });
+
+      // Submitting a free-form Other reply whose text is literally "archive" does not collide.
+      const customReply = yield* outbox.answer({
+        projectId,
+        messageId: legacyQuestion.id,
+        optionId: "__other__",
+        customText: "archive",
+        expectedRevision: 1,
+      });
+      expect(customReply.answerRevision).toBe(2);
+      expect(customReply.answer).toMatchObject({
+        optionId: "__other__",
+        label: "archive",
+      });
+      expect((yield* outbox.list(projectId, 10))[0]).toMatchObject({
+        answerRevision: 2,
+        answer: {
+          optionId: "__other__",
+          label: "archive",
+        },
+      });
+
+      // Stale expectedRevision fails with a conflict instead of overwriting the newer answer.
+      const conflict = yield* Effect.flip(
+        outbox.answer({
+          projectId,
+          messageId: legacyQuestion.id,
+          optionId: "__other__",
+          customText: "late reply from another device",
+          expectedRevision: 1,
+        }),
+      );
+      expect(conflict._tag).toBe("ProjectHubConflictError");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("question-legacy-prefix"))),
 );

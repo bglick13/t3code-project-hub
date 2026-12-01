@@ -3,7 +3,10 @@ import {
   isCustomOutboxAnswer,
   isLongCoordinatorQuestionBody,
   openOutboxQuestions,
+  outboxAnswerStaleCode,
+  outboxMessageAnswerRevision,
   outboxQuestionChoices,
+  type OutboxCustomReplyDraft,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
@@ -28,6 +31,11 @@ import * as Dialog from "../ui/Dialog";
 export function OutboxQuestionChoices(props: {
   readonly environmentId: EnvironmentId;
   readonly message: ProjectOutboxMessage;
+  readonly supportsCustomAnswer?: boolean | undefined;
+  readonly customReplyDraft?: OutboxCustomReplyDraft | undefined;
+  readonly onCustomReplyDraftChange?:
+    | ((next: OutboxCustomReplyDraft | undefined) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -38,20 +46,57 @@ export function OutboxQuestionChoices(props: {
     reportFailure: false,
   });
   const [pendingOptionId, setPendingOptionId] = useState<string | null>(null);
-  const [otherOpen, setOtherOpen] = useState(false);
-  const [otherDraft, setOtherDraft] = useState("");
+  const [localDraft, setLocalDraft] = useState<OutboxCustomReplyDraft | undefined>(undefined);
   const choices = outboxQuestionChoices(props.message);
   if (choices.length === 0) return null;
 
+  const supportsCustomAnswer = props.supportsCustomAnswer === true;
+  const draft = props.onCustomReplyDraftChange !== undefined ? props.customReplyDraft : localDraft;
+  const setDraft = (next: OutboxCustomReplyDraft | undefined) => {
+    if (props.onCustomReplyDraftChange !== undefined) {
+      props.onCustomReplyDraftChange(next);
+    } else {
+      setLocalDraft(next);
+    }
+  };
+
+  const otherOpen = supportsCustomAnswer && draft?.open === true;
+  const otherDraft = draft?.text ?? "";
   const customAnswerSelected = isCustomOutboxAnswer(props.message.answer);
   const trimmedOtherDraft = otherDraft.trim();
   const otherUnchanged = customAnswerSelected && trimmedOtherDraft === props.message.answer?.label;
   const canSendOther =
+    supportsCustomAnswer &&
     canAnswer &&
     pendingOptionId === null &&
     trimmedOtherDraft.length > 0 &&
     trimmedOtherDraft.length <= MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS &&
     !otherUnchanged;
+
+  const reportAnswerFailure = (result: Awaited<ReturnType<typeof answer>>) => {
+    if (result._tag !== "Failure") return;
+    const staleCode = outboxAnswerStaleCode(result.cause);
+    if (staleCode === "conflict") {
+      Dialog.alert(
+        gt("Question already answered"),
+        gt(
+          "This question was already answered while you were typing. Review the latest answer before replying again.",
+        ),
+      );
+      return;
+    }
+    if (staleCode === "not_found") {
+      Dialog.alert(
+        gt("Question no longer available"),
+        gt("This question was dismissed before your reply was sent."),
+      );
+      return;
+    }
+    Dialog.alert(
+      gt("Could not send your answer"),
+      formatEnvironmentQueryError(result.cause, resolveMessage),
+    );
+  };
 
   const choose = async (optionId: string) => {
     setPendingOptionId(optionId);
@@ -61,26 +106,28 @@ export function OutboxQuestionChoices(props: {
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
-      setOtherOpen(false);
+      setDraft(undefined);
     } else {
-      Dialog.alert(
-        gt("Could not send your answer"),
-        formatEnvironmentQueryError(result.cause, resolveMessage),
-      );
+      reportAnswerFailure(result);
     }
   };
 
   const toggleOther = () => {
+    if (!supportsCustomAnswer) return;
     if (otherOpen) {
-      setOtherOpen(false);
+      setDraft(undefined);
       return;
     }
-    setOtherDraft(customAnswerSelected ? (props.message.answer?.label ?? "") : "");
-    setOtherOpen(true);
+    setDraft({
+      open: true,
+      text: customAnswerSelected ? (props.message.answer?.label ?? "") : "",
+      expectedRevision: outboxMessageAnswerRevision(props.message),
+    });
   };
 
   const submitOther = async () => {
     if (!canSendOther) return;
+    const expectedRevision = draft?.expectedRevision ?? outboxMessageAnswerRevision(props.message);
     setPendingOptionId(PROJECT_OUTBOX_OTHER_OPTION_ID);
     const result = await answer({
       environmentId: props.environmentId,
@@ -89,17 +136,14 @@ export function OutboxQuestionChoices(props: {
         messageId: props.message.id,
         optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
         customText: trimmedOtherDraft,
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       },
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
-      setOtherOpen(false);
-      setOtherDraft("");
+      setDraft(undefined);
     } else {
-      Dialog.alert(
-        gt("Could not send your answer"),
-        formatEnvironmentQueryError(result.cause, resolveMessage),
-      );
+      reportAnswerFailure(result);
     }
   };
 
@@ -125,14 +169,16 @@ export function OutboxQuestionChoices(props: {
             }}
           />
         ))}
-        <Chip
-          label={gt("Other…", { $context: "free-form answer option for Coordinator question" })}
-          size="small"
-          selected={customAnswerSelected || otherOpen}
-          icon={customAnswerSelected ? "checkmark.circle.fill" : "ellipsis.bubble"}
-          disabled={!canAnswer || pendingOptionId !== null}
-          onPress={toggleOther}
-        />
+        {supportsCustomAnswer ? (
+          <Chip
+            label={gt("Other…", { $context: "free-form answer option for Coordinator question" })}
+            size="small"
+            selected={customAnswerSelected || otherOpen}
+            icon={customAnswerSelected ? "checkmark.circle.fill" : "ellipsis.bubble"}
+            disabled={!canAnswer || pendingOptionId !== null}
+            onPress={toggleOther}
+          />
+        ) : null}
       </View>
 
       {otherOpen ? (
@@ -144,7 +190,14 @@ export function OutboxQuestionChoices(props: {
             maxLength={MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS}
             value={otherDraft}
             editable={canAnswer && pendingOptionId === null}
-            onChangeText={setOtherDraft}
+            onChangeText={(text) =>
+              setDraft({
+                open: true,
+                text,
+                expectedRevision:
+                  draft?.expectedRevision ?? outboxMessageAnswerRevision(props.message),
+              })
+            }
             placeholder={gt("Write a custom reply or ask to discuss tradeoffs…")}
             textAlignVertical="top"
             className="min-h-16"
@@ -155,7 +208,7 @@ export function OutboxQuestionChoices(props: {
               tone="secondary"
               size="compact"
               disabled={pendingOptionId !== null}
-              onPress={() => setOtherOpen(false)}
+              onPress={() => setDraft(undefined)}
             />
             <Button
               label={
@@ -193,6 +246,7 @@ export function OutboxQuestionChoices(props: {
 export function CoordinatorOutboxQuestions(props: {
   readonly environmentId: EnvironmentId;
   readonly outbox: ReadonlyArray<ProjectOutboxMessage>;
+  readonly supportsCustomAnswer?: boolean | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -205,12 +259,29 @@ export function CoordinatorOutboxQuestions(props: {
   const [collapsedLeadId, setCollapsedLeadId] = useState<string | null>(null);
   const [busyDismissId, setBusyDismissId] = useState<string | null>(null);
   const [expandedBodyIds, setExpandedBodyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [customDraftsById, setCustomDraftsById] = useState<
+    ReadonlyMap<string, OutboxCustomReplyDraft>
+  >(() => new Map());
 
   const questions = openOutboxQuestions(props.outbox);
   if (questions.length === 0) return null;
 
   const leadQuestion = questions[0]!;
   const isCollapsed = collapsedLeadId === leadQuestion.id;
+
+  const setCustomDraft = (messageId: string, next: OutboxCustomReplyDraft | undefined) => {
+    setCustomDraftsById((prev) => {
+      if (next === undefined) {
+        if (!prev.has(messageId)) return prev;
+        const copy = new Map(prev);
+        copy.delete(messageId);
+        return copy;
+      }
+      const copy = new Map(prev);
+      copy.set(messageId, next);
+      return copy;
+    });
+  };
 
   const handleToggleCollapse = () => {
     setCollapsedLeadId(isCollapsed ? null : leadQuestion.id);
@@ -224,7 +295,9 @@ export function CoordinatorOutboxQuestions(props: {
       input: { projectId: message.projectId, messageId: message.id },
     });
     setBusyDismissId(null);
-    if (result._tag !== "Success") {
+    if (result._tag === "Success") {
+      setCustomDraft(message.id, undefined);
+    } else {
       Dialog.alert(
         gt("Could not dismiss message"),
         formatEnvironmentQueryError(result.cause, resolveMessage),
@@ -250,47 +323,39 @@ export function CoordinatorOutboxQuestions(props: {
           accessibilityLabel={
             isCollapsed ? gt("Expand Coordinator question") : gt("Collapse Coordinator question")
           }
+          hitSlop={6}
           onPress={handleToggleCollapse}
-          className="min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
+          className="min-w-0 flex-1 flex-row items-center justify-between gap-2 active:opacity-70"
         >
-          <SymbolView
-            name="questionmark.bubble"
-            size={14}
-            tintColorClassName="accent-foreground-muted"
-          />
-          {isCollapsed ? (
-            <Text
-              textRole="footnote"
-              numberOfLines={1}
-              className="min-w-0 flex-1 font-t3-medium text-foreground"
-            >
-              {leadQuestion.title}
-            </Text>
-          ) : (
-            <Text textRole="caption" className="text-foreground-muted">
-              <T>The Coordinator is asking</T>
-            </Text>
-          )}
-          {questions.length > 1 ? (
-            <View className="rounded-full bg-subtle px-1.5 py-0.5">
-              <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                {questions.length}
+          <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+            <SymbolView
+              name="questionmark.bubble"
+              size={14}
+              tintColorClassName="accent-foreground-muted"
+            />
+            {isCollapsed ? (
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className="min-w-0 flex-1 font-t3-medium text-foreground"
+              >
+                {leadQuestion.title}
               </Text>
-            </View>
-          ) : null}
-        </Pressable>
+            ) : (
+              <Text textRole="caption" className="text-foreground-muted">
+                <T>The Coordinator is asking</T>
+              </Text>
+            )}
+            {questions.length > 1 ? (
+              <View className="rounded-full bg-subtle px-1.5 py-0.5">
+                <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                  {questions.length}
+                </Text>
+              </View>
+            ) : null}
+          </View>
 
-        <View className="flex-row items-center gap-1.5">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: !isCollapsed }}
-            accessibilityLabel={
-              isCollapsed ? gt("Expand Coordinator question") : gt("Collapse Coordinator question")
-            }
-            hitSlop={6}
-            onPress={handleToggleCollapse}
-            className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-1 active:opacity-70"
-          >
+          <View className="shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-1">
             <SymbolView
               name={isCollapsed ? "chevron.down" : "chevron.up"}
               size={12}
@@ -303,27 +368,28 @@ export function CoordinatorOutboxQuestions(props: {
                 <T context="collapse Coordinator question banner">Collapse</T>
               )}
             </Text>
+          </View>
+        </Pressable>
+
+        {questions.length === 1 && canDismiss ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Dismiss question")}
+            disabled={busyDismissId === leadQuestion.id}
+            hitSlop={6}
+            onPress={() => void handleDismiss(leadQuestion)}
+            className={
+              busyDismissId === leadQuestion.id
+                ? "shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-1 opacity-45"
+                : "shrink-0 flex-row items-center gap-1 rounded-full bg-subtle px-2 py-1 active:opacity-70"
+            }
+          >
+            <SymbolView name="xmark" size={12} tintColorClassName="accent-foreground-muted" />
+            <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+              <T>Dismiss</T>
+            </Text>
           </Pressable>
-          {questions.length === 1 && canDismiss ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt("Dismiss question")}
-              disabled={busyDismissId === leadQuestion.id}
-              hitSlop={6}
-              onPress={() => void handleDismiss(leadQuestion)}
-              className={
-                busyDismissId === leadQuestion.id
-                  ? "flex-row items-center gap-1 rounded-full bg-subtle px-2 py-1 opacity-45"
-                  : "flex-row items-center gap-1 rounded-full bg-subtle px-2 py-1 active:opacity-70"
-              }
-            >
-              <SymbolView name="xmark" size={12} tintColorClassName="accent-foreground-muted" />
-              <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-                <T>Dismiss</T>
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
+        ) : null}
       </View>
 
       {!isCollapsed ? (
@@ -395,7 +461,13 @@ export function CoordinatorOutboxQuestions(props: {
                     </View>
                   ) : null}
 
-                  <OutboxQuestionChoices environmentId={props.environmentId} message={message} />
+                  <OutboxQuestionChoices
+                    environmentId={props.environmentId}
+                    message={message}
+                    supportsCustomAnswer={props.supportsCustomAnswer}
+                    customReplyDraft={customDraftsById.get(message.id)}
+                    onCustomReplyDraftChange={(next) => setCustomDraft(message.id, next)}
+                  />
                 </View>
               );
             })}

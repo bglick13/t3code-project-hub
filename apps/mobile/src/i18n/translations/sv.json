@@ -6401,5 +6401,7 @@
   "cfd874b32f0c1855": "Läs mer",
   "849818ef8680380b": "Läs hela sammanfattningen: {title}",
   "e06b50405899562c": "Läs mer",
-  "8bd06b58a1431303": "Läs hela sammanfattningen"
+  "8bd06b58a1431303": "Läs hela sammanfattningen",
+  "4de56c0cb3554b83": "Den här frågan besvarades redan medan du skrev. Granska det senaste svaret innan du svarar igen.",
+  "d457b5075ca11d3f": "Den här frågan avfärdades innan ditt svar skickades."
 }

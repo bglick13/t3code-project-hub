@@ -1,17 +1,25 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isCustomOutboxAnswer,
   isLongCoordinatorQuestionBody,
   openOutboxQuestions,
+  outboxAnswerStaleCode,
+  outboxMessageAnswerRevision,
   outboxQuestionChoices,
+  type OutboxCustomReplyDraft,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   type EnvironmentId,
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -34,30 +42,89 @@ import { toastManager } from "../ui/toast";
 export function OutboxQuestionChoices({
   environmentId,
   message,
+  supportsCustomAnswer = false,
+  customReplyDraft,
+  onCustomReplyDraftChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly message: ProjectOutboxMessage;
+  readonly supportsCustomAnswer?: boolean | undefined;
+  readonly customReplyDraft?: OutboxCustomReplyDraft | undefined;
+  readonly onCustomReplyDraftChange?:
+    | ((next: OutboxCustomReplyDraft | undefined) => void)
+    | undefined;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const canAnswer = useAtomValue(
     serverEnvironment.projectHubOutboxAnswer.permissionAtom(environmentId),
   );
-  const answer = useAtomCommand(serverEnvironment.projectHubOutboxAnswer);
+  const answer = useAtomCommand(serverEnvironment.projectHubOutboxAnswer, {
+    reportFailure: false,
+  });
   const [pendingOptionId, setPendingOptionId] = useState<string | null>(null);
-  const [otherOpen, setOtherOpen] = useState(false);
-  const [otherDraft, setOtherDraft] = useState("");
+  const [localDraft, setLocalDraft] = useState<OutboxCustomReplyDraft | undefined>(undefined);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const choices = outboxQuestionChoices(message);
   if (choices.length === 0) return null;
 
+  const draft = onCustomReplyDraftChange !== undefined ? customReplyDraft : localDraft;
+  const setDraft = (next: OutboxCustomReplyDraft | undefined) => {
+    if (onCustomReplyDraftChange !== undefined) {
+      onCustomReplyDraftChange(next);
+    } else {
+      setLocalDraft(next);
+    }
+  };
+
+  const otherOpen = supportsCustomAnswer && draft?.open === true;
+  const otherDraft = draft?.text ?? "";
   const customAnswerSelected = isCustomOutboxAnswer(message.answer);
   const trimmedOtherDraft = otherDraft.trim();
   const otherUnchanged = customAnswerSelected && trimmedOtherDraft === message.answer?.label;
   const canSendOther =
+    supportsCustomAnswer &&
     canAnswer &&
     pendingOptionId === null &&
     trimmedOtherDraft.length > 0 &&
     trimmedOtherDraft.length <= MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS &&
     !otherUnchanged;
+
+  const reportAnswerFailure = (result: Awaited<ReturnType<typeof answer>>) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    const staleCode = outboxAnswerStaleCode(result.cause);
+    if (staleCode === "conflict") {
+      const description = gt(
+        "This question was already answered while you were typing. Review the latest answer before replying again.",
+      );
+      setConflictNotice(description);
+      toastManager.add({
+        type: "error",
+        title: gt("Question already answered"),
+        description,
+      });
+      return;
+    }
+    if (staleCode === "not_found") {
+      const description = gt("This question was dismissed before your reply was sent.");
+      setConflictNotice(description);
+      toastManager.add({
+        type: "error",
+        title: gt("Question no longer available"),
+        description,
+      });
+      return;
+    }
+    const error = squashAtomCommandFailure(result);
+    toastManager.add({
+      type: "error",
+      title: gt("Could not send your answer"),
+      description:
+        error instanceof Error
+          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          : gt("An error occurred."),
+    });
+  };
 
   const choose = async (optionId: string, label: string) => {
     setPendingOptionId(optionId);
@@ -67,25 +134,34 @@ export function OutboxQuestionChoices({
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
-      setOtherOpen(false);
+      setConflictNotice(null);
+      setDraft(undefined);
       toastManager.add({
         type: "success",
         title: gt("Sent “{label}” to the Coordinator", { label }),
       });
+    } else {
+      reportAnswerFailure(result);
     }
   };
 
   const toggleOther = () => {
+    if (!supportsCustomAnswer) return;
+    setConflictNotice(null);
     if (otherOpen) {
-      setOtherOpen(false);
+      setDraft(undefined);
       return;
     }
-    setOtherDraft(customAnswerSelected ? (message.answer?.label ?? "") : "");
-    setOtherOpen(true);
+    setDraft({
+      open: true,
+      text: customAnswerSelected ? (message.answer?.label ?? "") : "",
+      expectedRevision: outboxMessageAnswerRevision(message),
+    });
   };
 
   const submitOther = async () => {
     if (!canSendOther) return;
+    const expectedRevision = draft?.expectedRevision ?? outboxMessageAnswerRevision(message);
     setPendingOptionId(PROJECT_OUTBOX_OTHER_OPTION_ID);
     const result = await answer({
       environmentId,
@@ -94,21 +170,24 @@ export function OutboxQuestionChoices({
         messageId: message.id,
         optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
         customText: trimmedOtherDraft,
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       },
     });
     setPendingOptionId(null);
     if (result._tag === "Success") {
-      setOtherOpen(false);
-      setOtherDraft("");
+      setConflictNotice(null);
+      setDraft(undefined);
       toastManager.add({
         type: "success",
         title: gt("Sent reply to the Coordinator"),
       });
+    } else {
+      reportAnswerFailure(result);
     }
   };
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-1.5">
       <div role="group" aria-label={gt("Answer options")} className="flex flex-wrap gap-1.5">
         {choices.map((choice) => (
           <Button
@@ -131,32 +210,42 @@ export function OutboxQuestionChoices({
             ) : null}
           </Button>
         ))}
-        <Button
-          size="sm-multiline"
-          variant={customAnswerSelected || otherOpen ? "default" : "outline"}
-          aria-pressed={customAnswerSelected || otherOpen}
-          aria-expanded={otherOpen}
-          disabled={!canAnswer || pendingOptionId !== null}
-          onClick={toggleOther}
-        >
-          {customAnswerSelected ? <CheckIcon /> : <MessageSquareIcon />}
-          <T context="free-form answer option for Coordinator question">Other…</T>
-        </Button>
+        {supportsCustomAnswer ? (
+          <Button
+            size="sm-multiline"
+            variant={customAnswerSelected || otherOpen ? "default" : "outline"}
+            aria-pressed={customAnswerSelected || otherOpen}
+            aria-expanded={otherOpen}
+            disabled={!canAnswer || pendingOptionId !== null}
+            onClick={toggleOther}
+          >
+            {customAnswerSelected ? <CheckIcon /> : <MessageSquareIcon />}
+            <T context="free-form answer option for Coordinator question">Other…</T>
+          </Button>
+        ) : null}
       </div>
 
       {otherOpen ? (
-        <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-2.5">
+        <div className="flex min-w-0 flex-col gap-2 rounded-md border border-border/70 bg-background p-2.5">
           <Textarea
             size="sm"
             rows={2}
             maxLength={MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS}
             value={otherDraft}
             disabled={!canAnswer || pendingOptionId !== null}
-            onChange={(event) => setOtherDraft(event.target.value)}
+            onChange={(event) => {
+              setConflictNotice(null);
+              setDraft({
+                open: true,
+                text: event.target.value,
+                expectedRevision: draft?.expectedRevision ?? outboxMessageAnswerRevision(message),
+              });
+            }}
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
-                setOtherOpen(false);
+                setConflictNotice(null);
+                setDraft(undefined);
               } else if (
                 event.key === "Enter" &&
                 !event.shiftKey &&
@@ -169,12 +258,23 @@ export function OutboxQuestionChoices({
             placeholder={gt("Write a custom reply or ask to discuss tradeoffs…")}
             aria-label={gt("Custom reply to Coordinator question")}
           />
+          {conflictNotice !== null ? (
+            <p
+              role="alert"
+              className="min-w-0 break-words wrap-anywhere text-xs text-destructive-foreground"
+            >
+              {conflictNotice}
+            </p>
+          ) : null}
           <div className="flex items-center justify-end gap-1.5">
             <Button
               size="xs"
               variant="ghost"
               disabled={pendingOptionId !== null}
-              onClick={() => setOtherOpen(false)}
+              onClick={() => {
+                setConflictNotice(null);
+                setDraft(undefined);
+              }}
             >
               <T>Cancel</T>
             </Button>
@@ -191,7 +291,7 @@ export function OutboxQuestionChoices({
       ) : null}
 
       {message.answer ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="min-w-0 break-words wrap-anywhere text-xs text-muted-foreground">
           {customAnswerSelected ? (
             <T>
               Answered: “<Var>{message.answer.label}</Var>”. Pick an option or edit your reply to
@@ -210,9 +310,11 @@ export function OutboxQuestionChoices({
 export function CoordinatorOutboxQuestions({
   environmentId,
   outbox,
+  supportsCustomAnswer = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly outbox: ReadonlyArray<ProjectOutboxMessage>;
+  readonly supportsCustomAnswer?: boolean | undefined;
 }) {
   const gt = useGT();
   const canDismiss = useAtomValue(
@@ -222,12 +324,29 @@ export function CoordinatorOutboxQuestions({
   const [collapsedLeadId, setCollapsedLeadId] = useState<string | null>(null);
   const [busyDismissId, setBusyDismissId] = useState<string | null>(null);
   const [expandedBodyIds, setExpandedBodyIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [customDraftsById, setCustomDraftsById] = useState<
+    ReadonlyMap<string, OutboxCustomReplyDraft>
+  >(() => new Map());
 
   const questions = openOutboxQuestions(outbox);
   if (questions.length === 0) return null;
 
   const leadQuestion = questions[0]!;
   const isCollapsed = collapsedLeadId === leadQuestion.id;
+
+  const setCustomDraft = (messageId: string, next: OutboxCustomReplyDraft | undefined) => {
+    setCustomDraftsById((prev) => {
+      if (next === undefined) {
+        if (!prev.has(messageId)) return prev;
+        const copy = new Map(prev);
+        copy.delete(messageId);
+        return copy;
+      }
+      const copy = new Map(prev);
+      copy.set(messageId, next);
+      return copy;
+    });
+  };
 
   const handleToggleCollapse = () => {
     setCollapsedLeadId(isCollapsed ? null : leadQuestion.id);
@@ -242,6 +361,7 @@ export function CoordinatorOutboxQuestions({
     });
     setBusyDismissId(null);
     if (result._tag === "Success") {
+      setCustomDraft(messageId, undefined);
       toastManager.add({
         type: "success",
         title: gt("Question dismissed"),
@@ -261,9 +381,9 @@ export function CoordinatorOutboxQuestions({
   return (
     <section
       aria-label={gt("Coordinator questions")}
-      className="flex shrink-0 flex-col overflow-hidden border-b bg-card"
+      className="flex min-h-0 max-h-[min(45%,16rem)] shrink flex-col overflow-hidden border-b bg-card"
     >
-      <div className="flex items-center justify-between gap-2 px-4 py-2">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-4 py-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground">
           <MessageCircleQuestionIcon
             aria-hidden
@@ -272,7 +392,7 @@ export function CoordinatorOutboxQuestions({
           {isCollapsed ? (
             <span className="truncate font-medium text-foreground">{leadQuestion.title}</span>
           ) : (
-            <span className="shrink-0">
+            <span className="truncate">
               <T>The Coordinator is asking</T>
             </span>
           )}
@@ -316,15 +436,15 @@ export function CoordinatorOutboxQuestions({
       </div>
 
       {!isCollapsed ? (
-        <div className="flex max-h-64 min-h-0 flex-col gap-3 overflow-y-auto px-4 pb-3 pt-1">
+        <div className="flex min-h-0 max-h-64 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-3 pt-1">
           {questions.map((message) => {
             const trimmedBody = message.body.trim();
             const longBody = isLongCoordinatorQuestionBody(trimmedBody);
             const bodyExpanded = expandedBodyIds.has(message.id);
             return (
-              <div key={message.id} className="flex flex-col gap-1.5">
-                <div className="flex items-start justify-between gap-2">
-                  <p className="min-w-0 flex-1 text-sm font-medium text-foreground">
+              <div key={message.id} className="flex min-w-0 flex-col gap-1.5">
+                <div className="flex min-w-0 items-start justify-between gap-2">
+                  <p className="min-w-0 flex-1 break-words wrap-anywhere text-sm font-medium text-foreground">
                     {message.title}
                   </p>
                   {questions.length > 1 && canDismiss ? (
@@ -341,12 +461,12 @@ export function CoordinatorOutboxQuestions({
                   ) : null}
                 </div>
                 {trimmedBody.length > 0 ? (
-                  <div className="flex flex-col items-start gap-1">
+                  <div className="flex w-full min-w-0 flex-col items-start gap-1">
                     <p
                       className={
                         longBody && !bodyExpanded
-                          ? "line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground"
-                          : "whitespace-pre-wrap text-xs text-muted-foreground"
+                          ? "line-clamp-3 min-w-0 max-w-full whitespace-pre-wrap break-words wrap-anywhere text-xs text-muted-foreground"
+                          : "min-w-0 max-w-full whitespace-pre-wrap break-words wrap-anywhere text-xs text-muted-foreground"
                       }
                     >
                       {message.body}
@@ -362,7 +482,13 @@ export function CoordinatorOutboxQuestions({
                     ) : null}
                   </div>
                 ) : null}
-                <OutboxQuestionChoices environmentId={environmentId} message={message} />
+                <OutboxQuestionChoices
+                  environmentId={environmentId}
+                  message={message}
+                  supportsCustomAnswer={supportsCustomAnswer}
+                  customReplyDraft={customDraftsById.get(message.id)}
+                  onCustomReplyDraftChange={(next) => setCustomDraft(message.id, next)}
+                />
               </div>
             );
           })}
