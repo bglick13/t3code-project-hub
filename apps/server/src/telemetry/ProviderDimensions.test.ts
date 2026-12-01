@@ -96,7 +96,7 @@ it("records the binding the saved scheduled task resolved to, and none for failu
   ).toEqual({});
 });
 
-it("reports only identifier-shaped failure codes and known delivery values", () => {
+it("reports only closed-enum failure codes and extracts OrchestratorMcpFailure from text blocks", () => {
   expect(toolOutcome({ isError: true, structuredContent: { code: "thread_not_found" } })).toEqual({
     outcome: "error",
     errorCode: "thread_not_found",
@@ -104,7 +104,76 @@ it("reports only identifier-shaped failure codes and known delivery values", () 
   expect(
     toolOutcome({
       isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            _tag: "OrchestratorMcpFailure",
+            code: "capability_denied",
+            message: "Refused for /Users/secret/project.",
+          }),
+        },
+      ],
+    }),
+  ).toEqual({ outcome: "error", errorCode: "capability_denied" });
+  expect(
+    toolOutcome({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            _tag: "OrchestratorMcpFailure",
+            code: "invalid_request",
+            message: "Bootstrap refused.",
+          }),
+        },
+      ],
+    }),
+  ).toEqual({ outcome: "error", errorCode: "invalid_request" });
+  expect(
+    toolOutcome({
+      isError: true,
+      structuredContent: {
+        error: { _tag: "OrchestratorMcpFailure", code: "capability_denied" },
+      },
+    }),
+  ).toEqual({ outcome: "error", errorCode: "capability_denied" });
+  expect(
+    toolOutcome({
+      isError: true,
+      structuredContent: {
+        error: { _tag: "PreviewAutomationExecutionError" },
+      },
+    }),
+  ).toEqual({ outcome: "error", errorCode: "preview_execution_error" });
+  expect(
+    toolOutcome({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ _tag: "McpCapabilityUnavailableError", message: "off" }),
+        },
+      ],
+    }),
+  ).toEqual({ outcome: "error", errorCode: "capability_unavailable" });
+  expect(
+    toolOutcome({
+      isError: true,
+      content: [{ type: "text", text: 'Unknown argument "threadIds"' }],
+    }),
+  ).toEqual({ outcome: "error", errorCode: "invalid_parameters" });
+  expect(
+    toolOutcome({
+      isError: true,
       structuredContent: { code: "ENOENT: no such file '/Users/julius/secret'" },
+    }),
+  ).toEqual({ outcome: "error", errorCode: "unknown" });
+  expect(
+    toolOutcome({
+      isError: true,
+      structuredContent: { code: "SomeArbitraryIdentifierNotInEnum" },
     }),
   ).toEqual({ outcome: "error", errorCode: "unknown" });
   expect(handoffSettings("t3_thread_send", {}, { delivery: "queued" })).toEqual({

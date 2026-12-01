@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ClientCapabilities from "../platform/capabilities.ts";
+import { enqueueClientAnalyticsEvent, environmentKindFromTarget } from "./analytics.ts";
 import {
   type ConnectionCatalogEntry,
   type ConnectionCredential,
@@ -630,6 +631,12 @@ export const make = Effect.gen(function* () {
           new Set(current).add(environmentId),
         );
         yield* installEntryLocked(entry);
+        if (previous === undefined) {
+          enqueueClientAnalyticsEvent({
+            event: "onboarding.environment.added",
+            kind: environmentKindFromTarget(registered.target),
+          });
+        }
         return true;
       }),
     );

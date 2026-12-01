@@ -5,6 +5,7 @@ import {
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   type ProjectId,
+  type ProjectOutboxAnswerChannel,
   type ProjectOutboxLevel,
   MAX_PROJECT_OUTBOX_OPTIONS,
   MIN_PROJECT_OUTBOX_OPTIONS,
@@ -19,9 +20,11 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
@@ -407,6 +410,7 @@ export class ProjectOutboxService extends Context.Service<
       readonly optionId: string;
       readonly customText?: string | undefined;
       readonly expectedRevision?: number | undefined;
+      readonly answerChannel?: ProjectOutboxAnswerChannel | undefined;
     }) => Effect.Effect<
       ProjectOutboxMessage,
       | ProjectHubNotFoundError
@@ -430,11 +434,17 @@ export class ProjectOutboxService extends Context.Service<
 >()("t3/projectHub/ProjectOutboxService") {}
 
 const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const inbox = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
   const writeMutex = Semaphore.makeUnsafe(1);
+
+  const recordOutboxAnalytics = (event: string, properties: Readonly<Record<string, unknown>>) =>
+    Option.isSome(analyticsOpt)
+      ? analyticsOpt.value.record(event, properties).pipe(Effect.ignoreCause, Effect.asVoid)
+      : Effect.void;
 
   const publish: ProjectOutboxService["Service"]["publish"] = Effect.fn(
     "ProjectOutboxService.publish",
@@ -647,6 +657,10 @@ const make = Effect.gen(function* () {
 
     if (published.inserted) {
       yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
+      yield* recordOutboxAnalytics("project_hub.outbox.sent", {
+        level: published.message.level,
+        hasOptions: (published.message.options?.length ?? 0) > 0,
+      });
     }
     return published.message;
   });
@@ -1270,7 +1284,7 @@ const make = Effect.gen(function* () {
           previous.id === chosen.id &&
           previous.label === chosen.label
         ) {
-          return row;
+          return { row, answered: false as const };
         }
         const previousRevision = row.answer_revision ?? 0;
         if (input.expectedRevision !== undefined && input.expectedRevision !== previousRevision) {
@@ -1348,11 +1362,25 @@ const make = Effect.gen(function* () {
             cause: "the answer was not recorded",
           });
         }
-        return updated;
+        return {
+          row: updated,
+          answered: true as const,
+          isCustom: chosen.isCustom,
+          isRevision: previous !== undefined,
+        };
       }),
     );
+    const decoded = decodeRow(result.row);
+    if (result.answered) {
+      yield* recordOutboxAnalytics("project_hub.outbox.answered", {
+        level: decoded.level,
+        answerChannel: input.answerChannel ?? "in_app",
+        isCustom: result.isCustom,
+        isRevision: result.isRevision,
+      });
+    }
     // The inbox enqueue already signalled this commit, so subscribers get one snapshot per answer.
-    return decodeRow(result);
+    return decoded;
   });
 
   const unreadCount: ProjectOutboxService["Service"]["unreadCount"] = Effect.fn(

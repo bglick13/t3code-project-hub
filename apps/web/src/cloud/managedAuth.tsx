@@ -1,4 +1,5 @@
 import { useClerk } from "@clerk/react";
+import { enqueueClientAnalyticsEvent } from "@t3tools/client-runtime/connection";
 import {
   createCloudAccountService,
   ManagedRelay,
@@ -60,8 +61,15 @@ const managedRelayAccountService = createCloudAccountService<ClerkInstance>({
   deactivate: deactivateManagedRelayAuthentication,
   detach: deactivateManagedRelayAuthentication,
   cleanUp: cleanUpManagedRelayAccount,
-  activate: ({ source, accountId }) =>
-    activateManagedRelayAuthentication(accountId, clerkTokenReader(source)),
+  activate: ({ source, accountId, isAccountTransition, isAccountSwitch }) => {
+    activateManagedRelayAuthentication(accountId, clerkTokenReader(source));
+    if (isAccountTransition) {
+      enqueueClientAnalyticsEvent({
+        event: "onboarding.signed_in",
+        isAccountSwitch,
+      });
+    }
+  },
 });
 
 export function ManagedRelayAuthProvider({ children }: { readonly children: ReactNode }) {

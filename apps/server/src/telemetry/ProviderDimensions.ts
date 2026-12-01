@@ -1,8 +1,10 @@
-import type {
-  ModelSelection,
-  OrchestrationV2ThreadShell,
-  ServerProvider,
+import {
+  AnalyticsMcpToolErrorCode,
+  type ModelSelection,
+  type OrchestrationV2ThreadShell,
+  type ServerProvider,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 import { BUNDLED_MODEL_MANIFEST } from "../provider/ModelManifest.ts";
 
@@ -204,26 +206,116 @@ export function handoffSettings(tool: string, args: unknown, result: unknown): F
   }
 }
 
-const ERROR_CODE_SHAPE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const isMcpToolErrorCode = Schema.is(AnalyticsMcpToolErrorCode);
 
-/** Outcome of a tool call, with the stable failure code when the call failed. */
+const PREVIEW_UNAVAILABLE_TAGS: ReadonlySet<string> = new Set([
+  "PreviewAutomationUnavailableError",
+  "PreviewAutomationNoAvailableHostError",
+  "PreviewAutomationUnsupportedClientError",
+  "PreviewAutomationClientDisconnectedError",
+]);
+
+const DEVICE_UNAVAILABLE_TAGS: ReadonlySet<string> = new Set([
+  "DeviceToolUnavailableError",
+  "DeviceHostUnavailableError",
+  "DevicePlatformUnavailableError",
+  "DeviceActionUnavailableError",
+]);
+
+function mapMcpToolErrorCode(
+  code: string | undefined,
+  tag: string | undefined,
+): AnalyticsMcpToolErrorCode {
+  if (code !== undefined && isMcpToolErrorCode(code)) {
+    return code;
+  }
+  if (tag !== undefined) {
+    if (tag === "McpCapabilityUnavailableError") return "capability_unavailable";
+    if (tag === "ToolParameterValidationError") return "invalid_parameters";
+    if (PREVIEW_UNAVAILABLE_TAGS.has(tag)) return "preview_unavailable";
+    if (tag === "PreviewAutomationTimeoutError") return "preview_timeout";
+    if (tag === "PreviewAutomationExecutionError") return "preview_execution_error";
+    if (
+      tag.startsWith("PreviewAutomation") ||
+      tag.startsWith("PreviewSnapshot") ||
+      tag.startsWith("PreviewScreenshot")
+    ) {
+      return "preview_error";
+    }
+    if (DEVICE_UNAVAILABLE_TAGS.has(tag)) return "device_unavailable";
+    if (tag === "DeviceOperationError") return "device_operation_error";
+    if (tag.startsWith("Device")) return "device_error";
+    if (tag.startsWith("PullRequest")) return "pull_request_error";
+    if (tag.startsWith("Issue")) return "issue_error";
+  }
+  return "unknown";
+}
+
+function parseTextBlockError(text: string): AnalyticsMcpToolErrorCode | undefined {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = asFields(JSON.parse(trimmed));
+      const nested = asFields(parsed.error);
+      const code = stringField(parsed, "code") ?? stringField(nested, "code");
+      const tag = stringField(nested, "_tag") ?? stringField(parsed, "_tag");
+      if (code !== undefined || tag !== undefined) {
+        return mapMcpToolErrorCode(code, tag);
+      }
+    } catch {
+      // Non-JSON error text stays out of analytics; only closed patterns below apply.
+    }
+  }
+  if (
+    trimmed.includes("ToolParameterValidationError") ||
+    trimmed.startsWith("Unknown argument ") ||
+    trimmed.startsWith("Invalid arguments")
+  ) {
+    return "invalid_parameters";
+  }
+  return undefined;
+}
+
+/** Outcome of a tool call, with a closed-enum failure code when the call failed. */
 export function toolOutcome(
   result:
-    | { readonly isError?: boolean | undefined; readonly structuredContent?: unknown }
+    | {
+        readonly isError?: boolean | undefined;
+        readonly structuredContent?: unknown;
+        readonly content?: ReadonlyArray<{
+          readonly type?: string | undefined;
+          readonly text?: string | undefined;
+        }>;
+      }
     | undefined,
-) {
+):
+  | { readonly outcome: "ok" }
+  | { readonly outcome: "error"; readonly errorCode: AnalyticsMcpToolErrorCode } {
   if (result === undefined) return { outcome: "error", errorCode: "exception" };
   const content = asFields(result.structuredContent);
-  // T3 tool failures are declared errors whose structured content carries a
-  // closed `code`; the MCP layer does not always set isError for them.
-  const code = stringField(content, "code") ?? stringField(asFields(content.error), "_tag");
-  if (result.isError === true || (content._tag !== undefined && code !== undefined)) {
-    // Codes and tags are identifiers; anything else may be a message or a value, which stays in
-    // local traces rather than analytics.
-    return {
-      outcome: "error",
-      errorCode: code !== undefined && ERROR_CODE_SHAPE.test(code) ? code : "unknown",
-    };
+  const nestedError = asFields(content.error);
+  // T3 tool failures are declared errors whose payload carries a closed `code` or `_tag`.
+  const structuredCode = stringField(content, "code") ?? stringField(nestedError, "code");
+  const structuredTag = stringField(nestedError, "_tag") ?? stringField(content, "_tag");
+  if (result.isError === true || (content._tag !== undefined && structuredCode !== undefined)) {
+    if (structuredCode !== undefined || structuredTag !== undefined) {
+      return {
+        outcome: "error",
+        errorCode: mapMcpToolErrorCode(structuredCode, structuredTag),
+      };
+    }
+    // Effect's McpServer.toolkit serializes declared failures as JSON inside text content blocks.
+    if (Array.isArray(result.content)) {
+      for (const block of result.content) {
+        if (block?.type === "text" && typeof block.text === "string") {
+          const parsedCode = parseTextBlockError(block.text);
+          if (parsedCode !== undefined) {
+            return { outcome: "error", errorCode: parsedCode };
+          }
+        }
+      }
+    }
+    return { outcome: "error", errorCode: "unknown" };
   }
   return { outcome: "ok" };
 }

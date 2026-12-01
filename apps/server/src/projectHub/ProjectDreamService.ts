@@ -1,4 +1,5 @@
 import {
+  bucketAnalyticsZeroCount,
   CommandId,
   formatProvisionalHabitModelKey,
   isLiveSubagentShell,
@@ -34,6 +35,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectDreamCodeDrift from "./ProjectDreamCodeDrift.ts";
@@ -1241,6 +1243,7 @@ const coverageKey = (kind: string, id: string) => `${kind}\u0000${id}`;
 const LEGACY_WATERMARK = { kind: "seed", id: "legacy-watermark" } as const;
 
 const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
@@ -2418,6 +2421,16 @@ const make = Effect.gen(function* () {
     runInputStates.delete(row.id);
     if (insertedHabitsCount > 0) {
       yield* configService.notifyChange({ projectId, area: "memory" });
+    }
+    if (Option.isSome(analyticsOpt)) {
+      yield* analyticsOpt.value
+        .record("project_hub.dream.finished", {
+          status,
+          trigger,
+          filesChangedBucket: bucketAnalyticsZeroCount(changedPaths.length),
+          proposedTasksBucket: bucketAnalyticsZeroCount(created.length),
+        })
+        .pipe(Effect.ignoreCause);
     }
 
     const remainingInputCount = (yield* uncoveredInputs(projectId).pipe(

@@ -62,6 +62,9 @@ import {
   type ProjectMemoryFile,
   type ProjectMemoryRevision,
   type ProjectMemorySearchHit,
+  type AnalyticsProjectHubDisableSource,
+  type AnalyticsProjectHubEnableSource,
+  type ProjectOutboxAnswerChannel,
   type ProjectProvisionalHabit,
   type ProjectProvisionalHabitSource,
   type ProjectOutboxLevel,
@@ -94,6 +97,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
@@ -212,10 +216,12 @@ export class ProjectHubService extends Context.Service<
       readonly maxWakesPerHour?: number | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
       readonly confirmMovedTo?: string | undefined;
+      readonly analyticsSource?: AnalyticsProjectHubEnableSource | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly disable: (input: {
       readonly projectId: ProjectId;
       readonly callerThreadId?: ThreadId | null | undefined;
+      readonly analyticsSource?: AnalyticsProjectHubDisableSource | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly updateConfig: (input: {
       readonly projectId: ProjectId;
@@ -233,6 +239,7 @@ export class ProjectHubService extends Context.Service<
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
       readonly confirmMovedTo?: string | undefined;
+      readonly analyticsSource?: AnalyticsProjectHubDisableSource | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly syncCoordinatorModelFromComposer: (input: {
       readonly threadId: ThreadId;
@@ -630,6 +637,7 @@ export class ProjectHubService extends Context.Service<
       readonly optionId: string;
       readonly customText?: string | undefined;
       readonly expectedRevision?: number | undefined;
+      readonly answerChannel?: ProjectOutboxAnswerChannel | undefined;
     }) => Effect.Effect<ProjectOutboxMessage, ProjectHubDomainError>;
     readonly triggerDream: (input: {
       readonly projectId: ProjectId;
@@ -648,7 +656,13 @@ export class ProjectHubService extends Context.Service<
 >()("t3/projectHub/ProjectHubService") {}
 
 const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const db = yield* ProjectHubDb.ProjectHubDb;
+
+  const recordHubAnalytics = (event: string, properties: Readonly<Record<string, unknown>>) =>
+    Option.isSome(analyticsOpt)
+      ? analyticsOpt.value.record(event, properties).pipe(Effect.ignoreCause, Effect.asVoid)
+      : Effect.void;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
@@ -1028,10 +1042,12 @@ const make = Effect.gen(function* () {
     function* (input) {
       let launchedCoordinator = false;
       let wasEnabled = false;
+      let existedBefore = false;
       const saved = yield* rotation.withProjectLock(
         input.projectId,
         Effect.gen(function* () {
           const existing = yield* configService.get(input.projectId);
+          existedBefore = existing !== null;
           wasEnabled = existing?.enabled ?? false;
           // Refuse before launching a Coordinator thread that the guarded upsert would orphan.
           yield* ProjectHubConfigService.assertHandoffReenableConfirmed({
@@ -1119,6 +1135,13 @@ const make = Effect.gen(function* () {
         nudgeDreams: !wasEnabled,
         resumeQueuedRuns: saved.enabled,
       });
+      if (!wasEnabled && saved.enabled) {
+        yield* recordHubAnalytics("project_hub.enabled", {
+          source: input.analyticsSource ?? "ui",
+          bootstrapped: false,
+          isReenable: existedBefore,
+        });
+      }
 
       return saved;
     },
@@ -1126,10 +1149,12 @@ const make = Effect.gen(function* () {
 
   const disable: ProjectHubService["Service"]["disable"] = Effect.fn("ProjectHubService.disable")(
     function* (input) {
-      return yield* rotation.withProjectLock(
+      let wasEnabled = false;
+      const disabled = yield* rotation.withProjectLock(
         input.projectId,
         Effect.gen(function* () {
           const existing = yield* configService.get(input.projectId);
+          wasEnabled = existing?.enabled ?? false;
           const { next, activeRunId } = yield* commitDisableAndSnapshotRun(
             input.projectId,
             existing?.coordinatorThreadId ?? null,
@@ -1149,6 +1174,12 @@ const make = Effect.gen(function* () {
           return next;
         }),
       );
+      if (wasEnabled && !disabled.enabled) {
+        yield* recordHubAnalytics("project_hub.disabled", {
+          source: input.analyticsSource ?? "ui",
+        });
+      }
+      return disabled;
     },
   );
 
@@ -1228,6 +1259,17 @@ const make = Effect.gen(function* () {
         nudgeInbox: wasEnabled === false,
         nudgeDreams: wasEnabled === false,
         resumeQueuedRuns: true,
+      });
+    }
+    if (wasEnabled === false && updated.enabled) {
+      yield* recordHubAnalytics("project_hub.enabled", {
+        source: input.analyticsSource ?? "ui",
+        bootstrapped: false,
+        isReenable: true,
+      });
+    } else if (wasEnabled === true && !updated.enabled) {
+      yield* recordHubAnalytics("project_hub.disabled", {
+        source: input.analyticsSource ?? "ui",
       });
     }
     return updated;
@@ -2681,6 +2723,15 @@ const make = Effect.gen(function* () {
           if (handoffEventRecord !== null) {
             yield* inbox.notifyEnqueued(input.projectId, handoffEventRecord.priority);
           }
+          const isCrossProject =
+            (input.sourceProjectId !== undefined && input.sourceProjectId !== input.projectId) ||
+            input.sourceEnvironmentId !== undefined ||
+            handoffHopCount > 0;
+          yield* recordHubAnalytics("project_hub.enabled", {
+            source: isCrossProject ? "cross_project" : "mcp",
+            bootstrapped: true,
+            isReenable: false,
+          });
         }
 
         return {

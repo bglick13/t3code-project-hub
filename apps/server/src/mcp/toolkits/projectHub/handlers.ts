@@ -2689,6 +2689,7 @@ const makeHandlers = (
                   .disable({
                     projectId,
                     ...(threadId === null ? {} : { callerThreadId: threadId }),
+                    analyticsSource: "mcp",
                   })
                   .pipe(Effect.mapError(mapDomainError)),
               };
@@ -2767,7 +2768,7 @@ const makeHandlers = (
               }
               return {
                 config: yield* hub
-                  .updateConfig({ projectId, ...patch })
+                  .updateConfig({ projectId, ...patch, analyticsSource: "mcp" })
                   .pipe(Effect.mapError(mapDomainError)),
               };
             }
