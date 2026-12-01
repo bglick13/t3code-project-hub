@@ -31,7 +31,8 @@ export function normalizeHostedAppOrigin(
   const afterScheme = trimmed.slice(schemeEnd + 3);
   const authorityEnd = afterScheme.search(/[/?#]/u);
   const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
-  if (authority.includes("@")) return null;
+  const rawTail = authorityEnd === -1 ? "" : afterScheme.slice(authorityEnd);
+  if (authority.includes("@") || (rawTail !== "" && rawTail !== "/")) return null;
   let url: URL;
   try {
     url = new URL(trimmed);

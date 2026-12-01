@@ -33,6 +33,8 @@ describe("connectAuth", () => {
       "https://@app.example.dev",
       "https://:@app.example.dev",
       "https://app.example.dev/nested",
+      "https://app.example.dev/docs/../",
+      "https://app.example.dev/.",
       "https://app.example.dev//",
       "https://app.example.dev?x=1",
       "https://app.example.dev?",

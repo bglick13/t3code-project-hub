@@ -210,6 +210,10 @@ export function resolveBuildHostedAppUrl(
       return normalizeHostedAppOrigin(`https://${env.VERCEL_URL.trim()}`) ?? undefined;
     }
   }
+  // Keep local official T3 Connect builds (.env.example) aligned with T3's Clerk/hosted app.
+  if (normalizeHostedAppOrigin(env.T3CODE_RELAY_URL) === "https://relay.t3.codes") {
+    return "https://app.t3.codes";
+  }
   return undefined;
 }
 

@@ -107,6 +107,15 @@ describe("resolveBuildHostedAppUrl", () => {
       resolveBuildHostedAppUrl({ VERCEL_URL: "preview.example.dev" }, { includeVercel: true }),
     ).toBe("https://preview.example.dev");
   });
+
+  it("pairs official T3 Connect relay builds with https://app.t3.codes when no hosted app URL is set", () => {
+    expect(resolveBuildHostedAppUrl({ T3CODE_RELAY_URL: "https://relay.t3.codes" })).toBe(
+      "https://app.t3.codes",
+    );
+    expect(
+      resolveBuildHostedAppUrl({ T3CODE_RELAY_URL: "https://relay.b3hub.dev" }),
+    ).toBeUndefined();
+  });
 });
 
 function makeTemporaryDirectory() {
