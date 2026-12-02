@@ -1,4 +1,5 @@
 import {
+  RelayAdmissionUnavailableError,
   RelayAuthInvalidError,
   RelayEnvironmentLinkLimitExceededError,
 } from "@t3tools/contracts/relay";
@@ -60,5 +61,16 @@ describe("relayProtectedErrorMessage", () => {
       "Relay refused the link: this account already has its maximum of 3 managed tunnels. Unlink an environment to free one up.",
     );
     expect(message).not.toContain("T3 Chat");
+  });
+
+  it("explains transient admission lookup failures as retryable", () => {
+    const error = new RelayAdmissionUnavailableError({
+      code: "admission_unavailable",
+      traceId: "trace-3",
+    });
+
+    expect(relayProtectedErrorMessage(error)).toBe(
+      "Relay could not verify account access right now. Try again in a moment.",
+    );
   });
 });

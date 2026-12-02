@@ -34,6 +34,16 @@ export class AgentActivityPublishUserNotAllowed extends Schema.TaggedError<Agent
   }
 }
 
+/** At least one linked owner's admission status could not be verified due to an upstream outage. */
+export class AgentActivityPublishAdmissionUnavailable extends Schema.TaggedError<AgentActivityPublishAdmissionUnavailable>()(
+  "AgentActivityPublishAdmissionUnavailable",
+  { environmentId: Schema.String },
+) {
+  override get message(): string {
+    return `Could not verify relay admission for environment ${this.environmentId}.`;
+  }
+}
+
 export type AgentActivityPublishError =
   | FcmDeliveries.FcmDeliveryError
   | AgentActivityRows.AgentActivityRowUpsertPersistenceError
@@ -54,7 +64,9 @@ export class AgentActivityPublisher extends Context.Service<
       readonly state: RelayAgentActivityState | null;
     }) => Effect.Effect<
       RelayPublishResponse,
-      AgentActivityPublishError | AgentActivityPublishUserNotAllowed
+      | AgentActivityPublishError
+      | AgentActivityPublishUserNotAllowed
+      | AgentActivityPublishAdmissionUnavailable
     >;
     readonly replayForLiveActivityRegistration: (input: {
       readonly userId: string;
@@ -282,11 +294,20 @@ const make = Effect.gen(function* () {
         environmentId: input.environmentId,
         environmentPublicKey: input.environmentPublicKey,
       });
-      const allowedUserIds = yield* userAdmission.filterAllowedUserIds(
+      const admissionDecisions = yield* userAdmission.checkMany(
         linkedUsers.map((deliveryUser) => deliveryUser.userId),
       );
-      const deliveryUsers = linkedUsers.filter((deliveryUser) =>
-        allowedUserIds.has(deliveryUser.userId),
+      if (
+        linkedUsers.some(
+          (deliveryUser) => admissionDecisions.get(deliveryUser.userId) === "unavailable",
+        )
+      ) {
+        return yield* new AgentActivityPublishAdmissionUnavailable({
+          environmentId: input.environmentId,
+        });
+      }
+      const deliveryUsers = linkedUsers.filter(
+        (deliveryUser) => admissionDecisions.get(deliveryUser.userId) === "allowed",
       );
       if (linkedUsers.length > 0 && deliveryUsers.length === 0) {
         return yield* new AgentActivityPublishUserNotAllowed({

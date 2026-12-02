@@ -2894,6 +2894,7 @@
   "cf2d0f7908e7e145": "El relay rechazó la prueba DPoP.",
   "c0f95819f7b40c4a": "El relay rechazó la solicitud autenticada.",
   "5ddb6683f33b5897": "Este relay de T3 Connect no admite tu cuenta. Inicia sesión con una cuenta permitida o pide al operador del relay que añada la tuya.",
+  "232297466c644483": "El relay no pudo verificar el acceso de la cuenta en este momento. Inténtalo de nuevo en un momento.",
   "d97bd3895f42af39": "El relay rechazó una prueba de vinculación de entorno caducada.",
   "ef1c3cc4ca798ef0": ["El relay rechazó la prueba de vinculación del entorno (", ["reason"], ")."],
   "f1d9007e232392b0": "El relay no tiene ningún vínculo activo para este entorno. Si se dio de baja de T3 Connect, vuelve a vincularlo en esa máquina.",

@@ -25,8 +25,9 @@ const layerPublisher = AgentActivityPublisher.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       Layer.succeed(UserAdmission.UserAdmission, {
-        isAllowed: () => Effect.succeed(true),
-        filterAllowedUserIds: (userIds) => Effect.succeed(new Set(userIds)),
+        check: () => Effect.succeed("allowed"),
+        checkMany: (userIds) =>
+          Effect.succeed(new Map(userIds.map((userId) => [userId, "allowed" as const]))),
       }),
       Layer.succeed(FcmDeliveries.FcmDeliveries, {
         enqueue: () => Effect.succeed(null),

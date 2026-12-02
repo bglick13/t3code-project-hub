@@ -157,6 +157,7 @@ function relayProtectedError(error: RelayProtectedError): ConnectionAttemptError
         traceId,
         hop: "tunnel",
       });
+    case "RelayAdmissionUnavailableError":
     case "RelayEnvironmentLinkFailedError":
     case "RelayInternalError":
       return new ConnectionTransientError({

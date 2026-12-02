@@ -1,5 +1,6 @@
 import * as HttpServer from "effect/http/HttpServer";
 import {
+  RelayAdmissionUnavailableError,
   RelayClientAuth,
   RelayClientPrincipal,
   RelayDpopClientAuth,
@@ -100,26 +101,53 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
 };
 
 const unrestrictedUserAdmission = Layer.succeed(UserAdmission.UserAdmission, {
-  isAllowed: () => Effect.succeed(true),
-  filterAllowedUserIds: (userIds) => Effect.succeed(new Set(userIds)),
+  check: () => Effect.succeed("allowed"),
+  checkMany: (userIds) =>
+    Effect.succeed(new Map(userIds.map((userId) => [userId, "allowed" as const]))),
 });
+
+interface ClerkAdmissionTestOptions {
+  readonly users?: ReadonlyMap<string, Record<string, unknown>> | undefined;
+  readonly outageStatus?: number | undefined;
+  readonly onLookup?: ((userId: string) => void) | undefined;
+}
+
+const isClerkUserMap = (
+  value: ReadonlyMap<string, Record<string, unknown>> | ClerkAdmissionTestOptions | undefined,
+): value is ReadonlyMap<string, Record<string, unknown>> =>
+  value !== undefined && "get" in value && typeof value.get === "function";
 
 const userAdmissionForConfig = (
   settings: RelayConfiguration.RelayConfiguration["Service"],
-  clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
-) =>
-  UserAdmission.layer.pipe(
+  clerk?: ReadonlyMap<string, Record<string, unknown>> | ClerkAdmissionTestOptions,
+) => {
+  const options: ClerkAdmissionTestOptions = isClerkUserMap(clerk)
+    ? { users: clerk }
+    : (clerk ?? {});
+  return UserAdmission.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
         Layer.succeed(
           HttpClient.HttpClient,
           HttpClient.make((request) => {
-            if (!clerkUsers) {
+            const userId = request.url.split("/").at(-1) ?? "";
+            options.onLookup?.(userId);
+            if (options.outageStatus !== undefined) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ error: "unavailable" }), {
+                    status: options.outageStatus,
+                    headers: { "content-type": "application/json" },
+                  }),
+                ),
+              );
+            }
+            if (!options.users) {
               return Effect.die(new Error(`Unexpected Clerk lookup: ${request.url}`));
             }
-            const userId = request.url.split("/").at(-1) ?? "";
-            const user = clerkUsers.get(userId);
+            const user = options.users.get(userId);
             return Effect.succeed(
               HttpClientResponse.fromWeb(
                 request,
@@ -134,6 +162,7 @@ const userAdmissionForConfig = (
       ),
     ),
   );
+};
 
 const encodeLinkRequest = Schema.encodeEffect(Schema.fromJsonString(RelayEnvironmentLinkRequest));
 const decodeLinkUnavailableError = Schema.decodeUnknownEffect(RelayEnvironmentLinkUnavailableError);
@@ -520,7 +549,7 @@ describe("relay user allowlist", () => {
 
   const clientBearer = (
     settings: RelayConfiguration.RelayConfiguration["Service"],
-    clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
+    clerk?: ReadonlyMap<string, Record<string, unknown>> | ClerkAdmissionTestOptions,
   ) =>
     Effect.gen(function* () {
       let reached = false;
@@ -542,7 +571,7 @@ describe("relay user allowlist", () => {
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
-              userAdmissionForConfig(settings, clerkUsers),
+              userAdmissionForConfig(settings, clerk),
             ),
           ),
         ),
@@ -687,6 +716,13 @@ describe("relay user allowlist", () => {
       expect(banned.result._tag === "Failure" && banned.result.failure).toBeInstanceOf(
         RelayUserNotAllowedError,
       );
+
+      clerkSession("user_outage");
+      const unavailable = yield* clientBearer(settings, { outageStatus: 503 });
+      expect(unavailable.reached).toBe(false);
+      expect(unavailable.result._tag === "Failure" && unavailable.result.failure).toBeInstanceOf(
+        RelayAdmissionUnavailableError,
+      );
     }).pipe(resetClerk),
   );
 
@@ -814,8 +850,26 @@ const send = (
     return { status: response.status, body: (await response.json()) as unknown };
   });
 
+const sendWithHeaders = (
+  app: { handler: (request: Request) => Promise<Response> },
+  path: string,
+  init: RequestInit,
+) =>
+  Effect.promise(async () => {
+    const response = await app.handler(new Request(`https://relay.example.test${path}`, init));
+    return {
+      status: response.status,
+      headers: response.headers,
+      body: (await response.json()) as unknown,
+    };
+  });
+
 describe("relay user allowlist routes", () => {
   const userNotAllowed = { _tag: "RelayUserNotAllowedError", code: "user_not_allowed" };
+  const admissionUnavailable = {
+    _tag: "RelayAdmissionUnavailableError",
+    code: "admission_unavailable",
+  };
   const resetClerk = Effect.ensuring(Effect.sync(() => vi.mocked(verifyToken).mockReset()));
 
   it.effect("refuses device registration with a live relay token before the proof or write", () => {
@@ -898,13 +952,13 @@ describe("relay user allowlist routes", () => {
   };
   const clientHandlers = (
     settings: RelayConfiguration.RelayConfiguration["Service"] = allowlistSettings("user_allowed"),
-    clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
+    clerk?: ReadonlyMap<string, Record<string, unknown>> | ClerkAdmissionTestOptions,
   ) => {
     clientCalls.link = 0;
     clientCalls.deprovisionChecks = 0;
     clientCalls.released = 0;
     clientCalls.releaseMarked = [];
-    const admission = userAdmissionForConfig(settings, clerkUsers);
+    const admission = userAdmissionForConfig(settings, clerk);
     const provider = Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {
       prepareDeprovision: () => Effect.sync(() => ((clientCalls.deprovisionChecks += 1), null)),
       deprovision: () => Effect.succeed(true),
@@ -1024,20 +1078,40 @@ describe("relay user allowlist routes", () => {
 
   const serverHarness = (
     publicKey: string,
-    settings: RelayConfiguration.RelayConfiguration["Service"] = allowlistSettings("user_allowed"),
-    clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
+    options?: {
+      readonly settings?: RelayConfiguration.RelayConfiguration["Service"];
+      readonly clerk?: ReadonlyMap<string, Record<string, unknown>> | ClerkAdmissionTestOptions;
+      readonly link?: EnvironmentLinks.RelayLinkedEnvironmentRecord | null;
+      readonly authenticateCredential?: EnvironmentCredentials.EnvironmentCredentials["Service"]["authenticate"];
+      readonly publishError?:
+        | AgentActivityPublisher.AgentActivityPublishUserNotAllowed
+        | AgentActivityPublisher.AgentActivityPublishAdmissionUnavailable;
+    },
   ) => {
+    const settings = options?.settings ?? allowlistSettings("user_allowed");
     const calls = {
       links: 0,
       provisions: 0,
       published: 0,
     };
-    const admission = userAdmissionForConfig(settings, clerkUsers);
+    const defaultLink: EnvironmentLinks.RelayLinkedEnvironmentRecord = {
+      environmentId: EnvironmentId.make("environment-1"),
+      label: "Environment 1",
+      endpoint: {
+        httpBaseUrl: "https://environment-1.example.test/",
+        wsBaseUrl: "wss://environment-1.example.test/ws",
+        providerKind: "cloudflare_tunnel",
+      },
+      environmentPublicKey: publicKey,
+      linkedAt: "2026-07-28T00:00:00.000Z",
+    };
+    const linkRecord = options && "link" in options ? (options.link ?? null) : defaultLink;
+    const admission = userAdmissionForConfig(settings, options?.clerk);
     const requestServices = Layer.mergeAll(
       Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
       NodeCryptoLayer.layerSignature,
       Layer.mock(EnvironmentLinks.EnvironmentLinks, {
-        getForUser: () => Effect.sync(() => ((calls.links += 1), null)),
+        getForUser: () => Effect.sync(() => ((calls.links += 1), linkRecord)),
       }),
       Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations, {}),
       Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {
@@ -1047,6 +1121,21 @@ describe("relay user allowlist routes", () => {
           Effect.sync(() => (calls.provisions += 1)).pipe(Effect.andThen(Effect.never)),
       }),
     );
+    const environmentAuthLayer = options?.authenticateCredential
+      ? RelayHttpApi.layerEnvironmentAuth.pipe(
+          Layer.provide(
+            Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {
+              authenticate: options.authenticateCredential,
+            }),
+          ),
+        )
+      : Layer.succeed(RelayEnvironmentAuth, {
+          environmentBearer: (effect) =>
+            Effect.provideService(effect, RelayEnvironmentPrincipal, {
+              environmentId: "environment-1",
+              environmentPublicKey: publicKey,
+            }),
+        });
     const handlers = RelayHttpApi.layerServerApi.pipe(
       HttpRouter.provideRequest(requestServices),
       Layer.provide(
@@ -1058,9 +1147,10 @@ describe("relay user allowlist routes", () => {
               Effect.sync(() => (calls.published += 1)).pipe(
                 Effect.andThen(
                   Effect.fail(
-                    new AgentActivityPublisher.AgentActivityPublishUserNotAllowed({
-                      environmentId: input.environmentId,
-                    }),
+                    options?.publishError ??
+                      new AgentActivityPublisher.AgentActivityPublishUserNotAllowed({
+                        environmentId: input.environmentId,
+                      }),
                   ),
                 ),
               ),
@@ -1073,22 +1163,14 @@ describe("relay user allowlist routes", () => {
           Layer.mock(HeldHooks.HeldHooks, {}),
         ),
       ),
-      Layer.provideMerge(
-        Layer.succeed(RelayEnvironmentAuth, {
-          environmentBearer: (effect) =>
-            Effect.provideService(effect, RelayEnvironmentPrincipal, {
-              environmentId: "environment-1",
-              environmentPublicKey: publicKey,
-            }),
-        }),
-      ),
+      Layer.provideMerge(environmentAuthLayer),
     );
     return { calls, handlers };
   };
 
   // Live clock: the web handler verifies the proof against real time, not the test clock.
   it.live.each(["register", "recover"] as const)(
-    "refuses %s tunnel recovery for a link whose owner is unlisted",
+    "refuses %s tunnel recovery for an active managed link whose owner is unlisted",
     (action) =>
       Effect.gen(function* () {
         const keyPair = NodeCrypto.generateKeyPairSync("ed25519", {
@@ -1139,7 +1221,182 @@ describe("relay user allowlist routes", () => {
         );
         expect(response.status).toBe(403);
         expect(response.body).toMatchObject(userNotAllowed);
+        expect(calls).toMatchObject({ links: 1, provisions: 0 });
+      }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+
+  it.live.each(["register", "recover"] as const)(
+    "returns 401 with zero Clerk API calls for %s tunnel recovery with invalid environment credentials",
+    (action) =>
+      Effect.gen(function* () {
+        let clerkLookups = 0;
+        const { calls, handlers } = serverHarness("unused-key", {
+          settings: { ...relaySettings, clerkApprovalEnabled: true },
+          clerk: {
+            users: new Map(),
+            onLookup: () => {
+              clerkLookups += 1;
+            },
+          },
+          authenticateCredential: () => Effect.succeedNone,
+        });
+        const app = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.server)).pipe(
+              Layer.provide(handlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const origin = { localHttpHost: "127.0.0.1", localHttpPort: 3773 };
+        const tunnel = action === "register" ? { tunnelId: "existing-tunnel" } : {};
+        const response = yield* send(
+          app,
+          `/v1/environments/environment-1/tunnel${action === "register" ? "/recovery" : ""}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer invalid-environment-credential",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              cloudUserId: "user_arbitrary",
+              origin,
+              proof: "not-even-verified",
+              ...tunnel,
+            }),
+          },
+        );
+        expect(response.status).toBe(401);
+        expect(clerkLookups).toBe(0);
         expect(calls).toMatchObject({ links: 0, provisions: 0 });
+      }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+
+  it.live.each(["register", "recover"] as const)(
+    "returns 401 with zero Clerk API calls for %s tunnel recovery when no active managed link owns the environment",
+    (action) =>
+      Effect.gen(function* () {
+        let clerkLookups = 0;
+        const keyPair = NodeCrypto.generateKeyPairSync("ed25519", {
+          privateKeyEncoding: { format: "pem", type: "pkcs8" },
+          publicKeyEncoding: { format: "pem", type: "spki" },
+        });
+        const { calls, handlers } = serverHarness(keyPair.publicKey, {
+          settings: { ...relaySettings, clerkApprovalEnabled: true },
+          clerk: {
+            users: new Map(),
+            onLookup: () => {
+              clerkLookups += 1;
+            },
+          },
+          link: null,
+        });
+        const app = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.server)).pipe(
+              Layer.provide(handlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const issuedAt = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+        const origin = { localHttpHost: "127.0.0.1", localHttpPort: 3773 };
+        const tunnel = action === "register" ? { tunnelId: "existing-tunnel" } : {};
+        const proof = yield* signRelayJwt({
+          privateKey: keyPair.privateKey,
+          typ: RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
+          payload: {
+            iss: "t3-env:environment-1",
+            aud: "https://relay.example.test",
+            sub: "environment-1",
+            jti: `${action}-unowned-proof`,
+            iat: issuedAt,
+            exp: issuedAt + 60,
+            action,
+            environmentId: "environment-1",
+            cloudUserId: "user_victim",
+            origin,
+            ...tunnel,
+          },
+        });
+        const response = yield* send(
+          app,
+          `/v1/environments/environment-1/tunnel${action === "register" ? "/recovery" : ""}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer environment-credential",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ cloudUserId: "user_victim", origin, proof, ...tunnel }),
+          },
+        );
+        expect(response.status).toBe(401);
+        expect(clerkLookups).toBe(0);
+        expect(calls).toMatchObject({ links: 1, provisions: 0 });
+      }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+
+  it.live.each(["register", "recover"] as const)(
+    "returns retryable 503 with Retry-After for %s tunnel recovery when Clerk is unavailable",
+    (action) =>
+      Effect.gen(function* () {
+        const keyPair = NodeCrypto.generateKeyPairSync("ed25519", {
+          privateKeyEncoding: { format: "pem", type: "pkcs8" },
+          publicKeyEncoding: { format: "pem", type: "spki" },
+        });
+        const { calls, handlers } = serverHarness(keyPair.publicKey, {
+          settings: { ...relaySettings, clerkApprovalEnabled: true },
+          clerk: { outageStatus: 503 },
+        });
+        const app = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.server)).pipe(
+              Layer.provide(handlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const issuedAt = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+        const origin = { localHttpHost: "127.0.0.1", localHttpPort: 3773 };
+        const tunnel = action === "register" ? { tunnelId: "existing-tunnel" } : {};
+        const proof = yield* signRelayJwt({
+          privateKey: keyPair.privateKey,
+          typ: RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
+          payload: {
+            iss: "t3-env:environment-1",
+            aud: "https://relay.example.test",
+            sub: "environment-1",
+            jti: `${action}-outage-proof`,
+            iat: issuedAt,
+            exp: issuedAt + 60,
+            action,
+            environmentId: "environment-1",
+            cloudUserId: "user_member",
+            origin,
+            ...tunnel,
+          },
+        });
+        const response = yield* sendWithHeaders(
+          app,
+          `/v1/environments/environment-1/tunnel${action === "register" ? "/recovery" : ""}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer environment-credential",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ cloudUserId: "user_member", origin, proof, ...tunnel }),
+          },
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get("retry-after")).toBe("5");
+        expect(response.body).toMatchObject(admissionUnavailable);
+        expect(calls).toMatchObject({ links: 1, provisions: 0 });
       }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
   );
 
@@ -1171,6 +1428,78 @@ describe("relay user allowlist routes", () => {
       expect(response.body).toMatchObject(userNotAllowed);
       expect(calls.published).toBe(1);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "returns retryable 503 with Retry-After on agent activity when Clerk is unavailable",
+    () =>
+      Effect.gen(function* () {
+        const { calls, handlers } = serverHarness("environment-public-key", {
+          publishError: new AgentActivityPublisher.AgentActivityPublishAdmissionUnavailable({
+            environmentId: "environment-1",
+          }),
+        });
+        const app = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.server)).pipe(
+              Layer.provide(handlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const response = yield* sendWithHeaders(
+          app,
+          "/v1/environments/environment-1/threads/thread-1/agent-activity",
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer environment-credential",
+              "content-type": "application/json",
+            },
+            body: '{"state":null,"proof":"signed-proof"}',
+          },
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get("retry-after")).toBe("5");
+        expect(response.body).toMatchObject(admissionUnavailable);
+        expect(calls.published).toBe(1);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "returns retryable 503 with Retry-After on protected client routes during Clerk outage without marking tunnel cleanup released",
+    () =>
+      Effect.gen(function* () {
+        const settings: RelayConfiguration.RelayConfiguration["Service"] = {
+          ...relaySettings,
+          clerkApprovalEnabled: true,
+        };
+        const app = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+              Layer.provide(clientHandlers(settings, { outageStatus: 503 })),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        clerkUser("user_member");
+        const listed = yield* sendWithHeaders(app, "/v1/environments", {
+          method: "GET",
+          headers: bearer,
+        });
+        expect(listed.status).toBe(503);
+        expect(listed.headers.get("retry-after")).toBe("5");
+        expect(listed.body).toMatchObject(admissionUnavailable);
+
+        const released = yield* send(app, "/v1/client/environment-links/environment-1/tunnel", {
+          method: "DELETE",
+          headers: bearer,
+        });
+        expect(released).toEqual({ status: 200, body: { ok: true } });
+        expect(clientCalls.releaseMarked).toEqual([undefined]);
+      }).pipe(Effect.scoped, resetClerk),
   );
 
   it.effect("uses Clerk admission on client cleanup routes and marks disallowed releases", () =>
@@ -1356,6 +1685,7 @@ function layerRelayUnlinkTest(input?: {
         release: input?.release ?? (() => Effect.die("unused release")),
       }),
     ),
+    unrestrictedUserAdmission,
   );
 }
 

@@ -332,17 +332,9 @@ export const layer = Api.make(
       }),
     });
 
-    // `fetch` rebuilds its layers per request; the admission cache must outlive one.
-    const userAdmission = yield* UserAdmission.UserAdmission.pipe(
-      Effect.provide(
-        UserAdmission.layerForPolicy({
-          clerkSecretKey,
-          ...(allowedUserIds ? { allowedUserIds } : {}),
-          clerkApprovalEnabled,
-          ...(allowedEmailDomains ? { allowedEmailDomains } : {}),
-        }),
-      ),
-    );
+    // `fetch` rebuilds its layers per request; share only completed decisions + expiry timestamps
+    // across requests so a cancelled Worker request cannot strand another request's Clerk lookup.
+    const userAdmissionCache = UserAdmission.makeDecisionCache();
 
     const layerRuntime = Layer.empty.pipe(
       Layer.provideMerge(MobileRegistrations.layer),
@@ -427,9 +419,8 @@ export const layer = Api.make(
         ),
       ),
       Layer.provideMerge(
-        Layer.mergeAll(
-          Layer.succeed(UserAdmission.UserAdmission, userAdmission),
-          Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings),
+        UserAdmission.layerWithCache(userAdmissionCache).pipe(
+          Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
         ),
       ),
       Layer.provideMerge(layerWebcrypto),

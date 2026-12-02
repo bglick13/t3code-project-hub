@@ -617,6 +617,19 @@ export class RelayUserNotAllowedError extends Schema.TaggedError<RelayUserNotAll
   }
 }
 
+export class RelayAdmissionUnavailableError extends Schema.TaggedError<RelayAdmissionUnavailableError>()(
+  "RelayAdmissionUnavailableError",
+  {
+    code: Schema.Literal("admission_unavailable"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 503 },
+) {
+  override get message(): string {
+    return "Relay could not verify account access right now";
+  }
+}
+
 export class RelayEnvironmentLinkProofExpiredError extends Schema.TaggedError<RelayEnvironmentLinkProofExpiredError>()(
   "RelayEnvironmentLinkProofExpiredError",
   {
@@ -789,6 +802,7 @@ export class RelayInternalError extends Schema.TaggedError<RelayInternalError>()
 export const RelayProtectedError = Schema.Union([
   RelayAuthInvalidError,
   RelayUserNotAllowedError,
+  RelayAdmissionUnavailableError,
   RelayEnvironmentLinkProofExpiredError,
   RelayEnvironmentLinkProofInvalidError,
   RelayEnvironmentConnectNotAuthorizedError,
@@ -826,6 +840,7 @@ const RelayEnvironmentConnectErrors = [
 const RelayAgentActivityPublishErrors = [
   RelayAuthInvalidError,
   RelayUserNotAllowedError,
+  RelayAdmissionUnavailableError,
   RelayAgentActivityPublishProofExpiredError,
   RelayAgentActivityPublishProofInvalidError,
   RelayInternalError,
@@ -860,7 +875,7 @@ export class RelayClientAuth extends HttpApiMiddleware.Service<
   RelayClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayClientAuth", {
-  error: [RelayAuthInvalidError, RelayUserNotAllowedError],
+  error: [RelayAuthInvalidError, RelayUserNotAllowedError, RelayAdmissionUnavailableError],
   security: { clientBearer: RelayClientBearerAuthorization },
 }) {}
 
@@ -890,7 +905,7 @@ export class RelayDpopClientAuth extends HttpApiMiddleware.Service<
   RelayDpopClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayDpopClientAuth", {
-  error: [RelayAuthInvalidError, RelayUserNotAllowedError],
+  error: [RelayAuthInvalidError, RelayUserNotAllowedError, RelayAdmissionUnavailableError],
   security: { relayDpop: RelayDpopAuthorization },
 }) {}
 
@@ -1343,7 +1358,11 @@ export const RelayExchangeDpopAccessTokenEndpoint = HttpApiEndpoint.post(
     headers: RelayDpopProofRequestHeaders,
     payload: RelayDpopAccessTokenRequest,
     success: RelayDpopAccessTokenResponse,
-    error: [...RelayAuthAndInternalErrors, RelayUserNotAllowedError],
+    error: [
+      ...RelayAuthAndInternalErrors,
+      RelayUserNotAllowedError,
+      RelayAdmissionUnavailableError,
+    ],
   },
 )
   .annotate(OpenApi.Summary, "Exchange a Clerk token for a DPoP access token")
@@ -1410,7 +1429,11 @@ const RelayServerGroup = HttpApiGroup.make("server")
         }),
         payload: RelayManagedEndpointRecoveryRegistrationRequest,
         success: RelayManagedEndpointRecoveryRegistrationResponse,
-        error: [...RelayAuthAndInternalErrors, RelayUserNotAllowedError],
+        error: [
+          ...RelayAuthAndInternalErrors,
+          RelayUserNotAllowedError,
+          RelayAdmissionUnavailableError,
+        ],
       },
     ).annotate(OpenApi.Summary, "Register managed tunnel recovery without provisioning"),
     HttpApiEndpoint.post("recoverManagedEndpoint", "/v1/environments/:environmentId/tunnel", {
@@ -1419,7 +1442,11 @@ const RelayServerGroup = HttpApiGroup.make("server")
       }),
       payload: RelayManagedEndpointRecoveryRequest,
       success: RelayManagedEndpointRecoveryResponse,
-      error: [...RelayAuthAndInternalErrors, RelayUserNotAllowedError],
+      error: [
+        ...RelayAuthAndInternalErrors,
+        RelayUserNotAllowedError,
+        RelayAdmissionUnavailableError,
+      ],
     }).annotate(OpenApi.Summary, "Recover an environment's managed tunnel"),
     HttpApiEndpoint.post(
       "publishAgentActivity",

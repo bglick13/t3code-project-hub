@@ -52,6 +52,7 @@ import {
   RelayManagedEndpointRecoveryProofPayload,
   type RelayDpopAccessTokenScope,
   RelayInternalError,
+  RelayAdmissionUnavailableError,
   RelayUserNotAllowedError,
 } from "@t3tools/contracts/relay";
 import {
@@ -100,15 +101,27 @@ const appendRelayCredentialResponseHeaders = HttpEffect.appendPreResponseHandler
     ),
 );
 
+const appendRetryAfterSeconds = (seconds: number) =>
+  HttpEffect.appendPreResponseHandler((_request, response) =>
+    Effect.succeed(HttpServerResponse.setHeader(response, "retry-after", String(seconds))),
+  );
+
+const isRelayAdmissionUnavailableError = Schema.is(RelayAdmissionUnavailableError);
+const isAgentActivityPublishAdmissionUnavailable = Schema.is(
+  AgentActivityPublisher.AgentActivityPublishAdmissionUnavailable,
+);
+
+const appendAdmissionUnavailableRetryAfter = (error: unknown) =>
+  isRelayAdmissionUnavailableError(error) || isAgentActivityPublishAdmissionUnavailable(error)
+    ? appendRetryAfterSeconds(UserAdmission.UNAVAILABLE_CACHE_TTL_SECONDS)
+    : Effect.void;
+
 // T3 Code hosts never retry sooner than Retry-After, so during a Cloudflare
 // rate limit they wait out the pause instead of retrying into it.
 const appendCloudflareRetryAfter = (error: unknown) => {
   const retryAfterMillis = ManagedEndpointProvider.cloudflareRetryAfterMillis(error);
   if (retryAfterMillis === undefined) return Effect.void;
-  const seconds = String(Math.max(1, Math.ceil(retryAfterMillis / 1000)));
-  return HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, "retry-after", seconds)),
-  );
+  return appendRetryAfterSeconds(Math.max(1, Math.ceil(retryAfterMillis / 1000)));
 };
 
 const appendRelayDpopChallengeHeader = HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -342,7 +355,9 @@ export const layerClientAuth = Layer.effect(
           "relay.auth.subject": verified.sub,
         });
         if (!ownResourceCleanupEndpoints.has(endpoint.identifier)) {
-          yield* requireAllowedRelayUser(userAdmission, verified.sub);
+          yield* requireAllowedRelayUser(userAdmission, verified.sub).pipe(
+            Effect.tapError(appendAdmissionUnavailableRetryAfter),
+          );
         }
 
         return yield* httpEffect.pipe(
@@ -412,7 +427,9 @@ export const layerDpopClientAuth = Layer.effect(
           "relay.auth.subject": verified.sub,
         });
         // Tokens issued before admission changed stay valid for their TTL otherwise.
-        yield* requireAllowedRelayUser(userAdmission, verified.sub);
+        yield* requireAllowedRelayUser(userAdmission, verified.sub).pipe(
+          Effect.tapError(appendAdmissionUnavailableRetryAfter),
+        );
         return yield* httpEffect.pipe(
           withSpanAttributes({ "user.id": verified.sub }),
           Effect.provideService(RelayClientPrincipal, {
@@ -648,6 +665,7 @@ export const registerEnvironmentTunnelRecovery = Effect.fn(
   const links = yield* EnvironmentLinks.EnvironmentLinks;
   const allocations = yield* ManagedEndpointAllocations.ManagedEndpointAllocations;
   const managedEndpointProvider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+  const userAdmission = yield* UserAdmission.UserAdmission;
   const link = yield* links.getForUser({
     userId: input.userId,
     environmentId: input.environmentId,
@@ -659,6 +677,8 @@ export const registerEnvironmentTunnelRecovery = Effect.fn(
   ) {
     return yield* new HttpApiError.Unauthorized({});
   }
+  // Check admission only after verifying link ownership so arbitrary cloudUserIds cannot trigger Clerk lookups.
+  yield* requireAllowedRelayUser(userAdmission, input.userId);
   const status = yield* managedEndpointProvider.reconcileOrigin({
     userId: input.userId,
     environmentId: input.environmentId,
@@ -686,6 +706,7 @@ export const recoverEnvironmentTunnelRecord = Effect.fn(
   const links = yield* EnvironmentLinks.EnvironmentLinks;
   const allocations = yield* ManagedEndpointAllocations.ManagedEndpointAllocations;
   const managedEndpointProvider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+  const userAdmission = yield* UserAdmission.UserAdmission;
   const link = yield* links.getForUser({
     userId: input.userId,
     environmentId: input.environmentId,
@@ -697,6 +718,8 @@ export const recoverEnvironmentTunnelRecord = Effect.fn(
   ) {
     return yield* new HttpApiError.Unauthorized({});
   }
+  // Check admission only after verifying link ownership so arbitrary cloudUserIds cannot trigger Clerk lookups.
+  yield* requireAllowedRelayUser(userAdmission, input.userId);
 
   const recovered = yield* managedEndpointProvider.provision({
     userId: input.userId,
@@ -996,14 +1019,15 @@ export const layerClientApi = HttpApiBuilder.group(
         Effect.fn("relay.api.client.releaseEnvironmentTunnel")(function* (args) {
           const { params } = args;
           const { userId } = yield* RelayClientPrincipal;
-          const allowed = yield* userAdmission.isAllowed(userId);
+          const admission = yield* userAdmission.check(userId);
           // False means concurrent provisioning retained the tunnel; the caller must keep its runtime config.
           const released = yield* managedEndpointProvider
             .release({
               userId,
               environmentId: params.environmentId,
               // A removed user can't provision again, so record the release and make repeats free.
-              ...(allowed ? {} : { markReleased: true }),
+              // Keep release unmarked if Clerk is temporarily unavailable so cleanup stays safe.
+              ...(admission === "denied" ? { markReleased: true } : {}),
             })
             .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")));
           return { ok: released };
@@ -1088,7 +1112,9 @@ export const layerTokenApi = HttpApiBuilder.group(
         if (!verified.sub || !hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)) {
           return yield* relayAuthInvalidError("invalid_bearer");
         }
-        yield* requireAllowedRelayUser(userAdmission, verified.sub);
+        yield* requireAllowedRelayUser(userAdmission, verified.sub).pipe(
+          Effect.tapError(appendAdmissionUnavailableRetryAfter),
+        );
         const proofKeyThumbprint = yield* requireDpopProof().pipe(
           Effect.provideService(DpopProofs.DpopProofReplay, dpopProofs),
         );
@@ -1262,9 +1288,12 @@ export const layerServerApi = HttpApiBuilder.group(
             state: payload.state,
           });
         },
+        Effect.tapError(appendAdmissionUnavailableRetryAfter),
         mapErrorTags({
           AgentActivityPublishUserNotAllowed: (_error, traceId) =>
             new RelayUserNotAllowedError({ code: "user_not_allowed", traceId }),
+          AgentActivityPublishAdmissionUnavailable: (_error, traceId) =>
+            new RelayAdmissionUnavailableError({ code: "admission_unavailable", traceId }),
           EnvironmentPublishSignatureExpired: (_error, traceId) =>
             new RelayAgentActivityPublishProofExpiredError({
               code: "agent_activity_publish_proof_expired",
@@ -1389,7 +1418,6 @@ export const layerServerApi = HttpApiBuilder.group(
               tunnelId: payload.tunnelId,
               origin: payload.origin,
             });
-            yield* requireAllowedRelayUser(userAdmission, payload.cloudUserId);
             yield* appendRelayCredentialResponseHeaders;
             return yield* registerEnvironmentTunnelRecovery({
               userId: payload.cloudUserId,
@@ -1397,9 +1425,10 @@ export const layerServerApi = HttpApiBuilder.group(
               environmentPublicKey: principal.environmentPublicKey,
               tunnelId: payload.tunnelId,
               origin: payload.origin,
-            });
+            }).pipe(Effect.provideService(UserAdmission.UserAdmission, userAdmission));
           },
           Effect.tapError(appendCloudflareRetryAfter),
+          Effect.tapError(appendAdmissionUnavailableRetryAfter),
           Effect.catchTags({
             ManagedEndpointOriginNotAllowed: () => Effect.fail(new HttpApiError.Unauthorized({})),
             ManagedEndpointProvisioningNotConfigured: () =>
@@ -1427,16 +1456,16 @@ export const layerServerApi = HttpApiBuilder.group(
               environmentPublicKey: principal.environmentPublicKey,
               origin: payload.origin,
             });
-            yield* requireAllowedRelayUser(userAdmission, payload.cloudUserId);
             yield* appendRelayCredentialResponseHeaders;
             return yield* recoverEnvironmentTunnelRecord({
               userId: payload.cloudUserId,
               environmentId: params.environmentId,
               environmentPublicKey: principal.environmentPublicKey,
               origin: payload.origin,
-            });
+            }).pipe(Effect.provideService(UserAdmission.UserAdmission, userAdmission));
           },
           Effect.tapError(appendCloudflareRetryAfter),
+          Effect.tapError(appendAdmissionUnavailableRetryAfter),
           Effect.catchTags({
             ManagedEndpointOriginNotAllowed: () => Effect.fail(new HttpApiError.Unauthorized({})),
             ManagedEndpointProvisioningNotConfigured: () =>
@@ -1835,13 +1864,24 @@ const requireDpopProof = Effect.fn("relay.api.require_dpop_proof")(function* (op
   });
 });
 
-/** Runs before any tunnel, push, or database work, keyed on the Clerk user who owns it. */
+/** Runs before any tunnel, push, or database work (after link ownership checks), keyed on the Clerk user who owns it. */
 const requireAllowedRelayUser = Effect.fnUntraced(function* (
   userAdmission: UserAdmission.UserAdmission["Service"],
   userId: string,
 ) {
-  if (yield* userAdmission.isAllowed(userId)) return;
+  const decision = yield* userAdmission.check(userId);
+  if (decision === "allowed") return;
   const traceId = yield* currentTraceId;
+  if (decision === "unavailable") {
+    yield* Effect.annotateCurrentSpan({
+      "relay.trace_id": traceId,
+      "relay.error.outbound_tag": "RelayAdmissionUnavailableError",
+    });
+    return yield* new RelayAdmissionUnavailableError({
+      code: "admission_unavailable",
+      traceId,
+    });
+  }
   yield* Effect.annotateCurrentSpan({
     "relay.trace_id": traceId,
     "relay.error.outbound_tag": "RelayUserNotAllowedError",

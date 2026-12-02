@@ -121,9 +121,13 @@ jobs:
             exit 1
           fi
           # Fail closed unless at least one valid admission control is configured.
+          # List splitting and ASCII validation match infra/relay/src/Config.ts exactly:
+          # split strictly on ASCII comma/whitespace ([ \t\r\n,]+), validate ASCII-only before
+          # lowercasing, and reject any non-empty malformed token.
           has_admission_control=false
 
           trim_ascii() {
+            local LC_ALL=C
             local value="$1"
             value="${value#"${value%%[!$' \t\r\n']*}"}"
             value="${value%"${value##*[!$' \t\r\n']}"}"
@@ -131,12 +135,18 @@ jobs:
           }
 
           clerk_approval_val="$(trim_ascii "$RELAY_CLERK_APPROVAL_ENABLED")"
-          clerk_approval_lower="${clerk_approval_val,,}"
-          if [[ "$clerk_approval_lower" == "true" ]]; then
-            has_admission_control=true
-          elif [[ -n "$clerk_approval_lower" && "$clerk_approval_lower" != "false" ]]; then
-            echo "::error::RELAY_CLERK_APPROVAL_ENABLED must be 'true', 'false', or unset (got: $RELAY_CLERK_APPROVAL_ENABLED)."
-            exit 1
+          if [[ -n "$clerk_approval_val" ]]; then
+            if ! LC_ALL=C grep -Eq '^[A-Za-z]+$' <<<"$clerk_approval_val"; then
+              echo "::error::RELAY_CLERK_APPROVAL_ENABLED must be 'true', 'false', or unset (got: $RELAY_CLERK_APPROVAL_ENABLED)."
+              exit 1
+            fi
+            clerk_approval_lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$clerk_approval_val")"
+            if [[ "$clerk_approval_lower" == "true" ]]; then
+              has_admission_control=true
+            elif [[ "$clerk_approval_lower" != "false" ]]; then
+              echo "::error::RELAY_CLERK_APPROVAL_ENABLED must be 'true', 'false', or unset (got: $RELAY_CLERK_APPROVAL_ENABLED)."
+              exit 1
+            fi
           fi
 
           allowed_ids_val="$(trim_ascii "$RELAY_ALLOWED_USER_IDS")"
@@ -145,11 +155,11 @@ jobs:
             while IFS= read -r token; do
               [[ -z "$token" ]] && continue
               if ! LC_ALL=C grep -Eq '^user_[A-Za-z0-9]+$' <<<"$token"; then
-                echo "::error::RELAY_ALLOWED_USER_IDS contains an invalid Clerk user id ($token). Expected user_… ids separated by commas or whitespace."
+                echo "::error::RELAY_ALLOWED_USER_IDS contains an invalid Clerk user id ($token). Expected user_… ids separated by ASCII commas or whitespace."
                 exit 1
               fi
               id_count=$((id_count + 1))
-            done < <(LC_ALL=C tr ', \t\r\n' '\n' <<<"$allowed_ids_val")
+            done < <(LC_ALL=C tr -s ', \t\r\n' '\n' <<<"$allowed_ids_val")
             if (( id_count == 0 )); then
               echo "::error::RELAY_ALLOWED_USER_IDS is set but names no valid Clerk user ids (user_…)."
               exit 1
@@ -162,13 +172,17 @@ jobs:
             domain_count=0
             while IFS= read -r token; do
               [[ -z "$token" ]] && continue
-              domain_lower="${token,,}"
+              if ! LC_ALL=C grep -Eq '^[A-Za-z0-9.-]+$' <<<"$token"; then
+                echo "::error::RELAY_ALLOWED_EMAIL_DOMAINS contains an invalid domain ($token). Use ASCII comma- or whitespace-separated ASCII domains without wildcards or leading dots (e.g. pangram.com)."
+                exit 1
+              fi
+              domain_lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$token")"
               if (( ${#domain_lower} > 253 )) || ! LC_ALL=C grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$' <<<"$domain_lower"; then
-                echo "::error::RELAY_ALLOWED_EMAIL_DOMAINS contains an invalid domain ($token). Use comma- or whitespace-separated ASCII domains without wildcards or leading dots (e.g. pangram.com)."
+                echo "::error::RELAY_ALLOWED_EMAIL_DOMAINS contains an invalid domain ($token). Use ASCII comma- or whitespace-separated ASCII domains without wildcards or leading dots (e.g. pangram.com)."
                 exit 1
               fi
               domain_count=$((domain_count + 1))
-            done < <(LC_ALL=C tr ', \t\r\n' '\n' <<<"$allowed_domains_val")
+            done < <(LC_ALL=C tr -s ', \t\r\n' '\n' <<<"$allowed_domains_val")
             if (( domain_count == 0 )); then
               echo "::error::RELAY_ALLOWED_EMAIL_DOMAINS is set but names no valid domains."
               exit 1

@@ -41,6 +41,9 @@ export const legacyTunnelGraceMinutesConfig = Config.option(
 );
 
 const ASCII_BLANK = /^[ \t\r\n]*$/u;
+const ASCII_LIST_SEPARATOR = /[ \t\r\n,]+/u;
+const ASCII_ALPHA = /^[A-Za-z]+$/u;
+const ASCII_EMAIL_DOMAIN_CHARS = /^[A-Za-z0-9.-]+$/u;
 const CLERK_USER_ID = /^user_[A-Za-z0-9]+$/u;
 const EMAIL_DOMAIN =
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$/u;
@@ -48,18 +51,26 @@ const EMAIL_DOMAIN =
 export const isClerkUserId = (value: string): boolean => CLERK_USER_ID.test(value);
 
 export const normalizeEmailDomain = (value: string): string | undefined => {
+  if (value.length > 253 || !ASCII_EMAIL_DOMAIN_CHARS.test(value)) return undefined;
   const normalized = value.toLowerCase();
-  return normalized.length <= 253 && EMAIL_DOMAIN.test(normalized) ? normalized : undefined;
+  return EMAIL_DOMAIN.test(normalized) ? normalized : undefined;
 };
 
 /**
- * Clerk user ids split on commas and whitespace. Only an empty or ASCII-blank value is unset;
- * anything else keeps just the well-formed ids, so a value like a lone NBSP admits no one.
+ * Clerk user ids split strictly on ASCII commas and ASCII whitespace (` `, `\t`, `\r`, `\n`).
+ * Only an empty or ASCII-blank value is unset; any non-ASCII separator or malformed token fails
+ * closed to an empty set, matching the deploy preflight.
  */
-export const parseAllowedUserIds = (value: string): ReadonlySet<string> | undefined =>
-  ASCII_BLANK.test(value)
-    ? undefined
-    : new Set(value.split(/[\s,]+/u).filter((id) => CLERK_USER_ID.test(id)));
+export const parseAllowedUserIds = (value: string): ReadonlySet<string> | undefined => {
+  if (ASCII_BLANK.test(value)) return undefined;
+  const ids = new Set<string>();
+  for (const token of value.split(ASCII_LIST_SEPARATOR)) {
+    if (token.length === 0) continue;
+    if (!CLERK_USER_ID.test(token)) return new Set();
+    ids.add(token);
+  }
+  return ids;
+};
 
 export const allowedUserIdsConfig = Config.String("RELAY_ALLOWED_USER_IDS").pipe(
   Config.withDefault(""),
@@ -71,11 +82,11 @@ const decodeClerkApprovalEnabled = Schema.decodeUnknownEffect(ClerkApprovalEnabl
 
 export const clerkApprovalEnabledConfig = Config.String("RELAY_CLERK_APPROVAL_ENABLED").pipe(
   Config.withDefault(""),
-  Config.map((value) =>
-    ASCII_BLANK.test(value)
-      ? "false"
-      : value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, "").toLowerCase(),
-  ),
+  Config.map((value) => {
+    if (ASCII_BLANK.test(value)) return "false";
+    const trimmed = value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, "");
+    return ASCII_ALPHA.test(trimmed) ? trimmed.toLowerCase() : trimmed;
+  }),
   Config.mapEffect((value) =>
     decodeClerkApprovalEnabled(value).pipe(
       Effect.map((parsed) => parsed === "true"),
@@ -85,15 +96,19 @@ export const clerkApprovalEnabledConfig = Config.String("RELAY_CLERK_APPROVAL_EN
 );
 
 /**
- * Email domains split on commas and whitespace. Only an empty or ASCII-blank value is unset;
- * anything else keeps just normalized lowercase ASCII hostnames, so a malformed list fails closed.
+ * Email domains split strictly on ASCII commas and ASCII whitespace (` `, `\t`, `\r`, `\n`).
+ * Only an empty or ASCII-blank value is unset; tokens must be ASCII-only before lowercasing and
+ * any non-ASCII separator or malformed token fails closed to an empty set, matching the deploy
+ * preflight.
  */
 export const parseAllowedEmailDomains = (value: string): ReadonlySet<string> | undefined => {
   if (ASCII_BLANK.test(value)) return undefined;
   const domains = new Set<string>();
-  for (const token of value.split(/[\s,]+/u)) {
+  for (const token of value.split(ASCII_LIST_SEPARATOR)) {
+    if (token.length === 0) continue;
     const domain = normalizeEmailDomain(token);
-    if (domain !== undefined) domains.add(domain);
+    if (domain === undefined) return new Set();
+    domains.add(domain);
   }
   return domains;
 };

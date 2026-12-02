@@ -65,8 +65,9 @@ const makeAdmissionLayer = (
   handler: (
     request: HttpClientRequest.HttpClientRequest,
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError>,
+  cache?: UserAdmission.UserAdmissionDecisionCache,
 ) =>
-  UserAdmission.layer.pipe(
+  (cache ? UserAdmission.layerWithCache(cache) : UserAdmission.layer).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(RelayConfiguration.RelayConfiguration, { ...baseSettings, ...overrides }),
@@ -82,17 +83,20 @@ describe("UserAdmission", () => {
   it.effect("admits every user without calling Clerk when no admission controls are set", () =>
     Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
-      expect(yield* admission.isAllowed("user_anyone")).toBe(true);
-      expect(yield* admission.isAllowed("not-even-clerk-id")).toBe(true);
-      const allowed = yield* admission.filterAllowedUserIds(["user_a", "user_b"]);
-      expect([...allowed]).toEqual(["user_a", "user_b"]);
+      expect(yield* admission.check("user_anyone")).toBe("allowed");
+      expect(yield* admission.check("not-even-clerk-id")).toBe("allowed");
+      const decisions = yield* admission.checkMany(["user_a", "user_b"]);
+      expect([...decisions.entries()]).toEqual([
+        ["user_a", "allowed"],
+        ["user_b", "allowed"],
+      ]);
     }).pipe(Effect.provide(makeAdmissionLayer({}, failOnFetch))),
   );
 
   it.effect("admits statically listed users immediately without calling Clerk", () =>
     Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
-      expect(yield* admission.isAllowed("user_static1")).toBe(true);
+      expect(yield* admission.check("user_static1")).toBe("allowed");
     }).pipe(
       Effect.provide(
         makeAdmissionLayer(
@@ -110,7 +114,7 @@ describe("UserAdmission", () => {
   it.effect("denies unlisted users without calling Clerk when only static controls are set", () =>
     Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
-      expect(yield* admission.isAllowed("user_stranger")).toBe(false);
+      expect(yield* admission.check("user_stranger")).toBe("denied");
     }).pipe(
       Effect.provide(
         makeAdmissionLayer({ allowedUserIds: new Set(["user_allowed"]) }, failOnFetch),
@@ -121,7 +125,7 @@ describe("UserAdmission", () => {
   it.effect("fails closed with zero Clerk calls for empty domain allowlist", () =>
     Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
-      expect(yield* admission.isAllowed("user_anyone")).toBe(false);
+      expect(yield* admission.check("user_anyone")).toBe("denied");
     }).pipe(Effect.provide(makeAdmissionLayer({ allowedEmailDomains: new Set() }, failOnFetch))),
   );
 
@@ -129,7 +133,7 @@ describe("UserAdmission", () => {
     Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
       for (const badId of ["", "../admin", "user_a/b", "user_a?foo=1", "not_a_user", "user_"]) {
-        expect(yield* admission.isAllowed(badId)).toBe(false);
+        expect(yield* admission.check(badId)).toBe("denied");
       }
     }).pipe(
       Effect.provide(
@@ -157,13 +161,13 @@ describe("UserAdmission", () => {
       ]);
       return Effect.gen(function* () {
         const admission = yield* UserAdmission.UserAdmission;
-        expect(yield* admission.isAllowed("user_pub")).toBe(true);
-        expect(yield* admission.isAllowed("user_priv")).toBe(true);
-        expect(yield* admission.isAllowed("user_false")).toBe(false);
-        expect(yield* admission.isAllowed("user_str")).toBe(false);
-        expect(yield* admission.isAllowed("user_num")).toBe(false);
-        expect(yield* admission.isAllowed("user_unsafe")).toBe(false);
-        expect(yield* admission.isAllowed("user_empty")).toBe(false);
+        expect(yield* admission.check("user_pub")).toBe("allowed");
+        expect(yield* admission.check("user_priv")).toBe("allowed");
+        expect(yield* admission.check("user_false")).toBe("denied");
+        expect(yield* admission.check("user_str")).toBe("denied");
+        expect(yield* admission.check("user_num")).toBe("denied");
+        expect(yield* admission.check("user_unsafe")).toBe("denied");
+        expect(yield* admission.check("user_empty")).toBe("denied");
         expect(requests[0]).toEqual({
           url: "https://api.clerk.com/v1/users/user_pub",
           authorization: "Bearer sk_test_secret",
@@ -186,7 +190,7 @@ describe("UserAdmission", () => {
   it.effect("ignores metadata approval when clerkApprovalEnabled is false", () =>
     Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
-      expect(yield* admission.isAllowed("user_metaOnly")).toBe(false);
+      expect(yield* admission.check("user_metaOnly")).toBe("denied");
     }).pipe(
       Effect.provide(
         makeAdmissionLayer(
@@ -275,12 +279,12 @@ describe("UserAdmission", () => {
       ]);
       return Effect.gen(function* () {
         const admission = yield* UserAdmission.UserAdmission;
-        expect(yield* admission.isAllowed("user_verified")).toBe(true);
-        expect(yield* admission.isAllowed("user_unverified")).toBe(false);
-        expect(yield* admission.isAllowed("user_nullVerif")).toBe(false);
-        expect(yield* admission.isAllowed("user_transferable")).toBe(false);
-        expect(yield* admission.isAllowed("user_subdomain")).toBe(false);
-        expect(yield* admission.isAllowed("user_lookalike")).toBe(false);
+        expect(yield* admission.check("user_verified")).toBe("allowed");
+        expect(yield* admission.check("user_unverified")).toBe("denied");
+        expect(yield* admission.check("user_nullVerif")).toBe("denied");
+        expect(yield* admission.check("user_transferable")).toBe("denied");
+        expect(yield* admission.check("user_subdomain")).toBe("denied");
+        expect(yield* admission.check("user_lookalike")).toBe("denied");
       }).pipe(
         Effect.provide(
           makeAdmissionLayer({ allowedEmailDomains: new Set(["pangram.com"]) }, (request) => {
@@ -335,9 +339,9 @@ describe("UserAdmission", () => {
       ]);
       return Effect.gen(function* () {
         const admission = yield* UserAdmission.UserAdmission;
-        expect(yield* admission.isAllowed("user_banned")).toBe(false);
-        expect(yield* admission.isAllowed("user_locked")).toBe(false);
-        expect(yield* admission.isAllowed("user_deprov")).toBe(false);
+        expect(yield* admission.check("user_banned")).toBe("denied");
+        expect(yield* admission.check("user_locked")).toBe("denied");
+        expect(yield* admission.check("user_deprov")).toBe("denied");
       }).pipe(
         Effect.provide(
           makeAdmissionLayer(
@@ -354,25 +358,34 @@ describe("UserAdmission", () => {
   );
 
   it.effect(
-    "fails closed on Clerk 500, 404, transport error, invalid JSON, malformed schema, and ID mismatch",
+    "distinguishes Clerk 404 confirmed denial from transient Clerk 429, 5xx, transport, and malformed errors",
     () =>
       Effect.gen(function* () {
         const admission = yield* UserAdmission.UserAdmission;
-        expect(yield* admission.isAllowed("user_http500")).toBe(false);
-        expect(yield* admission.isAllowed("user_http404")).toBe(false);
-        expect(yield* admission.isAllowed("user_transport")).toBe(false);
-        expect(yield* admission.isAllowed("user_badjson")).toBe(false);
-        expect(yield* admission.isAllowed("user_badschema")).toBe(false);
-        expect(yield* admission.isAllowed("user_mismatch")).toBe(false);
+        expect(yield* admission.check("user_http404")).toBe("denied");
+        expect(yield* admission.check("user_http429")).toBe("unavailable");
+        expect(yield* admission.check("user_http500")).toBe("unavailable");
+        expect(yield* admission.check("user_http503")).toBe("unavailable");
+        expect(yield* admission.check("user_http401")).toBe("unavailable");
+        expect(yield* admission.check("user_transport")).toBe("unavailable");
+        expect(yield* admission.check("user_badjson")).toBe("unavailable");
+        expect(yield* admission.check("user_badschema")).toBe("unavailable");
+        expect(yield* admission.check("user_mismatch")).toBe("unavailable");
       }).pipe(
         Effect.provide(
           makeAdmissionLayer({ clerkApprovalEnabled: true }, (request) => {
             const userId = request.url.split("/").at(-1) ?? "";
             switch (userId) {
-              case "user_http500":
-                return Effect.succeed(jsonResponse(request, { error: "boom" }, 500));
               case "user_http404":
                 return Effect.succeed(jsonResponse(request, { error: "not_found" }, 404));
+              case "user_http429":
+                return Effect.succeed(jsonResponse(request, { error: "rate_limited" }, 429));
+              case "user_http500":
+                return Effect.succeed(jsonResponse(request, { error: "boom" }, 500));
+              case "user_http503":
+                return Effect.succeed(jsonResponse(request, { error: "unavailable" }, 503));
+              case "user_http401":
+                return Effect.succeed(jsonResponse(request, { error: "unauthorized" }, 401));
               case "user_transport":
                 return Effect.fail(
                   new HttpClientError.HttpClientError({
@@ -406,63 +419,167 @@ describe("UserAdmission", () => {
       ),
   );
 
-  it.effect("fails closed when a Clerk lookup times out", () =>
+  it.effect("returns unavailable when a Clerk lookup times out", () =>
     Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
-      const fiber = yield* Effect.forkChild(admission.isAllowed("user_slow"));
+      const fiber = yield* Effect.forkChild(admission.check("user_slow"));
       yield* TestClock.adjust("5 seconds");
-      expect(yield* Fiber.join(fiber)).toBe(false);
+      expect(yield* Fiber.join(fiber)).toBe("unavailable");
     }).pipe(Effect.provide(makeAdmissionLayer({ clerkApprovalEnabled: true }, () => Effect.never))),
   );
 
-  it.effect("caches positive results for 60s, negative results for 15s, and errors for 5s", () => {
+  it.effect(
+    "caches allowed decisions for 60s, denied decisions for 15s, and unavailable decisions for 5s",
+    () => {
+      let calls = 0;
+      let mode: "approved" | "denied" | "error" = "approved";
+      return Effect.gen(function* () {
+        const admission = yield* UserAdmission.UserAdmission;
+
+        // Positive cache: stays cached until 60s expires, then picks up revocation.
+        expect(yield* admission.check("user_ttl")).toBe("allowed");
+        expect(calls).toBe(1);
+        mode = "denied";
+        yield* TestClock.adjust("59 seconds");
+        expect(yield* admission.check("user_ttl")).toBe("allowed");
+        expect(calls).toBe(1);
+        yield* TestClock.adjust("2 seconds");
+        expect(yield* admission.check("user_ttl")).toBe("denied");
+        expect(calls).toBe(2);
+
+        // Negative cache: stays cached for 15s, then picks up transient error.
+        mode = "error";
+        yield* TestClock.adjust("14 seconds");
+        expect(yield* admission.check("user_ttl")).toBe("denied");
+        expect(calls).toBe(2);
+        yield* TestClock.adjust("2 seconds");
+        expect(yield* admission.check("user_ttl")).toBe("unavailable");
+        expect(calls).toBe(3);
+
+        // Unavailable cache: short 5s window so transient Clerk blips recover quickly.
+        mode = "approved";
+        yield* TestClock.adjust("4 seconds");
+        expect(yield* admission.check("user_ttl")).toBe("unavailable");
+        expect(calls).toBe(3);
+        yield* TestClock.adjust("2 seconds");
+        expect(yield* admission.check("user_ttl")).toBe("allowed");
+        expect(calls).toBe(4);
+      }).pipe(
+        Effect.provide(
+          makeAdmissionLayer({ clerkApprovalEnabled: true }, (request) => {
+            calls += 1;
+            if (mode === "error") {
+              return Effect.succeed(jsonResponse(request, { error: "unavailable" }, 503));
+            }
+            return Effect.succeed(
+              jsonResponse(
+                request,
+                clerkUserJson({
+                  id: "user_ttl",
+                  public_metadata: { relayApproved: mode === "approved" },
+                }),
+              ),
+            );
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "does not strand Request B when Request A cancels while its Clerk lookup is in flight",
+    () =>
+      Effect.gen(function* () {
+        const sharedCache = UserAdmission.makeDecisionCache();
+        const requestAStarted = yield* Deferred.make<void>();
+        const requestBGate = yield* Deferred.make<void>();
+        let calls = 0;
+
+        const runRequest = (
+          handler: (
+            request: HttpClientRequest.HttpClientRequest,
+          ) => Effect.Effect<
+            HttpClientResponse.HttpClientResponse,
+            HttpClientError.HttpClientError
+          >,
+        ) =>
+          Effect.flatMap(UserAdmission.UserAdmission, (admission) =>
+            admission.check("user_concurrent"),
+          ).pipe(
+            Effect.provide(
+              makeAdmissionLayer({ clerkApprovalEnabled: true }, handler, sharedCache),
+            ),
+          );
+
+        const fiberA = yield* Effect.forkChild(
+          runRequest(() =>
+            Effect.gen(function* () {
+              calls += 1;
+              yield* Deferred.succeed(requestAStarted, undefined);
+              return yield* Effect.never;
+            }),
+          ),
+        );
+        yield* Deferred.await(requestAStarted);
+
+        const fiberB = yield* Effect.forkChild(
+          runRequest((request) =>
+            Effect.gen(function* () {
+              calls += 1;
+              yield* Deferred.await(requestBGate);
+              return jsonResponse(
+                request,
+                clerkUserJson({
+                  id: "user_concurrent",
+                  public_metadata: { relayApproved: true },
+                }),
+              );
+            }),
+          ),
+        );
+        yield* Effect.yieldNow;
+
+        // Cancel Request A mid-flight: Request B owns its own lookup and must complete cleanly.
+        yield* Fiber.interrupt(fiberA);
+        yield* Deferred.succeed(requestBGate, undefined);
+
+        expect(yield* Fiber.join(fiberB)).toBe("allowed");
+        expect(calls).toBe(2);
+
+        // Request C hits the completed decision stored in the isolate-scoped Map without calling Clerk.
+        expect(yield* runRequest(failOnFetch)).toBe("allowed");
+      }),
+  );
+
+  it.effect("evicts the least recently used entry when the decision cache reaches capacity", () => {
     let calls = 0;
-    let mode: "approved" | "denied" | "error" = "approved";
     return Effect.gen(function* () {
       const admission = yield* UserAdmission.UserAdmission;
+      for (let i = 0; i < UserAdmission.ADMISSION_CACHE_CAPACITY; i += 1) {
+        expect(yield* admission.check(`user_${i}`)).toBe("allowed");
+      }
+      expect(calls).toBe(UserAdmission.ADMISSION_CACHE_CAPACITY);
 
-      // Positive cache: stays cached until 60s expires, then picks up revocation.
-      expect(yield* admission.isAllowed("user_ttl")).toBe(true);
-      expect(calls).toBe(1);
-      mode = "denied";
-      yield* TestClock.adjust("59 seconds");
-      expect(yield* admission.isAllowed("user_ttl")).toBe(true);
-      expect(calls).toBe(1);
-      yield* TestClock.adjust("2 seconds");
-      expect(yield* admission.isAllowed("user_ttl")).toBe(false);
-      expect(calls).toBe(2);
+      // Touch user_0 so user_1 becomes the least recently used entry.
+      expect(yield* admission.check("user_0")).toBe("allowed");
+      expect(calls).toBe(UserAdmission.ADMISSION_CACHE_CAPACITY);
 
-      // Negative cache: stays cached for 15s, then picks up transient error.
-      mode = "error";
-      yield* TestClock.adjust("14 seconds");
-      expect(yield* admission.isAllowed("user_ttl")).toBe(false);
-      expect(calls).toBe(2);
-      yield* TestClock.adjust("2 seconds");
-      expect(yield* admission.isAllowed("user_ttl")).toBe(false);
-      expect(calls).toBe(3);
-
-      // Error cache: short 5s window so transient Clerk blips recover quickly.
-      mode = "approved";
-      yield* TestClock.adjust("4 seconds");
-      expect(yield* admission.isAllowed("user_ttl")).toBe(false);
-      expect(calls).toBe(3);
-      yield* TestClock.adjust("2 seconds");
-      expect(yield* admission.isAllowed("user_ttl")).toBe(true);
-      expect(calls).toBe(4);
+      // Inserting one more user evicts user_1, while user_0 remains cached.
+      expect(yield* admission.check("user_overflow")).toBe("allowed");
+      expect(calls).toBe(UserAdmission.ADMISSION_CACHE_CAPACITY + 1);
+      expect(yield* admission.check("user_0")).toBe("allowed");
+      expect(calls).toBe(UserAdmission.ADMISSION_CACHE_CAPACITY + 1);
+      expect(yield* admission.check("user_1")).toBe("allowed");
+      expect(calls).toBe(UserAdmission.ADMISSION_CACHE_CAPACITY + 2);
     }).pipe(
       Effect.provide(
         makeAdmissionLayer({ clerkApprovalEnabled: true }, (request) => {
           calls += 1;
-          if (mode === "error") {
-            return Effect.succeed(jsonResponse(request, { error: "unavailable" }, 503));
-          }
+          const userId = request.url.split("/").at(-1) ?? "";
           return Effect.succeed(
             jsonResponse(
               request,
-              clerkUserJson({
-                id: "user_ttl",
-                public_metadata: { relayApproved: mode === "approved" },
-              }),
+              clerkUserJson({ id: userId, public_metadata: { relayApproved: true } }),
             ),
           );
         }),
@@ -470,90 +587,73 @@ describe("UserAdmission", () => {
     );
   });
 
-  it.effect("deduplicates concurrent in-flight Clerk lookups for the same user", () =>
-    Effect.gen(function* () {
-      const gate = yield* Deferred.make<void>();
-      let calls = 0;
-
-      const results = yield* Effect.gen(function* () {
+  it.effect(
+    "evaluates batches with deduplication across static, Clerk, unavailable, and invalid users",
+    () => {
+      const fetched: string[] = [];
+      return Effect.gen(function* () {
         const admission = yield* UserAdmission.UserAdmission;
-        const fibers = yield* Effect.forEach(Array.from({ length: 8 }), () =>
-          Effect.forkChild(admission.isAllowed("user_burst")),
-        );
-        yield* Effect.yieldNow;
-        expect(calls).toBe(1);
-        yield* Deferred.succeed(gate, undefined);
-        return yield* Effect.forEach(fibers, Fiber.join);
+        const decisions = yield* admission.checkMany([
+          "user_static",
+          "user_approved",
+          "user_approved",
+          "user_domain",
+          "user_denied",
+          "user_outage",
+          "../bad",
+        ]);
+        expect(decisions.get("user_static")).toBe("allowed");
+        expect(decisions.get("user_approved")).toBe("allowed");
+        expect(decisions.get("user_domain")).toBe("allowed");
+        expect(decisions.get("user_denied")).toBe("denied");
+        expect(decisions.get("user_outage")).toBe("unavailable");
+        expect(decisions.get("../bad")).toBe("denied");
+        expect(fetched.toSorted()).toEqual([
+          "user_approved",
+          "user_denied",
+          "user_domain",
+          "user_outage",
+        ]);
       }).pipe(
         Effect.provide(
-          makeAdmissionLayer({ clerkApprovalEnabled: true }, (request) =>
-            Effect.gen(function* () {
-              calls += 1;
-              yield* Deferred.await(gate);
-              return jsonResponse(
-                request,
-                clerkUserJson({ id: "user_burst", public_metadata: { relayApproved: true } }),
-              );
-            }),
+          makeAdmissionLayer(
+            {
+              allowedUserIds: new Set(["user_static"]),
+              clerkApprovalEnabled: true,
+              allowedEmailDomains: new Set(["pangram.com"]),
+            },
+            (request) => {
+              const userId = request.url.split("/").at(-1) ?? "";
+              fetched.push(userId);
+              if (userId === "user_approved") {
+                return Effect.succeed(
+                  jsonResponse(
+                    request,
+                    clerkUserJson({ id: userId, public_metadata: { relayApproved: true } }),
+                  ),
+                );
+              }
+              if (userId === "user_domain") {
+                return Effect.succeed(
+                  jsonResponse(
+                    request,
+                    clerkUserJson({
+                      id: userId,
+                      email_addresses: [
+                        { email_address: "team@pangram.com", verification: { status: "verified" } },
+                      ],
+                    }),
+                  ),
+                );
+              }
+              if (userId === "user_outage") {
+                return Effect.succeed(jsonResponse(request, { error: "unavailable" }, 503));
+              }
+              return Effect.succeed(jsonResponse(request, clerkUserJson({ id: userId })));
+            },
           ),
         ),
       );
-
-      expect(calls).toBe(1);
-      expect(results).toEqual(Array.from({ length: 8 }, () => true));
-    }),
+    },
   );
-
-  it.effect("filters batches with deduplication across static, Clerk, and invalid users", () => {
-    const fetched: string[] = [];
-    return Effect.gen(function* () {
-      const admission = yield* UserAdmission.UserAdmission;
-      const allowed = yield* admission.filterAllowedUserIds([
-        "user_static",
-        "user_approved",
-        "user_approved",
-        "user_domain",
-        "user_denied",
-        "../bad",
-      ]);
-      expect([...allowed].toSorted()).toEqual(["user_approved", "user_domain", "user_static"]);
-      expect(fetched.toSorted()).toEqual(["user_approved", "user_denied", "user_domain"]);
-    }).pipe(
-      Effect.provide(
-        makeAdmissionLayer(
-          {
-            allowedUserIds: new Set(["user_static"]),
-            clerkApprovalEnabled: true,
-            allowedEmailDomains: new Set(["pangram.com"]),
-          },
-          (request) => {
-            const userId = request.url.split("/").at(-1) ?? "";
-            fetched.push(userId);
-            if (userId === "user_approved") {
-              return Effect.succeed(
-                jsonResponse(
-                  request,
-                  clerkUserJson({ id: userId, public_metadata: { relayApproved: true } }),
-                ),
-              );
-            }
-            if (userId === "user_domain") {
-              return Effect.succeed(
-                jsonResponse(
-                  request,
-                  clerkUserJson({
-                    id: userId,
-                    email_addresses: [
-                      { email_address: "team@pangram.com", verification: { status: "verified" } },
-                    ],
-                  }),
-                ),
-              );
-            }
-            return Effect.succeed(jsonResponse(request, clerkUserJson({ id: userId })));
-          },
-        ),
-      ),
-    );
-  });
 });

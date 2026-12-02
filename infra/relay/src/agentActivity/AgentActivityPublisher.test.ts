@@ -25,8 +25,9 @@ import * as FcmDeliveries from "./FcmDeliveries.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 
 const unrestrictedAdmissionLayer = Layer.succeed(UserAdmission.UserAdmission, {
-  isAllowed: () => Effect.succeed(true),
-  filterAllowedUserIds: (userIds) => Effect.succeed(new Set(userIds)),
+  check: () => Effect.succeed("allowed"),
+  checkMany: (userIds) =>
+    Effect.succeed(new Map(userIds.map((userId) => [userId, "allowed" as const]))),
 });
 
 const layerPublisher = AgentActivityPublisher.layer.pipe(
@@ -328,6 +329,112 @@ describe("AgentActivityPublisher", () => {
         ),
       );
       const result = yield* admissionPublisher(upserts, listedUsers, clerkAdmissionLayer);
+      expect(result._tag).toBe("Success");
+      expect(upserts).toEqual(["upsert"]);
+      expect(listedUsers).toEqual(["user_allowed"]);
+    }),
+  );
+
+  it.effect(
+    "fails with AgentActivityPublishAdmissionUnavailable when Clerk is unavailable for any linked owner",
+    () =>
+      Effect.gen(function* () {
+        const upserts: string[] = [];
+        const listedUsers: string[] = [];
+        const clerkOutageLayer = UserAdmission.layerForPolicy({
+          clerkSecretKey: Redacted.make("sk_test_secret"),
+          clerkApprovalEnabled: true,
+        }).pipe(
+          Layer.provide(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                const userId = request.url.split("/").at(-1) ?? "";
+                if (userId === "user_allowed") {
+                  return Effect.succeed(
+                    HttpClientResponse.fromWeb(
+                      request,
+                      new Response(
+                        JSON.stringify({
+                          id: "user_allowed",
+                          banned: false,
+                          locked: false,
+                          public_metadata: { relayApproved: true },
+                          private_metadata: {},
+                          email_addresses: [],
+                        }),
+                        { status: 200, headers: { "content-type": "application/json" } },
+                      ),
+                    ),
+                  );
+                }
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    new Response(JSON.stringify({ error: "rate_limited" }), {
+                      status: 429,
+                      headers: { "content-type": "application/json" },
+                    }),
+                  ),
+                );
+              }),
+            ),
+          ),
+        );
+        const result = yield* admissionPublisher(upserts, listedUsers, clerkOutageLayer);
+        expect(result._tag === "Failure" && result.failure).toBeInstanceOf(
+          AgentActivityPublisher.AgentActivityPublishAdmissionUnavailable,
+        );
+        expect(upserts).toEqual([]);
+        expect(listedUsers).toEqual([]);
+      }),
+  );
+
+  it.effect("skips a confirmed Clerk 404 owner and delivers to remaining admitted owners", () =>
+    Effect.gen(function* () {
+      const upserts: string[] = [];
+      const listedUsers: string[] = [];
+      const clerkLayer = UserAdmission.layerForPolicy({
+        clerkSecretKey: Redacted.make("sk_test_secret"),
+        clerkApprovalEnabled: true,
+      }).pipe(
+        Layer.provide(
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) => {
+              const userId = request.url.split("/").at(-1) ?? "";
+              if (userId === "user_allowed") {
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    new Response(
+                      JSON.stringify({
+                        id: "user_allowed",
+                        banned: false,
+                        locked: false,
+                        public_metadata: { relayApproved: true },
+                        private_metadata: {},
+                        email_addresses: [],
+                      }),
+                      { status: 200, headers: { "content-type": "application/json" } },
+                    ),
+                  ),
+                );
+              }
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ error: "not_found" }), {
+                    status: 404,
+                    headers: { "content-type": "application/json" },
+                  }),
+                ),
+              );
+            }),
+          ),
+        ),
+      );
+      const result = yield* admissionPublisher(upserts, listedUsers, clerkLayer);
       expect(result._tag).toBe("Success");
       expect(upserts).toEqual(["upsert"]);
       expect(listedUsers).toEqual(["user_allowed"]);

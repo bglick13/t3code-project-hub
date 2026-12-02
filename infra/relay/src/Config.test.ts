@@ -41,13 +41,13 @@ describe("RELAY_ALLOWED_USER_IDS", () => {
     expect(parseAllowedUserIds(" , ,\t")).toEqual(new Set());
   });
 
-  it("treats Unicode-only whitespace and malformed ids as deny-all, not unset", () => {
+  it("fails closed on Unicode separators, NBSP, malformed ids, and mixed lists", () => {
     expect(parseAllowedUserIds("\u00a0")).toEqual(new Set());
     expect(parseAllowedUserIds("\u2003\u3000\ufeff")).toEqual(new Set());
     expect(parseAllowedUserIds("not-a-user-id")).toEqual(new Set());
-    expect(parseAllowedUserIds("\u00a0user_a,user_b\u00a0 junk")).toEqual(
-      new Set(["user_a", "user_b"]),
-    );
+    expect(parseAllowedUserIds("\u00a0user_a,user_b")).toEqual(new Set());
+    expect(parseAllowedUserIds("user_a\u00a0user_b")).toEqual(new Set());
+    expect(parseAllowedUserIds("user_a, junk")).toEqual(new Set());
   });
 });
 
@@ -111,7 +111,7 @@ describe("RELAY_ALLOWED_EMAIL_DOMAINS", () => {
     }),
   );
 
-  it("fails closed to an empty set on malformed, wildcard, leading-dot, or NBSP values", () => {
+  it("fails closed to an empty set on malformed, wildcard, leading-dot, Unicode case-folding, or NBSP values", () => {
     expect(parseAllowedEmailDomains(",")).toEqual(new Set());
     expect(parseAllowedEmailDomains("\u00a0")).toEqual(new Set());
     expect(parseAllowedEmailDomains("*.pangram.com")).toEqual(new Set());
@@ -125,11 +125,15 @@ describe("RELAY_ALLOWED_EMAIL_DOMAINS", () => {
     expect(parseAllowedEmailDomains("-bad.com bad-.com")).toEqual(new Set());
     expect(parseAllowedEmailDomains(`${"a".repeat(64)}.com`)).toEqual(new Set());
     expect(parseAllowedEmailDomains(`${"a.".repeat(126)}com`)).toEqual(new Set());
+    // Reject non-ASCII chars before lowercasing (Kelvin sign \u212a -> 'k', Turkish \u0130 -> 'i\u0307').
+    expect(parseAllowedEmailDomains("\u212a.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("pa\u0130ngram.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("\u017f.com")).toEqual(new Set());
   });
 
-  it("keeps only valid domains when mixed with malformed tokens", () => {
-    expect(
-      parseAllowedEmailDomains("\u00a0Pangram.com, *.evil.com, .bad.com, ok.example.org"),
-    ).toEqual(new Set(["pangram.com", "ok.example.org"]));
+  it("fails closed when valid domains are mixed with NBSP separators or malformed tokens", () => {
+    expect(parseAllowedEmailDomains("\u00a0Pangram.com, ok.example.org")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("Pangram.com\u00a0ok.example.org")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("Pangram.com, *.evil.com, ok.example.org")).toEqual(new Set());
   });
 });

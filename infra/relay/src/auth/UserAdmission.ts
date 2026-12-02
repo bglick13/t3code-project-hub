@@ -1,8 +1,7 @@
-import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -13,11 +12,23 @@ import * as RelayConfiguration from "../Config.ts";
 
 const CLERK_API_BASE_URL = "https://api.clerk.com";
 const CLERK_LOOKUP_TIMEOUT = Duration.seconds(5);
-const ADMISSION_CACHE_CAPACITY = 1_000;
-const POSITIVE_CACHE_TTL = Duration.seconds(60);
-const NEGATIVE_CACHE_TTL = Duration.seconds(15);
-const ERROR_CACHE_TTL = Duration.seconds(5);
+export const ADMISSION_CACHE_CAPACITY = 1_000;
+const POSITIVE_CACHE_TTL_MS = 60_000;
+const NEGATIVE_CACHE_TTL_MS = 15_000;
+export const UNAVAILABLE_CACHE_TTL_SECONDS = 5;
+const UNAVAILABLE_CACHE_TTL_MS = UNAVAILABLE_CACHE_TTL_SECONDS * 1_000;
 const BATCH_ADMISSION_CONCURRENCY = 4;
+
+export type UserAdmissionDecision = "allowed" | "denied" | "unavailable";
+
+export interface CachedUserAdmissionDecision {
+  readonly decision: UserAdmissionDecision;
+  readonly expiresAtMs: number;
+}
+
+export type UserAdmissionDecisionCache = Map<string, CachedUserAdmissionDecision>;
+
+export const makeDecisionCache = (): UserAdmissionDecisionCache => new Map();
 
 const ClerkMetadata = Schema.Record(Schema.String, Schema.Unknown);
 
@@ -70,10 +81,10 @@ interface UserAdmissionPolicy {
 export class UserAdmission extends Context.Service<
   UserAdmission,
   {
-    readonly isAllowed: (userId: string) => Effect.Effect<boolean>;
-    readonly filterAllowedUserIds: (
+    readonly check: (userId: string) => Effect.Effect<UserAdmissionDecision>;
+    readonly checkMany: (
       userIds: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlySet<string>>;
+    ) => Effect.Effect<ReadonlyMap<string, UserAdmissionDecision>>;
   }
 >()("t3code-relay/auth/UserAdmission") {}
 
@@ -122,13 +133,59 @@ const evaluateClerkUserAdmission = (
   return false;
 };
 
+const readCachedDecision = (
+  cache: UserAdmissionDecisionCache,
+  userId: string,
+  nowMs: number,
+): UserAdmissionDecision | undefined => {
+  const entry = cache.get(userId);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAtMs <= nowMs) {
+    cache.delete(userId);
+    return undefined;
+  }
+  // Delete and re-insert to refresh LRU recency.
+  cache.delete(userId);
+  cache.set(userId, entry);
+  return entry.decision;
+};
+
+const writeCachedDecision = (
+  cache: UserAdmissionDecisionCache,
+  userId: string,
+  decision: UserAdmissionDecision,
+  nowMs: number,
+): void => {
+  const ttlMs =
+    decision === "allowed"
+      ? POSITIVE_CACHE_TTL_MS
+      : decision === "denied"
+        ? NEGATIVE_CACHE_TTL_MS
+        : UNAVAILABLE_CACHE_TTL_MS;
+  cache.delete(userId);
+  if (cache.size >= ADMISSION_CACHE_CAPACITY) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(userId, { decision, expiresAtMs: nowMs + ttlMs });
+};
+
 // Layer constructor; spans belong on the service operations below, not construction.
-const makeForPolicy = Effect.fnUntraced(function* (policy: UserAdmissionPolicy) {
+const makeForPolicy = Effect.fnUntraced(function* (
+  policy: UserAdmissionPolicy,
+  cache: UserAdmissionDecisionCache = makeDecisionCache(),
+) {
   const httpClient = yield* HttpClient.HttpClient;
   const restricted = hasAdmissionControls(policy);
   const dynamic = hasDynamicAdmissionControls(policy);
 
-  const lookupClerkUser = Effect.fn("UserAdmission.lookupClerkUser")(function* (userId: string) {
+  // Runs strictly inside the caller's request fiber so a cancelled Worker request never strands
+  // another request awaiting a shared promise or fiber.
+  const lookupClerkUser = Effect.fn("UserAdmission.lookupClerkUser")(function* (
+    userId: string,
+  ): Effect.fn.Return<UserAdmissionDecision> {
     return yield* Effect.gen(function* () {
       const response = yield* HttpClientRequest.get(
         `${CLERK_API_BASE_URL}/v1/users/${encodeURIComponent(userId)}`,
@@ -138,6 +195,10 @@ const makeForPolicy = Effect.fnUntraced(function* (policy: UserAdmissionPolicy) 
         httpClient.execute,
         Effect.mapError(() => new ClerkAdmissionLookupError({ userId, reason: "request_failed" })),
       );
+      if (response.status === 404) {
+        yield* response.text.pipe(Effect.ignore);
+        return "denied" as const;
+      }
       if (response.status !== 200) {
         yield* response.text.pipe(Effect.ignore);
         return yield* new ClerkAdmissionLookupError({
@@ -159,62 +220,83 @@ const makeForPolicy = Effect.fnUntraced(function* (policy: UserAdmissionPolicy) 
       if (user.id !== userId) {
         return yield* new ClerkAdmissionLookupError({ userId, reason: "invalid_response" });
       }
-      return evaluateClerkUserAdmission(user, policy);
+      return evaluateClerkUserAdmission(user, policy) ? ("allowed" as const) : ("denied" as const);
     }).pipe(
       Effect.timeoutOrElse({
         duration: CLERK_LOOKUP_TIMEOUT,
         orElse: () => Effect.fail(new ClerkAdmissionLookupError({ userId, reason: "timeout" })),
       }),
-      Effect.tapError((error) =>
-        Effect.logWarning("Clerk user admission lookup failed; denying access", {
+      Effect.catch((error) =>
+        Effect.logWarning("Clerk user admission lookup unavailable; withholding access", {
           userId: error.userId,
           reason: error.reason,
           ...(error.status === undefined ? {} : { status: error.status }),
-        }),
+        }).pipe(Effect.as("unavailable" as const)),
       ),
     );
   });
 
-  const cache = yield* Cache.makeWith(lookupClerkUser, {
-    capacity: ADMISSION_CACHE_CAPACITY,
-    timeToLive: (exit) =>
-      Exit.isFailure(exit) ? ERROR_CACHE_TTL : exit.value ? POSITIVE_CACHE_TTL : NEGATIVE_CACHE_TTL,
+  const check = Effect.fn("UserAdmission.check")(function* (userId: string) {
+    if (!restricted) return "allowed" as const;
+    if (policy.allowedUserIds?.has(userId)) return "allowed" as const;
+    if (!dynamic || !RelayConfiguration.isClerkUserId(userId)) return "denied" as const;
+
+    const nowMs = yield* Clock.currentTimeMillis;
+    const cached = readCachedDecision(cache, userId, nowMs);
+    if (cached !== undefined) {
+      yield* Effect.annotateCurrentSpan({
+        "relay.admission.decision": cached,
+        "relay.admission.cache_hit": true,
+      });
+      return cached;
+    }
+
+    const decision = yield* lookupClerkUser(userId);
+    const completedAtMs = yield* Clock.currentTimeMillis;
+    writeCachedDecision(cache, userId, decision, completedAtMs);
+    yield* Effect.annotateCurrentSpan({
+      "relay.admission.decision": decision,
+      "relay.admission.cache_hit": false,
+    });
+    return decision;
   });
 
-  const isAllowed = Effect.fn("UserAdmission.isAllowed")(function* (userId: string) {
-    if (!restricted) return true;
-    if (policy.allowedUserIds?.has(userId)) return true;
-    if (!dynamic || !RelayConfiguration.isClerkUserId(userId)) return false;
-    const allowed = yield* Cache.get(cache, userId).pipe(Effect.orElseSucceed(() => false));
-    yield* Effect.annotateCurrentSpan({ "relay.admission.allowed": allowed });
-    return allowed;
-  });
-
-  const filterAllowedUserIds = Effect.fn("UserAdmission.filterAllowedUserIds")(function* (
+  const checkMany = Effect.fn("UserAdmission.checkMany")(function* (
     userIds: ReadonlyArray<string>,
   ) {
-    if (userIds.length === 0) return new Set<string>();
-    if (!restricted) return new Set(userIds);
+    const decisions = new Map<string, UserAdmissionDecision>();
+    if (userIds.length === 0) return decisions;
     const uniqueUserIds = [...new Set(userIds)];
+    if (!restricted) {
+      for (const userId of uniqueUserIds) {
+        decisions.set(userId, "allowed");
+      }
+      return decisions;
+    }
     const results = yield* Effect.forEach(
       uniqueUserIds,
-      (userId) => isAllowed(userId).pipe(Effect.map((allowed) => [userId, allowed] as const)),
+      (userId) => check(userId).pipe(Effect.map((decision) => [userId, decision] as const)),
       { concurrency: BATCH_ADMISSION_CONCURRENCY },
     );
-    const allowed = new Set<string>();
-    for (const [userId, isUserAllowed] of results) {
-      if (isUserAllowed) allowed.add(userId);
+    for (const [userId, decision] of results) {
+      decisions.set(userId, decision);
     }
-    return allowed;
+    return decisions;
   });
 
-  return UserAdmission.of({ isAllowed, filterAllowedUserIds });
+  return UserAdmission.of({ check, checkMany });
 });
 
-export const layerForPolicy = (policy: UserAdmissionPolicy) =>
-  Layer.effect(UserAdmission, makeForPolicy(policy));
+export const layerForPolicy = (policy: UserAdmissionPolicy, cache?: UserAdmissionDecisionCache) =>
+  Layer.effect(UserAdmission, makeForPolicy(policy, cache));
+
+export const layerWithCache = (cache: UserAdmissionDecisionCache) =>
+  Layer.effect(
+    UserAdmission,
+    Effect.flatMap(RelayConfiguration.RelayConfiguration, (policy) => makeForPolicy(policy, cache)),
+  );
 
 export const layer = Layer.effect(
   UserAdmission,
-  Effect.flatMap(RelayConfiguration.RelayConfiguration, makeForPolicy),
+  Effect.flatMap(RelayConfiguration.RelayConfiguration, (policy) => makeForPolicy(policy)),
 );

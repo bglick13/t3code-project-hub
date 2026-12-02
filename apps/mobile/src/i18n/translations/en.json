@@ -2829,6 +2829,7 @@
   "cf2d0f7908e7e145": "Relay rejected the DPoP proof.",
   "c0f95819f7b40c4a": "Relay rejected the authenticated request.",
   "5ddb6683f33b5897": "This T3 Connect relay does not allow your account. Sign in with an allowed account, or ask the relay's operator to add yours.",
+  "232297466c644483": "Relay could not verify account access right now. Try again in a moment.",
   "d97bd3895f42af39": "Relay rejected an expired environment link proof.",
   "ef1c3cc4ca798ef0": ["Relay rejected the environment link proof (", ["reason"], ")."],
   "f1d9007e232392b0": "Relay has no active link for this environment. If it was deregistered from T3 Connect, link it again on that machine.",
