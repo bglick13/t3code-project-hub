@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <plurals name="agent_activity_children_working">
+    <item quantity="one">%d agente trabalhando</item>
+    <item quantity="other">%d agentes trabalhando</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting">
+    <item quantity="one">%d agente aguardando</item>
+    <item quantity="other">%d agentes aguardando</item>
+  </plurals>
+  <plurals name="agent_activity_children_active_part">
+    <item quantity="one">%d agente</item>
+    <item quantity="other">%d agentes</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting_part">
+    <item quantity="one">%d aguardando</item>
+    <item quantity="other">%d aguardando</item>
+  </plurals>
+</resources>

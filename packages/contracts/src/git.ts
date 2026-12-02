@@ -158,6 +158,7 @@ export type VcsListRefsInput = typeof VcsListRefsInput.Type;
 
 export const VcsCreateWorktreeInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
+  projectId: Schema.optional(ProjectId),
   refName: GitRefName,
   newRefName: Schema.optional(GitRefName),
   baseRefName: Schema.optional(GitRefName),

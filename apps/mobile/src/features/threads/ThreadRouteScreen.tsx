@@ -7,6 +7,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { AppBar } from "../../components/ui/AppBar";
+import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
 import {
   StackActions,
   useIsFocused,
@@ -196,6 +197,8 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
+  readonly embeddedInSplitPane?: boolean;
+  readonly disableAndroidBackHandler?: boolean;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
 }
@@ -420,7 +423,9 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const gt = useGT();
-  useAndroidWorkspaceBack();
+  useAndroidWorkspaceBack({
+    enabled: props.disableAndroidBackHandler !== true && props.embeddedInSplitPane !== true,
+  });
   const connectionsReady = useConnectionsReady();
   const { connectedEnvironments, connectionState } = useRemoteConnectionStatus();
   const { selectedThread } = useThreadSelection();
@@ -489,6 +494,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   } else if (connectionWait === "unreachable" && unreachableThreadKey !== routeThreadKey) {
     setUnreachableThreadKey(routeThreadKey);
   }
+  const hideOwnHeader =
+    props.inspectorPresentation !== undefined || props.embeddedInSplitPane === true;
   const withInspectorHeader = (content: ReactNode) =>
     props.inspectorPresentation ? (
       <InspectorHeaderShownContext value>
@@ -498,6 +505,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         />
         {content}
       </InspectorHeaderShownContext>
+    ) : props.embeddedInSplitPane ? (
+      <InspectorHeaderShownContext value>{content}</InspectorHeaderShownContext>
     ) : (
       content
     );
@@ -509,7 +518,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (routeThreadShown) {
     // ThreadRouteContent draws its own inspector header so it can show the sync status.
     return (
-      <InspectorHeaderShownContext value={props.inspectorPresentation !== undefined}>
+      <InspectorHeaderShownContext value={hideOwnHeader}>
         <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />
       </InspectorHeaderShownContext>
     );
@@ -551,6 +560,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (
     routeName === "Thread" &&
     !props.inspectorPresentation &&
+    !props.embeddedInSplitPane &&
     threadRouteOpensDraft({
       detailStatus: selectedThreadDetailState.status,
       threadWasShown: shownThreadKey === routeThreadKey,
@@ -1301,10 +1311,22 @@ function ThreadRouteContent(
     selectedThreadDetail.runs.findLast((run) => run.workspacePreparation !== undefined)
       ?.workspacePreparation?.type === "worktree";
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const projectHubSupported = isProjectHubSupportedByConfig(serverConfig);
+  const handleOpenProjectHub =
+    projectHubSupported && selectedThread.projectId
+      ? () =>
+          selectDetail({
+            name: "ProjectHub",
+            params: {
+              environmentId: String(selectedThread.environmentId),
+              projectId: String(selectedThread.projectId),
+            },
+          })
+      : undefined;
   return (
     <>
       {inspectorHeader}
-      {!props.inspectorPresentation && inspectorContent ? (
+      {!props.inspectorPresentation && !props.embeddedInSplitPane && inspectorContent ? (
         <Inspector
           // A route's own inspector (files) opens once per thread; going back keeps the user's choice.
           revealKey={
@@ -1322,7 +1344,7 @@ function ThreadRouteContent(
       />
       <ThreadScreenBinding
         header={
-          props.inspectorPresentation ? null : (
+          props.inspectorPresentation || props.embeddedInSplitPane ? null : (
             <ThreadHeader
               title={selectedThread.title}
               subtitle={threadStatusLabel ?? headerSubtitle}
@@ -1331,6 +1353,7 @@ function ThreadRouteContent(
               cwd={requiresWorktreePath ? selectedThreadWorktreePath : selectedThreadCwd}
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
+              onOpenProjectHub={handleOpenProjectHub}
               onReturnToThread={props.onReturnToThread}
             />
           )

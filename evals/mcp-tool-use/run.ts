@@ -74,6 +74,8 @@ import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestr
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "../../apps/server/src/mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../apps/server/src/mcp/toolkits/project/tools.ts";
+import { ProjectHubToolkit } from "../../apps/server/src/mcp/toolkits/projectHub/tools.ts";
+import { PROJECT_COORDINATOR_ROLE } from "../../apps/server/src/projectHub/ProjectContextBuilder.ts";
 import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
   PullRequestsToolkit,
@@ -357,6 +359,11 @@ export const McpToolUseCase = Schema.Struct({
     linkedEnvironments: Schema.optional(Schema.Boolean),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
+    /**
+     * The thread is its project's Project Hub Coordinator: T3 lists the Hub tools and sends the
+     * Coordinator role with the prompt.
+     */
+    projectHub: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
@@ -515,6 +522,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   DeviceToolkit,
   HtmlToolkit,
   MessageToolkit,
+  ProjectHubToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -574,6 +582,8 @@ const hiddenWhileLinksOff = enabledWhen(McpInvocationContext.hiddenWhileLinksOff
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
+// T3 lists Project Hub tools only to threads in a project with the Hub on.
+const hiddenUnlessProjectHub = enabledWhen(McpInvocationContext.hiddenUnlessProjectHub);
 /**
  * `tools` is T3 as shipped. `raw` takes away T3's PR, CI and issue tools and their instructions,
  * so the agent works the forge with CLIs alone, to measure what the tools save.
@@ -592,6 +602,7 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly links?: boolean;
   readonly forge?: boolean;
+  readonly projectHub?: boolean;
   readonly agentFeedback?: Contracts.AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
@@ -601,6 +612,7 @@ const visibleT3Tools = (options: {
       (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
       ((options.agentFeedback ?? "off") !== "off" || !hiddenWhileFeedbackOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+      (options.projectHub === true || !hiddenUnlessProjectHub.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
@@ -723,6 +735,7 @@ export const buildBase = (
     readonly subagent?: boolean;
     readonly links?: boolean;
     readonly forge?: boolean;
+    readonly projectHub?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
     readonly nativeSubagent?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -826,6 +839,7 @@ const buildCodexBase = (
     readonly subagent?: boolean;
     readonly links?: boolean;
     readonly forge?: boolean;
+    readonly projectHub?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
     readonly deviceAccess?: boolean;
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
@@ -1033,6 +1047,11 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  /** Successful tool calls so far in this sample, for `$byArgs` entries with `after`. */
+  readonly completedCalls: Array<{
+    readonly tool: string;
+    readonly input: Readonly<Record<string, unknown>>;
+  }>;
 };
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
@@ -1091,17 +1110,31 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    completedCalls: [],
   };
 };
 
 /**
  * A `{"$sequence": [...]}` mock answers its nth call with the nth result, then repeats the last.
- * A `{"$byArgs": [{"args": {...}, "result": ...}]}` mock answers with the first entry whose `args`
- * match the call partially, as `expect` matches them; with none, the runner's default.
+ * A `{"$byArgs": [{"args": {...}, "after"?: {"tool"?: ..., "args"?: {...}}, "result": ...}]}` mock
+ * answers with the first entry whose `args` match the call partially (and whose `after` clause, if
+ * present, matches an earlier successful call in this sample); with none, the runner's default.
  */
 const nextMock = (sample: Sample, name: string, mock: unknown, input: unknown) => {
   if (isRecord(mock) && Array.isArray(mock.$byArgs)) {
-    const hit = mock.$byArgs.find((entry) => isRecord(entry) && matches(entry.args ?? {}, input));
+    const hit = mock.$byArgs.find((entry) => {
+      if (!isRecord(entry) || !matches(entry.args ?? {}, input)) return false;
+      const after = entry.after;
+      if (after === undefined) return true;
+      return (
+        isRecord(after) &&
+        sample.completedCalls.some(
+          (prev) =>
+            (after.tool === undefined || prev.tool === after.tool) &&
+            matches(after.args ?? {}, prev.input),
+        )
+      );
+    });
     return isRecord(hit) ? hit.result : undefined;
   }
   if (!isRecord(mock) || !Array.isArray(mock.$sequence) || mock.$sequence.length === 0) return mock;
@@ -1272,8 +1305,13 @@ export const buildMessages = (sample: Sample) => {
     testCase.promptContext === undefined
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+  const hubContext =
+    testCase.setup.projectHub === true
+      ? `## T3 Project Hub Context\n\n${PROJECT_COORDINATOR_ROLE}`
+      : undefined;
+  const contexts = [sideChatContext, hubContext].filter((part) => part !== undefined);
   const prompt =
-    sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
+    contexts.length === 0 ? userText : withInlineContext(contexts.join("\n\n"), userText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
@@ -2391,6 +2429,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       if (number > 0) sample.openedPullRequest = number;
     }
     recordForgeChange(sample, name, input, mock);
+    sample.completedCalls.push({ tool: name, input });
     return toolResult(
       call.id,
       name === "orchestrator_capabilities"
@@ -2417,6 +2456,7 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
     const value = t3Default(sample, name, input);
     if (name === "request_secret") savedSecretFile(sample, input, value);
     recordForgeChange(sample, name, input, value);
+    sample.completedCalls.push({ tool: name, input });
     return toolResult(
       call.id,
       name === "orchestrator_capabilities"
@@ -2465,8 +2505,8 @@ const matches = (expected: unknown, actual: unknown): boolean => {
       .split(".")
       .reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), actual);
   return Object.entries(expected).every(([path, value]) =>
-    // Each expected field needs its own field, so one field cannot hold every value.
-    path === "fields" && Array.isArray(value)
+    // Each expected field or option needs its own element, so one cannot hold every value.
+    (path === "fields" || path === "options") && Array.isArray(value)
       ? matchesEach(value, at(path))
       : matches(value, at(path)),
   );
@@ -3346,6 +3386,7 @@ const main = Effect.gen(function* () {
     links: boolean,
     forge: boolean,
     agentFeedback: Contracts.AgentFeedbackMode = "off",
+    projectHub = false,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3357,6 +3398,7 @@ const main = Effect.gen(function* () {
               subagent: role === "delegated-child",
               links,
               forge,
+              projectHub,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -3373,6 +3415,7 @@ const main = Effect.gen(function* () {
               nativeSubagent: role === "native-subagent",
               links,
               forge,
+              projectHub,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -3387,14 +3430,15 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.world?.agentFeedback ?? "off"}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.linkedEnvironments === true}:${setup.forge !== false}:${setup.world?.agentFeedback ?? "off"}:${setup.projectHub === true}`;
   const base = yield* buildFor("top", true, true, false, true);
-  const bases = new Map<string, Base>([["top:true:true:false:true:off", base]]);
+  const bases = new Map<string, Base>([["top:true:true:false:true:off:false", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role = "top", device, browser, links, forge, feedback] = key.split(":") as [
+    const [role = "top", device, browser, links, forge, feedback, projectHub] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
       string,
       string,
       string,
@@ -3410,6 +3454,7 @@ const main = Effect.gen(function* () {
         links === "true",
         forge === "true",
         feedback as Contracts.AgentFeedbackMode,
+        projectHub === "true",
       ),
     );
   }

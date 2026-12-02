@@ -83,6 +83,7 @@ export interface CloudAccountHandlers<S extends CloudAccountSource> {
     readonly source: S;
     readonly accountId: string;
     readonly isAccountTransition: boolean;
+    readonly isAccountSwitch: boolean;
   }) => void;
   readonly onSignOutTransition?: () => void;
   /** Releases credentials when the service stops observing a Clerk instance. */
@@ -166,6 +167,7 @@ export function createCloudAccountService<S extends CloudAccountSource>(
         source,
         accountId: step.accountId,
         isAccountTransition: step.isAccountTransition,
+        isAccountSwitch: step.switchFromAccountId !== null,
       });
     });
   };

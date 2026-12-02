@@ -40,6 +40,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     return Math.max(minWidth, Math.min(maxWidth, value));
   };
 
+  // The saved width stays unclamped so it returns once the bounds have room for it again.
   const readWidth = (): number | null => {
     if (typeof window === "undefined") return null;
     try {
@@ -59,7 +60,10 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${clampedWidth}px`);
   });
 
-  const commitWidth = (nextStorageKey: string, nextWidth: number) => {
+  // Stable so a drag that ends after the bounds moved compares against the current clamp.
+  const commitWidth = useStableCallback((nextStorageKey: string, nextWidth: number) => {
+    // A resize pinned at a bound must not overwrite a saved width the bounds are clamping.
+    if (nextStorageKey === storageKey && nextWidth === clampedWidth) return;
     // Resizing remains usable for this session when browser storage is unavailable.
     setWidthState({ storageKey: nextStorageKey, width: nextWidth });
     try {
@@ -67,7 +71,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     } catch (error) {
       console.error("Could not persist panel width.", error);
     }
-  };
+  });
 
   const drag = useResizeDrag<HTMLElement>((event) => {
     const host = event.currentTarget.parentElement;
@@ -86,7 +90,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
         return nextWidth;
       },
       finish(finalWidth, moved) {
-        if (moved) commitWidth(startStorageKey, finalWidth);
+        if (moved && finalWidth !== startWidth) commitWidth(startStorageKey, finalWidth);
         else restoreWidth(host);
       },
       cleanup(committed) {

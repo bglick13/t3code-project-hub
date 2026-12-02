@@ -9,6 +9,7 @@ import {
   RelayAgentActivityAggregateState as RelayAgentActivityAggregateStateSchema,
   RelayAgentAwarenessPreferences as RelayAgentAwarenessPreferencesSchema,
   RelayDeliveryKind as RelayDeliveryKindSchema,
+  sanitizeRelayChildrenSummary,
 } from "@t3tools/contracts/relay";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -26,6 +27,7 @@ import {
   notificationForActivity,
   sanitizeAgentActivityAggregateState,
   sanitizeApnsNotificationPayload,
+  withActivityActions,
 } from "./agentActivityPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
@@ -50,6 +52,7 @@ import {
   alertForAttentionTransition,
   alertForNewlyTerminal,
   alertForTerminalAggregate,
+  rowChildrenChanged,
   rowPhasesChanged,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
@@ -171,9 +174,12 @@ function shouldUpdateLiveActivity(input: {
   if (aggregateNeedsAttention(input.nextAggregate)) {
     return true;
   }
-  // Phase and row changes may be the last update until the next transition.
+  // Phase, row, and child-worker changes may be the last update until the next transition.
   // Throttling them would leave the card showing a stale state indefinitely.
-  if (rowPhasesChanged(input.previousAggregate, input.nextAggregate)) {
+  if (
+    rowPhasesChanged(input.previousAggregate, input.nextAggregate) ||
+    rowChildrenChanged(input.previousAggregate, input.nextAggregate)
+  ) {
     return true;
   }
   const lastDeliveryAtMs =
@@ -194,6 +200,7 @@ function shouldUpdateLiveActivity(input: {
 function notificationForState(input: {
   readonly target: LiveActivities.TargetRow;
   readonly state?: RelayAgentActivityState | null;
+  readonly sourceEnvironmentId?: string | undefined;
   readonly nowMs: number;
 }): ApnsNotificationPayload | null {
   const state = input.state;
@@ -202,7 +209,10 @@ function notificationForState(input: {
   }
   const preferences = parsePreferences(input.target.preferences_json);
   if (!shouldAlertForActivity({ ...state, preferences, nowMs: input.nowMs })) return null;
-  return notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  const plain = notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  const actionable = withActivityActions(plain, state, input.sourceEnvironmentId);
+  // Text caps count characters, so escaped or multibyte options can overflow APNs' 4 KB.
+  return actionable === plain || Apns.fitsPushNotificationLimit(actionable) ? actionable : plain;
 }
 
 // Suppressed Live Activity updates must not fall back to alert pushes or unchanged replays would ring.
@@ -278,6 +288,7 @@ function chooseDelivery(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
   readonly state?: RelayAgentActivityState | null;
+  readonly sourceEnvironmentId?: string | undefined;
   readonly nowMs: number;
   readonly replay?: boolean;
 }): ChosenDelivery | null {
@@ -426,6 +437,8 @@ interface SendLiveActivityDeliveryInputBase {
   readonly target: LiveActivityDeliveryTarget;
   readonly token: string;
   readonly sourceJobId: string;
+  /** False for legacy queue jobs without childrenSignature so rolling deploys don't reject them. */
+  readonly compareChildrenFreshness?: boolean;
 }
 
 export type SendLiveActivityDeliveryInput =
@@ -484,6 +497,8 @@ export class ApnsDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly aggregate: RelayAgentActivityAggregateState | null;
       readonly state?: RelayAgentActivityState | null;
+      /** The publishing environment, from its relay credential; only its rows get buttons. */
+      readonly sourceEnvironmentId?: string | undefined;
       readonly nowMs: number;
       readonly replay?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
@@ -566,9 +581,20 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const displayChildrenKey = (children: RelayAgentActivityState["children"]) => {
+    const sanitized = sanitizeRelayChildrenSummary(children);
+    if (!sanitized) return null;
+    return JSON.stringify({
+      activeCount: sanitized.activeCount,
+      waitingCount: sanitized.waitingCount,
+      titles: sanitized.titles,
+    });
+  };
+
   const aggregateRowsAreCurrent = Effect.fnUntraced(function* (input: {
     readonly userId: string;
     readonly aggregate: RelayAgentActivityAggregateState;
+    readonly compareChildrenFreshness: boolean;
   }) {
     return yield* activityRows.listForUser({ userId: input.userId }).pipe(
       Effect.map((currentStates) => {
@@ -583,7 +609,9 @@ const make = Effect.gen(function* () {
           return (
             current !== undefined &&
             current.phase === row.phase &&
-            current.updatedAt === row.updatedAt
+            current.updatedAt === row.updatedAt &&
+            (!input.compareChildrenFreshness ||
+              displayChildrenKey(current.children) === displayChildrenKey(row.children))
           );
         });
       }),
@@ -712,6 +740,7 @@ const make = Effect.gen(function* () {
       !(yield* aggregateRowsAreCurrent({
         userId: input.target.user_id,
         aggregate,
+        compareChildrenFreshness: input.compareChildrenFreshness ?? true,
       }))
     ) {
       yield* attempts.completeSourceJob({
@@ -968,6 +997,7 @@ const make = Effect.gen(function* () {
             },
             token: payload.target.token,
             sourceJobId: payload.jobId,
+            compareChildrenFreshness: signedJob.childrenSignature !== undefined,
             kind: payload.kind,
             aggregate: payload.aggregate,
             alert: payload.alert ?? null,
@@ -982,6 +1012,7 @@ const make = Effect.gen(function* () {
             },
             token: payload.target.token,
             sourceJobId: payload.jobId,
+            compareChildrenFreshness: signedJob.childrenSignature !== undefined,
             kind: payload.kind,
             aggregate: payload.aggregate,
             alert: payload.alert ?? null,
@@ -1061,6 +1092,8 @@ const make = Effect.gen(function* () {
       }
       const notification = input.replay ? null : notificationForState(input);
       // Use the end alert only when no companion notification will ring, preserving feedback for Live-Activity-only users.
+      // A ringing update keeps its card alert even for a choice question: pairing it with a
+      // separate button push could ring twice, or not at all when one of the two fails.
       const alert = input.replay
         ? null
         : delivery.kind === "live_activity_end"

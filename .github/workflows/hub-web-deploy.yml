@@ -1,0 +1,169 @@
+name: Hub Web Deploy
+
+# Fork-only deploy of infra/hub-web, as Alchemy stage prod: the hosted web app at app.<zone> and
+# the landing page at <zone> (www redirects to it), both Workers static assets (#77). Upstream
+# hosts app.t3.codes on Vercel (apps/web/vercel.ts); nothing here touches that. Manual dispatch
+# from trunk only; plan is the default and changes nothing but Alchemy's own state store. The
+# Cloudflare token lives in the web-prod environment, whose deployment-branch policy (trunk only,
+# no tags) keeps it from other refs; the first step refuses to run without it.
+#
+# The web bundle is the branded web client pointed at our relay and Clerk, built from the
+# same HUB_* repository variables (falling back to .env.example defaults) and checks as
+# hub-release.yml. It never sets VITE_HTTP_URL or VITE_WS_URL: the hosted app picks its backend
+# at pairing time.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: plan previews the changes; deploy applies them.
+        type: choice
+        default: plan
+        options:
+          - plan
+          - deploy
+      force:
+        description: Redeploy every resource, including ones with no detected changes (deploy only).
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  # The only place the trunk branch is named.
+  TRUNK: main
+
+concurrency:
+  group: hub-web-prod
+  cancel-in-progress: false
+
+jobs:
+  web:
+    name: ${{ inputs.mode == 'deploy' && 'Deploy' || 'Plan' }} web (prod)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Reads web-prod's deployment-branch policy.
+      actions: read
+    environment:
+      # Keep in sync with WEB_ENVIRONMENT below.
+      name: web-prod
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      # The Cloudflare zone both sites live in; the app is app.<zone>.
+      HUB_WEB_ZONE_NAME: b3hub.dev
+      ALCHEMY_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Verify deployment target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB_ENVIRONMENT: web-prod
+        run: |
+          set -euo pipefail
+          # A run from another ref would hand that ref's code the prod credentials.
+          if [[ "$GITHUB_REF" != "refs/heads/$TRUNK" ]]; then
+            echo "::error::The web app deploys only from $TRUNK, not $GITHUB_REF."
+            exit 1
+          fi
+          env_path="repos/$GITHUB_REPOSITORY/environments/$WEB_ENVIRONMENT"
+          custom_only="$(gh api "$env_path" --jq '.deployment_branch_policy == {protected_branches: false, custom_branch_policies: true}')"
+          trunk_only="$(gh api "$env_path/deployment-branch-policies" --jq "[.branch_policies[] | {name, type}] == [{name: \"$TRUNK\", type: \"branch\"}]")"
+          if [[ "$custom_only" != true || "$trunk_only" != true ]]; then
+            echo "::error::$WEB_ENVIRONMENT must allow deployments from exactly the $TRUNK branch and no tags."
+            exit 1
+          fi
+          if [[ -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+            echo "::error::web-prod is missing the CLOUDFLARE_ACCOUNT_ID variable."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # No persist-credentials: false. Removing auth runs `git submodule foreach`, which fails
+          # on the gitlinks under .repos/ that sparse checkout leaves without a .gitmodules entry.
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      # Full install: the brand overlay regenerates every app's catalogs, mobile included.
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Apply brand overlay
+        run: |
+          set -euo pipefail
+          node scripts/projectHub/brand-overlay.ts apply --worktree . --in-place
+          node scripts/projectHub/brand-overlay.ts verify --worktree . --skip-typecheck
+
+      # Same validation as hub-release's desktop entry; the hosted app must be on our relay.
+      - name: Resolve relay config
+        env:
+          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
+          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
+          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
+          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
+          HUB_HOSTED_APP_URL: ${{ vars.HUB_HOSTED_APP_URL }}
+        run: |
+          set -euo pipefail
+          resolved="$RUNNER_TEMP/relay-config.out"
+          node scripts/projectHub/relay-build-config.ts resolve --entries desktop --github-output "$resolved"
+          RELAY_CONFIG="$(sed -n 's/^config=//p' "$resolved")" \
+            node scripts/projectHub/relay-build-config.ts apply --entry desktop --github-env "$GITHUB_ENV"
+          if ! grep -qx 'HUB_RELAY_MODE=hub' "$GITHUB_ENV"; then
+            echo "::error::The hosted app must resolve in hub mode on our relay and Clerk."
+            exit 1
+          fi
+
+      - name: Build web app
+        env:
+          VITE_HOSTED_APP_CHANNEL: latest
+        run: |
+          set -euo pipefail
+          if [[ -n "${VITE_HTTP_URL:-}${VITE_WS_URL:-}" ]]; then
+            echo "::error::VITE_HTTP_URL/VITE_WS_URL would bake one backend into the hosted app."
+            exit 1
+          fi
+          expected_hosted_app_url="https://app.$HUB_WEB_ZONE_NAME"
+          if [[ "${T3CODE_HOSTED_APP_URL:-}" != "$expected_hosted_app_url" ]]; then
+            echo "::error::HUB_HOSTED_APP_URL (${T3CODE_HOSTED_APP_URL:-unset}) must match the deployed hosted app origin ($expected_hosted_app_url)."
+            exit 1
+          fi
+          vp run --filter @t3tools/web build
+          node scripts/apply-web-brand-assets.ts --channel latest
+          # T3's app-link files name T3's apps; ours arrive with iOS universal links (#71 step 9).
+          rm -rf apps/web/dist/.well-known
+          if ! grep -rqF "$T3CODE_RELAY_URL" apps/web/dist/assets; then
+            echo "::error::The built bundle does not reference $T3CODE_RELAY_URL."
+            exit 1
+          fi
+          if ! grep -rqF "$T3CODE_HOSTED_APP_URL" apps/web/dist/assets; then
+            echo "::error::The built bundle does not reference $T3CODE_HOSTED_APP_URL."
+            exit 1
+          fi
+
+      - name: Test hub-web
+        working-directory: infra/hub-web
+        run: vp run test
+
+      - name: ${{ inputs.mode == 'deploy' && 'Deploy' || 'Plan' }} web stage prod
+        env:
+          MODE: ${{ inputs.mode }}
+          FORCE: ${{ inputs.force }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        working-directory: infra/hub-web
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN//[[:space:]]/}" ]]; then
+            echo "::error::web-prod is missing the CLOUDFLARE_API_TOKEN secret."
+            exit 1
+          fi
+          args=(deploy --stage prod --yes --no-input)
+          if [[ "$MODE" != deploy ]]; then
+            args+=(--dry-run)
+          elif [[ "$FORCE" == true ]]; then
+            args+=(--force)
+          fi
+          vp exec alchemy "${args[@]}"

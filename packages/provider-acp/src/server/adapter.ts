@@ -119,6 +119,7 @@ import {
   acpChangedPathsOfToolCall,
   acpPermissionDisposition,
   mergeAcpChangedPaths,
+  type AcpPermissionContext,
   type AcpPermissionDisposition,
   makeAcpClientPolicyGrants,
   unknownRecord,
@@ -600,6 +601,7 @@ export interface AcpAdapterV2Flavor {
   readonly permissionDisposition?: (
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
     request: EffectAcpSchema.RequestPermissionRequest,
+    context?: AcpPermissionContext,
   ) => AcpPermissionDisposition;
   readonly approvalOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
@@ -1247,7 +1249,10 @@ function acpMcpContext(
   const bridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // Both lists carry them: an agent that takes T3's server over ACP or HTTP
   // gets only that list, so the user's servers would otherwise be lost.
-  const userServers = acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
+  const userServers =
+    session.allowedTools !== undefined
+      ? []
+      : acpUserMcpServers(session.tools?.servers ?? [], resolveCommand);
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -2810,6 +2815,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const clientPolicyGrants = makeAcpClientPolicyGrants();
         let latestRuntimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy =
           input.runtimePolicy;
+        let latestThreadId: ThreadId | null = input.threadId ?? null;
         const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const activeTurn = yield* Ref.make<ActiveAcpTurn | null>(null);
         // Keyed by the agent's steer id; an injection can arrive before its send returns.
@@ -8071,6 +8077,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             makeRequest: (context: ActiveAcpTurn) => Effect.Effect<AcpAdapterV2UserInputRequest>,
             transportRequestId: string,
           ) {
+            const currentTurn = yield* Ref.get(activeTurn);
+            const effectivePolicy = currentTurn?.input.runtimePolicy ?? latestRuntimePolicy;
+            if (effectivePolicy.approvalPolicy === "never") {
+              return { answers: null, acknowledgeNativeResponse: Effect.void };
+            }
             if (!(yield* awaitRequestTurn(generation))) {
               return { answers: null, acknowledgeNativeResponse: Effect.void };
             }
@@ -8841,10 +8852,30 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 flavor.answerablePermissionOptions === undefined
                   ? params
                   : { ...params, options: flavor.answerablePermissionOptions(params) };
+              const readPermissionContext = (
+                threadId: ThreadId | null,
+              ): Effect.Effect<AcpPermissionContext> =>
+                threadId === null
+                  ? Effect.succeed({})
+                  : mcpSessions
+                      .read(threadId)
+                      .pipe(
+                        Effect.map((session): AcpPermissionContext =>
+                          session?.allowedTools === undefined
+                            ? {}
+                            : { mcpAllowedTools: session.allowedTools },
+                        ),
+                      );
               const dispositionFor = (
                 policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
                 request: EffectAcpSchema.RequestPermissionRequest,
-              ) => (flavor.permissionDisposition ?? acpPermissionDisposition)(policy, request);
+                permissionContext: AcpPermissionContext,
+              ) =>
+                (flavor.permissionDisposition ?? acpPermissionDisposition)(
+                  policy,
+                  request,
+                  permissionContext,
+                );
               // Kiro leaves the kind off the permission request for a `tool_call` it already
               // sent, so policy takes it and the call's changed paths from that tool. Tool ids
               // are only unique within a session and these are the root session's tools, so
@@ -8862,9 +8893,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 trackedTurn !== null && params.sessionId === (yield* Ref.get(activeSessionId))
                   ? trackedTurn.tools.get(params.toolCall.toolCallId)
                   : undefined;
+              const arrivalPermissionContext = yield* readPermissionContext(
+                trackedTurn?.input.threadId ?? latestThreadId,
+              );
               if (
                 (followsAgentWorkState &&
-                  dispositionFor(latestRuntimePolicy, policyRequest(arrivalTool)) === "ask") ||
+                  dispositionFor(
+                    latestRuntimePolicy,
+                    policyRequest(arrivalTool),
+                    arrivalPermissionContext,
+                  ) === "ask") ||
                 (postSettleContinuationEnabled && flavor.wakeOnDetachedRequest)
               ) {
                 if (!(yield* awaitRequestTurn(handlerGeneration)))
@@ -8876,6 +8914,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   const context = followsAgentWorkState
                     ? yield* Ref.get(activeTurn)
                     : yield* activeContext;
+                  const permissionContext = yield* readPermissionContext(
+                    context?.input.threadId ?? latestThreadId,
+                  );
                   const disposition = dispositionFor(
                     context?.input.runtimePolicy ?? latestRuntimePolicy,
                     policyRequest(
@@ -8883,6 +8924,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         ? context?.tools.get(params.toolCall.toolCallId)
                         : undefined,
                     ),
+                    permissionContext,
                   );
                   if (disposition === "allow") {
                     const optionId = selectAutoApprovedPermissionOption(answerableParams);
@@ -9012,10 +9054,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   handlerGeneration,
                   Effect.gen(function* () {
                     const context = yield* activeContext;
+                    const mcpSession = yield* mcpSessions.read(context.input.threadId);
                     const disposition = acpMcpToolApprovalElicitationDisposition(
                       context.input.runtimePolicy,
                       params,
                       transportRequestId,
+                      mcpSession?.allowedTools === undefined
+                        ? undefined
+                        : { mcpAllowedTools: mcpSession.allowedTools },
                     );
                     if (disposition === undefined || disposition === "ask") {
                       return disposition;
@@ -9709,7 +9755,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 option.id === id &&
                 (option.category === "mode" || option.category === "collaboration_mode"),
             );
+          const hasExplicitRuntimePolicy =
+            runtimePolicy.sandboxPolicy !== undefined || runtimePolicy.approvalPolicy !== undefined;
           const withinCeiling = (selection: { readonly id: string; readonly value: unknown }) => {
+            if (hasExplicitRuntimePolicy && isModeChoice(selection.id)) {
+              return false;
+            }
             if (ceiling === undefined || ceiling === "full-access" || !isModeChoice(selection.id)) {
               return true;
             }
@@ -9799,7 +9850,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* runtime.setConfigOption(selection.id, selection.value);
           }
           const policyMode = flavor.sessionModeForPolicy?.(runtimePolicy);
-          const modeLocked = flavor.lockSessionModeToPolicy && policyMode !== undefined;
+          const modeLocked =
+            (flavor.lockSessionModeToPolicy || hasExplicitRuntimePolicy) &&
+            policyMode !== undefined;
           if (policyMode !== undefined) {
             yield* runtime.setMode(policyMode);
           }
@@ -11070,6 +11123,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             useProviderThreadIdentity(turnInput.providerThread);
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
+            latestThreadId = turnInput.threadId;
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,

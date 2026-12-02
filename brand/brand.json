@@ -1,0 +1,236 @@
+{
+  "shortName": "Project Hub",
+  "urls": {
+    "repository": "https://github.com/bglick13/t3code-project-hub",
+    "releases": "https://github.com/bglick13/t3code-project-hub/releases"
+  },
+  "releaseRepository": "bglick13/t3code-project-hub",
+  "localeVariants": {
+    "de": [["T3-Code", "{{displayNameHyphenated}}"]]
+  },
+  "scopes": [
+    "apps/web/src/**",
+    "apps/web/index.html",
+    "apps/web/public/manifest.webmanifest",
+    "apps/web/vite.config.ts",
+    "apps/mobile/src/**",
+    "apps/mobile/app.config.ts",
+    "apps/desktop/src/**",
+    "packages/client-runtime/src/**",
+    "packages/shared/src/**",
+    "apps/server/src/**",
+    "packages/provider-*/src/**",
+    "scripts/build-desktop-artifact.ts"
+  ],
+  "exclude": [
+    "**/*.test.*",
+    "**/__tests__/**",
+    "**/fixtures/**",
+    "**/*.fixture.*",
+    "**/testkit/**",
+    "**/*.testkit.*",
+    "**/translations/**",
+    "**/forkNotice.*",
+    "apps/server/src/policy/**",
+    "apps/server/src/vcs/**",
+    "apps/desktop/src/app/DesktopUserData.ts",
+    "apps/desktop/src/app/DesktopLegacyLocalStorage.ts",
+    "apps/desktop/src/app/DesktopPersonalOverlay.ts"
+  ],
+  "modelFacing": [
+    "apps/server/src/mcp/**",
+    "apps/server/src/textGeneration/**",
+    "apps/server/src/triage/**",
+    "apps/server/src/device/AgentDeviceShim.ts",
+    "apps/server/src/provider/CodexDeveloperInstructions.ts",
+    "apps/server/src/orchestration-v2/pullRequestWatch.ts",
+    "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
+    "apps/server/src/orchestration-v2/ContextHandoffService.ts",
+    "apps/server/src/orchestration-v2/RestartContinuation.ts",
+    "apps/server/src/orchestration-v2/UserFacingErrors.ts",
+    "packages/provider-core/src/server/orchestrationInstructions.ts",
+    "packages/provider-core/src/server/runtimeInstructions.ts",
+    "packages/provider-core/src/server/textGenerationPrompts.ts",
+    "packages/provider-core/src/server/attachmentPrompt.ts",
+    "packages/provider-pi/src/server/mcpExtensionSource.ts",
+    "packages/shared/src/triagePrompt.ts",
+    "packages/shared/src/themeCss.ts",
+    "apps/server/src/auth/McpOAuth.ts",
+    "apps/server/src/cli/acpMcpBridge.ts",
+    "apps/server/src/cli/feedback.ts",
+    "apps/server/src/cli/thread.ts",
+    "apps/server/src/feedback/**",
+    "packages/provider-acp/src/server/mcpOverAcpBridge.ts",
+    "packages/provider-muse/src/server/textGeneration.ts",
+    "packages/provider-opencode/src/server/textGeneration.ts",
+    "packages/provider-opencode/src/server/v2/textGeneration.ts"
+  ],
+  "protect": [
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "LINK_CLIENT_NAME_PREFIX = \"T3 Code · \""
+    },
+    {
+      "file": "apps/server/src/provider/CodexProvider.ts",
+      "text": "CODEX_CLIENT_NAME = \"T3 Code\""
+    },
+    {
+      "file": "apps/server/src/provider/CodexChatGptAuth.ts",
+      "text": "agent_name_hint: \"T3 Code\""
+    },
+    {
+      "file": "apps/server/src/provider/acp/AntigravityAcpSupport.ts",
+      "text": "clientInfo: { name: \"t3-code\", title: \"T3 Code\""
+    },
+    {
+      "file": "packages/provider-muse/src/server/sdk.ts",
+      "text": "clientInfo: { name: \"t3_code\", title: \"T3 Code\""
+    },
+    {
+      "file": "apps/desktop/src/app/DesktopCliShim.ts",
+      "text": "MARKER = \"Written by T3 Code: runs the desktop app's bundled t3 CLI.\""
+    },
+    {
+      "file": "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx",
+      "text": "Revoke \"T3 Code · …\""
+    },
+    {
+      "file": "packages/provider-cursor/src/server/adapter.ts",
+      "text": "name: `T3 Code ${input.threadId}`"
+    },
+    {
+      "file": "packages/provider-cursor/src/server/auth.ts",
+      "text": "apiKeyName: `T3 Code - ${options.displayName}`"
+    },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "runs a T3 Code version that cannot keep a linked agent's limits"
+    },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "but not as a T3 Code environment this version understands"
+    },
+    {
+      "file": "apps/server/src/issue/IssueService.ts",
+      "text": "No project in T3 Code is on"
+    },
+    {
+      "file": "apps/server/src/project/ManagedProjectFolders.ts",
+      "text": "Then restart T3 Code."
+    },
+    {
+      "file": "apps/server/src/device/DeviceToolchain.ts",
+      "text": "restart T3 Code, then retry."
+    },
+    {
+      "file": "apps/server/src/device/SshDeviceHost.ts",
+      "text": "run T3 Code on it and connect to that environment."
+    },
+    {
+      "file": "apps/server/src/device/SshDeviceHost.ts",
+      "text": "the machine running this T3 Code server"
+    },
+    {
+      "file": "apps/server/src/preview/ServerBrowserPage.ts",
+      "text": "show or restore the T3 Code window and try again."
+    },
+    {
+      "file": "apps/server/src/preview/ServerBrowser.ts",
+      "text": "Show or restore the T3 Code window and try again."
+    },
+    {
+      "file": "apps/server/src/provider/Drivers/AntigravityDriver.ts",
+      "text": "only serves allowlisted editors, not T3 Code."
+    },
+    {
+      "file": "packages/provider-core/src/server/compatibility.ts",
+      "text": "does not work with this T3 Code release."
+    },
+    {
+      "file": "packages/provider-pi/src/server/status.ts",
+      "text": "T3 Code could not determine the Pi version."
+    }
+  ],
+  "sentinels": [
+    { "file": "apps/desktop/src/electron/ElectronProtocol.ts", "text": "\"t3code\"" },
+    { "file": "apps/server/src/mcp/McpHttpServer.ts", "text": "\"t3-code\"" },
+    { "file": "apps/server/src/mcp/McpHttpServer.ts", "text": "name: \"T3 Code\"" },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "LINK_CLIENT_NAME_PREFIX = \"T3 Code · \""
+    },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "runs a T3 Code version that cannot keep a linked agent's limits"
+    },
+    { "file": "apps/server/src/vcs/GitVcsDriver.ts", "text": "\"T3 Code\"" },
+    {
+      "file": "packages/provider-core/src/server/runtimeInstructions.ts",
+      "text": "you are running in T3 Code"
+    },
+    {
+      "file": "packages/provider-acp/src/server/mcpOverAcpBridge.ts",
+      "text": "T3 Code MCP endpoint responded with HTTP"
+    },
+    {
+      "file": "packages/provider-muse/src/server/textGeneration.ts",
+      "text": "reason: \"T3 Code text generation cannot request user input.\""
+    },
+    { "file": "apps/server/src/auth/McpOAuth.ts", "text": "resource_name: \"T3 Code\"" },
+    {
+      "file": "apps/server/src/feedback/FeedbackReport.ts",
+      "text": "Turn it on in T3 Code under Settings > Labs"
+    },
+    { "file": "apps/server/src/cli/acpMcpBridge.ts", "text": "Bridge T3 Code's MCP endpoint" }
+  ],
+  "patches": [
+    {
+      "file": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "find": "{\"Code\"}",
+      "replace": "{\"{{shortName}}\"}"
+    },
+    {
+      "file": "apps/web/src/components/ui/standalone-page.tsx",
+      "find": ">Code</span>",
+      "replace": ">{{shortName}}</span>"
+    },
+    {
+      "file": "apps/mobile/src/components/CompactBrandTitle.tsx",
+      "find": "const WORDMARK_SUFFIX = \"Code\";",
+      "replace": "const WORDMARK_SUFFIX = \"{{shortName}}\";"
+    },
+    {
+      "file": "apps/web/public/manifest.webmanifest",
+      "find": "\"short_name\": \"T3 Code\"",
+      "replace": "\"short_name\": \"{{shortName}}\""
+    },
+    {
+      "file": "packages/shared/src/cliRelease.ts",
+      "find": "export const CLI_RELEASE_REPOSITORY: string = UPSTREAM_CLI_RELEASE_REPOSITORY;",
+      "replace": "export const CLI_RELEASE_REPOSITORY: string = \"{{releaseRepository}}\";"
+    },
+    {
+      "file": "scripts/build-desktop-artifact.ts",
+      "find": "maintainer: \"T3 Tools <hello@t3.codes>\"",
+      "replace": "maintainer: \"bglick13\""
+    },
+    {
+      "file": "scripts/build-desktop-artifact.ts",
+      "find": "author: \"T3 Tools\"",
+      "replace": "author: \"bglick13\""
+    },
+    {
+      "file": "packages/source-control-github/src/server/githubStackRebase.ts",
+      "find": "GIT_CONFIG_VALUE_1: \"T3 Code\",\n    GIT_CONFIG_KEY_2: \"user.email\",\n    GIT_CONFIG_VALUE_2: \"noreply@t3.codes\",",
+      "replace": "GIT_CONFIG_VALUE_1: \"{{displayName}}\",\n    GIT_CONFIG_KEY_2: \"user.email\",\n    GIT_CONFIG_VALUE_2: \"noreply@projecthub.invalid\","
+    }
+  ],
+  "desktop": {
+    "mode": "replace",
+    "appId": "com.bglick13.projecthub",
+    "urlSchemes": ["projecthub"]
+  },
+  "mobile": {
+    "scheme": "projecthub"
+  }
+}

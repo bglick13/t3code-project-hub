@@ -45,6 +45,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   createAtomCommandScheduler,
+  createEnvironmentCommand,
   createEnvironmentRpcCommand,
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcQueryAtomFamily,
@@ -68,6 +69,9 @@ import {
   runStreamInSession,
   subscribe,
   subscribeDynamicWithSession,
+  readProjectHubInCurrentSession,
+  subscribeProjectHub,
+  subscribeProjectHubSummaries,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -80,6 +84,7 @@ import {
 } from "./serverConfigProjection.ts";
 import { mFallback, msg, select, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
+import { guardSessionReleaseRepository } from "../connection/releaseRepositoryGuard.ts";
 
 export type { ServerConfigProjection } from "./serverConfigProjection.ts";
 
@@ -100,14 +105,31 @@ export type ServerUpdateState =
       readonly stage: ServerUpdateStage;
       readonly fromVersion: string;
       readonly targetVersion: string;
+      /** Where `targetVersion` came from, so a retry is checked against the same repository. */
+      readonly releaseRepository?: string;
       readonly message: string;
       /** `message` as marked text, so it follows the UI language; absent for plain error text. */
       readonly i18nMessage?: MarkedText;
     };
 
+/** A staging request, with the repository its version came from (undefined means upstream). */
+export type ServerUpdateStageInput = EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer> & {
+  readonly releaseRepository: string | undefined;
+};
+
+/** Keeps a refusal's marked text while fitting the update RPC's own error. */
+function asServerSelfUpdateError(error: { readonly message: string }): ServerSelfUpdateError {
+  const marked = errorI18nMessage(error);
+  const failure = new ServerSelfUpdateError({ reason: error.message });
+  return marked === undefined ? failure : withI18nMessage(failure, ...marked);
+}
+
 export interface ServerUpdateTarget {
   readonly environmentId: EnvironmentId;
   readonly input: EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer>;
+  /** The repository `input.targetVersion` came from; undefined means upstream. Checked against
+   * the host right before the request. */
+  readonly releaseRepository: string | undefined;
 }
 
 const IDLE_SERVER_UPDATE_STATE: ServerUpdateState = { status: "idle" };
@@ -1143,6 +1165,14 @@ export function createServerEnvironmentAtoms<R, E>(
         // The baseline only describes the accepting process if the request rides its session,
         // so the session read here is the one the request is sent on.
         const acceptingSession = currentSession().pipe(
+          // Checked on the session the request rides, after any readiness wait has picked it.
+          Effect.tap((session) =>
+            guardSessionReleaseRepository(session, {
+              environmentId: target.environmentId,
+              releaseRepository: target.releaseRepository,
+              targetVersion,
+            }),
+          ),
           Effect.tap((session) =>
             Effect.sync(() => {
               acceptedAt = accepting?.session === session ? accepting.at : undefined;
@@ -1399,6 +1429,9 @@ export function createServerEnvironmentAtoms<R, E>(
               stage: currentStage,
               fromVersion,
               targetVersion,
+              ...(target.releaseRepository === undefined
+                ? {}
+                : { releaseRepository: target.releaseRepository }),
               ...serverUpdateFailure(Cause.squash(exit.cause)),
             });
           }),
@@ -1550,6 +1583,16 @@ export function createServerEnvironmentAtoms<R, E>(
           },
         ),
       ),
+  });
+  const projectHubLive = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:project-hub:live",
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>) =>
+      subscribeProjectHub(input),
+  });
+  const projectHubSummariesLive = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:project-hub:summaries",
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSummariesSubscribe>) =>
+      subscribeProjectHubSummaries(input),
   });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
@@ -1746,6 +1789,8 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     workflowsLive,
     workflowsLiveAcross,
+    projectHubLive,
+    projectHubSummariesLive,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,
@@ -1939,9 +1984,28 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverUpdateProvider,
     }),
     updateServer,
-    stageServerUpdate: createEnvironmentRpcCommand(runtime, {
+    stageServerUpdate: createEnvironmentRpcCommand<
+      R,
+      E,
+      typeof WS_METHODS.serverUpdateServer,
+      ServerUpdateStageInput
+    >(runtime, {
       label: "environment-data:server:stage-update",
       tag: WS_METHODS.serverUpdateServer,
+      // Staging downloads the build, so it is checked like the update it prepares.
+      execute: ({ releaseRepository, ...input }, _registry, environmentId) =>
+        currentSession().pipe(
+          Effect.tap((session) =>
+            guardSessionReleaseRepository(session, {
+              environmentId,
+              releaseRepository,
+              targetVersion: input.targetVersion,
+            }).pipe(Effect.mapError(asServerSelfUpdateError)),
+          ),
+          Effect.flatMap((session) =>
+            requestInSession(session, WS_METHODS.serverUpdateServer, input),
+          ),
+        ),
     }),
     upsertKeybinding: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:upsert-keybinding",
@@ -2161,6 +2225,217 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId }) => environmentId,
       },
+    }),
+    projectHubEnable: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:enable",
+      tag: WS_METHODS.projectHubEnable,
+    }),
+    projectHubDisable: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:disable",
+      tag: WS_METHODS.projectHubDisable,
+    }),
+    projectHubUpdateConfig: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:update-config",
+      tag: WS_METHODS.projectHubUpdateConfig,
+    }),
+    // Deduplication and dismiss->visit epoch serialization live in projectHubCatchUp so a
+    // post-dismiss remount never coalesces onto an unsettled pre-dismiss visit RPC.
+    projectHubAcknowledgeVisit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:acknowledge-visit",
+      tag: WS_METHODS.projectHubAcknowledgeVisit,
+    }),
+    projectHubWake: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:wake",
+      tag: WS_METHODS.projectHubWake,
+    }),
+    projectHubResetCircuitBreaker: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:reset-circuit-breaker",
+      tag: WS_METHODS.projectHubResetCircuitBreaker,
+    }),
+    projectHubRotateCoordinator: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:rotate-coordinator",
+      tag: WS_METHODS.projectHubRotateCoordinator,
+    }),
+    projectHubMemoryRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-read",
+      tag: WS_METHODS.projectHubMemoryRead,
+    }),
+    projectHubMemoryWrite: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-write",
+      tag: WS_METHODS.projectHubMemoryWrite,
+    }),
+    projectHubMemoryHistory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-history",
+      tag: WS_METHODS.projectHubMemoryHistory,
+    }),
+    projectHubMemoryRevert: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-revert",
+      tag: WS_METHODS.projectHubMemoryRevert,
+    }),
+    projectHubMemorySearch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-search",
+      tag: WS_METHODS.projectHubMemorySearch,
+    }),
+    projectHubHabitPromote: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-promote",
+      tag: WS_METHODS.projectHubHabitPromote,
+    }),
+    projectHubHabitKeep: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-keep",
+      tag: WS_METHODS.projectHubHabitKeep,
+    }),
+    projectHubHabitDismiss: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-dismiss",
+      tag: WS_METHODS.projectHubHabitDismiss,
+    }),
+    projectHubHabitRestore: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-restore",
+      tag: WS_METHODS.projectHubHabitRestore,
+    }),
+    projectHubHabitPruneStale: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-prune-stale",
+      tag: WS_METHODS.projectHubHabitPruneStale,
+    }),
+    projectHubArtifactList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-list",
+      tag: WS_METHODS.projectHubArtifactList,
+    }),
+    projectHubArtifactRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-read",
+      tag: WS_METHODS.projectHubArtifactRead,
+    }),
+    projectHubArtifactPublish: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-publish",
+      tag: WS_METHODS.projectHubArtifactPublish,
+    }),
+    projectHubArtifactPin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-pin",
+      tag: WS_METHODS.projectHubArtifactPin,
+    }),
+    projectHubArtifactArchive: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-archive",
+      tag: WS_METHODS.projectHubArtifactArchive,
+    }),
+    projectHubArtifactHistory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-history",
+      tag: WS_METHODS.projectHubArtifactHistory,
+    }),
+    projectHubArtifactListComments: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-list-comments",
+      tag: WS_METHODS.projectHubArtifactListComments,
+    }),
+    projectHubArtifactCreateComment: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-create-comment",
+      tag: WS_METHODS.projectHubArtifactCreateComment,
+    }),
+    projectHubArtifactReplyComment: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-reply-comment",
+      tag: WS_METHODS.projectHubArtifactReplyComment,
+    }),
+    projectHubArtifactResolveComment: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-resolve-comment",
+      tag: WS_METHODS.projectHubArtifactResolveComment,
+    }),
+    projectHubBoardCreateChannel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-create-channel",
+      tag: WS_METHODS.projectHubBoardCreateChannel,
+    }),
+    projectHubBoardPost: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-post",
+      tag: WS_METHODS.projectHubBoardPost,
+    }),
+    projectHubBoardListPosts: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-list-posts",
+      tag: WS_METHODS.projectHubBoardListPosts,
+    }),
+    projectHubBoardCreateTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-create-task",
+      tag: WS_METHODS.projectHubBoardCreateTask,
+    }),
+    projectHubBoardUpdateTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-update-task",
+      tag: WS_METHODS.projectHubBoardUpdateTask,
+    }),
+    projectHubBoardCompleteTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-complete-task",
+      tag: WS_METHODS.projectHubBoardCompleteTask,
+    }),
+    projectHubBoardFailTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-fail-task",
+      tag: WS_METHODS.projectHubBoardFailTask,
+    }),
+    projectHubBoardReleaseLease: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-release-lease",
+      tag: WS_METHODS.projectHubBoardReleaseLease,
+    }),
+    projectHubBoardGroomPreview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-groom-preview",
+      tag: WS_METHODS.projectHubBoardGroomPreview,
+    }),
+    projectHubBoardGroomApply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-groom-apply",
+      tag: WS_METHODS.projectHubBoardGroomApply,
+    }),
+    projectHubTimerCreate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-create",
+      tag: WS_METHODS.projectHubTimerCreate,
+    }),
+    projectHubTimerUpdate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-update",
+      tag: WS_METHODS.projectHubTimerUpdate,
+    }),
+    projectHubTimerCancel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-cancel",
+      tag: WS_METHODS.projectHubTimerCancel,
+    }),
+    projectHubTimerResume: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-resume",
+      tag: WS_METHODS.projectHubTimerResume,
+    }),
+    projectHubOutboxList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-list",
+      tag: WS_METHODS.projectHubOutboxList,
+    }),
+    projectHubOutboxMarkRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-mark-read",
+      tag: WS_METHODS.projectHubOutboxMarkRead,
+    }),
+    projectHubOutboxDismiss: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-dismiss",
+      tag: WS_METHODS.projectHubOutboxDismiss,
+    }),
+    projectHubRead: createEnvironmentCommand(runtime, {
+      label: "environment-data:server:project-hub:read",
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>) =>
+        readProjectHubInCurrentSession(input),
+    }),
+    projectHubOutboxAnswer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-answer",
+      tag: WS_METHODS.projectHubOutboxAnswer,
+    }),
+    projectHubDreamTrigger: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:dream-trigger",
+      tag: WS_METHODS.projectHubDreamTrigger,
+    }),
+    projectHubDreamList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:dream-list",
+      tag: WS_METHODS.projectHubDreamList,
+    }),
+    projectHubDreamRevert: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:dream-revert",
+      tag: WS_METHODS.projectHubDreamRevert,
+    }),
+    projectHubGetDevOpsPolicy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:get-devops-policy",
+      tag: WS_METHODS.projectHubGetDevOpsPolicy,
+    }),
+    projectHubUpdateDevOpsPolicy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:update-devops-policy",
+      tag: WS_METHODS.projectHubUpdateDevOpsPolicy,
+    }),
+    projectHubScheduleUpstreamWatchdog: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:schedule-upstream-watchdog",
+      tag: WS_METHODS.projectHubScheduleUpstreamWatchdog,
     }),
   };
 }

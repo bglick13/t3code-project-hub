@@ -11,7 +11,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { WifiOffIcon } from "lucide-react";
+import { CirclePauseIcon, WifiOffIcon } from "lucide-react";
+import { copiedStateNotice } from "@t3tools/client-runtime/connection";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { environmentCatalog } from "../../connection/catalog";
 import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
@@ -282,6 +283,21 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
               },
             }
           : {}),
+      });
+    }
+    const copiedState = copiedStateNotice(
+      activeEnvironment?.label ?? serverConfig?.environment.label ?? "",
+      serverConfig?.copiedStateFrom,
+      messages,
+    );
+    if (copiedState && serverConfig) {
+      items.push({
+        id: `copied-state:${serverConfig.environment.environmentId}`,
+        variant: "warning",
+        group: "environment",
+        icon: <CirclePauseIcon />,
+        title: copiedState.title,
+        description: copiedState.description,
       });
     }
     if (autoBalanceUpdateBanner) items.push(autoBalanceUpdateBanner);

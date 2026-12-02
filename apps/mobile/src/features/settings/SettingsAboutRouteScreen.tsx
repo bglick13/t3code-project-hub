@@ -20,6 +20,7 @@ import {
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { ForkNoticeFooter } from "./forkNotice";
 
 export function SettingsAboutRouteScreen() {
   const gt = useGT();
@@ -35,6 +36,7 @@ export function SettingsAboutRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         <AppSettingsSection />
+        <ForkNoticeFooter />
       </ScrollView>
     </SettingsScreen>
   );

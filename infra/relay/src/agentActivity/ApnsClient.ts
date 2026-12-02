@@ -1,4 +1,7 @@
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+import {
+  sanitizeRelayChildrenSummary,
+  type RelayAgentActivityAggregateState,
+} from "@t3tools/contracts/relay";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,7 +12,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { ApnsEnvironment, type ApnsCredentials } from "../Config.ts";
-import { MAX_SUMMARY_TEXT_LENGTH, truncateText } from "./agentActivityPayloads.ts";
+import {
+  choiceCategoryId,
+  MAX_SUMMARY_TEXT_LENGTH,
+  truncateText,
+} from "./agentActivityPayloads.ts";
 import type { ApnsLiveActivityAlert, ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
 import type { ApnsJwtEncodingError, ApnsJwtSigningError } from "./apnsJwt.ts";
 import * as ApnsProviderTokens from "./ApnsProviderTokens.ts";
@@ -25,6 +32,7 @@ const DISMISS_AFTER_SECONDS = 5 * 60;
 // Without final content, the card freezes at stale state; dismiss it promptly.
 const CONTENTLESS_DISMISS_AFTER_SECONDS = 15;
 const MAX_LIVE_ACTIVITY_PAYLOAD_BYTES = 4096;
+const MAX_PUSH_NOTIFICATION_PAYLOAD_BYTES = 4096;
 const MIN_FITTED_TEXT_LENGTH = 8;
 
 const ApnsLiveActivityEventSchema = Schema.Literals(["update", "end"]);
@@ -79,10 +87,26 @@ const decodeApnsErrorResponseJson = Schema.decodeUnknownOption(
     }),
   ),
 );
+function stripInternalChildrenFields(
+  state: RelayAgentActivityAggregateState,
+): RelayAgentActivityAggregateState {
+  if (!state.activities.some((row) => row.children?.waitingRequestIds !== undefined)) {
+    return state;
+  }
+  return {
+    ...state,
+    activities: state.activities.map((row) => {
+      if (row.children?.waitingRequestIds === undefined) return row;
+      const { waitingRequestIds: _waitingRequestIds, ...displayChildren } = row.children;
+      return { ...row, children: displayChildren };
+    }),
+  };
+}
+
 function contentState(state: RelayAgentActivityAggregateState) {
   return {
     name: LIVE_ACTIVITY_NAME,
-    props: JSON.stringify(state),
+    props: JSON.stringify(stripInternalChildrenFields(state)),
   };
 }
 
@@ -115,27 +139,41 @@ function liveActivityAlertPayload(alert: ApnsLiveActivityAlert) {
   };
 }
 
-// Text caps count characters, so multibyte titles can overflow APNs' 4 KB
-// limit. Shorten titles and alert text until the encoded payload fits. Links
-// and ids can't shrink, so if the shortest text still overflows, drop the last
-// (lowest-priority) row and fit again.
+// Text caps count characters, so multibyte titles can overflow APNs' 4 KB limit.
+// Shorten titles and alert text first, then strip child titles and children before
+// dropping the last (lowest-priority) row and fitting again.
 function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveActivityRequest {
   let request = buildLiveActivityRequest(input);
   const state = input.state;
   if (state === null) {
     return request;
   }
-  const fit = (maxTextLength: number, rowCount: number) =>
+  type ChildrenFitMode = "full" | "counts-only" | "none";
+  const fit = (maxTextLength: number, rowCount: number, childrenMode: ChildrenFitMode) =>
     buildLiveActivityRequest({
       ...input,
       state: {
         ...state,
-        activities: state.activities.slice(0, rowCount).map((row) => ({
-          ...row,
-          projectTitle: truncateText(row.projectTitle, maxTextLength),
-          threadTitle: truncateText(row.threadTitle, maxTextLength),
-          modelTitle: truncateText(row.modelTitle, maxTextLength),
-        })),
+        activities: state.activities.slice(0, rowCount).map((row) => {
+          const { children: rawChildren, ...rest } = row;
+          const children =
+            rawChildren === undefined || childrenMode === "none"
+              ? undefined
+              : childrenMode === "counts-only"
+                ? {
+                    activeCount: rawChildren.activeCount,
+                    titles: [],
+                    waitingCount: rawChildren.waitingCount,
+                  }
+                : sanitizeRelayChildrenSummary(rawChildren, maxTextLength);
+          return {
+            ...rest,
+            projectTitle: truncateText(row.projectTitle, maxTextLength),
+            threadTitle: truncateText(row.threadTitle, maxTextLength),
+            modelTitle: truncateText(row.modelTitle, maxTextLength),
+            ...(children === undefined ? {} : { children }),
+          };
+        }),
       },
       alert: input.alert
         ? {
@@ -146,17 +184,31 @@ function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveA
     });
   let rowCount = state.activities.length;
   let maxTextLength = MAX_SUMMARY_TEXT_LENGTH;
+  let childrenMode: ChildrenFitMode = "full";
   while (
     !fitsLiveActivityLimit(request) &&
-    (rowCount > 0 || maxTextLength > MIN_FITTED_TEXT_LENGTH)
+    (rowCount > 0 || maxTextLength > MIN_FITTED_TEXT_LENGTH || childrenMode !== "none")
   ) {
     if (maxTextLength > MIN_FITTED_TEXT_LENGTH) {
       maxTextLength = Math.floor(maxTextLength * 0.8);
-    } else {
+    } else if (
+      childrenMode === "full" &&
+      state.activities.slice(0, rowCount).some((row) => (row.children?.titles.length ?? 0) > 0)
+    ) {
+      childrenMode = "counts-only";
+    } else if (
+      childrenMode !== "none" &&
+      state.activities.slice(0, rowCount).some((row) => row.children !== undefined)
+    ) {
+      childrenMode = "none";
+    } else if (rowCount > 0) {
       rowCount -= 1;
       maxTextLength = MAX_SUMMARY_TEXT_LENGTH;
+      childrenMode = "full";
+    } else {
+      break;
     }
-    request = fit(maxTextLength, rowCount);
+    request = fit(maxTextLength, rowCount, childrenMode);
   }
   return request;
 }
@@ -215,6 +267,8 @@ function makePushNotificationRequest(input: {
   readonly token: string;
   readonly notification: ApnsNotificationPayload;
 }): ApnsPushNotificationRequest {
+  const { actionTarget } = input.notification;
+  const actionIds = actionTarget ? input.notification.actionIds : undefined;
   return {
     token: input.token,
     priority: "10",
@@ -226,15 +280,34 @@ function makePushNotificationRequest(input: {
         },
         sound: "default",
         "thread-id": notificationThreadId(input.notification),
+        ...(actionIds ? { category: choiceCategoryId(actionIds.length) } : {}),
       },
       // Expo iOS exposes userInfo.body as notification.content.data for remote pushes.
       body: {
         environmentId: input.notification.environmentId,
         threadId: input.notification.threadId,
         deepLink: input.notification.deepLink,
+        ...(actionIds && actionTarget
+          ? {
+              outboxEnvironmentId: actionTarget.environmentId,
+              projectId: actionTarget.projectId,
+              outboxId: actionTarget.outboxId,
+              outboxRevision: actionTarget.revision,
+              actionIds,
+            }
+          : {}),
       },
     },
   };
+}
+
+/** Whether APNs accepts this alert, measured as the encoded request it becomes. */
+export function fitsPushNotificationLimit(notification: ApnsNotificationPayload): boolean {
+  const { payload } = makePushNotificationRequest({ token: "", notification });
+  return (
+    new TextEncoder().encode(JSON.stringify(payload)).byteLength <=
+    MAX_PUSH_NOTIFICATION_PAYLOAD_BYTES
+  );
 }
 
 // The request URL ends in the device token. The client span records the URL,

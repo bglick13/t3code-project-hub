@@ -25,6 +25,7 @@ import {
   deregisterManagedRelayEnvironmentCommand,
   useManagedRelayEnvironments,
 } from "./managedRelayState";
+import { ConnectRelayNotice } from "../settings/forkNotice";
 
 function linkedAtLabel(value: string, locale: string, resolve: MessageResolver): string {
   const linkedAt = new Date(value);
@@ -242,6 +243,7 @@ Trace ID: ${{ traceId }}`
       <Text className="px-6 pt-6 text-xs leading-normal text-clerk-foreground-muted">
         <T>Connections on this device are managed in Settings.</T>
       </Text>
+      <ConnectRelayNotice className="px-6 pt-2 text-xs leading-normal text-clerk-foreground-muted" />
     </ScrollView>
   );
 }

@@ -14,7 +14,8 @@ type RootParams = ReactNavigation.RootParamList;
 export type WorkspaceDetail =
   | { readonly name: "Thread"; readonly params: RootParams["Thread"] }
   | { readonly name: "PullRequest"; readonly params: RootParams["PullRequest"] }
-  | { readonly name: "Issue"; readonly params: RootParams["Issue"] };
+  | { readonly name: "Issue"; readonly params: RootParams["Issue"] }
+  | { readonly name: "ProjectHub"; readonly params: RootParams["ProjectHub"] };
 
 /** Android opens the reviewers sheet over the pull request in the same step. */
 export type WorkspaceDetailSheet = {
@@ -44,6 +45,7 @@ const IDENTITY = {
   Thread: ["environmentId", "threadId"],
   PullRequest: ["environmentId", "projectId", "repository", "number", "host"],
   Issue: ["environmentId", "projectId", "tracker", "host", "scope", "issueKey"],
+  ProjectHub: ["environmentId", "projectId"],
 } as const;
 
 type RouteLike = { readonly name: string; readonly key?: string; readonly params?: object };
@@ -63,6 +65,57 @@ export function setNativelyPoppingWorkspaceRoute(key: string | null) {
   nativelyPoppingRoute = key;
 }
 
+let projectHubLinkEventSeq = 0;
+
+function nextProjectHubLinkEventId(previous?: unknown): number {
+  const prevNum =
+    typeof previous === "number"
+      ? previous
+      : typeof previous === "string" && /^\d+$/.test(previous)
+        ? Number(previous)
+        : 0;
+  if (Number.isSafeInteger(prevNum) && prevNum > projectHubLinkEventSeq) {
+    projectHubLinkEventSeq = prevNum;
+  }
+  projectHubLinkEventSeq += 1;
+  return projectHubLinkEventSeq;
+}
+
+function routeLinkEventId(route: RouteLike | undefined): unknown {
+  return (route?.params as Readonly<Record<string, unknown>> | undefined)?.linkEventId;
+}
+
+function stampProjectHubParams<Params extends object | undefined>(
+  params: Params,
+  previousLinkEventId?: unknown,
+): Params {
+  if (params === undefined) return params;
+  return { ...params, linkEventId: nextProjectHubLinkEventId(previousLinkEventId) };
+}
+
+function stampProjectHubNavigationAction<Action extends NavigationAction>(
+  state: { readonly routes: readonly RouteLike[] },
+  action: Action,
+): Action {
+  if (action.type !== "NAVIGATE" && action.type !== "PUSH" && action.type !== "REPLACE") {
+    return action;
+  }
+  const payload = action.payload as
+    | { readonly name?: unknown; readonly params?: object | undefined }
+    | undefined;
+  if (payload?.name !== "ProjectHub" || payload.params === undefined) {
+    return action;
+  }
+  const previous = state.routes.findLast((route) => route.name === "ProjectHub");
+  return {
+    ...action,
+    payload: {
+      ...payload,
+      params: stampProjectHubParams(payload.params, routeLinkEventId(previous)),
+    },
+  };
+}
+
 /**
  * The root stack after selecting `detail`: Home, then the detail alone. The route already showing
  * it, or else the detail column's current page of the same kind, keeps its key, so the column
@@ -79,9 +132,13 @@ function workspaceDetailState<
   const reused =
     live.findLast((route) => showsDetail(route, detail)) ??
     (page?.name === detail.name ? page : undefined);
+  const nextParams =
+    detail.name === "ProjectHub"
+      ? stampProjectHubParams(detail.params, routeLinkEventId(reused))
+      : detail.params;
   const routes = [
     home,
-    reused ? { ...reused, params: detail.params } : { name: detail.name, params: detail.params },
+    reused ? { ...reused, params: nextParams } : { name: detail.name, params: nextParams },
     ...(sheet ? [sheet] : []),
   ];
   return { ...state, index: routes.length - 1, routes };
@@ -94,7 +151,11 @@ export function workspaceDetailRouter<Action extends NavigationAction>(
   return {
     getStateForAction(state, action, options) {
       if (action.type !== SELECT_WORKSPACE_DETAIL) {
-        return original.getStateForAction(state, action, options);
+        return original.getStateForAction(
+          state,
+          stampProjectHubNavigationAction(state, action),
+          options,
+        );
       }
       const { detail, sheet } = (action as unknown as SelectWorkspaceDetailAction).payload;
       const next = workspaceDetailState(state, detail, sheet, nativelyPoppingRoute);
@@ -111,7 +172,12 @@ export function workspaceDetailLinkAction(
   const pages = state.routes.filter((route) => route.name !== "Home");
   const [page] = pages;
   if (pages.length !== 1 || !page || page.state) return undefined;
-  if (page.name !== "Thread" && page.name !== "PullRequest" && page.name !== "Issue")
+  if (
+    page.name !== "Thread" &&
+    page.name !== "PullRequest" &&
+    page.name !== "Issue" &&
+    page.name !== "ProjectHub"
+  )
     return undefined;
   return selectWorkspaceDetail({ name: page.name, params: page.params } as WorkspaceDetail);
 }

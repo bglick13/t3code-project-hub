@@ -20,6 +20,7 @@ Never run against `~/.t3/userdata` or set `VITE_HTTP_URL` or `VITE_WS_URL`.
 Test with meaningful project and thread data. Read
 [references/sqlite-fixtures.md](references/sqlite-fixtures.md) only when
 inspecting or seeding SQLite. Stop the test server before direct fixture writes.
+Copied state stays inert (a banner says so): copy only the databases, never `environment-id`, and send turns in new threads.
 
 ## Drive agent turns for free
 

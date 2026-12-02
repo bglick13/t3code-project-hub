@@ -32,6 +32,8 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
+import * as ProjectHubWorkflowBridge from "../projectHub/ProjectHubWorkflowBridge.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
@@ -984,10 +986,19 @@ export const layer = Layer.effectContext(
     const override = yield* definitionsOverride;
     const config = yield* ServerConfig.ServerConfig;
     const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
+    const projectHubBridge = Option.match(
+      yield* Effect.serviceOption(ProjectHubWorkflowBridge.ProjectHubWorkflowBridge),
+      {
+        onNone: () => Layer.empty,
+        onSome: (bridge) =>
+          Layer.succeed(ProjectHubWorkflowBridge.ProjectHubWorkflowBridge, bridge),
+      },
+    );
     const sql = yield* SqlClient.SqlClient;
     const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
+    const { copiedFrom } = yield* StateOwnership.StateOwnership;
     const gated = yield* gate(
       make(
         Effect.map(
@@ -995,7 +1006,11 @@ export const layer = Layer.effectContext(
           (engine) => (definitions) =>
             engine
               .layer(definitions)
-              .pipe(Layer.provide(WorkflowAgentThreads.layer), Layer.provide(forge)),
+              .pipe(
+                Layer.provide(WorkflowAgentThreads.layer),
+                Layer.provide(forge),
+                Layer.provide(projectHubBridge),
+              ),
         ),
         where,
         sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(
@@ -1005,6 +1020,9 @@ export const layer = Layer.effectContext(
       ),
       where,
     );
+    // Off on a copy, before any definition module is evaluated: its runs drive the original
+    // server's threads.
+    if (copiedFrom !== null) return gated.context;
     const enabled = yield* settings.getSettings.pipe(
       Effect.map((current) => current.workflowsEnabled),
       Effect.orElseSucceed(() => false),

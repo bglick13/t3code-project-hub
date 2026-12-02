@@ -44,6 +44,7 @@ import { IssueEditScreen } from "./features/issues/IssueEditScreen";
 import { IssueLabelsScreen } from "./features/issues/IssueLabelsScreen";
 import { IssueFilterSearchScreen } from "./features/issues/IssueFilterSearchScreen";
 import { IssueRouteScreen } from "./features/issues/IssueRouteScreen";
+import { ProjectHubRouteScreen } from "./features/project-hub/ProjectHubRouteScreen";
 import {
   RenderErrorBoundary,
   RenderFailureView,
@@ -161,6 +162,7 @@ import { deriveLayout } from "./lib/layout";
 import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
 import { isPresentedRoute } from "./native/workspace-stack-projection";
 import { workspaceDetailRouter } from "./features/layout/workspace/workspace-detail-selection";
+import type { AgentNotificationRouteTarget } from "./features/agent-awareness/notificationScreenState";
 
 const settingsPage = () => pageRoute({ itemStyle: "standard" });
 
@@ -221,6 +223,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
   Connections: msg("Environments"),
   ConnectionsNew: msg("Add Environment"),
+  ProjectHub: msg("Project Hub"),
 };
 
 // Thread settings keep the Duo's vertical bar so cancel, search, filter and confirm sit in the
@@ -479,11 +482,17 @@ function RootStackLayout(props: {
 }) {
   const pathname = rootPathnameFromState(props.state);
   const workspaceLocation = workspaceLocationFromState(props.state);
-  const settingsOpen = settingsOpenIn(
-    props.state.routes
-      .slice(0, props.state.index + 1)
-      .filter((route) => !isWorkspaceOverlayRoute(route.name)),
-  );
+  const visibleWorkspaceRoutes = props.state.routes
+    .slice(0, props.state.index + 1)
+    .filter((route) => !isWorkspaceOverlayRoute(route.name));
+  const settingsOpen = settingsOpenIn(visibleWorkspaceRoutes);
+  const topSettingsRoute = settingsOpen ? visibleWorkspaceRoutes.at(-1) : undefined;
+  const settingsRouteProjectKey =
+    topSettingsRoute?.name === "SettingsProjectOverview" &&
+    typeof (topSettingsRoute.params as { projectKey?: unknown } | undefined)?.projectKey ===
+      "string"
+      ? (topSettingsRoute.params as { projectKey: string }).projectKey
+      : null;
   // The flow follows the draft route even while a pushed Thread covers it, so
   // its state lives exactly as long as the route.
   const draftRoute = props.state.routes.findLast(isDraftThreadRoute);
@@ -505,7 +514,10 @@ function RootStackLayout(props: {
     >
       <HardwareKeyboardCommandProvider pathname={pathname}>
         <ShowcaseReadyMarker />
-        <SettingsEnvironmentFilterProvider open={settingsOpen}>
+        <SettingsEnvironmentFilterProvider
+          open={settingsOpen}
+          routeProjectKey={settingsRouteProjectKey}
+        >
           <WorkspaceConnectionStatusProvider>
             <AndroidWorkspaceTabsProvider state={props.state}>
               <AdaptiveWorkspaceLayout
@@ -667,6 +679,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ThreadRouteScreen,
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
       options: pageRoute({ duoMinimize: "onScrollUp" }),
+    }),
+    ProjectHub: createNativeStackScreen({
+      screen: ProjectHubRouteScreen,
+      linking: { path: "project-hub/:environmentId/:projectId/:tab?" },
+      options: pageRoute({ duoMinimize: "never" }),
     }),
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,
@@ -928,6 +945,31 @@ registerPresentedRoutes(
     return options && typeof options === "object" && isPresentedRoute(options) ? [name] : [];
   }),
 );
+
+const FULLSCREEN_MODAL_ROUTES: ReadonlySet<string> = new Set(
+  Object.entries(RootStackConfig.config.screens ?? {}).flatMap(([name, screen]) => {
+    const presentation = (screen as { readonly options?: { readonly presentation?: string } })
+      .options?.presentation;
+    return presentation === "fullScreenModal" || presentation === "modal" ? [name] : [];
+  }),
+);
+
+export function agentNotificationRouteFromState(
+  state: NavigationState,
+): AgentNotificationRouteTarget {
+  const workspaceLocation = workspaceLocationFromState(state);
+  const topRoute = state.routes[state.index];
+  return {
+    workspacePathname: workspaceLocation.pathname,
+    topRouteName: topRoute?.name,
+    topRouteParams:
+      topRoute?.params && typeof topRoute.params === "object"
+        ? (topRoute.params as Readonly<Record<string, unknown>>)
+        : undefined,
+    topRouteIsOverlay: topRoute !== undefined && isWorkspaceOverlayRoute(topRoute.name),
+    topRouteIsFullscreenModal: topRoute !== undefined && FULLSCREEN_MODAL_ROUTES.has(topRoute.name),
+  };
+}
 
 export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navigator }) {
   const { width, height } = useWindowDimensions();

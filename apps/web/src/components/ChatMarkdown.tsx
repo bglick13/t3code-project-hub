@@ -245,6 +245,8 @@ const isAssetNotFoundError = Schema.is(AssetWorkspaceAssetNotFoundError);
 
 interface ChatMarkdownProps {
   renderInsights?: boolean;
+  /** Overrides the user's math-rendering setting (e.g. false for deterministic comment anchors). */
+  renderMath?: boolean;
   previewMarkdownFences?: boolean;
   /** Compact markdown transforms remove blocks before rendering inside a label. */
   inline?: boolean;
@@ -2198,6 +2200,7 @@ function ChatMarkdown({
   parseRawHtml = true,
   extensions = NO_EXTENSIONS,
   renderInsights = false,
+  renderMath,
   ...props
 }: ChatMarkdownProps) {
   const { isStreaming, streamingId } = props;
@@ -2222,7 +2225,7 @@ function ChatMarkdown({
     markdownRef.current = node;
   };
   const markdown = wordsOptions(extensions, {
-    math: componentState.mathEnabled,
+    math: renderMath ?? componentState.mathEnabled,
     breaks: lineBreaks,
     escapeHtml: !parseRawHtml,
     insights: renderInsights && text.includes("★ Insight"),

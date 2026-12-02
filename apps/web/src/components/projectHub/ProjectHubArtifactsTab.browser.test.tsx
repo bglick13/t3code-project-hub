@@ -1,0 +1,1267 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type ProjectArtifactCommentThread,
+  type ProjectArtifactContent,
+  type ProjectArtifactMeta,
+  type ProjectArtifactVersion,
+  type ProjectHubSnapshot,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { act, render } from "../../../test/render";
+import "../../index.css";
+
+const ENV_ID = EnvironmentId.make("env-artifacts");
+const PROJECT_ID = ProjectId.make("proj-artifacts");
+const WORKER_THREAD_ID = ThreadId.make("worker-thread-99");
+const ARTIFACT_ID = "art-arch-1";
+
+const V1_MARKDOWN = [
+  "# Architecture Spec",
+  "",
+  "The worker pool uses SQLite WAL for crash recovery.",
+  "",
+  "Legacy polling loop wakes every 30 seconds.",
+].join("\n");
+
+const V2_MARKDOWN = [
+  "# Architecture Spec",
+  "",
+  "Executive summary added at the top of version 2.",
+  "",
+  "The worker pool uses SQLite WAL for crash recovery.",
+  "",
+  "Event-driven push notifications replace polling.",
+].join("\n");
+
+const now = "2026-11-28T22:00:00.000Z";
+
+function makeArtifactContent(version: 1 | 2): ProjectArtifactContent {
+  const content = version === 1 ? V1_MARKDOWN : V2_MARKDOWN;
+  return {
+    artifact: {
+      id: ARTIFACT_ID,
+      projectId: PROJECT_ID,
+      slug: "arch-spec",
+      title: "Architecture Spec",
+      kind: "markdown",
+      mimeType: "text/markdown",
+      summary: "Core architecture decisions",
+      tags: ["spec"],
+      pinned: true,
+      currentVersion: 2,
+      sourceThreadId: WORKER_THREAD_ID,
+      sourceRunId: null,
+      sourcePath: null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    },
+    version: {
+      id: `ver-${version}`,
+      artifactId: ARTIFACT_ID,
+      version,
+      sha256: `sha-${version}`,
+      byteSize: content.length,
+      changeNote: version === 2 ? "Replaced polling with push" : "Initial draft",
+      createdByThreadId: WORKER_THREAD_ID,
+      createdByRunId: null,
+      createdAt: now,
+    },
+    content,
+  };
+}
+
+const RUNBOOK_ARTIFACT_ID = "art-runbook-2";
+const RUNBOOK_MARKDOWN = "# Deploy Runbook\n\nDrain workers before restarting the server.";
+
+function makeRunbookContent(): ProjectArtifactContent {
+  const base = makeArtifactContent(1);
+  return {
+    artifact: {
+      ...base.artifact,
+      id: RUNBOOK_ARTIFACT_ID,
+      slug: "deploy-runbook",
+      title: "Deploy Runbook",
+      summary: "Release steps",
+      pinned: false,
+      currentVersion: 1,
+    },
+    version: {
+      ...base.version,
+      id: "ver-runbook-1",
+      artifactId: RUNBOOK_ARTIFACT_ID,
+      sha256: "sha-runbook-1",
+      byteSize: RUNBOOK_MARKDOWN.length,
+    },
+    content: RUNBOOK_MARKDOWN,
+  };
+}
+
+const VERSIONS: ReadonlyArray<ProjectArtifactVersion> = [
+  makeArtifactContent(2).version,
+  makeArtifactContent(1).version,
+];
+
+function makeInitialThreads(): Array<ProjectArtifactCommentThread> {
+  const quote1 = "worker pool uses SQLite WAL";
+  const quote2 = "Legacy polling loop";
+  return [
+    {
+      anchor: {
+        id: "anchor-open-1",
+        projectId: PROJECT_ID,
+        artifactId: ARTIFACT_ID,
+        artifactVersion: 1,
+        rootPostId: "post-root-1",
+        quote: quote1,
+        prefixContext: "The ",
+        suffixContext: " for crash recovery.",
+        startOffset: 22,
+        endOffset: 22 + quote1.length,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      rootPost: {
+        id: "post-root-1",
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "user",
+        authorThreadId: null,
+        authorLabel: "You",
+        kind: "review",
+        body: "Should we document the 64MB WAL limit?",
+        artifactIds: [ARTIFACT_ID],
+        mentions: [],
+        createdAt: now,
+      },
+      replies: [
+        {
+          id: "post-reply-1",
+          projectId: PROJECT_ID,
+          channelId: "chan-reviews",
+          taskId: null,
+          authorKind: "worker",
+          authorThreadId: WORKER_THREAD_ID,
+          authorLabel: "Arch Worker",
+          kind: "review",
+          body: `Yes — see [Arch Worker](t3-thread://v2/${ENV_ID}/${WORKER_THREAD_ID}) for WAL details.`,
+          artifactIds: [ARTIFACT_ID],
+          mentions: [],
+          createdAt: "2026-11-28T22:02:00.000Z",
+        },
+      ],
+    },
+    {
+      anchor: {
+        id: "anchor-detached-2",
+        projectId: PROJECT_ID,
+        artifactId: ARTIFACT_ID,
+        artifactVersion: 1,
+        rootPostId: "post-root-2",
+        quote: quote2,
+        prefixContext: "",
+        suffixContext: " wakes every 30 seconds.",
+        startOffset: 69,
+        endOffset: 69 + quote2.length,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: "2026-11-28T22:01:00.000Z",
+        updatedAt: "2026-11-28T22:01:00.000Z",
+      },
+      rootPost: {
+        id: "post-root-2",
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "user",
+        authorThreadId: null,
+        authorLabel: "You",
+        kind: "review",
+        body: "Can we replace polling with push notifications?",
+        artifactIds: [ARTIFACT_ID],
+        mentions: [],
+        createdAt: "2026-11-28T22:01:00.000Z",
+      },
+      replies: [],
+    },
+    {
+      anchor: {
+        id: "anchor-resolved-3",
+        projectId: PROJECT_ID,
+        artifactId: ARTIFACT_ID,
+        artifactVersion: 1,
+        rootPostId: "post-root-3",
+        quote: "Architecture Spec",
+        prefixContext: "",
+        suffixContext: "",
+        startOffset: 0,
+        endOffset: 17,
+        resolvedAt: "2026-11-28T22:05:00.000Z",
+        resolvedBy: "Coordinator",
+        createdAt: "2026-11-28T21:55:00.000Z",
+        updatedAt: "2026-11-28T22:05:00.000Z",
+      },
+      rootPost: {
+        id: "post-root-3",
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "user",
+        authorThreadId: null,
+        authorLabel: "You",
+        kind: "review",
+        body: "Title looks crisp.",
+        artifactIds: [ARTIFACT_ID],
+        mentions: [],
+        createdAt: "2026-11-28T21:55:00.000Z",
+      },
+      replies: [],
+    },
+  ];
+}
+
+let mockThreads: Array<ProjectArtifactCommentThread> = makeInitialThreads();
+const mockCreateComment = vi.fn();
+const mockReplyComment = vi.fn();
+const mockResolveComment = vi.fn();
+const mockListArtifacts = vi.fn();
+const mockReadArtifact = vi.fn();
+const mockArtifactHistory = vi.fn();
+const mockArchiveArtifact = vi.fn();
+let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
+let mockListArtifactsError: Error | null = null;
+let mockPrimaryArtifactContentOverride: ProjectArtifactContent | null = null;
+let createCommentGate: Promise<void> | null = null;
+let failListComments = false;
+let runbookThreads: Array<ProjectArtifactCommentThread> = [];
+
+const ARCHIVED_ARTIFACT_ID = "art-legacy-3";
+const ARCHIVED_MARKDOWN = "# Legacy Migration Guide\n\nReplaced by the v2 sync protocol.";
+
+function makeArchivedContent(): ProjectArtifactContent {
+  const base = makeArtifactContent(1);
+  return {
+    artifact: {
+      ...base.artifact,
+      id: ARCHIVED_ARTIFACT_ID,
+      slug: "legacy-migration-guide",
+      title: "Legacy Migration Guide",
+      summary: "Old v1 migration steps",
+      pinned: false,
+      currentVersion: 1,
+      archivedAt: "2026-11-27T12:00:00.000Z",
+    },
+    version: {
+      ...base.version,
+      id: "ver-legacy-1",
+      artifactId: ARCHIVED_ARTIFACT_ID,
+      sha256: "sha-legacy-1",
+      byteSize: ARCHIVED_MARKDOWN.length,
+    },
+    content: ARCHIVED_MARKDOWN,
+  };
+}
+
+vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    runAtomCommand: (async (
+      registry: unknown,
+      command: { readonly label?: string },
+      payload: { readonly input?: Record<string, unknown> },
+      options: unknown,
+    ) => {
+      const label = command?.label ?? "";
+      const input = payload?.input ?? {};
+      if (label.endsWith("artifact-list")) {
+        mockListArtifacts(input);
+        if (mockListArtifactsError !== null) {
+          return { _tag: "Failure", cause: Cause.fail(mockListArtifactsError) };
+        }
+        return { _tag: "Success", value: { artifacts: [...mockArchivedArtifacts] } };
+      }
+      if (label.endsWith("artifact-read") && input.artifactIdOrSlug === ARCHIVED_ARTIFACT_ID) {
+        mockReadArtifact(input);
+        return { _tag: "Success", value: makeArchivedContent() };
+      }
+      if (label.endsWith("artifact-history") && input.artifactId === ARCHIVED_ARTIFACT_ID) {
+        mockArtifactHistory(input);
+        return { _tag: "Success", value: { versions: [makeArchivedContent().version] } };
+      }
+      if (label.endsWith("artifact-list-comments") && input.artifactId === ARCHIVED_ARTIFACT_ID) {
+        return { _tag: "Success", value: { comments: [] } };
+      }
+      if (label.endsWith("artifact-read") && input.artifactIdOrSlug === RUNBOOK_ARTIFACT_ID) {
+        mockReadArtifact(input);
+        return { _tag: "Success", value: makeRunbookContent() };
+      }
+      if (label.endsWith("artifact-history") && input.artifactId === RUNBOOK_ARTIFACT_ID) {
+        mockArtifactHistory(input);
+        return { _tag: "Success", value: { versions: [makeRunbookContent().version] } };
+      }
+      if (label.endsWith("artifact-list-comments") && input.artifactId === RUNBOOK_ARTIFACT_ID) {
+        return { _tag: "Success", value: { comments: [...runbookThreads] } };
+      }
+      if (label.endsWith("artifact-read")) {
+        mockReadArtifact(input);
+        if (mockPrimaryArtifactContentOverride !== null) {
+          return { _tag: "Success", value: mockPrimaryArtifactContentOverride };
+        }
+        const version = input.version === 1 ? 1 : 2;
+        return { _tag: "Success", value: makeArtifactContent(version) };
+      }
+      if (label.endsWith("artifact-history")) {
+        mockArtifactHistory(input);
+        return { _tag: "Success", value: { versions: VERSIONS } };
+      }
+      if (label.endsWith("artifact-list-comments")) {
+        if (failListComments) return { _tag: "Failure", cause: new Error("list failed") };
+        return { _tag: "Success", value: { comments: [...mockThreads] } };
+      }
+      return actual.runAtomCommand(
+        registry as never,
+        command as never,
+        payload as never,
+        options as never,
+      );
+    }) as typeof actual.runAtomCommand,
+  };
+});
+
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: ((command: { readonly label?: string }) => {
+    const label = command?.label ?? "";
+    return async (payload: { readonly input: Record<string, unknown> }) => {
+      const input = payload.input;
+      if (label.endsWith("artifact-create-comment")) {
+        mockCreateComment(input);
+        if (createCommentGate !== null) await createCommentGate;
+        const created: ProjectArtifactCommentThread = {
+          anchor: {
+            id: "anchor-new-4",
+            projectId: PROJECT_ID,
+            artifactId: ARTIFACT_ID,
+            artifactVersion: Number(input.artifactVersion ?? 2),
+            rootPostId: "post-new-4",
+            quote: String(input.quote ?? ""),
+            prefixContext: String(input.prefixContext ?? ""),
+            suffixContext: String(input.suffixContext ?? ""),
+            startOffset: Number(input.startOffset ?? 0),
+            endOffset: Number(input.endOffset ?? 1),
+            resolvedAt: null,
+            resolvedBy: null,
+            createdAt: "2026-11-28T22:10:00.000Z",
+            updatedAt: "2026-11-28T22:10:00.000Z",
+          },
+          rootPost: {
+            id: "post-new-4",
+            projectId: PROJECT_ID,
+            channelId: "chan-reviews",
+            taskId: null,
+            authorKind: "user",
+            authorThreadId: null,
+            authorLabel: "You",
+            kind: "review",
+            body: String(input.body ?? ""),
+            artifactIds: [ARTIFACT_ID],
+            mentions: [],
+            createdAt: "2026-11-28T22:10:00.000Z",
+          },
+          replies: [],
+        };
+        mockThreads = [...mockThreads, created];
+        return { _tag: "Success", value: created };
+      }
+      if (label.endsWith("artifact-reply-comment")) {
+        mockReplyComment(input);
+        const anchorId = String(input.anchorId);
+        let updated: ProjectArtifactCommentThread | undefined;
+        mockThreads = mockThreads.map((t) => {
+          if (t.anchor.id !== anchorId) return t;
+          updated = {
+            ...t,
+            replies: [
+              ...t.replies,
+              {
+                id: `reply-${t.replies.length + 1}`,
+                projectId: PROJECT_ID,
+                channelId: "chan-reviews",
+                taskId: null,
+                authorKind: "user",
+                authorThreadId: null,
+                authorLabel: "You",
+                kind: "review",
+                body: String(input.body ?? ""),
+                artifactIds: [ARTIFACT_ID],
+                mentions: [],
+                createdAt: "2026-11-28T22:11:00.000Z",
+              },
+            ],
+          };
+          return updated;
+        });
+        return { _tag: "Success", value: updated };
+      }
+      if (label.endsWith("artifact-resolve-comment")) {
+        mockResolveComment(input);
+        const anchorId = String(input.anchorId);
+        const resolved = Boolean(input.resolved);
+        let updated: ProjectArtifactCommentThread | undefined;
+        mockThreads = mockThreads.map((t) => {
+          if (t.anchor.id !== anchorId) return t;
+          updated = {
+            ...t,
+            anchor: {
+              ...t.anchor,
+              resolvedAt: resolved ? "2026-11-28T22:12:00.000Z" : null,
+              resolvedBy: resolved ? "You" : null,
+            },
+          };
+          return updated;
+        });
+        return { _tag: "Success", value: updated };
+      }
+      if (label.endsWith("artifact-archive")) {
+        mockArchiveArtifact(input);
+        const artifactId = String(input.artifactId);
+        const archived = Boolean(input.archived);
+        const base =
+          artifactId === ARCHIVED_ARTIFACT_ID
+            ? makeArchivedContent().artifact
+            : artifactId === RUNBOOK_ARTIFACT_ID
+              ? makeRunbookContent().artifact
+              : makeArtifactContent(2).artifact;
+        const updated: ProjectArtifactMeta = {
+          ...base,
+          archivedAt: archived ? "2026-11-28T23:00:00.000Z" : null,
+          updatedAt: "2026-11-28T23:00:00.000Z",
+        };
+        mockArchivedArtifacts = archived
+          ? [updated, ...mockArchivedArtifacts.filter((item) => item.id !== artifactId)]
+          : mockArchivedArtifacts.filter((item) => item.id !== artifactId);
+        return { _tag: "Success", value: updated };
+      }
+      return { _tag: "Success", value: makeArtifactContent(2) };
+    };
+  }) as never,
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const allow = Atom.make(true);
+  const noConfig = Atom.make(null);
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => noConfig) as never,
+      projectHubArtifactArchive: {
+        ...actual.serverEnvironment.projectHubArtifactArchive,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactCreateComment: {
+        ...actual.serverEnvironment.projectHubArtifactCreateComment,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactReplyComment: {
+        ...actual.serverEnvironment.projectHubArtifactReplyComment,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactResolveComment: {
+        ...actual.serverEnvironment.projectHubArtifactResolveComment,
+        permissionAtom: (() => allow) as never,
+      },
+    },
+  };
+});
+
+vi.mock(import("../../state/session"), async (original) => {
+  const { AuthStandardClientScopes } = await import("@t3tools/contracts");
+  const granted = new Set<string>(AuthStandardClientScopes);
+  const hasScope = (environmentId: unknown, scope: string) =>
+    environmentId !== null && granted.has(scope);
+  return {
+    ...(await original()),
+    useEnvironmentScope: hasScope as never,
+    readEnvironmentScope: hasScope as never,
+  };
+});
+
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useProjects: () => [],
+  useThreadShell: (ref: { environmentId: string; threadId: string } | null) =>
+    ref?.environmentId === ENV_ID && ref.threadId === WORKER_THREAD_ID
+      ? ({
+          environmentId: ENV_ID,
+          id: WORKER_THREAD_ID,
+          title: "Arch Worker",
+          projectId: PROJECT_ID,
+          lineage: {
+            rootThreadId: WORKER_THREAD_ID,
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+        } as never)
+      : null,
+  readThreadShell: () => null,
+  useThreadRefs: () => [],
+  useProject: () => null,
+}));
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: (() => []) as never,
+  usePrimaryEnvironment: (() => null) as never,
+  usePrimaryEnvironmentId: (() => ENV_ID) as never,
+  useEnvironmentIdentities: () => [{ environmentId: ENV_ID, label: "Local" }],
+  useConnectedEnvironmentIds: () => [ENV_ID] as never,
+}));
+
+vi.mock(import("../ThreadChipHoverCard"), () => ({
+  ThreadChipHoverCard: () => <span />,
+}));
+
+vi.mock(import("../../remoteOpen"), () => ({
+  useRemoteOpenResolution: () => ({ state: { mode: "local-exec" }, isResolved: true }) as never,
+  resolveRemoteOpenState: () => ({ mode: "local-exec" }) as never,
+}));
+
+import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
+
+function makeSnapshot(options?: { readonly includeRunbook?: boolean }): ProjectHubSnapshot {
+  return {
+    projectId: PROJECT_ID,
+    config: {
+      projectId: PROJECT_ID,
+      enabled: true,
+      goal: "Inline artifact comments",
+      coordinatorThreadId: null,
+      coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
+      attentionPolicy: { mode: "balanced", digestIntervalMinutes: 30 },
+      dreamConfig: {
+        enabled: false,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: null,
+      },
+      rotationConfig: {
+        enabled: true,
+        maxTurnsBeforeRotate: 40,
+        maxHoursBeforeRotate: 24,
+        lastRotatedAt: null,
+        rotationCount: 0,
+      },
+      reviewPolicy: { maxRounds: 4, escalateUnresolvedP1: true },
+      allowCrossProjectMessages: true,
+      maxWakesPerHour: 50,
+      inboxCoalesceMs: 1000,
+      createdAt: now,
+      updatedAt: now,
+    },
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: options?.includeRunbook
+      ? [makeArtifactContent(2).artifact, makeRunbookContent().artifact]
+      : [makeArtifactContent(2).artifact],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    recentDreamRuns: [],
+    circuitBreaker: {
+      wakesInWindow: 0,
+      maxWakesPerHour: 50,
+      tripped: false,
+      cooldownUntil: null,
+      tripReason: null,
+      consecutiveFailures: 0,
+      rapidWakesInWindow: 0,
+    },
+    revision: 1,
+  };
+}
+
+it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen, and creates an inline comment from text selection", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  mockCreateComment.mockClear();
+  mockReplyComment.mockClear();
+  mockResolveComment.mockClear();
+
+  await using screen = await render(
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/repo"
+        snapshot={makeSnapshot()}
+        requestedArtifactId={ARTIFACT_ID}
+      />
+    </div>,
+  );
+
+  // 1. Anchored open passage from v1 is re-anchored onto v2's shifted text via a non-mutating overlay rect.
+  await expect
+    .poll(() =>
+      document.querySelector(
+        '[data-artifact-comment-highlight="true"][data-artifact-comment-id="anchor-open-1"]',
+      ),
+    )
+    .not.toBeNull();
+  expect(document.querySelectorAll("mark[data-artifact-comment-highlight]").length).toBe(0);
+
+  // Capture React-owned Text node identity before interactions & re-renders to prove highlights never replace DOM nodes.
+  const walParagraph = Array.from(document.querySelectorAll("p")).find((el) =>
+    el.textContent?.includes("The worker pool uses SQLite WAL for crash recovery."),
+  );
+  expect(walParagraph).toBeDefined();
+  const initialWalTextNode = walParagraph!.firstChild;
+  expect(initialWalTextNode?.nodeType).toBe(Node.TEXT_NODE);
+
+  // 2. Rewritten passage from v1 stays visible in the margin rail with "Passage changed in v2".
+  await expect.element(screen.getByText("Passage changed in v2")).toBeVisible();
+  await expect
+    .element(screen.getByText("Can we replace polling with push notifications?"))
+    .toBeVisible();
+
+  // 3. Resolved thread is hidden by default until "Show resolved (1)" is toggled, and can be reopened.
+  await expect.element(screen.getByText("Title looks crisp.")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Show resolved \(1\)/i }));
+  await expect.element(screen.getByText("Title looks crisp.")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: /^Reopen$/i }));
+  expect(mockResolveComment).toHaveBeenCalledWith({
+    projectId: PROJECT_ID,
+    anchorId: "anchor-resolved-3",
+    resolved: false,
+  });
+
+  // 4. Clicking the highlighted overlay rect focuses its margin thread card and shows reply composer
+  //    while keeping React-owned Markdown text nodes completely untouched.
+  const overlayEl = document.querySelector<HTMLElement>(
+    '[data-artifact-comment-highlight="true"][data-artifact-comment-id="anchor-open-1"]',
+  )!;
+  expect(overlayEl.getAttribute("role")).toBe("button");
+  expect(overlayEl.getAttribute("tabindex")).toBe("0");
+  const overlayRect = overlayEl.getBoundingClientRect();
+  expect(overlayRect.width).toBeGreaterThan(0);
+  const overlayPoint = {
+    x: overlayRect.left + overlayRect.width / 2,
+    y: overlayRect.top + overlayRect.height / 2,
+  };
+  // Overlays are visual only; the click lands on the highlighted Markdown text beneath.
+  const textUnderOverlay = document.elementFromPoint(overlayPoint.x, overlayPoint.y);
+  expect(textUnderOverlay).toBe(walParagraph);
+  textUnderOverlay!.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, clientX: overlayPoint.x, clientY: overlayPoint.y }),
+  );
+
+  expect(walParagraph!.firstChild).toBe(initialWalTextNode);
+  expect(document.querySelectorAll("mark[data-artifact-comment-highlight]").length).toBe(0);
+
+  const replyTextarea = screen.getByLabelText("Reply to comment thread");
+  await expect.element(replyTextarea).toBeVisible();
+  await userEvent.fill(replyTextarea, "Confirmed, thanks @coordinator!");
+  const activeCard = page.elementLocator(
+    document.querySelector('[data-artifact-comment-card="anchor-open-1"]')!,
+  );
+  await userEvent.click(activeCard.getByRole("button", { name: /^Reply$/i }));
+  expect(mockReplyComment).toHaveBeenCalledWith({
+    projectId: PROJECT_ID,
+    anchorId: "anchor-open-1",
+    body: "Confirmed, thanks @coordinator!",
+  });
+
+  // Clicking Reply on another thread focuses its new reply composer.
+  const detachedCard = page.elementLocator(
+    document.querySelector('[data-artifact-comment-card="anchor-detached-2"]')!,
+  );
+  await userEvent.click(detachedCard.getByRole("button", { name: /^Reply$/i }));
+  await expect.element(detachedCard.getByLabelText("Reply to comment thread")).toHaveFocus();
+
+  // 5. Selecting a passage in the rendered Markdown opens the floating Comment trigger and submits a new inline comment.
+  const targetParagraph = Array.from(document.querySelectorAll("p")).find((el) =>
+    el.textContent?.includes("Event-driven push notifications replace polling."),
+  );
+  expect(targetParagraph).toBeDefined();
+  const textNode = targetParagraph!.firstChild as Text;
+  const targetPhrase = "push notifications";
+  const phraseStart = (textNode.nodeValue ?? "").indexOf(targetPhrase);
+  expect(phraseStart).toBeGreaterThanOrEqual(0);
+
+  const range = document.createRange();
+  range.setStart(textNode, phraseStart);
+  range.setEnd(textNode, phraseStart + targetPhrase.length);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  targetParagraph!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+  const floatingTrigger = screen.getByRole("button", {
+    name: /Add inline comment on selection/i,
+  });
+  await expect.element(floatingTrigger).toBeVisible();
+  await userEvent.click(floatingTrigger);
+
+  const draftTextarea = screen.getByLabelText("Inline comment text");
+  await expect.element(draftTextarea).toBeVisible();
+  await expect.element(draftTextarea).toHaveFocus();
+  await userEvent.click(screen.getByRole("button", { name: /@coordinator/i }).first());
+  await userEvent.type(draftTextarea, "Please add retry backoff notes here.");
+  await userEvent.click(screen.getByRole("button", { name: /^Comment$/i }));
+
+  expect(mockCreateComment).toHaveBeenCalledWith(
+    expect.objectContaining({
+      projectId: PROJECT_ID,
+      artifactId: ARTIFACT_ID,
+      artifactVersion: 2,
+      quote: "push notifications",
+      body: "@coordinator Please add retry backoff notes here.",
+    }),
+  );
+  await expect
+    .element(screen.getByText("@coordinator Please add retry backoff notes here."))
+    .toBeVisible();
+
+  // React-owned text node identity remains unchanged even after creating a new highlight overlay.
+  expect(walParagraph!.firstChild).toBe(initialWalTextNode);
+  expect(targetParagraph!.firstChild).toBe(textNode);
+});
+
+it("R1-3: clears an open v1 draft when switching from v1 to v2 so it cannot be saved against the wrong version", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  mockCreateComment.mockClear();
+
+  await using screen = await render(
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/repo"
+        snapshot={makeSnapshot()}
+        requestedArtifactId={ARTIFACT_ID}
+      />
+    </div>,
+  );
+
+  // Wait for initial v2 load, then switch to v1.
+  await expect
+    .element(screen.getByText("Event-driven push notifications replace polling."))
+    .toBeVisible();
+  await userEvent.click(screen.getByRole("combobox", { name: /Artifact version/i }));
+  await userEvent.click(page.getByRole("option", { name: /^v1\b/i }));
+  await expect
+    .element(screen.getByText("Legacy polling loop wakes every 30 seconds."))
+    .toBeVisible();
+
+  // Select a v1-only passage and open the inline comment draft composer.
+  const v1Paragraph = Array.from(document.querySelectorAll("p")).find((el) =>
+    el.textContent?.includes("Legacy polling loop wakes every 30 seconds."),
+  );
+  expect(v1Paragraph).toBeDefined();
+  const v1TextNode = v1Paragraph!.firstChild as Text;
+  const v1Phrase = "Legacy polling loop";
+  const phraseStart = (v1TextNode.nodeValue ?? "").indexOf(v1Phrase);
+  const range = document.createRange();
+  range.setStart(v1TextNode, phraseStart);
+  range.setEnd(v1TextNode, phraseStart + v1Phrase.length);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  v1Paragraph!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+  await userEvent.click(screen.getByRole("button", { name: /Add inline comment on selection/i }));
+  const draftTextarea = screen.getByLabelText("Inline comment text");
+  await expect.element(draftTextarea).toBeVisible();
+  await userEvent.type(draftTextarea, "Draft tied to v1 only");
+
+  // Switch from v1 -> v2 while the draft is open: composer MUST close cleanly.
+  await userEvent.click(screen.getByRole("combobox", { name: /Artifact version/i }));
+  await userEvent.click(page.getByRole("option", { name: /^v2\b/i }));
+  await expect
+    .element(screen.getByText("Event-driven push notifications replace polling."))
+    .toBeVisible();
+  await expect.element(screen.getByLabelText("Inline comment text")).not.toBeInTheDocument();
+  expect(mockCreateComment).not.toHaveBeenCalled();
+});
+
+it("R1-3: drops a delayed create response for artifact A after switching to artifact B, then merges it once on return", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  mockCreateComment.mockClear();
+  let releaseCreate!: () => void;
+  createCommentGate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot({ includeRunbook: true })}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    await expect
+      .element(screen.getByText("Event-driven push notifications replace polling."))
+      .toBeVisible();
+    const paragraph = Array.from(document.querySelectorAll("p")).find((el) =>
+      el.textContent?.includes("Event-driven push notifications replace polling."),
+    )!;
+    const textNode = paragraph.firstChild as Text;
+    const phraseStart = (textNode.nodeValue ?? "").indexOf("push notifications");
+    const range = document.createRange();
+    range.setStart(textNode, phraseStart);
+    range.setEnd(textNode, phraseStart + "push notifications".length);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+    await userEvent.click(screen.getByRole("button", { name: /Add inline comment on selection/i }));
+    await userEvent.type(screen.getByLabelText("Inline comment text"), "Late comment for A");
+    await userEvent.click(screen.getByRole("button", { name: /^Comment$/i }));
+    expect(mockCreateComment).toHaveBeenCalledTimes(1);
+
+    // Switch to artifact B while A's create is still in flight.
+    await userEvent.click(screen.getByRole("button", { name: /^Deploy Runbook/i }));
+    await expect
+      .element(screen.getByText("Drain workers before restarting the server."))
+      .toBeVisible();
+
+    await act(async () => {
+      releaseCreate();
+      await createCommentGate;
+    });
+
+    expect(document.body.textContent).not.toContain("Late comment for A");
+    expect(document.querySelector('[data-artifact-comment-id="anchor-new-4"]')).toBeNull();
+
+    // Returning to A shows the server-created comment exactly once.
+    await userEvent.click(screen.getByRole("button", { name: /^Architecture Spec/i }));
+    await expect.element(screen.getByText("Late comment for A")).toBeVisible();
+    expect(document.querySelectorAll('[data-artifact-comment-card="anchor-new-4"]')).toHaveLength(
+      1,
+    );
+  } finally {
+    createCommentGate = null;
+  }
+});
+
+it("R3-1: keeps a successful create when the initial comment list failed", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = [];
+  mockCreateComment.mockClear();
+  failListComments = true;
+
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot()}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    await expect
+      .element(screen.getByText("Event-driven push notifications replace polling."))
+      .toBeVisible();
+    const paragraph = Array.from(document.querySelectorAll("p")).find((el) =>
+      el.textContent?.includes("Event-driven push notifications replace polling."),
+    )!;
+    const textNode = paragraph.firstChild as Text;
+    const phraseStart = (textNode.nodeValue ?? "").indexOf("push notifications");
+    const range = document.createRange();
+    range.setStart(textNode, phraseStart);
+    range.setEnd(textNode, phraseStart + "push notifications".length);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+    await userEvent.click(screen.getByRole("button", { name: /Add inline comment on selection/i }));
+    await userEvent.type(screen.getByLabelText("Inline comment text"), "Created while list failed");
+    await userEvent.click(screen.getByRole("button", { name: /^Comment$/i }));
+    expect(mockCreateComment).toHaveBeenCalledTimes(1);
+
+    await expect.element(screen.getByText("Created while list failed")).toBeVisible();
+    await expect
+      .poll(() => document.querySelector('[data-artifact-comment-id="anchor-new-4"]'))
+      .not.toBeNull();
+  } finally {
+    failListComments = false;
+  }
+});
+
+const LAYOUT_STORAGE_KEYS = [
+  "t3code.projectHub.artifactListWidth",
+  "t3code.projectHub.artifactCommentsWidth",
+];
+
+it("collapses the comments rail for an uncommented artifact and remembers resized widths", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  const renderTab = (artifactId: string) =>
+    render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot({ includeRunbook: true })}
+          requestedArtifactId={artifactId}
+        />
+      </div>,
+    );
+
+  try {
+    {
+      await using screen = await renderTab(RUNBOOK_ARTIFACT_ID);
+      await expect
+        .element(screen.getByText("Drain workers before restarting the server."))
+        .toBeVisible();
+      const showComments = screen.getByRole("button", { name: "Show comments (0)" });
+      await expect.element(showComments).toBeVisible();
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize comments" }))
+        .not.toBeInTheDocument();
+
+      await userEvent.click(showComments);
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize comments" }))
+        .toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^Comments \(0\)$/ }));
+      await expect.element(showComments).toBeVisible();
+
+      const listHandle = screen.getByRole("separator", { name: "Resize artifact list" });
+      await expect.element(listHandle).toHaveAttribute("aria-valuenow", "288");
+      await act(() => listHandle.element().focus());
+      await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+      await expect.element(listHandle).toHaveAttribute("aria-valuenow", "320");
+      expect(localStorage.getItem("t3code.projectHub.artifactListWidth")).toBe("320");
+    }
+
+    {
+      await using screen = await renderTab(ARTIFACT_ID);
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize artifact list" }))
+        .toHaveAttribute("aria-valuenow", "320");
+      // An artifact with comment threads opens the rail without a click.
+      const commentsHandle = screen.getByRole("separator", { name: "Resize comments" });
+      await expect.element(commentsHandle).toHaveAttribute("aria-valuenow", "340");
+      await act(() => commentsHandle.element().focus());
+      await userEvent.keyboard("{ArrowLeft}");
+      await expect.element(commentsHandle).toHaveAttribute("aria-valuenow", "356");
+      expect(localStorage.getItem("t3code.projectHub.artifactCommentsWidth")).toBe("356");
+
+      // Too narrow for both columns: the rail swaps with the document instead of squeezing it.
+      await page.viewport(900, 900);
+      await expect.element(commentsHandle).not.toBeInTheDocument();
+      const documentView = screen.getByRole("button", { name: /^Document$/ });
+      await expect.element(documentView).toBeVisible();
+      await userEvent.click(documentView);
+      await expect.element(documentView).toHaveAttribute("aria-pressed", "true");
+      const commentsView = screen.getByRole("button", {
+        name: /^Comments \(\d+\)$/,
+        pressed: false,
+      });
+      await expect.element(commentsView).toHaveAttribute("aria-pressed", "false");
+    }
+  } finally {
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+    await page.viewport(1440, 900);
+  }
+});
+
+it("moves keyboard focus to the thread when activating a highlight hides the document", async () => {
+  await page.viewport(900, 900);
+  mockThreads = makeInitialThreads();
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot()}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /^Document$/ }));
+    const highlight = await vi.waitFor(() => {
+      const overlay = document.querySelector<HTMLElement>(
+        '[data-artifact-comment-highlight="true"][data-artifact-comment-id="anchor-open-1"][tabindex="0"]',
+      );
+      expect(overlay).not.toBeNull();
+      return overlay!;
+    });
+    await act(() => highlight.focus());
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(screen.getByRole("region", { name: "Artifact comments" })).toBeVisible();
+    const card = document.querySelector('[data-artifact-comment-card="anchor-open-1"]')!;
+    expect(document.activeElement).toBe(card.querySelector("button"));
+  } finally {
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+    await page.viewport(1440, 900);
+  }
+});
+
+it("scopes an opened or closed comments rail to its artifact and focuses the rail opened from the strip", async () => {
+  await page.viewport(1440, 900);
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  // Neither artifact has comments yet.
+  mockThreads = [];
+  runbookThreads = [];
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot({ includeRunbook: true })}
+          requestedArtifactId={RUNBOOK_ARTIFACT_ID}
+        />
+      </div>,
+    );
+    const commentsRail = screen.getByRole("region", { name: "Artifact comments" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Show comments (0)" }));
+    await expect.element(commentsRail).toBeVisible();
+    await expect.element(commentsRail).toHaveFocus();
+
+    // Opening the rail on the runbook does not open it for the next uncommented artifact.
+    await userEvent.click(screen.getByRole("button", { name: /^Architecture Spec/i }));
+    await expect
+      .element(screen.getByText("The worker pool uses SQLite WAL for crash recovery."))
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Show comments (0)" })).toBeVisible();
+    await expect.element(commentsRail).not.toBeInTheDocument();
+
+    // Closing the rail on a commented artifact does not suppress it on the next one.
+    mockThreads = makeInitialThreads();
+    runbookThreads = makeInitialThreads().slice(0, 1);
+    await userEvent.click(screen.getByRole("button", { name: /^Deploy Runbook/i }));
+    await expect.element(commentsRail).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Comments \(\d+\)$/, pressed: true }),
+    );
+    await expect.element(commentsRail).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /^Architecture Spec/i }));
+    await expect.element(commentsRail).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /^Comments \(\d+\)$/ }))
+      .toHaveAttribute("aria-pressed", "true");
+  } finally {
+    mockThreads = makeInitialThreads();
+    runbookThreads = [];
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("lists archived artifacts in the Archived collection and archives/restores them", async () => {
+  await page.viewport(1440, 900);
+  mockListArtifacts.mockReset();
+  mockArchiveArtifact.mockReset();
+  mockArchivedArtifacts = [makeArchivedContent().artifact];
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot()}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    // Default Active view does not call artifactList and exposes Archive actions on both the list row and detail header.
+    await expect
+      .element(screen.getByRole("button", { name: "Archive", exact: true }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Archive artifact Architecture Spec" }))
+      .toBeVisible();
+    expect(mockListArtifacts).not.toHaveBeenCalled();
+
+    // Archive the active artifact from the Active list row -> detail header shows the Archived badge + Restore action.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Archive artifact Architecture Spec" }),
+    );
+    expect(mockArchiveArtifact).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      artifactId: ARTIFACT_ID,
+      archived: true,
+    });
+    await expect
+      .element(screen.getByRole("button", { name: "Restore", exact: true }))
+      .toBeVisible();
+
+    // Switch to the Archived collection -> queries archivedOnly: true and shows archived artifacts.
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await vi.waitFor(() => {
+      expect(mockListArtifacts).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        archivedOnly: true,
+      });
+    });
+
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+
+    // Inspect archived artifact content before restoring.
+    await userEvent.click(screen.getByRole("button", { name: /^Legacy Migration Guide/i }));
+    await expect.element(screen.getByText("Replaced by the v2 sync protocol.")).toBeVisible();
+
+    // Restore directly from the Archived list row.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Restore artifact Legacy Migration Guide" }),
+    );
+    expect(mockArchiveArtifact).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      artifactId: ARCHIVED_ARTIFACT_ID,
+      archived: false,
+    });
+    expect(document.querySelector(`[data-artifact-id="${ARCHIVED_ARTIFACT_ID}"]`)).toBeNull();
+    await expect
+      .element(screen.getByRole("button", { name: "Archive", exact: true }))
+      .toBeVisible();
+  } finally {
+    mockArchivedArtifacts = [];
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("refreshes open artifact detail when archived externally and handles Archived re-click + refresh errors", async () => {
+  await page.viewport(1440, 900);
+  mockListArtifacts.mockReset();
+  mockReadArtifact.mockReset();
+  mockArtifactHistory.mockReset();
+  mockArchiveArtifact.mockReset();
+  mockListArtifactsError = null;
+  mockPrimaryArtifactContentOverride = null;
+  mockArchivedArtifacts = [makeArchivedContent().artifact];
+  try {
+    const initialSnapshot = makeSnapshot();
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={initialSnapshot}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    await expect
+      .element(screen.getByRole("button", { name: "Archive", exact: true }))
+      .toBeVisible();
+    const readsBeforeExternalArchive = mockReadArtifact.mock.calls.length;
+    const historyBeforeExternalArchive = mockArtifactHistory.mock.calls.length;
+
+    // Another client archives the open artifact: snapshot drops it and bumps revision -> metadata refreshes via lightweight list without re-downloading content.
+    const baseContent = makeArtifactContent(2);
+    const externallyArchivedMeta: ProjectArtifactMeta = {
+      ...baseContent.artifact,
+      archivedAt: "2026-11-28T23:05:00.000Z",
+      updatedAt: "2026-11-28T23:05:00.000Z",
+    };
+    mockArchivedArtifacts = [externallyArchivedMeta, makeArchivedContent().artifact];
+    const afterExternalArchive: ProjectHubSnapshot = {
+      ...initialSnapshot,
+      artifacts: [],
+      revision: initialSnapshot.revision + 1,
+    };
+    await screen.rerender(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={afterExternalArchive}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Restore", exact: true }))
+      .toBeVisible();
+    expect(mockReadArtifact.mock.calls.length).toBe(readsBeforeExternalArchive);
+    expect(mockArtifactHistory.mock.calls.length).toBe(historyBeforeExternalArchive);
+
+    // Unrelated Hub snapshot revisions while viewing an archived artifact must NOT re-download content or history.
+    const listCallsBeforeUnrelated = mockListArtifacts.mock.calls.length;
+    await screen.rerender(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={{ ...afterExternalArchive, revision: afterExternalArchive.revision + 1 }}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(mockListArtifacts.mock.calls.length).toBeGreaterThan(listCallsBeforeUnrelated);
+    });
+    expect(mockReadArtifact.mock.calls.length).toBe(readsBeforeExternalArchive);
+    expect(mockArtifactHistory.mock.calls.length).toBe(historyBeforeExternalArchive);
+
+    // Switch to Archived, then click Archived again -> refreshes cleanly instead of leaving a permanent spinner.
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+    const callsAfterFirstSwitch = mockListArtifacts.mock.calls.length;
+
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await vi.waitFor(() => {
+      expect(mockListArtifacts.mock.calls.length).toBeGreaterThan(callsAfterFirstSwitch);
+    });
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+
+    // Refresh error surfaces an alert + Retry button even while cached archived rows remain visible.
+    mockListArtifactsError = new Error("Archive list unavailable");
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+
+    // Clicking Retry recovers and clears the error banner.
+    mockListArtifactsError = null;
+    await userEvent.click(screen.getByRole("button", { name: "Retry", exact: true }));
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+  } finally {
+    mockArchivedArtifacts = [];
+    mockListArtifactsError = null;
+    mockPrimaryArtifactContentOverride = null;
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});

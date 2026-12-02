@@ -11,6 +11,7 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { getClientSettings } from "../hooks/useSettings";
+import { readProjects } from "../state/entities";
 import { trackPendingWorkspaceDefault } from "./draftWorkspaceDefaults";
 import { retargetDraftWorkspace } from "./retargetDraftWorkspace";
 import { seedDraftModelSelection } from "./seedDraftModelSelection";
@@ -35,6 +36,7 @@ export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject
     deriveLogicalProjectKeyFromSettings(
       project,
       selectProjectGroupingSettings(getClientSettings()),
+      { projects: readProjects() },
     ),
     projectRef,
     draftId,

@@ -152,6 +152,12 @@ export function useThreadShellsForProjectRefs(
   return useAtomValue(environmentThreadShells.threadShellsForProjectRefsAtom(refs));
 }
 
+export function useThreadTitlesForProjectRefs(
+  refs: ReadonlyArray<ScopedProjectRef>,
+): ReadonlyMap<ThreadId, string> {
+  return useAtomValue(environmentThreadShells.threadTitlesForProjectRefsAtom(refs));
+}
+
 export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
   return useAtomValue(ref === null ? EMPTY_PROJECT_ATOM : environmentProjects.projectAtom(ref));
 }

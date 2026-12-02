@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <plurals name="agent_activity_children_working">
+    <item quantity="one">%d agent arbetar</item>
+    <item quantity="other">%d agenter arbetar</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting">
+    <item quantity="one">%d agent väntar</item>
+    <item quantity="other">%d agenter väntar</item>
+  </plurals>
+  <plurals name="agent_activity_children_active_part">
+    <item quantity="one">%d agent</item>
+    <item quantity="other">%d agenter</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting_part">
+    <item quantity="one">%d väntar</item>
+    <item quantity="other">%d väntar</item>
+  </plurals>
+</resources>

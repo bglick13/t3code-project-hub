@@ -16,7 +16,11 @@ import {
   type RelayEnvironmentLinkResponse as RelayEnvironmentLinkResponseType,
   type RelayManagedEndpointProviderKind,
 } from "@t3tools/contracts/relay";
-import { EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
+import {
+  classifyClientRelayLinkError,
+  enqueueClientAnalyticsEvent,
+  EnvironmentSupervisor,
+} from "@t3tools/client-runtime/connection";
 import { findErrorTraceId } from "@t3tools/client-runtime/errors";
 import { ManagedRelay, relayRequestFailureDetail } from "@t3tools/client-runtime/relay";
 
@@ -46,6 +50,17 @@ const isEnvironmentCloudApiError = Schema.is(
     EnvironmentHttpBadRequestError,
     EnvironmentHttpUnauthorizedError,
     EnvironmentHttpForbiddenError,
+    EnvironmentHttpConflictError,
+    EnvironmentHttpInternalServerError,
+    EnvironmentCloudEndpointUnavailableError,
+  ]),
+);
+
+// Only responses emitted by the server's instrumented `applyRelayConfig` handler
+// already recorded server-side failure analytics; transport/timeout/401/403 fail pre-handler.
+const isServerHandledRelayConfigError = Schema.is(
+  Schema.Union([
+    EnvironmentHttpBadRequestError,
     EnvironmentHttpConflictError,
     EnvironmentHttpInternalServerError,
     EnvironmentCloudEndpointUnavailableError,
@@ -219,123 +234,148 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
   "linkEnvironment.linkEnvironmentToCloudWithPreference",
 )(function* (input: { readonly clerkToken: string; readonly liveActivitiesEnabled: boolean }) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  const prepared = yield* SubscriptionRef.get(supervisor.prepared);
-  if (Option.isNone(prepared)) {
-    return yield* new CloudEnvironmentLinkError({
-      message: m(msg("The environment is not connected.")),
-    });
-  }
-  const { environmentId, httpBaseUrl, target } = prepared.value;
-  const wsBaseUrl =
-    target._tag === "PrimaryConnectionTarget"
-      ? target.wsBaseUrl
-      : httpBaseUrl.replace(/^http/, "ws");
-  const relayUrl = yield* requireRelayUrl();
-  // Publishing is a host-local setting, so enable it before committing a link a retry would skip.
-  yield* executeConnectedEnvironmentHttpRequest({
-    group: "connect",
-    method: "POST",
-    url: (urls) => urls.preferences(),
-    timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
-    request: ({ client, headers }) =>
-      client.preferences({ headers, payload: { publishAgentActivity: true } }),
-  }).pipe(
-    Effect.mapError(
-      cloudEnvironmentLinkError(m(msg("Could not turn on agent activity publishing.")), (detail) =>
-        m(msg`Could not turn on agent activity publishing: ${{ detail }}`),
-      ),
-    ),
-  );
-  const relayClient = yield* ManagedRelay.ManagedRelayClient;
-  const storage = yield* MobileStorage.MobileStorage;
-  const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
-    Effect.mapError(
-      cloudEnvironmentLinkError(m(msg("Could not load the mobile device id.")), (detail) =>
-        m(msg`Could not load the mobile device id: ${{ detail }}`),
-      ),
-    ),
-  );
-  const liveActivitiesEnabled = input.liveActivitiesEnabled;
-  const challenge = yield* relayClient
-    .createEnvironmentLinkChallenge({
-      clerkToken: input.clerkToken,
-      payload: {
-        notificationsEnabled: true,
-        liveActivitiesEnabled,
-        managedTunnelsEnabled: false,
-      },
-    })
-    .pipe(
+  const targetEnvironmentId = supervisor.target.environmentId;
+  return yield* Effect.gen(function* () {
+    const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+    if (Option.isNone(prepared)) {
+      return yield* new CloudEnvironmentLinkError({
+        message: m(msg("The environment is not connected.")),
+      });
+    }
+    const { environmentId, httpBaseUrl, target } = prepared.value;
+    const wsBaseUrl =
+      target._tag === "PrimaryConnectionTarget"
+        ? target.wsBaseUrl
+        : httpBaseUrl.replace(/^http/, "ws");
+    const relayUrl = yield* requireRelayUrl();
+    // Publishing is a host-local setting, so enable it before committing a link a retry would skip.
+    yield* executeConnectedEnvironmentHttpRequest({
+      group: "connect",
+      method: "POST",
+      url: (urls) => urls.preferences(),
+      timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+      request: ({ client, headers }) =>
+        client.preferences({ headers, payload: { publishAgentActivity: true } }),
+    }).pipe(
       Effect.mapError(
-        decodedRelayClientError(`${relayUrl}/v1/client/environment-link-challenges failed`),
+        cloudEnvironmentLinkError(
+          m(msg("Could not turn on agent activity publishing.")),
+          (detail) => m(msg`Could not turn on agent activity publishing: ${{ detail }}`),
+        ),
       ),
     );
-  const proof = yield* executeConnectedEnvironmentHttpRequest({
-    group: "connect",
-    method: "POST",
-    url: (urls) => urls.linkProof(),
-    timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
-    request: ({ client, headers }) =>
-      client.linkProof({
-        headers,
+    const relayClient = yield* ManagedRelay.ManagedRelayClient;
+    const storage = yield* MobileStorage.MobileStorage;
+    const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId.pipe(
+      Effect.mapError(
+        cloudEnvironmentLinkError(m(msg("Could not load the mobile device id.")), (detail) =>
+          m(msg`Could not load the mobile device id: ${{ detail }}`),
+        ),
+      ),
+    );
+    const liveActivitiesEnabled = input.liveActivitiesEnabled;
+    const challenge = yield* relayClient
+      .createEnvironmentLinkChallenge({
+        clerkToken: input.clerkToken,
         payload: {
-          challenge: challenge.challenge,
-          relayIssuer: relayUrl,
-          endpoint: { httpBaseUrl, wsBaseUrl, providerKind: PUBLISH_ONLY_PROVIDER_KIND },
-          origin: endpointOrigin(httpBaseUrl),
+          notificationsEnabled: true,
+          liveActivitiesEnabled,
+          managedTunnelsEnabled: false,
         },
-      }),
-  }).pipe(
-    Effect.mapError(
-      cloudEnvironmentLinkError(m(msg("Could not obtain environment link proof.")), (detail) =>
-        m(msg`Could not obtain environment link proof: ${{ detail }}`),
+      })
+      .pipe(
+        Effect.mapError(
+          decodedRelayClientError(`${relayUrl}/v1/client/environment-link-challenges failed`),
+        ),
+      );
+    const proof = yield* executeConnectedEnvironmentHttpRequest({
+      group: "connect",
+      method: "POST",
+      url: (urls) => urls.linkProof(),
+      timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+      request: ({ client, headers }) =>
+        client.linkProof({
+          headers,
+          payload: {
+            challenge: challenge.challenge,
+            relayIssuer: relayUrl,
+            endpoint: { httpBaseUrl, wsBaseUrl, providerKind: PUBLISH_ONLY_PROVIDER_KIND },
+            origin: endpointOrigin(httpBaseUrl),
+          },
+        }),
+    }).pipe(
+      Effect.mapError(
+        cloudEnvironmentLinkError(m(msg("Could not obtain environment link proof.")), (detail) =>
+          m(msg`Could not obtain environment link proof: ${{ detail }}`),
+        ),
       ),
-    ),
-  );
-  const link = yield* relayClient
-    .linkEnvironment({
-      clerkToken: input.clerkToken,
-      payload: {
-        deviceId,
-        proof,
-        notificationsEnabled: true,
-        liveActivitiesEnabled,
-        managedTunnelsEnabled: false,
-      },
-    })
-    .pipe(
-      Effect.mapError(decodedRelayClientError(`${relayUrl}/v1/client/environment-links failed`)),
     );
-  yield* ensureLinkedEnvironmentMatches({
-    expectedEnvironmentId: environmentId,
-    expectedProviderKind: PUBLISH_ONLY_PROVIDER_KIND,
-    link,
-  });
+    const link = yield* relayClient
+      .linkEnvironment({
+        clerkToken: input.clerkToken,
+        payload: {
+          deviceId,
+          proof,
+          notificationsEnabled: true,
+          liveActivitiesEnabled,
+          managedTunnelsEnabled: false,
+        },
+      })
+      .pipe(
+        Effect.mapError(decodedRelayClientError(`${relayUrl}/v1/client/environment-links failed`)),
+      );
+    yield* ensureLinkedEnvironmentMatches({
+      expectedEnvironmentId: environmentId,
+      expectedProviderKind: PUBLISH_ONLY_PROVIDER_KIND,
+      link,
+    });
 
-  yield* executeConnectedEnvironmentHttpRequest({
-    group: "connect",
-    method: "POST",
-    url: (urls) => urls.relayConfig(),
-    timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
-    request: ({ client, headers }) =>
-      client.relayConfig({
-        headers,
-        payload: {
-          relayUrl,
-          relayIssuer: link.relayIssuer,
-          cloudUserId: link.cloudUserId,
-          environmentCredential: link.environmentCredential,
-          cloudMintPublicKey: link.cloudMintPublicKey,
-          endpointRuntime: link.endpointRuntime,
-        },
-      }),
-  }).pipe(
-    Effect.mapError(
-      cloudEnvironmentLinkError(
-        m(msg("Could not configure environment relay access.")),
-        (detail) => m(msg`Could not configure environment relay access: ${{ detail }}`),
-        { relayLinkCommitted: true },
+    yield* executeConnectedEnvironmentHttpRequest({
+      group: "connect",
+      method: "POST",
+      url: (urls) => urls.relayConfig(),
+      timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
+      request: ({ client, headers }) =>
+        client.relayConfig({
+          headers,
+          payload: {
+            relayUrl,
+            relayIssuer: link.relayIssuer,
+            cloudUserId: link.cloudUserId,
+            environmentCredential: link.environmentCredential,
+            cloudMintPublicKey: link.cloudMintPublicKey,
+            endpointRuntime: link.endpointRuntime,
+          },
+        }),
+    }).pipe(
+      Effect.mapError(
+        cloudEnvironmentLinkError(
+          m(msg("Could not configure environment relay access.")),
+          (detail) => m(msg`Could not configure environment relay access: ${{ detail }}`),
+          { relayLinkCommitted: true },
+        ),
       ),
+    );
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.sync(() => {
+        const serverError = findEnvironmentCloudApiError(error);
+        const handledByServer =
+          error.relayLinkCommitted === true &&
+          serverError !== null &&
+          isServerHandledRelayConfigError(serverError);
+        if (!handledByServer) {
+          enqueueClientAnalyticsEvent(
+            {
+              event: "onboarding.relay_link.completed",
+              outcome: "failed",
+              mode: "publish_only",
+              errorCategory: classifyClientRelayLinkError(error),
+            },
+            { targetEnvironmentId },
+          );
+        }
+      }),
     ),
   );
 });

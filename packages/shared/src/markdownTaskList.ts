@@ -7,6 +7,9 @@ import { taskListMarkerOffset } from "./markdownTaskEdits.ts";
 
 const parser = unified().use(remarkParse).use(remarkGfm);
 
+/** The GFM block tree the clients render, for checks that must agree with what users see. */
+const parseGfmMarkdown = (markdown: string) => parser.parse(markdown);
+
 /** Hard breaks as U+2028, as iOS draws them; soft breaks stay "\n". */
 function plainText(node: Nodes): string {
   if (node.type === "text" || node.type === "inlineCode") return node.value;
@@ -62,7 +65,7 @@ export function markdownTaskMarkerOffset(
     }
     if ("children" in node) node.children.forEach(collect);
   };
-  collect(parser.parse(markdown));
+  collect(parseGfmMarkdown(markdown));
   const task = tasks[index];
   return task?.item.checked === !checked &&
     renderedTexts(task.item).includes(lettersAndDigits(renderedText))

@@ -13,6 +13,7 @@ import {
   type AuthEnvironmentScope,
   type EnvironmentId,
   type ClientGuardedRpcTag,
+  type ProjectHubSnapshot,
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -73,6 +74,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.scheduledTasksSubscribe
   | typeof WS_METHODS.workflowsSubscribe
   | typeof WS_METHODS.workflowsCounts
+  | typeof WS_METHODS.projectHubSubscribe
+  | typeof WS_METHODS.projectHubSummariesSubscribe
   | typeof WS_METHODS.serverGetStorageCleanupReport
   | typeof WS_METHODS.serverGetDatabaseStorage
   | typeof WS_METHODS.subscribeTerminalMetadata
@@ -614,6 +617,95 @@ export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(fun
     return yield* requestInSession(session, WS_METHODS.vcsRefreshBranch, input);
   }
   // Older hosts retain their existing status stream without adding per-row wake scans.
+});
+
+const mapInitialConfigDefect = (error: { readonly message: string }) =>
+  new RpcClientError.RpcClientError({
+    reason: new RpcClientError.RpcClientDefect({
+      message: error.message,
+      cause: error,
+    }),
+  });
+
+/**
+ * Only subscribes to `projectHub.summariesSubscribe` when the environment advertises
+ * `capabilities.projectHub`; older/upstream servers stay quiet without retry churn and
+ * recover automatically if a new session advertises the capability after an upgrade.
+ */
+export const subscribeProjectHubSummaries = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSummariesSubscribe>,
+) =>
+  subscribeDynamicMapped(
+    WS_METHODS.projectHubSummariesSubscribe,
+    () => Effect.succeed(input),
+    (session, _input, stream) =>
+      Stream.unwrap(
+        session.initialConfig.pipe(
+          Effect.mapError(mapInitialConfigDefect),
+          Effect.map((config) =>
+            config.environment.capabilities.projectHub === true
+              ? stream
+              : Stream.succeed({ summaries: [] }),
+          ),
+        ),
+      ),
+  );
+
+export type ProjectHubSubscriptionState =
+  | { readonly status: "supported"; readonly snapshot: ProjectHubSnapshot }
+  | { readonly status: "unsupported" };
+
+/**
+ * Only subscribes to `projectHub.subscribe` when the environment advertises
+ * `capabilities.projectHub`; unsupported sessions emit `{ status: "unsupported" }`
+ * without issuing an RPC so the durable stream stays alive across upgrades and rollbacks.
+ */
+export const subscribeProjectHub = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>,
+) =>
+  subscribeDynamicMapped(
+    WS_METHODS.projectHubSubscribe,
+    () => Effect.succeed(input),
+    (session, resolvedInput, _stream) =>
+      Stream.unwrap(
+        session.initialConfig.pipe(
+          Effect.mapError(mapInitialConfigDefect),
+          Effect.map((config) => {
+            if (config.environment.capabilities.projectHub !== true) {
+              return Stream.succeed<ProjectHubSubscriptionState>({ status: "unsupported" });
+            }
+            const subscribeInput =
+              config.environment.capabilities.projectHubFederation === true
+                ? { ...resolvedInput, includeCrossProjectEvents: true }
+                : resolvedInput;
+            return session.client[WS_METHODS.projectHubSubscribe](subscribeInput).pipe(
+              Stream.map((snapshot): ProjectHubSubscriptionState => ({
+                status: "supported",
+                snapshot,
+              })),
+            );
+          }),
+        ),
+      ),
+  );
+
+/**
+ * The hub as the current session's host reports it now, for checks a value cached from an earlier
+ * session (before a host rollback, say) must not answer. None when the host sent no snapshot.
+ */
+export const readProjectHubInCurrentSession = Effect.fn("EnvironmentRpc.readProjectHub")(function* (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>,
+) {
+  const session = yield* currentSession();
+  const config = yield* session.initialConfig.pipe(Effect.mapError(mapInitialConfigDefect));
+  if (config.environment.capabilities.projectHub !== true) {
+    return Option.some<ProjectHubSubscriptionState>({ status: "unsupported" });
+  }
+  const snapshot = yield* Stream.runHead(session.client[WS_METHODS.projectHubSubscribe](input));
+  return Option.map(snapshot, (value): ProjectHubSubscriptionState => ({
+    status: "supported",
+    snapshot: value,
+  }));
 });
 
 export const request = <TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>>(

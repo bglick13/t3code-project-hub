@@ -23,7 +23,7 @@ const authorizationUrl = () => {
 };
 const input = {
   authorizationUrl: authorizationUrl(),
-  returnUrl: "https://app.t3.codes/welcome#agents:remote-environment",
+  returnUrl: "https://app.b3hub.dev/welcome#agents:remote-environment",
   environmentId: EnvironmentId.make("remote-environment"),
   instanceId: ProviderInstanceId.make("work-codex"),
   flowId: "flow-one",
@@ -43,6 +43,30 @@ describe("Codex desktop handoff", () => {
       returnHash: "#agents:remote-environment",
       returnUrl: input.returnUrl,
     });
+  });
+  it("supports custom coexistence t3code-* URL schemes without breaking official defaults", () => {
+    const coexistLink = codexAuthHandoffUrl(input, false, "t3code-hub");
+    expect(new URL(coexistLink).protocol).toBe("t3code-hub:");
+    expect(readCodexAuthHandoff(coexistLink, false, "t3code-hub")).toEqual(input);
+    expect(readCodexAuthHandoff(coexistLink, true, "t3code-hub")).toEqual(input);
+    const forkLink = codexAuthHandoffUrl(input, false, "projecthub");
+    expect(readCodexAuthHandoff(forkLink, false, "projecthub")).toEqual(input);
+    // Official receivers do not accept coexistence handoff links and vice versa.
+    expect(readCodexAuthHandoff(coexistLink, false)).toBeUndefined();
+    expect(
+      readCodexAuthHandoff(codexAuthHandoffUrl(input, false), false, "t3code-hub"),
+    ).toBeUndefined();
+    // A receiver accepts every scheme it registers; producers use only the first.
+    const registered = ["projecthub", "t3code"];
+    expect(readCodexAuthHandoff(codexAuthHandoffUrl(input, false), false, registered)).toEqual(
+      input,
+    );
+    expect(readCodexAuthHandoff(forkLink, false, registered)).toEqual(input);
+    expect(readCodexAuthHandoff(coexistLink, false, registered)).toBeUndefined();
+    expect(readCodexAuthHandoff(coexistLink, false, [])).toBeUndefined();
+    // Invalid custom schemes fail closed in both producer and receiver.
+    expect(() => codexAuthHandoffUrl(input, false, "javascript")).toThrow();
+    expect(readCodexAuthHandoff(coexistLink, false, "javascript")).toBeUndefined();
   });
   it("rejects other handlers, schemes, arbitrary return sites, and non-OpenAI authorization", () => {
     const link = codexAuthHandoffUrl(input);

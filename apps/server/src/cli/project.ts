@@ -129,6 +129,28 @@ export class ProjectNotFoundError extends Schema.TaggedError<ProjectNotFoundErro
   }
 }
 
+export class ProjectAmbiguousError extends Schema.TaggedError<ProjectAmbiguousError>()(
+  "ProjectAmbiguousError",
+  {
+    operation: Schema.Literal("resolveProjectTarget"),
+    identifier: Schema.String,
+    normalizedWorkspaceRoot: Schema.String,
+    matchingProjects: Schema.Array(
+      Schema.Struct({
+        id: ProjectId,
+        title: Schema.String,
+      }),
+    ),
+  },
+) {
+  override get message(): string {
+    const matches = this.matchingProjects
+      .map((project) => `${project.id} (${project.title})`)
+      .join(", ");
+    return `Multiple active projects share '${this.normalizedWorkspaceRoot}': ${matches}. Pass a project ID instead.`;
+  }
+}
+
 export class ProjectAlreadyExistsError extends Schema.TaggedError<ProjectAlreadyExistsError>()(
   "ProjectAlreadyExistsError",
   {
@@ -138,7 +160,7 @@ export class ProjectAlreadyExistsError extends Schema.TaggedError<ProjectAlready
   },
 ) {
   override get message(): string {
-    return `An active project already exists for '${this.workspaceRoot}'.`;
+    return `An active project already exists for '${this.workspaceRoot}'. Pass --new to add another project for this folder.`;
   }
 }
 
@@ -180,6 +202,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectTitleEmptyError,
   ProjectIdentifierEmptyError,
   ProjectNotFoundError,
+  ProjectAmbiguousError,
   ProjectAlreadyExistsError,
   ProjectTooManyTrackedFoldersError,
   ProjectTrackedFolderEmptyError,
@@ -305,11 +328,24 @@ const findActiveProjectTarget = Effect.fn("findActiveProjectTarget")(function* (
       ? normalizedWorkspaceRootResult.success
       : normalizedWorkspaceRootResult.failure.normalizedWorkspaceRoot;
 
-  const exactWorkspaceMatch = activeProjects.find(
-    (project) => project.workspaceRoot === normalizedWorkspaceRoot,
-  );
+  const workspaceMatches =
+    normalizedWorkspaceRoot === undefined
+      ? []
+      : activeProjects.filter((project) => project.workspaceRoot === normalizedWorkspaceRoot);
 
-  const resolved = exactWorkspaceMatch;
+  if (workspaceMatches.length > 1 && normalizedWorkspaceRoot !== undefined) {
+    return yield* new ProjectAmbiguousError({
+      operation: "resolveProjectTarget",
+      identifier: trimmedIdentifier,
+      normalizedWorkspaceRoot,
+      matchingProjects: workspaceMatches.map((project) => ({
+        id: project.id,
+        title: project.title,
+      })),
+    });
+  }
+
+  const resolved = workspaceMatches[0];
   if (!resolved) {
     return yield* new ProjectNotFoundError({
       operation: "resolveProjectTarget",
@@ -401,6 +437,10 @@ const projectAddCommand = Command.make("add", {
     Argument.withDescription("Workspace root to add as a project."),
   ),
   title: Flag.String("title").pipe(Flag.withDescription("Optional project title."), Flag.optional),
+  new: Flag.Boolean("new").pipe(
+    Flag.withDescription("Add a new project even if an active project already uses this folder."),
+    Flag.withDefault(false),
+  ),
   track: Flag.String("track").pipe(
     Flag.withDescription(
       "A folder outside the path that the project also works in. Repositories inside the path are found on their own. Repeat for more.",
@@ -429,9 +469,13 @@ const projectAddCommand = Command.make("add", {
         ) => Effect.Effect<void, Error, FileSystem.FileSystem | HttpClient.HttpClient | Path.Path>;
       }) {
         const workspaceRoot = yield* normalizeWorkspaceRootForProjectCommand(flags.workspaceRoot);
-        const existingProject = snapshot.projects.find(
-          (project) => project.deletedAt === null && project.workspaceRoot === workspaceRoot,
-        );
+        const matchingProjects = flags.new
+          ? []
+          : snapshot.projects.filter(
+              (project) => project.deletedAt === null && project.workspaceRoot === workspaceRoot,
+            );
+        const existingProject =
+          matchingProjects.find((project) => project.archivedAt == null) ?? matchingProjects[0];
         const path = yield* Path.Path;
         const home = yield* HostProcess.HomeDirectory;
         const named = flags.track

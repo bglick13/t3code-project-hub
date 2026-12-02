@@ -4,6 +4,7 @@ import {
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
   injectMcpAppCookieBootstrap,
@@ -784,9 +785,12 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
           }
         : {};
     };
+    // The Artifact Studio shell is framed by the app and carries its own egress policy.
+    const htmlHeaders =
+      relativePath === ARTIFACT_FRAME_PATH.slice(1) ? ARTIFACT_FRAME_HEADERS : SPA_FRAME_HEADERS;
     const headers: Record<string, string> = {
       "Cache-Control": cacheControl,
-      ...(isHtml ? SPA_FRAME_HEADERS : {}),
+      ...(isHtml ? htmlHeaders : {}),
       ...validators(fileInfo),
     };
     const etag = headers.ETag;
@@ -823,7 +827,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       return HttpServerResponse.uint8Array(bytes, {
         headers: {
           "Cache-Control": cacheControl,
-          ...(isHtml ? SPA_FRAME_HEADERS : {}),
+          ...(isHtml ? htmlHeaders : {}),
           ...validators({ ...info, size: ByteSize.bytes(bytes.byteLength) }),
         },
         contentType,

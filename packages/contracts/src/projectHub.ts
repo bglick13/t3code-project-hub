@@ -1,0 +1,2531 @@
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import {
+  EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
+
+export const MAX_ATTENTION_WINDOW_MINUTES = 10_080;
+export const MAX_CROSS_PROJECT_HOP_COUNT = 2;
+export const DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES = true;
+export const DEFAULT_PROJECT_BOARD_LEASE_MS = 25 * 60_000;
+export const DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR = 50;
+export const MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR = 5;
+export const MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR = 200;
+/** Where "Switch to fallback model" boots the Coordinator when the project sets no fallback model. */
+export const DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL: ModelSelection = {
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-opus-5-5",
+  options: [{ id: "effort", value: "medium" }],
+};
+/**
+ * Models a new Hub starts with, each applied only when its provider instance and model are ready.
+ * The Dream model stays null so it follows the Coordinator.
+ */
+export const DEFAULT_PROJECT_HUB_MODEL_DEFAULTS = {
+  coordinator: DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+  implementation: {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+    options: [{ id: "effort", value: "high" }],
+  },
+  review: {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.2-sol",
+    options: [{ id: "reasoningEffort", value: "high" }],
+  },
+} as const satisfies Record<"coordinator" | "implementation" | "review", ModelSelection>;
+export const DEFAULT_CATCHUP_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+const DEFAULT_DND_PAUSE_MS = 4 * 60 * 60 * 1000;
+
+const QUIET_HOURS_STEP_MS = 15 * 60_000;
+// 50 hours covers extreme DST spring-forward schedules (e.g., 03->02 skips an entire 02:xx day, spanning 46 hours).
+const QUIET_HOURS_MAX_STEPS = 50 * 4;
+
+export const ProjectHubMaxWakesPerHour = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+    maximum: MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  }),
+);
+export type ProjectHubMaxWakesPerHour = typeof ProjectHubMaxWakesPerHour.Type;
+
+export const ProjectHubAttentionMode = Schema.Literals(["quiet", "balanced", "active"]);
+export type ProjectHubAttentionMode = typeof ProjectHubAttentionMode.Type;
+
+export const ProjectHubAttentionMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: MAX_ATTENTION_WINDOW_MINUTES }),
+);
+export type ProjectHubAttentionMinutes = typeof ProjectHubAttentionMinutes.Type;
+
+export const ProjectHubQuietHoursHour = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 23 }),
+);
+export type ProjectHubQuietHoursHour = typeof ProjectHubQuietHoursHour.Type;
+
+export function isValidIanaTimezone(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  try {
+    return (
+      Intl.DateTimeFormat(undefined, { timeZone: trimmed }).resolvedOptions().timeZone.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+const isIanaTimezone = Schema.makeFilter(isValidIanaTimezone, {
+  expected: "a valid IANA timezone identifier",
+});
+
+export const ProjectHubIanaTimezone = TrimmedNonEmptyString.check(isIanaTimezone);
+export type ProjectHubIanaTimezone = typeof ProjectHubIanaTimezone.Type;
+
+export function resolveSystemIanaTimezone(): string | undefined {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
+    if (
+      resolved &&
+      isValidIanaTimezone(resolved) &&
+      Option.isSome(DateTime.zoneFromString(resolved))
+    ) {
+      return resolved;
+    }
+  } catch {
+    // Fall back to undefined when host Intl timezone is unavailable.
+  }
+  return undefined;
+}
+
+export const ProjectHubQuietHours = Schema.Struct({
+  enabled: Schema.Boolean,
+  startHour: ProjectHubQuietHoursHour,
+  endHour: ProjectHubQuietHoursHour,
+  timezone: Schema.optional(ProjectHubIanaTimezone),
+});
+export type ProjectHubQuietHours = typeof ProjectHubQuietHours.Type;
+
+export const ProjectHubQuietHoursPatch = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  startHour: Schema.optional(ProjectHubQuietHoursHour),
+  endHour: Schema.optional(ProjectHubQuietHoursHour),
+  timezone: Schema.optional(Schema.NullOr(ProjectHubIanaTimezone)),
+});
+export type ProjectHubQuietHoursPatch = typeof ProjectHubQuietHoursPatch.Type;
+
+export function buildQuietHoursPatch(input: {
+  readonly baseline: ProjectHubQuietHours | null | undefined;
+  readonly enabled: boolean;
+  readonly startHour: number;
+  readonly endHour: number;
+  readonly timezoneDraft: string;
+}): ProjectHubQuietHoursPatch | null {
+  const trimmedTimezone = input.timezoneDraft.trim();
+  if (trimmedTimezone.length > 0 && !isValidIanaTimezone(trimmedTimezone)) {
+    return null;
+  }
+  if (input.enabled && input.startHour === input.endHour) {
+    return null;
+  }
+
+  const baselineEnabled = input.baseline?.enabled ?? false;
+  const baselineStartHour = input.baseline?.startHour ?? 22;
+  const baselineEndHour = input.baseline?.endHour ?? 7;
+  const baselineTimezone = input.baseline?.timezone ?? "";
+
+  const patch: {
+    enabled?: boolean;
+    startHour?: number;
+    endHour?: number;
+    timezone?: string | null;
+  } = {};
+
+  if (input.enabled !== baselineEnabled) {
+    patch.enabled = input.enabled;
+  }
+  if (input.startHour !== baselineStartHour) {
+    patch.startHour = input.startHour;
+  }
+  if (input.endHour !== baselineEndHour) {
+    patch.endHour = input.endHour;
+  }
+  if (trimmedTimezone !== baselineTimezone) {
+    if (trimmedTimezone.length > 0) {
+      patch.timezone = trimmedTimezone;
+    } else if (input.baseline?.timezone !== undefined) {
+      patch.timezone = null;
+    }
+  }
+
+  return patch;
+}
+
+export const ProjectHubSuppressionReason = Schema.Literals(["dnd", "quiet_hours", "both"]);
+export type ProjectHubSuppressionReason = typeof ProjectHubSuppressionReason.Type;
+
+export const ProjectHubAttentionPolicy = Schema.Struct({
+  mode: ProjectHubAttentionMode,
+  digestIntervalMinutes: ProjectHubAttentionMinutes,
+  quietHours: Schema.optional(Schema.NullOr(ProjectHubQuietHours)),
+  dedupeWindowMinutes: Schema.optional(ProjectHubAttentionMinutes),
+  dndEnabled: Schema.optional(Schema.Boolean),
+  dndPausedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type ProjectHubAttentionPolicy = typeof ProjectHubAttentionPolicy.Type;
+
+export const ProjectHubAttentionPolicyPatch = Schema.Struct({
+  mode: Schema.optional(ProjectHubAttentionMode),
+  digestIntervalMinutes: Schema.optional(ProjectHubAttentionMinutes),
+  quietHours: Schema.optional(Schema.NullOr(ProjectHubQuietHoursPatch)),
+  dedupeWindowMinutes: Schema.optional(ProjectHubAttentionMinutes),
+  dndEnabled: Schema.optional(Schema.Boolean),
+  dndPausedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type ProjectHubAttentionPolicyPatch = typeof ProjectHubAttentionPolicyPatch.Type;
+
+export interface ProjectHubAttentionSuppressionStatus {
+  readonly suppressed: boolean;
+  readonly activeReason: ProjectHubSuppressionReason | null;
+  readonly paused: boolean;
+  readonly pausedReason: ProjectHubSuppressionReason | null;
+  readonly pausedUntil: string | null;
+  readonly manualDndEnabled: boolean;
+  readonly inQuietHoursWindow: boolean;
+}
+
+function resolveHourInTimezone(
+  epochMs: number,
+  timezone?: string,
+  fallbackTimezone?: string,
+): number {
+  const instant = DateTime.makeUnsafe(epochMs);
+  for (const candidate of [timezone, fallbackTimezone]) {
+    if (candidate !== undefined && candidate.trim().length > 0) {
+      const zone = DateTime.zoneFromString(candidate.trim());
+      if (Option.isSome(zone)) {
+        return DateTime.getPart(DateTime.setZone(instant, zone.value), "hour");
+      }
+    }
+  }
+  return DateTime.getPart(DateTime.setZone(instant, DateTime.zoneMakeLocal()), "hour");
+}
+
+export function isWithinQuietHours(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+  fallbackTimezone?: string,
+): boolean {
+  if (quietHours === null || quietHours === undefined || !quietHours.enabled) {
+    return false;
+  }
+  const { startHour, endHour, timezone } = quietHours;
+  if (startHour === endHour) {
+    return false;
+  }
+  const hour = resolveHourInTimezone(epochMs, timezone, fallbackTimezone);
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  return hour >= startHour || hour < endHour;
+}
+
+function computeNextQuietHoursTransitionMs(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+  fallbackTimezone?: string,
+): number | null {
+  if (quietHours === null || quietHours === undefined || !quietHours.enabled) {
+    return null;
+  }
+  if (quietHours.startHour === quietHours.endHour) {
+    return null;
+  }
+  const currentlyInQuiet = isWithinQuietHours(epochMs, quietHours, fallbackTimezone);
+  // Stepping by 15 minutes covers half/quarter-hour UTC offsets and DST transitions without calendar drift.
+  const firstStep =
+    Math.floor(epochMs / QUIET_HOURS_STEP_MS) * QUIET_HOURS_STEP_MS + QUIET_HOURS_STEP_MS;
+  for (let step = 0; step < QUIET_HOURS_MAX_STEPS; step += 1) {
+    const candidateMs = firstStep + step * QUIET_HOURS_STEP_MS;
+    if (isWithinQuietHours(candidateMs, quietHours, fallbackTimezone) !== currentlyInQuiet) {
+      return candidateMs;
+    }
+  }
+  return null;
+}
+
+export function computeQuietHoursEndIso(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+  fallbackTimezone?: string,
+): string | null {
+  if (!isWithinQuietHours(epochMs, quietHours, fallbackTimezone)) {
+    return null;
+  }
+  const transitionMs = computeNextQuietHoursTransitionMs(epochMs, quietHours, fallbackTimezone);
+  return transitionMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(transitionMs));
+}
+
+export function computeNextAttentionTransitionMs(
+  epochMs: number,
+  policy: ProjectHubAttentionPolicy | null | undefined,
+  fallbackTimezone?: string,
+): number | null {
+  let nextMs: number | null = null;
+  const rawPausedUntil = policy?.dndPausedUntil ?? null;
+  if (rawPausedUntil !== null) {
+    const pausedMs = Date.parse(rawPausedUntil);
+    if (Number.isFinite(pausedMs) && pausedMs > epochMs) {
+      nextMs = pausedMs;
+    }
+  }
+  const quietTransitionMs = computeNextQuietHoursTransitionMs(
+    epochMs,
+    policy?.quietHours,
+    fallbackTimezone,
+  );
+  if (quietTransitionMs !== null && quietTransitionMs > epochMs) {
+    nextMs = nextMs === null ? quietTransitionMs : Math.min(nextMs, quietTransitionMs);
+  }
+  return nextMs;
+}
+
+export function evaluateAttentionSuppression(
+  epochMs: number,
+  policy: ProjectHubAttentionPolicy | null | undefined,
+  fallbackTimezone?: string,
+): ProjectHubAttentionSuppressionStatus {
+  const manualDndEnabled = policy?.dndEnabled === true;
+  const inQuietHoursWindow = isWithinQuietHours(epochMs, policy?.quietHours, fallbackTimezone);
+  const underlyingReason: ProjectHubSuppressionReason | null =
+    manualDndEnabled && inQuietHoursWindow
+      ? "both"
+      : manualDndEnabled
+        ? "dnd"
+        : inQuietHoursWindow
+          ? "quiet_hours"
+          : null;
+
+  if (underlyingReason === null) {
+    return {
+      suppressed: false,
+      activeReason: null,
+      paused: false,
+      pausedReason: null,
+      pausedUntil: null,
+      manualDndEnabled,
+      inQuietHoursWindow,
+    };
+  }
+
+  const rawPausedUntil = policy?.dndPausedUntil ?? null;
+  const pausedUntilMs = rawPausedUntil !== null ? Date.parse(rawPausedUntil) : Number.NaN;
+  const hasActivePause = Number.isFinite(pausedUntilMs) && pausedUntilMs > epochMs;
+  if (hasActivePause) {
+    return {
+      suppressed: false,
+      activeReason: null,
+      paused: true,
+      pausedReason: underlyingReason,
+      pausedUntil: rawPausedUntil,
+      manualDndEnabled,
+      inQuietHoursWindow,
+    };
+  }
+
+  return {
+    suppressed: true,
+    activeReason: underlyingReason,
+    paused: false,
+    pausedReason: null,
+    pausedUntil: null,
+    manualDndEnabled,
+    inQuietHoursWindow,
+  };
+}
+
+export function computeDndPauseUntilIso(
+  epochMs: number,
+  policy: ProjectHubAttentionPolicy,
+  defaultPauseMs: number = DEFAULT_DND_PAUSE_MS,
+  fallbackTimezone?: string,
+): string {
+  const manualDndEnabled = policy.dndEnabled === true;
+  const quietHoursEndIso = computeQuietHoursEndIso(epochMs, policy.quietHours, fallbackTimezone);
+  const quietHoursEndMs = quietHoursEndIso !== null ? Date.parse(quietHoursEndIso) : Number.NaN;
+  const sessionFallbackMs = epochMs + defaultPauseMs;
+
+  if (!manualDndEnabled && Number.isFinite(quietHoursEndMs) && quietHoursEndMs > epochMs) {
+    return DateTime.formatIso(DateTime.makeUnsafe(quietHoursEndMs));
+  }
+  if (manualDndEnabled && Number.isFinite(quietHoursEndMs) && quietHoursEndMs > sessionFallbackMs) {
+    return DateTime.formatIso(DateTime.makeUnsafe(quietHoursEndMs));
+  }
+  return DateTime.formatIso(DateTime.makeUnsafe(sessionFallbackMs));
+}
+
+export const ProjectHubDreamConfig = Schema.Struct({
+  enabled: Schema.Boolean,
+  modelSelection: Schema.NullOr(ModelSelection),
+  idleMinutes: PositiveInt,
+  minEvents: PositiveInt,
+  lastDreamAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectHubDreamConfig = typeof ProjectHubDreamConfig.Type;
+
+export const ProjectHubDreamConfigPatch = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  idleMinutes: Schema.optional(PositiveInt),
+  minEvents: Schema.optional(PositiveInt),
+});
+export type ProjectHubDreamConfigPatch = typeof ProjectHubDreamConfigPatch.Type;
+
+export const ProjectHubWorkerModelPreferences = Schema.Struct({
+  implementation: Schema.NullOr(ModelSelection),
+  review: Schema.NullOr(ModelSelection),
+});
+export type ProjectHubWorkerModelPreferences = typeof ProjectHubWorkerModelPreferences.Type;
+
+export const ProjectHubWorkerModelPreferencesPatch = Schema.Struct({
+  implementation: Schema.optional(Schema.NullOr(ModelSelection)),
+  review: Schema.optional(Schema.NullOr(ModelSelection)),
+});
+export type ProjectHubWorkerModelPreferencesPatch =
+  typeof ProjectHubWorkerModelPreferencesPatch.Type;
+
+export const ProjectHubRotationConfig = Schema.Struct({
+  enabled: Schema.Boolean,
+  maxTurnsBeforeRotate: PositiveInt,
+  maxHoursBeforeRotate: PositiveInt,
+  lastRotatedAt: Schema.NullOr(IsoDateTime),
+  rotationCount: NonNegativeInt,
+});
+export type ProjectHubRotationConfig = typeof ProjectHubRotationConfig.Type;
+
+export const DEFAULT_PROJECT_HUB_ROTATION_CONFIG: ProjectHubRotationConfig = {
+  enabled: true,
+  maxTurnsBeforeRotate: 40,
+  maxHoursBeforeRotate: 24,
+  lastRotatedAt: null,
+  rotationCount: 0,
+};
+
+const DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS = 4;
+export const MAX_PROJECT_HUB_REVIEW_ROUNDS = 20;
+
+export const ProjectHubReviewMaxRounds = PositiveInt.check(
+  Schema.isBetween({ minimum: 1, maximum: MAX_PROJECT_HUB_REVIEW_ROUNDS }),
+);
+export type ProjectHubReviewMaxRounds = typeof ProjectHubReviewMaxRounds.Type;
+
+export const ProjectHubReviewPolicy = Schema.Struct({
+  maxRounds: ProjectHubReviewMaxRounds,
+  escalateUnresolvedP1: Schema.Boolean,
+});
+export type ProjectHubReviewPolicy = typeof ProjectHubReviewPolicy.Type;
+
+export const ProjectHubReviewPolicyPatch = Schema.Struct({
+  maxRounds: Schema.optional(ProjectHubReviewMaxRounds),
+  escalateUnresolvedP1: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubReviewPolicyPatch = typeof ProjectHubReviewPolicyPatch.Type;
+
+export const DEFAULT_PROJECT_HUB_REVIEW_POLICY: ProjectHubReviewPolicy = {
+  maxRounds: DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS,
+  escalateUnresolvedP1: true,
+};
+
+export type ReviewRoundStage =
+  | "not_started"
+  | "full_review"
+  | "p1_and_regressions"
+  | "blocker_verification"
+  | "escalate_or_close";
+
+export interface ResolvedReviewRoundPolicy {
+  readonly round: number;
+  readonly maxRounds: number;
+  readonly stage: ReviewRoundStage;
+  readonly allowedSeverities: ReadonlyArray<"P1" | "P2">;
+  readonly allowRegressions: boolean;
+  readonly allowDeclineNonBlockers: boolean;
+  readonly shouldEscalateUnresolvedP1: boolean;
+  readonly outboxLevel: "attention" | null;
+  readonly summary: string;
+}
+
+export function resolveReviewRoundPolicy(
+  round: number,
+  maxRounds: number = DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS,
+  options?: { readonly escalateUnresolvedP1?: boolean | undefined },
+): ResolvedReviewRoundPolicy {
+  const normalizedMaxRounds = Number.isFinite(maxRounds)
+    ? Math.max(1, Math.min(MAX_PROJECT_HUB_REVIEW_ROUNDS, Math.floor(maxRounds)))
+    : DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS;
+  const normalizedRound = Number.isFinite(round) ? Math.max(0, Math.floor(round)) : 0;
+  const escalateUnresolvedP1 = options?.escalateUnresolvedP1 ?? true;
+
+  if (normalizedRound === 0) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "not_started",
+      allowedSeverities: ["P1", "P2"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: false,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: "Review has not started (round 0); R1 begins full P1/P2 review.",
+    };
+  }
+
+  if (normalizedRound > normalizedMaxRounds) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "escalate_or_close",
+      allowedSeverities: ["P1"],
+      allowRegressions: false,
+      allowDeclineNonBlockers: true,
+      shouldEscalateUnresolvedP1: escalateUnresolvedP1,
+      outboxLevel: escalateUnresolvedP1 ? "attention" : null,
+      summary: escalateUnresolvedP1
+        ? `Exceeded max review rounds (${normalizedMaxRounds}); escalate unresolved P1 to user via attention Outbox and decline non-blocking nits/extreme edge cases with written rationale in #reviews.`
+        : `Exceeded max review rounds (${normalizedMaxRounds}); decline non-blocking nits/extreme edge cases with written rationale in #reviews and record unresolved P1 status in #reviews.`,
+    };
+  }
+
+  if (normalizedMaxRounds === 1) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "full_review",
+      allowedSeverities: ["P1", "P2"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: false,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: "Round 1/1: full P1/P2 review.",
+    };
+  }
+
+  if (normalizedRound === normalizedMaxRounds) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "blocker_verification",
+      allowedSeverities: ["P1"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: true,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: `Round ${normalizedRound}/${normalizedMaxRounds}: blocker verification only; decline non-blocking nits/extreme edge cases with written rationale in #reviews.`,
+    };
+  }
+
+  const fullReviewEnd = normalizedMaxRounds >= 4 ? 2 : 1;
+  if (normalizedRound <= fullReviewEnd) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "full_review",
+      allowedSeverities: ["P1", "P2"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: false,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: `Round ${normalizedRound}/${normalizedMaxRounds}: full P1/P2 review.`,
+    };
+  }
+
+  return {
+    round: normalizedRound,
+    maxRounds: normalizedMaxRounds,
+    stage: "p1_and_regressions",
+    allowedSeverities: ["P1"],
+    allowRegressions: true,
+    allowDeclineNonBlockers: true,
+    shouldEscalateUnresolvedP1: false,
+    outboxLevel: null,
+    summary: `Round ${normalizedRound}/${normalizedMaxRounds}: P1 + regressions only; decline non-blocking nits/extreme edge cases with written rationale in #reviews.`,
+  };
+}
+
+// Left by `t3 project-hub export --handoff`: the Hub moved to another environment, so this one stays
+// disabled until someone re-enables it with confirmMovedTo naming that destination.
+export const ProjectHubHandoffTombstone = Schema.Struct({
+  movedTo: TrimmedNonEmptyString,
+  movedAt: IsoDateTime,
+  // Whether the Hub was enabled before the handoff, so a retried export carries it. Absent means no.
+  wasEnabled: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubHandoffTombstone = typeof ProjectHubHandoffTombstone.Type;
+
+export const ProjectHubConfig = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.Boolean,
+  // Servers predating the handoff guard omit this; absent and null both mean "not handed off".
+  handoffTombstone: Schema.optional(Schema.NullOr(ProjectHubHandoffTombstone)),
+  goal: Schema.String,
+  coordinatorThreadId: Schema.NullOr(ThreadId),
+  coordinatorModelSelection: Schema.NullOr(ModelSelection),
+  workerModelPreferences: ProjectHubWorkerModelPreferences,
+  attentionPolicy: ProjectHubAttentionPolicy,
+  dreamConfig: ProjectHubDreamConfig,
+  // Servers predating T-102 omit rotationConfig in snapshots; decode with defaults.
+  rotationConfig: ProjectHubRotationConfig.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_ROTATION_CONFIG)),
+  ),
+  // Servers predating T-301 omit reviewPolicy in snapshots; decode with defaults.
+  reviewPolicy: ProjectHubReviewPolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_REVIEW_POLICY)),
+  ),
+  // Servers predating T-210 omit allowCrossProjectMessages in snapshots; decode with default true.
+  allowCrossProjectMessages: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES)),
+  ),
+  // Servers predating T-305 omit maxWakesPerHour in snapshots; decode with default 50.
+  maxWakesPerHour: ProjectHubMaxWakesPerHour.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR)),
+  ),
+  inboxCoalesceMs: NonNegativeInt,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type ProjectHubConfig = typeof ProjectHubConfig.Type;
+
+export const ProjectOutboxUrgentAlert = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  seq: Schema.optional(PositiveInt),
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  createdAt: IsoDateTime,
+  deliveredAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectOutboxUrgentAlert = typeof ProjectOutboxUrgentAlert.Type;
+
+export const ProjectHubSummary = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.Boolean,
+  handoffTombstone: Schema.optional(Schema.NullOr(ProjectHubHandoffTombstone)),
+  goal: Schema.String,
+  coordinatorThreadId: Schema.NullOr(ThreadId),
+  unreadOutboxCount: NonNegativeInt,
+  urgentUnreadCount: NonNegativeInt,
+  unreadUrgentOutbox: Schema.Array(ProjectOutboxUrgentAlert),
+  // Servers predating attention alerts omit both; clients treat them as empty.
+  // The list holds only the newest attention previews; the count is exact.
+  attentionUnreadCount: Schema.optional(NonNegativeInt),
+  unreadAttentionOutbox: Schema.optional(Schema.Array(ProjectOutboxUrgentAlert)),
+  readyTaskCount: NonNegativeInt,
+  claimedTaskCount: NonNegativeInt,
+  blockedTaskCount: NonNegativeInt,
+  pendingInboxCount: NonNegativeInt,
+});
+export type ProjectHubSummary = typeof ProjectHubSummary.Type;
+
+export const ProjectMemoryActorKind = Schema.Literals([
+  "user",
+  "coordinator",
+  "worker",
+  "dream",
+  "system",
+]);
+export type ProjectMemoryActorKind = typeof ProjectMemoryActorKind.Type;
+
+export const ProjectMemoryFileMeta = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  revision: PositiveInt,
+  sha256: Schema.String,
+  byteSize: NonNegativeInt,
+  summary: Schema.String,
+  pinned: Schema.Boolean,
+  updatedByThreadId: Schema.NullOr(ThreadId),
+  updatedByActor: ProjectMemoryActorKind,
+  updatedAt: IsoDateTime,
+});
+export type ProjectMemoryFileMeta = typeof ProjectMemoryFileMeta.Type;
+
+export const ProjectMemoryFile = Schema.Struct({
+  ...ProjectMemoryFileMeta.fields,
+  content: Schema.String,
+});
+export type ProjectMemoryFile = typeof ProjectMemoryFile.Type;
+
+export const ProjectMemoryRevision = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  revision: PositiveInt,
+  content: Schema.String,
+  reason: Schema.String,
+  actorThreadId: Schema.NullOr(ThreadId),
+  actorKind: ProjectMemoryActorKind,
+  // The dream run that wrote this revision; absent on older servers.
+  dreamRunId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  createdAt: IsoDateTime,
+});
+export type ProjectMemoryRevision = typeof ProjectMemoryRevision.Type;
+
+export const ProjectMemorySearchHit = Schema.Struct({
+  relPath: TrimmedNonEmptyString,
+  snippet: Schema.String,
+  revision: PositiveInt,
+  updatedAt: IsoDateTime,
+});
+export type ProjectMemorySearchHit = typeof ProjectMemorySearchHit.Type;
+
+export const DEFAULT_PROVISIONAL_HABIT_STALE_DAYS = 14;
+export const MAX_PROVISIONAL_HABIT_TITLE_CHARS = 160;
+export const MAX_PROVISIONAL_HABIT_RULE_CHARS = 1_000;
+export const MAX_PROVISIONAL_HABIT_RATIONALE_CHARS = 1_000;
+
+export type ProjectMemoryFileTier = "laws" | "facts" | "memory";
+
+export function classifyMemoryFileTier(relPath: string): ProjectMemoryFileTier {
+  const normalized = relPath.trim().normalize("NFC").toLowerCase().replace(/^\/+/, "");
+  if (normalized === "instructions.md") return "laws";
+  if (normalized.startsWith("facts/")) return "facts";
+  return "memory";
+}
+
+export function formatProvisionalHabitModelKey(
+  selection: Pick<ModelSelection, "instanceId" | "model"> | null | undefined,
+): string | null {
+  if (selection === null || selection === undefined) return null;
+  const instanceId = String(selection.instanceId).trim();
+  const model = selection.model.trim();
+  if (instanceId.length === 0 || model.length === 0) return null;
+  return `${instanceId}/${model}`;
+}
+
+export const ProjectProvisionalHabitSource = Schema.Literals(["dream", "coordinator", "worker"]);
+export type ProjectProvisionalHabitSource = typeof ProjectProvisionalHabitSource.Type;
+
+export const ProjectProvisionalHabitStatus = Schema.Literals([
+  "active",
+  "stale",
+  "promoted",
+  "dismissed",
+]);
+export type ProjectProvisionalHabitStatus = typeof ProjectProvisionalHabitStatus.Type;
+
+export const ProjectProvisionalHabitStaleReason = Schema.Literals(["model_changed", "inactive"]);
+export type ProjectProvisionalHabitStaleReason = typeof ProjectProvisionalHabitStaleReason.Type;
+
+export const ProjectProvisionalHabit = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  title: TrimmedNonEmptyString,
+  ruleText: TrimmedNonEmptyString,
+  rationale: Schema.String,
+  source: ProjectProvisionalHabitSource,
+  sourceModelKey: Schema.NullOr(Schema.String),
+  status: ProjectProvisionalHabitStatus,
+  staleReason: Schema.NullOr(ProjectProvisionalHabitStaleReason),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  lastConfirmedAt: IsoDateTime,
+});
+export type ProjectProvisionalHabit = typeof ProjectProvisionalHabit.Type;
+
+export const ProjectArtifactKind = Schema.Literals([
+  "markdown",
+  "html",
+  "json",
+  "code_ref",
+  "image",
+  "file_ref",
+]);
+export type ProjectArtifactKind = typeof ProjectArtifactKind.Type;
+
+export const ProjectArtifactMeta = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  slug: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  kind: ProjectArtifactKind,
+  mimeType: TrimmedNonEmptyString,
+  summary: Schema.String,
+  tags: Schema.Array(TrimmedNonEmptyString),
+  pinned: Schema.Boolean,
+  currentVersion: PositiveInt,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  sourceRunId: Schema.NullOr(RunId),
+  sourcePath: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  archivedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectArtifactMeta = typeof ProjectArtifactMeta.Type;
+
+export const ProjectArtifactVersion = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  artifactId: TrimmedNonEmptyString,
+  version: PositiveInt,
+  sha256: Schema.String,
+  byteSize: NonNegativeInt,
+  changeNote: Schema.String,
+  createdByThreadId: Schema.NullOr(ThreadId),
+  createdByRunId: Schema.NullOr(RunId),
+  createdAt: IsoDateTime,
+});
+export type ProjectArtifactVersion = typeof ProjectArtifactVersion.Type;
+
+export const ProjectArtifactContent = Schema.Struct({
+  artifact: ProjectArtifactMeta,
+  version: ProjectArtifactVersion,
+  content: Schema.String,
+});
+export type ProjectArtifactContent = typeof ProjectArtifactContent.Type;
+
+export const ProjectBoardChannel = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  name: TrimmedNonEmptyString,
+  description: Schema.String,
+  createdAt: IsoDateTime,
+});
+export type ProjectBoardChannel = typeof ProjectBoardChannel.Type;
+
+export const ProjectBoardTaskStatus = Schema.Literals([
+  "waiting",
+  "ready",
+  "claimed",
+  "blocked",
+  "completed",
+  "failed",
+  "canceled",
+]);
+export type ProjectBoardTaskStatus = typeof ProjectBoardTaskStatus.Type;
+
+// A worker delivered `branch`, which is not on trunk yet. The task keeps status `claimed`
+// (no lease) so clients that predate this field still decode it; only landing completes it.
+export const ProjectBoardTaskReview = Schema.Struct({
+  // Unique per delivery, so landing names exactly the delivery that was reviewed.
+  deliveryId: TrimmedNonEmptyString,
+  branch: Schema.String,
+  headSha: Schema.NullOr(Schema.String),
+  deliveredAt: IsoDateTime,
+  deliveredByThreadId: Schema.optional(ThreadId),
+  deliveredByEnvironmentId: Schema.optional(EnvironmentId),
+});
+export type ProjectBoardTaskReview = typeof ProjectBoardTaskReview.Type;
+
+export const ProjectBoardTask = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  channelId: TrimmedNonEmptyString,
+  seq: PositiveInt,
+  title: TrimmedNonEmptyString,
+  description: Schema.String,
+  status: ProjectBoardTaskStatus,
+  priority: NonNegativeInt,
+  labels: Schema.Array(TrimmedNonEmptyString),
+  dependsOn: Schema.Array(TrimmedNonEmptyString),
+  claimedByThreadId: Schema.NullOr(ThreadId),
+  leaseExpiresAt: Schema.NullOr(IsoDateTime),
+  resultSummary: Schema.NullOr(Schema.String),
+  resultArtifactIds: Schema.Array(TrimmedNonEmptyString),
+  linkedPrUrl: Schema.NullOr(Schema.String),
+  linkedBranch: Schema.NullOr(Schema.String),
+  targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+  // Servers predating T-301 omit reviewRound in snapshots; decode with default 0.
+  reviewRound: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  review: Schema.optional(ProjectBoardTaskReview),
+  createdByThreadId: Schema.NullOr(ThreadId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectBoardTask = typeof ProjectBoardTask.Type;
+
+export type ProjectBoardTaskDisplayStatus = ProjectBoardTaskStatus | "in_review";
+
+export const boardTaskDisplayStatus = (
+  task: Pick<ProjectBoardTask, "status" | "review">,
+): ProjectBoardTaskDisplayStatus => (task.review === undefined ? task.status : "in_review");
+
+export const ProjectBoardClaimResult = Schema.Struct({
+  task: ProjectBoardTask,
+  leaseToken: TrimmedNonEmptyString,
+  leaseExpiresAt: IsoDateTime,
+});
+export type ProjectBoardClaimResult = typeof ProjectBoardClaimResult.Type;
+
+export const ProjectBoardPostKind = Schema.Literals([
+  "note",
+  "status",
+  "decision",
+  "handoff",
+  "question",
+  "review",
+  "system_event",
+]);
+export type ProjectBoardPostKind = typeof ProjectBoardPostKind.Type;
+
+export const ProjectBoardAuthorKind = Schema.Literals(["user", "coordinator", "worker", "system"]);
+export type ProjectBoardAuthorKind = typeof ProjectBoardAuthorKind.Type;
+
+export const ProjectBoardPost = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  channelId: TrimmedNonEmptyString,
+  taskId: Schema.NullOr(TrimmedNonEmptyString),
+  authorKind: ProjectBoardAuthorKind,
+  authorThreadId: Schema.NullOr(ThreadId),
+  authorLabel: TrimmedNonEmptyString,
+  kind: ProjectBoardPostKind,
+  body: Schema.String,
+  artifactIds: Schema.Array(TrimmedNonEmptyString),
+  mentions: Schema.Array(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+});
+export type ProjectBoardPost = typeof ProjectBoardPost.Type;
+
+export const ProjectArtifactCommentAnchor = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  artifactVersion: PositiveInt,
+  rootPostId: TrimmedNonEmptyString,
+  quote: TrimmedNonEmptyString,
+  prefixContext: Schema.String,
+  suffixContext: Schema.String,
+  startOffset: NonNegativeInt,
+  endOffset: PositiveInt,
+  resolvedAt: Schema.NullOr(IsoDateTime),
+  resolvedBy: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type ProjectArtifactCommentAnchor = typeof ProjectArtifactCommentAnchor.Type;
+
+export const ProjectArtifactCommentThread = Schema.Struct({
+  anchor: ProjectArtifactCommentAnchor,
+  rootPost: ProjectBoardPost,
+  replies: Schema.Array(ProjectBoardPost),
+});
+export type ProjectArtifactCommentThread = typeof ProjectArtifactCommentThread.Type;
+
+export const ProjectBoardPeerStatus = Schema.Literals(["active", "idle", "remote"]);
+export type ProjectBoardPeerStatus = typeof ProjectBoardPeerStatus.Type;
+
+export const ProjectBoardPeer = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  taskId: Schema.NullOr(TrimmedNonEmptyString),
+  taskSeq: Schema.NullOr(PositiveInt),
+  taskTitle: Schema.NullOr(Schema.String),
+  linkedBranch: Schema.NullOr(Schema.String),
+  targetEnvironmentId: Schema.NullOr(EnvironmentId),
+  status: ProjectBoardPeerStatus,
+  leaseExpiresAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectBoardPeer = typeof ProjectBoardPeer.Type;
+
+export const PROJECT_BOARD_TASK_MAX_PRIORITY = 1000;
+export const PROJECT_BOARD_GROOMING_MAX_ACTIONS = 100;
+export const PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS = 200;
+export const PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH = 128;
+export const PROJECT_BOARD_GROOMING_MAX_ID_LENGTH = 256;
+const PROJECT_BOARD_GROOMING_MAX_TIMESTAMP_LENGTH = 64;
+
+export const ProjectBoardTaskPriority = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: PROJECT_BOARD_TASK_MAX_PRIORITY }),
+);
+export type ProjectBoardTaskPriority = typeof ProjectBoardTaskPriority.Type;
+
+const ProjectBoardGroomingId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_ID_LENGTH),
+);
+const ProjectBoardGroomingLabel = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH),
+);
+const ProjectBoardGroomingTimestamp = IsoDateTime.check(
+  Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_TIMESTAMP_LENGTH),
+);
+
+export const ProjectBoardGroomingLabelMatchKind = Schema.Literals(["exact", "fuzzy"]);
+export type ProjectBoardGroomingLabelMatchKind = typeof ProjectBoardGroomingLabelMatchKind.Type;
+
+export const ProjectBoardGroomingCategory = Schema.Literals([
+  "close_stale_parent",
+  "merge_duplicate_label",
+  "archive_stale_waiting",
+  "reprioritize_stale",
+]);
+export type ProjectBoardGroomingCategory = typeof ProjectBoardGroomingCategory.Type;
+
+export const ProjectBoardGroomingSummary = Schema.Struct({
+  suggestionCount: NonNegativeInt,
+  detectedAt: IsoDateTime,
+});
+export type ProjectBoardGroomingSummary = typeof ProjectBoardGroomingSummary.Type;
+
+export const ProjectBoardGroomingTaskRef = Schema.Struct({
+  taskId: ProjectBoardGroomingId,
+  seq: PositiveInt,
+  title: TrimmedNonEmptyString,
+  expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+});
+export type ProjectBoardGroomingTaskRef = typeof ProjectBoardGroomingTaskRef.Type;
+
+export const ProjectBoardGroomingSuggestion = Schema.Union([
+  Schema.Struct({
+    id: ProjectBoardGroomingId,
+    category: Schema.Literal("close_stale_parent"),
+    taskId: ProjectBoardGroomingId,
+    taskSeq: PositiveInt,
+    taskTitle: TrimmedNonEmptyString,
+    currentStatus: ProjectBoardTaskStatus,
+    targetStatus: Schema.Literal("completed"),
+    completedChildSeqs: Schema.Array(PositiveInt).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
+    ),
+    expectedCompletedTaskIds: Schema.Array(ProjectBoardGroomingId).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
+    ),
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+    reason: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    id: ProjectBoardGroomingId,
+    category: Schema.Literal("merge_duplicate_label"),
+    fromLabel: ProjectBoardGroomingLabel,
+    toLabel: ProjectBoardGroomingLabel,
+    matchKind: ProjectBoardGroomingLabelMatchKind,
+    tasks: Schema.Array(ProjectBoardGroomingTaskRef).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
+    ),
+    canonicalUsageCount: PositiveInt,
+    reason: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    id: ProjectBoardGroomingId,
+    category: Schema.Literal("archive_stale_waiting"),
+    taskId: ProjectBoardGroomingId,
+    taskSeq: PositiveInt,
+    taskTitle: TrimmedNonEmptyString,
+    currentStatus: Schema.Literal("waiting"),
+    targetStatus: Schema.Literal("canceled"),
+    staleDays: NonNegativeInt,
+    isDreamProposed: Schema.Boolean,
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+    reason: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    id: ProjectBoardGroomingId,
+    category: Schema.Literal("reprioritize_stale"),
+    taskId: ProjectBoardGroomingId,
+    taskSeq: PositiveInt,
+    taskTitle: TrimmedNonEmptyString,
+    currentStatus: ProjectBoardTaskStatus,
+    fromPriority: ProjectBoardTaskPriority,
+    toPriority: ProjectBoardTaskPriority,
+    staleDays: NonNegativeInt,
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+    reason: TrimmedNonEmptyString,
+  }),
+]);
+export type ProjectBoardGroomingSuggestion = typeof ProjectBoardGroomingSuggestion.Type;
+
+export const ProjectBoardGroomingReport = Schema.Struct({
+  projectId: ProjectId,
+  detectedAt: IsoDateTime,
+  suggestionCount: NonNegativeInt,
+  suggestions: Schema.Array(ProjectBoardGroomingSuggestion),
+});
+export type ProjectBoardGroomingReport = typeof ProjectBoardGroomingReport.Type;
+
+export const ProjectBoardGroomingAction = Schema.Union([
+  Schema.Struct({
+    suggestionId: ProjectBoardGroomingId,
+    category: Schema.Literal("close_stale_parent"),
+    taskId: ProjectBoardGroomingId,
+    expectedStatus: ProjectBoardTaskStatus,
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+    expectedCompletedTaskIds: Schema.Array(ProjectBoardGroomingId).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
+    ),
+  }),
+  Schema.Struct({
+    suggestionId: ProjectBoardGroomingId,
+    category: Schema.Literal("merge_duplicate_label"),
+    fromLabel: ProjectBoardGroomingLabel,
+    toLabel: ProjectBoardGroomingLabel,
+    tasks: Schema.Array(
+      Schema.Struct({
+        taskId: ProjectBoardGroomingId,
+        expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+      }),
+    ).check(Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS)),
+  }),
+  Schema.Struct({
+    suggestionId: ProjectBoardGroomingId,
+    category: Schema.Literal("archive_stale_waiting"),
+    taskId: ProjectBoardGroomingId,
+    targetStatus: Schema.Literal("canceled"),
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+  }),
+  Schema.Struct({
+    suggestionId: ProjectBoardGroomingId,
+    category: Schema.Literal("reprioritize_stale"),
+    taskId: ProjectBoardGroomingId,
+    expectedStatus: ProjectBoardTaskStatus,
+    expectedPriority: ProjectBoardTaskPriority,
+    toPriority: ProjectBoardTaskPriority,
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+  }),
+]);
+export type ProjectBoardGroomingAction = typeof ProjectBoardGroomingAction.Type;
+
+export const ProjectHubBoardGroomPreviewInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubBoardGroomPreviewInput = typeof ProjectHubBoardGroomPreviewInput.Type;
+
+export const ProjectHubBoardGroomApplyInput = Schema.Struct({
+  projectId: ProjectId,
+  actions: Schema.Array(ProjectBoardGroomingAction).check(
+    Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_ACTIONS),
+  ),
+});
+export type ProjectHubBoardGroomApplyInput = typeof ProjectHubBoardGroomApplyInput.Type;
+
+export const ProjectBoardGroomingSkippedItem = Schema.Struct({
+  suggestionId: TrimmedNonEmptyString,
+  reason: TrimmedNonEmptyString,
+});
+export type ProjectBoardGroomingSkippedItem = typeof ProjectBoardGroomingSkippedItem.Type;
+
+export const ProjectHubBoardGroomApplyResult = Schema.Struct({
+  appliedCount: NonNegativeInt,
+  skippedCount: NonNegativeInt,
+  appliedSuggestionIds: Schema.Array(TrimmedNonEmptyString),
+  skipped: Schema.Array(ProjectBoardGroomingSkippedItem),
+  updatedTaskIds: Schema.Array(TrimmedNonEmptyString),
+});
+export type ProjectHubBoardGroomApplyResult = typeof ProjectHubBoardGroomApplyResult.Type;
+
+export function boardGroomingSuggestionToAction(
+  suggestion: ProjectBoardGroomingSuggestion,
+): ProjectBoardGroomingAction {
+  switch (suggestion.category) {
+    case "close_stale_parent":
+      return {
+        suggestionId: suggestion.id,
+        category: "close_stale_parent",
+        taskId: suggestion.taskId,
+        expectedStatus: suggestion.currentStatus,
+        expectedUpdatedAt: suggestion.expectedUpdatedAt,
+        expectedCompletedTaskIds: suggestion.expectedCompletedTaskIds,
+      };
+    case "merge_duplicate_label":
+      return {
+        suggestionId: suggestion.id,
+        category: "merge_duplicate_label",
+        fromLabel: suggestion.fromLabel,
+        toLabel: suggestion.toLabel,
+        tasks: suggestion.tasks.map((task) => ({
+          taskId: task.taskId,
+          expectedUpdatedAt: task.expectedUpdatedAt,
+        })),
+      };
+    case "archive_stale_waiting":
+      return {
+        suggestionId: suggestion.id,
+        category: "archive_stale_waiting",
+        taskId: suggestion.taskId,
+        targetStatus: suggestion.targetStatus,
+        expectedUpdatedAt: suggestion.expectedUpdatedAt,
+      };
+    case "reprioritize_stale":
+      return {
+        suggestionId: suggestion.id,
+        category: "reprioritize_stale",
+        taskId: suggestion.taskId,
+        expectedStatus: suggestion.currentStatus,
+        expectedPriority: suggestion.fromPriority,
+        toPriority: suggestion.toPriority,
+        expectedUpdatedAt: suggestion.expectedUpdatedAt,
+      };
+  }
+}
+
+export const ProjectInboxEventKind = Schema.Literals([
+  "user_message",
+  "thread_completed",
+  "thread_failed",
+  "task_ready",
+  "task_completed",
+  "task_failed",
+  "task_blocked",
+  "lease_expired",
+  "board_mention",
+  "board_comment",
+  "timer_fired",
+  "artifact_published",
+  "pr_status_changed",
+  "webhook_received",
+  "dream_completed",
+  "cross_project_message",
+  "manual_wake",
+]);
+export type ProjectInboxEventKind = typeof ProjectInboxEventKind.Type;
+
+export const ProjectInboxEventSourceType = Schema.Literals([
+  "user",
+  "thread",
+  "board",
+  "timer",
+  "webhook",
+  "system",
+]);
+export type ProjectInboxEventSourceType = typeof ProjectInboxEventSourceType.Type;
+
+export const ProjectInboxEventStatus = Schema.Literals([
+  "pending",
+  "processing",
+  "completed",
+  "failed",
+  "superseded",
+]);
+export type ProjectInboxEventStatus = typeof ProjectInboxEventStatus.Type;
+
+export const ProjectInboxEvent = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  kind: ProjectInboxEventKind,
+  sourceType: ProjectInboxEventSourceType,
+  sourceId: Schema.NullOr(Schema.String),
+  dedupeKey: Schema.NullOr(Schema.String),
+  priority: NonNegativeInt,
+  payload: Schema.Json,
+  status: ProjectInboxEventStatus,
+  coalescedIntoBatchId: Schema.NullOr(Schema.String),
+  coordinatorRunId: Schema.NullOr(RunId),
+  createdAt: IsoDateTime,
+  processedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectInboxEvent = typeof ProjectInboxEvent.Type;
+
+export const ProjectHubTimerKind = Schema.Literals(["followup", "interval", "fixed_time", "dream"]);
+export type ProjectHubTimerKind = typeof ProjectHubTimerKind.Type;
+
+export const ProjectHubTimerSchedule = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("once"),
+    runAt: IsoDateTime,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("interval"),
+    everyMs: PositiveInt,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("fixed_time"),
+    timeOfDay: TrimmedNonEmptyString,
+    weekdays: Schema.optional(Schema.Array(Schema.Int)),
+    /** Zone for timeOfDay/weekdays; defaults to the Hub's Quiet Hours timezone, then the host's. */
+    timezone: Schema.optional(ProjectHubIanaTimezone),
+  }),
+]);
+export type ProjectHubTimerSchedule = typeof ProjectHubTimerSchedule.Type;
+
+export const ProjectHubTimer = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  kind: ProjectHubTimerKind,
+  title: TrimmedNonEmptyString,
+  promptHint: Schema.String,
+  schedule: ProjectHubTimerSchedule,
+  cancelOnEventKey: Schema.NullOr(Schema.String),
+  enabled: Schema.Boolean,
+  nextFireAt: Schema.NullOr(IsoDateTime),
+  lastFiredAt: Schema.NullOr(IsoDateTime),
+  createdByThreadId: Schema.NullOr(ThreadId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type ProjectHubTimer = typeof ProjectHubTimer.Type;
+
+export type ProjectHubTimerStatus = "active" | "paused" | "fired" | "canceled";
+
+export const isRecurringProjectHubTimer = (timer: Pick<ProjectHubTimer, "schedule">): boolean =>
+  timer.schedule.type !== "once";
+
+export const projectHubTimerStatus = (
+  timer: Pick<ProjectHubTimer, "enabled" | "schedule" | "lastFiredAt">,
+): ProjectHubTimerStatus => {
+  if (timer.enabled) return "active";
+  if (timer.schedule.type !== "once") return "paused";
+  if (timer.lastFiredAt === null) return "canceled";
+  // Pre-upgrade rows converted from recurring to once before cancellation can retain an earlier recurring tick.
+  const lastFiredMs = Date.parse(timer.lastFiredAt);
+  const runAtMs = Date.parse(timer.schedule.runAt);
+  if (Number.isFinite(lastFiredMs) && Number.isFinite(runAtMs) && lastFiredMs < runAtMs) {
+    return "canceled";
+  }
+  return "fired";
+};
+
+export const PROJECT_HUB_NIGHTLY_DREAM_TIME = "03:00";
+
+export const ProjectOutboxLevel = Schema.Literals(["silent", "digest", "attention", "urgent"]);
+export type ProjectOutboxLevel = typeof ProjectOutboxLevel.Type;
+
+export const ProjectOutboxStatus = Schema.Literals([
+  "pending",
+  "delivered",
+  "read",
+  "dismissed",
+  "suppressed",
+]);
+export type ProjectOutboxStatus = typeof ProjectOutboxStatus.Type;
+
+export const ProjectOutboxAnswerChannel = Schema.Literals(["push_button", "in_app"]);
+export type ProjectOutboxAnswerChannel = typeof ProjectOutboxAnswerChannel.Type;
+
+export const MIN_PROJECT_OUTBOX_OPTIONS = 2;
+export const MAX_PROJECT_OUTBOX_OPTIONS = 6;
+/** Reserved optionId used when the user sends a free-form "Other" reply to an Outbox question. */
+export const PROJECT_OUTBOX_OTHER_OPTION_ID = "__other__";
+export const MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS = 2000;
+
+export const ProjectOutboxOption = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  recommended: Schema.optional(Schema.Boolean),
+});
+export type ProjectOutboxOption = typeof ProjectOutboxOption.Type;
+
+export const ProjectOutboxAnswerActorRole = Schema.Literals(["owner", "maintainer", "operator"]);
+export type ProjectOutboxAnswerActorRole = typeof ProjectOutboxAnswerActorRole.Type;
+
+export const ProjectOutboxAnswerActor = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  subject: TrimmedNonEmptyString,
+  method: TrimmedNonEmptyString,
+  role: ProjectOutboxAnswerActorRole,
+});
+export type ProjectOutboxAnswerActor = typeof ProjectOutboxAnswerActor.Type;
+
+export const PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER = "devops-loops" as const;
+export const PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID = "approve_maintainer_review" as const;
+export const PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID = "reject_maintainer_review" as const;
+
+export function isProjectHubMaintainerReviewOutboxMessageId(messageId: string): boolean {
+  return messageId.startsWith(`system:${PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER}:`);
+}
+
+export function isProjectHubMaintainerReviewOutboxMessage(message: {
+  readonly id: string;
+  readonly dedupeKey?: string | null | undefined;
+  readonly options?: ReadonlyArray<{ readonly id: string }> | undefined;
+}): boolean {
+  if (isProjectHubMaintainerReviewOutboxMessageId(message.id)) {
+    if (message.dedupeKey?.includes(":maintainer-review:")) return true;
+    if (
+      message.options?.some(
+        (option) =>
+          option.id === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
+          option.id === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
+      )
+    ) {
+      return true;
+    }
+    return message.id.includes(":maintainer-review:");
+  }
+  return (
+    message.options?.some(
+      (option) =>
+        option.id === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
+        option.id === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
+    ) === true
+  );
+}
+
+export function isAuthorizedProjectHubMaintainerActor(
+  actor: ProjectOutboxAnswerActor | null | undefined,
+): actor is ProjectOutboxAnswerActor {
+  if (actor === null || actor === undefined) return false;
+  if (actor.role !== "owner" && actor.role !== "maintainer") return false;
+  if (actor.subject === "mcp-client") return false;
+  return (
+    actor.sessionId.trim().length > 0 &&
+    actor.subject.trim().length > 0 &&
+    actor.method.trim().length > 0
+  );
+}
+
+export const ProjectOutboxAnswer = Schema.Struct({
+  optionId: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  answeredAt: IsoDateTime,
+  isCustom: Schema.optional(Schema.Boolean),
+  answeredBy: Schema.optional(ProjectOutboxAnswerActor),
+});
+export type ProjectOutboxAnswer = typeof ProjectOutboxAnswer.Type;
+
+export const ProjectOutboxMessage = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  level: ProjectOutboxLevel,
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  dedupeKey: Schema.NullOr(Schema.String),
+  sourceRunId: Schema.NullOr(RunId),
+  relatedTaskId: Schema.NullOr(Schema.String),
+  relatedArtifactId: Schema.NullOr(Schema.String),
+  status: ProjectOutboxStatus,
+  deliverAfter: Schema.optional(Schema.NullOr(IsoDateTime)),
+  digestBatchId: Schema.optional(Schema.NullOr(Schema.String)),
+  /** One-tap choices for a question; absent on plain notifications. */
+  options: Schema.optional(Schema.Array(ProjectOutboxOption)),
+  answer: Schema.optional(Schema.NullOr(ProjectOutboxAnswer)),
+  /** Monotonic per-message answer revision (0 when unanswered); absent on older servers. */
+  answerRevision: Schema.optional(NonNegativeInt),
+  createdAt: IsoDateTime,
+  deliveredAt: Schema.NullOr(IsoDateTime),
+  readAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectOutboxMessage = typeof ProjectOutboxMessage.Type;
+
+export const ProjectDreamRunStatus = Schema.Literals([
+  "queued",
+  "running",
+  "completed",
+  // The worker stopped before dream_finish; its edits are kept and can be reverted.
+  "partial",
+  "failed",
+  "reverted",
+]);
+export type ProjectDreamRunStatus = typeof ProjectDreamRunStatus.Type;
+
+export const ProjectDreamTrigger = Schema.Literals(["manual", "idle", "scheduled"]);
+export type ProjectDreamTrigger = typeof ProjectDreamTrigger.Type;
+
+export const ProjectDreamRunRevision = Schema.Struct({
+  relPath: TrimmedNonEmptyString,
+  revisionId: TrimmedNonEmptyString,
+  beforeRevision: Schema.NullOr(PositiveInt),
+  beforeRevisionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  beforeSha256: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  beforeSummary: Schema.optional(Schema.NullOr(Schema.String)),
+  beforePinned: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  afterRevision: PositiveInt,
+});
+export type ProjectDreamRunRevision = typeof ProjectDreamRunRevision.Type;
+
+export const ProjectDreamErrorCategory = Schema.Literals([
+  "auth",
+  "schema",
+  "timeout",
+  "rate_limit",
+  "model_unavailable",
+  "provider_unavailable",
+  "network",
+  "write_conflict",
+  "validation",
+  "interrupted",
+  "unknown",
+]);
+export type ProjectDreamErrorCategory = typeof ProjectDreamErrorCategory.Type;
+
+export const ProjectDreamErrorDiagnostic = Schema.Struct({
+  provider: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  stage: TrimmedNonEmptyString,
+  category: ProjectDreamErrorCategory,
+  hint: TrimmedNonEmptyString,
+});
+export type ProjectDreamErrorDiagnostic = typeof ProjectDreamErrorDiagnostic.Type;
+
+export const ProjectDreamCodeDriftFinding = Schema.Struct({
+  citedPath: TrimmedNonEmptyString,
+  memoryRelPaths: Schema.Array(TrimmedNonEmptyString),
+});
+export type ProjectDreamCodeDriftFinding = typeof ProjectDreamCodeDriftFinding.Type;
+
+export const ProjectDreamRunDiagnostics = Schema.Struct({
+  codeDriftCount: NonNegativeInt,
+  codeDriftPaths: Schema.Array(TrimmedNonEmptyString),
+  weeklyRollupPaths: Schema.Array(TrimmedNonEmptyString),
+  proposedTaskCount: NonNegativeInt,
+  preservedOpenUserRequests: Schema.Boolean,
+  briefOutboxMessageId: Schema.NullOr(TrimmedNonEmptyString),
+  error: Schema.NullOr(ProjectDreamErrorDiagnostic),
+  // Inputs the run left unread; the next run reads them first.
+  remainingInputCount: Schema.optional(NonNegativeInt),
+  // Open requests older than 30 days, listed for the user as "still wanted?".
+  staleRequestIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  // Set when MEMORY.md ended the run over its index budget.
+  memoryIndexBytes: Schema.optional(NonNegativeInt),
+  // Passive read-only Board rot count observed during the dream run; absent on older servers.
+  boardRotCount: Schema.optional(NonNegativeInt),
+  boardGroomingSummary: Schema.optional(ProjectBoardGroomingSummary),
+});
+export type ProjectDreamRunDiagnostics = typeof ProjectDreamRunDiagnostics.Type;
+
+export const ProjectDreamRun = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  trigger: ProjectDreamTrigger,
+  status: ProjectDreamRunStatus,
+  modelSelection: Schema.NullOr(ModelSelection),
+  // The worker thread running the dream; absent for deterministic runs and older servers.
+  threadId: Schema.optional(Schema.NullOr(ThreadId)),
+  summary: Schema.String,
+  changedPaths: Schema.Array(TrimmedNonEmptyString),
+  revisionIds: Schema.Array(TrimmedNonEmptyString),
+  revisions: Schema.Array(ProjectDreamRunRevision),
+  errorMessage: Schema.NullOr(Schema.String),
+  // Servers predating T-306 omit diagnostics; keep optional for wire compatibility.
+  diagnostics: Schema.optional(ProjectDreamRunDiagnostics),
+  startedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+  revertedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectDreamRun = typeof ProjectDreamRun.Type;
+
+export const ProjectInboxStatusCounts = Schema.Struct({
+  pending: NonNegativeInt,
+  processing: NonNegativeInt,
+  completed: NonNegativeInt,
+  failed: NonNegativeInt,
+  superseded: NonNegativeInt,
+});
+export type ProjectInboxStatusCounts = typeof ProjectInboxStatusCounts.Type;
+
+export const DEFAULT_PROJECT_INBOX_STATUS_COUNTS: ProjectInboxStatusCounts = {
+  pending: 0,
+  processing: 0,
+  completed: 0,
+  failed: 0,
+  superseded: 0,
+};
+
+export const ProjectOutboxCounts = Schema.Struct({
+  total: NonNegativeInt,
+  unread: NonNegativeInt,
+  urgentUnread: NonNegativeInt,
+  pending: NonNegativeInt,
+  delivered: NonNegativeInt,
+  read: NonNegativeInt,
+  dismissed: NonNegativeInt,
+  suppressed: NonNegativeInt,
+});
+export type ProjectOutboxCounts = typeof ProjectOutboxCounts.Type;
+
+export const DEFAULT_PROJECT_OUTBOX_COUNTS: ProjectOutboxCounts = {
+  total: 0,
+  unread: 0,
+  urgentUnread: 0,
+  pending: 0,
+  delivered: 0,
+  read: 0,
+  dismissed: 0,
+  suppressed: 0,
+};
+
+export const ProjectHubCircuitBreakerTripReason = Schema.Literals([
+  "hourly_budget",
+  "tight_loop",
+  "consecutive_failures",
+]);
+export type ProjectHubCircuitBreakerTripReason = typeof ProjectHubCircuitBreakerTripReason.Type;
+
+export const ProjectHubCircuitBreakerState = Schema.Struct({
+  wakesInWindow: NonNegativeInt,
+  maxWakesPerHour: PositiveInt,
+  tripped: Schema.Boolean,
+  cooldownUntil: Schema.NullOr(IsoDateTime),
+  // Servers predating T-305 omit tight-loop guard fields; keep optional for wire compatibility.
+  tripReason: Schema.optional(Schema.NullOr(ProjectHubCircuitBreakerTripReason)),
+  consecutiveFailures: Schema.optional(NonNegativeInt),
+  rapidWakesInWindow: Schema.optional(NonNegativeInt),
+});
+export type ProjectHubCircuitBreakerState = typeof ProjectHubCircuitBreakerState.Type;
+
+export const DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE: ProjectHubCircuitBreakerState = {
+  wakesInWindow: 0,
+  maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  tripped: false,
+  cooldownUntil: null,
+  tripReason: null,
+  consecutiveFailures: 0,
+  rapidWakesInWindow: 0,
+};
+
+export const ProjectHubCoordinatorSessionState = Schema.Struct({
+  activeModel: Schema.NullOr(ModelSelection),
+  fallbackFor: Schema.NullOr(ModelSelection),
+  fallbackPending: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubCoordinatorSessionState = typeof ProjectHubCoordinatorSessionState.Type;
+
+export const ProjectHubSnapshot = Schema.Struct({
+  projectId: ProjectId,
+  config: Schema.NullOr(ProjectHubConfig),
+  // Active Coordinator session/fallback state; absent on older servers or disabled Hubs.
+  coordinatorSession: Schema.optional(ProjectHubCoordinatorSessionState),
+  channels: Schema.Array(ProjectBoardChannel),
+  tasks: Schema.Array(ProjectBoardTask),
+  recentPosts: Schema.Array(ProjectBoardPost),
+  // Servers predating T-94 omit post/outbox totals and cursors; clients fall back to snapshot slices.
+  recentPostsTotalCount: Schema.optional(NonNegativeInt),
+  recentPostsNextCursor: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  memoryFiles: Schema.Array(ProjectMemoryFileMeta),
+  // Servers predating Move 2 omit provisionalHabits; clients treat absent as empty.
+  provisionalHabits: Schema.optional(Schema.Array(ProjectProvisionalHabit)),
+  artifacts: Schema.Array(ProjectArtifactMeta),
+  timers: Schema.Array(ProjectHubTimer),
+  // The timer behind Dreaming's nightly dream; null until Dreaming first turns on, absent on older servers.
+  nightlyDreamTimerId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  outbox: Schema.Array(ProjectOutboxMessage),
+  outboxCounts: Schema.optional(ProjectOutboxCounts),
+  recentInbox: Schema.Array(ProjectInboxEvent),
+  // Servers predating T-104 R1 omit inboxCounts in snapshots; clients fall back to recentInbox counts.
+  inboxCounts: Schema.optional(ProjectInboxStatusCounts),
+  // Servers predating T-101 omit recentDreamRuns in snapshots; decode with [].
+  recentDreamRuns: Schema.Array(ProjectDreamRun).pipe(
+    Schema.withDecodingDefault(Effect.succeed([] as const)),
+  ),
+  // Servers predating T-104 omit circuitBreaker in snapshots; decode with defaults.
+  circuitBreaker: ProjectHubCircuitBreakerState.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE)),
+  ),
+  // Resolved server/host IANA timezone so remote clients evaluate Quiet Hours 1:1 with the server.
+  serverTimeZone: Schema.optional(ProjectHubIanaTimezone),
+  // True when outbox answers honor `expectedRevision`; older hosts drop it and overwrite.
+  guardsOutboxAnswerRevision: Schema.optional(Schema.Boolean),
+  // True when outbox answers accept free-form "Other" customText replies; older hosts reject them.
+  supportsOutboxCustomAnswer: Schema.optional(Schema.Boolean),
+  // Passive read-only Board grooming suggestion count; absent on older servers.
+  boardGroomingSummary: Schema.optional(ProjectBoardGroomingSummary),
+  revision: NonNegativeInt,
+});
+export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;
+
+export const ProjectHubSubscribeInput = Schema.Struct({
+  projectId: ProjectId,
+  includeCrossProjectEvents: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubSubscribeInput = typeof ProjectHubSubscribeInput.Type;
+
+export const ProjectHubSummariesSubscribeInput = Schema.Struct({});
+export type ProjectHubSummariesSubscribeInput = typeof ProjectHubSummariesSubscribeInput.Type;
+
+export const ProjectHubSummariesSnapshot = Schema.Struct({
+  summaries: Schema.Array(ProjectHubSummary),
+});
+export type ProjectHubSummariesSnapshot = typeof ProjectHubSummariesSnapshot.Type;
+
+export const ProjectHubEnableInput = Schema.Struct({
+  projectId: ProjectId,
+  goal: Schema.optional(Schema.String),
+  coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
+  dreamConfig: Schema.optional(ProjectHubDreamConfigPatch),
+  allowCrossProjectMessages: Schema.optional(Schema.Boolean),
+  maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
+  createCoordinatorThread: Schema.optional(Schema.Boolean),
+  // Required to re-enable a handed-off Hub; must equal its tombstone's movedTo.
+  confirmMovedTo: Schema.optional(TrimmedNonEmptyString),
+});
+export type ProjectHubEnableInput = typeof ProjectHubEnableInput.Type;
+
+export const ProjectHubDisableInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubDisableInput = typeof ProjectHubDisableInput.Type;
+
+export const ProjectHubUpdateConfigInput = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.optional(Schema.Boolean),
+  goal: Schema.optional(Schema.String),
+  coordinatorThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
+  attentionPolicy: Schema.optional(ProjectHubAttentionPolicyPatch),
+  dreamConfig: Schema.optional(ProjectHubDreamConfigPatch),
+  /** HH:MM, 24-hour, for the nightly dream; the timer keeps its own timezone if it has one. */
+  nightlyDreamTime: Schema.optional(TrimmedNonEmptyString),
+  rotationConfig: Schema.optional(ProjectHubRotationConfig),
+  reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
+  allowCrossProjectMessages: Schema.optional(Schema.Boolean),
+  maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
+  inboxCoalesceMs: Schema.optional(NonNegativeInt),
+  confirmMovedTo: Schema.optional(TrimmedNonEmptyString),
+});
+export type ProjectHubUpdateConfigInput = typeof ProjectHubUpdateConfigInput.Type;
+
+export const ProjectHubDirectoryEntry = Schema.Struct({
+  projectId: ProjectId,
+  title: Schema.String,
+  workspaceRoot: Schema.NullOr(Schema.String),
+  goal: Schema.String,
+  coordinatorThreadId: Schema.NullOr(ThreadId),
+  channels: Schema.Array(TrimmedNonEmptyString),
+  allowCrossProjectMessages: Schema.Boolean,
+  environmentId: EnvironmentId,
+  environmentLabel: Schema.optional(Schema.String),
+});
+export type ProjectHubDirectoryEntry = typeof ProjectHubDirectoryEntry.Type;
+
+export const ProjectHubBootstrapArtifactInput = Schema.Struct({
+  slug: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  kind: Schema.optional(ProjectArtifactKind),
+  content: Schema.String,
+  summary: Schema.optional(Schema.String),
+  tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  pinned: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubBootstrapArtifactInput = typeof ProjectHubBootstrapArtifactInput.Type;
+
+export const ProjectHubBootstrapTaskInput = Schema.Struct({
+  title: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  priority: Schema.optional(NonNegativeInt),
+  labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubBootstrapTaskInput = typeof ProjectHubBootstrapTaskInput.Type;
+
+export const ProjectHubBootstrapResult = Schema.Struct({
+  config: ProjectHubConfig,
+  seededMemoryPaths: Schema.Array(TrimmedNonEmptyString),
+  publishedArtifacts: Schema.Array(ProjectArtifactMeta),
+  createdTasks: Schema.Array(ProjectBoardTask),
+  handoffEvent: Schema.NullOr(ProjectInboxEvent),
+  /** Every channel the new Hub has. Optional: older linked servers do not send it. */
+  channels: Schema.optional(Schema.Array(ProjectBoardChannel)),
+});
+export type ProjectHubBootstrapResult = typeof ProjectHubBootstrapResult.Type;
+
+export const ProjectHubCrossProjectMessageResult = Schema.Struct({
+  targetProjectId: ProjectId,
+  post: Schema.NullOr(ProjectBoardPost),
+  inboxEvent: Schema.NullOr(ProjectInboxEvent),
+  deduplicated: Schema.Boolean,
+  hopCount: PositiveInt,
+});
+export type ProjectHubCrossProjectMessageResult = typeof ProjectHubCrossProjectMessageResult.Type;
+
+export const ProjectHubWakeInput = Schema.Struct({
+  projectId: ProjectId,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubWakeInput = typeof ProjectHubWakeInput.Type;
+
+export const ProjectHubResetCircuitBreakerInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubResetCircuitBreakerInput = typeof ProjectHubResetCircuitBreakerInput.Type;
+
+export const ProjectHubResetCircuitBreakerResult = Schema.Struct({
+  circuitBreaker: ProjectHubCircuitBreakerState,
+  resumedDrain: Schema.Boolean,
+});
+export type ProjectHubResetCircuitBreakerResult = typeof ProjectHubResetCircuitBreakerResult.Type;
+
+export const ProjectHubRotateCoordinatorInput = Schema.Struct({
+  projectId: ProjectId,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubRotateCoordinatorInput = typeof ProjectHubRotateCoordinatorInput.Type;
+
+export const ProjectHubRotateCoordinatorResult = Schema.Struct({
+  rotated: Schema.Boolean,
+  deferred: Schema.Boolean,
+  reason: Schema.String,
+  checkpointRelPath: Schema.NullOr(TrimmedNonEmptyString),
+  runId: Schema.NullOr(RunId),
+  rotationCount: NonNegativeInt,
+  lastRotatedAt: Schema.NullOr(IsoDateTime),
+  pendingInboxCount: NonNegativeInt,
+});
+export type ProjectHubRotateCoordinatorResult = typeof ProjectHubRotateCoordinatorResult.Type;
+
+export const ProjectHubMemoryReadInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+});
+export type ProjectHubMemoryReadInput = typeof ProjectHubMemoryReadInput.Type;
+
+export const ProjectHubMemoryWriteInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  content: Schema.String,
+  summary: Schema.optional(Schema.String),
+  pinned: Schema.optional(Schema.Boolean),
+  expectedRevision: Schema.optional(NonNegativeInt),
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubMemoryWriteInput = typeof ProjectHubMemoryWriteInput.Type;
+
+export const ProjectHubMemoryHistoryInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubMemoryHistoryInput = typeof ProjectHubMemoryHistoryInput.Type;
+
+export const ProjectHubMemoryHistoryResult = Schema.Struct({
+  revisions: Schema.Array(ProjectMemoryRevision),
+});
+export type ProjectHubMemoryHistoryResult = typeof ProjectHubMemoryHistoryResult.Type;
+
+export const ProjectHubMemoryRevertInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  targetRevision: PositiveInt,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubMemoryRevertInput = typeof ProjectHubMemoryRevertInput.Type;
+
+export const ProjectHubMemorySearchInput = Schema.Struct({
+  projectId: ProjectId,
+  query: TrimmedNonEmptyString,
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubMemorySearchInput = typeof ProjectHubMemorySearchInput.Type;
+
+export const ProjectHubMemorySearchResult = Schema.Struct({
+  hits: Schema.Array(ProjectMemorySearchHit),
+});
+export type ProjectHubMemorySearchResult = typeof ProjectHubMemorySearchResult.Type;
+
+export const ProjectHubProvisionalHabitActionInput = Schema.Struct({
+  projectId: ProjectId,
+  habitId: TrimmedNonEmptyString,
+});
+export type ProjectHubProvisionalHabitActionInput =
+  typeof ProjectHubProvisionalHabitActionInput.Type;
+
+export const ProjectHubProvisionalHabitPromoteResult = Schema.Struct({
+  habit: ProjectProvisionalHabit,
+  instructionsFile: ProjectMemoryFile,
+});
+export type ProjectHubProvisionalHabitPromoteResult =
+  typeof ProjectHubProvisionalHabitPromoteResult.Type;
+
+export const ProjectHubProvisionalHabitPruneStaleInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubProvisionalHabitPruneStaleInput =
+  typeof ProjectHubProvisionalHabitPruneStaleInput.Type;
+
+export const ProjectHubProvisionalHabitPruneStaleResult = Schema.Struct({
+  dismissedCount: NonNegativeInt,
+  habits: Schema.Array(ProjectProvisionalHabit),
+});
+export type ProjectHubProvisionalHabitPruneStaleResult =
+  typeof ProjectHubProvisionalHabitPruneStaleResult.Type;
+
+export const ProjectHubArtifactListInput = Schema.Struct({
+  projectId: ProjectId,
+  includeArchived: Schema.optional(Schema.Boolean),
+  archivedOnly: Schema.optional(Schema.Boolean),
+  kind: Schema.optional(ProjectArtifactKind),
+  tag: Schema.optional(TrimmedNonEmptyString),
+  pinnedOnly: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubArtifactListInput = typeof ProjectHubArtifactListInput.Type;
+
+export const ProjectHubArtifactListResult = Schema.Struct({
+  artifacts: Schema.Array(ProjectArtifactMeta),
+});
+export type ProjectHubArtifactListResult = typeof ProjectHubArtifactListResult.Type;
+
+export const ProjectHubArtifactReadInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactIdOrSlug: TrimmedNonEmptyString,
+  version: Schema.optional(PositiveInt),
+  maxBytes: Schema.optional(PositiveInt),
+});
+export type ProjectHubArtifactReadInput = typeof ProjectHubArtifactReadInput.Type;
+
+export const ProjectHubArtifactPublishInput = Schema.Struct({
+  projectId: ProjectId,
+  slug: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  kind: ProjectArtifactKind,
+  mimeType: Schema.optional(TrimmedNonEmptyString),
+  summary: Schema.optional(Schema.String),
+  tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  pinned: Schema.optional(Schema.Boolean),
+  content: Schema.String,
+  changeNote: Schema.optional(Schema.String),
+  sourcePath: Schema.optional(Schema.NullOr(Schema.String)),
+  createIfAbsent: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubArtifactPublishInput = typeof ProjectHubArtifactPublishInput.Type;
+
+export const ProjectHubArtifactPinInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  pinned: Schema.Boolean,
+});
+export type ProjectHubArtifactPinInput = typeof ProjectHubArtifactPinInput.Type;
+
+export const ProjectHubArtifactArchiveInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  archived: Schema.Boolean,
+});
+export type ProjectHubArtifactArchiveInput = typeof ProjectHubArtifactArchiveInput.Type;
+
+export const ProjectHubArtifactHistoryInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+});
+export type ProjectHubArtifactHistoryInput = typeof ProjectHubArtifactHistoryInput.Type;
+
+export const ProjectHubArtifactHistoryResult = Schema.Struct({
+  versions: Schema.Array(ProjectArtifactVersion),
+});
+export type ProjectHubArtifactHistoryResult = typeof ProjectHubArtifactHistoryResult.Type;
+
+export const ProjectHubArtifactListCommentsInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  includeResolved: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubArtifactListCommentsInput = typeof ProjectHubArtifactListCommentsInput.Type;
+
+export const ProjectHubArtifactListCommentsResult = Schema.Struct({
+  comments: Schema.Array(ProjectArtifactCommentThread),
+});
+export type ProjectHubArtifactListCommentsResult = typeof ProjectHubArtifactListCommentsResult.Type;
+
+export const ProjectHubArtifactCreateCommentInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  artifactVersion: PositiveInt,
+  quote: TrimmedNonEmptyString,
+  prefixContext: Schema.optional(Schema.String),
+  suffixContext: Schema.optional(Schema.String),
+  startOffset: NonNegativeInt,
+  endOffset: PositiveInt,
+  body: TrimmedNonEmptyString,
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubArtifactCreateCommentInput = typeof ProjectHubArtifactCreateCommentInput.Type;
+
+export const ProjectHubArtifactReplyCommentInput = Schema.Struct({
+  projectId: ProjectId,
+  anchorId: TrimmedNonEmptyString,
+  body: TrimmedNonEmptyString,
+  mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubArtifactReplyCommentInput = typeof ProjectHubArtifactReplyCommentInput.Type;
+
+export const ProjectHubArtifactResolveCommentInput = Schema.Struct({
+  projectId: ProjectId,
+  anchorId: TrimmedNonEmptyString,
+  resolved: Schema.Boolean,
+});
+export type ProjectHubArtifactResolveCommentInput =
+  typeof ProjectHubArtifactResolveCommentInput.Type;
+
+export const ProjectHubBoardCreateChannelInput = Schema.Struct({
+  projectId: ProjectId,
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+});
+export type ProjectHubBoardCreateChannelInput = typeof ProjectHubBoardCreateChannelInput.Type;
+
+export const ProjectHubBoardPostInput = Schema.Struct({
+  projectId: ProjectId,
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  channelId: Schema.optional(TrimmedNonEmptyString),
+  taskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  kind: Schema.optional(ProjectBoardPostKind),
+  body: TrimmedNonEmptyString,
+  artifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubBoardPostInput = typeof ProjectHubBoardPostInput.Type;
+
+export const ProjectHubBoardListPostsInput = Schema.Struct({
+  projectId: ProjectId,
+  postId: Schema.optional(TrimmedNonEmptyString),
+  channelId: Schema.optional(TrimmedNonEmptyString),
+  taskId: Schema.optional(TrimmedNonEmptyString),
+  cursor: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubBoardListPostsInput = typeof ProjectHubBoardListPostsInput.Type;
+
+export const ProjectHubBoardListPostsResult = Schema.Struct({
+  posts: Schema.Array(ProjectBoardPost),
+  // Optional for backwards compatibility with older servers that only return `{ posts }`.
+  nextCursor: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  hasMore: Schema.optional(Schema.Boolean),
+  totalCount: Schema.optional(NonNegativeInt),
+});
+export type ProjectHubBoardListPostsResult = typeof ProjectHubBoardListPostsResult.Type;
+
+export const ProjectHubBoardCreateTaskInput = Schema.Struct({
+  projectId: ProjectId,
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  title: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  priority: Schema.optional(NonNegativeInt),
+  labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  dependsOn: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+});
+export type ProjectHubBoardCreateTaskInput = typeof ProjectHubBoardCreateTaskInput.Type;
+
+export const ProjectHubBoardUpdateTaskInput = Schema.Struct({
+  projectId: ProjectId,
+  taskId: TrimmedNonEmptyString,
+  title: Schema.optional(TrimmedNonEmptyString),
+  description: Schema.optional(Schema.String),
+  status: Schema.optional(ProjectBoardTaskStatus),
+  priority: Schema.optional(NonNegativeInt),
+  labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
+  targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+  reviewRound: Schema.optional(NonNegativeInt),
+});
+export type ProjectHubBoardUpdateTaskInput = typeof ProjectHubBoardUpdateTaskInput.Type;
+
+// Landing names the delivery it saw so a stale click cannot land a later, unreviewed delivery.
+export const ProjectBoardLandIntent = Schema.Struct({
+  deliveryId: TrimmedNonEmptyString,
+  headSha: Schema.optional(TrimmedNonEmptyString),
+});
+export type ProjectBoardLandIntent = typeof ProjectBoardLandIntent.Type;
+
+export const ProjectHubBoardTaskActionInput = Schema.Struct({
+  projectId: ProjectId,
+  taskId: TrimmedNonEmptyString,
+  resultSummary: Schema.optional(Schema.String),
+  resultArtifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubBoardTaskActionInput = typeof ProjectHubBoardTaskActionInput.Type;
+
+export const ProjectHubBoardCompleteTaskInput = Schema.Struct({
+  ...ProjectHubBoardTaskActionInput.fields,
+  linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
+  reviewRound: Schema.optional(NonNegativeInt),
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  deliveryId: Schema.optional(TrimmedNonEmptyString),
+  land: Schema.optional(ProjectBoardLandIntent),
+});
+export type ProjectHubBoardCompleteTaskInput = typeof ProjectHubBoardCompleteTaskInput.Type;
+
+export const ProjectHubTimerCreateInput = Schema.Struct({
+  projectId: ProjectId,
+  kind: ProjectHubTimerKind,
+  title: TrimmedNonEmptyString,
+  promptHint: Schema.String,
+  schedule: ProjectHubTimerSchedule,
+  cancelOnEventKey: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type ProjectHubTimerCreateInput = typeof ProjectHubTimerCreateInput.Type;
+
+export const ProjectHubTimerUpdateInput = Schema.Struct({
+  projectId: ProjectId,
+  timerId: TrimmedNonEmptyString,
+  title: Schema.optional(TrimmedNonEmptyString),
+  promptHint: Schema.optional(Schema.String),
+  schedule: Schema.optional(ProjectHubTimerSchedule),
+  cancelOnEventKey: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type ProjectHubTimerUpdateInput = typeof ProjectHubTimerUpdateInput.Type;
+
+export const ProjectHubTimerCancelInput = Schema.Struct({
+  projectId: ProjectId,
+  timerId: TrimmedNonEmptyString,
+});
+export type ProjectHubTimerCancelInput = typeof ProjectHubTimerCancelInput.Type;
+
+export const ProjectHubTimerResumeInput = Schema.Struct({
+  projectId: ProjectId,
+  timerId: TrimmedNonEmptyString,
+});
+export type ProjectHubTimerResumeInput = typeof ProjectHubTimerResumeInput.Type;
+
+export const ProjectHubOutboxListInput = Schema.Struct({
+  projectId: ProjectId,
+  messageId: Schema.optional(TrimmedNonEmptyString),
+  status: Schema.optional(ProjectOutboxStatus),
+  level: Schema.optional(ProjectOutboxLevel),
+  unreadOnly: Schema.optional(Schema.Boolean),
+  urgentOnly: Schema.optional(Schema.Boolean),
+  cursor: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubOutboxListInput = typeof ProjectHubOutboxListInput.Type;
+
+export const ProjectHubOutboxListResult = Schema.Struct({
+  messages: Schema.Array(ProjectOutboxMessage),
+  nextCursor: Schema.NullOr(TrimmedNonEmptyString),
+  hasMore: Schema.Boolean,
+  totalCount: NonNegativeInt,
+  unreadCount: NonNegativeInt,
+  urgentUnreadCount: Schema.optional(NonNegativeInt),
+});
+export type ProjectHubOutboxListResult = typeof ProjectHubOutboxListResult.Type;
+
+export const ProjectHubOutboxActionInput = Schema.Struct({
+  projectId: ProjectId,
+  messageId: TrimmedNonEmptyString,
+});
+export type ProjectHubOutboxActionInput = typeof ProjectHubOutboxActionInput.Type;
+
+export const ProjectHubOutboxAnswerInput = Schema.Struct({
+  projectId: ProjectId,
+  messageId: TrimmedNonEmptyString,
+  optionId: TrimmedNonEmptyString,
+  /** Free-form reply text; required when `optionId` is `PROJECT_OUTBOX_OTHER_OPTION_ID`. */
+  customText: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS)),
+  ),
+  /**
+   * The answer revision the caller saw (0 when unanswered). A different stored revision fails
+   * with a conflict instead of changing someone else's newer answer.
+   */
+  expectedRevision: Schema.optional(NonNegativeInt),
+  /** Where the user tapped their answer (defaults to `in_app` when omitted). */
+  answerChannel: Schema.optional(ProjectOutboxAnswerChannel),
+});
+export type ProjectHubOutboxAnswerInput = typeof ProjectHubOutboxAnswerInput.Type;
+
+export const ProjectHubDreamTriggerInput = Schema.Struct({
+  projectId: ProjectId,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubDreamTriggerInput = typeof ProjectHubDreamTriggerInput.Type;
+
+export const ProjectHubDreamListInput = Schema.Struct({
+  projectId: ProjectId,
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubDreamListInput = typeof ProjectHubDreamListInput.Type;
+
+export const ProjectHubDreamListResult = Schema.Struct({
+  runs: Schema.Array(ProjectDreamRun),
+});
+export type ProjectHubDreamListResult = typeof ProjectHubDreamListResult.Type;
+
+export const ProjectHubDreamRevertInput = Schema.Struct({
+  projectId: ProjectId,
+  dreamRunId: TrimmedNonEmptyString,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubDreamRevertInput = typeof ProjectHubDreamRevertInput.Type;
+
+export const ProjectHubCatchUpTaskItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  seq: PositiveInt,
+  title: TrimmedNonEmptyString,
+  status: ProjectBoardTaskStatus,
+  resultSummary: Schema.NullOr(Schema.String),
+  linkedPrUrl: Schema.NullOr(Schema.String),
+  updatedAt: IsoDateTime,
+});
+export type ProjectHubCatchUpTaskItem = typeof ProjectHubCatchUpTaskItem.Type;
+
+export const ProjectHubCatchUpOutboxItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  level: ProjectOutboxLevel,
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  status: ProjectOutboxStatus,
+  createdAt: IsoDateTime,
+});
+export type ProjectHubCatchUpOutboxItem = typeof ProjectHubCatchUpOutboxItem.Type;
+
+export const ProjectHubCatchUpPostItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: ProjectBoardPostKind,
+  authorLabel: TrimmedNonEmptyString,
+  body: Schema.String,
+  taskId: Schema.NullOr(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+});
+export type ProjectHubCatchUpPostItem = typeof ProjectHubCatchUpPostItem.Type;
+
+export const ProjectHubCatchUpMergedPrItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  prKey: TrimmedNonEmptyString,
+  number: Schema.NullOr(PositiveInt),
+  repository: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+  baseBranch: Schema.NullOr(Schema.String),
+  mergedBy: Schema.NullOr(Schema.String),
+  mergedAt: IsoDateTime,
+});
+export type ProjectHubCatchUpMergedPrItem = typeof ProjectHubCatchUpMergedPrItem.Type;
+
+export const ProjectHubCatchUpBrief = Schema.Struct({
+  since: IsoDateTime,
+  generatedAt: IsoDateTime,
+  triggeredBy: ProjectHubSuppressionReason,
+  pausedUntil: IsoDateTime,
+  completedTasks: Schema.Array(ProjectHubCatchUpTaskItem),
+  completedTasksTotal: NonNegativeInt,
+  blockedOrFailedTasks: Schema.Array(ProjectHubCatchUpTaskItem),
+  blockedOrFailedTasksTotal: NonNegativeInt,
+  unreadOutbox: Schema.Array(ProjectHubCatchUpOutboxItem),
+  unreadOutboxTotal: NonNegativeInt,
+  recentDecisionsAndReviews: Schema.Array(ProjectHubCatchUpPostItem),
+  recentDecisionsAndReviewsTotal: NonNegativeInt,
+  mergedPullRequests: Schema.Array(ProjectHubCatchUpMergedPrItem).pipe(
+    Schema.withDecodingDefault(Effect.succeed([] as const)),
+  ),
+  mergedPullRequestsTotal: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+});
+export type ProjectHubCatchUpBrief = typeof ProjectHubCatchUpBrief.Type;
+
+export const ProjectHubActiveCatchUpBriefReceipt = Schema.Struct({
+  brief: ProjectHubCatchUpBrief,
+  previousVisitAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectHubActiveCatchUpBriefReceipt = typeof ProjectHubActiveCatchUpBriefReceipt.Type;
+
+export const ProjectHubAcknowledgeVisitInput = Schema.Struct({
+  projectId: ProjectId,
+  dismissBrief: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubAcknowledgeVisitInput = typeof ProjectHubAcknowledgeVisitInput.Type;
+
+export const ProjectHubAcknowledgeVisitResult = Schema.Struct({
+  wasSuppressed: Schema.Boolean,
+  dndPaused: Schema.Boolean,
+  pausedUntil: Schema.NullOr(IsoDateTime),
+  lastUserVisitAt: IsoDateTime,
+  previousVisitAt: Schema.NullOr(IsoDateTime),
+  brief: Schema.NullOr(ProjectHubCatchUpBrief),
+  config: ProjectHubConfig,
+});
+export type ProjectHubAcknowledgeVisitResult = typeof ProjectHubAcknowledgeVisitResult.Type;
+
+const DEVOPS_SAFE_GIT_REF_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
+
+function isValidDevOpsGitRefSegment(value: string): boolean {
+  const trimmed = value.trim();
+  if (!DEVOPS_SAFE_GIT_REF_SEGMENT_PATTERN.test(trimmed)) return false;
+  if (trimmed.includes("..") || trimmed.includes("@{") || trimmed.endsWith(".lock")) return false;
+  return true;
+}
+
+const isDevOpsSafeGitRef = Schema.makeFilter(isValidDevOpsGitRefSegment, {
+  expected: "a valid git ref segment",
+});
+
+export const ProjectHubDevOpsSafeGitRef = TrimmedNonEmptyString.check(isDevOpsSafeGitRef);
+export type ProjectHubDevOpsSafeGitRef = typeof ProjectHubDevOpsSafeGitRef.Type;
+
+export const ProjectHubDevOpsMaxConcurrentLoops = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 5 }),
+);
+export type ProjectHubDevOpsMaxConcurrentLoops = typeof ProjectHubDevOpsMaxConcurrentLoops.Type;
+
+export const ProjectHubWatchdogTimeoutMs = Schema.Int.check(
+  Schema.isBetween({ minimum: 5_000, maximum: 300_000 }),
+);
+export type ProjectHubWatchdogTimeoutMs = typeof ProjectHubWatchdogTimeoutMs.Type;
+
+export const ProjectHubUpstreamSyncWatchdogConfig = Schema.Struct({
+  branch: ProjectHubDevOpsSafeGitRef,
+  upstreamRemote: ProjectHubDevOpsSafeGitRef,
+  upstreamBranch: ProjectHubDevOpsSafeGitRef,
+  fetchUpstream: Schema.Boolean,
+  timeoutMs: ProjectHubWatchdogTimeoutMs,
+});
+export type ProjectHubUpstreamSyncWatchdogConfig = typeof ProjectHubUpstreamSyncWatchdogConfig.Type;
+
+export const ProjectHubDevOpsPolicy = Schema.Struct({
+  enabled: Schema.Boolean,
+  autoTriggerFromWebhooks: Schema.Boolean,
+  autoTriggerFromPrChecks: Schema.Boolean,
+  watchdogEnabled: Schema.Boolean,
+  maxConcurrentLoops: ProjectHubDevOpsMaxConcurrentLoops,
+  defaultTargetEnvironmentId: Schema.NullOr(EnvironmentId),
+  upstreamSyncWatchdog: ProjectHubUpstreamSyncWatchdogConfig,
+});
+export type ProjectHubDevOpsPolicy = typeof ProjectHubDevOpsPolicy.Type;
+
+export const ProjectHubGetDevOpsPolicyInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubGetDevOpsPolicyInput = typeof ProjectHubGetDevOpsPolicyInput.Type;
+
+export const ProjectHubUpdateDevOpsPolicyInput = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.optional(Schema.Boolean),
+  autoTriggerFromWebhooks: Schema.optional(Schema.Boolean),
+  autoTriggerFromPrChecks: Schema.optional(Schema.Boolean),
+  watchdogEnabled: Schema.optional(Schema.Boolean),
+  maxConcurrentLoops: Schema.optional(ProjectHubDevOpsMaxConcurrentLoops),
+  defaultTargetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+  upstreamSyncWatchdog: Schema.optional(
+    Schema.Struct({
+      branch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+      upstreamRemote: Schema.optional(ProjectHubDevOpsSafeGitRef),
+      upstreamBranch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+      fetchUpstream: Schema.optional(Schema.Boolean),
+      timeoutMs: Schema.optional(ProjectHubWatchdogTimeoutMs),
+    }),
+  ),
+});
+export type ProjectHubUpdateDevOpsPolicyInput = typeof ProjectHubUpdateDevOpsPolicyInput.Type;
+
+export const ProjectHubScheduleUpstreamWatchdogInput = Schema.Struct({
+  projectId: ProjectId,
+  title: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+  upstreamRemote: Schema.optional(ProjectHubDevOpsSafeGitRef),
+  upstreamBranch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+  fetchUpstream: Schema.optional(Schema.Boolean),
+  timeOfDay: Schema.optional(TrimmedNonEmptyString),
+  weekdays: Schema.optional(
+    Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }))),
+  ),
+  everyMs: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(60_000))),
+});
+export type ProjectHubScheduleUpstreamWatchdogInput =
+  typeof ProjectHubScheduleUpstreamWatchdogInput.Type;
+
+export const ProjectHubScheduleUpstreamWatchdogResult = Schema.Struct({
+  timer: ProjectHubTimer,
+  created: Schema.Boolean,
+});
+export type ProjectHubScheduleUpstreamWatchdogResult =
+  typeof ProjectHubScheduleUpstreamWatchdogResult.Type;
+
+export const PROTECTED_UPSTREAM_EXACT_PATHS = [
+  "apps/server/src/persistence/Migrations.ts",
+  "apps/server/src/orchestration/Orchestrator.ts",
+  "apps/server/src/orchestration-v2/Orchestrator.ts",
+  "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+  "apps/mobile/eas.json",
+  "apps/mobile/plugins/withoutIosPersonalTeamCapabilities.cjs",
+  "scripts/apply-web-brand-assets.ts",
+  "scripts/build-cli-archive.ts",
+  "scripts/merge-update-manifests.ts",
+  "scripts/sign-macos.ts",
+  "scripts/update-release-package-versions.ts",
+] as const;
+
+export const PROTECTED_UPSTREAM_PREFIX_PATHS = [
+  ".github/actions/",
+  ".github/workflows/",
+  "apps/mobile/assets/",
+] as const;
+
+export const SENSITIVE_FORK_RELEASE_EXACT_PATHS = [
+  "apps/desktop/resources/installer.nsh",
+  "apps/desktop/resources/linux/com.bglick13.projecthub.metainfo.xml",
+  "apps/desktop/src/app/DesktopPersonalOverlay.ts",
+  "apps/desktop/src/updates/ReleaseFeedProvider.ts",
+  "apps/server/resources/cli-entitlements.plist",
+  "apps/server/scripts/cli.ts",
+  "apps/server/src/projectHub/ProjectHubDevOpsLoops.ts",
+  "apps/server/src/projectHub/ProjectOutboxService.ts",
+  "package.json",
+  "packages/contracts/src/clientRpcPermissions.ts",
+  "packages/contracts/src/projectHub.ts",
+  "packages/shared/src/cliRelease.ts",
+  "packages/shared/src/forkNotice.ts",
+  "scripts/build-desktop-artifact.ts",
+  "scripts/install.ps1",
+  "scripts/install.sh",
+  "scripts/projectHub/brand-overlay.ts",
+  "scripts/projectHub/build-ios-testflight.ts",
+  "scripts/projectHub/build-personal-release.ts",
+  "scripts/projectHub/desktop-overlay-env.ts",
+  "scripts/projectHub/desktop-packaging-overlay.ts",
+  "scripts/projectHub/devbox-release.sh",
+  "scripts/projectHub/fork-safety.ts",
+  "scripts/projectHub/merge-train.ts",
+  "scripts/projectHub/mobile-ios-overlay.ts",
+  "scripts/projectHub/relay-build-config.ts",
+  "scripts/projectHub/update-feed-check.ts",
+  "scripts/projectHub/workflow-lockdown.ts",
+] as const;
+
+export const SENSITIVE_FORK_RELEASE_PREFIX_PATHS = [
+  "brand/",
+  "infra/hub-web/",
+  "infra/relay/",
+] as const;
+
+const PROTECTED_UPSTREAM_EXACT_LOWER: ReadonlySet<string> = new Set(
+  PROTECTED_UPSTREAM_EXACT_PATHS.map((entry) => entry.toLowerCase()),
+);
+const PROTECTED_UPSTREAM_PREFIX_LOWER = PROTECTED_UPSTREAM_PREFIX_PATHS.map((entry) =>
+  entry.toLowerCase(),
+);
+const SENSITIVE_FORK_RELEASE_EXACT_LOWER: ReadonlySet<string> = new Set(
+  SENSITIVE_FORK_RELEASE_EXACT_PATHS.map((entry) => entry.toLowerCase()),
+);
+const SENSITIVE_FORK_RELEASE_PREFIX_LOWER = SENSITIVE_FORK_RELEASE_PREFIX_PATHS.map((entry) =>
+  entry.toLowerCase(),
+);
+const FORK_RELEASE_WORKFLOW_PATTERN = /^\.github\/workflows\/hub-[^/]+\.ya?ml$/u;
+const SENSITIVE_FORK_SIGNING_CONFIG_PATTERNS = [
+  /(?:^|\/)[^/]+\.entitlements$/u,
+  /(?:^|\/)[^/]*entitlements[^/]*\.plist$/u,
+  /(?:^|\/)exportoptions\.plist$/u,
+  /(?:^|\/)[^/]*notariz[^/]*\.(?:[cm]?[jt]s|json|ya?ml|sh|plist)$/u,
+  /(?:^|\/)[^/]+\.(?:p12|p8|mobileprovision|jks|keystore)$/u,
+] as const;
+
+export type ProjectHubRepoPathClassification =
+  | "protected_upstream"
+  | "sensitive_fork_release"
+  | "standard";
+
+export interface ClassifiedProjectHubRepoPaths {
+  readonly protectedUpstreamPaths: ReadonlyArray<string>;
+  readonly sensitiveForkReleasePaths: ReadonlyArray<string>;
+}
+
+/**
+ * Resolves a repository-relative path in POSIX form clamped to repo root so `./`, `\`, `//`, and
+ * `..` segments cannot obscure upstream-protected or fork-release paths.
+ */
+export function normalizeProjectHubRepoPath(rawPath: string): string {
+  const posix = rawPath.trim().replaceAll("\\", "/");
+  if (posix.length === 0) return "";
+  const segments: Array<string> = [];
+  for (const part of posix.split("/")) {
+    if (part.length === 0 || part === ".") continue;
+    if (part === "..") {
+      if (segments.length > 0) segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  return segments.join("/");
+}
+
+function isForkReleaseWorkflowPath(rawPath: string): boolean {
+  const normalized = normalizeProjectHubRepoPath(rawPath).toLowerCase();
+  return FORK_RELEASE_WORKFLOW_PATTERN.test(normalized);
+}
+
+export function isProtectedUpstreamPath(rawPath: string): boolean {
+  const normalized = normalizeProjectHubRepoPath(rawPath).toLowerCase();
+  if (normalized.length === 0) return false;
+  if (isForkReleaseWorkflowPath(normalized)) return false;
+  if (PROTECTED_UPSTREAM_EXACT_LOWER.has(normalized)) return true;
+  return PROTECTED_UPSTREAM_PREFIX_LOWER.some(
+    (prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix),
+  );
+}
+
+export function isSensitiveForkReleasePath(rawPath: string): boolean {
+  const normalized = normalizeProjectHubRepoPath(rawPath).toLowerCase();
+  if (normalized.length === 0) return false;
+  if (isProtectedUpstreamPath(normalized)) return false;
+  if (isForkReleaseWorkflowPath(normalized)) return true;
+  if (SENSITIVE_FORK_RELEASE_EXACT_LOWER.has(normalized)) return true;
+  if (
+    SENSITIVE_FORK_RELEASE_PREFIX_LOWER.some(
+      (prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix),
+    )
+  ) {
+    return true;
+  }
+  return SENSITIVE_FORK_SIGNING_CONFIG_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export function classifyProjectHubRepoPath(rawPath: string): ProjectHubRepoPathClassification {
+  if (isProtectedUpstreamPath(rawPath)) return "protected_upstream";
+  if (isSensitiveForkReleasePath(rawPath)) return "sensitive_fork_release";
+  return "standard";
+}
+
+export function findProtectedUpstreamPaths(paths: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const matched: Array<string> = [];
+  for (const raw of paths) {
+    const normalized = normalizeProjectHubRepoPath(raw);
+    if (normalized.length === 0 || !isProtectedUpstreamPath(normalized)) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    matched.push(normalized);
+  }
+  return matched;
+}
+
+export function findSensitiveForkReleasePaths(paths: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const matched: Array<string> = [];
+  for (const raw of paths) {
+    const normalized = normalizeProjectHubRepoPath(raw);
+    if (normalized.length === 0 || !isSensitiveForkReleasePath(normalized)) continue;
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    matched.push(normalized);
+  }
+  return matched;
+}
+
+export function classifyProjectHubRepoPaths(
+  paths: ReadonlyArray<string>,
+): ClassifiedProjectHubRepoPaths {
+  const seenProtected = new Set<string>();
+  const seenSensitive = new Set<string>();
+  const protectedUpstreamPaths: Array<string> = [];
+  const sensitiveForkReleasePaths: Array<string> = [];
+  for (const raw of paths) {
+    const normalized = normalizeProjectHubRepoPath(raw);
+    if (normalized.length === 0) continue;
+    const kind = classifyProjectHubRepoPath(normalized);
+    if (kind === "protected_upstream") {
+      if (!seenProtected.has(normalized)) {
+        seenProtected.add(normalized);
+        protectedUpstreamPaths.push(normalized);
+      }
+    } else if (kind === "sensitive_fork_release") {
+      if (!seenSensitive.has(normalized)) {
+        seenSensitive.add(normalized);
+        sensitiveForkReleasePaths.push(normalized);
+      }
+    }
+  }
+  return { protectedUpstreamPaths, sensitiveForkReleasePaths };
+}
+
+export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
+  "ProjectHubRequestError",
+  {
+    code: Schema.Literals([
+      "not_found",
+      "conflict",
+      "claim_lost",
+      "invalid_request",
+      "not_enabled",
+      "internal",
+    ]),
+    message: Schema.String,
+  },
+) {}

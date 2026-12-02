@@ -144,29 +144,26 @@ describe("planProjectCommand", () => {
     assert.notProperty(update(), "trackedFolders");
   });
 
-  it("rejects a workspace root held by another active project", () => {
+  it("allows multiple active projects on the same workspace root unless requireUniqueWorkspace is set", () => {
     const owner = row({
       projectId: ProjectId.make("project-existing"),
       workspaceRoot: "/tmp/project",
     });
-    const create = failureOf(
+    const sharedCreate = Result.getOrThrow(
       plan(
         {
           type: "project.create",
-          commandId: CommandId.make("cmd-duplicate-root"),
-          projectId: ProjectId.make("project-duplicate-root"),
-          title: "Duplicate",
+          commandId: CommandId.make("cmd-shared-root"),
+          projectId: ProjectId.make("project-shared-root"),
+          title: "Shared",
           workspaceRoot: "/tmp/project",
         },
         { workspaceOwner: owner },
       ),
     );
-    assert.equal(create._tag, "ProjectWorkspaceConflictError");
-    assert.equal(
-      create.message,
-      "Active project 'project-existing' already exists for workspace root '/tmp/project'.",
-    );
-    const move = failureOf(
+    assert.equal(sharedCreate.type, "project.created");
+
+    const sharedMove = Result.getOrThrow(
       plan(
         {
           type: "project.meta.update",
@@ -177,7 +174,26 @@ describe("planProjectCommand", () => {
         { project: row(), workspaceOwner: owner },
       ),
     );
-    assert.equal(move._tag, "ProjectWorkspaceConflictError");
+    assert.equal(sharedMove.type, "project.meta-updated");
+
+    const uniqueCreate = failureOf(
+      plan(
+        {
+          type: "project.create",
+          commandId: CommandId.make("cmd-duplicate-root"),
+          projectId: ProjectId.make("project-duplicate-root"),
+          title: "Duplicate",
+          workspaceRoot: "/tmp/project",
+          requireUniqueWorkspace: true,
+        },
+        { workspaceOwner: owner },
+      ),
+    );
+    assert.equal(uniqueCreate._tag, "ProjectWorkspaceConflictError");
+    assert.equal(
+      uniqueCreate.message,
+      "Active project 'project-existing' already exists for workspace root '/tmp/project'.",
+    );
   });
 
   it("requires the project to exist, and to be absent on create", () => {

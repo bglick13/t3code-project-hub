@@ -18,6 +18,7 @@ import {
   renderUrlHandlerDesktopEntry,
   replacedVersionedAppImagePath,
 } from "./DesktopLinuxUrlHandler.ts";
+import { readPackagedPersonalOverlaySync } from "./DesktopPersonalOverlay.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
 
 export interface DesktopPreReadyCommandLineReader {
@@ -139,13 +140,20 @@ export const make = Effect.gen(function* () {
             }
           } catch {}
         }
+        const packagedOverlay = Electron.app.isPackaged
+          ? readPackagedPersonalOverlaySync(Electron.app.getAppPath())
+          : undefined;
+        const personalOverlay =
+          packagedOverlay?._tag === "Valid" ? packagedOverlay.overlay : undefined;
         NodeFS.writeFileSync(
           desktopEntryPath,
           renderUrlHandlerDesktopEntry({
-            displayName: resolveDesktopAppBranding({
-              isDevelopment: linux.isDevelopment,
-              appVersion: Electron.app.getVersion(),
-            }).displayName,
+            displayName:
+              personalOverlay?.productName ??
+              resolveDesktopAppBranding({
+                isDevelopment: linux.isDevelopment,
+                appVersion: Electron.app.getVersion(),
+              }).displayName,
             execTarget:
               Option.getOrUndefined(
                 Option.orElse(
@@ -153,7 +161,10 @@ export const make = Effect.gen(function* () {
                   () => linuxDesktopEntryConfig.appImagePath,
                 ),
               ) ?? process.execPath,
-            scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment),
+            scheme:
+              !linux.isDevelopment && personalOverlay?.urlScheme
+                ? personalOverlay.urlScheme
+                : ElectronProtocol.getDesktopScheme(linux.isDevelopment),
             ...(iconPath === undefined ? {} : { iconPath }),
           }),
           "utf8",

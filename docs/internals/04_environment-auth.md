@@ -142,6 +142,31 @@ Each environment hashes the value into its own database record and keeps indepen
 signing keys, and revocation state. Normal credentials always take precedence: a rejected normal
 credential never falls back to the reusable dev credential.
 
+## Project Hub access
+
+[`resolveCallerProject`](../../apps/server/src/mcp/toolkits/projectHub/handlers.ts) decides which
+Hub an MCP call reaches; the server decides, never the tool listing.
+
+- **A thread uses its own project's Hub.** Workers never reach another project's Hub; they ask
+  their Coordinator.
+- **A Coordinator at full access also reaches other local Hubs** (memory, artifacts, status,
+  timers, `update_config`, board reads), so it can read back and configure a Hub it bootstrapped.
+  A thread at full access already runs as the OS user, so a narrower rule would not be a boundary.
+  Board changes on another Hub go through `message_project`, which records the source project.
+- **A caller with no thread behind it acts for the user**: an MCP client such as a claude.ai
+  connector, or a verified linked environment's own request. It reads every Hub, and at the broadest
+  access here it may also create a Hub with `bootstrap_project` and change a Hub's settings and
+  schedule, because both start or wake a Coordinator that runs at full access. A linked request
+  made for a thread (`T3-Sender-Thread`) is that thread, not the user; a malformed sender header
+  or a legacy peer link without a bound environment ID fails closed instead of dropping identity.
+- **`bootstrap_project` only initializes a project with no Hub.** Overwriting one stays refused.
+  An MCP client's bootstrap names no source project, so its handoff is a plain wake rather than a
+  cross-project message, and `message_project` stays with Coordinators.
+- **`sourcePath` content is for a full-access Coordinator on this machine.** Workers, narrowed
+  threads (including under a managed `maxRuntimeMode` ceiling), and outside clients send files
+  inline or via `t3_attachment_prepare_upload` (bound to the preparing caller and consumed on
+  import), so they cannot make the server read arbitrary local paths or another caller's upload.
+
 ## The environment is the filesystem boundary
 
 Projects are organizational boundaries, not filesystem sandboxes. `filesystem:read` permits reading

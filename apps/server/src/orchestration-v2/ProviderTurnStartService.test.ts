@@ -48,6 +48,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -177,6 +178,7 @@ function startWithMissingWorktree(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        StateOwnership.layerOwned,
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: () => Effect.succeed({ status: "no-script" }),
         }),
@@ -491,6 +493,12 @@ function makeLocalCommandHarness(input: {
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly recreatedBeforeDispatch?: boolean;
   readonly previousNativeSession?: boolean;
+  /** The current provider thread already has a native conversation with this id. */
+  readonly nativeThreadId?: string;
+  /** The server runs on state copied from this environment. */
+  readonly copiedFrom?: EnvironmentId;
+  /** The provider session is already open in this process, as a shared Codex session can be. */
+  readonly sessionLive?: boolean;
   readonly previousMessages?: ReadonlyArray<string>;
   readonly createdBy?: "agent" | "system";
   readonly scheduledTaskId?: ScheduledTaskId;
@@ -573,7 +581,14 @@ function makeLocalCommandHarness(input: {
     providerSessionId: input.missingProviderSession === true ? null : providerSessionId,
     appThreadId: threadId,
     ownerNodeId: null,
-    nativeThreadRef: null,
+    nativeThreadRef:
+      input.nativeThreadId === undefined
+        ? null
+        : {
+            driver: ProviderDriverKind.make("codex"),
+            nativeId: input.nativeThreadId,
+            strength: "strong" as const,
+          },
     nativeConversationHeadRef: null,
     status: "not_loaded",
     firstRunOrdinal: 2,
@@ -1357,6 +1372,7 @@ function makeLocalCommandHarness(input: {
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        StateOwnership.layerCopiedFrom(input.copiedFrom ?? null),
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
           prepareProviderHandoff,
         }),
@@ -1426,6 +1442,7 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
+          isLive: () => Effect.succeed(input.sessionLive === true),
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -3621,6 +3638,67 @@ effectIt.effect.each([
 
     expect(harness.tryHandlePromptCommand).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ sentByPerson: false }),
+    );
+  }),
+);
+
+const originalEnvironment = EnvironmentId.make("env-original");
+effectIt.effect.each([
+  { name: "owns its state", copiedFrom: undefined, sessionLive: false, opens: true },
+  {
+    name: "runs on copied state",
+    copiedFrom: originalEnvironment,
+    sessionLive: false,
+    opens: false,
+  },
+  {
+    name: "runs on copied state with the shared session already live",
+    copiedFrom: originalEnvironment,
+    sessionLive: true,
+    opens: false,
+  },
+])(
+  "resumes a native conversation it did not open only when it $name",
+  ({ copiedFrom, sessionLive, opens }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        nativeThreadId: "original-conversation",
+        sessionLive,
+        ...(copiedFrom === undefined ? {} : { copiedFrom }),
+      });
+
+      // This harness's open always fails; only whether start reaches it matters here.
+      yield* Effect.exit(harness.start);
+
+      if (opens) {
+        expect(harness.open).toHaveBeenCalledWith(
+          expect.objectContaining({ initialNativeThreadId: "original-conversation" }),
+        );
+        return;
+      }
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      const projection = harness.projection();
+      expect(projection.runs.at(-1)?.status).toBe("failed");
+      expect(projection.turnItems).toMatchObject([
+        { type: "error", title: "Copied state: conversation not resumed" },
+      ]);
+    }),
+);
+
+effectIt.effect("starts a fresh native conversation on copied state", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "Start",
+      copiedFrom: originalEnvironment,
+      sessionLive: true,
+    });
+
+    yield* Effect.exit(harness.start);
+
+    expect(harness.open).toHaveBeenCalledWith(
+      expect.not.objectContaining({ initialNativeThreadId: expect.anything() }),
     );
   }),
 );

@@ -9,7 +9,7 @@ import {
 } from "../../cloud/connectCliAuth";
 import { isElectron } from "../../env";
 import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
-import { resolveClerkSignInProps } from "../clerk/authRedirect";
+import { markPendingRedirectSignIn, resolveClerkSignInProps } from "../clerk/authRedirect";
 import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
 import { Button } from "../ui/button";
 
@@ -35,6 +35,7 @@ export function ConnectCliAuthorizeSurface() {
     if (!request) {
       return;
     }
+    markPendingRedirectSignIn();
     clerk.openSignIn(
       resolveClerkSignInProps(
         connectCliSignInRedirectUrl(request, window.location.href),

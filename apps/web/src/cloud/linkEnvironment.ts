@@ -21,7 +21,12 @@ import {
   type RelayEnvironmentLinkResponse,
   type RelayManagedEndpointProviderKind,
 } from "@t3tools/contracts/relay";
-import { EnvironmentRegistry, EnvironmentSupervisor } from "@t3tools/client-runtime/connection";
+import {
+  classifyClientRelayLinkError,
+  enqueueClientAnalyticsEvent,
+  EnvironmentRegistry,
+  EnvironmentSupervisor,
+} from "@t3tools/client-runtime/connection";
 import { request, runStream } from "@t3tools/client-runtime/rpc";
 import { ManagedRelay, relayRequestFailureDetail } from "@t3tools/client-runtime/relay";
 import { executeConnectedEnvironmentHttpRequest } from "@t3tools/client-runtime/state/environmentHttpAuth";
@@ -120,6 +125,17 @@ const isEnvironmentCloudApiError = Schema.is(
     EnvironmentHttpBadRequestError,
     EnvironmentHttpUnauthorizedError,
     EnvironmentHttpForbiddenError,
+    EnvironmentHttpConflictError,
+    EnvironmentHttpInternalServerError,
+    EnvironmentCloudEndpointUnavailableError,
+  ]),
+);
+
+// Only responses emitted by the server's instrumented `applyRelayConfig` handler
+// already recorded server-side failure analytics; transport/timeout/401/403 fail pre-handler.
+const isServerHandledRelayConfigError = Schema.is(
+  Schema.Union([
+    EnvironmentHttpBadRequestError,
     EnvironmentHttpConflictError,
     EnvironmentHttpInternalServerError,
     EnvironmentCloudEndpointUnavailableError,
@@ -394,106 +410,136 @@ export const linkEnvironmentToCloud: (input: {
   readonly clerkToken: string;
   readonly mode?: CloudLinkMode;
 }) {
-  const configuredRelayUrl = relayUrl();
-  if (!configuredRelayUrl) {
-    return yield* new CloudEnvironmentLinkError({
-      message: m(msg`${{ name: "T3CODE_RELAY_URL" }} is not configured.`),
-    });
-  }
   const managedTunnelsEnabled = (input.mode ?? "managed") === "managed";
-  const providerKind = managedTunnelsEnabled
-    ? MANAGED_ENDPOINT_PROVIDER_KIND
-    : PUBLISH_ONLY_PROVIDER_KIND;
-  const relayClient = yield* ManagedRelay.ManagedRelayClient;
-  // The environment only signs a proof for the loopback origin this request reaches it on.
-  const endpoint = yield* preparedEndpoint(input.target);
-  if (managedTunnelsEnabled) {
-    yield* ensureRelayClientAvailable(input.target.environmentId);
-  }
+  const analyticsMode = managedTunnelsEnabled
+    ? ("managed_tunnel" as const)
+    : ("publish_only" as const);
+  let reachedRelayConfig = false;
+  return yield* Effect.gen(function* () {
+    const configuredRelayUrl = relayUrl();
+    if (!configuredRelayUrl) {
+      return yield* new CloudEnvironmentLinkError({
+        message: m(msg`${{ name: "T3CODE_RELAY_URL" }} is not configured.`),
+      });
+    }
+    const providerKind = managedTunnelsEnabled
+      ? MANAGED_ENDPOINT_PROVIDER_KIND
+      : PUBLISH_ONLY_PROVIDER_KIND;
+    const relayClient = yield* ManagedRelay.ManagedRelayClient;
+    // The environment only signs a proof for the loopback origin this request reaches it on.
+    const endpoint = yield* preparedEndpoint(input.target);
+    if (managedTunnelsEnabled) {
+      yield* ensureRelayClientAvailable(input.target.environmentId);
+    }
 
-  const challenge = yield* relayClient
-    .createEnvironmentLinkChallenge({
-      clerkToken: input.clerkToken,
-      payload: {
-        notificationsEnabled: true,
-        liveActivitiesEnabled: true,
-        managedTunnelsEnabled,
-      },
-    })
-    .pipe(
-      Effect.mapError(
-        decodedRelayClientError(
-          m(msg`${{ url: `${configuredRelayUrl}/v1/client/environment-link-challenges` }} failed`),
+    const challenge = yield* relayClient
+      .createEnvironmentLinkChallenge({
+        clerkToken: input.clerkToken,
+        payload: {
+          notificationsEnabled: true,
+          liveActivitiesEnabled: true,
+          managedTunnelsEnabled,
+        },
+      })
+      .pipe(
+        Effect.mapError(
+          decodedRelayClientError(
+            m(
+              msg`${{ url: `${configuredRelayUrl}/v1/client/environment-link-challenges` }} failed`,
+            ),
+          ),
         ),
-      ),
-    );
-  const proof = yield* connectRequest(
-    input.target,
-    {
-      method: "POST",
-      url: (urls) => urls.linkProof(),
-      request: ({ client, headers }) =>
-        client.linkProof({
-          headers,
-          payload: {
-            challenge: challenge.challenge,
-            relayIssuer: configuredRelayUrl,
-            endpoint: { ...endpoint, providerKind },
-            origin: endpointOrigin(endpoint.httpBaseUrl),
-          },
-        }),
-    },
-    {
-      message: msg("Could not obtain environment link proof."),
-      withDetail: ({ detail }: { detail: string }) =>
-        msg`Could not obtain environment link proof: ${{ detail }}`,
-    },
-  );
-  const link = yield* relayClient
-    .linkEnvironment({
-      clerkToken: input.clerkToken,
-      payload: {
-        proof,
-        notificationsEnabled: true,
-        liveActivitiesEnabled: true,
-        managedTunnelsEnabled,
+      );
+    const proof = yield* connectRequest(
+      input.target,
+      {
+        method: "POST",
+        url: (urls) => urls.linkProof(),
+        request: ({ client, headers }) =>
+          client.linkProof({
+            headers,
+            payload: {
+              challenge: challenge.challenge,
+              relayIssuer: configuredRelayUrl,
+              endpoint: { ...endpoint, providerKind },
+              origin: endpointOrigin(endpoint.httpBaseUrl),
+            },
+          }),
       },
-    })
-    .pipe(
-      Effect.mapError(
-        decodedRelayClientError(
-          m(msg`${{ url: `${configuredRelayUrl}/v1/client/environment-links` }} failed`),
-        ),
-      ),
+      {
+        message: msg("Could not obtain environment link proof."),
+        withDetail: ({ detail }: { detail: string }) =>
+          msg`Could not obtain environment link proof: ${{ detail }}`,
+      },
     );
-  yield* ensureLinkedEnvironmentMatches({
-    expectedEnvironmentId: input.target.environmentId,
-    expectedProviderKind: providerKind,
-    link,
-  });
+    const link = yield* relayClient
+      .linkEnvironment({
+        clerkToken: input.clerkToken,
+        payload: {
+          proof,
+          notificationsEnabled: true,
+          liveActivitiesEnabled: true,
+          managedTunnelsEnabled,
+        },
+      })
+      .pipe(
+        Effect.mapError(
+          decodedRelayClientError(
+            m(msg`${{ url: `${configuredRelayUrl}/v1/client/environment-links` }} failed`),
+          ),
+        ),
+      );
+    yield* ensureLinkedEnvironmentMatches({
+      expectedEnvironmentId: input.target.environmentId,
+      expectedProviderKind: providerKind,
+      link,
+    });
 
-  yield* connectRequest(
-    input.target,
-    {
-      method: "POST",
-      url: (urls) => urls.relayConfig(),
-      request: ({ client, headers }) =>
-        client.relayConfig({
-          headers,
-          payload: {
-            relayUrl: configuredRelayUrl,
-            relayIssuer: link.relayIssuer,
-            cloudUserId: link.cloudUserId,
-            environmentCredential: link.environmentCredential,
-            cloudMintPublicKey: link.cloudMintPublicKey,
-            endpointRuntime: link.endpointRuntime,
-          },
-        }),
-    },
-    {
-      message: msg("Could not configure environment relay access."),
-      withDetail: ({ detail }: { detail: string }) =>
-        msg`Could not configure environment relay access: ${{ detail }}`,
-    },
+    reachedRelayConfig = true;
+    yield* connectRequest(
+      input.target,
+      {
+        method: "POST",
+        url: (urls) => urls.relayConfig(),
+        request: ({ client, headers }) =>
+          client.relayConfig({
+            headers,
+            payload: {
+              relayUrl: configuredRelayUrl,
+              relayIssuer: link.relayIssuer,
+              cloudUserId: link.cloudUserId,
+              environmentCredential: link.environmentCredential,
+              cloudMintPublicKey: link.cloudMintPublicKey,
+              endpointRuntime: link.endpointRuntime,
+            },
+          }),
+      },
+      {
+        message: msg("Could not configure environment relay access."),
+        withDetail: ({ detail }: { detail: string }) =>
+          msg`Could not configure environment relay access: ${{ detail }}`,
+      },
+    );
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.sync(() => {
+        const serverError = findEnvironmentCloudApiError(error);
+        const handledByServer =
+          reachedRelayConfig &&
+          serverError !== null &&
+          isServerHandledRelayConfigError(serverError);
+        if (!handledByServer) {
+          enqueueClientAnalyticsEvent(
+            {
+              event: "onboarding.relay_link.completed",
+              outcome: "failed",
+              mode: analyticsMode,
+              errorCategory: classifyClientRelayLinkError(error),
+            },
+            { targetEnvironmentId: input.target.environmentId },
+          );
+        }
+      }),
+    ),
   );
 });

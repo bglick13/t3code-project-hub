@@ -1,4 +1,7 @@
-import { RelayAuthInvalidError } from "@t3tools/contracts/relay";
+import {
+  RelayAuthInvalidError,
+  RelayEnvironmentLinkLimitExceededError,
+} from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
@@ -43,5 +46,19 @@ describe("relayProtectedErrorMessage", () => {
     expect(relayProtectedErrorMessage(error)).toBe(
       `Relay rejected the DPoP proof. ${DPOP_RETRY_HINT}`,
     );
+  });
+
+  it("uses neutral recovery copy when managed tunnel quota is exceeded", () => {
+    const error = new RelayEnvironmentLinkLimitExceededError({
+      code: "environment_link_limit_exceeded",
+      maxTunnels: 3,
+      traceId: "trace-2",
+    });
+
+    const message = relayProtectedErrorMessage(error);
+    expect(message).toBe(
+      "Relay refused the link: this account already has its maximum of 3 managed tunnels. Unlink an environment to free one up.",
+    );
+    expect(message).not.toContain("T3 Chat");
   });
 });

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <plurals name="agent_activity_children_working">
+    <item quantity="other">%d 个智能体运行中</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting">
+    <item quantity="other">%d 个智能体等待中</item>
+  </plurals>
+  <plurals name="agent_activity_children_active_part">
+    <item quantity="other">%d 个智能体</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting_part">
+    <item quantity="other">%d 个等待中</item>
+  </plurals>
+</resources>

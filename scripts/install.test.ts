@@ -67,11 +67,16 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer home
   });
 });
 
+const RELEASE_REPO = "bglick13/t3code-project-hub";
+
 // regression: #22490
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer channel lookup", () => {
   it.each([
     // regression: #32897
-    ["stable", "1.2.3", 1],
+    ["stable", "0.1.13-hub.1", 1],
+    ["stable", "0.1.13-hub.12", 0],
+    ["stable", "1.2.3", 0],
+    ["nightly", "0.1.13-nightly.20261130.13", 0],
     ["preview", "1.2.4-preview.20261019.50", 0],
   ])("finds %s %s behind nightlies and %i HTTP 504s", async (channel, version, failures) => {
     const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-index-"));
@@ -79,12 +84,16 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
     const server = NodeHttp.createServer((request, response) => {
       if (failures-- > 0) return response.writeHead(504).end();
       const url = new URL(request.url ?? "/", "http://fixture");
+      const page1 =
+        channel === "nightly"
+          ? [{ tag_name: "v0.1.13-hub.12" }, { tag_name: `v${version}` }]
+          : nightlies;
       const body =
-        url.pathname === "/pingdotgg/t3code/releases/latest" &&
+        url.pathname === `/${RELEASE_REPO}/releases/latest` &&
         request.headers.accept === "application/json"
-          ? { tag_name: "v1.2.3" }
-          : url.pathname === "/repos/pingdotgg/t3code/releases"
-            ? { "1": nightlies, "2": [{ tag_name: `v${version}` }, { tag_name: "v1.2.3" }] }[
+          ? { tag_name: `v${version}` }
+          : url.pathname === `/repos/${RELEASE_REPO}/releases`
+            ? { "1": page1, "2": [{ tag_name: `v${version}` }, { tag_name: "v1.2.3" }] }[
                 url.searchParams.get("page") ?? ""
               ]
             : undefined;
@@ -129,6 +138,73 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
       );
       expect(code, output).toBe(0);
       expect(output).toContain(`Installed T3 Code ${version}`);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects malformed stable tags from releases/latest", async () => {
+    const invalidTags = [
+      "v0.1.13-hub.0",
+      "v0.1.13-hub.01",
+      "v0.1.13-hub.",
+      "v0.1.13-hub",
+      "v0.1.13-hub.abc",
+      "v0.1.13-hub.1.2",
+      "v0.1.13-nightly.20261130.13",
+      "v0.1.13-preview.20261130.1",
+      "0.1.13-hub.1",
+    ];
+    let currentTag = "";
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-bad-tag-"));
+    const server = NodeHttp.createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://fixture");
+      if (
+        url.pathname === `/${RELEASE_REPO}/releases/latest` &&
+        request.headers.accept === "application/json"
+      ) {
+        return response.end(JSON.stringify({ tag_name: currentTag }, null, 2));
+      }
+      response.writeHead(404).end();
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const source = await NodeFSP.readFile(
+        NodePath.resolve(import.meta.dirname, "install.sh"),
+        "utf8",
+      );
+      const installer = NodePath.join(root, "install.sh");
+      await NodeFSP.writeFile(installer, source.replace(/https:\/\/(api\.)?github\.com/g, origin));
+      for (const tag of invalidTags) {
+        currentTag = tag;
+        const { code, output } = await new Promise<{ code: number | null; output: string }>(
+          (resolve, reject) => {
+            const child = NodeChildProcess.spawn("sh", [installer], {
+              env: {
+                ...process.env,
+                T3CODE_VERSION: "",
+                T3CODE_CHANNEL: "stable",
+                T3CODE_HOME: NodePath.join(root, "home"),
+                T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
+                T3CODE_RELEASE_BASE_URL: origin,
+              },
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            let output = "";
+            child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.on("error", reject);
+            child.on("close", (code) => resolve({ code, output }));
+          },
+        );
+        expect(code, `${tag}: ${output}`).not.toBe(0);
+        expect(output, tag).toContain("could not find a stable release; set T3CODE_VERSION");
+      }
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -186,8 +262,466 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         await NodeFSP.rm(root, { recursive: true, force: true });
       }
     });
+
+    it("defaults archive downloads to bglick13/t3code-project-hub and honors T3CODE_VERSION / T3CODE_RELEASE_BASE_URL overrides", async () => {
+      const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-override-"));
+      const arch = HostProcess.Architecture.defaultValue() === "arm64" ? "arm64" : "x64";
+      const version = "0.1.13-hub.1";
+      const stem = `t3-${version}-linux-${arch}`;
+      const archiveName = `${stem}.tar.gz`;
+      const requestedUrls: string[] = [];
+      const server = NodeHttp.createServer();
+      try {
+        await NodeFSP.mkdir(NodePath.join(root, stem));
+        await NodeFSP.writeFile(
+          NodePath.join(root, stem, "t3"),
+          `#!/bin/sh\necho 't3 v${version}'\n`,
+          { mode: 0o755 },
+        );
+        const archivePath = NodePath.join(root, archiveName);
+        NodeChildProcess.execFileSync("tar", ["-czf", archivePath, "-C", root, stem]);
+        const archive = await NodeFSP.readFile(archivePath);
+        const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
+        server.on("request", (request, response) => {
+          requestedUrls.push(request.url ?? "");
+          if (request.url === `/${RELEASE_REPO}/releases/latest`) {
+            response.setHeader("content-type", "application/json");
+            return response.end(JSON.stringify({ tag_name: `v${version}` }));
+          }
+          if (request.url?.endsWith(`/v${version}/SHA256SUMS`)) {
+            return response.end(`${digest}  ${archiveName}\n`);
+          }
+          if (request.url?.endsWith(`/v${version}/${archiveName}`)) {
+            return response.end(archive);
+          }
+          response.writeHead(404).end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+        const origin = `http://127.0.0.1:${address.port}`;
+        const source = await NodeFSP.readFile(
+          NodePath.resolve(import.meta.dirname, "install.sh"),
+          "utf8",
+        );
+        const installer = NodePath.join(root, "install.sh");
+        await NodeFSP.writeFile(
+          installer,
+          source.replace(/https:\/\/(api\.)?github\.com/g, origin),
+        );
+
+        const runInstaller = (env: NodeJS.ProcessEnv) =>
+          new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+            const child = NodeChildProcess.spawn("sh", [installer], {
+              env: { ...process.env, ...env },
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            let output = "";
+            child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.on("error", reject);
+            child.on("close", (code) => resolve({ code, output }));
+          });
+
+        // Default release base URL (T3CODE_RELEASE_BASE_URL unset) points at the fork repo.
+        const defaultRun = await runInstaller({
+          T3CODE_CHANNEL: "",
+          T3CODE_VERSION: version,
+          T3CODE_RELEASE_BASE_URL: "",
+          T3CODE_HOME: NodePath.join(root, "home-default"),
+          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-default"),
+        });
+        expect(defaultRun.code, defaultRun.output).toBe(0);
+        expect(requestedUrls).toEqual([
+          `/${RELEASE_REPO}/releases/download/v${version}/SHA256SUMS`,
+          `/${RELEASE_REPO}/releases/download/v${version}/${archiveName}`,
+        ]);
+
+        // Mirror override (including trailing slash) + v-prefixed T3CODE_VERSION.
+        requestedUrls.length = 0;
+        const mirrorRun = await runInstaller({
+          T3CODE_CHANNEL: "nightly",
+          T3CODE_VERSION: `v${version}`,
+          T3CODE_RELEASE_BASE_URL: `${origin}/mirror/`,
+          T3CODE_HOME: NodePath.join(root, "home-mirror"),
+          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-mirror"),
+        });
+        expect(mirrorRun.code, mirrorRun.output).toBe(0);
+        expect(requestedUrls).toEqual([
+          `/mirror/v${version}/SHA256SUMS`,
+          `/mirror/v${version}/${archiveName}`,
+        ]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await NodeFSP.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("rejects malformed or path-traversal T3CODE_VERSION before touching network or filesystem", async () => {
+      const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-bad-ver-"));
+      let requestCount = 0;
+      const server = NodeHttp.createServer((_request, response) => {
+        requestCount += 1;
+        response.writeHead(500).end();
+      });
+      const invalidVersions = [
+        "../evil",
+        "0.1.13/../../x",
+        "0.1.13\\..\\evil",
+        "0.1.13?foo=1",
+        "0.1.13#frag",
+        "0.1.13-hub.0",
+        "0.1.13-hub.01",
+        "v0.1.13-hub.",
+        "0.1.13-",
+        "0.1.13\n../evil",
+        " 0.1.13",
+        "0.1.13 ",
+        "V0.1.13",
+        "0.1.13-HUB.1",
+        "foo",
+      ];
+      try {
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+        const origin = `http://127.0.0.1:${address.port}`;
+        const home = NodePath.join(root, "home");
+        const binDir = NodePath.join(root, "bin");
+        for (const badVersion of invalidVersions) {
+          const { code, output } = await new Promise<{ code: number | null; output: string }>(
+            (resolve, reject) => {
+              const child = NodeChildProcess.spawn(
+                "sh",
+                [NodePath.resolve(import.meta.dirname, "install.sh")],
+                {
+                  env: {
+                    ...process.env,
+                    T3CODE_CHANNEL: "",
+                    T3CODE_VERSION: badVersion,
+                    T3CODE_HOME: home,
+                    T3CODE_INSTALL_BIN_DIR: binDir,
+                    T3CODE_RELEASE_BASE_URL: origin,
+                  },
+                  stdio: ["ignore", "pipe", "pipe"],
+                },
+              );
+              let output = "";
+              child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+              child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+              child.on("error", reject);
+              child.on("close", (code) => resolve({ code, output }));
+            },
+          );
+          expect(code, `${JSON.stringify(badVersion)}: ${output}`).not.toBe(0);
+          expect(output, JSON.stringify(badVersion)).toContain("invalid T3CODE_VERSION");
+        }
+        expect(requestCount).toBe(0);
+        await expect(NodeFSP.access(home)).rejects.toThrow();
+        await expect(NodeFSP.access(binDir)).rejects.toThrow();
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await NodeFSP.rm(root, { recursive: true, force: true });
+      }
+    });
+
+    it("installs darwin-arm64 from Hub releases and mirrors while rejecting Intel Macs", async () => {
+      const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-darwin-"));
+      const version = "0.1.13-hub.1";
+      const stem = `t3-${version}-darwin-arm64`;
+      const archiveName = `${stem}.tar.gz`;
+      const requestedUrls: string[] = [];
+      const server = NodeHttp.createServer();
+      try {
+        const fakeBin = NodePath.join(root, "fake-bin");
+        await NodeFSP.mkdir(fakeBin);
+        await NodeFSP.writeFile(
+          NodePath.join(fakeBin, "uname"),
+          '#!/bin/sh\ncase "${1:-}" in\n  -s) echo Darwin ;;\n  -m) echo arm64 ;;\n  *) echo Darwin ;;\nesac\n',
+          { mode: 0o755 },
+        );
+        await NodeFSP.mkdir(NodePath.join(root, stem));
+        await NodeFSP.writeFile(
+          NodePath.join(root, stem, "t3"),
+          `#!/bin/sh\necho 't3 v${version}'\n`,
+          { mode: 0o755 },
+        );
+        const archivePath = NodePath.join(root, archiveName);
+        NodeChildProcess.execFileSync("tar", ["-czf", archivePath, "-C", root, stem]);
+        const archive = await NodeFSP.readFile(archivePath);
+        const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
+        server.on("request", (request, response) => {
+          requestedUrls.push(request.url ?? "");
+          if (request.url === `/${RELEASE_REPO}/releases/latest`) {
+            response.setHeader("content-type", "application/json");
+            return response.end(JSON.stringify({ tag_name: `v${version}` }));
+          }
+          if (request.url?.endsWith(`/v${version}/SHA256SUMS`)) {
+            return response.end(`${digest}  ${archiveName}\n`);
+          }
+          if (request.url?.endsWith(`/v${version}/${archiveName}`)) {
+            return response.end(archive);
+          }
+          response.writeHead(404).end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+        const origin = `http://127.0.0.1:${address.port}`;
+        const source = await NodeFSP.readFile(
+          NodePath.resolve(import.meta.dirname, "install.sh"),
+          "utf8",
+        );
+        const installer = NodePath.join(root, "install.sh");
+        await NodeFSP.writeFile(
+          installer,
+          source.replace(/https:\/\/(api\.)?github\.com/g, origin),
+        );
+
+        const runDarwin = (env: NodeJS.ProcessEnv) =>
+          new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+            const child = NodeChildProcess.spawn("sh", [installer], {
+              env: {
+                ...process.env,
+                PATH: `${fakeBin}:${process.env.PATH}`,
+                ...env,
+              },
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            let output = "";
+            child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+            child.on("error", reject);
+            child.on("close", (code) => resolve({ code, output }));
+          });
+
+        // Default release base URL (T3CODE_RELEASE_BASE_URL & T3CODE_VERSION unset) discovers
+        // the latest Hub stable release and verifies checksums via macOS's `shasum` fallback
+        // (with `sha256sum` absent from PATH).
+        const macShasumBin = NodePath.join(root, "fake-bin-mac-shasum");
+        await NodeFSP.mkdir(macShasumBin);
+        await NodeFSP.copyFile(
+          NodePath.join(fakeBin, "uname"),
+          NodePath.join(macShasumBin, "uname"),
+        );
+        await NodeFSP.chmod(NodePath.join(macShasumBin, "uname"), 0o755);
+        for (const tool of [
+          "sh",
+          "tar",
+          "curl",
+          "wget",
+          "mktemp",
+          "sed",
+          "head",
+          "tr",
+          "wc",
+          "cat",
+          "rm",
+          "mv",
+          "mkdir",
+          "chmod",
+          "ln",
+          "dirname",
+          "basename",
+          "env",
+          "pwd",
+          "grep",
+          "cut",
+          "awk",
+          "printf",
+          "sleep",
+          "gzip",
+        ]) {
+          for (const dir of (process.env.PATH ?? "").split(":")) {
+            const candidate = NodePath.join(dir, tool);
+            try {
+              await NodeFSP.access(candidate);
+              await NodeFSP.symlink(candidate, NodePath.join(macShasumBin, tool));
+              break;
+            } catch {
+              // continue searching PATH
+            }
+          }
+        }
+        await NodeFSP.writeFile(
+          NodePath.join(macShasumBin, "shasum"),
+          `#!/bin/sh\nexec "${process.execPath}" -e 'const c=require("node:crypto"),fs=require("node:fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(0)).digest("hex")+"  -\\n")'\n`,
+          { mode: 0o755 },
+        );
+
+        const defaultHome = NodePath.join(root, "home-default");
+        const defaultRun = await runDarwin({
+          PATH: macShasumBin,
+          T3CODE_CHANNEL: "",
+          T3CODE_VERSION: "",
+          T3CODE_RELEASE_BASE_URL: "",
+          T3CODE_HOME: defaultHome,
+          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-default"),
+        });
+        expect(defaultRun.code, defaultRun.output).toBe(0);
+        expect(defaultRun.output).toContain(`Installed T3 Code ${version}`);
+        expect(requestedUrls).toEqual([
+          `/${RELEASE_REPO}/releases/latest`,
+          `/${RELEASE_REPO}/releases/download/v${version}/SHA256SUMS`,
+          `/${RELEASE_REPO}/releases/download/v${version}/${archiveName}`,
+        ]);
+
+        // Intel Macs still fail fast before any network or filesystem work.
+        requestedUrls.length = 0;
+        const intelFakeBin = NodePath.join(root, "fake-bin-intel");
+        await NodeFSP.mkdir(intelFakeBin, { recursive: true });
+        await NodeFSP.writeFile(
+          NodePath.join(intelFakeBin, "uname"),
+          '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Darwin; else echo x86_64; fi\n',
+          { mode: 0o755 },
+        );
+        const intelHome = NodePath.join(root, "home-intel");
+        const intelRun = await runDarwin({
+          PATH: `${intelFakeBin}:${process.env.PATH}`,
+          T3CODE_CHANNEL: "",
+          T3CODE_VERSION: version,
+          T3CODE_RELEASE_BASE_URL: "",
+          T3CODE_HOME: intelHome,
+          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-intel"),
+        });
+        expect(intelRun.code, intelRun.output).not.toBe(0);
+        expect(intelRun.output).toContain("no t3 CLI for Intel Macs");
+        expect(intelRun.output).toContain("Apple Silicon (arm64) only");
+        expect(intelRun.output).toContain("https://b3hub.dev/start");
+        expect(intelRun.output).not.toContain("/releases");
+        expect(requestedUrls).toEqual([]);
+        await expect(NodeFSP.access(intelHome)).rejects.toThrow();
+
+        const mirrorRun = await runDarwin({
+          T3CODE_CHANNEL: "",
+          T3CODE_VERSION: version,
+          T3CODE_RELEASE_BASE_URL: `${origin}/mirror`,
+          T3CODE_HOME: NodePath.join(root, "home-mirror"),
+          T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-mirror"),
+        });
+        expect(mirrorRun.code, mirrorRun.output).toBe(0);
+        expect(requestedUrls).toEqual([
+          `/mirror/v${version}/SHA256SUMS`,
+          `/mirror/v${version}/${archiveName}`,
+        ]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        await NodeFSP.rm(root, { recursive: true, force: true });
+      }
+    });
   },
 );
+
+describe("install.ps1 release defaults parity", () => {
+  it("defaults to bglick13/t3code-project-hub and matches stable -hub.N and nightly tag patterns", async () => {
+    const source = await NodeFSP.readFile(
+      NodePath.resolve(import.meta.dirname, "install.ps1"),
+      "utf8",
+    );
+    expect(source).toContain(`$repo = "${RELEASE_REPO}"`);
+    const stablePattern = /"stable"\s*\{\s*'([^']+)'\s*\}/.exec(source)?.[1];
+    const nightlyPattern = /"nightly"\s*\{\s*'([^']+)'\s*\}/.exec(source)?.[1];
+    const previewPattern = /"preview"\s*\{\s*'([^']+)'\s*\}/.exec(source)?.[1];
+    expect(stablePattern).toBeDefined();
+    expect(nightlyPattern).toBeDefined();
+    expect(previewPattern).toBeDefined();
+
+    const stableRegex = new RegExp(stablePattern!);
+    const nightlyRegex = new RegExp(nightlyPattern!);
+    const previewRegex = new RegExp(previewPattern!);
+
+    for (const valid of ["v0.1.13-hub.1", "v0.1.13-hub.12", "v1.2.3"]) {
+      expect(stableRegex.test(valid), valid).toBe(true);
+    }
+    for (const invalid of [
+      "v0.1.13-hub.0",
+      "v0.1.13-hub.01",
+      "v0.1.13-hub.",
+      "v0.1.13-hub",
+      "v0.1.13-hub.abc",
+      "v0.1.13-hub.1.2",
+      "v0.1.13-nightly.20261130.13",
+      "v0.1.13-preview.20261130.1",
+      "0.1.13-hub.1",
+      "V0.1.13-HUB.1",
+    ]) {
+      expect(stableRegex.test(invalid), invalid).toBe(false);
+    }
+    expect(nightlyRegex.test("v0.1.13-nightly.20261130.13")).toBe(true);
+    expect(nightlyRegex.test("v0.1.13-hub.1")).toBe(false);
+    expect(previewRegex.test("v1.2.4-preview.20261019.50")).toBe(true);
+    expect(source).toContain("-cmatch $tagPattern");
+  });
+
+  it("fails early on Windows without T3CODE_RELEASE_BASE_URL and strictly validates T3CODE_VERSION before network/FS paths", async () => {
+    const source = await NodeFSP.readFile(
+      NodePath.resolve(import.meta.dirname, "install.ps1"),
+      "utf8",
+    );
+    const guardMatch = /if \(-not \$env:T3CODE_RELEASE_BASE_URL\)\s*\{\s*Fail "([^"]+)"\s*\}/.exec(
+      source,
+    );
+    expect(guardMatch).not.toBeNull();
+    expect(guardMatch![1]).toContain(
+      "Linux x64/arm64 and macOS Apple Silicon (darwin-arm64) CLI archives only",
+    );
+    expect(guardMatch![1]).toContain("https://app.b3hub.dev");
+    expect(guardMatch![1]).toContain("T3CODE_RELEASE_BASE_URL");
+
+    const versionPattern = /\$versionPattern\s*=\s*'([^']+)'/.exec(source)?.[1];
+    expect(versionPattern).toBeDefined();
+    expect(versionPattern!.startsWith("\\A")).toBe(true);
+    expect(versionPattern!.endsWith("\\z")).toBe(true);
+    expect(source).toContain("-cmatch $versionPattern");
+
+    // Version validation runs before any home/bin path resolution or network work; the platform guard runs before network work.
+    const guardIdx = guardMatch!.index;
+    const validationIdx = source.indexOf("-cmatch $versionPattern");
+    const homeResolutionIdx = source.indexOf("$t3Home =");
+    const firstNetworkIdx = source.indexOf("Invoke-RestMethod");
+    const targetDirIdx = source.indexOf("$targetDir = Join-Path");
+    expect(validationIdx).toBeGreaterThan(-1);
+    expect(homeResolutionIdx).toBeGreaterThan(validationIdx);
+    expect(guardIdx).toBeGreaterThan(validationIdx);
+    expect(firstNetworkIdx).toBeGreaterThan(guardIdx);
+    expect(targetDirIdx).toBeGreaterThan(guardIdx);
+
+    const jsVersionRegex = new RegExp(`^${versionPattern!.slice(2, -2)}$`);
+    const normalizePsVersion = (raw: string) => (/^v[0-9]/.test(raw) ? raw.slice(1) : raw);
+    for (const valid of [
+      "0.1.13",
+      "v0.1.13",
+      "0.1.13-hub.1",
+      "v0.1.13-hub.12",
+      "0.1.13-nightly.20261130.13",
+      "1.2.4-preview.20261019.50",
+    ]) {
+      expect(jsVersionRegex.test(normalizePsVersion(valid)), valid).toBe(true);
+    }
+    for (const invalid of [
+      "../evil",
+      "0.1.13/../../x",
+      "0.1.13\\..\\evil",
+      "0.1.13?foo=1",
+      "0.1.13#frag",
+      "0.1.13-hub.0",
+      "0.1.13-hub.01",
+      "v0.1.13-hub.",
+      "0.1.13-",
+      "0.1.13\n../evil",
+      " 0.1.13",
+      "0.1.13 ",
+      "V0.1.13",
+      "0.1.13-HUB.1",
+      "foo",
+    ]) {
+      expect(jsVersionRegex.test(normalizePsVersion(invalid)), JSON.stringify(invalid)).toBe(false);
+    }
+  });
+});
 
 /** Runs an installer for a version that is already unpacked, so only the t3 command step runs. */
 async function installOver(input: {

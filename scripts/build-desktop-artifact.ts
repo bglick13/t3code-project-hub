@@ -44,6 +44,10 @@ import { loadRepoEnv } from "./lib/public-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
+import {
+  resolvePersonalDesktopBuildOverlay,
+  type PersonalDesktopBuildOverlay,
+} from "./projectHub/desktop-packaging-overlay.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -968,6 +972,7 @@ interface StagePackageJson {
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
+  readonly t3codePersonalOverlay?: PersonalDesktopBuildOverlay["runtimeOverlay"];
   readonly private: true;
   readonly packageManager: string;
   readonly description: string;
@@ -1259,6 +1264,17 @@ function normalizePasskeyRpDomain(value: string): string {
   return parsed.hostname;
 }
 
+/**
+ * Official signed macOS builds always carry passkey entitlements. A personal overlay build signs
+ * without them unless it brings its own profile: clerk.t3.codes only trusts the official Team ID.
+ */
+export function wantsMacPasskeySigning(env: Readonly<Record<string, string | undefined>>): boolean {
+  return (
+    resolvePersonalDesktopBuildOverlay(env) === undefined ||
+    (env.T3CODE_MACOS_PROVISIONING_PROFILE?.trim() ?? "") !== ""
+  );
+}
+
 export function resolveMacPasskeySigningConfiguration(
   env: Readonly<Record<string, string | undefined>>,
 ): MacPasskeySigningConfiguration {
@@ -1296,7 +1312,7 @@ export function resolveMacPasskeySigningConfiguration(
   }
 
   return {
-    appId: DESKTOP_APP_ID,
+    appId: resolvePersonalDesktopBuildOverlay(env)?.appId ?? DESKTOP_APP_ID,
     teamId,
     rpDomains: uniqueRpDomains,
     provisioningProfilePath,
@@ -2818,12 +2834,14 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  personalOverlay?: PersonalDesktopBuildOverlay,
 ) {
+  const effectiveProductName = personalOverlay?.productName ?? resolveDesktopProductName(version);
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: DESKTOP_APP_ID,
-    productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    appId: personalOverlay?.appId ?? DESKTOP_APP_ID,
+    productName: effectiveProductName,
+    artifactName: personalOverlay?.artifactName ?? "T3-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2867,11 +2885,14 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
+  if (!personalOverlay?.disableAutoUpdate && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
-    if (publishConfig) {
+    const isOfficialUpstreamFeed =
+      publishConfig !== undefined &&
+      `${publishConfig.owner}/${publishConfig.repo}`.toLowerCase() === "pingdotgg/t3code";
+    if (publishConfig && !(personalOverlay && isOfficialUpstreamFeed)) {
       buildConfig.publish = [publishConfig];
-    } else if (mockUpdates) {
+    } else if (mockUpdates && !personalOverlay) {
       buildConfig.publish = [
         {
           provider: "generic",
@@ -2922,8 +2943,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
+          name: personalOverlay?.productName ?? "T3 Code",
+          schemes: personalOverlay?.urlSchemes
+            ? [...personalOverlay.urlSchemes]
+            : ["t3code", "t3code-dev"],
         },
         {
           name: "Web site URL",
@@ -2944,7 +2967,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
-      title: `${resolveDesktopProductName(version)} ${version} Installer`,
+      title: `${effectiveProductName} ${version} Installer`,
       background: `dmg/dmg-background-${updateChannel}.png`,
       window: {
         width: 640,
@@ -2975,8 +2998,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       maintainer: "T3 Tools <hello@t3.codes>",
       protocols: [
         {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
+          name: personalOverlay?.productName ?? "T3 Code",
+          schemes: personalOverlay?.urlSchemes
+            ? [...personalOverlay.urlSchemes]
+            : ["t3code", "t3code-dev"],
         },
       ],
       desktop: {
@@ -2996,7 +3021,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.deb = {
       // FPM runs outside the staged app directory, so source paths must be absolute.
       fpm: [
-        `${path.join(repoRoot, "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml")}=/usr/share/metainfo/com.t3tools.t3code.metainfo.xml`,
+        `${path.join(repoRoot, "apps/desktop/resources/linux/com.bglick13.projecthub.metainfo.xml")}=/usr/share/metainfo/com.bglick13.projecthub.metainfo.xml`,
         `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/t3code/copyright`,
       ],
       // Debian 13 and Ubuntu 24.04 use 64-bit-time names; retain old-name fallbacks.
@@ -3915,10 +3940,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
+  const signingRepoEnv =
+    options.platform === "mac" && options.signed ? loadRepoEnv({ repoRoot }) : undefined;
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed
+    signingRepoEnv && wantsMacPasskeySigning(signingRepoEnv)
       ? yield* Effect.try({
-          try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
+          try: () => resolveMacPasskeySigningConfiguration(signingRepoEnv),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
         })
       : undefined;
@@ -3972,6 +3999,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform === "win"
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
+  const personalOverlay = resolvePersonalDesktopBuildOverlay(process.env);
   const stagePackageJson: StagePackageJson = {
     name: "t3code",
     version: appVersion,
@@ -3979,12 +4007,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     t3codeCommitHash: commitHash,
     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
+    ...(personalOverlay?.runtimeOverlay
+      ? { t3codePersonalOverlay: personalOverlay.runtimeOverlay }
+      : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
       "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
-    homepage: "https://t3.codes",
+    homepage: "https://b3hub.dev",
     author: "T3 Tools",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
@@ -4002,6 +4033,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      personalOverlay,
     ),
     dependencies: stageDependencies,
     devDependencies: {

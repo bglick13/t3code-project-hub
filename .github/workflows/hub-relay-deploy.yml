@@ -1,0 +1,186 @@
+name: Hub Relay Deploy
+
+# Fork-only deploy of infra/relay, as Alchemy stage prod, to the B3 Project Hub
+# accounts (#52). Upstream's deploy-relay.yml stays untouched and disabled on
+# the fork. Manual dispatch from trunk only. plan is the default and changes
+# nothing but Alchemy's own state store. Every credential lives in the
+# relay-prod environment, whose deployment-branch policy (trunk only, no tags)
+# is what keeps them from other refs; the first step refuses to run without it.
+#
+# Cloudflare prerequisites the token cannot create: the account has a working
+# workers.dev subdomain (Alchemy's state Worker needs it), and the relay zone is
+# already an active full-setup zone in the account. The token only has Zone
+# Read, so a paused zone or one with vanity nameservers fails the first deploy.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: plan previews the changes (a first run also bootstraps Alchemy's state store); deploy applies them.
+        type: choice
+        default: plan
+        options:
+          - plan
+          - deploy
+      force:
+        description: Redeploy every resource, including ones with no detected changes (deploy only).
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  # The only place the trunk branch is named.
+  TRUNK: main
+
+concurrency:
+  group: hub-relay-prod
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    name: ${{ inputs.mode == 'deploy' && 'Deploy' || 'Plan' }} relay (prod)
+    runs-on: ubuntu-24.04
+    # A first deploy waits for PlanetScale to provision the database.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Reads relay-prod's deployment-branch policy.
+      actions: read
+    environment:
+      # Keep in sync with RELAY_ENVIRONMENT below.
+      name: relay-prod
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
+      AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
+      RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
+      RELAY_TUNNEL_ZONE_NAME: ${{ vars.RELAY_TUNNEL_ZONE_NAME }}
+      # The relay must advertise the publishable key of the Clerk instance its secret key is from.
+      CLERK_PUBLISHABLE_KEY: ${{ vars.RELAY_CLERK_PUBLISHABLE_KEY }}
+      CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
+      # Clerk user ids the relay admits. The Worker admits everyone when unset, so preflight requires it.
+      RELAY_ALLOWED_USER_IDS: ${{ vars.RELAY_ALLOWED_USER_IDS }}
+      APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
+      APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
+      APNS_KEY_ID: ${{ vars.APNS_KEY_ID }}
+      APNS_BUNDLE_ID: ${{ vars.APNS_BUNDLE_ID }}
+      # Single-node PS-5 instead of upstream's HA PS-160. Size resizes in place.
+      # Replicas are create-only: changing them on t3coderelay fails at plan.
+      # Going HA means a new database name, which provisions a second database
+      # (the old one is retained) and repoints Hyperdrive to it, so existing
+      # relay rows need a deliberate data migration before that cutover.
+      RELAY_DB_CLUSTER_SIZE: PS_5
+      RELAY_DB_REPLICAS: "0"
+      ALCHEMY_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Verify deployment target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELAY_ENVIRONMENT: relay-prod
+        run: |
+          set -euo pipefail
+          # A run from another ref would hand that ref's code the prod credentials.
+          if [[ "$GITHUB_REF" != "refs/heads/$TRUNK" ]]; then
+            echo "::error::The relay deploys only from $TRUNK, not $GITHUB_REF."
+            exit 1
+          fi
+          env_path="repos/$GITHUB_REPOSITORY/environments/$RELAY_ENVIRONMENT"
+          custom_only="$(gh api "$env_path" --jq '.deployment_branch_policy == {protected_branches: false, custom_branch_policies: true}')"
+          trunk_only="$(gh api "$env_path/deployment-branch-policies" --jq "[.branch_policies[] | {name, type}] == [{name: \"$TRUNK\", type: \"branch\"}]")"
+          if [[ "$custom_only" != true || "$trunk_only" != true ]]; then
+            echo "::error::$RELAY_ENVIRONMENT must allow deployments from exactly the $TRUNK branch and no tags."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Verify relay config
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in CLOUDFLARE_ACCOUNT_ID PLANETSCALE_ORGANIZATION AXIOM_ORG_ID RELAY_API_ZONE_NAME \
+            RELAY_TUNNEL_ZONE_NAME CLERK_PUBLISHABLE_KEY CLERK_JWT_AUDIENCE APNS_ENVIRONMENT \
+            APNS_TEAM_ID APNS_KEY_ID APNS_BUNDLE_ID; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::relay-prod is missing vars: ${missing[*]} (CLERK_PUBLISHABLE_KEY comes from RELAY_CLERK_PUBLISHABLE_KEY)."
+            exit 1
+          fi
+          # Same id shape the Worker keeps; a value with none (say, only an NBSP) admits no one there.
+          if ! LC_ALL=C grep -Eq '(^|[[:space:],])user_[A-Za-z0-9]+([[:space:],]|$)' <<<"$RELAY_ALLOWED_USER_IDS"; then
+            echo "::error::relay-prod must set RELAY_ALLOWED_USER_IDS to the Clerk user ids (user_…) this relay admits, separated by commas or whitespace. Unset, the relay admits every user of its Clerk instance."
+            exit 1
+          fi
+          # A Clerk publishable key is pk_(live|test)_ + base64("<frontend-api-host>$").
+          clerk_host=""
+          if [[ "$CLERK_PUBLISHABLE_KEY" =~ ^pk_(live|test)_([A-Za-z0-9+/=]+)$ ]]; then
+            clerk_host="$(printf '%s' "${BASH_REMATCH[2]}" | base64 -d 2>/dev/null || true)"
+          fi
+          if [[ ! "$clerk_host" =~ ^[a-z0-9.-]+\.[a-z]{2,}\$$ ]]; then
+            echo "::error::RELAY_CLERK_PUBLISHABLE_KEY is not a valid Clerk publishable key (expected pk_live_/pk_test_ + base64 of the Frontend API host)."
+            exit 1
+          fi
+          clerk_domain="${clerk_host%\$}"
+          clerk_domain="${clerk_domain,,}"
+          while [[ "$clerk_domain" == *. ]]; do clerk_domain="${clerk_domain%.}"; done
+          if [[ "$clerk_domain" == "t3.codes" || "$clerk_domain" == *.t3.codes ]]; then
+            echo "::error::RELAY_CLERK_PUBLISHABLE_KEY points at T3's Clerk instance ($clerk_domain). Set it to the relay's own Clerk instance."
+            exit 1
+          fi
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3code-relay...
+
+      - name: ${{ inputs.mode == 'deploy' && 'Deploy' || 'Plan' }} relay stage prod
+        env:
+          MODE: ${{ inputs.mode }}
+          FORCE: ${{ inputs.force }}
+          # PublishClientConfig writes the client env here instead of the
+          # repo-root .env; nothing on the runner reads it.
+          T3CODE_RELAY_CLIENT_CONFIG_ENV: ${{ runner.temp }}/relay-client-config.env
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
+          PLANETSCALE_API_TOKEN: ${{ secrets.PLANETSCALE_API_TOKEN }}
+          AXIOM_TOKEN: ${{ secrets.AXIOM_TOKEN }}
+          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+          APNS_PRIVATE_KEY: ${{ secrets.APNS_PRIVATE_KEY }}
+        working-directory: infra/relay
+        run: |
+          set -euo pipefail
+          # An unset secret reaches Alchemy as "", which can plan cleanly and deploy a broken relay.
+          missing=()
+          for name in CLOUDFLARE_API_TOKEN PLANETSCALE_API_TOKEN_ID PLANETSCALE_API_TOKEN AXIOM_TOKEN \
+            CLERK_SECRET_KEY APNS_PRIVATE_KEY; do
+            [[ -n "${!name//[[:space:]]/}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::relay-prod is missing secrets: ${missing[*]}"
+            exit 1
+          fi
+          if [[ "$CLERK_SECRET_KEY" != sk_live_* && "$CLERK_SECRET_KEY" != sk_test_* ]]; then
+            echo "::error::CLERK_SECRET_KEY is not a Clerk secret key (sk_live_/sk_test_)."
+            exit 1
+          fi
+          if [[ "$APNS_PRIVATE_KEY" != *"-----BEGIN PRIVATE KEY-----"* || "$APNS_PRIVATE_KEY" != *"-----END PRIVATE KEY-----"* ]]; then
+            echo "::error::APNS_PRIVATE_KEY must be the full .p8 contents (BEGIN/END PRIVATE KEY)."
+            exit 1
+          fi
+          # --yes also lets CI bootstrap or upgrade Alchemy's state store Worker,
+          # which `alchemy plan` refuses to do; --dry-run stops after the plan.
+          args=(deploy --stage prod --yes --no-input)
+          if [[ "$MODE" != deploy ]]; then
+            args+=(--dry-run)
+          elif [[ "$FORCE" == true ]]; then
+            args+=(--force)
+          fi
+          vp exec alchemy "${args[@]}"

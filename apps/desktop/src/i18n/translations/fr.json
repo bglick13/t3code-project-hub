@@ -39,6 +39,13 @@
     ". T3 Code réessaie en arrière-plan. Journaux : ",
     ["logDir"]
   ],
+  "ad732ab834d0a1fa": [
+    "Un fork non officiel basé sur le code source de ",
+    ["upstream"],
+    ". Non affilié à ",
+    ["company"],
+    "."
+  ],
   "4f12f349194f1c68": "Le backend WSL est toujours indisponible",
   "1f0546c43b56fda7": "T3 Code utilisera le backend Windows pour ce lancement et réessaiera WSL au prochain démarrage de l’app.",
   "1d2cdba7f33a334f": "Le backend WSL n’a pas pu démarrer",

@@ -2,6 +2,8 @@ import type { DesktopBridge, DesktopCliCommandState, DesktopUpdateState } from "
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  BOOT_ERROR_DOWNLOAD_URL,
+  BOOT_ERROR_ISSUE_URL,
   type BootErrorEnvironment,
   buildErrorReport,
   resolveTriageCommand,
@@ -41,20 +43,20 @@ describe("resolveTriageCommand", () => {
     ).resolves.toBe("& 'C:\\Users\\Jo O''Neil\\.t3\\bin\\t3.cmd' triage");
   });
 
-  it("falls back to npx without a usable desktop launcher", async () => {
+  it("falls back to t3 triage without a usable desktop launcher", async () => {
     using _warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(resolveTriageCommand(undefined)).resolves.toBe("npx t3 triage");
-    await expect(resolveTriageCommand({} as DesktopBridge)).resolves.toBe("npx t3 triage");
+    await expect(resolveTriageCommand(undefined)).resolves.toBe("t3 triage");
+    await expect(resolveTriageCommand({} as DesktopBridge)).resolves.toBe("t3 triage");
     await expect(resolveTriageCommand(desktopWith(async () => notOnPath(null)))).resolves.toBe(
-      "npx t3 triage",
+      "t3 triage",
     );
     const staleWindowsPathEntry = { ...notOnPath(null), supported: true, onPath: true };
     await expect(
       resolveTriageCommand(desktopWith(async () => staleWindowsPathEntry)),
-    ).resolves.toBe("npx t3 triage");
+    ).resolves.toBe("t3 triage");
     await expect(
       resolveTriageCommand(desktopWith(() => Promise.reject(new Error("ipc closed")))),
-    ).resolves.toBe("npx t3 triage");
+    ).resolves.toBe("t3 triage");
   });
 });
 
@@ -132,5 +134,12 @@ describe("updateActionFor", () => {
       expect(updateActionFor(state(status))).toBeNull();
     }
     expect(updateActionFor(undefined)).toBeNull();
+  });
+});
+
+describe("boot error links", () => {
+  it("points download and issue links at the B3 Project Hub repository", () => {
+    expect(BOOT_ERROR_DOWNLOAD_URL).toBe("https://github.com/bglick13/t3code-project-hub/releases");
+    expect(BOOT_ERROR_ISSUE_URL).toBe("https://github.com/bglick13/t3code-project-hub/issues/new");
   });
 });

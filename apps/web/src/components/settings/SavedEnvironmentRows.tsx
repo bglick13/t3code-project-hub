@@ -79,6 +79,7 @@ import {
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+import { ConnectRelayNotice } from "./forkNotice";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
@@ -589,12 +590,8 @@ function T3ConnectTunnelUsage({ tunnelLimit }: { readonly tunnelLimit: number | 
         used={usage.used}
         limit={usage.limit}
         action={
-          // At the cap the alert below carries the same actions.
-          !openAccountPage || showLimitAlert ? null : usage.upgrade ? (
-            <InlineButton onClick={() => openAccountPage("t3-chat")}>
-              <T>Get more tunnels</T>
-            </InlineButton>
-          ) : usage.used >= usage.limit ? (
+          // At the cap the alert below carries the same action.
+          !openAccountPage || showLimitAlert ? null : usage.used >= usage.limit ? (
             <InlineButton onClick={() => openAccountPage("t3-connect")}>
               <T>Manage tunnels</T>
             </InlineButton>
@@ -611,8 +608,6 @@ function T3ConnectTunnelUsage({ tunnelLimit }: { readonly tunnelLimit: number | 
           {meter}
           {showLimitAlert ? (
             <TunnelLimitAlert
-              upgrade={usage.upgrade}
-              onLinkT3Chat={openAccountPage ? () => openAccountPage("t3-chat") : null}
               onManageTunnels={openAccountPage ? () => openAccountPage("t3-connect") : null}
             />
           ) : null}
@@ -896,6 +891,7 @@ function ConfiguredCloudLinkRow({
           }
         />
       ) : null}
+      <ConnectRelayNotice linkedRelayUrl={cloudLinkState.data?.relayUrl} />
     </>
   );
 }
@@ -928,11 +924,13 @@ export function CloudLinkRow({
     );
   }
   return (
-    <ConfiguredCloudLinkRow
-      environmentId={environmentId}
-      canManageRelay={canManageRelay}
-      connectDeviceApproval={connectDeviceApproval}
-    />
+    <>
+      <ConfiguredCloudLinkRow
+        environmentId={environmentId}
+        canManageRelay={canManageRelay}
+        connectDeviceApproval={connectDeviceApproval}
+      />
+    </>
   );
 }
 

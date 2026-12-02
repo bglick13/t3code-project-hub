@@ -522,13 +522,27 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             }
           }
           if (statement === "COMMIT" || statement === "ROLLBACK") pendingSavepoints.length = 0;
-          return request({
+          const executed = request({
             sql: statement,
             params: params ?? [],
             cached: false,
             values: false,
             raw: false,
           });
+          // SQLite leaves the transaction open when COMMIT fails (e.g. deferred FK violation).
+          return /^\s*COMMIT\b/i.test(statement)
+            ? executed.pipe(
+                Effect.tapError(() =>
+                  request({
+                    sql: "ROLLBACK",
+                    params: [],
+                    cached: false,
+                    values: false,
+                    raw: false,
+                  }).pipe(Effect.ignore),
+                ),
+              )
+            : executed;
         });
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },
@@ -917,6 +931,17 @@ const make = Effect.fn("makeWithDatabase")(function* (
       executeUnprepared(sql, params, rowTransform) {
         const effect = prepare(sql).pipe(
           Effect.flatMap((statement) => runStatement(statement, params ?? [])),
+          Effect.tapError(() =>
+            /^\s*COMMIT\b/i.test(sql) && db.isTransaction
+              ? Effect.sync(() => {
+                  try {
+                    db.exec("ROLLBACK");
+                  } catch {
+                    // Preserve the original COMMIT error.
+                  }
+                })
+              : Effect.void,
+          ),
         );
         return rowTransform ? Effect.map(effect, rowTransform) : effect;
       },

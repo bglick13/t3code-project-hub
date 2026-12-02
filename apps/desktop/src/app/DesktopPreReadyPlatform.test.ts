@@ -253,6 +253,47 @@ describe("DesktopPreReadyPlatform", () => {
   });
 
   it.effect(
+    "uses the packaged personal overlay scheme and display name in the early Linux entry",
+    () => {
+      vi.stubEnv("VITE_DEV_SERVER_URL", "");
+      getSwitchValueMock.mockReturnValue("");
+      readFileSyncMock.mockImplementation((path: string) => {
+        if (path === "/tmp/.mount_T3/resources/app.asar/package.json") {
+          return JSON.stringify({
+            t3codePersonalOverlay: {
+              mode: "replace",
+              productName: "B3 Project Hub",
+              urlScheme: "projecthub",
+            },
+          });
+        }
+        return "{}";
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          yield* Layer.build(
+            DesktopPreReadyPlatform.layer.pipe(
+              Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
+              Layer.provide(
+                DesktopConfig.layerTest({
+                  XDG_DATA_HOME: "/xdg",
+                  APPIMAGE: "/Applications/current.AppImage",
+                }),
+              ),
+            ),
+          );
+          const entry = writeFileSyncMock.mock.calls.find(
+            ([path]) => path === "/xdg/applications/com.t3tools.T3Code.desktop",
+          )?.[1];
+          assert.include(entry, "Name=B3 Project Hub");
+          assert.include(entry, "MimeType=x-scheme-handler/projecthub;");
+        }),
+      ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
+    },
+  );
+
+  it.effect(
     "acquires a synchronous pre-ready layer before an asynchronous Clerk-shaped layer",
     () =>
       Effect.gen(function* () {

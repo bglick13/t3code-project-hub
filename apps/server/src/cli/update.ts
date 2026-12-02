@@ -2,6 +2,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
+  CLI_RELEASE_INDEX_PAGE_SIZE,
+  CLI_RELEASE_REPOSITORY,
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
   newestCliReleaseVersion,
@@ -117,6 +119,7 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* HostProcess.Environment;
   const githubToken = resolveGithubToken(explicitGithubToken, environment);
+  const seen: Array<(typeof ReleaseIndex.Type)[number]> = [];
   for (let page = 1; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
     const request = HttpClientRequest.get(cliReleaseIndexPageUrl(page)).pipe(
       HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
@@ -152,19 +155,20 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
         () => new CliUpdateError({ reason: "The t3 release index had an unexpected shape." }),
       ),
     );
-    const version = newestCliReleaseVersion(releases, channel, {
-      includeDrafts: channel === "preview" && githubToken !== undefined,
-    });
-    if (version !== undefined) return version;
-    if (releases.length === 0) break;
+    seen.push(...releases);
+    if (releases.length < CLI_RELEASE_INDEX_PAGE_SIZE) break;
   }
+  const version = newestCliReleaseVersion(seen, channel, {
+    includeDrafts: channel === "preview" && githubToken !== undefined,
+  });
+  if (version !== undefined) return version;
   if (channel === "preview") {
     const command = retryCommand ?? buildAuthenticatedUpdateCommand({ channel: "preview" });
     return yield* new CliUpdateError({
       reason:
         githubToken === undefined
           ? `No published preview release was found. If it's behind auth, run \`${command}\`.`
-          : "No preview release was found. Make sure your GitHub token has access to pingdotgg/t3code.",
+          : `No preview release was found. Make sure your GitHub token has access to ${CLI_RELEASE_REPOSITORY}.`,
     });
   }
   return yield* new CliUpdateError({ reason: `No published ${channel} release was found.` });
@@ -652,7 +656,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
       }
       return Effect.fail(
         new CliUpdateError({
-          reason: `No release archive was found for t3@${targetVersion}. Make sure the release exists and your GitHub token has access to pingdotgg/t3code.`,
+          reason: `No release archive was found for t3@${targetVersion}. Make sure the release exists and your GitHub token has access to ${CLI_RELEASE_REPOSITORY}.`,
         }),
       );
     }),

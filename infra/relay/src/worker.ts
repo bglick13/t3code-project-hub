@@ -172,6 +172,7 @@ export const layer = Api.make(
     const clerkSecretKey = yield* Config.Redacted("CLERK_SECRET_KEY");
     const clerkPublishableKey = yield* Config.String("CLERK_PUBLISHABLE_KEY");
     const clerkJwtAudience = yield* Config.String("CLERK_JWT_AUDIENCE");
+    const allowedUserIds = yield* RelayConfiguration.allowedUserIdsConfig;
     const clerkWebhookSigningSecret = Option.getOrUndefined(
       Option.filter(
         yield* Config.option(Config.Redacted("CLERK_WEBHOOK_SIGNING_SECRET")),
@@ -184,8 +185,14 @@ export const layer = Api.make(
         (value) => Redacted.value(value).trim().length > 0,
       ),
     );
-    const t3ChatBaseUrl = yield* Config.String("T3CHAT_URL").pipe(
-      Config.withDefault("https://t3.chat"),
+    const t3ChatBaseUrl = Option.getOrUndefined(
+      Option.map(
+        Option.filter(
+          yield* Config.option(Config.String("T3CHAT_URL")),
+          (value) => value.trim().length > 0,
+        ),
+        (value) => value.trim(),
+      ),
     );
 
     const cloudMintPrivateKey = yield* cloudMintKeyPair.privateKey;
@@ -265,6 +272,7 @@ export const layer = Api.make(
         clerkSecretKey,
         clerkPublishableKey,
         clerkJwtAudience,
+        ...(allowedUserIds ? { allowedUserIds } : {}),
         ...(clerkWebhookSigningSecret ? { clerkWebhookSigningSecret } : {}),
         cloudMintPrivateKey: yield* cloudMintPrivateKey,
         cloudMintPublicKey: yield* cloudMintPublicKey,
@@ -273,7 +281,7 @@ export const layer = Api.make(
         managedEndpointCleanupMode,
         legacyManagedEndpointCleanupMode,
         ...(legacyTunnelGraceMinutes === undefined ? {} : { legacyTunnelGraceMinutes }),
-        ...(t3ChatLinkSecret
+        ...(t3ChatLinkSecret && t3ChatBaseUrl
           ? { t3Chat: { baseUrl: t3ChatBaseUrl, linkSecret: t3ChatLinkSecret } }
           : {}),
       });

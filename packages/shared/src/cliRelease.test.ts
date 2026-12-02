@@ -42,4 +42,16 @@ describe("cliRelease", () => {
     expect(newestCliReleaseVersion(releases, "stable")).toBe("1.2.3");
     expect(newestCliReleaseVersion([{ tag_name: "v1.2.3" }], "preview")).toBeUndefined();
   });
+
+  it("picks the highest version when an older release was published later", () => {
+    const releases = [
+      { tag_name: "v0.1.13-hub.2" },
+      { tag_name: "v0.1.13-hub.10" },
+      { tag_name: "v0.1.13-nightly.20261130.13" },
+    ];
+    expect(newestCliReleaseVersion(releases, "stable")).toBe("0.1.13-hub.10");
+    expect(
+      newestCliReleaseVersion([{ tag_name: "v1.2.2" }, { tag_name: "v1.2.3" }], "stable"),
+    ).toBe("1.2.3");
+  });
 });

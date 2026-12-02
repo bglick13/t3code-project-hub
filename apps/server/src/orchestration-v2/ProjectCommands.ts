@@ -25,6 +25,8 @@ export interface ProjectCreateCommand {
   readonly workspaceRoot: string;
   readonly scripts?: ReadonlyArray<ProjectScript>;
   readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  /** Internal callers (bootstrap, clone recovery) require exclusive ownership of the workspace root. */
+  readonly requireUniqueWorkspace?: boolean;
 }
 
 export interface ProjectMetaUpdateCommand {
@@ -153,8 +155,10 @@ export function planProjectCommand(input: {
           `Project '${command.projectId}' already exists and cannot be created twice.`,
         );
       }
-      const conflict = requireWorkspaceAvailable(command.workspaceRoot);
-      if (conflict !== undefined) return Result.fail(conflict);
+      if (command.requireUniqueWorkspace === true) {
+        const conflict = requireWorkspaceAvailable(command.workspaceRoot);
+        if (conflict !== undefined) return Result.fail(conflict);
+      }
       return Result.succeed({
         ...base,
         type: "project.created",
@@ -194,10 +198,6 @@ export function planProjectCommand(input: {
             );
           }
         }
-      }
-      if (command.workspaceRoot !== undefined) {
-        const conflict = requireWorkspaceAvailable(command.workspaceRoot);
-        if (conflict !== undefined) return Result.fail(conflict);
       }
       return Result.succeed({
         ...base,

@@ -39,6 +39,7 @@ import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
+import { isUpdateFeedEmpty, ReleaseFeedProvider } from "./ReleaseFeedProvider.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
@@ -60,6 +61,7 @@ import {
   resolveNotAppliedInstallVersion,
 } from "./updateMachine.ts";
 
+const UPSTREAM_UPDATE_REPOSITORY = "pingdotgg/t3code";
 const CHANNEL_CHANGE_RETRY_DELAY = Duration.seconds(1);
 const CHANNEL_CHANGE_RETRIES = 30;
 const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
@@ -352,11 +354,15 @@ function getAutoUpdateDisabledReason(args: {
   platform: NodeJS.Platform;
   appImage?: string | undefined;
   isDebPackage: boolean;
+  disabledByBuild?: boolean;
   disabledByEnv: boolean;
   hasUpdateFeedConfig: boolean;
 }): string | null {
   if (args.policy.mode === "off") {
     return args.policy.message ?? "Updates are turned off on this machine.";
+  }
+  if (args.disabledByBuild) {
+    return "Automatic updates are disabled for this personal build.";
   }
   if (!args.hasUpdateFeedConfig) {
     return "Automatic updates are not available because no update feed is configured.";
@@ -413,13 +419,29 @@ export const make = Effect.gen(function* () {
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
   const releaseFloorRef = yield* Ref.make(Option.none<string>());
+  // A fork's own GitHub releases are versioned apart from the npm package whose release a track
+  // switch checks (a `-hub.N` Stable sorts below that release), so any release on the track is
+  // past such a floor.
+  const ownReleases = Ref.get(appUpdateYmlConfigRef).pipe(
+    Effect.map(
+      (appUpdateYml) =>
+        !mockUpdates &&
+        policy.feedUrl === undefined &&
+        Option.exists(
+          appUpdateYml,
+          ({ provider, owner, repo }) =>
+            provider === "github" &&
+            `${owner}/${repo}`.toLowerCase() !== UPSTREAM_UPDATE_REPOSITORY,
+        ),
+    ),
+  );
   const offerable = (version: string, state: DesktopUpdateState) =>
-    Ref.get(releaseFloorRef).pipe(
+    Effect.all([Ref.get(releaseFloorRef), ownReleases]).pipe(
       Effect.map(
-        (floor) =>
+        ([floor, own]) =>
           desktopUpdateChannelOf(version) === state.channel &&
           (Option.isSome(floor)
-            ? compareSemverVersions(version, floor.value) >= 0
+            ? own || compareSemverVersions(version, floor.value) >= 0
             : desktopUpdateChannelOf(environment.appVersion) === state.channel),
       ),
     );
@@ -494,6 +516,7 @@ export const make = Effect.gen(function* () {
         platform: environment.platform,
         appImage: Option.getOrUndefined(config.appImagePath),
         isDebPackage,
+        disabledByBuild: environment.disableAutoUpdateByBuild,
         disabledByEnv: config.disableAutoUpdate,
         hasUpdateFeedConfig: hasFeedConfig,
       }),
@@ -637,6 +660,14 @@ export const make = Effect.gen(function* () {
             "desktop.updates.handleCheckForUpdatesFailure",
           )(function* (error) {
             const failedAt = yield* currentIsoTimestamp;
+            if (isUpdateFeedEmpty(error.cause)) {
+              yield* setState(yield* noOfferState(yield* Ref.get(updateStateRef), failedAt));
+              yield* logUpdaterWarning("the update feed has nothing published for this build", {
+                cause: describeUpdateErrorCause(error.cause),
+                channel: error.channel,
+              });
+              return true;
+            }
             yield* updateState((current) =>
               reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
             );
@@ -835,9 +866,10 @@ export const make = Effect.gen(function* () {
   );
 
   const baseUpdateState = (channel: DesktopUpdateChannel, disabledReason: Option.Option<string>) =>
-    Ref.get(notAppliedVersionRef).pipe(
-      Effect.map((notAppliedVersion) => ({
+    Effect.all([Ref.get(notAppliedVersionRef), ownReleases]).pipe(
+      Effect.map(([notAppliedVersion, own]) => ({
         ...createBaseUpdateState(channel, disabledReason, environment),
+        ...(own ? { ownReleases: true as const } : {}),
         // Callers fall back to the channel's reason only when nothing else turns updates off.
         ...(Option.isSome(disabledReason) &&
         disabledReason.value === Option.getOrUndefined(channelBlockedReason(channel))
@@ -1194,6 +1226,14 @@ export const make = Effect.gen(function* () {
     cause: unknown,
   ) {
     const activeAction = yield* activeUpdateAction;
+    // The rejected check reports this itself, as a warning.
+    if (
+      Option.isSome(activeAction) &&
+      (activeAction.value === "check" || activeAction.value === "channel") &&
+      isUpdateFeedEmpty(cause)
+    ) {
+      return;
+    }
     const error = new DesktopUpdaterReportedError({
       operation: Option.match(activeAction, {
         onNone: () => "background" as const,
@@ -1341,16 +1381,27 @@ export const make = Effect.gen(function* () {
         });
       }
 
-      if (mockUpdates) {
+      if (!environment.disableAutoUpdateByBuild && mockUpdates) {
         yield* electronUpdater.setFeedURL({
           provider: "generic",
           url: `http://localhost:${config.mockUpdateServerPort}`,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
-      } else if (policy.feedUrl !== undefined) {
+      } else if (!environment.disableAutoUpdateByBuild && policy.feedUrl !== undefined) {
         // The administrator's mirror replaces the GitHub feed baked into app-update.yml.
         yield* electronUpdater.setFeedURL({
           provider: "generic",
           url: policy.feedUrl,
+        } as ElectronUpdater.ElectronUpdaterFeedUrl);
+      } else if (
+        !environment.disableAutoUpdateByBuild &&
+        Option.isSome(appUpdateYmlConfig) &&
+        appUpdateYmlConfig.value.provider === "github"
+      ) {
+        // The same GitHub feed, but a feed with nothing published for this build is no error.
+        yield* electronUpdater.setFeedURL({
+          ...appUpdateYmlConfig.value,
+          provider: "custom",
+          updateProvider: ReleaseFeedProvider,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
       }
 

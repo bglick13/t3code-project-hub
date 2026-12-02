@@ -25,6 +25,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -166,6 +167,7 @@ const layerFor = (state: State, options: Options) => {
     CheckpointRollbackService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          StateOwnership.layerOwned,
           layerCheckpoints,
           layerEventSink,
           layerWorkflow,

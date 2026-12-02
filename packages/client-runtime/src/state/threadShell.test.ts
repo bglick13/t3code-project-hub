@@ -707,6 +707,59 @@ describe("v2 thread shell lists", () => {
     }
   });
 
+  it("keeps threadTitlesForProjectRefsAtom stable across streaming updates and updates only on title changes", () => {
+    const harness = makeHarness();
+    const runId = RunId.make("streaming-titles-run");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      title: "Fix markdown worker",
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      itemCount: 1,
+      visibleItemCount: 1,
+    };
+    const setThreads = (threads: ReadonlyArray<OrchestrationV2ThreadShell>, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads,
+      });
+
+    setThreads([running], 1);
+    const titlesAtom = harness.threads.threadTitlesForProjectRefsAtom([
+      { environmentId, projectId: v2ThreadShell.projectId },
+    ]);
+    const dispose = harness.registry.mount(titlesAtom);
+    try {
+      const initial = harness.registry.get(titlesAtom);
+      expect(initial.get(running.id)).toBe("Fix markdown worker");
+
+      // Streaming ticks that change timestamps/item counts without changing titles must preserve reference identity.
+      setThreads(
+        [
+          {
+            ...running,
+            updatedAt: DateTime.add(v2Now, { seconds: 5 }),
+            itemCount: 12,
+            visibleItemCount: 9,
+          },
+        ],
+        2,
+      );
+      expect(harness.registry.get(titlesAtom)).toBe(initial);
+
+      // A title change emits a new map with the updated title.
+      setThreads([{ ...running, title: "Renamed worker" }], 3);
+      const renamed = harness.registry.get(titlesAtom);
+      expect(renamed).not.toBe(initial);
+      expect(renamed.get(running.id)).toBe("Renamed worker");
+    } finally {
+      dispose();
+      harness.registry.dispose();
+    }
+  });
+
   it("keeps the quiet shell through streaming ticks and follows every change once the run stops", () => {
     const harness = makeHarness();
     const runId = RunId.make("streaming-run");

@@ -21,6 +21,7 @@ const LEGACY_PERSISTED_STATE_KEYS = [
 export interface PersistedUiState {
   projectExpandedById?: Record<string, boolean>;
   projectOrder?: string[];
+  hubOrder?: string[];
   threadLastVisitedAtById?: Record<string, string>;
   collapsedProjectCwds?: string[];
   expandedProjectCwds?: string[];
@@ -34,6 +35,8 @@ export interface PersistedUiState {
 export interface UiProjectState {
   projectExpandedById: Record<string, boolean>;
   projectOrder: string[];
+  /** Sidebar Hub rows by `${environmentId}:${projectId}`; per device like `projectOrder`. */
+  hubOrder: string[];
   sidebarProjectScopeKeys: string[];
 }
 
@@ -55,6 +58,7 @@ export interface UiState
 const initialState: UiState = {
   projectExpandedById: {},
   projectOrder: [],
+  hubOrder: [],
   sidebarProjectScopeKeys: [],
   threadLastVisitedAtById: {},
   defaultAdvertisedEndpointKey: null,
@@ -139,6 +143,7 @@ export function parsePersistedState(parsed: PersistedUiState): UiState {
   return {
     projectExpandedById,
     projectOrder,
+    hubOrder: sanitizeStringArray(parsed.hubOrder),
     threadLastVisitedAtById: sanitizeTimestampRecord(parsed.threadLastVisitedAtById),
     defaultAdvertisedEndpointKey: sanitizeOptionalKey(parsed.defaultAdvertisedEndpointKey),
     sidebarProjectScopeKeys: sanitizeStringArray(
@@ -182,6 +187,7 @@ export function persistState(state: UiState): void {
       JSON.stringify({
         projectExpandedById: state.projectExpandedById,
         projectOrder: state.projectOrder,
+        hubOrder: state.hubOrder,
         threadLastVisitedAtById: state.threadLastVisitedAtById,
         defaultAdvertisedEndpointKey: state.defaultAdvertisedEndpointKey,
         sidebarProjectScopeKeys: state.sidebarProjectScopeKeys,
@@ -316,48 +322,65 @@ export function setProjectExpanded(
   };
 }
 
-export function reorderProjects(
-  state: UiState,
-  currentProjectOrder: readonly string[],
-  draggedProjectIds: readonly string[],
-  targetProjectIds: readonly string[],
-): UiState {
-  if (draggedProjectIds.length === 0) {
-    return state;
+function moveIdsToTarget(
+  currentOrder: readonly string[],
+  draggedIds: readonly string[],
+  targetIds: readonly string[],
+): string[] | null {
+  if (draggedIds.length === 0) {
+    return null;
   }
-  const draggedSet = new Set(draggedProjectIds);
-  const targetSet = new Set(targetProjectIds);
-  if (draggedProjectIds.every((id) => targetSet.has(id))) {
-    return state;
+  const draggedSet = new Set(draggedIds);
+  const targetSet = new Set(targetIds);
+  if (draggedIds.every((id) => targetSet.has(id))) {
+    return null;
   }
 
-  const originalTargetIndex = currentProjectOrder.findIndex((id) => targetSet.has(id));
+  const originalTargetIndex = currentOrder.findIndex((id) => targetSet.has(id));
   if (originalTargetIndex < 0) {
-    return state;
+    return null;
   }
 
-  const projectOrder = [...currentProjectOrder];
+  const order = [...currentOrder];
 
   const removed: string[] = [];
   let draggedBeforeTarget = 0;
-  for (let i = projectOrder.length - 1; i >= 0; i--) {
-    if (draggedSet.has(projectOrder[i]!)) {
-      removed.unshift(projectOrder.splice(i, 1)[0]!);
+  for (let i = order.length - 1; i >= 0; i--) {
+    if (draggedSet.has(order[i]!)) {
+      removed.unshift(order.splice(i, 1)[0]!);
       if (i < originalTargetIndex) {
         draggedBeforeTarget++;
       }
     }
   }
   if (removed.length === 0) {
-    return state;
+    return null;
   }
 
   const insertIndex = originalTargetIndex - Math.max(0, draggedBeforeTarget - 1);
-  projectOrder.splice(insertIndex, 0, ...removed);
-  return {
-    ...state,
-    projectOrder,
-  };
+  order.splice(insertIndex, 0, ...removed);
+  return order;
+}
+
+export function reorderProjects(
+  state: UiState,
+  currentProjectOrder: readonly string[],
+  draggedProjectIds: readonly string[],
+  targetProjectIds: readonly string[],
+): UiState {
+  const projectOrder = moveIdsToTarget(currentProjectOrder, draggedProjectIds, targetProjectIds);
+  return projectOrder ? { ...state, projectOrder } : state;
+}
+
+/** `currentHubOrder` is every displayed Hub key, so the saved order drops Hubs that are gone. */
+function reorderHubs(
+  state: UiState,
+  currentHubOrder: readonly string[],
+  draggedHubKey: string,
+  targetHubKey: string,
+): UiState {
+  const hubOrder = moveIdsToTarget(currentHubOrder, [draggedHubKey], [targetHubKey]);
+  return hubOrder ? { ...state, hubOrder } : state;
 }
 
 interface UiStateStore extends UiState {
@@ -371,6 +394,11 @@ interface UiStateStore extends UiState {
     currentProjectOrder: readonly string[],
     draggedProjectIds: readonly string[],
     targetProjectIds: readonly string[],
+  ) => void;
+  reorderHubs: (
+    currentHubOrder: readonly string[],
+    draggedHubKey: string,
+    targetHubKey: string,
   ) => void;
 }
 
@@ -391,6 +419,8 @@ export const useUiStateStore = create<UiStateStore>((set) => ({
     set((state) =>
       reorderProjects(state, currentProjectOrder, draggedProjectIds, targetProjectIds),
     ),
+  reorderHubs: (currentHubOrder, draggedHubKey, targetHubKey) =>
+    set((state) => reorderHubs(state, currentHubOrder, draggedHubKey, targetHubKey)),
 }));
 
 useUiStateStore.subscribe((state) => debouncedPersistState.maybeExecute(state));

@@ -310,6 +310,31 @@ export function makeManagedSettings(
     (setting.locked ? locks : defaults).push({ path, segments, value: setting.value });
   }
 
+  // Clients and the server gate read the mode, and shipped ones read the switch, so a lock on
+  // either locks both: a switch locked off is mode off, and a mode lock sets the matching switch.
+  const liveDataModeLock = locks.find((entry) => entry.path === "artifactLiveData");
+  const liveDataSwitchLock = locks.find((entry) => entry.path === "artifactLiveDataEnabled");
+  if (liveDataModeLock !== undefined && liveDataSwitchLock !== undefined) {
+    if ((liveDataModeLock.value === "on") !== (liveDataSwitchLock.value === true)) {
+      return {
+        _tag: "Invalid",
+        reason: `"artifactLiveDataEnabled" must be true exactly when "artifactLiveData" is "on"`,
+      };
+    }
+  } else if (liveDataSwitchLock !== undefined) {
+    locks.push({
+      path: "artifactLiveData",
+      segments: ["artifactLiveData"],
+      value: liveDataSwitchLock.value === true ? "on" : "off",
+    });
+  } else if (liveDataModeLock !== undefined) {
+    locks.push({
+      path: "artifactLiveDataEnabled",
+      segments: ["artifactLiveDataEnabled"],
+      value: liveDataModeLock.value === "on",
+    });
+  }
+
   for (const lock of locks) {
     const unheld = OVERRIDDEN_BY.find(
       ([overridden, by]) =>

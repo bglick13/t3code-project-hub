@@ -1,18 +1,22 @@
 import type {
   EnvironmentId,
+  ProjectHubSummary,
+  ProjectId,
   ScopedProjectRef,
   SidebarProjectGroupingMode,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
   buildProjectGroups,
-  derivePhysicalProjectKey,
   isPickableProjectMember,
+  resolvePhysicalProjectKey,
   resolveScratchProjectScopeKey,
   selectGroupDefaultProject,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { msg, type Msg } from "gt-react";
 
+import { orderItemsByPreferredIds } from "./components/Sidebar.logic";
 import { m, type MessageResolver } from "./i18n/messages";
 import type { Project } from "./types";
 
@@ -89,7 +93,7 @@ export function getSidebarProjectSettingsKey(
     group;
   return (
     buildPhysicalToLogicalProjectKeyMap({ projects, settings, primaryEnvironmentId: null }).get(
-      derivePhysicalProjectKey(project),
+      resolvePhysicalProjectKey(project, projects),
     ) ?? group.projectKey
   );
 }
@@ -255,4 +259,174 @@ export function buildSidebarProjectPickerEntries(input: {
   const preferred = entries.find((entry) => entry.isPreferred);
   if (!preferred) return entries;
   return [preferred, ...entries.filter((entry) => entry !== preferred)];
+}
+
+export interface ProjectHubEnvironmentOption {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly environmentLabel: string;
+  readonly hubEnabled: boolean;
+}
+
+export function resolveSidebarProjectHubTarget(input: {
+  readonly group: SidebarProjectSnapshot;
+  readonly preferredProjectRef: ScopedProjectRef | null;
+  readonly hasProjectHubCapability: (environmentId: EnvironmentId) => boolean;
+  readonly hasEnabledProjectHub?: (projectRef: ScopedProjectRef) => boolean;
+}): ScopedProjectRef | null {
+  const hubMembers = input.group.memberProjects.filter(
+    (member) =>
+      isPickableProjectMember(member) && input.hasProjectHubCapability(member.environmentId),
+  );
+  if (hubMembers.length === 0) return null;
+  const enabledHubMembers = input.hasEnabledProjectHub
+    ? hubMembers.filter((member) =>
+        input.hasEnabledProjectHub!({
+          environmentId: member.environmentId,
+          projectId: member.id,
+        }),
+      )
+    : [];
+  const candidateMembers = enabledHubMembers.length > 0 ? enabledHubMembers : hubMembers;
+  const candidateEnvironmentIds = new Set(candidateMembers.map((member) => member.environmentId));
+  const candidateMemberRefs = input.group.memberProjectRefs.filter((ref) =>
+    candidateEnvironmentIds.has(ref.environmentId),
+  );
+  const defaultHubMember =
+    candidateMembers.find(
+      (member) =>
+        member.environmentId === input.group.environmentId && member.id === input.group.id,
+    ) ?? selectGroupDefaultProject(candidateMembers)!;
+  const [entry] = buildSidebarProjectPickerEntries({
+    groups: [
+      {
+        ...input.group,
+        environmentId: defaultHubMember.environmentId,
+        id: defaultHubMember.id,
+        memberProjects: candidateMembers,
+        memberProjectRefs: candidateMemberRefs,
+      },
+    ],
+    preferredProjectRef: input.preferredProjectRef,
+  });
+  const target = entry?.targetProject ?? defaultHubMember;
+  return { environmentId: target.environmentId, projectId: target.id };
+}
+
+export function resolveProjectHubEnvironmentOptions(input: {
+  readonly group: SidebarProjectSnapshot | null;
+  readonly currentEnvironmentId: EnvironmentId;
+  readonly currentProjectId: ProjectId;
+  readonly hasProjectHubCapability: (environmentId: EnvironmentId) => boolean;
+  readonly hasEnabledProjectHub: (projectRef: ScopedProjectRef) => boolean;
+  readonly resolveEnvironmentLabel: (environmentId: EnvironmentId) => string | null;
+}): ReadonlyArray<ProjectHubEnvironmentOption> {
+  if (input.group === null) return [];
+  const membersByEnvironment = new Map<EnvironmentId, SidebarProjectGroupMember[]>();
+  for (const member of input.group.memberProjects) {
+    const isCurrent =
+      member.environmentId === input.currentEnvironmentId && member.id === input.currentProjectId;
+    if (!isCurrent && !isPickableProjectMember(member)) continue;
+    if (!isCurrent && !input.hasProjectHubCapability(member.environmentId)) continue;
+    const list = membersByEnvironment.get(member.environmentId);
+    if (list) list.push(member);
+    else membersByEnvironment.set(member.environmentId, [member]);
+  }
+  if (membersByEnvironment.size <= 1) return [];
+
+  const options: ProjectHubEnvironmentOption[] = [];
+  for (const [envId, members] of membersByEnvironment) {
+    const chosen =
+      (envId === input.currentEnvironmentId
+        ? members.find((member) => member.id === input.currentProjectId)
+        : undefined) ??
+      selectGroupDefaultProject(
+        members.filter((member) =>
+          input.hasEnabledProjectHub({
+            environmentId: member.environmentId,
+            projectId: member.id,
+          }),
+        ),
+      ) ??
+      selectGroupDefaultProject(members) ??
+      members[0]!;
+    options.push({
+      environmentId: chosen.environmentId,
+      projectId: chosen.id,
+      environmentLabel:
+        chosen.environmentLabel ?? input.resolveEnvironmentLabel(chosen.environmentId) ?? envId,
+      hubEnabled: input.hasEnabledProjectHub({
+        environmentId: chosen.environmentId,
+        projectId: chosen.id,
+      }),
+    });
+  }
+  return options;
+}
+
+export interface SidebarHubEntry {
+  readonly key: string;
+  readonly projectRef: ScopedProjectRef;
+  readonly member: SidebarProjectGroupMember;
+  readonly group: SidebarProjectSnapshot;
+  /** Set only when another Hub row shares the name. */
+  readonly environmentLabel: string | null;
+  readonly unreadCount: number;
+  readonly urgentCount: number;
+  readonly coordinatorThreadId: ThreadId | null;
+}
+
+/**
+ * One row per enabled Hub in the user's saved order. Hubs not in it follow by name; unread never
+ * moves a row, so rows stay put as they are read.
+ */
+export function buildSidebarHubEntries(input: {
+  readonly groups: ReadonlyArray<SidebarProjectSnapshot>;
+  readonly order: readonly string[];
+  readonly getSummary: (projectRef: ScopedProjectRef) => ProjectHubSummary | undefined;
+  readonly resolveEnvironmentLabel: (environmentId: EnvironmentId) => string | null;
+}): SidebarHubEntry[] {
+  const rows: Array<Omit<SidebarHubEntry, "environmentLabel"> & { memberLabel: string }> = [];
+  const seen = new Set<string>();
+  for (const group of input.groups) {
+    for (const member of group.memberProjects) {
+      const projectRef = { environmentId: member.environmentId, projectId: member.id };
+      const key = `${member.environmentId}:${member.id}`;
+      const summary = input.getSummary(projectRef);
+      if (summary?.enabled !== true || seen.has(key)) continue;
+      seen.add(key);
+      rows.push({
+        key,
+        projectRef,
+        member,
+        group,
+        memberLabel:
+          member.environmentLabel ??
+          input.resolveEnvironmentLabel(member.environmentId) ??
+          member.environmentId,
+        unreadCount: summary.unreadOutboxCount,
+        urgentCount: summary.urgentUnreadCount,
+        coordinatorThreadId: summary.coordinatorThreadId,
+      });
+    }
+  }
+  const nameCounts = new Map<string, number>();
+  for (const row of rows) {
+    nameCounts.set(row.group.displayName, (nameCounts.get(row.group.displayName) ?? 0) + 1);
+  }
+  const byName = rows
+    .map(({ memberLabel, ...row }) => ({
+      ...row,
+      environmentLabel: (nameCounts.get(row.group.displayName) ?? 0) > 1 ? memberLabel : null,
+    }))
+    .toSorted(
+      (a, b) =>
+        a.group.displayName.localeCompare(b.group.displayName) ||
+        (a.environmentLabel ?? "").localeCompare(b.environmentLabel ?? ""),
+    );
+  return orderItemsByPreferredIds({
+    items: byName,
+    preferredIds: input.order,
+    getId: (entry) => entry.key,
+  });
 }

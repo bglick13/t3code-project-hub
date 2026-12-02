@@ -1278,6 +1278,7 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     OrchestrationV2ThreadShell,
     | "projectId"
     | "creationSource"
+    | "createdAt"
     | "latestRunCompletedAt"
     | "archivedAt"
     | "snoozedUntil"
@@ -9993,6 +9994,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               id: state.thread.id,
               projectId: state.thread.projectId,
               creationSource: state.thread.creationSource,
+              createdAt: state.thread.createdAt,
               archivedAt: state.thread.archivedAt,
               snoozedUntil: state.thread.snoozedUntil ?? null,
               snoozedAt: state.thread.snoozedAt ?? null,

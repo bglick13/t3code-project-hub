@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Get Started — B3 Project Hub</title>
+    <meta
+      name="description"
+      content="Set up B3 Project Hub: install the desktop app, turn on remote access, add a devbox and phone, connect Claude.ai over MCP, and enable Project Hub."
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fafaf9;
+        --surface: #f5f5f4;
+        --fg: #1c1917;
+        --muted: #57534e;
+        --accent: #0f766e;
+        --accent-fg: #ffffff;
+        --accent-soft: #f0fdfa;
+        --accent-border: #99f6e4;
+        --warn-bg: #fffbeb;
+        --warn-border: #fde68a;
+        --warn-fg: #92400e;
+        --line: #e7e5e4;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0c0a09;
+          --surface: #1c1917;
+          --fg: #f5f5f4;
+          --muted: #a8a29e;
+          --accent: #2dd4bf;
+          --accent-fg: #042f2e;
+          --accent-soft: #042f2e;
+          --accent-border: #115e59;
+          --warn-bg: #1c1608;
+          --warn-border: #78350f;
+          --warn-fg: #fcd34d;
+          --line: #292524;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          16px/1.65 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+      }
+      .skip-link {
+        position: absolute;
+        left: -9999px;
+      }
+      .skip-link:focus {
+        left: 1rem;
+        top: 1rem;
+        z-index: 10;
+        padding: 0.45rem 0.75rem;
+        border-radius: 0.4rem;
+        background: var(--accent);
+        color: var(--accent-fg);
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .page {
+        max-width: 46rem;
+        margin: 0 auto;
+        padding: 1.5rem 1.25rem 4rem;
+      }
+      header.topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding-bottom: 1.25rem;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 2.5rem;
+        font-size: 0.925rem;
+      }
+      .brand-link {
+        color: var(--fg);
+        text-decoration: none;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+      .topbar-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+      }
+      .topbar-links a {
+        color: var(--muted);
+        text-decoration: none;
+        font-weight: 500;
+      }
+      .topbar-links a:hover,
+      .brand-link:hover {
+        color: var(--accent);
+      }
+      a {
+        color: var(--accent);
+        text-underline-offset: 0.18em;
+      }
+      a:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        border-radius: 0.25rem;
+      }
+      h1 {
+        margin: 0;
+        font-size: 2.25rem;
+        line-height: 1.18;
+        letter-spacing: -0.025em;
+      }
+      .notice {
+        margin: 0.55rem 0 1.25rem;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+      .lead {
+        margin: 0 0 1.75rem;
+        font-size: 1.05rem;
+      }
+      .toc {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin: 0 0 2.75rem;
+        padding: 0;
+        list-style: none;
+      }
+      .toc a {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.35rem 0.7rem;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: var(--surface);
+        color: var(--fg);
+        text-decoration: none;
+        font-size: 0.875rem;
+        font-weight: 500;
+      }
+      .toc a:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .toc-num {
+        color: var(--muted);
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+      }
+      ol.steps {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2.25rem;
+      }
+      .step {
+        padding-top: 2rem;
+        border-top: 1px solid var(--line);
+        scroll-margin-top: 1.25rem;
+      }
+      .step:first-child {
+        padding-top: 0;
+        border-top: none;
+      }
+      .step-header {
+        display: flex;
+        align-items: baseline;
+        gap: 0.75rem;
+        margin-bottom: 0.85rem;
+      }
+      .step-badge {
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.85rem;
+        height: 1.85rem;
+        border-radius: 999px;
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        color: var(--accent);
+        font-size: 0.9rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+      }
+      h2 {
+        margin: 0;
+        font-size: 1.35rem;
+        line-height: 1.28;
+        letter-spacing: -0.015em;
+      }
+      h3 {
+        margin: 1.25rem 0 0.4rem;
+        font-size: 1rem;
+        line-height: 1.35;
+      }
+      p {
+        margin: 0 0 0.9rem;
+      }
+      p:last-child {
+        margin-bottom: 0;
+      }
+      ul.bullets {
+        margin: 0.5rem 0 1rem;
+        padding-left: 1.25rem;
+      }
+      ul.bullets li {
+        margin-bottom: 0.45rem;
+      }
+      ul.bullets li:last-child {
+        margin-bottom: 0;
+      }
+      .cta-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+        margin: 1rem 0 1.15rem;
+      }
+      .btn {
+        display: inline-block;
+        padding: 0.55rem 1.05rem;
+        border: 1px solid var(--line);
+        border-radius: 0.5rem;
+        color: var(--fg);
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 0.95rem;
+      }
+      .btn:hover {
+        border-color: var(--accent);
+      }
+      .btn.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-fg);
+      }
+      .btn.primary:hover {
+        opacity: 0.92;
+      }
+      .callout {
+        margin: 1rem 0;
+        padding: 0.9rem 1rem;
+        border-radius: 0.6rem;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        font-size: 0.94rem;
+      }
+      .callout.warn {
+        background: var(--warn-bg);
+        border-color: var(--warn-border);
+      }
+      .callout.warn strong:first-child {
+        color: var(--warn-fg);
+      }
+      .callout code {
+        background: var(--bg);
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875em;
+        padding: 0.12rem 0.36rem;
+        border-radius: 0.3rem;
+        background: var(--surface);
+        border: 1px solid var(--line);
+      }
+      pre {
+        margin: 0.65rem 0 0;
+        padding: 0.7rem 0.85rem;
+        border-radius: 0.45rem;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        overflow-x: auto;
+      }
+      pre code {
+        padding: 0;
+        border: none;
+        background: none;
+        font-size: 0.85rem;
+      }
+      .hub-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.75rem;
+        margin: 1rem 0 0.5rem;
+      }
+      .hub-card {
+        padding: 0.85rem 0.95rem;
+        border-radius: 0.6rem;
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+      .hub-card h3 {
+        margin: 0 0 0.25rem;
+        font-size: 0.95rem;
+      }
+      .hub-card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.9rem;
+        line-height: 1.5;
+      }
+      footer {
+        margin-top: 3.25rem;
+        border-top: 1px solid var(--line);
+        padding-top: 1.25rem;
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+      footer p {
+        margin-bottom: 0.5rem;
+      }
+      @media (max-width: 600px) {
+        .page {
+          padding: 1.1rem 1rem 3rem;
+        }
+        h1 {
+          font-size: 1.85rem;
+        }
+        h2 {
+          font-size: 1.2rem;
+        }
+        .hub-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#steps">Skip to setup steps</a>
+    <div class="page">
+      <header class="topbar">
+        <a class="brand-link" href="/">← B3 Project Hub</a>
+        <nav class="topbar-links" aria-label="Quick links">
+          <a href="https://app.b3hub.dev">Open web app</a>
+          <a href="https://github.com/bglick13/t3code-project-hub/releases">Releases</a>
+          <a href="https://github.com/bglick13/t3code-project-hub">GitHub</a>
+        </nav>
+      </header>
+
+      <main id="steps">
+        <h1>Get started with B3 Project Hub</h1>
+        <p class="notice">
+          An unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.
+        </p>
+        <p class="lead">
+          Six quick steps to install the desktop app, connect your machines and phone, link
+          Claude.ai over MCP, and start your first Project Hub.
+        </p>
+
+        <nav aria-label="Setup steps">
+          <ul class="toc">
+            <li>
+              <a href="#download"><span class="toc-num">1</span> Desktop app</a>
+            </li>
+            <li>
+              <a href="#sign-in"><span class="toc-num">2</span> B3 sign-in &amp; relay</a>
+            </li>
+            <li>
+              <a href="#remote-and-phone"><span class="toc-num">3</span> Devbox &amp; phone</a>
+            </li>
+            <li>
+              <a href="#connect-claude"><span class="toc-num">4</span> Claude.ai &amp; MCP</a>
+            </li>
+            <li>
+              <a href="#project-hub"><span class="toc-num">5</span> Project Hub</a>
+            </li>
+            <li>
+              <a href="#help"><span class="toc-num">6</span> Get help</a>
+            </li>
+          </ul>
+        </nav>
+
+        <ol class="steps">
+          <li class="step" id="download">
+            <div class="step-header">
+              <span class="step-badge" aria-hidden="true">1</span>
+              <h2>Download the desktop app</h2>
+            </div>
+            <p>
+              Current GitHub Releases ship the desktop app for
+              <strong>Apple Silicon macOS (<code>.dmg</code>)</strong> and
+              <strong>Linux <code>x64</code>/<code>arm64</code> CLI/server archives</strong> for
+              remote devboxes (current Hub builds are published as prereleases). Open the newest
+              release at the top of the Releases list, download the Apple Silicon macOS
+              <code>.dmg</code>, and drag <strong>B3 Project Hub</strong> into
+              <code>Applications</code>. On Windows, Intel Macs, or Linux desktops, use the web app
+              at <a href="https://app.b3hub.dev">app.b3hub.dev</a> instead.
+            </p>
+            <p>
+              Make sure you have at least one coding agent CLI installed and signed in on your
+              machine (such as Claude Code or Codex)—you can check or finish setup anytime in
+              <strong>Settings → Providers</strong>.
+            </p>
+            <div class="cta-row">
+              <a class="btn primary" href="https://github.com/bglick13/t3code-project-hub/releases"
+                >Open GitHub Releases</a
+              >
+            </div>
+            <div class="callout warn">
+              <strong>If macOS shows a Gatekeeper warning:</strong> Move
+              <strong>B3 Project Hub</strong> into <code>Applications</code> first. If macOS says it
+              cannot verify the developer, open
+              <strong>System Settings → Privacy &amp; Security</strong>, scroll to the Security
+              section, and click <strong>Open Anyway</strong> (on older macOS versions,
+              Control-click the app in Applications and choose <strong>Open</strong>). If macOS
+              still blocks an unsigned build without showing Open Anyway, clear the download
+              quarantine flag once in Terminal and launch it again:
+              <pre><code>xattr -cr "/Applications/B3 Project Hub.app"</code></pre>
+            </div>
+            <p>
+              <strong>Staying up to date:</strong> Once installed, you don't need to download
+              releases by hand again. Click the in-app <strong>Update</strong> button at the bottom
+              of the sidebar whenever a new version is ready to update B3 Project Hub, connected
+              servers, and providers in one step.
+            </p>
+          </li>
+
+          <li class="step" id="sign-in">
+            <div class="step-header">
+              <span class="step-badge" aria-hidden="true">2</span>
+              <h2>Sign in with B3 &amp; turn on remote access</h2>
+            </div>
+            <p>
+              In the desktop app, open <strong>Settings → Sharing &amp; access</strong>, sign in
+              with your B3 account at <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>,
+              and turn on <strong>T3 Connect</strong>. This links your machine through the B3 Relay
+              (<code>relay.b3hub.dev</code>) so the web app, your phone, and MCP clients can reach
+              it securely without router port-forwarding.
+            </p>
+            <div class="callout warn">
+              <strong>Early dogfooding note:</strong> Relay access requires a one-time approval from
+              Ben after you sign up. Create your account at
+              <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>, ping Ben with the email
+              you used, and once approved toggle <strong>T3 Connect</strong> on.
+            </div>
+            <p>
+              Your code and agent sessions stay on your own machines. To keep agents reachable while
+              your laptop is asleep, add an always-on remote machine in the next step.
+            </p>
+          </li>
+
+          <li class="step" id="remote-and-phone">
+            <div class="step-header">
+              <span class="step-badge" aria-hidden="true">3</span>
+              <h2>Add a remote machine &amp; connect your phone</h2>
+            </div>
+            <h3>Remote Linux devbox over SSH</h3>
+            <p>
+              Open <strong>Settings → Environments → Add environment → SSH</strong> and enter your
+              Linux <code>x64</code>/<code>arm64</code> devbox host or SSH alias (for example
+              <code>you@devbox</code>). B3 Project Hub installs its Linux CLI/server runtime on the
+              remote devbox, starts or reuses the server, and connects over a local SSH forward.
+              Install and sign in to your coding agent CLIs on that devbox as well so threads can
+              run there.
+            </p>
+            <div class="callout">
+              <strong>Enable T3 Connect on the remote devbox itself:</strong> An SSH-only connection
+              uses a local desktop forward, so the devbox won't appear on your phone or offer
+              <strong>Copy MCP URL</strong> for Claude.ai until T3 Connect is enabled for that
+              remote machine too. After connecting over SSH, open
+              <strong>Settings → Sharing &amp; access</strong>, choose your remote devbox in
+              <strong>Showing access for</strong>, and turn on <strong>T3 Connect</strong> (if you
+              installed the Linux CLI archive directly on the devbox, you can also run
+              <code>t3 connect</code> there).
+            </div>
+            <h3>Phone access (iPhone or mobile browser)</h3>
+            <ul class="bullets">
+              <li>
+                <strong>iPhone via TestFlight:</strong> B3 Project Hub for iOS is in an invite-only
+                TestFlight beta—ask Ben for a TestFlight invite until the public link is posted.
+                Once installed, sign in with your B3 account to see every machine with
+                <strong>T3 Connect</strong> turned on.
+              </li>
+              <li>
+                <strong>Mobile browser (iOS or Android):</strong> Open
+                <a href="https://app.b3hub.dev">app.b3hub.dev</a> in Safari or Chrome and sign in
+                with the same B3 account—no app install needed.
+              </li>
+            </ul>
+          </li>
+
+          <li class="step" id="connect-claude">
+            <div class="step-header">
+              <span class="step-badge" aria-hidden="true">4</span>
+              <h2>Connect Claude.ai (or another MCP client)</h2>
+            </div>
+            <p>
+              You can drive your projects, threads, and Project Hubs directly from
+              <a href="https://claude.ai">claude.ai</a> or any other OAuth-capable MCP client:
+            </p>
+            <ul class="bullets">
+              <li>
+                Make sure <strong>T3 Connect</strong> is turned on for the machine you want to
+                connect—for an SSH-added remote devbox, select it in
+                <strong>Settings → Sharing &amp; access</strong> and turn on
+                <strong>T3 Connect</strong> on that remote devbox first. Then copy the
+                <strong>MCP URL</strong> for your local machine in
+                <strong>Settings → Sharing &amp; access</strong>, or open a remote devbox's menu in
+                <strong>Settings → Environments → Copy MCP URL</strong>.
+              </li>
+              <li>
+                In <a href="https://claude.ai">claude.ai</a>, open
+                <strong>Customize → Connectors</strong>, choose
+                <strong>Add custom connector</strong>, name it (for example
+                <code>B3 Project Hub</code>), and paste your MCP URL.
+              </li>
+              <li>
+                Sign in with your B3 account and approve the connection. Choose
+                <strong>Full access</strong> if you want Claude.ai to launch threads or bootstrap a
+                Project Hub for you.
+              </li>
+            </ul>
+            <p>
+              Other OAuth MCP clients (like ChatGPT custom MCP servers, Claude Code, or Codex CLI)
+              work with the exact same MCP URL.
+            </p>
+          </li>
+
+          <li class="step" id="project-hub">
+            <div class="step-header">
+              <span class="step-badge" aria-hidden="true">5</span>
+              <h2>Start a Project Hub</h2>
+            </div>
+            <p>
+              Open any project in B3 Project Hub, switch to the <strong>Project Hub</strong> tab,
+              optionally add a project goal, and click <strong>Enable Project Hub</strong>.
+            </p>
+            <p>
+              Already have project notes or a Claude Project? Ask Claude.ai (or any connected coding
+              agent) to bootstrap a Project Hub over MCP using <code>bootstrap_project</code>—it can
+              create your goal, operating instructions, durable memory, initial artifacts, and board
+              tasks in one turn.
+            </p>
+            <div class="hub-grid">
+              <div class="hub-card">
+                <h3>Coordinator</h3>
+                <p>
+                  A persistent project lead thread that tracks progress, delegates work to worker
+                  threads, and checks in when a decision is yours.
+                </p>
+              </div>
+              <div class="hub-card">
+                <h3>Memory</h3>
+                <p>
+                  Durable project context, conventions, and decisions shared across sessions so
+                  agents stay aligned without repeating yourself.
+                </p>
+              </div>
+              <div class="hub-card">
+                <h3>Artifacts</h3>
+                <p>
+                  Pinned specs, architecture docs, plans, and interactive previews you can review
+                  and comment on inline.
+                </p>
+              </div>
+              <div class="hub-card">
+                <h3>Board</h3>
+                <p>
+                  Structured channels and tasks with clear owners and dependencies to coordinate
+                  parallel agent work.
+                </p>
+              </div>
+            </div>
+          </li>
+
+          <li class="step" id="help">
+            <div class="step-header">
+              <span class="step-badge" aria-hidden="true">6</span>
+              <h2>Where to get help</h2>
+            </div>
+            <p>
+              Need relay approval, a TestFlight invite, or help getting set up? Ping Ben directly.
+              For bug reports, feature ideas, and release downloads, use the
+              <a href="https://github.com/bglick13/t3code-project-hub"
+                >bglick13/t3code-project-hub</a
+              >
+              repository on GitHub.
+            </p>
+            <div class="callout">
+              <strong>Unofficial fork notice:</strong> B3 Project Hub is an unofficial fork based on
+              the T3 Code source code and is not affiliated with, endorsed by, or maintained by T3
+              Tools, Inc. Please send questions and bug reports to Ben or the
+              <a href="https://github.com/bglick13/t3code-project-hub">B3 Project Hub repo</a>
+              rather than official T3 Code channels.
+            </div>
+          </li>
+        </ol>
+      </main>
+
+      <footer>
+        <p>
+          B3 Project Hub is open source under the MIT License. It is not an official T3 Code
+          product.
+        </p>
+        <p>
+          <a href="/">Home</a> · <a href="https://app.b3hub.dev">Web app</a> ·
+          <a href="https://github.com/bglick13/t3code-project-hub/releases">Releases</a> ·
+          <a href="/privacy-policy">Privacy</a> · <a href="/legal">Legal</a> ·
+          <a href="https://github.com/bglick13/t3code-project-hub">GitHub</a>
+        </p>
+      </footer>
+    </div>
+  </body>
+</html>

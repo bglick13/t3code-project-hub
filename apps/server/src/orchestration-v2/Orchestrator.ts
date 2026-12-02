@@ -102,6 +102,7 @@ import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import { combinePullRequestWatchWakes, type PullRequestWatchWake } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as ProjectHubEventFeeders from "../projectHub/ProjectHubEventFeeders.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
@@ -438,6 +439,9 @@ export interface OrchestratorV2DispatchResult {
 
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
+  readonly resumeQueuedRunsForThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
     threadId: ThreadId,
@@ -1772,6 +1776,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const projectHubFeeders = yield* Effect.serviceOption(
+    ProjectHubEventFeeders.ProjectHubEventFeeders,
+  );
   const messageIntake = yield* KeyedLock.make<ThreadId>();
   const nativeImportLocks = yield* KeyedLock.make<ProviderThreadId>();
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
@@ -2732,6 +2739,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       // Waits without a hold: lowering the thread's mode starts the queue again.
       if (isRuntimeModeAbove(projection.thread.runtimeMode, runtimeModeCeiling?.maxRuntimeMode)) {
+        return;
+      }
+      // Hub-owned queued delivery waits while the Hub is turned off, preserving work for restore.
+      if (
+        options?.userStarted !== true &&
+        Option.isSome(projectHubFeeders) &&
+        (queuedMessage === undefined ||
+          queuedMessage.createdBy !== "user" ||
+          queuedMessage.scheduledTaskId !== undefined) &&
+        (yield* projectHubFeeders.value
+          .isDisabledHubCoordinator(threadId)
+          .pipe(Effect.orElseSucceed(() => false)))
+      ) {
         return;
       }
       // Failed worktree creation would run queued work in the project checkout; wait for the user.
@@ -3853,15 +3873,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
+  const resumeQueuedRunsForThread: OrchestratorV2Shape["resumeQueuedRunsForThread"] = Effect.fn(
+    "Orchestrator.resumeQueuedRunsForThread",
+  )(
+    function* (threadId) {
+      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
+      yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+      return true;
+    },
+    (effect, threadId) =>
+      effect.pipe(
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorDispatchError({
+              commandId: CommandId.make(`command:system:resume-queued-runs:${threadId}`),
+              commandType: "message.dispatch",
+              cause,
+            }),
+        ),
+      ),
+  );
+
   const resumeQueuedRuns = Effect.gen(function* () {
     const threadIds = yield* projectionStore.getRecoveryThreadIds("queued-runs");
     let resumed = 0;
     for (const threadId of threadIds) {
-      const resumedThread = yield* Effect.gen(function* () {
-        if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
-        return true;
-      }).pipe(
+      const resumedThread = yield* resumeQueuedRunsForThread(threadId).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Failed to resume queued V2 run after recovery", {
             threadId,
@@ -18195,6 +18232,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     resumeQueuedRuns,
+    resumeQueuedRunsForThread,
     recoverDelegatedTasks,
     recoverDelegatedTask,
     cancelDelegatedTask,

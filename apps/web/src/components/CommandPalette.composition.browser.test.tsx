@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { useSyncExternalStore } from "react";
+import "~/index.css";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -27,22 +29,35 @@ const createdProject = {
 
 const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
+  scopeListeners: new Set<() => void>(),
+  setDenied(next: string | undefined) {
+    this.denied = next;
+    for (const listener of this.scopeListeners) listener();
+  },
   sourceControl: undefined as unknown,
   isBrowsePending: false,
+  projects: [] as EnvironmentProject[],
   lookupRepository: vi.fn(),
   createNewProject: vi.fn<() => Promise<typeof createdProject>>(),
   openDraft: vi.fn<() => Promise<void>>(),
-  addProject: vi.fn<() => Promise<{ _tag: "Success"; value: { projectId: string } }>>(),
+  addProject:
+    vi.fn<(args?: unknown) => Promise<{ _tag: "Success"; value: { projectId: string } }>>(),
+  updateProject: vi.fn<(args?: unknown) => Promise<{ _tag: "Success"; value: undefined }>>(),
   waitForProject: vi.fn<() => Promise<EnvironmentProject | undefined>>(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
+  scopes.projects = [];
   scopes.createNewProject.mockReset().mockResolvedValue(createdProject);
   scopes.openDraft.mockReset().mockResolvedValue(undefined);
   scopes.addProject.mockReset().mockResolvedValue({
     _tag: "Success",
     value: { projectId: "project-cloned" },
+  });
+  scopes.updateProject.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: undefined,
   });
   scopes.isBrowsePending = isBrowsePending;
   scopes.waitForProject.mockReset().mockResolvedValue(undefined);
@@ -67,10 +82,20 @@ const githubAvailable = {
   ],
 };
 
+const FAVICON_ATOM_SENTINEL = vi.hoisted(() => Symbol("favicon-atom"));
+
+vi.mock("../state/assets", async (original) => ({
+  ...(await original<typeof import("../state/assets")>()),
+  projectFaviconUrlAtom: () => FAVICON_ATOM_SENTINEL,
+}));
 vi.mock("@effect/atom-react", async (original) => ({
   ...(await original<typeof import("@effect/atom-react")>()),
   useAtomValue: (atom: unknown) =>
-    atom === primaryServerKeybindingsAtom ? DEFAULT_RESOLVED_KEYBINDINGS : [],
+    atom === primaryServerKeybindingsAtom
+      ? DEFAULT_RESOLVED_KEYBINDINGS
+      : atom === FAVICON_ATOM_SENTINEL
+        ? null
+        : [],
 }));
 vi.mock("../hooks/useTheme", () => ({
   useRenderedAppearance: () => "light",
@@ -84,7 +109,10 @@ vi.mock("../hooks/useSettings", async (original) => ({
   useUpdateEnvironmentSettings: () => () => undefined,
 }));
 vi.mock("../hooks/useScratchProject", () => ({
-  useScratchProject: () => ({ scratchEnvironmentId: () => null }),
+  useScratchProject: () => ({
+    scratchEnvironmentId: () => null,
+    scratchWorkspaceRootFor: () => null,
+  }),
 }));
 vi.mock("../hooks/useHandleNewThread", () => ({
   useHandleNewThread: () => ({
@@ -104,7 +132,9 @@ vi.mock("../state/use-atom-command", () => ({
       ? scopes.createNewProject
       : command === projectEnvironment.create
         ? scopes.addProject
-        : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
+        : command === projectEnvironment.update
+          ? scopes.updateProject
+          : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
@@ -135,7 +165,7 @@ vi.mock("../state/environments", async (original) => ({
 }));
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
-  useProjects: () => [],
+  useProjects: () => scopes.projects,
   useThreadShells: () => [],
   useVisibleThreadShells: () => [],
   useHiddenThreadKeys: () => new Set(),
@@ -154,8 +184,17 @@ vi.mock("../state/queries", async (original) => ({
 }));
 vi.mock("../state/session", async (original) => ({
   ...(await original<typeof import("../state/session")>()),
-  useEnvironmentScope: (_environmentId: unknown, scope: string) => scope !== scopes.denied,
-  readEnvironmentScope: () => true,
+  useEnvironmentScope: (_environmentId: unknown, scope: string) =>
+    useSyncExternalStore(
+      (listener) => {
+        scopes.scopeListeners.add(listener);
+        return () => {
+          scopes.scopeListeners.delete(listener);
+        };
+      },
+      () => scope !== scopes.denied,
+    ),
+  readEnvironmentScope: (_environmentId: unknown, scope: string) => scope !== scopes.denied,
 }));
 vi.mock("../state/filesystem", async (original) => ({
   ...(await original<typeof import("../state/filesystem")>()),
@@ -561,4 +600,109 @@ it("looks up a corrected repository name after the pending reply for the old one
   expect(scopes.lookupRepository).toHaveBeenLastCalledWith(
     expect.objectContaining({ input: { provider: "github", repository: "example/corrected" } }),
   );
+});
+
+it("offers opening an existing project or adding another project when picking an already-added folder", async () => {
+  setup();
+  scopes.projects = [
+    {
+      ...project("pangram"),
+      id: ProjectId.make("pangram-internal"),
+      title: "Pangram Internal",
+    },
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await submitProjectAdd("Local folder", "/workspace/pangram");
+
+  const nameInput = page.getByRole("combobox");
+  await expect.element(nameInput).toHaveAttribute("placeholder", "New project name");
+  await expect.element(page.getByText("Pangram Internal", { exact: true })).toBeVisible();
+  expect(scopes.addProject).not.toHaveBeenCalled();
+
+  await nameInput.fill("Pangram Verify");
+  await userEvent.keyboard("{Enter}");
+
+  expect(scopes.addProject).toHaveBeenCalledOnce();
+  expect(scopes.addProject).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId,
+      input: expect.objectContaining({
+        title: "Pangram Verify",
+        workspaceRoot: "/workspace/pangram",
+      }),
+    }),
+  );
+});
+
+it("applies an optional chosen icon when adding another project from an existing folder", async () => {
+  setup();
+  scopes.projects = [
+    {
+      ...project("pangram"),
+      id: ProjectId.make("pangram-internal"),
+      title: "Pangram Internal",
+      projectIcon: { kind: "emoji", emoji: "🧪" },
+    },
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await submitProjectAdd("Local folder", "/workspace/pangram");
+
+  const nameInput = page.getByRole("combobox");
+  await expect.element(nameInput).toHaveAttribute("placeholder", "New project name");
+  await nameInput.fill("Pangram Verify");
+
+  await userEvent.click(page.getByRole("button", { name: "Choose icon" }));
+  await expect.element(page.getByText("Choose project icon")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Emoji" }));
+  await userEvent.click(page.getByRole("button", { name: "Save icon" }));
+  await expect.element(page.getByRole("button", { name: "Change icon" })).toBeVisible();
+
+  await userEvent.click(page.getByRole("button", { name: /^Add \(/ }));
+
+  expect(scopes.addProject).toHaveBeenCalledOnce();
+  const createdProjectId = (
+    scopes.addProject.mock.calls[0]?.[0] as
+      | { readonly input?: { readonly projectId?: ProjectId } }
+      | undefined
+  )?.input?.projectId;
+  expect(createdProjectId).toBeTruthy();
+  expect(createdProjectId).not.toBe(ProjectId.make("pangram-internal"));
+  expect(scopes.updateProject).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId,
+      input: expect.objectContaining({
+        projectId: createdProjectId,
+        faviconPath: null,
+        projectIcon: { kind: "emoji", emoji: "💻" },
+      }),
+    }),
+  );
+});
+
+it("disables duplicate-project icon and submit controls live when operate permission is lost", async () => {
+  setup();
+  scopes.projects = [
+    {
+      ...project("pangram"),
+      id: ProjectId.make("pangram-internal"),
+      title: "Pangram Internal",
+    },
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await submitProjectAdd("Local folder", "/workspace/pangram");
+
+  const nameInput = page.getByRole("combobox");
+  await nameInput.fill("Pangram Verify");
+
+  const chooseIconButton = page.getByRole("button", { name: "Choose icon" });
+  const addButton = page.getByRole("button", { name: /^Add \(/ });
+  await expect.element(chooseIconButton).toBeEnabled();
+  await expect.element(addButton).toBeEnabled();
+
+  await act(() => {
+    scopes.setDenied(AuthOrchestrationOperateScope);
+  });
+
+  await expect.element(chooseIconButton).toBeDisabled();
+  await expect.element(addButton).toBeDisabled();
 });

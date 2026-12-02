@@ -3,7 +3,7 @@ import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { DesktopUpdateChannel } from "@t3tools/contracts";
-import { acceptsTrackSwitchRelease, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
@@ -13,7 +13,11 @@ import { APP_VERSION } from "~/branding";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";
 import { useDesktopUpdateState } from "~/state/desktopUpdate";
 import { useEnvironments } from "~/state/environments";
-import { npmReleaseAtom, npmReleaseFailureMessage } from "~/state/npmRelease";
+import {
+  npmReleaseAtom,
+  npmReleaseFailureMessage,
+  releaseLookupRepositoryAtom,
+} from "~/state/npmRelease";
 import { downloadLocalUpdate, installLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { UpdateEverythingDialog } from "../sidebar/UpdateEverythingDialog";
 import {
@@ -23,8 +27,10 @@ import {
 } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp, useUpdateEverything } from "../sidebar/useUpdateEverything";
 import {
+  acceptsLocalSwitchRelease,
   localUpdaterStaysPut,
   nothingToMove,
+  offeredLocalSwitchRelease,
   prepareLocalTrackSwitch,
 } from "./updateTrackSwitch.logic";
 import {
@@ -51,6 +57,7 @@ export function UpdateTrackSwitchDialog({
   const m = useMessages();
   // npm dist-tags match the desktop channel names.
   const release = useAtomValue(npmReleaseAtom(channel));
+  const lookupRepository = useAtomValue(releaseLookupRepositoryAtom);
   if (AsyncResult.isSuccess(release) && release.value !== null) {
     return <SwitchPlan release={{ channel, ...release.value }} onClose={onClose} />;
   }
@@ -68,7 +75,9 @@ export function UpdateTrackSwitchDialog({
             {AsyncResult.isFailure(release)
               ? npmReleaseFailureMessage(release.cause, m)
               : AsyncResult.isSuccess(release)
-                ? gt`Could not find the latest ${{ label }} release in this environment's npm registry.`
+                ? lookupRepository === undefined
+                  ? gt`Could not find the latest ${{ label }} release in this environment's npm registry.`
+                  : gt`Could not find the latest ${{ label }} release in ${{ repository: lookupRepository }} on GitHub.`
                 : gt`Checking releases…`}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -162,10 +171,16 @@ function SwitchPlan({
                 : {}),
               // Install only a build the database check covers, pinned so nothing replaces it.
               installLocal: async (reportError) => {
-                const { downloadedVersion } = await bridge.getUpdateState();
+                const current = await bridge.getUpdateState();
+                const { downloadedVersion } = current;
                 if (
                   downloadedVersion === null ||
-                  !acceptsTrackSwitchRelease(downloadedVersion, release.channel, release.version)
+                  !acceptsLocalSwitchRelease(
+                    current,
+                    downloadedVersion,
+                    release.channel,
+                    release.version,
+                  )
                 ) {
                   reportError(
                     gt`Could not install update`,
@@ -196,6 +211,7 @@ function SwitchPlan({
       onOpenChange={(open) => !open && !checking && onClose()}
       title={gt`Switch to ${{ label }}?`}
       version={release.version}
+      localVersion={offeredLocalSwitchRelease(updateState, release.channel, release.version)}
       providerCount={0}
       rows={everything.rows}
       notes={[

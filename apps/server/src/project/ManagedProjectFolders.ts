@@ -203,7 +203,7 @@ function namedProjectReadme(name: string): string {
     "",
     `# ${name}`,
     "",
-    "Created in [T3 Code](https://t3.codes).",
+    "Created in [T3 Code](https://b3hub.dev).",
     "",
   ].join("\n");
 }
@@ -323,6 +323,7 @@ const make = Effect.gen(function* () {
           projectId: ProjectId.make(id),
           title: "No project",
           workspaceRoot,
+          allowScratchWorkspace: true,
         })
         .pipe(
           // bootstrap reads before locking; racing creates return the winner in a conflict.
@@ -492,6 +493,7 @@ const make = Effect.gen(function* () {
         projectId: ProjectId.make(id),
         title: input.name,
         workspaceRoot,
+        requireUniqueWorkspace: true,
         ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
       })
       .pipe(

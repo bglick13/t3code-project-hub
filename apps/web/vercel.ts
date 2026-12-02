@@ -23,6 +23,14 @@ function channelCookie(channel: "latest" | "nightly"): string {
   ].join("; ");
 }
 
+// Mirrors ARTIFACT_FRAME_HEADERS in @t3tools/shared/artifactFrame (src/vercel.test.ts keeps them equal).
+// Vercel compiles this file on its own, so it does not import workspace source.
+export const ARTIFACT_FRAME_ROUTE_HEADERS = {
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts",
+  "Connection-Allowlist": "()",
+};
+
 export const config: VercelConfig = {
   buildCommand:
     'vp run --filter @t3tools/web build && node ../../scripts/apply-web-brand-assets.ts --channel "${VITE_HOSTED_APP_CHANNEL:-latest}"',
@@ -32,6 +40,15 @@ export const config: VercelConfig = {
   installCommand:
     "npm install -g vite-plus && vp install --ignore-scripts --filter '@t3tools/scripts...' --filter '@t3tools/web...'",
   routes: [
+    {
+      src: "/artifact-frame.html",
+      transforms: Object.entries(ARTIFACT_FRAME_ROUTE_HEADERS).map(([key, value]) => ({
+        type: "response.headers",
+        op: "set",
+        target: { key },
+        args: value,
+      })) satisfies Transform[],
+    },
     {
       src: "/__t3code/channel",
       has: [matchers.query("channel", "nightly")],

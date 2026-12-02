@@ -30,6 +30,7 @@ import {
   DESKTOP_READINESS_PROOF_PATH,
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
 
 import * as ServerConfig from "./config.ts";
@@ -573,6 +574,14 @@ it.layer(
       expect(head.status).toBe(200);
       expect(head.headers["content-length"]).toBe(String(Buffer.byteLength(nextHtml)));
       expect(yield* head.text).toBe("");
+
+      yield* fs.writeFileString(path.join(staticDir, "artifact-frame.html"), "<html>shell</html>");
+      const shell = yield* request(ARTIFACT_FRAME_PATH);
+      expect(shell.headers["connection-allowlist"]).toBe("()");
+      expect(shell.headers["content-security-policy"]).toBe(
+        ARTIFACT_FRAME_HEADERS["Content-Security-Policy"],
+      );
+      expect(shell.headers["x-frame-options"]).toBeUndefined();
     }),
   );
 

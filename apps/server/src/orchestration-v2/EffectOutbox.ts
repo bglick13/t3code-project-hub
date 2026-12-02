@@ -29,6 +29,7 @@ import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { forkParked } from "../serverActivation.ts";
@@ -258,9 +259,12 @@ export interface EffectOutboxV2Shape {
     readonly workerId: string;
     readonly excludeRestartContinuations?: boolean;
     readonly maxRunningTitleGenerations?: number;
+    /** Claims only effects this process enqueued; the rest stay pending. */
+    readonly ownBootOnly?: boolean;
   }) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
+    readonly ownBootOnly?: boolean;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, EffectOutboxError>;
   readonly succeed: (input: {
     readonly effectId: string;
@@ -323,41 +327,59 @@ const rowToEffect = (row: EffectRow) =>
     })),
   );
 
-export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = Layer.effect(
-  EffectOutboxV2,
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const available = yield* Queue.dropping<void>(64);
-    const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
-    const settledSignals = new Map<string, Deferred.Deferred<void>>();
-    const signalSettled = (effectIds: ReadonlyArray<string>) =>
-      Effect.forEach(
-        effectIds,
-        (effectId) => {
-          const signal = settledSignals.get(effectId);
-          if (signal === undefined) return Effect.void;
-          settledSignals.delete(effectId);
-          return Deferred.succeed(signal, undefined);
-        },
-        { discard: true },
-      );
-    const notifyAvailable = (count = 1) =>
-      Queue.offerAll(
-        available,
-        Array.from({ length: Math.min(64, Math.max(0, Math.floor(count))) }, () => undefined),
-      ).pipe(Effect.asVoid);
-    // Retry backoff must block later effects so turns cannot race a pending rollback.
-    const claimableCandidatePredicate = (
-      availableBefore?: string,
-      excludeRestartContinuations = false,
-      maxRunningTitleGenerations?: number,
-    ) =>
-      sql`
+/** Stamped on each effect this process enqueues, so a server on copied state runs only its own. */
+const processBootId = SecureRandom.uuidV4Unsafe();
+
+/** `layer` as a process with this boot id; tests use it to stand in for another process. */
+export const layerWithBootId = (
+  bootId: string,
+): Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> =>
+  Layer.effect(
+    EffectOutboxV2,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Added here, not in Migrations.ts: upstream T3 Code shares this database and its migrations.
+      const columns = yield* sql<{ readonly name: string }>`
+      PRAGMA table_info(orchestration_v2_effect_outbox)
+    `.pipe(Effect.orDie);
+      if (!columns.some((column) => column.name === "boot_id")) {
+        yield* sql`ALTER TABLE orchestration_v2_effect_outbox ADD COLUMN boot_id TEXT`.pipe(
+          Effect.orDie,
+        );
+      }
+      const available = yield* Queue.dropping<void>(64);
+      const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
+      const settledSignals = new Map<string, Deferred.Deferred<void>>();
+      const signalSettled = (effectIds: ReadonlyArray<string>) =>
+        Effect.forEach(
+          effectIds,
+          (effectId) => {
+            const signal = settledSignals.get(effectId);
+            if (signal === undefined) return Effect.void;
+            settledSignals.delete(effectId);
+            return Deferred.succeed(signal, undefined);
+          },
+          { discard: true },
+        );
+      const notifyAvailable = (count = 1) =>
+        Queue.offerAll(
+          available,
+          Array.from({ length: Math.min(64, Math.max(0, Math.floor(count))) }, () => undefined),
+        ).pipe(Effect.asVoid);
+      // Retry backoff must block later effects so turns cannot race a pending rollback.
+      const claimableCandidatePredicate = (
+        availableBefore?: string,
+        excludeRestartContinuations = false,
+        maxRunningTitleGenerations?: number,
+        ownBootOnly = false,
+      ) =>
+        sql`
         ${
           availableBefore === undefined
             ? sql`1 = 1`
             : sql`candidate.available_at <= ${availableBefore}`
         }
+        AND ${ownBootOnly ? sql`candidate.boot_id = ${bootId}` : sql`1 = 1`}
         AND candidate.status = 'pending'
         AND NOT EXISTS (
           SELECT 1
@@ -402,27 +424,27 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         }
       `;
 
-    const cancellationSignal = (effectId: string) => {
-      const existing = cancellationSignals.get(effectId);
-      if (existing !== undefined) return existing;
-      const created = Deferred.makeUnsafe<void>();
-      cancellationSignals.set(effectId, created);
-      return created;
-    };
+      const cancellationSignal = (effectId: string) => {
+        const existing = cancellationSignals.get(effectId);
+        if (existing !== undefined) return existing;
+        const created = Deferred.makeUnsafe<void>();
+        cancellationSignals.set(effectId, created);
+        return created;
+      };
 
-    const decodeRows = (operation: string, rows: ReadonlyArray<EffectRow>) =>
-      Effect.forEach(rows, rowToEffect).pipe(
-        Effect.mapError((cause) => new EffectOutboxError({ operation, cause })),
-      );
+      const decodeRows = (operation: string, rows: ReadonlyArray<EffectRow>) =>
+        Effect.forEach(rows, rowToEffect).pipe(
+          Effect.mapError((cause) => new EffectOutboxError({ operation, cause })),
+        );
 
-    const service: EffectOutboxV2Shape = {
-      enqueue: Effect.fn("EffectOutbox.enqueue")(
-        function* (effects) {
-          const now = yield* DateTime.now;
-          const nowIso = DateTime.formatIso(now);
-          yield* Effect.forEach(
-            effects,
-            (effect) => sql`
+      const service: EffectOutboxV2Shape = {
+        enqueue: Effect.fn("EffectOutbox.enqueue")(
+          function* (effects) {
+            const now = yield* DateTime.now;
+            const nowIso = DateTime.formatIso(now);
+            yield* Effect.forEach(
+              effects,
+              (effect) => sql`
               INSERT INTO orchestration_v2_effect_outbox (
                 effect_id,
                 command_id,
@@ -433,7 +455,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 attempt_count,
                 available_at,
                 created_at,
-                updated_at
+                updated_at,
+                boot_id
               )
               VALUES (
                 ${effect.id},
@@ -445,49 +468,52 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 0,
                 ${DateTime.formatIso(effect.availableAt ?? now)},
                 ${nowIso},
-                ${nowIso}
+                ${nowIso},
+                ${bootId}
               )
               ON CONFLICT(effect_id) DO NOTHING
             `,
-            { concurrency: 1, discard: true },
-          );
-          // EventSink owns the corresponding post-commit notification.
-        },
-        Effect.mapError((cause) => new EffectOutboxError({ operation: "enqueue", cause })),
-      ),
-      get: (effectId) =>
-        sql<EffectRow>`
+              { concurrency: 1, discard: true },
+            );
+            // EventSink owns the corresponding post-commit notification.
+          },
+          Effect.mapError((cause) => new EffectOutboxError({ operation: "enqueue", cause })),
+        ),
+        get: (effectId) =>
+          sql<EffectRow>`
           SELECT *
           FROM orchestration_v2_effect_outbox
           WHERE effect_id = ${effectId}
           LIMIT 1
         `.pipe(
-          NodeSqliteClient.readOnly,
-          Effect.flatMap((rows) => {
-            const row = rows[0];
-            return row === undefined ? Effect.succeedNone : rowToEffect(row).pipe(Effect.asSome);
-          }),
-          Effect.mapError((cause) => new EffectOutboxError({ operation: "get", effectId, cause })),
-        ),
-      awaitAvailable: Queue.take(available),
-      notifyAvailable,
-      listByCommandId: (commandId) =>
-        sql<EffectRow>`
+            NodeSqliteClient.readOnly,
+            Effect.flatMap((rows) => {
+              const row = rows[0];
+              return row === undefined ? Effect.succeedNone : rowToEffect(row).pipe(Effect.asSome);
+            }),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "get", effectId, cause }),
+            ),
+          ),
+        awaitAvailable: Queue.take(available),
+        notifyAvailable,
+        listByCommandId: (commandId) =>
+          sql<EffectRow>`
           SELECT *
           FROM orchestration_v2_effect_outbox
           WHERE command_id = ${commandId}
           ORDER BY created_at ASC, effect_id ASC
         `.pipe(
-          NodeSqliteClient.readOnly,
-          Effect.flatMap((rows) => decodeRows("list", rows)),
-          Effect.mapError((cause) =>
-            isEffectOutboxError(cause)
-              ? cause
-              : new EffectOutboxError({ operation: "list", cause }),
+            NodeSqliteClient.readOnly,
+            Effect.flatMap((rows) => decodeRows("list", rows)),
+            Effect.mapError((cause) =>
+              isEffectOutboxError(cause)
+                ? cause
+                : new EffectOutboxError({ operation: "list", cause }),
+            ),
           ),
-        ),
-      firstSteer: (threadId, messageId) =>
-        sql<EffectRow>`
+        firstSteer: (threadId, messageId) =>
+          sql<EffectRow>`
           SELECT *
           FROM orchestration_v2_effect_outbox
           WHERE thread_id = ${threadId}
@@ -496,20 +522,20 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ORDER BY rowid ASC
           LIMIT 1
         `.pipe(
-          NodeSqliteClient.readOnly,
-          Effect.flatMap((rows) => decodeRows("first-steer", rows)),
-          Effect.map((effects) => Option.fromNullishOr(effects[0])),
-          Effect.mapError((cause) =>
-            isEffectOutboxError(cause)
-              ? cause
-              : new EffectOutboxError({ operation: "first-steer", cause }),
+            NodeSqliteClient.readOnly,
+            Effect.flatMap((rows) => decodeRows("first-steer", rows)),
+            Effect.map((effects) => Option.fromNullishOr(effects[0])),
+            Effect.mapError((cause) =>
+              isEffectOutboxError(cause)
+                ? cause
+                : new EffectOutboxError({ operation: "first-steer", cause }),
+            ),
           ),
-        ),
-      cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({ threadId, effectTypes, reason }) {
-          if (effectTypes.length === 0) return [];
-          const now = DateTime.formatIso(yield* DateTime.now);
-          const rows = yield* sql<{ readonly effect_id: string }>`
+        cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
+          function* ({ threadId, effectTypes, reason }) {
+            if (effectTypes.length === 0) return [];
+            const now = DateTime.formatIso(yield* DateTime.now);
+            const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'cancelled',
@@ -522,40 +548,42 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND effect_type IN ${sql.in(effectTypes)}
             RETURNING effect_id
           `;
-          return rows.map(({ effect_id }) => effect_id);
-        },
-        Effect.mapError((cause) => new EffectOutboxError({ operation: "cancel-unsettled", cause })),
-      ),
-      signalCancellations: Effect.fn("EffectOutbox.signalCancellations")(function* (effectIds) {
-        yield* Effect.forEach(
-          effectIds,
-          (effectId) => {
-            const signal = cancellationSignals.get(effectId);
-            return signal === undefined ? Effect.void : Deferred.succeed(signal, undefined);
+            return rows.map(({ effect_id }) => effect_id);
           },
-          { discard: true },
-        );
-        yield* signalSettled(effectIds);
-        if (effectIds.length > 0) yield* notifyAvailable(effectIds.length);
-      }),
-      awaitCancellation: (effectId) => Deferred.await(cancellationSignal(effectId)),
-      clearCancellation: (effectId) =>
-        Effect.sync(() => {
-          cancellationSignals.delete(effectId);
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "cancel-unsettled", cause }),
+          ),
+        ),
+        signalCancellations: Effect.fn("EffectOutbox.signalCancellations")(function* (effectIds) {
+          yield* Effect.forEach(
+            effectIds,
+            (effectId) => {
+              const signal = cancellationSignals.get(effectId);
+              return signal === undefined ? Effect.void : Deferred.succeed(signal, undefined);
+            },
+            { discard: true },
+          );
+          yield* signalSettled(effectIds);
+          if (effectIds.length > 0) yield* notifyAvailable(effectIds.length);
         }),
-      awaitSettled: Effect.fn("EffectOutbox.awaitSettled")(function* (effectId) {
-        // Registered before the read, so a settle right after it still resolves.
-        const signal = settledSignals.get(effectId) ?? Deferred.makeUnsafe<void>();
-        settledSignals.set(effectId, signal);
-        const effect = yield* service.get(effectId);
-        if (Option.exists(effect, ({ status }) => status === "pending" || status === "running")) {
-          return yield* Deferred.await(signal);
-        }
-        yield* signalSettled([effectId]);
-      }),
-      reconcileAfterProcessLoss: Effect.gen(function* () {
-        const now = DateTime.formatIso(yield* DateTime.now);
-        const cancelledRows = yield* sql<{ readonly effect_id: string }>`
+        awaitCancellation: (effectId) => Deferred.await(cancellationSignal(effectId)),
+        clearCancellation: (effectId) =>
+          Effect.sync(() => {
+            cancellationSignals.delete(effectId);
+          }),
+        awaitSettled: Effect.fn("EffectOutbox.awaitSettled")(function* (effectId) {
+          // Registered before the read, so a settle right after it still resolves.
+          const signal = settledSignals.get(effectId) ?? Deferred.makeUnsafe<void>();
+          settledSignals.set(effectId, signal);
+          const effect = yield* service.get(effectId);
+          if (Option.exists(effect, ({ status }) => status === "pending" || status === "running")) {
+            return yield* Deferred.await(signal);
+          }
+          yield* signalSettled([effectId]);
+        }),
+        reconcileAfterProcessLoss: Effect.gen(function* () {
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const cancelledRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
             status = 'cancelled',
@@ -567,7 +595,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             AND effect_type IN ${sql.in(PROCESS_BOUND_EFFECT_TYPES)}
           RETURNING effect_id
         `;
-        const requeuedRows = yield* sql<{ readonly effect_id: string }>`
+          const requeuedRows = yield* sql<{ readonly effect_id: string }>`
           UPDATE orchestration_v2_effect_outbox
           SET
             status = 'pending',
@@ -579,20 +607,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             AND effect_type IN ${sql.in(REPLAY_SAFE_EFFECT_TYPES_AFTER_PROCESS_LOSS)}
           RETURNING effect_id
         `;
-        if (requeuedRows.length > 0) yield* notifyAvailable(requeuedRows.length);
-        return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
-      }).pipe(
-        Effect.mapError(
-          (cause) => new EffectOutboxError({ operation: "reconcile-process-loss", cause }),
+          if (requeuedRows.length > 0) yield* notifyAvailable(requeuedRows.length);
+          return { requeued: requeuedRows.length, cancelled: cancelledRows.length };
+        }).pipe(
+          Effect.mapError(
+            (cause) => new EffectOutboxError({ operation: "reconcile-process-loss", cause }),
+          ),
         ),
-      ),
-      // The worker polls for the next effect even when there is no work to claim.
-      claimNext: Effect.fnUntraced(
-        function* ({ workerId, excludeRestartContinuations = false, maxRunningTitleGenerations }) {
-          const now = yield* DateTime.now;
-          const nowIso = DateTime.formatIso(now);
-          // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
-          const claimStatement = sql<EffectRow>`
+        // The worker polls for the next effect even when there is no work to claim.
+        claimNext: Effect.fnUntraced(
+          function* ({
+            workerId,
+            excludeRestartContinuations = false,
+            maxRunningTitleGenerations,
+            ownBootOnly,
+          }) {
+            const now = yield* DateTime.now;
+            const nowIso = DateTime.formatIso(now);
+            // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
+            const claimStatement = sql<EffectRow>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'running',
@@ -607,6 +640,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 nowIso,
                 excludeRestartContinuations,
                 maxRunningTitleGenerations,
+                ownBootOnly,
               )}
                 AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
               ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
@@ -614,62 +648,73 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             )
             RETURNING *
           `;
-          while (true) {
-            const rows = yield* claimStatement.pipe(Effect.withTracerEnabled(false));
-            const row = rows[0];
-            if (row === undefined) return Option.none();
-            const decoded = yield* Effect.result(rowToEffect(row));
-            if (Result.isSuccess(decoded)) {
-              cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
-              return Option.some(decoded.success);
+            while (true) {
+              const rows = yield* claimStatement.pipe(Effect.withTracerEnabled(false));
+              const row = rows[0];
+              if (row === undefined) return Option.none();
+              const decoded = yield* Effect.result(rowToEffect(row));
+              if (Result.isSuccess(decoded)) {
+                cancellationSignals.set(row.effect_id, Deferred.makeUnsafe<void>());
+                return Option.some(decoded.success);
+              }
+              // Left running, an unreadable row would block every later effect on its thread.
+              yield* Effect.logWarning("Failing an orchestration effect this build cannot decode", {
+                effectId: row.effect_id,
+                effectType: row.effect_type,
+                cause: decoded.failure,
+              });
+              yield* service.fail({
+                effectId: row.effect_id,
+                workerId,
+                error: `This server build cannot decode the ${row.effect_type} effect.`,
+              });
             }
-            // Left running, an unreadable row would block every later effect on its thread.
-            yield* Effect.logWarning("Failing an orchestration effect this build cannot decode", {
-              effectId: row.effect_id,
-              effectType: row.effect_type,
-              cause: decoded.failure,
-            });
-            yield* service.fail({
-              effectId: row.effect_id,
-              workerId,
-              error: `This server build cannot decode the ${row.effect_type} effect.`,
-            });
-          }
-        },
-        Effect.mapError((cause) =>
-          isEffectOutboxError(cause) ? cause : new EffectOutboxError({ operation: "claim", cause }),
+          },
+          Effect.mapError((cause) =>
+            isEffectOutboxError(cause)
+              ? cause
+              : new EffectOutboxError({ operation: "claim", cause }),
+          ),
         ),
-      ),
-      nextClaimableAt: Effect.fnUntraced(
-        function* ({
-          maxRunningTitleGenerations,
-        }: { readonly maxRunningTitleGenerations?: number } = {}) {
-          const rows = yield* sql<{ readonly available_at: string | null }>`
+        nextClaimableAt: Effect.fnUntraced(
+          function* ({
+            maxRunningTitleGenerations,
+            ownBootOnly,
+          }: {
+            readonly maxRunningTitleGenerations?: number;
+            readonly ownBootOnly?: boolean;
+          } = {}) {
+            const rows = yield* sql<{ readonly available_at: string | null }>`
             SELECT MIN(candidate.available_at) AS available_at
             FROM orchestration_v2_effect_outbox AS candidate
-            WHERE ${claimableCandidatePredicate(undefined, false, maxRunningTitleGenerations)}
+            WHERE ${claimableCandidatePredicate(
+              undefined,
+              false,
+              maxRunningTitleGenerations,
+              ownBootOnly,
+            )}
           `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
-          const availableAt = rows[0]?.available_at;
-          if (availableAt === undefined || availableAt === null) return Option.none();
-          const parsed = DateTime.make(availableAt);
-          if (Option.isNone(parsed)) {
-            return yield* new EffectOutboxError({
-              operation: "next-claimable",
-              cause: `Invalid available_at timestamp: ${availableAt}`,
-            });
-          }
-          return parsed;
-        },
-        Effect.mapError((cause) =>
-          isEffectOutboxError(cause)
-            ? cause
-            : new EffectOutboxError({ operation: "next-claimable", cause }),
+            const availableAt = rows[0]?.available_at;
+            if (availableAt === undefined || availableAt === null) return Option.none();
+            const parsed = DateTime.make(availableAt);
+            if (Option.isNone(parsed)) {
+              return yield* new EffectOutboxError({
+                operation: "next-claimable",
+                cause: `Invalid available_at timestamp: ${availableAt}`,
+              });
+            }
+            return parsed;
+          },
+          Effect.mapError((cause) =>
+            isEffectOutboxError(cause)
+              ? cause
+              : new EffectOutboxError({ operation: "next-claimable", cause }),
+          ),
         ),
-      ),
-      succeed: Effect.fn("EffectOutbox.succeed")(
-        function* ({ effectId, workerId }) {
-          const now = DateTime.formatIso(yield* DateTime.now);
-          const rows = yield* sql<{ readonly effect_id: string }>`
+        succeed: Effect.fn("EffectOutbox.succeed")(
+          function* ({ effectId, workerId }) {
+            const now = DateTime.formatIso(yield* DateTime.now);
+            const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'succeeded',
@@ -682,28 +727,28 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND lease_owner = ${workerId}
             RETURNING effect_id
           `;
-          if (rows.length === 1) {
-            cancellationSignals.delete(effectId);
-            yield* signalSettled([effectId]);
-            yield* notifyAvailable();
-          }
-          return rows.length === 1;
-        },
-        (effect, { effectId }) =>
-          effect.pipe(
-            Effect.mapError(
-              (cause) => new EffectOutboxError({ operation: "succeed", effectId, cause }),
+            if (rows.length === 1) {
+              cancellationSignals.delete(effectId);
+              yield* signalSettled([effectId]);
+              yield* notifyAvailable();
+            }
+            return rows.length === 1;
+          },
+          (effect, { effectId }) =>
+            effect.pipe(
+              Effect.mapError(
+                (cause) => new EffectOutboxError({ operation: "succeed", effectId, cause }),
+              ),
             ),
-          ),
-      ),
-      retry: Effect.fn("EffectOutbox.retry")(
-        function* ({ effectId, workerId, error, delayMs }) {
-          const now = yield* DateTime.now;
-          const nowIso = DateTime.formatIso(now);
-          const availableAt = DateTime.formatIso(
-            DateTime.add(now, { milliseconds: Math.max(0, delayMs) }),
-          );
-          const rows = yield* sql<{ readonly effect_id: string }>`
+        ),
+        retry: Effect.fn("EffectOutbox.retry")(
+          function* ({ effectId, workerId, error, delayMs }) {
+            const now = yield* DateTime.now;
+            const nowIso = DateTime.formatIso(now);
+            const availableAt = DateTime.formatIso(
+              DateTime.add(now, { milliseconds: Math.max(0, delayMs) }),
+            );
+            const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'pending',
@@ -716,23 +761,23 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND lease_owner = ${workerId}
             RETURNING effect_id
           `;
-          if (rows.length === 1) {
-            cancellationSignals.delete(effectId);
-            yield* notifyAvailable();
-          }
-          return rows.length === 1;
-        },
-        (effect, { effectId }) =>
-          effect.pipe(
-            Effect.mapError(
-              (cause) => new EffectOutboxError({ operation: "retry", effectId, cause }),
+            if (rows.length === 1) {
+              cancellationSignals.delete(effectId);
+              yield* notifyAvailable();
+            }
+            return rows.length === 1;
+          },
+          (effect, { effectId }) =>
+            effect.pipe(
+              Effect.mapError(
+                (cause) => new EffectOutboxError({ operation: "retry", effectId, cause }),
+              ),
             ),
-          ),
-      ),
-      fail: Effect.fn("EffectOutbox.fail")(
-        function* ({ effectId, workerId, error }) {
-          const now = DateTime.formatIso(yield* DateTime.now);
-          const rows = yield* sql<{ readonly effect_id: string }>`
+        ),
+        fail: Effect.fn("EffectOutbox.fail")(
+          function* ({ effectId, workerId, error }) {
+            const now = DateTime.formatIso(yield* DateTime.now);
+            const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'failed',
@@ -745,27 +790,27 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND lease_owner = ${workerId}
             RETURNING effect_id
           `;
-          if (rows.length === 1) {
-            cancellationSignals.delete(effectId);
-            yield* signalSettled([effectId]);
-            yield* notifyAvailable();
-          }
-          return rows.length === 1;
-        },
-        (effect, { effectId }) =>
-          effect.pipe(
-            Effect.mapError(
-              (cause) => new EffectOutboxError({ operation: "fail", effectId, cause }),
+            if (rows.length === 1) {
+              cancellationSignals.delete(effectId);
+              yield* signalSettled([effectId]);
+              yield* notifyAvailable();
+            }
+            return rows.length === 1;
+          },
+          (effect, { effectId }) =>
+            effect.pipe(
+              Effect.mapError(
+                (cause) => new EffectOutboxError({ operation: "fail", effectId, cause }),
+              ),
             ),
-          ),
-      ),
-      pruneSettled: Effect.gen(function* () {
-        const cutoff = DateTime.formatIso(
-          DateTime.subtractDuration(yield* DateTime.now, SETTLED_EFFECT_RETENTION),
-        );
-        // Live continuations retain their preceding intent's cumulative crash budget.
-        // Separate batch statements release the write lock between batches.
-        const deleteBatch = sql<{ readonly effect_id: string }>`
+        ),
+        pruneSettled: Effect.gen(function* () {
+          const cutoff = DateTime.formatIso(
+            DateTime.subtractDuration(yield* DateTime.now, SETTLED_EFFECT_RETENTION),
+          );
+          // Live continuations retain their preceding intent's cumulative crash budget.
+          // Separate batch statements release the write lock between batches.
+          const deleteBatch = sql<{ readonly effect_id: string }>`
           DELETE FROM orchestration_v2_effect_outbox
           WHERE rowid IN (
             SELECT rowid
@@ -786,21 +831,24 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           )
           RETURNING effect_id
         `;
-        let pruned = 0;
-        while (true) {
-          const deleted = (yield* deleteBatch).length;
-          pruned += deleted;
-          if (deleted < PRUNE_BATCH_SIZE) return pruned;
-          yield* Effect.yieldNow;
-        }
-      }).pipe(
-        Effect.mapError((cause) => new EffectOutboxError({ operation: "prune-settled", cause })),
-      ),
-    };
+          let pruned = 0;
+          while (true) {
+            const deleted = (yield* deleteBatch).length;
+            pruned += deleted;
+            if (deleted < PRUNE_BATCH_SIZE) return pruned;
+            yield* Effect.yieldNow;
+          }
+        }).pipe(
+          Effect.mapError((cause) => new EffectOutboxError({ operation: "prune-settled", cause })),
+        ),
+      };
 
-    return service;
-  }),
-);
+      return service;
+    }),
+  );
+
+export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> =
+  layerWithBootId(processBootId);
 
 export const layerPruneWorker = Layer.effectDiscard(
   Effect.gen(function* () {

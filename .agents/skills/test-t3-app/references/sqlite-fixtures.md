@@ -10,6 +10,10 @@ The server copies the V1 `state.sqlite` into `statev2.sqlite` only when `statev2
 
 Start the target runtime once before seeding so all migrations have run. Use an isolated base directory. Stop the server before writes to avoid racing application state or an active projection.
 
+## Copied state is inert
+
+A copied `statev2.sqlite` (from `migrate-dev-db` or a `.backup`) still names the original server's worktrees and provider sessions. Copy the database, never `environment-id`: the database records which environment owns it, so a server with a different ID leaves every inherited run, session and effect as it was and starts no continuation, Project Hub, scheduled task, webhook, workflow, settlement, auto-pull or pull request watch. Clients show a copied-state banner. A turn on an inherited native conversation is refused; start a new thread, preferably on `Replay (dev)`. Detection misses a snapshot taken before the live server recorded itself as owner, and a copy that brings `environment-id`. `T3CODE_ADOPT_COPIED_STATE=1` makes the server the owner and resumes the inherited work; never set it on a copy of live state.
+
 ## Use the helper
 
 List tables:

@@ -12,6 +12,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import { isTerminalPhase } from "./agentActivityPayloads.ts";
 
@@ -21,6 +22,16 @@ import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
+
+/** Every owner that would receive this environment's activity is outside the relay allowlist. */
+export class AgentActivityPublishUserNotAllowed extends Schema.TaggedError<AgentActivityPublishUserNotAllowed>()(
+  "AgentActivityPublishUserNotAllowed",
+  { environmentId: Schema.String },
+) {
+  override get message(): string {
+    return `No owner of environment ${this.environmentId} is allowed on this relay.`;
+  }
+}
 
 export type AgentActivityPublishError =
   | FcmDeliveries.FcmDeliveryError
@@ -35,11 +46,17 @@ export class AgentActivityPublisher extends Context.Service<
   AgentActivityPublisher,
   {
     readonly publish: (input: {
+      /** The environment the caller's relay credential authenticated. */
       readonly environmentId: string;
       readonly environmentPublicKey: string;
       readonly threadId: string;
       readonly state: RelayAgentActivityState | null;
-    }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
+      /** Unset delivers to every owner; set delivers only to listed owners. */
+      readonly allowedUserIds?: ReadonlySet<string> | undefined;
+    }) => Effect.Effect<
+      RelayPublishResponse,
+      AgentActivityPublishError | AgentActivityPublishUserNotAllowed
+    >;
     readonly replayForLiveActivityRegistration: (input: {
       readonly userId: string;
       readonly deviceId: string;
@@ -51,6 +68,59 @@ export class AgentActivityPublisher extends Context.Service<
   }
 >()("t3code-relay/agentActivity/AgentActivityPublisher") {}
 
+const MAX_RECORDED_WAITING_IDS = 32;
+
+function isAttentionPhase(phase: RelayAgentActivityState["phase"]): boolean {
+  return phase === "waiting_for_approval" || phase === "waiting_for_input";
+}
+
+function attentionEpisodeKey(state: RelayAgentActivityState): string {
+  return JSON.stringify([state.phase, state.updatedAt, state.headline]);
+}
+
+function waitingChildKeys(state: RelayAgentActivityState): ReadonlyArray<string> {
+  const children = state.children;
+  if (children === undefined || children.waitingCount < 1) {
+    return [];
+  }
+  const ids = children.waitingRequestIds ?? [];
+  if (ids.length === 0) {
+    return [`waiting:${children.waitingCount}`];
+  }
+  // When more workers are waiting than the bounded ID list holds, include the count so an
+  // additional waiting worker sorting past the cap still triggers an alert.
+  return children.waitingCount > ids.length ? [...ids, `waiting:${children.waitingCount}`] : ids;
+}
+
+function attentionRecipientKey(userId: string, deviceId: string): string {
+  // Printable ASCII key: PostgreSQL JSONB rejects NUL (\u0000) with SQLSTATE 22P05.
+  return `${encodeURIComponent(userId)}:${encodeURIComponent(deviceId)}`;
+}
+
+function shouldNotifyAttentionTarget(
+  recorded: AgentActivityRows.QueuedAttentionAlert | undefined,
+  state: RelayAgentActivityState,
+): boolean {
+  const episodeKey = attentionEpisodeKey(state);
+  if (recorded === undefined || recorded.episodeKey !== episodeKey) {
+    return true;
+  }
+  const seen = new Set(recorded.waitingRequestIds);
+  return waitingChildKeys(state).some((key) => !seen.has(key));
+}
+
+function mergedQueuedAttentionAlert(
+  recorded: AgentActivityRows.QueuedAttentionAlert | undefined,
+  state: RelayAgentActivityState,
+): AgentActivityRows.QueuedAttentionAlert {
+  const episodeKey = attentionEpisodeKey(state);
+  const previousIds = recorded?.episodeKey === episodeKey ? recorded.waitingRequestIds : [];
+  const merged = [...new Set([...previousIds, ...waitingChildKeys(state)])].slice(
+    -MAX_RECORDED_WAITING_IDS,
+  );
+  return { episodeKey, waitingRequestIds: merged };
+}
+
 const make = Effect.gen(function* () {
   const rows = yield* AgentActivityRows.AgentActivityRows;
   const links = yield* EnvironmentLinks.EnvironmentLinks;
@@ -60,7 +130,10 @@ const make = Effect.gen(function* () {
 
   const publishForDeliveryUser = Effect.fnUntraced(function* (input: {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
+    readonly environmentId: string;
     readonly state: RelayAgentActivityState | null;
+    readonly queuedAttentionAlerts: AgentActivityRows.QueuedAttentionAlertsByRecipient;
+    readonly newlyQueuedAttentionAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert>;
     readonly nowMs: number;
   }) {
     const targets = yield* liveActivities.listTargets({ userId: input.deliveryUser.userId });
@@ -75,18 +148,37 @@ const make = Effect.gen(function* () {
             nowMs: input.nowMs,
           })
         : null;
+    const isAttentionState = input.state !== null && isAttentionPhase(input.state.phase);
     return yield* Effect.forEach(
       targets,
       Effect.fnUntraced(function* (target) {
         if (target.platform === "android") {
           return yield* fcmDeliveries.enqueue({ target, state: input.state });
         }
-        return yield* apnsDeliveries.sendForTarget({
+        const recipientKey = attentionRecipientKey(input.deliveryUser.userId, target.device_id);
+        const allowNotification =
+          input.deliveryUser.notificationsEnabled &&
+          (!isAttentionState ||
+            shouldNotifyAttentionTarget(input.queuedAttentionAlerts[recipientKey], input.state!));
+        const delivery = yield* apnsDeliveries.sendForTarget({
           target,
           aggregate: liveActivityAggregate,
-          state: input.deliveryUser.notificationsEnabled ? input.state : null,
+          state: allowNotification ? input.state : null,
+          sourceEnvironmentId: input.environmentId,
           nowMs: input.nowMs,
         });
+        if (
+          isAttentionState &&
+          delivery?.kind === "push_notification" &&
+          delivery.ok &&
+          delivery.queued === true
+        ) {
+          input.newlyQueuedAttentionAlerts[recipientKey] = mergedQueuedAttentionAlert(
+            input.queuedAttentionAlerts[recipientKey],
+            input.state!,
+          );
+        }
+        return delivery;
       }),
       { concurrency: 4 },
     );
@@ -186,6 +278,20 @@ const make = Effect.gen(function* () {
         "relay.thread_id": input.threadId,
         "relay.agent_activity.phase": input.state?.phase ?? "deleted",
       });
+      const linkedUsers = yield* links.listDeliveryUsersForEnvironment({
+        environmentId: input.environmentId,
+        environmentPublicKey: input.environmentPublicKey,
+      });
+      const allowedUserIds = input.allowedUserIds;
+      const deliveryUsers =
+        allowedUserIds === undefined
+          ? linkedUsers
+          : linkedUsers.filter((deliveryUser) => allowedUserIds.has(deliveryUser.userId));
+      if (linkedUsers.length > 0 && deliveryUsers.length === 0) {
+        return yield* new AgentActivityPublishUserNotAllowed({
+          environmentId: input.environmentId,
+        });
+      }
       if (input.state) {
         // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
         yield* rows.upsert({
@@ -200,21 +306,59 @@ const make = Effect.gen(function* () {
         });
       }
 
-      const deliveryUsers = yield* links.listDeliveryUsersForEnvironment({
-        environmentId: input.environmentId,
-        environmentPublicKey: input.environmentPublicKey,
-      });
+      // Deduplicate notification-only attention pushes against alerts that were actually queued,
+      // so transient queue failures retry cleanly while unchanged child refreshes stay silent.
+      const attentionState =
+        input.state !== null &&
+        (input.state.phase === "waiting_for_approval" || input.state.phase === "waiting_for_input")
+          ? { phase: input.state.phase, updatedAt: input.state.updatedAt }
+          : null;
+      const queuedAttentionAlerts =
+        attentionState !== null && deliveryUsers.length > 0
+          ? yield* rows.getQueuedAttentionAlerts({
+              environmentId: input.environmentId,
+              environmentPublicKey: input.environmentPublicKey,
+              threadId: input.threadId,
+            })
+          : {};
+      const newlyQueuedAttentionAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert> = {};
+      const persistQueuedAlerts = Effect.suspend(() =>
+        attentionState === null || Object.keys(newlyQueuedAttentionAlerts).length === 0
+          ? Effect.void
+          : rows
+              .recordQueuedAttentionAlerts({
+                environmentId: input.environmentId,
+                environmentPublicKey: input.environmentPublicKey,
+                threadId: input.threadId,
+                expectedPhase: attentionState.phase,
+                expectedUpdatedAt: attentionState.updatedAt,
+                alerts: newlyQueuedAttentionAlerts,
+              })
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Failed to record queued attention alerts", {
+                    environmentId: input.environmentId,
+                    threadId: input.threadId,
+                    error,
+                  }),
+                ),
+              ),
+      );
+
       const now = yield* DateTime.now;
       const deliveriesByUser = yield* Effect.forEach(
         deliveryUsers,
         (deliveryUser) =>
           publishForDeliveryUser({
             deliveryUser,
+            environmentId: input.environmentId,
             state: input.state,
+            queuedAttentionAlerts,
+            newlyQueuedAttentionAlerts,
             nowMs: now.epochMilliseconds,
           }),
         { concurrency: 4 },
-      );
+      ).pipe(Effect.ensuring(persistQueuedAlerts));
       const deliveries = deliveriesByUser.flat();
       return {
         ok: true,

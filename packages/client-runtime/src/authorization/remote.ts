@@ -39,6 +39,7 @@ const clientMetadataTokenExchangeFields = (
     ...(displayOs && displayOs !== "unknown" && displayOs !== "other"
       ? { client_os: displayOs }
       : {}),
+    ...(clientMetadata?.surface ? { client_surface: clientMetadata.surface } : {}),
   };
 };
 

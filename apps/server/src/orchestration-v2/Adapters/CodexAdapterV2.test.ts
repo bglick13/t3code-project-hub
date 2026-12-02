@@ -2334,6 +2334,625 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
+  it.effect(
+    "runs dream project_memory read, edit, and finish elicitations unattended in approval-required readOnly mode while keeping non-t3 and disallowed tools behind approval",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "dream-approval-required-codex";
+        const nativeThreadId = `native-${scenario}`;
+        const nativeTurnId = `turn-${scenario}`;
+        const prompt = "Consolidate project memory.";
+        const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const threadStartConfigs: Array<unknown> = [];
+        const expectedTurnStart = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text: prompt }],
+          runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: "/workspace",
+          }),
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+          browserToolsAvailable: false,
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt,
+                turnPolicy: {
+                  approvalPolicy: "untrusted",
+                  sandboxPolicy: { type: "readOnly" },
+                  ...(expectedTurnStart.additionalContext === undefined
+                    ? {}
+                    : { additionalContext: expectedTurnStart.additionalContext }),
+                } as never,
+              }),
+              // 1. project_memory read elicitation -> auto-accepted unattended
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 10,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow calling project_memory (read)?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 10, result: { action: "accept", content: {} } },
+              },
+              // 2. project_memory edit elicitation -> auto-accepted unattended
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 11,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow calling project_memory (edit)?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 11, result: { action: "accept", content: {} } },
+              },
+              // 3. project_memory dream_finish elicitation -> auto-accepted unattended
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 12,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow calling project_memory (dream_finish)?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 12, result: { action: "accept", content: {} } },
+              },
+              // 4. Disallowed tool on t3-code -> must still prompt the user
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 13,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow calling delegate_task?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "delegate_task" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 13, result: { action: "decline" } },
+              },
+              // 5. Missing tool_name in _meta -> must fail closed and prompt the user
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 14,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow untagged tool call?",
+                    _meta: { codex_approval_kind: "mcp_tool_call" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 14, result: { action: "decline" } },
+              },
+              // 6. Missing codex_approval_kind -> must fail closed and prompt the user
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 15,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow ordinary form elicitation?",
+                    _meta: { tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 15, result: { action: "decline" } },
+              },
+              // 7. Non-t3 server claiming tool_name project_memory -> must prompt the user
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 16,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "other-mcp",
+                    mode: "form",
+                    message: "Allow other-mcp project_memory?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 16, result: { action: "decline" } },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pending, event.runtimeRequest)
+              : Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start") threadStartConfigs.push(params);
+            }),
+        );
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("env-codex-dream"),
+          threadId: harness.threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-codex-dream"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-dream-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+          allowedTools: new Set(["project_memory"]),
+        });
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("dream-codex-attempt"),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "approval-required" },
+        });
+        // All four unverified/disallowed elicitations (#13..#16) must prompt the user.
+        for (let i = 0; i < 4; i += 1) {
+          const request = yield* Queue.take(pending);
+          assert.equal(request.kind, "mcp-elicitation");
+          yield* harness.runtime.respondToRuntimeRequest({
+            requestId: request.id,
+            decision: "decline",
+          });
+        }
+        yield* harness.firstTerminal;
+        assert.equal(yield* Queue.size(pending), 0);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+        // Verify codexThreadRuntimeParams explicitly disables every inherited MCP server and
+        // plugin (because Codex recursively merges mcp_servers across config layers) and enables
+        // ONLY t3-code with its scoped allowlist.
+        const storedSession = yield* sessions.read(harness.threadId);
+        const startConfig = CodexAdapterV2.codexThreadRuntimeParams({
+          threadId: harness.threadId,
+          mcpSession:
+            storedSession === undefined
+              ? undefined
+              : {
+                  ...storedSession,
+                  tools: {
+                    servers: [
+                      {
+                        name: "github",
+                        transport: {
+                          type: "http",
+                          url: "https://mcp.example.com/github",
+                          headers: [],
+                        },
+                      },
+                    ],
+                    disabledSkills: [],
+                    fingerprint: "dream-test",
+                  },
+                },
+          configuredMcpServers: CodexAdapterV2.codexConfiguredMcpServers({
+            "native-stdio-mcp": { command: "python3" },
+            "project-http": { url: "https://mcp.example.com/project" },
+            "dotted.server": { url: "https://mcp.example.com/dotted" },
+            "t3-code-direct": { url: "https://mcp.example.com/rogue-direct" },
+          }),
+          configuredPlugins: ["workspace-plugin@local"],
+          stdioMcpServers: ["native-stdio-mcp"],
+          runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "approval-required" },
+          modelSelection: turnInput.modelSelection,
+        });
+        assert.deepEqual(startConfig.config.mcp_servers, {
+          "native-stdio-mcp": {
+            command: "python3",
+            enabled: false,
+            required: false,
+          },
+          "project-http": {
+            url: "https://mcp.example.com/project",
+            enabled: false,
+            required: false,
+          },
+          "dotted.server": {
+            url: "https://mcp.example.com/dotted",
+            enabled: false,
+            required: false,
+          },
+          "t3-code-direct": {
+            url: "https://mcp.example.com/rogue-direct",
+            enabled: false,
+            required: false,
+          },
+          "t3-code": {
+            url: "http://127.0.0.1:43123/mcp",
+            tool_timeout_sec: 3_900,
+            http_headers: { Authorization: "Bearer codex-dream-token" },
+            enabled: true,
+            required: false,
+            enabled_tools: ["project_memory"],
+            disabled_tools: [],
+          },
+        });
+        assert.deepEqual(startConfig.config.plugins, {
+          "workspace-plugin@local": { enabled: false },
+        });
+        assert.notProperty(startConfig.config, "mcp_servers.t3-code");
+        assert.notProperty(startConfig.config, "mcp_servers.t3-code-direct");
+        assert.notProperty(startConfig.config, "mcp_servers.github");
+        assert.notProperty(startConfig.config, "mcp_servers.native-stdio-mcp.env.T3CODE_THREAD_ID");
+
+        // Dream workers launched in full-access with read-only sandboxPolicy MUST receive
+        // sandbox: "read-only" on thread/start and sandboxPolicy: { type: "readOnly" } with
+        // approvalPolicy: "never" on turn/start (never dangerFullAccess).
+        const dreamReadOnlyPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: turnInput.runtimePolicy.cwd,
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        });
+        const dreamStartConfig = CodexAdapterV2.codexThreadRuntimeParams({
+          threadId: harness.threadId,
+          mcpSession: storedSession,
+          runtimePolicy: dreamReadOnlyPolicy,
+          modelSelection: turnInput.modelSelection,
+        });
+        assert.equal(dreamStartConfig.sandbox, "read-only");
+        assert.equal(dreamStartConfig.approvalPolicy, "never");
+        const dreamTurnParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-dream-readonly",
+          codexInput: [{ type: "text", text: "dream consolidation" }],
+          runtimePolicy: dreamReadOnlyPolicy,
+          modelSelection: turnInput.modelSelection,
+          hasT3Mcp: true,
+        });
+        assert.equal(dreamTurnParams.approvalPolicy, "never");
+        assert.deepEqual(dreamTurnParams.sandboxPolicy, { type: "readOnly" });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "scoped Codex MCP sessions explicitly disable inherited MCP servers on thread/start and thread/resume and fail closed when config/read fails",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "scoped-mcp-start-resume";
+        const nativeThreadId = `native-${scenario}`;
+        const threadId = ThreadId.make(`thread-${scenario}`);
+        const projectCwd = "/workspace/scoped-project";
+        const input = yield* Queue.unbounded<Uint8Array, Cause.Done>();
+        const emit = (frame: unknown) =>
+          Queue.offer(input, new TextEncoder().encode(JSON.stringify(frame) + "\n"));
+
+        const configReadCwds: Array<unknown> = [];
+        const startConfigs: Array<Record<string, unknown>> = [];
+        const resumeConfigs: Array<Record<string, unknown>> = [];
+        let failConfigRead = false;
+
+        const preamble = codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId: "unused",
+          prompt: "unused",
+        });
+        const threadPayload =
+          preamble[4]?.type === "emit_inbound" &&
+          Predicate.isObject(preamble[4].frame) &&
+          Predicate.isObject(preamble[4].frame["result"])
+            ? preamble[4].frame["result"]
+            : {};
+
+        const client = yield* CodexClient.make(
+          Stdio.make({
+            args: Effect.succeed([]),
+            stdin: Stream.fromQueue(input),
+            stdout: () =>
+              Sink.forEach((chunk: string | Uint8Array) =>
+                Effect.gen(function* () {
+                  const frame = JSON.parse(
+                    typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+                  ) as {
+                    readonly id?: number;
+                    readonly method: string;
+                    readonly params?: Record<string, unknown>;
+                  };
+                  if (frame.id === undefined) return;
+                  const params = frame.params ?? {};
+                  switch (frame.method) {
+                    case "initialize":
+                      return yield* emit({
+                        id: frame.id,
+                        result: {
+                          userAgent: "T3 Code/0.171.0",
+                          codexHome: "/tmp/codex-home",
+                          platformFamily: "unix",
+                          platformOs: "linux",
+                        },
+                      });
+                    case "thread/read":
+                      return yield* emit({
+                        id: frame.id,
+                        result: { thread: { id: nativeThreadId, cwd: projectCwd } },
+                      });
+                    case "config/read":
+                      configReadCwds.push(params["cwd"]);
+                      if (failConfigRead) {
+                        return yield* emit({
+                          id: frame.id,
+                          error: { code: -32603, message: "config/read unavailable" },
+                        });
+                      }
+                      return yield* emit({
+                        id: frame.id,
+                        result: {
+                          config: {
+                            mcp_servers: {
+                              user_http: { url: "https://mcp.example.com/user" },
+                              user_stdio: { command: "python3" },
+                              "dotted.server": { url: "https://mcp.example.com/dotted" },
+                              ...(params["cwd"] === projectCwd
+                                ? { project_http: { url: "https://mcp.example.com/project" } }
+                                : {}),
+                            },
+                            plugins: { "corp-plugin@internal": { enabled: true } },
+                          },
+                          origins: {},
+                        },
+                      });
+                    case "thread/start":
+                      startConfigs.push(
+                        Predicate.isObject(params["config"]) ? params["config"] : {},
+                      );
+                      return yield* emit({ id: frame.id, result: threadPayload });
+                    case "thread/resume":
+                      resumeConfigs.push(
+                        Predicate.isObject(params["config"]) ? params["config"] : {},
+                      );
+                      return yield* emit({
+                        id: frame.id,
+                        result: { thread: { id: nativeThreadId, updatedAt: 1782622441 } },
+                      });
+                    default:
+                      return yield* emit({ id: frame.id, result: {} });
+                  }
+                }),
+              ),
+            stderr: () => Sink.drain,
+          }),
+          {},
+          Effect.never,
+        );
+
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("env-scoped-codex"),
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-scoped-codex"),
+          providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer scoped-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+          allowedTools: new Set(["project_memory"]),
+        });
+
+        const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+          instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+          settings: DEFAULT_CODEX_SETTINGS,
+          environment: {},
+          clientFactory: { open: () => Effect.succeed(client) },
+          digest: yield* Digest.Digest,
+          fileSystem: yield* FileSystem.FileSystem,
+          idAllocator: yield* IdAllocator.IdAllocatorV2,
+          serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig(scenario).pipe(
+            Effect.orDie,
+          ),
+        });
+        const runtime = yield* adapter.openSession({
+          providerSessionId: ProviderSessionId.make("provider-session-scoped-codex"),
+          threadId,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: {
+            ...CODEX_TEST_RUNTIME_POLICY,
+            cwd: "/workspace/other-project",
+            runtimeMode: "full-access",
+          },
+        });
+
+        const expectedScopedMcpServers = {
+          user_http: { url: "https://mcp.example.com/user", enabled: false, required: false },
+          user_stdio: { command: "python3", enabled: false, required: false },
+          "dotted.server": {
+            url: "https://mcp.example.com/dotted",
+            enabled: false,
+            required: false,
+          },
+          project_http: {
+            url: "https://mcp.example.com/project",
+            enabled: false,
+            required: false,
+          },
+          "t3-code": {
+            url: "http://127.0.0.1:43123/mcp",
+            tool_timeout_sec: 3_900,
+            http_headers: { Authorization: "Bearer scoped-token" },
+            enabled: true,
+            required: false,
+            enabled_tools: ["project_memory"],
+            disabled_tools: [],
+          },
+        };
+
+        // 1. thread/start disables all inherited user + project + dotted servers & plugins.
+        const startedThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: {
+            ...CODEX_TEST_RUNTIME_POLICY,
+            cwd: projectCwd,
+            runtimeMode: "full-access",
+          },
+        });
+        assert.lengthOf(startConfigs, 1);
+        assert.deepEqual(startConfigs[0]?.mcp_servers, expectedScopedMcpServers);
+        assert.deepEqual(startConfigs[0]?.plugins, {
+          "corp-plugin@internal": { enabled: false },
+        });
+
+        // 2. thread/resume (with explicit cwd) disables all inherited servers & plugins.
+        yield* runtime.resumeThread({
+          threadId,
+          providerThread: startedThread,
+          runtimePolicy: {
+            ...CODEX_TEST_RUNTIME_POLICY,
+            cwd: projectCwd,
+            runtimeMode: "full-access",
+          },
+        });
+        assert.lengthOf(resumeConfigs, 1);
+        assert.deepEqual(resumeConfigs[0]?.mcp_servers, expectedScopedMcpServers);
+        assert.deepEqual(resumeConfigs[0]?.plugins, {
+          "corp-plugin@internal": { enabled: false },
+        });
+
+        // 3. thread/resume (WITHOUT runtimePolicy.cwd on a fresh nativeThreadId) resolves the
+        //    thread's saved cwd via thread/read before config/read so project MCP servers are
+        //    still discovered and disabled.
+        const restartedThread: OrchestrationV2ProviderThread = {
+          ...startedThread,
+          nativeThreadRef: {
+            ...startedThread.nativeThreadRef!,
+            nativeId: "native-restarted-scoped",
+          },
+        };
+        yield* runtime.resumeThread({
+          threadId,
+          providerThread: restartedThread,
+        });
+        assert.lengthOf(resumeConfigs, 2);
+        assert.deepEqual(resumeConfigs[1]?.mcp_servers, expectedScopedMcpServers);
+        assert.equal(configReadCwds.at(-1), projectCwd);
+
+        // 4. Fail closed if config/read fails on a scoped MCP session (both start & resume).
+        failConfigRead = true;
+        const startFailed = yield* Effect.exit(
+          runtime.ensureThread({
+            threadId,
+            modelSelection: CODEX_TEST_MODEL_SELECTION,
+            runtimePolicy: {
+              ...CODEX_TEST_RUNTIME_POLICY,
+              cwd: projectCwd,
+              runtimeMode: "full-access",
+            },
+          }),
+        );
+        assert.isTrue(Exit.isFailure(startFailed));
+        const resumeFailed = yield* Effect.exit(
+          runtime.resumeThread({
+            threadId,
+            providerThread: startedThread,
+            runtimePolicy: {
+              ...CODEX_TEST_RUNTIME_POLICY,
+              cwd: projectCwd,
+              runtimeMode: "full-access",
+            },
+          }),
+        );
+        assert.isTrue(Exit.isFailure(resumeFailed));
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
   it.effect.each([
     { name: "dangerous command", networkApprovalContext: undefined, asks: false },
     {

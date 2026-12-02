@@ -656,6 +656,7 @@ const OPENCODE_RESTRICTED_PERMISSIONS = [
 export function openCodePermissionRules(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   disabledSkills: ReadonlyArray<string> = [],
+  allowedMcpTools?: ReadonlySet<string>,
 ): PermissionRuleset {
   // Skills the user switched off; the last matching rule wins, so
   // these follow every allow below.
@@ -664,11 +665,12 @@ export function openCodePermissionRules(
     pattern: name,
     action: "deny" as const,
   }));
-  return [...openCodeRuntimePermissionRules(runtimePolicy), ...skillRules];
+  return [...openCodeRuntimePermissionRules(runtimePolicy, allowedMcpTools), ...skillRules];
 }
 
 function openCodeRuntimePermissionRules(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
+  allowedMcpTools?: ReadonlySet<string>,
 ): PermissionRuleset {
   const sandboxPolicy = recordValue(runtimePolicy, "sandboxPolicy");
   const sandboxType = recordString(sandboxPolicy, "type");
@@ -740,6 +742,15 @@ function openCodeRuntimePermissionRules(
     const access = recordValue(sandboxPolicy, "access");
     if (recordString(access, "type") === "fullAccess") {
       rules.push({ permission: "external_directory", pattern: "*", action: "allow" });
+    }
+    if (allowedMcpTools !== undefined) {
+      for (const toolName of allowedMcpTools) {
+        rules.push({
+          permission: `t3-code_${toolName}`,
+          pattern: "*",
+          action: "allow",
+        });
+      }
     }
   }
 
@@ -1075,8 +1086,12 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
     let root = state;
     while (root.parentSubagent !== null) root = root.parentSubagent.parentState;
     const appThreadId = root.providerThread.appThreadId;
-    const tools = appThreadId === null ? undefined : (yield* mcpSessions.read(appThreadId))?.tools;
-    return openCodePermissionRules(policy, tools?.disabledSkills);
+    const mcpSession = appThreadId === null ? undefined : yield* mcpSessions.read(appThreadId);
+    return openCodePermissionRules(
+      policy,
+      mcpSession?.tools?.disabledSkills,
+      mcpSession?.allowedTools,
+    );
   });
 
   return ProviderAdapter.ProviderAdapterV2.of({
@@ -1145,7 +1160,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
         // added servers with every client in the directory, including threads
         // that switched them off, so it gets none, like T3's own. One that fails
         // to register must not stop the session.
-        for (const server of connection.external ? [] : (mcpSession?.tools?.servers ?? [])) {
+        const isScopedMcpSession = mcpSession?.allowedTools !== undefined;
+        for (const server of connection.external || isScopedMcpSession
+          ? []
+          : (mcpSession?.tools?.servers ?? [])) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
               name: server.name,
@@ -3732,9 +3750,13 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   providerThread: threadInput.existingProviderThread,
                 });
               }
-              const disabledSkills =
-                (yield* mcpSessions.read(threadInput.threadId))?.tools?.disabledSkills ?? [];
-              const permission = openCodePermissionRules(threadInput.runtimePolicy, disabledSkills);
+              const threadMcpSession = yield* mcpSessions.read(threadInput.threadId);
+              const disabledSkills = threadMcpSession?.tools?.disabledSkills ?? [];
+              const permission = openCodePermissionRules(
+                threadInput.runtimePolicy,
+                disabledSkills,
+                threadMcpSession?.allowedTools,
+              );
               // OpenCode generates a title only when session.create leaves it unset.
               const response = yield* sdkCall("session.create", { permission }, () =>
                 client.session.create({ permission }),
@@ -4478,14 +4500,17 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                   );
                 // The fork replaces the session, so it needs the skill rules too.
                 const appThreadId = rollbackInput.providerThread.appThreadId;
-                const disabledSkills =
-                  appThreadId === null
-                    ? []
-                    : ((yield* mcpSessions.read(appThreadId))?.tools?.disabledSkills ?? []);
+                const rollbackMcpSession =
+                  appThreadId === null ? undefined : yield* mcpSessions.read(appThreadId);
+                const disabledSkills = rollbackMcpSession?.tools?.disabledSkills ?? [];
                 yield* sdkCall("session.update", { sessionID: fork.id }, () =>
                   client.session.update({
                     sessionID: fork.id,
-                    permission: openCodePermissionRules(input.runtimePolicy, disabledSkills),
+                    permission: openCodePermissionRules(
+                      input.runtimePolicy,
+                      disabledSkills,
+                      rollbackMcpSession?.allowedTools,
+                    ),
                   }),
                 );
                 retainedThread = {

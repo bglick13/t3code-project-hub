@@ -22,7 +22,10 @@ import {
 } from "./sdk.ts";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import { isMuseUsageLimitFailure } from "./usageLimits.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  ProviderTextGeneration,
+  TextGenerationOperationName,
+} from "@t3tools/provider-core/server/textGeneration";
 import {
   generatedThreadTitle,
   investigationUnsupported,
@@ -86,7 +89,7 @@ const isMuseSdkError = Schema.is(MuseSdkError);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-type Operation = keyof ProviderTextGeneration;
+type Operation = TextGenerationOperationName;
 class MuseTurnFailure extends Schema.TaggedError<MuseTurnFailure>()("MuseTurnFailure", {
   turnError: TurnError,
 }) {

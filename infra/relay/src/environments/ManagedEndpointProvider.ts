@@ -1075,6 +1075,11 @@ const make = Effect.gen(function* () {
       if (input.expectedTunnelId !== undefined && input.expectedTunnelId !== tunnelId) {
         return false;
       }
+      // The marker commits only with a successful delete, so a repeat needs no Cloudflare call.
+      // Callers naming a tunnel they saw in Cloudflare still delete it.
+      if (input.expectedTunnelId === undefined && allocation.tunnelReleasedAt !== null) {
+        return true;
+      }
       // Claim before deleting: concurrent provisioning can advance the generation and reuse the tunnel.
       const claimedGeneration = yield* allocations
         .claimRelease({

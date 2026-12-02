@@ -40,6 +40,22 @@ export const legacyTunnelGraceMinutesConfig = Config.option(
   ),
 );
 
+const CLERK_USER_ID = /^user_[A-Za-z0-9]+$/u;
+
+/**
+ * Clerk user ids split on commas and whitespace. Only an empty or ASCII-blank value is unset;
+ * anything else keeps just the well-formed ids, so a value like a lone NBSP admits no one.
+ */
+export const parseAllowedUserIds = (value: string): ReadonlySet<string> | undefined =>
+  /^[ \t\r\n]*$/u.test(value)
+    ? undefined
+    : new Set(value.split(/[\s,]+/u).filter((id) => CLERK_USER_ID.test(id)));
+
+export const allowedUserIdsConfig = Config.String("RELAY_ALLOWED_USER_IDS").pipe(
+  Config.withDefault(""),
+  Config.map(parseAllowedUserIds),
+);
+
 export interface ApnsCredentials {
   readonly teamId: string;
   readonly keyId: string;
@@ -63,6 +79,11 @@ export class RelayConfiguration extends Context.Service<
     readonly clerkSecretKey: Redacted.Redacted<string>;
     readonly clerkPublishableKey: string;
     readonly clerkJwtAudience: string;
+    /**
+     * Unset admits every verified Clerk user. A value that names no ids admits none, so a
+     * mistyped list fails closed.
+     */
+    readonly allowedUserIds?: ReadonlySet<string>;
     /** Verifies Clerk `user.deleted` webhooks; unset leaves the webhook route disabled. */
     readonly clerkWebhookSigningSecret?: Redacted.Redacted<string>;
     readonly apnsDeliveryJobSigningSecret: Redacted.Redacted<string>;

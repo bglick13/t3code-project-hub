@@ -783,6 +783,13 @@ export interface ClaudeAgentSdkQueryPresetTools {
 export type ClaudeAgentSdkQueryTools = ClaudeAgentSdkQueryToolList | ClaudeAgentSdkQueryPresetTools;
 
 export const CLAUDE_READ_ONLY_ALLOWED_TOOLS = ["Read", "Glob", "Grep"] as const;
+export const CLAUDE_READ_ONLY_DISALLOWED_TOOLS = [
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+  "Bash",
+] as const;
 
 function claudeAgentSdkQueryToolsForSdk(
   tools: ClaudeAgentSdkQueryTools,
@@ -2623,6 +2630,7 @@ export function makeClaudeQueryOptions(input: {
   readonly sdkSettings?: string | ClaudeSdkSettings;
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly strictMcpConfig?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
@@ -2673,6 +2681,9 @@ export function makeClaudeQueryOptions(input: {
     input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
+  if (input.strictMcpConfig === true) {
+    delete extraArgs["mcp-config"];
+  }
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
     ? { resume: input.nativeThreadId }
     : { sessionId: input.nativeThreadId };
@@ -2779,6 +2790,7 @@ export function makeClaudeQueryOptions(input: {
       : {}),
     ...(input.environment === undefined ? {} : { env: input.environment }),
     ...(input.mcpServers === undefined ? {} : { mcpServers: input.mcpServers }),
+    ...(input.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
     systemPrompt: {
       type: "preset" as const,
       preset: "claude_code" as const,
@@ -2946,7 +2958,9 @@ export function claudeMcpQueryOverrides(input: {
   readonly allowedTools?: ReadonlyArray<string>;
 }): {
   readonly allowedTools?: ReadonlyArray<string>;
+  readonly disallowedTools?: ReadonlyArray<string>;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+  readonly strictMcpConfig?: boolean;
   readonly sdkSettings?: ClaudeSdkSettings;
 } {
   const session = input.mcpSession;
@@ -2954,15 +2968,22 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
-  const mcpAllowedTools = input.readOnlySandbox
-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
-    : [CLAUDE_T3_MCP_TOOL_WILDCARD];
-  // The user's servers are not pre-approved: full access already skips the
-  // prompt, so an allow rule would only bypass the modes that ask to approve.
+  const isScopedMcpSession = session.allowedTools !== undefined;
+  const mcpAllowedTools = isScopedMcpSession
+    ? Array.from(session.allowedTools, (name) => `mcp__${CLAUDE_T3_MCP_SERVER}__${name}`)
+    : input.readOnlySandbox
+      ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+      : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+  // User servers stay unapproved so full access skips prompts without bypassing approval modes.
+  // Scoped workers (e.g. dreams) enable --strict-mcp-config, omit user servers, and disallow
+  // native write/shell tools when running in a read-only sandbox.
   return {
     allowedTools: Array.from(new Set([...(input.allowedTools ?? []), ...mcpAllowedTools])),
+    ...(isScopedMcpSession && input.readOnlySandbox
+      ? { disallowedTools: CLAUDE_READ_ONLY_DISALLOWED_TOOLS }
+      : {}),
     mcpServers: {
-      ...claudeUserMcpServers(tools.servers),
+      ...(isScopedMcpSession ? {} : claudeUserMcpServers(tools.servers)),
       [CLAUDE_T3_MCP_SERVER]: {
         type: "http",
         url: session.endpoint,
@@ -2972,6 +2993,7 @@ export function claudeMcpQueryOverrides(input: {
         timeout: CLAUDE_T3_MCP_TOOL_TIMEOUT_MS,
       },
     },
+    ...(isScopedMcpSession ? { strictMcpConfig: true } : {}),
     ...(tools.disabledSkills.length === 0
       ? {}
       : {
@@ -4237,7 +4259,9 @@ export function claudeEffectiveQueryPolicyKey(
   queryPolicy: ClaudeRuntimeQueryPolicy,
   mcpOverrides: {
     readonly allowedTools?: ReadonlyArray<string>;
+    readonly disallowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
+    readonly strictMcpConfig?: boolean;
     readonly sdkSettings?: ClaudeSdkSettings;
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
@@ -4251,7 +4275,11 @@ export function claudeEffectiveQueryPolicyKey(
         ? {}
         : { allowedTools: mcpOverrides.allowedTools }),
     }),
+    ...(mcpOverrides.disallowedTools === undefined
+      ? {}
+      : { disallowedTools: mcpOverrides.disallowedTools }),
     mcpServers: mcpOverrides.mcpServers,
+    strictMcpConfig: mcpOverrides.strictMcpConfig === true,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
   });
@@ -13663,9 +13691,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
           }
 
+          const mcpSession = yield* mcpSessions.read(context.input.threadId);
+          const isScopedAllowedT3McpTool =
+            mcpSession?.allowedTools !== undefined &&
+            toolName.startsWith(`mcp__${CLAUDE_T3_MCP_SERVER}__`) &&
+            mcpSession.allowedTools.has(toolName.slice(`mcp__${CLAUDE_T3_MCP_SERVER}__`.length));
+
           if (
             heldForEcho &&
             toolName !== "ExitPlanMode" &&
+            !isScopedAllowedT3McpTool &&
             (toolName === "AskUserQuestion" || requiresClaudeApproval(context))
           ) {
             // The SDK blocks prompt echoes on permission answers; release held output except for ExitPlanMode.
@@ -13783,7 +13818,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
-          if (!requiresClaudeApproval(context)) {
+          if (isScopedAllowedT3McpTool || !requiresClaudeApproval(context)) {
             return {
               behavior: "allow",
               updatedInput: toolInput,
@@ -14552,9 +14587,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
+            ...(mcpOverrides.disallowedTools === undefined
+              ? {}
+              : { disallowedTools: mcpOverrides.disallowedTools }),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            ...(mcpOverrides.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined

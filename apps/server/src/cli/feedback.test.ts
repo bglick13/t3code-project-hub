@@ -18,7 +18,11 @@ import { vi } from "vite-plus/test";
 
 import { makeCli } from "../binCli.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import { FEEDBACK_OFF_MESSAGE, T3_CLI_COMMANDS } from "../feedback/FeedbackReport.ts";
+import {
+  FEEDBACK_NO_DESTINATION_MESSAGE,
+  FEEDBACK_OFF_MESSAGE,
+  T3_CLI_COMMANDS,
+} from "../feedback/FeedbackReport.ts";
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
   makePersistedServerRuntimeState,
@@ -96,9 +100,21 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       readonly args: ReadonlyArray<string>;
       readonly running?: false;
       readonly call?: McpBridge.McpToolSession["call"];
+      readonly destination?: true;
       readonly stderr: string;
     }> = [
-      { args: submit, call: (tool) => Effect.fail(hidden(tool)), stderr: FEEDBACK_OFF_MESSAGE },
+      {
+        args: submit,
+        call: (tool) => Effect.fail(hidden(tool)),
+        destination: true,
+        stderr: FEEDBACK_OFF_MESSAGE,
+      },
+      // Without an ingest destination, turning the setting on would not help.
+      {
+        args: submit,
+        call: (tool) => Effect.fail(hidden(tool)),
+        stderr: FEEDBACK_NO_DESTINATION_MESSAGE,
+      },
       // The list reads this machine's database, never the agent tools.
       { args: ["list"], stderr: FEEDBACK_OFF_MESSAGE },
       {
@@ -117,7 +133,7 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       },
       { args: submit, running: false, stderr: "No running T3 Code server uses" },
     ];
-    for (const { args, running, call, stderr } of cases) {
+    for (const { args, running, call, destination, stderr } of cases) {
       yield* running === false
         ? fs.remove(runtimeStatePath, { force: true })
         : persistServerRuntimeState({ path: runtimeStatePath, state: runtimeState });
@@ -125,7 +141,21 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
         .spyOn(McpBridge, "mcpToolSession")
         .mockReturnValue(Effect.succeed({ call: call ?? (() => Effect.die("no call expected")) }));
 
-      yield* expectOneLine(args, baseDir, stderr);
+      yield* expectOneLine(args, baseDir, stderr).pipe(
+        destination
+          ? Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_PORT: "3773",
+                    T3CODE_TELEMETRY_HOST: "http://ingest",
+                    T3CODE_TELEMETRY_KEY: "phc_test_key",
+                  },
+                }),
+              ),
+            )
+          : (effect) => effect,
+      );
     }
     // Off is read from the settings file alone: listing opened no database, so none exists.
     const dbPath = path.join(baseDir, "userdata", "statev2.sqlite");

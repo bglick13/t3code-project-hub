@@ -116,6 +116,22 @@ export function showcaseAndroidActivityData(
         [row.status, row.threadTitle, row.projectTitle].join("\t"),
       ]),
     ),
+    ...Object.fromEntries(
+      activity.activities.flatMap((row, index) => {
+        if (row.children === undefined) return [];
+        const entries: Array<readonly [string, string]> = [
+          [`activity_children_active_${index}`, String(row.children.activeCount)],
+          [`activity_children_waiting_${index}`, String(row.children.waitingCount)],
+        ];
+        const titles = row.children.titles
+          .map((title) => title.replace(/\s+/g, " ").trim())
+          .filter((title) => title.length > 0);
+        if (titles.length > 0) {
+          entries.push([`activity_children_titles_${index}`, titles.join("\t")]);
+        }
+        return entries;
+      }),
+    ),
     activity_path: hero?.deepLink ?? "/",
     activity_expires_at: String(now + 2 * 60 * 60_000),
     ...(alert

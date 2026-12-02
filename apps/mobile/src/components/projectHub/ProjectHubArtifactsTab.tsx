@@ -1,0 +1,1170 @@
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentId,
+  ProjectArtifactCommentThread,
+  ProjectArtifactContent,
+  ProjectArtifactKind,
+  ProjectArtifactMeta,
+  ProjectArtifactVersion,
+  ProjectHubSnapshot,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import {
+  parseDeclaredStudioJsonSources,
+  selectStudioJsonArtifacts,
+  summarizeStudioBoardTasks,
+} from "@t3tools/shared/artifactStudio";
+import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
+import { useContext, useEffect, useMemo, useState } from "react";
+import { Pressable, ScrollView, View } from "react-native";
+
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { AppActivityIndicator } from "../ui/AppActivityIndicator";
+import { SymbolView } from "../ui/AppSymbol";
+import { AppText as Text, AppTextInput } from "../ui/AppText";
+import { Button } from "../ui/Button";
+import { Chip } from "../ui/Chip";
+import * as Dialog from "../ui/Dialog";
+import { partitionAndSortMobileArtifactComments } from "./projectHubArtifactComments";
+import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
+import { shouldReloadArtifactVersion } from "./projectHubRequestState";
+import {
+  ARTIFACT_KIND_FILTERS,
+  artifactKindLabel,
+  formatByteSize,
+  formatHubTimestamp,
+  formatJsonContent,
+} from "./projectHubUtils";
+
+type ArtifactKindFilter = "all" | ProjectArtifactKind;
+type ArtifactCollectionFilter = "active" | "archived";
+
+const ARTIFACT_COLLECTIONS: ReadonlyArray<{
+  readonly value: ArtifactCollectionFilter;
+  readonly label: string | Msg;
+}> = [
+  { value: "active", label: msg({ context: "artifact collection filter" })`Active` },
+  { value: "archived", label: msg({ context: "artifact collection filter" })`Archived` },
+];
+
+function sortArtifacts(
+  artifacts: ReadonlyArray<ProjectArtifactMeta>,
+): ReadonlyArray<ProjectArtifactMeta> {
+  return [...artifacts].sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+}
+
+export function ProjectHubArtifactsTab(props: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly snapshot: ProjectHubSnapshot;
+  readonly requestedArtifactId?: string | null;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const registry = useContext(RegistryContext);
+  const { environmentId, projectId, snapshot } = props;
+
+  const activeArtifacts = sortArtifacts(
+    snapshot.artifacts.filter((artifact) => artifact.archivedAt === null),
+  );
+  const snapshotArchivedArtifacts = sortArtifacts(
+    snapshot.artifacts.filter((artifact) => artifact.archivedAt !== null),
+  );
+
+  const [collection, setCollection] = useState<ArtifactCollectionFilter>("active");
+  const [archivedArtifacts, setArchivedArtifacts] =
+    useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedError, setArchivedError] = useState<string | null>(null);
+  const [archivedRefreshNonce, setArchivedRefreshNonce] = useState(0);
+  const [archivingArtifactId, setArchivingArtifactId] = useState<string | null>(null);
+
+  const [filterText, setFilterText] = useState("");
+  const [kindFilter, setKindFilter] = useState<ArtifactKindFilter>("all");
+  const [syncedRequestedArtifactId, setSyncedRequestedArtifactId] = useState(
+    props.requestedArtifactId ?? null,
+  );
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
+    () => props.requestedArtifactId ?? null,
+  );
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [requestNonce, setRequestNonce] = useState(0);
+  const [rawView, setRawView] = useState(false);
+
+  const [loaded, setLoaded] = useState<ProjectArtifactContent | null>(null);
+  const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
+  const [resolvedNonce, setResolvedNonce] = useState(-1);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
+
+  const [commentThreads, setCommentThreads] = useState<ReadonlyArray<ProjectArtifactCommentThread>>(
+    [],
+  );
+  const [showResolvedComments, setShowResolvedComments] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [submittingReplyAnchorId, setSubmittingReplyAnchorId] = useState<string | null>(null);
+  const [resolvingAnchorId, setResolvingAnchorId] = useState<string | null>(null);
+
+  const nextRequestedArtifactId = props.requestedArtifactId ?? null;
+  if (syncedRequestedArtifactId !== nextRequestedArtifactId) {
+    setSyncedRequestedArtifactId(nextRequestedArtifactId);
+    if (nextRequestedArtifactId !== null) {
+      setSelectedArtifactId(nextRequestedArtifactId);
+      setSelectedVersion(null);
+      setRawView(false);
+      setLoadError(null);
+      setCommentThreads([]);
+      setRequestNonce((prev) => prev + 1);
+    }
+  }
+
+  const canPin = useAtomValue(
+    serverEnvironment.projectHubArtifactPin.permissionAtom(environmentId),
+  );
+  const canArchive = useAtomValue(
+    serverEnvironment.projectHubArtifactArchive.permissionAtom(environmentId),
+  );
+  const canReplyComment = useAtomValue(
+    serverEnvironment.projectHubArtifactReplyComment.permissionAtom(environmentId),
+  );
+  const canResolveComment = useAtomValue(
+    serverEnvironment.projectHubArtifactResolveComment.permissionAtom(environmentId),
+  );
+  const pinArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPin, {
+    reportFailure: false,
+  });
+  const archiveArtifact = useAtomCommand(serverEnvironment.projectHubArtifactArchive, {
+    reportFailure: false,
+  });
+  const replyArtifactComment = useAtomCommand(serverEnvironment.projectHubArtifactReplyComment, {
+    reportFailure: false,
+  });
+  const resolveArtifactComment = useAtomCommand(
+    serverEnvironment.projectHubArtifactResolveComment,
+    {
+      reportFailure: false,
+    },
+  );
+
+  const loadingContent = selectedArtifactId !== null && resolvedNonce !== requestNonce;
+
+  const selectedInSnapshot =
+    selectedArtifactId !== null &&
+    snapshot.artifacts.some((artifact) => artifact.id === selectedArtifactId);
+  const shouldSyncArchivedMetadata =
+    collection === "archived" || (selectedArtifactId !== null && !selectedInSnapshot);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps archived artifact metadata fresh when viewing Archived or inspecting an artifact absent from the active snapshot.
+  useEffect(() => {
+    if (!shouldSyncArchivedMetadata || snapshot.revision < 0 || archivedRefreshNonce < 0) return;
+    let cancelled = false;
+    void (async () => {
+      const result = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactList,
+        {
+          environmentId,
+          input: { projectId, archivedOnly: true },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (result._tag === "Success") {
+        setArchivedArtifacts(sortArtifacts(result.value.artifacts));
+        setArchivedError(null);
+      } else {
+        setArchivedError(formatEnvironmentQueryError(result.cause));
+      }
+      setLoadingArchived(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    shouldSyncArchivedMetadata,
+    snapshot.revision,
+    archivedRefreshNonce,
+  ]);
+
+  const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
+  const collectionArtifacts =
+    collection === "archived" ? effectiveArchivedArtifacts : activeArtifacts;
+  const selectedKnownMeta =
+    selectedArtifactId !== null
+      ? (collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        null)
+      : null;
+  const effectiveVersion =
+    selectedVersion === null
+      ? (selectedKnownMeta?.currentVersion ??
+        (loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : null))
+      : selectedVersion;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
+  useEffect(() => {
+    if (selectedArtifactId === null) {
+      return;
+    }
+    let cancelled = false;
+    const expectedNonce = requestNonce;
+    void (async () => {
+      const [contentResult, historyResult] = await Promise.all([
+        runAtomCommand(
+          registry,
+          serverEnvironment.projectHubArtifactRead,
+          {
+            environmentId,
+            input: {
+              projectId,
+              artifactIdOrSlug: selectedArtifactId,
+              ...(effectiveVersion !== null ? { version: effectiveVersion } : {}),
+            },
+          },
+          { reportFailure: false },
+        ),
+        runAtomCommand(
+          registry,
+          serverEnvironment.projectHubArtifactHistory,
+          {
+            environmentId,
+            input: { projectId, artifactId: selectedArtifactId },
+          },
+          { reportFailure: false },
+        ),
+      ]);
+      if (cancelled) return;
+      if (contentResult._tag === "Success") {
+        setLoaded(contentResult.value);
+        setLoadError(null);
+      } else {
+        setLoaded(null);
+        setLoadError(formatEnvironmentQueryError(contentResult.cause));
+      }
+      if (historyResult._tag === "Success") {
+        setVersions(historyResult.value.versions);
+      }
+      setResolvedNonce(expectedNonce);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion, requestNonce]);
+
+  const selectedMetaForEffect =
+    selectedArtifactId !== null
+      ? (collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+        loaded?.artifact)
+      : null;
+  const selectedIsMarkdown = selectedMetaForEffect?.kind === "markdown";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and refreshes inline artifact comments when a Markdown artifact is open or hub revision updates.
+  useEffect(() => {
+    if (selectedArtifactId === null || !selectedIsMarkdown || snapshot.revision < 0) return;
+    let cancelled = false;
+    void (async () => {
+      const commentsResult = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactListComments,
+        {
+          environmentId,
+          input: {
+            projectId,
+            artifactId: selectedArtifactId,
+            includeResolved: true,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (commentsResult._tag === "Success") {
+        setCommentThreads(commentsResult.value.comments);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    selectedArtifactId,
+    selectedIsMarkdown,
+    snapshot.revision,
+  ]);
+
+  const handleSelectArtifact = (artifactId: string) => {
+    setLoadError(null);
+    setSelectedArtifactId(artifactId);
+    setSelectedVersion(null);
+    setRawView(false);
+    setCommentThreads([]);
+    setReplyDrafts({});
+    setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleSubmitReply = async (anchorId: string) => {
+    const body = (replyDrafts[anchorId] ?? "").trim();
+    if (!body || submittingReplyAnchorId === anchorId) return;
+    setSubmittingReplyAnchorId(anchorId);
+    const result = await replyArtifactComment({
+      environmentId,
+      input: {
+        projectId,
+        anchorId,
+        body,
+      },
+    });
+    setSubmittingReplyAnchorId(null);
+    if (result._tag === "Success") {
+      setCommentThreads((prev) =>
+        prev.map((thread) => (thread.anchor.id === anchorId ? result.value : thread)),
+      );
+      setReplyDrafts((prev) => ({ ...prev, [anchorId]: "" }));
+    } else {
+      Dialog.alert(
+        gt`Failed to reply to comment`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleToggleResolve = async (anchorId: string, resolved: boolean) => {
+    if (resolvingAnchorId === anchorId) return;
+    setResolvingAnchorId(anchorId);
+    const result = await resolveArtifactComment({
+      environmentId,
+      input: {
+        projectId,
+        anchorId,
+        resolved,
+      },
+    });
+    setResolvingAnchorId(null);
+    if (result._tag === "Success") {
+      setCommentThreads((prev) =>
+        prev.map((thread) => (thread.anchor.id === anchorId ? result.value : thread)),
+      );
+    } else {
+      Dialog.alert(
+        gt`Failed to update comment status`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleSelectVersion = (targetVersion: number, activeVersion: number | null) => {
+    if (
+      !shouldReloadArtifactVersion({
+        activeVersion,
+        targetVersion,
+        hasLoadedVersion: loaded !== null,
+        hasError: loadError !== null,
+      })
+    ) {
+      return;
+    }
+    setLoadError(null);
+    setSelectedVersion(targetVersion);
+    setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleRetryLoad = () => {
+    if (selectedArtifactId === null) return;
+    setLoadError(null);
+    setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleSelectCollection = (nextCollection: ArtifactCollectionFilter) => {
+    if (nextCollection === "archived") {
+      if (collection === "archived" && loadingArchived) return;
+      setCollection("archived");
+      setLoadingArchived(true);
+      setArchivedError(null);
+      setArchivedRefreshNonce((prev) => prev + 1);
+      return;
+    }
+    if (collection === nextCollection) return;
+    setCollection(nextCollection);
+  };
+
+  const handleRetryArchived = () => {
+    if (loadingArchived) return;
+    setLoadingArchived(true);
+    setArchivedError(null);
+    setArchivedRefreshNonce((prev) => prev + 1);
+  };
+
+  const handleTogglePin = async () => {
+    const meta =
+      (selectedArtifactId
+        ? (collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+          activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+          effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId))
+        : null) ?? loaded?.artifact;
+    if (!meta || pinning) return;
+    setPinning(true);
+    const result = await pinArtifact({
+      environmentId,
+      input: {
+        projectId,
+        artifactId: meta.id,
+        pinned: !meta.pinned,
+      },
+    });
+    setPinning(false);
+    if (result._tag === "Success") {
+      setLoaded((prev) =>
+        prev && prev.artifact.id === result.value.id ? { ...prev, artifact: result.value } : prev,
+      );
+    } else {
+      Dialog.alert(
+        gt`Failed to update pin state`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleSetArchived = async (artifactId: string, archived: boolean) => {
+    if (!canArchive || archivingArtifactId !== null) return;
+    setArchivingArtifactId(artifactId);
+    const result = await archiveArtifact({
+      environmentId,
+      input: {
+        projectId,
+        artifactId,
+        archived,
+      },
+    });
+    setArchivingArtifactId(null);
+    if (result._tag === "Success") {
+      const updated = result.value;
+      setLoaded((prev) =>
+        prev && prev.artifact.id === updated.id ? { ...prev, artifact: updated } : prev,
+      );
+      setArchivedArtifacts((prev) => {
+        const base = prev ?? snapshotArchivedArtifacts;
+        return archived
+          ? sortArtifacts([updated, ...base.filter((item) => item.id !== updated.id)])
+          : base.filter((item) => item.id !== updated.id);
+      });
+    } else {
+      Dialog.alert(
+        archived ? gt`Failed to archive artifact` : gt`Failed to restore artifact`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const normalizedFilter = filterText.trim().toLowerCase();
+  const filteredArtifacts = collectionArtifacts.filter((artifact) => {
+    if (kindFilter !== "all" && artifact.kind !== kindFilter) return false;
+    if (normalizedFilter.length === 0) return true;
+    return (
+      artifact.title.toLowerCase().includes(normalizedFilter) ||
+      artifact.slug.toLowerCase().includes(normalizedFilter) ||
+      artifact.summary.toLowerCase().includes(normalizedFilter) ||
+      artifact.tags.some((tag) => tag.toLowerCase().includes(normalizedFilter))
+    );
+  });
+
+  const loadedMarkdownContent =
+    selectedArtifactId !== null && !loadingContent && loaded?.artifact.kind === "markdown"
+      ? loaded.content
+      : null;
+  const loadedMarkdownVersion =
+    selectedArtifactId !== null && !loadingContent && loaded?.artifact.kind === "markdown"
+      ? loaded.version.version
+      : null;
+  const partitionedComments = useMemo(() => {
+    if (loadedMarkdownContent === null || loadedMarkdownVersion === null) {
+      return null;
+    }
+    return partitionAndSortMobileArtifactComments(
+      commentThreads,
+      loadedMarkdownContent,
+      loadedMarkdownVersion,
+      showResolvedComments,
+    );
+  }, [commentThreads, loadedMarkdownContent, loadedMarkdownVersion, showResolvedComments]);
+
+  if (selectedArtifactId !== null) {
+    const snapshotSelectedMeta =
+      collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+      activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
+      effectiveArchivedArtifacts.find((artifact) => artifact.id === selectedArtifactId);
+    const selectedMeta =
+      loaded !== null &&
+      loaded.artifact.id === selectedArtifactId &&
+      (snapshotSelectedMeta === undefined ||
+        loaded.artifact.updatedAt >= snapshotSelectedMeta.updatedAt)
+        ? loaded.artifact
+        : (snapshotSelectedMeta ?? loaded?.artifact);
+    const isMarkdown = (loaded?.artifact.kind ?? selectedMeta?.kind) === "markdown";
+    const isHtml = (loaded?.artifact.kind ?? selectedMeta?.kind) === "html";
+    const isJson = (loaded?.artifact.kind ?? selectedMeta?.kind) === "json";
+    const activeVersion =
+      selectedVersion ?? loaded?.version.version ?? selectedMeta?.currentVersion ?? null;
+    const studioDeclaredSlugs =
+      isHtml && loaded ? parseDeclaredStudioJsonSources(loaded.content) : [];
+    const studioSelection = isHtml
+      ? selectStudioJsonArtifacts(snapshot.artifacts, studioDeclaredSlugs)
+      : { selected: [], missing: [] };
+    const boardSummary = isHtml ? summarizeStudioBoardTasks(snapshot.tasks) : null;
+
+    return (
+      <View className="flex-1 bg-screen">
+        <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
+          <Chip
+            label={gt`All artifacts`}
+            icon="chevron.left"
+            size="small"
+            onPress={() => {
+              setSelectedArtifactId(null);
+              setSelectedVersion(null);
+              setLoaded(null);
+              setVersions([]);
+              setLoadError(null);
+            }}
+          />
+          <View className="flex-row items-center gap-1.5">
+            {isMarkdown || isHtml ? (
+              <Chip
+                label={rawView ? gt`Preview` : gt`Raw`}
+                icon={rawView ? "eye" : "chevron.left.forwardslash.chevron.right"}
+                size="small"
+                onPress={() => setRawView((prev) => !prev)}
+              />
+            ) : null}
+            {canPin && selectedMeta ? (
+              <Chip
+                label={selectedMeta.pinned ? gt`Unpin` : gt`Pin`}
+                icon={selectedMeta.pinned ? "pin.slash" : "pin"}
+                size="small"
+                selected={selectedMeta.pinned}
+                disabled={pinning}
+                onPress={() => void handleTogglePin()}
+              />
+            ) : null}
+            {canArchive && selectedMeta ? (
+              selectedMeta.archivedAt !== null ? (
+                <Chip
+                  label={gt`Restore`}
+                  icon="arrow.uturn.backward"
+                  size="small"
+                  disabled={archivingArtifactId === selectedMeta.id}
+                  onPress={() => void handleSetArchived(selectedMeta.id, false)}
+                />
+              ) : (
+                <Chip
+                  label={gt`Archive`}
+                  icon="archivebox"
+                  size="small"
+                  disabled={archivingArtifactId === selectedMeta.id}
+                  onPress={() => void handleSetArchived(selectedMeta.id, true)}
+                />
+              )
+            ) : null}
+          </View>
+        </View>
+
+        <ScrollView className="flex-1" contentContainerClassName="gap-3 px-4 py-4 pb-10">
+          {selectedMeta ? (
+            <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-4">
+              <View className="flex-row flex-wrap items-center gap-1.5">
+                {selectedMeta.pinned ? (
+                  <SymbolView name="pin" size={14} tintColorClassName="accent-primary-text" />
+                ) : null}
+                {selectedMeta.archivedAt !== null ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                      <T>Archived</T>
+                    </Text>
+                  </View>
+                ) : null}
+                <View className="rounded-full bg-update px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                    {artifactKindLabel(selectedMeta.kind, resolveMessage)}
+                  </Text>
+                </View>
+                {selectedMeta.kind === "html" ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                      <T>Studio</T>
+                    </Text>
+                  </View>
+                ) : null}
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {gt`v${{ version: loaded?.version.version ?? selectedMeta.currentVersion }}`}
+                  </Text>
+                </View>
+              </View>
+
+              <Text textRole="headline" className="font-t3-semibold text-foreground">
+                {selectedMeta.title}
+              </Text>
+              {selectedMeta.summary.trim().length > 0 ? (
+                <Text textRole="label" className="text-foreground-muted">
+                  {selectedMeta.summary}
+                </Text>
+              ) : null}
+              <Text textRole="caption" className="text-foreground-muted">
+                {gt`${{ slug: selectedMeta.slug }} · ${{
+                  when: formatHubTimestamp(
+                    loaded?.version.createdAt ?? selectedMeta.updatedAt,
+                    resolveMessage,
+                  ),
+                }}`}
+                {loaded ? ` · ${formatByteSize(loaded.version.byteSize)}` : ""}
+              </Text>
+
+              {versions.length > 1 ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerClassName="gap-1.5 pt-1"
+                >
+                  {versions.map((ver) => {
+                    const active = activeVersion === ver.version;
+                    return (
+                      <Chip
+                        key={ver.id}
+                        label={gt`v${{ version: ver.version }}`}
+                        size="small"
+                        selected={active}
+                        onPress={() => handleSelectVersion(ver.version, activeVersion)}
+                      />
+                    );
+                  })}
+                </ScrollView>
+              ) : null}
+            </View>
+          ) : null}
+
+          {loadingContent ? (
+            <View className="items-center justify-center py-8">
+              <AppActivityIndicator colorClassName="accent-icon-muted" />
+            </View>
+          ) : loadError ? (
+            <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+              <Text textRole="footnote" className="text-danger-foreground">
+                {loadError}
+              </Text>
+              <View className="flex-row justify-start">
+                <Button
+                  label={gt`Retry`}
+                  icon="arrow.clockwise"
+                  tone="secondary"
+                  size="compact"
+                  onPress={handleRetryLoad}
+                />
+              </View>
+            </View>
+          ) : loaded ? (
+            <>
+              <View className="rounded-2xl border border-border-subtle bg-card p-4">
+                {isMarkdown && !rawView ? (
+                  <ProjectHubMarkdown
+                    environmentId={environmentId}
+                    markdown={loaded.content}
+                    onOpenThreadLink={props.onOpenThread}
+                  />
+                ) : isHtml && !rawView ? (
+                  <View className="gap-3">
+                    <View className="flex-row flex-wrap items-center justify-between gap-2">
+                      <View className="flex-row items-center gap-1.5">
+                        <View className="rounded-full bg-update px-2 py-0.5">
+                          <Text
+                            textRole="micro"
+                            className="font-t3-semibold text-update-foreground"
+                          >
+                            <T>Artifact Studio</T>
+                          </Text>
+                        </View>
+                        <Text textRole="caption" className="font-mono text-foreground-muted">
+                          {`r${snapshot.revision}`}
+                        </Text>
+                      </View>
+                      <Chip
+                        label={gt`View HTML source`}
+                        icon="chevron.left.forwardslash.chevron.right"
+                        size="small"
+                        onPress={() => setRawView(true)}
+                      />
+                    </View>
+
+                    <Text textRole="footnote" className="text-foreground-muted">
+                      <T>
+                        Interactive HTML dashboards run in the sandboxed web and desktop Artifact
+                        Studio. Live Board metrics and bound JSON datasets are summarized below.
+                      </T>
+                    </Text>
+
+                    {boardSummary ? (
+                      <View className="gap-1.5 rounded-xl border border-border-subtle bg-subtle/40 p-3">
+                        <Text textRole="label" className="font-t3-semibold text-foreground">
+                          <T>Live Board State</T>
+                        </Text>
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>
+                            <Var>{boardSummary.total}</Var> total ·{" "}
+                            <Var>{boardSummary.completed}</Var> completed ·{" "}
+                            <Var>{boardSummary.claimed}</Var> active ·{" "}
+                            <Var>{boardSummary.ready}</Var> ready ·{" "}
+                            <Var>{boardSummary.blocked}</Var> blocked
+                          </T>
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    <View className="gap-2">
+                      <Text textRole="label" className="font-t3-semibold text-foreground">
+                        {gt`Bound JSON Sources (${{ count: studioSelection.selected.length }})`}
+                      </Text>
+                      {studioSelection.selected.length === 0 ? (
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>No JSON artifacts bound yet.</T>
+                        </Text>
+                      ) : (
+                        studioSelection.selected.map((jsonArtifact) => (
+                          <Pressable
+                            key={jsonArtifact.id}
+                            accessibilityRole="button"
+                            accessibilityLabel={gt`Open JSON dataset ${{ title: jsonArtifact.title }}`}
+                            onPress={() => handleSelectArtifact(jsonArtifact.id)}
+                            className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle/40 px-3 py-2.5 active:opacity-75"
+                          >
+                            <View className="min-w-0 flex-1 gap-0.5">
+                              <Text
+                                textRole="footnote"
+                                className="font-t3-semibold text-foreground"
+                              >
+                                {jsonArtifact.title}
+                              </Text>
+                              <Text textRole="caption" className="font-mono text-foreground-muted">
+                                {`${jsonArtifact.slug} · v${jsonArtifact.currentVersion}`}
+                              </Text>
+                            </View>
+                            <SymbolView
+                              name="chevron.right"
+                              size={14}
+                              tintColorClassName="accent-icon-muted"
+                            />
+                          </Pressable>
+                        ))
+                      )}
+
+                      {studioSelection.missing.length > 0 ? (
+                        <Text textRole="caption" className="text-warning-foreground">
+                          {gt`Missing declared datasets: ${{ slugs: studioSelection.missing.join(", ") }}`}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator>
+                    <Text textRole="caption" selectable className="font-mono text-foreground">
+                      {isJson ? formatJsonContent(loaded.content) : loaded.content}
+                    </Text>
+                  </ScrollView>
+                )}
+              </View>
+
+              {isMarkdown && partitionedComments !== null
+                ? (() => {
+                    const { openCount, resolvedCount, visible } = partitionedComments;
+                    const viewingVersion = loaded.version.version;
+                    return (
+                      <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
+                        <View className="flex-row items-center justify-between gap-2">
+                          <Text textRole="label" className="font-t3-semibold text-foreground">
+                            {gt`Inline comments (${{ count: openCount }})`}
+                          </Text>
+                          {resolvedCount > 0 ? (
+                            <Chip
+                              label={
+                                showResolvedComments
+                                  ? gt`Hide resolved`
+                                  : gt`Show resolved (${{ count: resolvedCount }})`
+                              }
+                              size="small"
+                              selected={showResolvedComments}
+                              onPress={() => setShowResolvedComments((prev) => !prev)}
+                            />
+                          ) : null}
+                        </View>
+
+                        {visible.length === 0 ? (
+                          <Text textRole="caption" className="text-foreground-muted">
+                            <T>No open inline comments on this artifact.</T>
+                          </Text>
+                        ) : (
+                          visible.map(({ thread, resolvedAnchor, isResolved }) => {
+                            const anchorId = thread.anchor.id;
+                            const replyDraft = replyDrafts[anchorId] ?? "";
+                            const isReplying = submittingReplyAnchorId === anchorId;
+                            const isResolving = resolvingAnchorId === anchorId;
+                            return (
+                              <View
+                                key={anchorId}
+                                className="gap-2 rounded-xl border border-border-subtle bg-screen p-3"
+                              >
+                                <View className="flex-row flex-wrap items-center gap-1.5">
+                                  {resolvedAnchor.status === "detached" ? (
+                                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                                      <Text textRole="micro" className="text-foreground-muted">
+                                        {gt`Passage changed in v${{ version: viewingVersion }}`}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                  {thread.anchor.artifactVersion !== viewingVersion ? (
+                                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                                      <Text textRole="micro" className="text-foreground-muted">
+                                        {gt`v${{ version: thread.anchor.artifactVersion }}`}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                  {isResolved ? (
+                                    <View className="rounded-full bg-update px-2 py-0.5">
+                                      <Text
+                                        textRole="micro"
+                                        className="font-t3-semibold text-update-foreground"
+                                      >
+                                        <T>Resolved</T>
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                </View>
+
+                                <View className="border-l-2 border-border-strong pl-2.5">
+                                  <Text
+                                    textRole="caption"
+                                    numberOfLines={3}
+                                    className="text-foreground-muted"
+                                  >
+                                    {thread.anchor.quote}
+                                  </Text>
+                                </View>
+
+                                <View className="gap-1">
+                                  <View className="flex-row items-center justify-between gap-2">
+                                    <Text
+                                      textRole="caption"
+                                      className="font-t3-semibold text-foreground"
+                                    >
+                                      {thread.rootPost.authorLabel}
+                                    </Text>
+                                    <Text textRole="micro" className="text-foreground-muted">
+                                      {formatHubTimestamp(
+                                        thread.rootPost.createdAt,
+                                        resolveMessage,
+                                      )}
+                                    </Text>
+                                  </View>
+                                  <ProjectHubMarkdown
+                                    environmentId={environmentId}
+                                    markdown={thread.rootPost.body}
+                                    onOpenThreadLink={props.onOpenThread}
+                                  />
+                                </View>
+
+                                {thread.replies.length > 0 ? (
+                                  <View className="gap-2 border-t border-border-subtle pt-2">
+                                    {thread.replies.map((reply) => (
+                                      <View key={reply.id} className="gap-1 pl-2">
+                                        <View className="flex-row items-center justify-between gap-2">
+                                          <Text
+                                            textRole="caption"
+                                            className="font-t3-semibold text-foreground"
+                                          >
+                                            {reply.authorLabel}
+                                          </Text>
+                                          <Text textRole="micro" className="text-foreground-muted">
+                                            {formatHubTimestamp(reply.createdAt, resolveMessage)}
+                                          </Text>
+                                        </View>
+                                        <ProjectHubMarkdown
+                                          environmentId={environmentId}
+                                          markdown={reply.body}
+                                          onOpenThreadLink={props.onOpenThread}
+                                        />
+                                      </View>
+                                    ))}
+                                  </View>
+                                ) : null}
+
+                                {canReplyComment ? (
+                                  <View className="gap-2 border-t border-border-subtle pt-2">
+                                    <AppTextInput
+                                      accessibilityLabel={gt`Reply to comment thread`}
+                                      value={replyDraft}
+                                      onChangeText={(value) =>
+                                        setReplyDrafts((prev) => ({ ...prev, [anchorId]: value }))
+                                      }
+                                      placeholder={gt`Reply in thread…`}
+                                      multiline
+                                      className="min-h-10 py-2"
+                                    />
+                                    <View className="flex-row flex-wrap items-center justify-between gap-2">
+                                      <Chip
+                                        label="@coordinator"
+                                        size="small"
+                                        onPress={() =>
+                                          setReplyDrafts((prev) => {
+                                            const curr = (prev[anchorId] ?? "").trimEnd();
+                                            if (/(^|\s)@coordinator\b/i.test(curr)) return prev;
+                                            return {
+                                              ...prev,
+                                              [anchorId]: curr
+                                                ? `${curr} @coordinator `
+                                                : "@coordinator ",
+                                            };
+                                          })
+                                        }
+                                      />
+                                      <View className="flex-row items-center gap-2">
+                                        {canResolveComment ? (
+                                          <Chip
+                                            label={isResolved ? gt`Reopen` : gt`Resolve`}
+                                            size="small"
+                                            disabled={isResolving}
+                                            onPress={() =>
+                                              void handleToggleResolve(anchorId, !isResolved)
+                                            }
+                                          />
+                                        ) : null}
+                                        <Button
+                                          label={isReplying ? gt`Sending…` : gt`Reply`}
+                                          tone="primary"
+                                          size="compact"
+                                          disabled={isReplying || !replyDraft.trim()}
+                                          onPress={() => void handleSubmitReply(anchorId)}
+                                        />
+                                      </View>
+                                    </View>
+                                  </View>
+                                ) : canResolveComment ? (
+                                  <View className="flex-row justify-end border-t border-border-subtle pt-2">
+                                    <Chip
+                                      label={isResolved ? gt`Reopen` : gt`Resolve`}
+                                      size="small"
+                                      disabled={isResolving}
+                                      onPress={() =>
+                                        void handleToggleResolve(anchorId, !isResolved)
+                                      }
+                                    />
+                                  </View>
+                                ) : null}
+                              </View>
+                            );
+                          })
+                        )}
+                      </View>
+                    );
+                  })()
+                : null}
+            </>
+          ) : null}
+        </ScrollView>
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView
+      className="flex-1 bg-screen"
+      contentContainerClassName="gap-3 px-4 py-3 pb-10"
+      keyboardShouldPersistTaps="handled"
+    >
+      <AppTextInput
+        accessibilityLabel={gt`Filter artifacts`}
+        value={filterText}
+        onChangeText={setFilterText}
+        placeholder={gt`Filter by title, slug, or tag…`}
+        className="min-h-11 py-2"
+      />
+
+      <View className="flex-row items-center gap-1.5">
+        {ARTIFACT_COLLECTIONS.map((entry) => (
+          <Chip
+            key={entry.value}
+            label={resolveMessage(entry.label)}
+            size="small"
+            selected={collection === entry.value}
+            onPress={() => handleSelectCollection(entry.value)}
+          />
+        ))}
+      </View>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerClassName="gap-1.5"
+      >
+        {ARTIFACT_KIND_FILTERS.map((filter) => (
+          <Chip
+            key={filter.value}
+            label={resolveMessage(filter.label)}
+            size="small"
+            selected={kindFilter === filter.value}
+            onPress={() => setKindFilter(filter.value)}
+          />
+        ))}
+      </ScrollView>
+
+      <Text textRole="label" className="font-t3-semibold text-foreground">
+        {collection === "archived"
+          ? gt`Archived artifacts (${{ count: filteredArtifacts.length }})`
+          : gt`Artifacts (${{ count: filteredArtifacts.length }})`}
+      </Text>
+
+      {collection === "archived" && archivedError !== null ? (
+        <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+          <Text textRole="footnote" className="text-danger-foreground">
+            {archivedError}
+          </Text>
+          <View className="flex-row justify-start">
+            <Button
+              label={gt`Retry`}
+              icon="arrow.clockwise"
+              tone="secondary"
+              size="compact"
+              disabled={loadingArchived}
+              onPress={handleRetryArchived}
+            />
+          </View>
+        </View>
+      ) : null}
+
+      {collection === "archived" && loadingArchived && filteredArtifacts.length === 0 ? (
+        <View className="items-center justify-center py-8">
+          <AppActivityIndicator colorClassName="accent-icon-muted" />
+        </View>
+      ) : filteredArtifacts.length === 0 ? (
+        collection === "archived" && archivedError !== null ? null : (
+          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              {collection === "archived" &&
+              normalizedFilter.length === 0 &&
+              kindFilter === "all" ? (
+                <T>No archived artifacts.</T>
+              ) : (
+                <T>No artifacts match the current filter.</T>
+              )}
+            </Text>
+          </View>
+        )
+      ) : (
+        filteredArtifacts.map((artifact) => (
+          <View
+            key={artifact.id}
+            className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5"
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Open artifact ${{ title: artifact.title }}`}
+              onPress={() => handleSelectArtifact(artifact.id)}
+              className="gap-2 active:opacity-75"
+            >
+              <View className="flex-row items-center justify-between gap-2">
+                <View className="flex-row flex-wrap items-center gap-1.5">
+                  {artifact.pinned ? (
+                    <SymbolView name="pin" size={14} tintColorClassName="accent-primary-text" />
+                  ) : null}
+                  {artifact.archivedAt !== null ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                        <T>Archived</T>
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View className="rounded-full bg-update px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                      {artifactKindLabel(artifact.kind, resolveMessage)}
+                    </Text>
+                  </View>
+                  {artifact.kind === "html" ? (
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                        <T>Studio</T>
+                      </Text>
+                    </View>
+                  ) : null}
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                      {gt`v${{ version: artifact.currentVersion }}`}
+                    </Text>
+                  </View>
+                </View>
+                <Text textRole="caption" className="text-foreground-muted">
+                  {formatHubTimestamp(artifact.updatedAt, resolveMessage)}
+                </Text>
+              </View>
+
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                {artifact.title}
+              </Text>
+
+              {artifact.summary.trim().length > 0 ? (
+                <Text textRole="label" numberOfLines={2} className="text-foreground-muted">
+                  {artifact.summary}
+                </Text>
+              ) : null}
+
+              {artifact.tags.length > 0 ? (
+                <View className="flex-row flex-wrap gap-1.5">
+                  {artifact.tags.map((tag) => (
+                    <View key={tag} className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="text-foreground-muted">
+                        {tag}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+            </Pressable>
+
+            {canArchive ? (
+              <View className="flex-row justify-end border-t border-border-subtle pt-2">
+                {artifact.archivedAt !== null ? (
+                  <Button
+                    label={gt`Restore`}
+                    icon="arrow.uturn.backward"
+                    tone="secondary"
+                    size="compact"
+                    disabled={archivingArtifactId === artifact.id}
+                    onPress={() => void handleSetArchived(artifact.id, false)}
+                  />
+                ) : (
+                  <Button
+                    label={gt`Archive`}
+                    icon="archivebox"
+                    tone="secondary"
+                    size="compact"
+                    disabled={archivingArtifactId === artifact.id}
+                    onPress={() => void handleSetArchived(artifact.id, true)}
+                  />
+                )}
+              </View>
+            ) : null}
+          </View>
+        ))
+      )}
+    </ScrollView>
+  );
+}

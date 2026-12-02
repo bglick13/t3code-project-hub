@@ -52,9 +52,16 @@ const unrelatedLsof = ProcessRunner.ProcessRunner.of({
 
 afterEach(() => vi.restoreAllMocks());
 
-it.effect("authenticates each release page until the requested channel is found", () =>
+it.effect("authenticates every release page and picks the highest version on the channel", () =>
   Effect.gen(function* () {
     const pages: string[] = [];
+    // A full first page that already has a stable match, and a higher stable published earlier.
+    const firstPage = [
+      { tag_name: "v1.2.3-hub.2" },
+      ...Array.from({ length: 99 }, (_, run) => ({
+        tag_name: `v1.2.4-nightly.20260101.${run + 1}`,
+      })),
+    ];
     const httpClient = HttpClient.make((request) => {
       const url = new URL(request.url);
       assert.equal(url.origin, "https://api.github.com");
@@ -63,14 +70,15 @@ it.effect("authenticates each release page until the requested channel is found"
       assert.equal(request.headers.authorization, "Bearer gh-token");
       const page = url.searchParams.get("page") ?? "";
       pages.push(page);
-      const tag_name = page === "1" ? "v1.2.4-preview.20260101.1" : "v1.2.3";
-      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([{ tag_name }])));
+      const releases = page === "1" ? firstPage : [{ tag_name: "v1.2.3-hub.10" }];
+      return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(releases)));
     });
     const version = yield* resolveNewestVersion("stable").pipe(
       Effect.provideService(HostProcess.Environment, { GH_TOKEN: "gh-token" }),
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
-    assert.equal(version, "1.2.3");
+    assert.equal(version, "1.2.3-hub.10");
+    // A short page is the last one.
     assert.deepStrictEqual(pages, ["1", "2"]);
   }),
 );

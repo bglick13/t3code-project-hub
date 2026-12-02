@@ -75,6 +75,14 @@ const reactTests = [
   "src/features/devices/device-stream.browser.test.ts",
   "src/features/keyboard/keyboardControllerState.test.tsx",
   "src/features/voice-input/useVoiceInputController.test.tsx",
+  "src/components/projectHub/OutboxQuestion.test.tsx",
+  "src/components/projectHub/ProjectHubBoardGroomingSheet.test.tsx",
+  "src/components/projectHub/ProjectHubHomeStrip.test.tsx",
+  "src/components/projectHub/ProjectHubMemoryTab.test.tsx",
+  "src/components/projectHub/ProjectHubOverviewTab.test.tsx",
+  "src/features/project-hub/ProjectHubRouteScreen.test.tsx",
+  "src/features/settings/SettingsProjectOverviewRouteScreen.test.tsx",
+  "src/features/settings/settings-environment-filter.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

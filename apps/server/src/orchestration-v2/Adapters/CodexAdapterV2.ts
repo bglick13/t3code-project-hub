@@ -1740,31 +1740,76 @@ const CODEX_T3_MCP_SERVERS: ReadonlySet<string> = new Set([
 ]);
 const CODEX_DIRECT_ONLY_T3_TOOLS = ["t3_thread_wait", "delegate_task"];
 
-/** Names of the stdio MCP servers in a `config/read` config, the ones Codex starts per thread. */
-function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
-  if (mcpServers === null || typeof mcpServers !== "object") return [];
-  return Object.entries(mcpServers)
-    .filter(
-      ([name, server]) =>
-        // Codex splits config override keys on every dot.
-        !name.includes(".") &&
-        server !== null &&
-        typeof server === "object" &&
-        typeof Reflect.get(server, "command") === "string",
-    )
-    .map(([name]) => name);
+export interface CodexConfiguredMcpServer {
+  readonly name: string;
+  readonly transport: { readonly url: string } | { readonly command: string };
+  readonly isStdio: boolean;
 }
 
-function codexThreadRuntimeParams(input: {
+export interface CodexThreadMcpConfig {
+  readonly configuredMcpServers: ReadonlyArray<CodexConfiguredMcpServer>;
+  readonly stdioMcpServers: ReadonlyArray<string>;
+  readonly configuredPlugins: ReadonlyArray<string>;
+}
+
+const EMPTY_CODEX_THREAD_MCP_CONFIG: CodexThreadMcpConfig = {
+  configuredMcpServers: [],
+  stdioMcpServers: [],
+  configuredPlugins: [],
+};
+
+/** All MCP servers present in a `config/read` config, including dotted names and non-stdio transports. */
+export function codexConfiguredMcpServers(
+  mcpServers: unknown,
+): ReadonlyArray<CodexConfiguredMcpServer> {
+  if (mcpServers === null || typeof mcpServers !== "object") return [];
+  const servers: Array<CodexConfiguredMcpServer> = [];
+  for (const [name, server] of Object.entries(mcpServers)) {
+    if (server === null || typeof server !== "object") continue;
+    const url = Reflect.get(server, "url");
+    const command = Reflect.get(server, "command");
+    const isStdio = !name.includes(".") && typeof command === "string";
+    const transport =
+      typeof url === "string"
+        ? ({ url } as const)
+        : typeof command === "string"
+          ? ({ command } as const)
+          : ({ command: "true" } as const);
+    servers.push({ name, transport, isStdio });
+  }
+  return servers;
+}
+
+/** Names of Codex plugins configured in a `config/read` config. */
+function codexConfiguredPluginNames(plugins: unknown): ReadonlyArray<string> {
+  if (plugins === null || typeof plugins !== "object" || Array.isArray(plugins)) return [];
+  return Object.keys(plugins);
+}
+
+function codexThreadMcpConfigFromRead(config: unknown): CodexThreadMcpConfig {
+  if (config === null || typeof config !== "object") return EMPTY_CODEX_THREAD_MCP_CONFIG;
+  const configuredMcpServers = codexConfiguredMcpServers(Reflect.get(config, "mcp_servers"));
+  const stdioMcpServers = configuredMcpServers
+    .filter((server) => server.isStdio)
+    .map((server) => server.name);
+  const configuredPlugins = codexConfiguredPluginNames(Reflect.get(config, "plugins"));
+  return { configuredMcpServers, stdioMcpServers, configuredPlugins };
+}
+
+export function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
+  readonly configuredMcpServers?: ReadonlyArray<CodexConfiguredMcpServer>;
+  readonly configuredPlugins?: ReadonlyArray<string>;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
 }): {
   readonly cwd?: string;
   readonly model?: string;
+  readonly sandbox?: CodexSchema.V2ThreadStartParams__SandboxMode;
+  readonly approvalPolicy?: CodexSchema.V2ThreadStartParams__AskForApproval;
   readonly config: Readonly<Record<string, Schema.Json>>;
 } {
   const { mcpSession } = input;
@@ -1777,9 +1822,24 @@ function codexThreadRuntimeParams(input: {
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
   const tools = mcpSession?.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
+  const isScopedMcpSession = mcpSession?.allowedTools !== undefined;
+  const derivedStdioMcpServers =
+    input.stdioMcpServers ??
+    (input.configuredMcpServers ?? [])
+      .filter((server) => server.isStdio)
+      .map((server) => server.name);
+  const scopedStdioMcpServers = isScopedMcpSession ? [] : derivedStdioMcpServers;
+  const isReadOnlySandbox =
+    typeof input.runtimePolicy?.sandboxPolicy === "object" &&
+    input.runtimePolicy.sandboxPolicy !== null &&
+    "type" in input.runtimePolicy.sandboxPolicy &&
+    input.runtimePolicy.sandboxPolicy.type === "readOnly";
+  const neverApprovalPolicy = input.runtimePolicy?.approvalPolicy === "never";
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
+    ...(isReadOnlySandbox ? { sandbox: "read-only" as const } : {}),
+    ...(isReadOnlySandbox && neverApprovalPolicy ? { approvalPolicy: "never" as const } : {}),
     config: {
       ...CODEX_THREAD_CONFIG,
       ...(input.reasoningEffort === undefined
@@ -1792,7 +1852,7 @@ function codexThreadRuntimeParams(input: {
             [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId,
             // Codex starts the user's stdio MCP servers per thread, outside the shell policy.
             ...Object.fromEntries(
-              (input.stdioMcpServers ?? []).map((name) => [
+              scopedStdioMcpServers.map((name) => [
                 `mcp_servers.${name}.env.${PortScanner.AGENT_THREAD_ENV}`,
                 input.threadId,
               ]),
@@ -1800,22 +1860,83 @@ function codexThreadRuntimeParams(input: {
           }),
       ...(t3Server === undefined
         ? {}
-        : {
-            // Override only T3's servers so launch-argument MCP servers survive;
-            // the user's servers go in the same way, one key each.
-            ...codexUserMcpServers(tools.servers),
-            [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
-              ...t3Server,
-              disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-            },
-            // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
-            // keeps polling it. A second, direct-only registration makes it a plain tool call.
-            [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-              ...t3Server,
-              enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-              omit_tools_from: ["code_mode", "deferred"],
-            },
-          }),
+        : isScopedMcpSession
+          ? (() => {
+              const allowedDirectTools = CODEX_DIRECT_ONLY_T3_TOOLS.filter((tool) =>
+                mcpSession.allowedTools!.has(tool),
+              );
+              const allowedMainTools = Array.from(mcpSession.allowedTools!).filter(
+                (tool) => !CODEX_DIRECT_ONLY_T3_TOOLS.includes(tool),
+              );
+              // Codex recursively merges mcp_servers across config layers (user, project, system),
+              // so omitting inherited names leaves them enabled. Explicitly disable every server
+              // discovered by config/read (preserving minimal transport so sessionFlags-only
+              // entries stay valid and clearing required) before enabling only T3's scoped server.
+              const scopedServers: Record<string, Schema.Json> = {};
+              for (const server of input.configuredMcpServers ?? []) {
+                scopedServers[server.name] = {
+                  ...server.transport,
+                  enabled: false,
+                  required: false,
+                };
+              }
+              for (const name of input.stdioMcpServers ?? []) {
+                if (!(name in scopedServers)) {
+                  scopedServers[name] = {
+                    command: "true",
+                    enabled: false,
+                    required: false,
+                  };
+                }
+              }
+              if (allowedMainTools.length > 0) {
+                scopedServers[CODEX_T3_MCP_SERVER] = {
+                  ...t3Server,
+                  enabled: true,
+                  required: false,
+                  enabled_tools: allowedMainTools,
+                  disabled_tools: [],
+                };
+              }
+              if (allowedDirectTools.length > 0) {
+                scopedServers[CODEX_T3_DIRECT_MCP_SERVER] = {
+                  ...t3Server,
+                  enabled: true,
+                  required: false,
+                  enabled_tools: allowedDirectTools,
+                  disabled_tools: [],
+                  omit_tools_from: ["code_mode", "deferred"],
+                };
+              }
+              const disabledPlugins =
+                input.configuredPlugins && input.configuredPlugins.length > 0
+                  ? {
+                      plugins: Object.fromEntries(
+                        input.configuredPlugins.map((name) => [name, { enabled: false }]),
+                      ),
+                    }
+                  : {};
+              return {
+                mcp_servers: scopedServers,
+                ...disabledPlugins,
+              };
+            })()
+          : {
+              // Override only T3's servers so launch-argument MCP servers survive;
+              // the user's servers go in the same way, one key each.
+              ...codexUserMcpServers(tools.servers),
+              [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+                ...t3Server,
+                disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+              },
+              // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
+              // keeps polling it. A second, direct-only registration makes it a plain tool call.
+              [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                ...t3Server,
+                enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                omit_tools_from: ["code_mode", "deferred"],
+              },
+            }),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
       ...(tools.disabledSkills.length === 0
@@ -2439,23 +2560,71 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 },
               }),
             );
+        const cwdByNativeThread = new Map<string, string>();
+        const rememberNativeThreadCwd = (
+          nativeThreadId: string,
+          cwd: string | null | undefined,
+        ) => {
+          if (typeof cwd === "string" && cwd.length > 0) {
+            cwdByNativeThread.set(nativeThreadId, cwd);
+          }
+        };
+        const resolveScopedThreadCwd = (
+          nativeThreadId: string,
+          explicitCwd: string | null | undefined,
+        ) => {
+          if (typeof explicitCwd === "string" && explicitCwd.length > 0) {
+            return Effect.succeed<string | undefined>(explicitCwd);
+          }
+          const cached = cwdByNativeThread.get(nativeThreadId);
+          if (cached !== undefined) {
+            return Effect.succeed<string | undefined>(cached);
+          }
+          return ensureInitialized.pipe(
+            Effect.andThen(
+              client.raw.request("thread/read", {
+                threadId: nativeThreadId,
+                includeTurns: false,
+              }),
+            ),
+            Effect.map((response) => {
+              const cwd = readCodexProtocolPath(response, "thread", "cwd");
+              if (typeof cwd === "string" && cwd.length > 0) {
+                cwdByNativeThread.set(nativeThreadId, cwd);
+                return cwd;
+              }
+              return undefined;
+            }),
+            withAppServerDeadline("thread/read"),
+          );
+        };
         // Read per thread: a workspace's project config can add its own servers.
-        const readStdioMcpServers = (cwd: string | null | undefined) =>
-          ensureInitialized.pipe(
+        // Scoped sessions fail closed so inherited user/project/system MCP servers cannot leak.
+        const readThreadMcpConfig = (
+          cwd: string | null | undefined,
+          options?: { readonly required?: boolean },
+        ) => {
+          const request = ensureInitialized.pipe(
             Effect.andThen(
               client.request("config/read", {
                 ...(cwd == null ? {} : { cwd }),
                 includeLayers: false,
               }),
             ),
-            Effect.map((response) => codexStdioMcpServerNames(response.config.mcp_servers)),
-            Effect.catch(() =>
-              Effect.logDebug("Codex config read failed.").pipe(
-                Effect.as<ReadonlyArray<string>>([]),
-              ),
-            ),
+            Effect.map((response) => codexThreadMcpConfigFromRead(response.config)),
             withAppServerDeadline("config/read"),
           );
+          if (options?.required === true) {
+            return request;
+          }
+          return request.pipe(
+            Effect.catch(() =>
+              Effect.logDebug("Codex config read failed.").pipe(
+                Effect.as(EMPTY_CODEX_THREAD_MCP_CONFIG),
+              ),
+            ),
+          );
+        };
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -6824,14 +6993,50 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             // T3's own tools leave what they ask with the thread's MCP session while they wait.
             // A request is T3's when it is one of those, whatever a server calls itself.
+            const mcpSession = yield* mcpSessions.read(context.input.threadId);
             const ownRequest = CODEX_T3_MCP_SERVERS.has(payload.serverName)
               ? yield* mcpSessions.findApprovalRequest(context.input.threadId, payload.message)
               : undefined;
+            const isScopedAllowedT3Elicitation = (() => {
+              if (
+                ownRequest !== undefined ||
+                mcpSession?.allowedTools === undefined ||
+                mcpSession.allowedTools.size === 0 ||
+                payload.mode !== "form"
+              ) {
+                return false;
+              }
+              const meta =
+                typeof payload._meta === "object" &&
+                payload._meta !== null &&
+                !Array.isArray(payload._meta)
+                  ? (payload._meta as Record<string, unknown>)
+                  : undefined;
+              if (meta?.codex_approval_kind !== "mcp_tool_call") {
+                return false;
+              }
+              const namedTool =
+                typeof meta.tool_name === "string"
+                  ? meta.tool_name
+                  : typeof meta.toolName === "string"
+                    ? meta.toolName
+                    : typeof meta.tool === "string"
+                      ? meta.tool
+                      : undefined;
+              if (namedTool === undefined || !mcpSession.allowedTools.has(namedTool)) {
+                return false;
+              }
+              const expectedServer = CODEX_DIRECT_ONLY_T3_TOOLS.includes(namedTool)
+                ? CODEX_T3_DIRECT_MCP_SERVER
+                : CODEX_T3_MCP_SERVER;
+              return payload.serverName === expectedServer;
+            })();
             // T3 Code asks only when a person has to answer, so its own request is never
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
             if (
               ownRequest === undefined &&
-              context.input.runtimePolicy.runtimeMode === "full-access"
+              (context.input.runtimePolicy.runtimeMode === "full-access" ||
+                isScopedAllowedT3Elicitation)
             ) {
               return acceptance;
             }
@@ -8376,6 +8581,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               appThreadByNativeThread.set(threadId, turnInput.threadId);
               yield* reportStartupPhase();
             }
+            rememberNativeThreadCwd(threadId, turnInput.runtimePolicy.cwd);
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
             const config = yield* client
@@ -8388,26 +8594,32 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 withAppServerDeadline("config/read"),
               );
             const configuredReasoningSummary = config?.model_reasoning_summary ?? undefined;
-            const stdioMcpServers =
-              config === undefined ? undefined : codexStdioMcpServerNames(config.mcp_servers);
+            const mcpConfig =
+              config === undefined ? undefined : codexThreadMcpConfigFromRead(config);
             const pinned = pinnedStdioMcpServers.get(threadId);
             if (
-              stdioMcpServers !== undefined &&
+              mcpConfig !== undefined &&
               pinned !== undefined &&
-              [...pinned].some((name) => !stdioMcpServers.includes(name))
+              [...pinned].some((name) => !mcpConfig.stdioMcpServers.includes(name))
             ) {
               // Only a fresh load drops the removed server's override. Like withLoadedThread,
               // resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               pinnedStdioMcpServers.delete(threadId);
-              yield* resumeNativeThread(threadId, stdioMcpServers, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  threadId: turnInput.threadId,
-                  mcpSession,
-                  stdioMcpServers,
-                }),
-              }).pipe(withAppServerDeadline("thread/resume"));
+              yield* resumeNativeThread(
+                threadId,
+                mcpSession?.allowedTools !== undefined ? [] : mcpConfig.stdioMcpServers,
+                {
+                  excludeTurns: true,
+                  ...codexThreadRuntimeParams({
+                    threadId: turnInput.threadId,
+                    mcpSession,
+                    stdioMcpServers: mcpConfig.stdioMcpServers,
+                    configuredMcpServers: mcpConfig.configuredMcpServers,
+                    configuredPlugins: mcpConfig.configuredPlugins,
+                  }),
+                },
+              ).pipe(withAppServerDeadline("thread/resume"));
             }
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
@@ -8657,22 +8869,24 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) =>
           request.pipe(
             Effect.catchIf(isCodexThreadNotFoundError, () =>
-              Effect.all([
-                readMcpSession(providerThread.appThreadId),
-                readStdioMcpServers(undefined),
-              ]).pipe(
-                Effect.flatMap(([mcpSession, stdioMcpServers]) =>
-                  resumeNativeThread(threadId, stdioMcpServers, {
-                    excludeTurns: true,
-                    ...codexThreadRuntimeParams({
-                      threadId: providerThread.appThreadId,
-                      mcpSession,
-                      stdioMcpServers,
-                    }),
+              Effect.gen(function* () {
+                const mcpSession = yield* readMcpSession(providerThread.appThreadId);
+                const isScoped = mcpSession?.allowedTools !== undefined;
+                const cwd = isScoped
+                  ? yield* resolveScopedThreadCwd(threadId, undefined)
+                  : undefined;
+                const mcpConfig = yield* readThreadMcpConfig(cwd, { required: isScoped });
+                yield* resumeNativeThread(threadId, isScoped ? [] : mcpConfig.stdioMcpServers, {
+                  excludeTurns: true,
+                  ...codexThreadRuntimeParams({
+                    threadId: providerThread.appThreadId,
+                    mcpSession,
+                    stdioMcpServers: mcpConfig.stdioMcpServers,
+                    configuredMcpServers: mcpConfig.configuredMcpServers,
+                    configuredPlugins: mcpConfig.configuredPlugins,
                   }),
-                ),
-                Effect.andThen(request),
-              ),
+                });
+              }).pipe(Effect.andThen(request)),
             ),
           );
         const mcpApps: ProviderAdapter.ProviderAdapterV2McpApps = {
@@ -8838,32 +9052,47 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             rejectIfRetired.pipe(
               Effect.andThen(ensureInitialized),
               Effect.andThen(
-                Effect.all([
-                  mcpSessions.read(threadInput.threadId),
-                  readStdioMcpServers(threadInput.runtimePolicy.cwd),
-                  adapterOptions.models ?? Effect.succeed([]),
-                ]),
-              ),
-              Effect.flatMap(([mcpSession, stdioMcpServers, models]) =>
-                client
-                  .request("thread/start", {
-                    ...codexThreadRuntimeParams({
-                      threadId: threadInput.threadId,
-                      mcpSession,
-                      stdioMcpServers,
-                      modelSelection: threadInput.modelSelection,
-                      runtimePolicy: threadInput.runtimePolicy,
-                      reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
-                    }),
-                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? "subagent"
-                      : "user",
-                  })
-                  .pipe(
-                    Effect.tap((response) =>
-                      Effect.sync(() => pinStdioMcpServers(response.thread.id, stdioMcpServers)),
-                    ),
-                  ),
+                Effect.gen(function* () {
+                  const [mcpSession, models] = yield* Effect.all([
+                    mcpSessions.read(threadInput.threadId),
+                    adapterOptions.models ?? Effect.succeed([]),
+                  ]);
+                  const isScoped = mcpSession?.allowedTools !== undefined;
+                  const mcpConfig = yield* readThreadMcpConfig(threadInput.runtimePolicy.cwd, {
+                    required: isScoped,
+                  });
+                  return yield* client
+                    .request("thread/start", {
+                      ...codexThreadRuntimeParams({
+                        threadId: threadInput.threadId,
+                        mcpSession,
+                        stdioMcpServers: mcpConfig.stdioMcpServers,
+                        configuredMcpServers: mcpConfig.configuredMcpServers,
+                        configuredPlugins: mcpConfig.configuredPlugins,
+                        modelSelection: threadInput.modelSelection,
+                        runtimePolicy: threadInput.runtimePolicy,
+                        reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
+                      }),
+                      // Codex tags the child's MCP calls with thread_source "subagent".
+                      threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                        ? "subagent"
+                        : "user",
+                    })
+                    .pipe(
+                      Effect.tap((response) =>
+                        Effect.sync(() => {
+                          rememberNativeThreadCwd(
+                            response.thread.id,
+                            threadInput.runtimePolicy.cwd,
+                          );
+                          pinStdioMcpServers(
+                            response.thread.id,
+                            isScoped ? [] : mcpConfig.stdioMcpServers,
+                          );
+                        }),
+                      ),
+                    );
+                }),
               ),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
@@ -8895,21 +9124,33 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
-              const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
-              const resume = resumeNativeThread(nativeThreadId, stdioMcpServers, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
-                  stdioMcpServers,
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
-              });
+              const mcpSession = yield* readMcpSession(appThreadId);
+              const isScoped = mcpSession?.allowedTools !== undefined;
+              const configReadCwd = isScoped
+                ? yield* resolveScopedThreadCwd(nativeThreadId, threadInput.runtimePolicy?.cwd)
+                : threadInput.runtimePolicy?.cwd;
+              const mcpConfig = yield* readThreadMcpConfig(configReadCwd, { required: isScoped });
+              rememberNativeThreadCwd(nativeThreadId, configReadCwd);
+              const resume = resumeNativeThread(
+                nativeThreadId,
+                isScoped ? [] : mcpConfig.stdioMcpServers,
+                {
+                  excludeTurns: true,
+                  ...codexThreadRuntimeParams({
+                    threadId: appThreadId,
+                    mcpSession,
+                    stdioMcpServers: mcpConfig.stdioMcpServers,
+                    configuredMcpServers: mcpConfig.configuredMcpServers,
+                    configuredPlugins: mcpConfig.configuredPlugins,
+                    ...(threadInput.modelSelection === undefined
+                      ? {}
+                      : { modelSelection: threadInput.modelSelection }),
+                    ...(threadInput.runtimePolicy === undefined
+                      ? {}
+                      : { runtimePolicy: threadInput.runtimePolicy }),
+                  }),
+                },
+              );
               // Codex resumes an active goal's turns right after the response; own them before it.
               const previousRoot = rootProviderThreads.get(nativeThreadId);
               rootProviderThreads.set(nativeThreadId, threadInput.providerThread);
@@ -10032,13 +10273,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // thread/revert requires the thread loaded in this app-server; resume after restart or idle release.
               // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
               if (!loaded) {
-                const stdioMcpServers = yield* readStdioMcpServers(undefined);
-                yield* resumeNativeThread(threadId, stdioMcpServers, {
+                const mcpSession = yield* readMcpSession(threadInput.providerThread.appThreadId);
+                const isScoped = mcpSession?.allowedTools !== undefined;
+                const cwd = isScoped
+                  ? yield* resolveScopedThreadCwd(threadId, undefined)
+                  : undefined;
+                const mcpConfig = yield* readThreadMcpConfig(cwd, { required: isScoped });
+                yield* resumeNativeThread(threadId, isScoped ? [] : mcpConfig.stdioMcpServers, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
-                    mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
-                    stdioMcpServers,
+                    mcpSession,
+                    stdioMcpServers: mcpConfig.stdioMcpServers,
+                    configuredMcpServers: mcpConfig.configuredMcpServers,
+                    configuredPlugins: mcpConfig.configuredPlugins,
                   }),
                 });
               }
@@ -10083,15 +10331,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
-              const stdioMcpServers = yield* readStdioMcpServers(threadInput.runtimePolicy?.cwd);
+              const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
+              const isScoped = mcpSession?.allowedTools !== undefined;
+              const configReadCwd = isScoped
+                ? yield* resolveScopedThreadCwd(threadId, threadInput.runtimePolicy?.cwd)
+                : threadInput.runtimePolicy?.cwd;
+              const mcpConfig = yield* readThreadMcpConfig(configReadCwd, { required: isScoped });
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
                   threadId: threadInput.targetThreadId,
-                  mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
-                  stdioMcpServers,
+                  mcpSession,
+                  stdioMcpServers: mcpConfig.stdioMcpServers,
+                  configuredMcpServers: mcpConfig.configuredMcpServers,
+                  configuredPlugins: mcpConfig.configuredPlugins,
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : { modelSelection: threadInput.modelSelection }),
@@ -10122,7 +10377,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
-              pinStdioMcpServers(response.thread.id, stdioMcpServers);
+              rememberNativeThreadCwd(response.thread.id, configReadCwd);
+              pinStdioMcpServers(response.thread.id, isScoped ? [] : mcpConfig.stdioMcpServers);
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 const { historyMode } = yield* ensureInitialized.pipe(

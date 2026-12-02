@@ -38,6 +38,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -45,6 +46,7 @@ import {
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectContextBuilder from "../projectHub/ProjectContextBuilder.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -405,6 +407,7 @@ export const layer: Layer.Layer<
   | Path.Path
   | ServerConfig.ServerConfig
   | ServerSettings.ServerSettingsService
+  | StateOwnership.StateOwnership
   | GitWorkflowService.GitWorkflowService
   | ProjectService.ProjectService
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
@@ -435,6 +438,8 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const stateOwnership = yield* StateOwnership.StateOwnership;
+    const { copiedFrom } = stateOwnership;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1076,9 +1081,21 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      const existingSessionProjection = projection.providerSessions.find(
-        (candidate) => candidate.id === providerSessionId,
-      );
+      // On a copy, a native conversation this process did not start is the original server's:
+      // resuming it would continue the original's transcript, even through a live shared session.
+      if (copiedFrom !== null && !stateOwnership.claimConversation(providerThread)) {
+        yield* settleStartFailure({
+          signal: "copied-state-resume-refused",
+          title: "Copied state: conversation not resumed",
+          error: new StateOwnership.CopiedStateError({ copiedFrom, refused: "resume" }),
+        });
+        return;
+      }
+      const inheritedSession =
+        copiedFrom !== null && !(yield* providerSessions.isLive(providerSessionId));
+      const existingSessionProjection = inheritedSession
+        ? undefined
+        : projection.providerSessions.find((candidate) => candidate.id === providerSessionId);
       // A run that ended without completing can leave its provider turn projected as
       // running when the agent ignored Stop or an interrupt timed out. Every attempt
       // of such a run owns a possible abandoned turn, including attempts a steering
@@ -2519,7 +2536,19 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const projectContextBuilderOpt = yield* Effect.serviceOption(
+            ProjectContextBuilder.ProjectContextBuilder,
+          );
+          const projectHubContext =
+            compact || slashCommand || Option.isNone(projectContextBuilderOpt)
+              ? ""
+              : yield* projectContextBuilderOpt.value
+                  .buildTurnContext({
+                    projectId: projection.thread.projectId,
+                    threadId: projection.thread.id,
+                  })
+                  .pipe(Effect.orElseSucceed(() => ""));
+          const context = [delivery.context, sideChatContext, restartNote, projectHubContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

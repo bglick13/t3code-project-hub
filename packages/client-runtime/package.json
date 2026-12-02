@@ -99,6 +99,18 @@
       "types": "./src/projectFaviconCache.ts",
       "default": "./src/projectFaviconCache.ts"
     },
+    "./project-hub-catch-up": {
+      "types": "./src/projectHubCatchUp.ts",
+      "default": "./src/projectHubCatchUp.ts"
+    },
+    "./project-hub-alerts": {
+      "types": "./src/projectHubAlerts.ts",
+      "default": "./src/projectHubAlerts.ts"
+    },
+    "./project-hub-outbox-questions": {
+      "types": "./src/projectHubOutboxQuestions.ts",
+      "default": "./src/projectHubOutboxQuestions.ts"
+    },
     "./user-message": {
       "types": "./src/userMessage.ts",
       "default": "./src/userMessage.ts"
@@ -686,6 +698,18 @@
     "./pull-request-references": {
       "types": "./src/pullRequestReferences.ts",
       "default": "./src/pullRequestReferences.ts"
+    },
+    "./project-hub-board-search": {
+      "types": "./src/projectHubBoardSearch.ts",
+      "default": "./src/projectHubBoardSearch.ts"
+    },
+    "./project-hub-memory-tree": {
+      "types": "./src/projectHubMemoryTree.ts",
+      "default": "./src/projectHubMemoryTree.ts"
+    },
+    "./project-hub-board-grooming": {
+      "types": "./src/projectHubBoardGrooming.ts",
+      "default": "./src/projectHubBoardGrooming.ts"
     }
   },
   "scripts": {

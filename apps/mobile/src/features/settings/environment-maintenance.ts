@@ -6,9 +6,11 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import {
-  CLI_RELEASES_PAGE_URL,
+  CLI_RELEASE_INDEX_PAGE_SIZE,
   cliReleaseChannelOf,
   cliReleaseIndexPageUrl,
+  cliReleaseRepositoryOf,
+  cliReleasesPageUrl,
   newestCliReleaseVersion,
 } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -64,11 +66,18 @@ async function fetchReleases(url: string, accept: string, signal: AbortSignal) {
   return response;
 }
 
-export async function findEnvironmentUpdate(currentVersion: string, signal: AbortSignal) {
+/** `server` is what the environment reports: its version and the repository it installs from. */
+export async function findEnvironmentUpdate(
+  server: { readonly serverVersion: string; readonly releaseRepository?: string | undefined },
+  signal: AbortSignal,
+) {
+  const currentVersion = server.serverVersion;
+  const repository = cliReleaseRepositoryOf(server.releaseRepository);
   const channel = cliReleaseChannelOf(currentVersion);
+  const releasesPage = cliReleasesPageUrl(repository);
   // Public release pages avoid the anonymous API quota shared by devices on the same network.
   const response = await fetchReleases(
-    channel === "stable" ? `${CLI_RELEASES_PAGE_URL}/latest` : `${CLI_RELEASES_PAGE_URL}.atom`,
+    channel === "stable" ? `${releasesPage}/latest` : `${releasesPage}.atom`,
     channel === "stable" ? "application/json" : "application/atom+xml",
     signal,
   );
@@ -84,15 +93,20 @@ export async function findEnvironmentUpdate(currentVersion: string, signal: Abor
   let version = newestCliReleaseVersion(releases, channel);
 
   // The feed only includes ten releases, so later nightlies can displace a published preview.
-  for (let page = 1; version === undefined; page++) {
-    const response = await fetchReleases(
-      cliReleaseIndexPageUrl(page),
-      "application/vnd.github+json",
-      signal,
-    );
-    const releases = decodeReleases(await response.json());
-    version = newestCliReleaseVersion(releases, channel);
-    if (releases.length < 100) break;
+  if (version === undefined) {
+    const seen: Array<typeof Release.Type> = [];
+    // Ten pages, as `t3 update` reads.
+    for (let page = 1; page <= 10; page++) {
+      const response = await fetchReleases(
+        cliReleaseIndexPageUrl(page, repository),
+        "application/vnd.github+json",
+        signal,
+      );
+      const releases = decodeReleases(await response.json());
+      seen.push(...releases);
+      if (releases.length < CLI_RELEASE_INDEX_PAGE_SIZE) break;
+    }
+    version = newestCliReleaseVersion(seen, channel);
   }
 
   if (version === undefined) throw new Error(m(msg`No ${{ channel }} release was found.`));

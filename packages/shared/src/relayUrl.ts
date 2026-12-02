@@ -20,3 +20,28 @@ export function normalizeSecureRelayUrl(value: string): string | null {
 export function isSecureRelayUrl(value: string): boolean {
   return normalizeSecureRelayUrl(value) !== null;
 }
+
+/** Every host under this domain counts as T3's, so a sibling relay host is rejected too. */
+const OFFICIAL_T3_DOMAIN = "t3.codes";
+
+const relayUrlHost = (value: string): string | undefined => {
+  try {
+    return new URL(value.trim()).hostname.toLowerCase().replace(/\.+$/u, "");
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * True when `value` names a T3 relay host however it is spelled (case, trailing dot, port,
+ * path, credentials). `extraRelayUrls` adds T3 hosts from elsewhere, such as .env.example.
+ */
+export function isT3RelayUrl(
+  value: string,
+  extraRelayUrls: ReadonlyArray<string | undefined> = [],
+): boolean {
+  const host = relayUrlHost(value);
+  if (host === undefined) return false;
+  if (host === OFFICIAL_T3_DOMAIN || host.endsWith(`.${OFFICIAL_T3_DOMAIN}`)) return true;
+  return extraRelayUrls.some((url) => url !== undefined && relayUrlHost(url) === host);
+}

@@ -13,6 +13,7 @@ import {
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildDraftThreadRouteParams } from "../../threadRoutes";
+import { readProjects } from "../../state/entities";
 import {
   type DraftCheckoutPullRequest,
   type DraftThreadEnvMode,
@@ -78,6 +79,7 @@ export function usePullRequestDraftThread(input: PullRequestDraftThreadInput) {
     const logicalProjectKey = deriveLogicalProjectKeyFromSettings(
       activeProject,
       projectGroupingSettings,
+      { projects: readProjects() },
     );
     const storedDraftSession = getDraftSessionByLogicalProjectKey(logicalProjectKey);
     if (storedDraftSession) {

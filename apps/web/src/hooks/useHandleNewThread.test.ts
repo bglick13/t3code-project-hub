@@ -230,8 +230,11 @@ vi.mock("../lib/utils", () => ({
   newThreadId: () => "thread-delayed",
 }));
 vi.mock("@t3tools/client-runtime/state/project-grouping", () => ({
+  buildSharedWorkspacePhysicalKeys: () => new Map(),
   deriveLogicalProjectKeyFromSettings: () => "remote-project",
+  derivePhysicalProjectKey: () => "remote-project",
   getProjectOrderKey: () => "remote-project",
+  getProjectOrderPreferenceIds: () => ["remote-project"],
   selectProjectGroupingSettings: () => ({}),
 }));
 vi.mock("../state/entities", () => {

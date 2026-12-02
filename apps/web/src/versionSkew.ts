@@ -5,6 +5,7 @@ import type {
   ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
+import { CLI_RELEASE_REPOSITORY, foreignCliReleaseRepository } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react";
@@ -59,14 +60,18 @@ export function resolveVersionMismatch(
 
   const clientCore = versionCore(normalizedClientVersion);
   const serverCore = versionCore(normalizedServerVersion);
-  const compareNightlyBuilds =
-    parseSemver(normalizedClientVersion)?.prerelease[0] === "nightly" &&
-    parseSemver(normalizedServerVersion)?.prerelease[0] === "nightly";
+  // Builds of one train (nightly, a fork's `hub.N`) differ only after the core. Preview builds
+  // are never offered as updates, so they compare by core.
+  const clientTrain = parseSemver(normalizedClientVersion)?.prerelease[0];
+  const compareFullVersions =
+    clientTrain !== undefined &&
+    clientTrain !== "preview" &&
+    clientTrain === parseSemver(normalizedServerVersion)?.prerelease[0];
   const serverIsBehind =
     parseSemver(clientCore) && parseSemver(serverCore)
       ? compareSemverVersions(
-          compareNightlyBuilds ? normalizedServerVersion : serverCore,
-          compareNightlyBuilds ? normalizedClientVersion : clientCore,
+          compareFullVersions ? normalizedServerVersion : serverCore,
+          compareFullVersions ? normalizedClientVersion : clientCore,
         ) < 0
       : normalizedServerVersion !== normalizedClientVersion;
   if (!serverIsBehind) {
@@ -82,10 +87,20 @@ export function resolveVersionMismatch(
   };
 }
 
+/** Null for a server on another release repository: this app's version is not published for it. */
 export function resolveServerConfigVersionMismatch(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
   resolve: MessageResolver = m,
 ): VersionMismatch | null {
+  if (
+    serverConfig != null &&
+    foreignCliReleaseRepository(
+      serverConfig.environment.releaseRepository,
+      CLI_RELEASE_REPOSITORY,
+    ) !== null
+  ) {
+    return null;
+  }
   return resolveVersionMismatch(serverConfig?.environment.serverVersion, APP_VERSION, resolve);
 }
 
@@ -101,17 +116,24 @@ export function supportsDesktopAppUpdate(
   return serverConfig?.environment.capabilities.desktopAppUpdate === true;
 }
 
+/** `releaseRepository` is where `targetVersion` came from; this app's own repository by default. */
 export function manualServerUpdateCommand(
   targetVersion: string,
   installation?: ServerInstallation,
+  releaseRepository: string = CLI_RELEASE_REPOSITORY,
 ): string {
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-  if (installation?.kind === "npm-global") {
-    return `npm install --global --prefix ${quote(installation.prefix)} t3@${targetVersion}`;
-  }
   if (installation?.kind === "t3-launcher") {
     // An inherited T3CODE_HOME would otherwise send the update to a home the launcher is not in.
     return `${quote(installation.launcher)} update --base-dir ${quote(installation.baseDir)} ${targetVersion}`;
+  }
+  // Only upstream publishes `t3` to npm; a fork's versions install from its GitHub releases.
+  const fork = foreignCliReleaseRepository(releaseRepository, undefined);
+  if (fork !== null) {
+    return `curl -fsSL ${quote(`https://raw.githubusercontent.com/${fork}/main/scripts/install.sh`)} | T3CODE_VERSION=${quote(targetVersion)} T3CODE_RELEASE_BASE_URL=${quote(`https://github.com/${fork}/releases/download`)} sh`;
+  }
+  if (installation?.kind === "npm-global") {
+    return `npm install --global --prefix ${quote(installation.prefix)} t3@${targetVersion}`;
   }
   const runner =
     installation?.kind === "pnpm-dlx" ? "pnpm dlx" : installation?.kind === "bunx" ? "bunx" : "npx";

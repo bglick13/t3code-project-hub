@@ -41,6 +41,18 @@ export function rowPhasesChanged(
   return nextAggregate.activities.some((row) => previousPhases.get(rowKey(row)) !== row.phase);
 }
 
+export function rowChildrenChanged(
+  previousAggregate: RelayAgentActivityAggregateState,
+  nextAggregate: RelayAgentActivityAggregateState,
+): boolean {
+  const previousChildren = new Map(
+    previousAggregate.activities.map((row) => [rowKey(row), JSON.stringify(row.children ?? null)]),
+  );
+  return nextAggregate.activities.some(
+    (row) => previousChildren.get(rowKey(row)) !== JSON.stringify(row.children ?? null),
+  );
+}
+
 function isAttentionPhase(phase: string): boolean {
   return phase === "waiting_for_approval" || phase === "waiting_for_input";
 }
@@ -64,18 +76,39 @@ function alertAllowedForPhase(
   }
 }
 
+function hasNewWaitingChild(
+  previousRow: RelayAgentActivityAggregateRow | undefined,
+  nextRow: RelayAgentActivityAggregateRow,
+): boolean {
+  const nextChildren = nextRow.children;
+  if (!nextChildren || nextChildren.waitingCount < 1) return false;
+  const previousChildren = previousRow?.children;
+  if (nextChildren.waitingRequestIds && nextChildren.waitingRequestIds.length > 0) {
+    const previousIds = new Set(previousChildren?.waitingRequestIds ?? []);
+    if (nextChildren.waitingRequestIds.some((id) => !previousIds.has(id))) {
+      return true;
+    }
+  }
+  return nextChildren.waitingCount > (previousChildren?.waitingCount ?? 0);
+}
+
 // A missing baseline is a replay, not a transition that should buzz the phone.
 export function attentionTransitionRows(input: TransitionInput) {
   if (input.previousAggregate === null) return [];
-  const previouslyAttention = new Set(
-    input.previousAggregate.activities.filter((row) => isAttentionPhase(row.phase)).map(rowKey),
+  const previousByKey = new Map(
+    input.previousAggregate.activities.map((row) => [rowKey(row), row]),
   );
-  return input.nextAggregate.activities.filter(
-    (row) =>
-      isAttentionPhase(row.phase) &&
-      !previouslyAttention.has(rowKey(row)) &&
-      alertAllowedForPhase(input.preferences, row.phase),
-  );
+  return input.nextAggregate.activities.filter((row) => {
+    if (!isAttentionPhase(row.phase) || !alertAllowedForPhase(input.preferences, row.phase)) {
+      return false;
+    }
+    const previous = previousByKey.get(rowKey(row));
+    return (
+      previous === undefined ||
+      !isAttentionPhase(previous.phase) ||
+      hasNewWaitingChild(previous, row)
+    );
+  });
 }
 
 function newlyTerminalRows(

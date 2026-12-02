@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
@@ -45,6 +46,31 @@ import {
 
 /** Private constructors only enforce types; the token also blocks runtime construction. */
 const builtHere: unique symbol = Symbol("t3/mcp/McpToolAccess/builtHere");
+const forwardingPlanBrand: unique symbol = Symbol("t3/mcp/McpToolAccess/forwardingPlan");
+
+export interface ForwardingPlan<P = unknown> {
+  readonly [forwardingPlanBrand]: true;
+  readonly params?: P;
+  readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
+  readonly onCommit?: () => Effect.Effect<void>;
+  readonly onAbort?: () => Effect.Effect<void>;
+}
+
+export const forwardWith = <P>(plan: {
+  readonly params?: P;
+  readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
+  readonly onCommit?: () => Effect.Effect<void>;
+  readonly onAbort?: () => Effect.Effect<void>;
+}): ForwardingPlan<P> => ({
+  [forwardingPlanBrand]: true,
+  ...plan,
+});
+
+const isForwardingPlan = (value: unknown): value is ForwardingPlan<Record<string, unknown>> =>
+  typeof value === "object" &&
+  value !== null &&
+  forwardingPlanBrand in value &&
+  (value as { readonly [forwardingPlanBrand]?: unknown })[forwardingPlanBrand] === true;
 
 const refuseOutsideConstruction = (token: symbol) => {
   if (token !== builtHere) {
@@ -54,7 +80,9 @@ const refuseOutsideConstruction = (token: symbol) => {
 
 let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
-  remote: RemoteCheck<P> | undefined,
+  remote:
+    | RemoteCheck<P, E | OrchestratorMcpFailure, R | Effect.Services<typeof writingCaller>>
+    | undefined,
   forwarded?: Forwarded<P, A, E, R>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
@@ -63,10 +91,13 @@ let declare: <P, A, E, R>(
  * caller, not the thread or project it names, which live there and are
  * checked there. `undefined` for tools that act as the calling thread itself.
  */
-type RemoteCheck<P> = (
+type RemoteCheck<P, E = OrchestratorMcpFailure, R = Effect.Services<typeof writingCaller>> = (
   params: P,
-) => Effect.Effect<unknown, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>;
-let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<never> | undefined;
+  target: EnvironmentId,
+) => Effect.Effect<unknown, E, R>;
+let remoteCheckOf: <Handler>(
+  declaration: Declaration<Handler>,
+) => RemoteCheck<never, unknown, unknown> | undefined;
 
 /** What a call answered in a linked environment does here before it returns. */
 type Forwarded<P, A, E, R> = (
@@ -93,12 +124,12 @@ let handlersLayer: <Tools extends Record<string, Tool.Any>, EX, RX>(
 /** t3code/no-raw-mcp-registration confines Effect's unchecked registration API to McpHttpServer. */
 export class Declaration<out Handler> {
   readonly #handle: Handler;
-  readonly #remote: RemoteCheck<never> | undefined;
+  readonly #remote: RemoteCheck<never, unknown, unknown> | undefined;
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
-    remote: RemoteCheck<never> | undefined,
+    remote: RemoteCheck<never, unknown, unknown> | undefined,
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
   ) {
     refuseOutsideConstruction(token);
@@ -111,7 +142,7 @@ export class Declaration<out Handler> {
       new Declaration(
         builtHere,
         handle,
-        remote,
+        remote as RemoteCheck<never, unknown, unknown> | undefined,
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
       );
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
@@ -177,6 +208,8 @@ export const writes = <P, A, E, R>(
   options?: {
     /** Whether a linked caller may make it, as for uploads its own sends need. */
     readonly linkedCallers?: "allowed";
+    /** What the refusal names after "cannot", when a fenced link is blocked. */
+    readonly what?: string;
   },
 ) =>
   declare(
@@ -185,7 +218,7 @@ export const writes = <P, A, E, R>(
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
-            : assertNotLinked(caller, "change this environment's scheduled tasks"),
+            : assertNotLinked(caller, options?.what ?? "change this environment's scheduled tasks"),
         ),
         Effect.flatMap(() => handle(params)),
       ),
@@ -311,15 +344,20 @@ export const either = <P, A, E, R, A2, E2, R2>(
   useFirst: (params: P) => boolean,
   first: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   second: Declaration<(params: P) => Effect.Effect<A2, E2, R2>>,
-) => {
+): Declaration<(params: P) => Effect.Effect<A | A2, E | E2, R | R2>> => {
   const remotes = [remoteCheckOf(first), remoteCheckOf(second)] as ReadonlyArray<
-    RemoteCheck<P> | undefined
+    | RemoteCheck<
+        P,
+        E | E2 | OrchestratorMcpFailure,
+        R | R2 | Effect.Services<typeof writingCaller>
+      >
+    | undefined
   >;
-  return declare(
+  return declare<P, A | A2, E | E2, R | R2>(
     (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
       useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
-    (params) =>
-      remotes[useFirst(params) ? 0 : 1]?.(params) ??
+    (params, target) =>
+      remotes[useFirst(params) ? 0 : 1]?.(params, target) ??
       Effect.fail(
         new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -330,16 +368,43 @@ export const either = <P, A, E, R, A2, E2, R2>(
 };
 
 /**
+ * `declaration`, guarded by `check` before a call is forwarded to a linked environment.
+ * Local calls run the declaration's own handler unchanged.
+ */
+export const beforeForwarding = <P, A, E, R, E2, R2>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  check: (params: P, target: EnvironmentId) => Effect.Effect<unknown, E2, R2>,
+): Declaration<(params: P) => Effect.Effect<A, E | E2, R | R2>> => {
+  const prev = remoteCheckOf(declaration) as
+    | RemoteCheck<P, E | OrchestratorMcpFailure, R | Effect.Services<typeof writingCaller>>
+    | undefined;
+  return declare<P, A, E | E2, R | R2>(
+    checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
+    prev === undefined
+      ? undefined
+      : (params: P, target: EnvironmentId) =>
+          Effect.andThen(prev(params, target), check(params, target)),
+    forwardedOf(declaration) as Forwarded<P, A, E | E2, R | R2> | undefined,
+  );
+};
+
+/**
  * `declaration`, whose result from a linked environment then goes through
  * `forwarded` here, for what this environment records about the call.
  */
 export const afterForwarding = <P, A, E, R, E2, R2>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
   forwarded: Forwarded<P, A, E2, R2>,
-) =>
-  declare(
+): Declaration<(params: P) => Effect.Effect<A, E | E2, R | R2>> =>
+  declare<P, A, E | E2, R | R2>(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
-    remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
+    remoteCheckOf(declaration) as
+      | RemoteCheck<
+          P,
+          E | E2 | OrchestratorMcpFailure,
+          R | R2 | Effect.Services<typeof writingCaller>
+        >
+      | undefined,
     forwarded,
   );
 
@@ -479,15 +544,51 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
+        if (target === undefined) {
+          if (
+            scope.projectHubRemoteOnly === true &&
+            Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen) ===
+              McpInvocationContext.hiddenUnlessProjectHub
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message:
+                "Project Hub is not enabled for this thread's local project. Pass a remote linked `environmentId` and `projectId` to access a Project Hub on another environment.",
+            });
+          }
+          return yield* here(params);
+        }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        yield* (remote as RemoteCheck<typeof params>)(params);
-        if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(scope, tool, target, {
-          ...params,
-          environmentId,
-        });
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
+        return yield* Effect.acquireUseRelease(
+          (remote as RemoteCheck<typeof params>)(params, target),
+          (plan) =>
+            Effect.gen(function* () {
+              if (Option.isNone(forwarding)) return yield* linksUnavailable;
+              const forwardPlan = isForwardingPlan(plan) ? plan : undefined;
+              const forwardedParams = forwardPlan?.params ?? params;
+              const result = yield* forwarding.value.call(
+                scope,
+                tool,
+                target,
+                {
+                  ...forwardedParams,
+                  environmentId,
+                },
+                forwardPlan?.federationSource === undefined
+                  ? undefined
+                  : { federationSource: forwardPlan.federationSource },
+              );
+              return forwarded === undefined ? result : yield* forwarded(params, target, result);
+            }),
+          (plan, exit) => {
+            const forwardPlan = isForwardingPlan(plan) ? plan : undefined;
+            if (forwardPlan === undefined) return Effect.void;
+            if (Exit.isSuccess(exit)) {
+              return forwardPlan.onCommit !== undefined ? forwardPlan.onCommit() : Effect.void;
+            }
+            return forwardPlan.onAbort !== undefined ? forwardPlan.onAbort() : Effect.void;
+          },
+        );
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

@@ -111,6 +111,114 @@ export function derivePhysicalProjectKey(
   return derivePhysicalProjectKeyFromPath(project.environmentId, project.workspaceRoot);
 }
 
+export function deriveQualifiedPhysicalProjectKey(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id: EnvironmentProject["id"];
+  },
+): string {
+  return `${derivePhysicalProjectKey(project)}::${project.id}`;
+}
+
+type SharedWorkspaceProjectCandidate = Pick<
+  EnvironmentProject,
+  "environmentId" | "id" | "workspaceRoot"
+> & {
+  readonly createdAt?: string | undefined;
+  readonly isScratch?: boolean | undefined;
+};
+
+/**
+ * Maps shared `${environmentId}:${normalizedPath}` base keys to the oldest project's ID
+ * (`createdAt ASC, id ASC`). Only non-primary siblings get project-id-qualified keys so the
+ * primary registration's persisted history, drafts, order, and overrides never churn.
+ */
+export type SharedWorkspacePrimaryProjects = ReadonlyMap<string, string>;
+
+function projectCreatedTime(project: { readonly createdAt?: string | undefined }): number {
+  if (!project.createdAt) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const parsed = Date.parse(project.createdAt);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
+function isOlderProject(
+  candidate: Pick<SharedWorkspaceProjectCandidate, "id" | "createdAt">,
+  current: Pick<SharedWorkspaceProjectCandidate, "id" | "createdAt">,
+): boolean {
+  const candidateTime = projectCreatedTime(candidate);
+  const currentTime = projectCreatedTime(current);
+  if (candidateTime !== currentTime) {
+    return candidateTime < currentTime;
+  }
+  return candidate.id < current.id;
+}
+
+function isSecondarySharedWorkspaceProject(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
+  sharedPrimaryProjects: SharedWorkspacePrimaryProjects | undefined,
+): boolean {
+  if (project.isScratch || !sharedPrimaryProjects || project.id === undefined) {
+    return false;
+  }
+  const primaryProjectId = sharedPrimaryProjects.get(derivePhysicalProjectKey(project));
+  return primaryProjectId !== undefined && primaryProjectId !== project.id;
+}
+
+export function buildSharedWorkspacePhysicalKeys(
+  projects: ReadonlyArray<SharedWorkspaceProjectCandidate>,
+): SharedWorkspacePrimaryProjects {
+  const byBaseKey = new Map<
+    string,
+    {
+      readonly ids: Set<string>;
+      primary: Pick<SharedWorkspaceProjectCandidate, "id" | "createdAt">;
+    }
+  >();
+  for (const project of projects) {
+    if (project.isScratch) continue;
+    const baseKey = derivePhysicalProjectKey(project);
+    const existing = byBaseKey.get(baseKey);
+    if (!existing) {
+      byBaseKey.set(baseKey, {
+        ids: new Set([project.id]),
+        primary: project,
+      });
+      continue;
+    }
+    existing.ids.add(project.id);
+    if (isOlderProject(project, existing.primary)) {
+      existing.primary = project;
+    }
+  }
+  const sharedPrimaryProjects = new Map<string, string>();
+  for (const [baseKey, entry] of byBaseKey) {
+    if (entry.ids.size > 1) {
+      sharedPrimaryProjects.set(baseKey, entry.primary.id);
+    }
+  }
+  return sharedPrimaryProjects;
+}
+
+export function resolvePhysicalProjectKey(
+  project: SharedWorkspaceProjectCandidate,
+  sharedWorkspaceKeysOrProjects?:
+    | SharedWorkspacePrimaryProjects
+    | ReadonlyArray<SharedWorkspaceProjectCandidate>,
+): string {
+  const baseKey = derivePhysicalProjectKey(project);
+  if (project.isScratch || !sharedWorkspaceKeysOrProjects) return baseKey;
+  const sharedPrimaryProjects = Array.isArray(sharedWorkspaceKeysOrProjects)
+    ? buildSharedWorkspacePhysicalKeys(sharedWorkspaceKeysOrProjects)
+    : (sharedWorkspaceKeysOrProjects as SharedWorkspacePrimaryProjects);
+  return isSecondarySharedWorkspaceProject(project, sharedPrimaryProjects)
+    ? `${baseKey}::${project.id}`
+    : baseKey;
+}
+
 function deriveProjectGroupingOverrideKey(
   project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
 ): string {
@@ -118,18 +226,73 @@ function deriveProjectGroupingOverrideKey(
 }
 
 export function getProjectOrderKey(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
+  sharedWorkspaceKeys?: SharedWorkspacePrimaryProjects,
 ): string {
-  return derivePhysicalProjectKey(project);
+  const baseKey = derivePhysicalProjectKey(project);
+  if (isSecondarySharedWorkspaceProject(project, sharedWorkspaceKeys)) {
+    return `${baseKey}::${project.id}`;
+  }
+  return baseKey;
+}
+
+/**
+ * Preference IDs for manual project ordering. If the project already has a saved
+ * entry under its project-qualified key (e.g. a surviving secondary after the
+ * primary was deleted), prefer that key exclusively so it keeps its own slot.
+ */
+export function getProjectOrderPreferenceIds(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
+  sharedWorkspaceKeys: SharedWorkspacePrimaryProjects | undefined,
+  preferredIds: ReadonlyArray<string>,
+  legacyKey?: string,
+): ReadonlyArray<string> {
+  const baseKey = derivePhysicalProjectKey(project);
+  if (!project.isScratch && project.id !== undefined) {
+    const qualifiedKey = `${baseKey}::${project.id}`;
+    if (preferredIds.includes(qualifiedKey)) {
+      return [qualifiedKey];
+    }
+  }
+  const orderKey = getProjectOrderKey(project, sharedWorkspaceKeys);
+  return legacyKey === undefined ? [orderKey, baseKey] : [orderKey, baseKey, legacyKey];
+}
+
+export function resolveProjectGroupingOverride(
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
+  overrides: Readonly<Record<string, SidebarProjectGroupingMode>> | undefined,
+  physicalProjectKey = deriveProjectGroupingOverrideKey(project),
+): SidebarProjectGroupingMode | undefined {
+  const qualifiedKey =
+    !project.isScratch && project.id !== undefined
+      ? `${deriveProjectGroupingOverrideKey(project)}::${project.id}`
+      : undefined;
+  return (qualifiedKey ? overrides?.[qualifiedKey] : undefined) ?? overrides?.[physicalProjectKey];
 }
 
 function resolveProjectGroupingMode(
-  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot">,
+  project: Pick<EnvironmentProject, "environmentId" | "workspaceRoot"> & {
+    readonly id?: EnvironmentProject["id"];
+    readonly isScratch?: boolean | undefined;
+  },
   settings: ProjectGroupingSettings,
+  physicalProjectKey = deriveProjectGroupingOverrideKey(project),
 ): SidebarProjectGroupingMode {
   return (
-    settings.sidebarProjectGroupingOverrides?.[deriveProjectGroupingOverrideKey(project)] ??
-    settings.sidebarProjectGroupingMode
+    resolveProjectGroupingOverride(
+      project,
+      settings.sidebarProjectGroupingOverrides,
+      physicalProjectKey,
+    ) ?? settings.sidebarProjectGroupingMode
   );
 }
 
@@ -167,17 +330,23 @@ function deriveLogicalProjectKey(
   options?: {
     readonly groupingMode?: SidebarProjectGroupingMode;
     readonly groupScratchProjects?: boolean;
+    readonly physicalProjectKey?: string;
+    readonly isSharedWorkspace?: boolean;
   },
 ): string {
   if (options?.groupScratchProjects && project.isScratch) return SCRATCH_PROJECT_SCOPE_KEY;
+  const physicalProjectKey = options?.physicalProjectKey ?? derivePhysicalProjectKey(project);
+  if (options?.isSharedWorkspace) {
+    return physicalProjectKey;
+  }
   const groupingMode = options?.groupingMode ?? "repository";
   if (groupingMode === "separate") {
-    return derivePhysicalProjectKey(project);
+    return physicalProjectKey;
   }
 
   return (
     deriveRepositoryScopedKey(project, groupingMode) ??
-    derivePhysicalProjectKey(project) ??
+    physicalProjectKey ??
     scopedProjectKey(scopeProjectRef(project.environmentId, project.id))
   );
 }
@@ -186,13 +355,28 @@ export function deriveLogicalProjectKeyFromSettings(
   project: Pick<
     EnvironmentProject,
     "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
-  >,
+  > & { readonly createdAt?: string | undefined },
   settings: ProjectGroupingSettings,
-  options?: { readonly groupScratchProjects?: boolean },
+  options?: {
+    readonly groupScratchProjects?: boolean;
+    readonly projects?: ReadonlyArray<SharedWorkspaceProjectCandidate>;
+    readonly sharedWorkspaceKeys?: SharedWorkspacePrimaryProjects;
+  },
 ): string {
+  const baseKey = derivePhysicalProjectKey(project);
+  const sharedWorkspaceKeys =
+    options?.sharedWorkspaceKeys ??
+    (options?.projects ? buildSharedWorkspacePhysicalKeys(options.projects) : undefined);
+  const isSecondarySharedWorkspace = isSecondarySharedWorkspaceProject(
+    project,
+    sharedWorkspaceKeys,
+  );
+  const physicalProjectKey = isSecondarySharedWorkspace ? `${baseKey}::${project.id}` : baseKey;
   return deriveLogicalProjectKey(project, {
-    groupingMode: resolveProjectGroupingMode(project, settings),
+    groupingMode: resolveProjectGroupingMode(project, settings, physicalProjectKey),
     groupScratchProjects: options?.groupScratchProjects ?? false,
+    physicalProjectKey,
+    isSharedWorkspace: isSecondarySharedWorkspace,
   });
 }
 
@@ -202,13 +386,15 @@ export function resolveGroupDefaultProject<TProject extends EnvironmentProject>(
   projects: ReadonlyArray<TProject>,
   settings: ProjectGroupingSettings,
 ): TProject {
-  const groupKey = deriveLogicalProjectKeyFromSettings(project, settings);
+  const sharedWorkspaceKeys = buildSharedWorkspacePhysicalKeys(projects);
+  const groupKey = deriveLogicalProjectKeyFromSettings(project, settings, { sharedWorkspaceKeys });
   return (
     projects.find(
       (candidate) =>
         candidate.environmentId === project.environmentId &&
         isRepositoryRootProject(candidate) &&
-        deriveLogicalProjectKeyFromSettings(candidate, settings) === groupKey,
+        deriveLogicalProjectKeyFromSettings(candidate, settings, { sharedWorkspaceKeys }) ===
+          groupKey,
     ) ?? project
   );
 }
@@ -219,7 +405,7 @@ export function resolveScratchProjectScopeKey(
     Pick<
       EnvironmentProject,
       "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
-    >
+    > & { readonly createdAt?: string | undefined }
   >,
   settings: ProjectGroupingSettings = {
     sidebarProjectGroupingMode: "repository",
@@ -227,19 +413,24 @@ export function resolveScratchProjectScopeKey(
   },
 ): string | null {
   if (key === null || key === SCRATCH_PROJECT_SCOPE_KEY) return key;
+  const sharedWorkspaceKeys = buildSharedWorkspacePhysicalKeys(projects);
   if (
     projects.some(
       (project) =>
-        deriveLogicalProjectKeyFromSettings(project, settings, { groupScratchProjects: true }) ===
-        key,
+        deriveLogicalProjectKeyFromSettings(project, settings, {
+          groupScratchProjects: true,
+          sharedWorkspaceKeys,
+        }) === key,
     )
   ) {
     return key;
   }
   return projects.some((project) => {
     if (!project.isScratch) return false;
-    const mode = resolveProjectGroupingMode(project, settings);
+    const physicalProjectKey = resolvePhysicalProjectKey(project, sharedWorkspaceKeys);
+    const mode = resolveProjectGroupingMode(project, settings, physicalProjectKey);
     return (
+      physicalProjectKey === key ||
       derivePhysicalProjectKey(project) === key ||
       (mode !== "separate" && deriveRepositoryScopedKey(project, mode) === key)
     );
@@ -388,9 +579,10 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
   },
   resolve: M = mFallback,
 ): ReadonlyArray<ProjectGroup<TProject>> {
+  const sharedWorkspaceKeys = buildSharedWorkspacePhysicalKeys(input.projects);
   const projectsByPhysicalKey = new Map<string, TProject[]>();
   for (const project of input.projects) {
-    const physicalProjectKey = derivePhysicalProjectKey(project);
+    const physicalProjectKey = resolvePhysicalProjectKey(project, sharedWorkspaceKeys);
     const existing = projectsByPhysicalKey.get(physicalProjectKey);
     if (existing) {
       existing.push(project);
@@ -406,9 +598,12 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
       shouldReplacePhysicalProjectWinner(current, candidate) ? candidate : current,
     );
     const identitySource = selectProjectIdentitySource(physicalProjects, winner);
+    const isSharedWorkspace = isSecondarySharedWorkspaceProject(winner, sharedWorkspaceKeys);
     const logicalKey = deriveLogicalProjectKey(identitySource, {
-      groupingMode: resolveProjectGroupingMode(winner, input.settings),
+      groupingMode: resolveProjectGroupingMode(winner, input.settings, physicalProjectKey),
       groupScratchProjects: input.groupScratchProjects ?? false,
+      physicalProjectKey,
+      isSharedWorkspace,
     });
     logicalKeyByPhysicalKey.set(physicalProjectKey, logicalKey);
     const member = { physicalProjectKey, project: winner };
@@ -423,11 +618,12 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
   const projectRefsByLogicalKey = new Map<string, ScopedProjectRef[]>();
   const seenProjectRefs = new Set<string>();
   for (const project of input.projects) {
-    const physicalProjectKey = derivePhysicalProjectKey(project);
+    const physicalProjectKey = resolvePhysicalProjectKey(project, sharedWorkspaceKeys);
     const logicalKey =
       logicalKeyByPhysicalKey.get(physicalProjectKey) ??
       deriveLogicalProjectKeyFromSettings(project, input.settings, {
         groupScratchProjects: input.groupScratchProjects ?? false,
+        sharedWorkspaceKeys,
       });
     const projectRefKey = scopedProjectKey(scopeProjectRef(project.environmentId, project.id));
     if (seenProjectRefs.has(projectRefKey)) continue;

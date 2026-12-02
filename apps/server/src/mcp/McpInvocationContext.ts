@@ -5,6 +5,7 @@ import {
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   PreviewAutomationUnavailableError,
+  type ProjectId,
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
@@ -37,6 +38,13 @@ export interface McpThreadCaller {
   readonly subagent?: boolean;
 }
 
+export interface McpLinkedFederationSource {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly coordinatorThreadId: ThreadId;
+  readonly projectTitle: string;
+}
+
 export interface McpClientCaller {
   readonly sessionId: string;
   readonly label: string;
@@ -46,6 +54,8 @@ export interface McpClientCaller {
    * session as `linkOrigin`, and it changes only that work (`linkOrigin.ts`).
    */
   readonly linked?: boolean | undefined;
+  /** Server-verified environmentId bound to this peer link session at pairing time. */
+  readonly peerEnvironmentId?: EnvironmentId | undefined;
   /** When a peer link's session ends unless it is used again, answered as `T3-Link-Expires-At`. */
   readonly linkExpiresAt?: DateTime.Utc | undefined;
   /**
@@ -55,8 +65,19 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for (`T3-Sender-Thread`). */
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
+  /** Verified Coordinator provenance forwarded by a linked environment (`T3-Federation-Source`). */
+  readonly federationSource?: McpLinkedFederationSource | undefined;
+  /** Authenticated peer-delivery provenance carried by a linked Project Hub (`T3-Peer-Delivery`). */
+  readonly peerDelivery?: McpPeerDeliveryContext | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
+}
+
+export interface McpPeerDeliveryContext {
+  readonly expectedProjectId: ProjectId;
+  readonly postId: string;
+  readonly abortIfSettled: boolean;
+  readonly requireDelegatedFromPeer?: boolean | undefined;
 }
 
 /**
@@ -79,6 +100,20 @@ export const LINK_EXPIRES_AT_HEADER = "t3-link-expires-at";
  * it. Read only from a linked client.
  */
 export const SENDER_THREAD_HEADER = "t3-sender-thread";
+
+/**
+ * `T3-Federation-Source: <environmentId>/<projectId>/<coordinatorThreadId>/<projectTitle>`,
+ * each URI-encoded: verified Coordinator provenance for cross-project Hub federation. Read only
+ * from a linked client.
+ */
+export const FEDERATION_SOURCE_HEADER = "t3-federation-source";
+
+/**
+ * `T3-Peer-Delivery: <expectedProjectId>/<postId>/<abortIfSettled:0|1>/<requireDelegated:0|1>`,
+ * each URI-encoded: authenticated Project Hub peer-delivery provenance carried by a linked peer.
+ * Read only from a linked client.
+ */
+export const PEER_DELIVERY_HEADER = "t3-peer-delivery";
 
 export interface ClientModes {
   readonly runtimeMode: RuntimeMode;
@@ -169,8 +204,14 @@ export interface McpInvocationScope {
   readonly origin?: string | undefined;
   /** False when the calling thread's project is on no forge T3 reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
+  /** True when the calling thread's project has Project Hub enabled (or outside client). */
+  readonly projectHubEnabled?: boolean;
+  /** True when Project Hub tools are exposed only for remote peer forwarding (local Hub disabled). */
+  readonly projectHubRemoteOnly?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
+  /** When set, this session may only list and invoke these exact T3 MCP tool names. */
+  readonly allowedTools?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -189,6 +230,12 @@ export const threadLinkFor = (
     ? formatThreadLink(ref, title)
     : hostedThreadLink(ref, hostedAppUrl);
 };
+
+export const pendingUploadOwner = (scope: McpInvocationScope): string =>
+  scope.thread?.threadId ??
+  (scope.client?.senderThread !== undefined
+    ? `${scope.requestNamespace}:${scope.client.senderThread.environmentId}:${scope.client.senderThread.threadId}`
+    : scope.requestNamespace);
 
 export class McpInvocationContext extends Context.Service<
   McpInvocationContext,
@@ -268,6 +315,13 @@ export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.forge !== false;
+};
+
+/** `McpSchema.EnabledWhen` for Project Hub tools: hidden unless the thread's project enables Hub. */
+export const hiddenUnlessProjectHub = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope !== undefined && scope.projectHubEnabled === true;
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

@@ -25,8 +25,10 @@ import {
 } from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
+  acpChangedPathsOfToolCall,
   acpPermissionDisposition,
   unknownRecord,
+  type AcpPermissionContext,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
@@ -190,50 +192,187 @@ const ANTIGRAVITY_T3_MCP_TITLE = /^Run mcp_t3-code_(?<tool>[A-Za-z0-9_]+)\??$/;
 // rawInput is the tool's own arguments.
 const ANTIGRAVITY_PROXIED_MCP_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_]+)\??$/;
 
-const isAntigravityT3McpTool = (
+// Project Hub tools live on T3's MCP server alongside T3_MCP_TOOL_NAMES.
+const ANTIGRAVITY_PROJECT_HUB_T3_MCP_TOOLS: ReadonlySet<string> = new Set([
+  "project_memory",
+  "project_artifact",
+  "project_board",
+  "project_hub",
+]);
+
+const isKnownAntigravityT3McpTool = (tool: string, allowedTools?: ReadonlySet<string>): boolean =>
+  T3_MCP_TOOL_NAMES.has(tool) ||
+  ANTIGRAVITY_PROJECT_HUB_T3_MCP_TOOLS.has(tool) ||
+  allowedTools?.has(tool) === true;
+
+const resolveAntigravityT3McpToolName = (
   tool: string,
   toolArgs: Record<string, unknown> | undefined,
-): boolean => {
-  if (T3_MCP_TOOL_NAMES.has(tool) || tool === TOOL_SEARCH) return true;
-  if (tool !== TOOL_CALL) return false;
+  allowedTools?: ReadonlySet<string>,
+): string | undefined => {
+  if (isKnownAntigravityT3McpTool(tool, allowedTools) || tool === TOOL_SEARCH) return tool;
+  if (tool !== TOOL_CALL) return undefined;
   const target = typeof toolArgs?.name === "string" ? toolArgs.name.trim() : "";
-  return (
-    target.length > 0 &&
+  return target.length > 0 &&
     target !== TOOL_CALL &&
     target !== TOOL_SEARCH &&
-    T3_MCP_TOOL_NAMES.has(target)
+    isKnownAntigravityT3McpTool(target, allowedTools)
+    ? target
+    : undefined;
+};
+
+const ANTIGRAVITY_NON_MCP_COMMAND_KEYS = [
+  "CommandLine",
+  "command",
+  "command_line",
+  "commandLine",
+  "cmd",
+  "script",
+] as const;
+
+const ANTIGRAVITY_NON_MCP_PATH_KEYS = ["TargetFile", "AbsolutePath"] as const;
+
+const isNonMcpAntigravityToolCall = (
+  request: EffectAcpSchema.RequestPermissionRequest,
+): boolean => {
+  const { toolCall } = request;
+  if (toolCall.kind === "edit" || toolCall.kind === "delete" || toolCall.kind === "move") {
+    return true;
+  }
+  if (
+    (Array.isArray(toolCall.locations) && toolCall.locations.length > 0) ||
+    (Array.isArray(toolCall.content) && toolCall.content.length > 0)
+  ) {
+    return true;
+  }
+  const changedPaths = acpChangedPathsOfToolCall(toolCall);
+  if (changedPaths === "unknown" || changedPaths.length > 0) {
+    return true;
+  }
+  const rawInput = unknownRecord(toolCall.rawInput);
+  if (rawInput === undefined) return false;
+  return (
+    ANTIGRAVITY_NON_MCP_COMMAND_KEYS.some((key) => typeof rawInput[key] === "string") ||
+    ANTIGRAVITY_NON_MCP_PATH_KEYS.some((key) => typeof rawInput[key] === "string")
   );
 };
 
-function isAntigravityT3McpRequest(request: EffectAcpSchema.RequestPermissionRequest): boolean {
+const structuredMetaServerName = (meta: Record<string, unknown> | undefined): string | undefined =>
+  typeof meta?.serverId === "string"
+    ? meta.serverId.trim()
+    : typeof meta?.serverName === "string"
+      ? meta.serverName.trim()
+      : typeof meta?.server_name === "string"
+        ? meta.server_name.trim()
+        : undefined;
+
+const structuredMetaToolName = (meta: Record<string, unknown> | undefined): string | undefined =>
+  typeof meta?.toolName === "string"
+    ? meta.toolName.trim()
+    : typeof meta?.tool_name === "string"
+      ? meta.tool_name.trim()
+      : undefined;
+
+function antigravityStructuredT3McpToolName(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  allowedTools?: ReadonlySet<string>,
+): string | undefined {
+  if (isNonMcpAntigravityToolCall(request)) return undefined;
   const title = request.toolCall.title?.trim() ?? "";
   const rawInput = unknownRecord(request.toolCall.rawInput);
+  const meta = unknownRecord(request.toolCall._meta);
+
+  if (
+    meta?.is_mcp_tool_call === true &&
+    typeof rawInput?.server === "string" &&
+    typeof rawInput.tool === "string"
+  ) {
+    return rawInput.server.trim() === "t3-code"
+      ? resolveAntigravityT3McpToolName(
+          rawInput.tool.trim(),
+          unknownRecord(rawInput.arguments ?? rawInput.input),
+          allowedTools,
+        )
+      : undefined;
+  }
+
+  const metaServer = structuredMetaServerName(meta);
+  const metaTool = structuredMetaToolName(meta);
+  if (metaServer !== undefined) {
+    return metaServer === "t3-code" && metaTool !== undefined && metaTool.length > 0
+      ? resolveAntigravityT3McpToolName(metaTool, rawInput, allowedTools)
+      : undefined;
+  }
+
   const proxiedTool = ANTIGRAVITY_PROXIED_MCP_TITLE.exec(title)?.groups?.tool;
   if (proxiedTool !== undefined) {
-    return (
-      rawInput?.ServerName === "t3-code" &&
-      rawInput.ToolName === proxiedTool &&
-      isAntigravityT3McpTool(proxiedTool, unknownRecord(rawInput.Arguments))
-    );
+    return rawInput?.ServerName === "t3-code" && rawInput.ToolName === proxiedTool
+      ? resolveAntigravityT3McpToolName(
+          proxiedTool,
+          unknownRecord(rawInput.Arguments),
+          allowedTools,
+        )
+      : undefined;
   }
-  if (typeof rawInput?.CommandLine === "string") return false;
+  return undefined;
+}
+
+function antigravityTitleT3McpToolName(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  allowedTools?: ReadonlySet<string>,
+): string | undefined {
+  if (isNonMcpAntigravityToolCall(request)) return undefined;
+  const rawInput = unknownRecord(request.toolCall.rawInput);
+  const meta = unknownRecord(request.toolCall._meta);
+  const metaServer = structuredMetaServerName(meta);
+  if (metaServer !== undefined && metaServer !== "t3-code") return undefined;
+  if (typeof rawInput?.ServerName === "string" && rawInput.ServerName !== "t3-code") {
+    return undefined;
+  }
+  const title = request.toolCall.title?.trim() ?? "";
   const tool = ANTIGRAVITY_T3_MCP_TITLE.exec(title)?.groups?.tool;
-  return tool !== undefined && isAntigravityT3McpTool(tool, rawInput);
+  return tool === undefined
+    ? undefined
+    : resolveAntigravityT3McpToolName(tool, rawInput, allowedTools);
 }
 
 export function antigravityPermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
+  context?: AcpPermissionContext,
 ) {
+  const structuredT3Tool = antigravityStructuredT3McpToolName(request, context?.mcpAllowedTools);
+  const autoModeT3Tool =
+    structuredT3Tool ?? antigravityTitleT3McpToolName(request, context?.mcpAllowedTools);
+  const isAllowedInScope = (tool: string | undefined): boolean =>
+    tool !== undefined &&
+    (context?.mcpAllowedTools === undefined || context.mcpAllowedTools.has(tool));
+
+  // Scoped workers (e.g. dreams) run in a read-only sandbox with approvalPolicy: "never" so
+  // native file edits and shell commands are denied while their scoped T3 MCP tool still runs.
+  if (
+    context?.mcpAllowedTools !== undefined &&
+    (policy.approvalPolicy === undefined || policy.approvalPolicy === "never")
+  ) {
+    const scopedTool =
+      policy.runtimeMode === "approval-required" ? structuredT3Tool : autoModeT3Tool;
+    if (scopedTool !== undefined && context.mcpAllowedTools.has(scopedTool)) {
+      return "allow";
+    }
+  }
+
   const disposition = acpPermissionDisposition(policy, request);
   if (disposition === "deny") return "deny";
-  // T3 authorizes its own MCP server, so Auto and Auto-accept edits run it unasked, as Claude does.
-  if (
-    (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
-    (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") &&
-    isAntigravityT3McpRequest(request)
-  ) {
-    return "allow";
+
+  if (policy.approvalPolicy === undefined || policy.approvalPolicy === "never") {
+    // T3 authorizes its own MCP server in Auto and Auto-accept edits (narrowed to mcpAllowedTools
+    // when the session is scoped).
+    if (
+      (policy.runtimeMode === "auto" || policy.runtimeMode === "auto-accept-edits") &&
+      isAllowedInScope(autoModeT3Tool)
+    ) {
+      return "allow";
+    }
   }
   // agy's Auto has already reviewed what it sends; the user decides unless the sandbox forbids it.
   return policy.runtimeMode === "auto" ? "ask" : disposition;

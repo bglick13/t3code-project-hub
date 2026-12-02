@@ -3,6 +3,7 @@ import {
   isOrchestrationV2WorkActive,
   MessageId,
   type OrchestrationV2Notification,
+  type ProjectId,
   type PullRequestActivity,
   type PullRequestComment,
   type PullRequestDetail,
@@ -41,6 +42,7 @@ import {
   type ProviderChangeRequestWatchFingerprint,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as ProjectHubEventFeeders from "../projectHub/ProjectHubEventFeeders.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -248,6 +250,31 @@ export const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const pullRequests = yield* PullRequestService.PullRequestService;
+  const projectHubFeeders = yield* Effect.serviceOption(
+    ProjectHubEventFeeders.ProjectHubEventFeeders,
+  );
+  const feedProjectHub = (
+    projectId: ProjectId,
+    run: (
+      feeders: ProjectHubEventFeeders.ProjectHubEventFeeders["Service"],
+    ) => Effect.Effect<unknown>,
+  ) => {
+    if (Option.isNone(projectHubFeeders)) return Effect.void;
+    return Effect.sync(() => projectHubFeeders.value.isEnabledFast(projectId)).pipe(
+      Effect.flatMap((enabled) =>
+        enabled
+          ? run(projectHubFeeders.value).pipe(
+              Effect.catchCause(
+                logFailure("project hub pull request feeder failed", { projectId }),
+              ),
+              Effect.forkDetach,
+              Effect.asVoid,
+            )
+          : Effect.void,
+      ),
+      Effect.catchCause(logFailure("project hub pull request feeder failed", { projectId })),
+    );
+  };
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
@@ -563,7 +590,7 @@ export const make = Effect.gen(function* () {
     detail: Pick<PullRequestDetail, "state" | "baseBranch" | "mergeCommitSha" | "mergedBy">,
   ) => {
     const reason = detail.state === "merged" ? "merged" : "closed";
-    return endedByAgent(target)
+    const effect = endedByAgent(target)
       ? record(target, null).pipe(Effect.tap(() => ended(target, reason)))
       : hold({
           groupKey,
@@ -576,6 +603,19 @@ export const make = Effect.gen(function* () {
           }),
           reason,
         });
+    if (Option.isNone(projectHubFeeders)) return effect;
+    return effect.pipe(
+      Effect.tap(() =>
+        feedProjectHub(target.thread.projectId, (feeders) =>
+          feeders.onPullRequestEnded({
+            projectId: target.thread.projectId,
+            threadId: target.thread.id,
+            link: target.link,
+            detail,
+          }),
+        ),
+      ),
+    );
   };
 
   // A merged snapshot still gets one read, so the wake can name the merge commit.
@@ -763,7 +803,7 @@ export const make = Effect.gen(function* () {
           includesRemarks: report.changes.some((change) => change.kind === "remarks"),
         };
         // An ending watch keeps what this pass saw, so watching again starts from it.
-        return hold(
+        const heldWake = hold(
           report.exhausted
             ? {
                 groupKey: group.key,
@@ -774,6 +814,21 @@ export const make = Effect.gen(function* () {
                 reason: "comment-limit",
               }
             : { groupKey: group.key, target, next: report.next, wake },
+        );
+        if (Option.isNone(projectHubFeeders)) return heldWake;
+        return heldWake.pipe(
+          Effect.tap(() =>
+            feedProjectHub(target.thread.projectId, (feeders) =>
+              feeders.onPullRequestWatchTransition({
+                projectId: target.thread.projectId,
+                threadId: target.thread.id,
+                link: target.link,
+                detail,
+                changes: report.changes,
+                nextWatch: report.next,
+              }),
+            ),
+          ),
         );
       }
       return watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next);

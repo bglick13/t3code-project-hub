@@ -7,6 +7,10 @@
       "types": "./src/png.ts",
       "import": "./src/png.ts"
     },
+    "./memoryLinks": {
+      "types": "./src/memoryLinks.ts",
+      "import": "./src/memoryLinks.ts"
+    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"
@@ -603,6 +607,10 @@
       "types": "./src/markdownScriptPunctuationAutolinks.ts",
       "import": "./src/markdownScriptPunctuationAutolinks.ts"
     },
+    "./artifactCommentText": {
+      "types": "./src/artifactCommentText.ts",
+      "import": "./src/artifactCommentText.ts"
+    },
     "./fileLinks": {
       "types": "./src/fileLinks.ts",
       "import": "./src/fileLinks.ts"
@@ -702,6 +710,18 @@
     "./assistantInsights": {
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
+    },
+    "./artifactFrame": {
+      "types": "./src/artifactFrame.ts",
+      "import": "./src/artifactFrame.ts"
+    },
+    "./artifactStudio": {
+      "types": "./src/artifactStudio.ts",
+      "import": "./src/artifactStudio.ts"
+    },
+    "./forkNotice": {
+      "types": "./src/forkNotice.ts",
+      "import": "./src/forkNotice.ts"
     }
   },
   "scripts": {

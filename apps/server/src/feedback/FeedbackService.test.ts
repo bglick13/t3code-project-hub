@@ -14,6 +14,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -36,6 +37,7 @@ import * as Settings from "../serverSettings.ts";
 import * as Analytics from "../telemetry/AnalyticsService.ts";
 import {
   FEEDBACK_AWAITING_APPROVAL_NOTE,
+  FEEDBACK_NO_DESTINATION_MESSAGE,
   FeedbackInput,
   FeedbackStorageError,
 } from "./FeedbackReport.ts";
@@ -325,6 +327,14 @@ const harness = Effect.gen(function* () {
       ),
     ),
     Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provideMerge(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          T3CODE_TELEMETRY_HOST: "http://ingest",
+          T3CODE_TELEMETRY_KEY: "phc_test_key",
+        }),
+      ),
+    ),
   );
   return {
     mode,
@@ -409,6 +419,26 @@ it.effect("stores nothing and fails when agent feedback is off", () =>
       expect((yield* Effect.flip(listFeedbackReports))._tag).toBe("FeedbackOffError");
     }).pipe(Effect.provide(layer));
     expect(yield* Ref.get(events)).toEqual([]);
+  }),
+);
+
+it.effect("refuses every report and stores nothing without an ingest destination", () =>
+  Effect.gen(function* () {
+    const { events, cards, layer } = yield* harness;
+    yield* Effect.gen(function* () {
+      const feedback = yield* Feedback.FeedbackService;
+      for (const report of [input, requested]) {
+        const error = yield* Effect.flip(feedback.submit(report, fromThread));
+        expect(error._tag).toBe("FeedbackNoDestinationError");
+        expect(error.message).toBe(FEEDBACK_NO_DESTINATION_MESSAGE);
+      }
+      expect(yield* listFeedbackReports).toEqual([]);
+    }).pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+      Effect.provide(layer),
+    );
+    expect(yield* Ref.get(events)).toEqual([]);
+    expect(yield* Queue.size(cards)).toBe(0);
   }),
 );
 

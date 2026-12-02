@@ -4,13 +4,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   localUpdaterStaysPut,
   nothingToMove,
+  offeredLocalSwitchRelease,
   prepareLocalTrackSwitch,
 } from "./updateTrackSwitch.logic";
 
 const STABLE = "0.1.3";
 
 /** Like the desktop app, saving a track re-checks the feed and reports what it offers. */
-function fakeBridge(offer: string | null | Error) {
+function fakeBridge(offer: string | null | Error, own: Partial<DesktopUpdateState> = {}) {
   const saved: DesktopUpdateChannel[] = [];
   const base: DesktopUpdateState = {
     enabled: true,
@@ -29,6 +30,7 @@ function fakeBridge(offer: string | null | Error) {
     message: null,
     errorContext: null,
     canRetry: false,
+    ...own,
   };
   return {
     saved,
@@ -63,6 +65,17 @@ describe("prepareLocalTrackSwitch", () => {
     });
     // The saved track is intent; "Switch them" retries without re-picking it.
     expect(stale.saved).toEqual(["latest"]);
+  });
+
+  it("installs whatever a fork's own feed offers on the track, though npm's release sorts above it", async () => {
+    expect(await prepare(fakeBridge("0.1.3-hub.2", { ownReleases: true }).bridge)).toMatchObject({
+      ok: true,
+    });
+    expect(await prepare(fakeBridge("0.1.3-hub.2").bridge)).toMatchObject({ ok: false });
+    // Still only a build on the track being switched to.
+    expect(
+      await prepare(fakeBridge("0.1.4-nightly.20261028.3797", { ownReleases: true }).bridge),
+    ).toMatchObject({ ok: false });
   });
 
   it("reports a track that could not be saved", async () => {
@@ -148,5 +161,33 @@ describe("localUpdaterStaysPut", () => {
     // Off for another reason too, such as T3CODE_DISABLE_AUTO_UPDATE or a .deb install.
     expect(localUpdaterStaysPut({ enabled: false }, "latest")).toBe(true);
     expect(localUpdaterStaysPut({ enabled: true }, "nightly")).toBe(false);
+  });
+});
+
+describe("offeredLocalSwitchRelease", () => {
+  const state = (offer: Partial<DesktopUpdateState>) =>
+    ({ availableVersion: null, downloadedVersion: null, ...offer }) as DesktopUpdateState;
+
+  it("names a build the switch would install, never the npm release it checked", () => {
+    expect(offeredLocalSwitchRelease(state({ availableVersion: "0.1.4" }), "latest", STABLE)).toBe(
+      "0.1.4",
+    );
+    expect(
+      offeredLocalSwitchRelease(
+        state({ downloadedVersion: "0.1.3-hub.2", ownReleases: true }),
+        "latest",
+        STABLE,
+      ),
+    ).toBe("0.1.3-hub.2");
+    // Nothing offered on the new track yet: no version to show.
+    expect(
+      offeredLocalSwitchRelease(
+        state({ availableVersion: "0.1.4-nightly.20261028.3797" }),
+        "latest",
+        STABLE,
+      ),
+    ).toBeNull();
+    expect(offeredLocalSwitchRelease(state({}), "latest", STABLE)).toBeNull();
+    expect(offeredLocalSwitchRelease(null, "latest", STABLE)).toBeNull();
   });
 });

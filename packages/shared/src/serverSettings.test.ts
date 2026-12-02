@@ -101,6 +101,15 @@ describe("serverSettings helpers", () => {
     expect([on.idleCompaction, on.compactIdleThreads]).toEqual(["beforeCacheExpires", true]);
   });
 
+  it("keeps the live data mode and the switch shipped clients read in step", () => {
+    const auto = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, { artifactLiveData: "auto" });
+    expect([auto.artifactLiveData, auto.artifactLiveDataEnabled]).toEqual(["auto", false]);
+    const on = applyServerSettingsPatch(auto, { artifactLiveDataEnabled: true });
+    expect([on.artifactLiveData, on.artifactLiveDataEnabled]).toEqual(["on", true]);
+    const off = applyServerSettingsPatch(on, { artifactLiveDataEnabled: false });
+    expect([off.artifactLiveData, off.artifactLiveDataEnabled]).toEqual(["off", false]);
+  });
+
   it("changes a cleanup rule without replacing the machine's other rules", () => {
     const enabled = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       storageCleanup: { worktreeAfterDays: 8, worktreeOnMerge: true, logsAfterDays: 30 },

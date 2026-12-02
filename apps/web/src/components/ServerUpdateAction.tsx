@@ -39,7 +39,11 @@ import { useManagedPolicy } from "~/state/managedPolicy";
 import { environmentPresentations } from "~/state/presentation";
 import { ManagedControl } from "./ManagedPolicy";
 import { manualServerUpdateCommand } from "~/versionSkew";
-import { crossesReleaseTrack } from "@t3tools/shared/cliRelease";
+import {
+  CLI_RELEASE_REPOSITORY,
+  crossesReleaseTrack,
+  foreignCliReleaseRepository,
+} from "@t3tools/shared/cliRelease";
 import { Button } from "./ui/button";
 import { toastManager } from "./ui/toast";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -109,6 +113,8 @@ export interface ServerUpdateTarget {
   readonly targetDatabaseMigration?: number;
   /** The host already runs its track's newest build and only saves the track. */
   readonly trackOnly?: boolean;
+  /** Where `targetVersion` came from; this app's own repository when absent. */
+  readonly releaseRepository?: string | undefined;
 }
 
 type UpdateButtonProps = Pick<ComponentProps<typeof Button>, "variant" | "size" | "className"> & {
@@ -147,6 +153,7 @@ export function useServerUpdate() {
     pendingUpdateEnvironmentIds.add(environmentId);
     const result = await updateServer({
       environmentId,
+      releaseRepository: target.releaseRepository ?? CLI_RELEASE_REPOSITORY,
       input: {
         targetVersion,
         ...(target.channel === undefined ? {} : { channel: target.channel }),
@@ -283,6 +290,7 @@ export function ServerUpdateAction({
   desktopAppUpdate = false,
   targetVersion,
   channel,
+  releaseRepository = CLI_RELEASE_REPOSITORY,
   label,
   variant = "outline",
   size = "xs",
@@ -297,8 +305,11 @@ export function ServerUpdateAction({
   const canUpdate = useAtomValue(sessionStateAtom, canUpdateServer);
   const updatesDenial = managedUpdatesDenial(useManagedPolicy(environmentId), messages);
   const update = useServerUpdate();
+  // A fork's command installs from its GitHub releases rather than relaunching through npx.
   const updatesInstall =
-    installation?.kind === "npm-global" || installation?.kind === "t3-launcher";
+    installation?.kind === "npm-global" ||
+    installation?.kind === "t3-launcher" ||
+    foreignCliReleaseRepository(releaseRepository, undefined) !== null;
   const { copyToClipboard } = useCopyToClipboard<{ command: string }>({
     target: updatesInstall
       ? {
@@ -353,6 +364,7 @@ export function ServerUpdateAction({
       selfUpdate,
       desktopAppUpdate,
       targetVersion,
+      releaseRepository,
     });
   };
 
@@ -381,7 +393,9 @@ export function ServerUpdateAction({
   }
 
   const manualCommand =
-    selfUpdate === null ? manualServerUpdateCommand(targetVersion, installation) : null;
+    selfUpdate === null
+      ? manualServerUpdateCommand(targetVersion, installation, releaseRepository)
+      : null;
   const actionLabel =
     manualCommand !== null
       ? updatesInstall
@@ -448,6 +462,8 @@ export function OutdatedServerUpdateAction({
     const result = await update({
       environmentId,
       input: { targetVersion },
+      // This app's version; the update checks it against the host's fresh descriptor.
+      releaseRepository: CLI_RELEASE_REPOSITORY,
       ...(fromVersion === undefined ? {} : { fromVersion }),
     });
     pendingUpdateEnvironmentIds.delete(environmentId);

@@ -88,7 +88,7 @@ vi.mock("../localApi", () => ({
 }));
 vi.mock("@t3tools/client-runtime/state/project-grouping", () => ({
   deriveLogicalProjectKeyFromSettings: () => "project",
-  derivePhysicalProjectKey: () => "project",
+  resolvePhysicalProjectKey: () => "project",
   selectProjectGroupingSettings: () => ({}),
 }));
 vi.mock("../sidebarProjectGrouping", () => ({

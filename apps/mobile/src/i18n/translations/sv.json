@@ -2618,6 +2618,12 @@
     ["host"],
     " för att ansluta."
   ],
+  "51b6ed8c42cbe5c2": [["host"], " körs på kopierat tillstånd; automatiskt arbete är pausat"],
+  "9596608e079bb742": [
+    "Dess databas kommer från en annan server, så den återupptar inget den har ärvt. Om det här är den riktiga servern, starta om den med ",
+    ["variable"],
+    " för att ta över tillståndet."
+  ],
   "061db4286660c980": "Den här enheten är offline",
   "7ada273df5553bca": "Den här enheten läser fortfarande in sin T3 Connect-inloggning",
   "bc1e9f13486ec3a5": [["host"], " väntar på att någon ska godkänna den här enheten"],
@@ -2797,6 +2803,15 @@
   ],
   "dbd54874f8c4c135": "Ruttordningen måste ta med varje sparad rutt en gång.",
   "29c315e16c5b92cc": "T3 Connect-miljöer kan inte byta namn här.",
+  "a9d67cad0625fc6a": [
+    "Den här servern installerar versioner från ",
+    ["repository"],
+    "; ",
+    ["version"],
+    " kommer från ",
+    ["source"],
+    "."
+  ],
   "35ae3cbd471897be": ["Anslutningsprofilen ", ["connectionId"], " är ingen bearer-anslutning."],
   "da5aa1c1c5cb3638": ["Anslutningsprofilen ", ["connectionId"], " är ingen SSH-anslutning."],
   "05d5d32d5a866e9e": "Tailscale HTTPS",
@@ -2868,6 +2883,7 @@
   "4b158536bcdefb51": "Reläet avvisade molnsessionens token.",
   "cf2d0f7908e7e145": "Reläet avvisade DPoP-beviset.",
   "c0f95819f7b40c4a": "Reläet avvisade den autentiserade begäran.",
+  "5ddb6683f33b5897": "Det här T3 Connect-reläet tillåter inte ditt konto. Logga in med ett tillåtet konto eller be reläets operatör att lägga till ditt.",
   "d97bd3895f42af39": "Reläet avvisade ett utgånget bevis för miljölänken.",
   "ef1c3cc4ca798ef0": ["Reläet avvisade beviset för miljölänken (", ["reason"], ")."],
   "f1d9007e232392b0": "Reläet har ingen aktiv länk för den här miljön. Om den avregistrerades från T3 Connect, länka den igen på den datorn.",
@@ -2886,15 +2902,6 @@
     "."
   ],
   "0eb6b4d6d8d550e8": ["Reläet kan inte etablera den hanterade slutpunkten (", ["reason"], ")."],
-  "9d908d3bc33e3492": [
-    "Reläet nekade länken: kontot har redan sitt maximala antal på ",
-    ["maxTunnels"],
-    " hanterade tunnlar. Ta bort länken till en miljö, eller länka ett betalt T3 Chat-konto i kontoinställningarna för T3 Connect på webben eller i skrivbordsappen. Pro höjer standardgränsen till ",
-    ["pro"],
-    " och Premier till ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "Reläet nekade länken: kontot har redan sitt maximala antal på ",
     ["maxTunnels"],
@@ -2964,8 +2971,6 @@
   "33a1468c910c1c59": "Tidsgränsen nåddes när sessionstoken för T3 Connect skulle hämtas.",
   "8d8c6560ae7c6983": "Sessionstoken för T3 Connect är inte tillgänglig.",
   "5dcd1920bf4390e5": "Logga in på T3 Connect innan du avregistrerar en miljö.",
-  "90eecee7de5a621f": "Logga in på T3 Connect innan du länkar T3 Chat.",
-  "165d0f587b040a74": "Logga in på T3 Connect innan du tar bort länken till T3 Chat.",
   "4ab74e5b04bcbbdb": "Logga in på T3 Connect innan du läser in reläets data.",
   "f50c2c167df8c59e": "Kunde inte läsa in data från T3 Connect.",
   "3d04fa76db44a4c8": ["Den här anslutningen kräver ", ["scope"], "."],
@@ -5448,6 +5453,33 @@
   "099eef32a2cf82a1": "Bildmall",
   "26916b8f5cd2d44b": "E-postmall",
   "06b52c7c27f85367": "Slack-mall",
+  "ad732ab834d0a1fa": [
+    "En inofficiell fork baserad på källkoden för ",
+    ["upstream"],
+    ". Inte knuten till ",
+    ["company"],
+    "."
+  ],
+  "f66f1209ef5d9508": [
+    "Använder ",
+    ["relay"],
+    "-reläet som drivs av ",
+    ["company"],
+    ". ",
+    ["product"],
+    " är inte knutet till ",
+    ["shortCompany"],
+    "."
+  ],
+  "59ea3ff46d64a83e": [
+    "Använder ett egenvärdat relä (",
+    ["host"],
+    "). ",
+    ["product"],
+    " är inte knutet till ",
+    ["shortCompany"],
+    "."
+  ],
   "a9fc75232c0c5868": [["ms"], " ms"],
   "e52d745db2bfc09c": [["minutes"], " min ", ["seconds"], " s"],
   "69643c4709fff61e": [["hours"], " h ", ["minutes"], " min ", ["seconds"], " s"],
@@ -5744,6 +5776,7 @@
   "bbf9a49fb1803539": "Körning",
   "4caaafb5bd6e5556": "Juridiskt",
   "7ab6ee084822c3f4": ["Konfigurera ", ["product"]],
+  "aefb57c929cb278f": "Projekthubb",
   "2fbd421139ce3c29": "Gå tillbaka",
   "534ca1f3a56c84db": "Öppna inställningar",
   "515074fe681f38bb": "Gå till start",
@@ -6542,6 +6575,45 @@
   "04c97ae61f290b83": "Sidochattar startar efter det första meddelandet.",
   "48b6684ebd5e0190": "Tillgängligt när trådens worktree har konfigurerats.",
   "dda9fdfd76d93cca": ["Har körts i ", ["elapsed"], " s"],
+  "15281448a40f22c2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent working"],
+        "other": [["count"], " agents working"]
+      }
+    ]
+  ],
+  "05495f3ff0f3d3cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent waiting"],
+        "other": [["count"], " agents waiting"]
+      }
+    ]
+  ],
+  "91a3730c2ebbaf87": [
+    [
+      "activeCount",
+      "plural",
+      {
+        "one": [["activeCount"], " agent"],
+        "other": [["activeCount"], " agents"]
+      }
+    ],
+    " · ",
+    [
+      "waitingCount",
+      "plural",
+      {
+        "one": [["waitingCount"], " waiting"],
+        "other": [["waitingCount"], " waiting"]
+      }
+    ]
+  ],
   "222febaf80bd2401": "Inaktuell",
   "8f29268b15b0a3c9": "Misslyckades",
   "23690dc2752c51ab": "Klar",
@@ -6644,6 +6716,693 @@
   "4254e3d054697333": ["Nästa återställning ", ["time"]],
   "d476966d0432c477": ["Återställning ", ["time"]],
   "d4111b58decfa721": "Återställningstiden är inte tillgänglig",
+  "d28a53358f0d9cc0": "Frågan är redan besvarad",
+  "d9f00f06e5dcbf57": "Den här frågan besvarades redan medan du skrev. Granska det senaste svaret innan du svarar igen.",
+  "85b74cf23fa995b4": "Frågan är inte längre tillgänglig",
+  "ca789caf5b81f9a1": "Den här frågan avfärdades innan ditt svar skickades.",
+  "88775e85f8c5debd": "Det gick inte att skicka ditt svar",
+  "1c54565da39cb92b": [["label"], ", rekommenderad"],
+  "2bf948e6d03d35e1": "Annat…",
+  "af577f33e98c3dc5": "Eget svar på Coordinators fråga",
+  "63ecec456d435ffc": "Skriv ett eget svar eller be om att diskutera avvägningar…",
+  "d709f5b9ca38b7d9": "Skickar…",
+  "7e0989cf449d9745": "Skicka svar",
+  "0756035616a26f92": "Kunde inte avfärda meddelandet",
+  "90a52264a85a1906": "Expandera Coordinators fråga",
+  "11a23d279aa96d21": "Fäll ihop Coordinators fråga",
+  "980089927b14a1ff": "Stäng fråga",
+  "dab4344d7a6c0f1d": ["Stäng ", ["title"]],
+  "c8912796c9f3d539": [
+    "Answered: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”. Pick an option or edit your reply to change it."
+  ],
+  "12f84ff993cc2d54": "Besvarad. Välj ett annat alternativ för att ändra ditt svar.",
+  "a9360bc756c73c16": "Coordinator frågar",
+  "36ebc3c4a41e0fb4": "Expandera",
+  "3955ef75f35e88cf": "Fäll ihop",
+  "5a8b7ed8982653e0": "Stäng",
+  "43c5fbd02c6f330a": "Visa mindre",
+  "cfd874b32f0c1855": "Läs mer",
+  "2efd1eae64d5d6f2": "Aktiv",
+  "12e51738bbe86a12": "Arkiverade",
+  "bb45695c36f6f1a3": "Det gick inte att svara på kommentaren",
+  "6542f9a974f1c173": "Det gick inte att uppdatera kommentarstatus",
+  "7ac2d326db96c0fe": "Kunde inte uppdatera fäststatus",
+  "0c69087e3deb3e05": "Det gick inte att arkivera artefakten",
+  "1431286b74585fbc": "Det gick inte att återställa artefakten",
+  "9a7eeafc5fb4e289": "Alla artefakter",
+  "a375dcd0b23c850d": "Förhandsversion",
+  "fc5935daa9106307": "Råtext",
+  "b3b87fb870e58948": "Lossa",
+  "107ff5d9c23c6c12": "Fäst",
+  "38cff4f1fa314e4a": "Återställ",
+  "3da73251e71a30f9": "Arkiv",
+  "824ce6d82e91b64a": ["v", ["version"]],
+  "81b2a8c5c92c283a": [["slug"], " · ", ["when"]],
+  "46973b0ffc5e6b75": "Visa HTML-källkod",
+  "3dc40a26e47ea7ba": ["Bundna JSON-källor (", ["count"], ")"],
+  "a0a6c3a4c4dbd693": ["Öppna JSON-datamängd ", ["title"]],
+  "06cd96c9cd4042a7": ["Saknade deklarerade datamängder: ", ["slugs"]],
+  "71bfb294242b8fd2": ["Inline-kommentarer (", ["count"], ")"],
+  "0f3cb55985277e4a": "Dölj lösta",
+  "8748058a3680a782": ["Visa lösta (", ["count"], ")"],
+  "228813d7c27cd33d": ["Stycket ändrades i v", ["version"]],
+  "bc634cc80569a10f": "Svara på kommentarstråd",
+  "b1cd562b66f0d9c0": "Svara i tråden…",
+  "9f25feb90583ab95": "Öppna igen",
+  "fa70d2a49fb3a393": "Lös",
+  "9a726dafca1759f6": "Svara",
+  "e76a8886a977ac45": "Filtrera artefakter",
+  "6e36b7f246066913": "Filtrera på titel, slug eller tagg…",
+  "715e862b55db8a9c": ["Arkiverade artefakter (", ["count"], ")"],
+  "ab63cbae49083f48": ["Artefakter (", ["count"], ")"],
+  "fdeb205d613d82e7": ["Öppna artefakt ", ["title"]],
+  "9e0e71048f2e77ca": "Arkiverad",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Interaktiva HTML-instrumentpaneler körs i den isolerade Artifact Studio på webben och skrivbordet. Livetavlans mått och bundna JSON-datamängder sammanfattas nedan.",
+  "8b0927b44705ca3c": "Livetavlans status",
+  "f865d442f354396d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " total ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " completed ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " active ·",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    " ready ·",
+    " ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " blocked"
+  ],
+  "4574c2d30e2b56cb": "Inga JSON-artefakter bundna ännu.",
+  "1a2cc39f39e5dd32": "Inga öppna inline-kommentarer på den här artefakten.",
+  "453894637a81520e": "Löst",
+  "e9cecf73d5c80d6c": "Inga arkiverade artefakter.",
+  "9a523a3cad5899b4": "Inga artefakter matchar det aktuella filtret.",
+  "dafa605904720123": "Inaktuella huvuduppgifter",
+  "9db208a68b302d06": "Dubblett- eller felstavade etiketter",
+  "971e1ce7078ad135": "Inaktuella väntande uppgifter",
+  "49c4bac0912a7c00": "Inaktuella högprioriterade uppgifter",
+  "c53afdfd9d42fa43": "Tavelrensning slutförd",
+  "0a61e1e6e9a53603": [
+    "Tillämpade ",
+    ["applied"],
+    ", hoppade över ",
+    ["skipped"],
+    " som ändrades samtidigt."
+  ],
+  "27e8752c7f1e59c1": "Tavelrensning misslyckades",
+  "061619055945e7ae": ["Välj #", ["seq"], ": Stäng inaktuell överordnad uppgift"],
+  "7a411fb35c44ea20": ["Välj: Slå ihop etiketten ", ["from"], " till ", ["to"]],
+  "cbd42b7d189744ef": ["Välj #", ["seq"], ": Avbryt inaktuell väntande uppgift"],
+  "c1e879e916b5b861": ["Välj #", ["seq"], ": Sänk prioritet från P", ["from"], " till P", ["to"]],
+  "47cce5bee7f3f8e7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["All ", ["count"], " child task (", ["seqs"], ") is completed."],
+        "other": ["All ", ["count"], " child tasks (", ["seqs"], ") are completed."]
+      }
+    ]
+  ],
+  "96f63337a480c23c": [
+    "\"",
+    ["from"],
+    "\" → \"",
+    ["to"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ],
+    ")"
+  ],
+  "ee3c41d07cb6a043": "Ungefärlig träff",
+  "21793d5007dea987": [
+    ["seqs"],
+    ": Case or separator variant of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    ")."
+  ],
+  "1d981d7c80a17708": [
+    ["seqs"],
+    ": Possible typo of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    "). Review before applying."
+  ],
+  "ea8b1bed3403a5f8": ["Dream-föreslagen väntande uppgift orörd i ", ["days"], " d."],
+  "37b840993ba98dcd": ["Väntande uppgift utan aktiva blockeringar orörd i ", ["days"], " d."],
+  "fdd0a749369e9e47": [
+    "Högprioriterad uppgift (P",
+    ["from"],
+    ") orörd i ",
+    ["days"],
+    " d; sänk till normal prioritet (P",
+    ["to"],
+    ")."
+  ],
+  "4ca9a2686ea505b1": "Stäng",
+  "56d3f4a265db57b9": "Uppdaterar…",
+  "ad1f12f61fb545dc": "Uppdatera förhandsvisning",
+  "9dd213c5175c8eca": "Markera allt",
+  "7a06c344a44a1337": "Avmarkera allt",
+  "553b6ca4dea977db": "Tillämpar…",
+  "04ec6d08b129f62b": ["Tillämpa valda (", ["count"], ")"],
+  "4605bff835c35907": "Rensa tavlan",
+  "57d5ef602fdab942": "Granska föreslagna rensningar innan de tillämpas.",
+  "d449343aa5478934": "Söker efter rensningsförslag på tavlan…",
+  "f2aaa6687941aca6": "Tavlan har ändrats sedan den här förhandsvisningen skapades.",
+  "5eb679d7ac5a58e3": "Tavlan ser ren ut. Inga rensningsförslag just nu.",
+  "957c5b5920ad9440": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "c46f3514848529c3": "Uppgiftsuppdatering misslyckades",
+  "59c140b5b6b39f0e": "Kunde inte skicka inlägg",
+  "744120d6c35abb5d": "Alla uppgifter",
+  "8a2f10d94fba1dfb": ["Runda ", ["round"]],
+  "57160f1de7b63347": ["P", ["priority"]],
+  "57bf8161bd74f0fd": ["Öppna uppgift #", ["seq"], ": ", ["title"]],
+  "30b3fa2dba8f00d6": ["Filtrera efter etiketten ", ["label"]],
+  "4ee824f829e4aba5": "Öppna arbetartråd",
+  "ef327596025a8dba": "Artefakt",
+  "4cac88b897ccee17": "Markera som landad",
+  "958b3266afb45674": "Slutför",
+  "2d89c37551be35d8": "Misslyckas",
+  "ba778cdf41a7d442": "Släpp",
+  "ba16225e64e4f5b9": "Avbryt",
+  "69a09946b4759f4c": "Öppna igen",
+  "51aa3d4326648ccc": ["Etiketter (", ["count"], ")"],
+  "2ad8a7f430365a5e": "Etiketter",
+  "c408c53b5cb4efe6": "Sortera uppgifter",
+  "ac22caf7954ad510": ["Rensa tavlan (", ["count"], ")"],
+  "c363d5f79223d724": ["Ta bort etikett ", ["label"]],
+  "09e85eded010c554": "Rensa etiketter",
+  "edbf20fd9c940163": "Rensa filter",
+  "265df05a11b25324": ["Visar ", ["shown"], " av ", ["total"]],
+  "f3004103a09dc9e9": "Rensa markering",
+  "8e8ac6dcefd8f766": "Det länkade inlägget kunde inte hittas.",
+  "663d334534f2de61": "Kunde inte läsa in det länkade inlägget.",
+  "683c72bddf3a059a": "Läser in äldre…",
+  "7071c8e3ab521863": "Läs in äldre",
+  "3489c42515406776": ["Öppna uppgift #", ["seq"]],
+  "e6a303e4c6bade09": "Visa tråd",
+  "c5e90bfdddf65555": "Alla",
+  "2bcbcd623e2ecd2f": ["Uppgifter (", ["count"], ")"],
+  "41d02d92ad22789e": ["Inlägg (", ["count"], ")"],
+  "3d5029ce8c266ce2": "Inlägg",
+  "4a70661e518a0ea1": "Sök i tavlans uppgifter och inlägg",
+  "c7104ed79a95a24b": "Rensa tavelsökning",
+  "6073d216e347df79": "Sök #seq, uppgifter, label:name, workers eller inlägg…",
+  "2c2110cecf8edd3b": "Inlägg på tavlan",
+  "dbbdbf1cd6ead3fb": "Skriv en Markdown-anteckning… Nämn @coordinator för att väcka den.",
+  "32b9a8aee18479fd": "Publicerar…",
+  "40929e8c086d5e8d": "Publicera",
+  "25d309041cc0946d": "Filtrera etiketter",
+  "3ec5fb24a1d31358": "Rensa",
+  "1bb2a025c06fa8e5": "Klar",
+  "ce89e5688d38d96b": "Rensa etikettsökningen",
+  "ac9919c76e32545f": "Filtrera etiketter…",
+  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
+  "0b5da43b5a664624": "Resultat",
+  "078d3ec0a92b48ac": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " tasks"
+  ],
+  "2533b25d8c3e1b48": "Inga uppgifter matchar din sökning.",
+  "5623cb725b8fe55f": "Inga uppgifter matchar det aktuella kanal- och statusfiltret.",
+  "88c4214c745418be": "Inga uppgifter i den här kanalen ännu.",
+  "64056fb63d6cb470": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " posts"
+  ],
+  "78d2417383216df6": [
+    "Related posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "91a6bc4f9a5c11a6": [
+    "#",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " posts (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "8219b89d6edb3ace": [
+    "Recent posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Inga relaterade inlägg än. Svara nedan för att koppla en anteckning till den här uppgiften.",
+  "7472b68925f2a400": "Inga relaterade inlägg än.",
+  "e90a2abceb41dd12": "Inga inlägg matchar din sökning.",
+  "1eac434e2b42a6e0": "Inga inlägg här ännu. Nämn @coordinator nedan för att väcka koordinatorn.",
+  "86a1723448d09f92": "Inga inlägg här ännu.",
+  "e3ea1fd8f93bcbb7": [
+    "Reply on #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5836e275837a6170": [
+    "Post to #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4063df9e55861d5a": "Inga etiketter matchar.",
+  "af8c8867b67b1ae9": [" · ", ["count"], " olästa"],
+  "ce623f2def715e7d": [" · ", ["count"], " redo"],
+  "4a6a2ad2283a70a8": ["Projekthubb", ["suffix"]],
+  "d2f3d887fb3f6315": ["Öppna Projekthubb för ", ["project"]],
+  "678638aa8d41036c": "Kunde inte befordra vana",
+  "9f76e67b5b187dc9": "Kunde inte bekräfta vana på nytt",
+  "da70a248a27a1f52": "Kunde inte avfärda vana",
+  "57b9bd48108eaba6": "Kunde inte återställa vana",
+  "5abe5a1db5edabd4": "Kunde inte rensa inaktuella vanor",
+  "20c9aea648868d36": "Dream",
+  "b1b06e8d3a4b2542": "Koordinator",
+  "ec2907065395afb4": "Arbetare",
+  "02662c444962cc78": "Alla filer",
+  "bf9b71e3f3bf5156": ["r", ["revision"]],
+  "ae7279f0060e8f0d": ["Uppdaterad ", ["when"], " · ", ["size"]],
+  "e70822715981552b": "Sök i projektminne",
+  "43e83f6188ff10e0": "Sök i minnesfiler…",
+  "5b94ee79cfc2f548": "…",
+  "37f93cf8a394f529": "Sök",
+  "67e0cbc05a227cfc": ["Öppna minnesfil ", ["path"]],
+  "043da2476c64ace8": "Växla provisoriska vanor",
+  "bbbf40df0f40eb1f": [["count"], " inaktuella"],
+  "0f8bf9c96f5dc5c4": [["count"], " aktiva"],
+  "c1fd50e6ade0de43": [["count"], " avfärdade"],
+  "e3ca85732a79f787": "Rensar…",
+  "b4ffcc5b00d86555": ["Rensa inaktuella (", ["count"], ")"],
+  "7f375ae755eeaed8": "Dölj avfärdade",
+  "60b27f468600ba69": ["Visa avfärdade (", ["count"], ")"],
+  "517611b50bee1502": "Befordra till regel",
+  "a51e035ce74eef1f": "Behåll",
+  "a584da8881eb66de": ["Minnesfiler (", ["count"], ")"],
+  "cf257fa56bec8aa2": ["Växla mappen ", ["path"]],
+  "4ef2a00698c7547a": [["size"], " · ", ["when"]],
+  "7492154dd5e4243f": "Mänskligt signerade regler",
+  "7f07417284b86b74": "Daterade fakta",
+  "51f4446328a1c12a": "Den här minnesfilen är för närvarande tom.",
+  "7a5d825198a62c86": "Minnessökning misslyckades",
+  "6ab5c9e1716851a2": [
+    "Search matches (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bae6f907b61aba20": "Inga minnesfiler matchade sökningen.",
+  "d0eb292ee23db0a8": "Provisoriska vanor",
+  "998320580584eff2": "Inga aktiva provisoriska vanor. Visa avfärdade för att granska eller återställa rensade vanor.",
+  "b8cefd30c14c9aa0": "Inaktuell · modell ändrad",
+  "a4c9877d99af398f": "Inaktuell · inaktiv",
+  "77f488fe61f2c751": "Prövotid",
+  "6e96ce482c3d701e": "Avfärdad",
+  "7835e3f247962dd6": "Inga minnesfiler ännu.",
+  "96f7e33c47803d3d": "Inga matchande filsökvägar.",
+  "00e31cdf0cba9868": "Kunde inte aktivera Projekthubb",
+  "02f25f0648bbf031": "Aktivera Project Hub igen i den här miljön?",
+  "3b8215708db673f3": [
+    "Den här Hubben flyttades till ",
+    ["destination"],
+    " ",
+    ["movedAt"],
+    ". Om Hubben på ",
+    ["destination"],
+    " fortfarande är aktiverad kommer båda att samordna samma projekt. Inaktivera den där först."
+  ],
+  "4c97482c79330dc3": "Aktivera igen här",
+  "a32abd7c38369a3a": "Alltid aktiv koordinator",
+  "42e70d85a3e9707d": "En dedikerad koordinatortråd vaknar vid slutförda uppgifter, omnämnanden och uppföljningar.",
+  "14bb42bad16dcca0": "Koordineringstavla",
+  "4b90bf5d6c3012fd": "Beroendemedvetna uppgifter, arbetarlås och kanaldiskussioner med @coordinator-omnämnanden.",
+  "d2cdbb89198f466f": "Delat minne",
+  "5bbc468a8e30679a": "Versionshanterad Markdown-kunskap (INSTRUCTIONS.md, MEMORY.md, beslut) tillgänglig för varje agent.",
+  "5fd7611a667cc7ba": "Artefaktbibliotek",
+  "999bfdf6186bc486": "Versionshanterade Markdown-specifikationer, JSON-utdata och kodreferenser delade mellan enheter.",
+  "348972e2b364eca0": "Projektmål",
+  "1ab25509af124516": "Vad är huvudmålet för det här projektet?",
+  "e18637b3082f7303": "Aktiverar Projekthubb…",
+  "4d9b370df76cdaa9": "Aktivera Project Hub igen här",
+  "9a3e416177e859ca": "Aktivera Projekthubb",
+  "090ebbacd5f9d7c0": [
+    "This Project Hub moved to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c5a0c2cbdff3205": [
+    "It was handed off on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and is disabled here so only one server coordinates this project. Re-enable it here only if the Hub on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " is disabled or gone."
+  ],
+  "3ee5735a65563a3e": "Project Hub är avstängd",
+  "eda19218acfe15b0": "Coordinator-väckningar och schemalagda timers är pausade. Dina data i Memory, Board, Artifacts och inställningar är bevarade och återställs när du aktiverar Hub igen.",
+  "d27aa965d279f488": [
+    "Enable Project Hub for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b705b073466cdf9e": "Samordna multiagentarbete med delat minne, beständiga uppgiftstavlor, versionshanterade artefakter och en alltid aktiv koordinator.",
+  "00dd1de0ae026cab": "Projektmål (valfritt)",
+  "0a77df028822b0ed": "Tyst",
+  "1ba90e6829bbe4ea": "Balanserad",
+  "652d47018014fd73": "Aktiv",
+  "b0bd7d4c5e7b3c2b": "Det gick inte att uppdatera koordinatorns modell",
+  "8efe57166539dbf3": "Kunde inte uppdatera målet",
+  "c81263597ba14c79": "Det gick inte att uppdatera aviseringspolicyn",
+  "ffe21442a8f30f94": "Kunde inte väcka koordinatorn",
+  "565fbc529212c2f0": "Kunde inte markera meddelandet som läst",
+  "a39800db88f2d5c6": ["Projektinställningar för ", ["project"]],
+  "d5b673ff2f9db543": "Pausat för denna session",
+  "11789df2006817eb": "Återaktivera tysta timmar",
+  "c279945e11301385": "Återaktivera Stör ej",
+  "0a839ec20c1432b9": "Väcker…",
+  "247e334c796ad0f3": "Väck koordinator",
+  "41aa38fa98fc822e": "Gå till koordinator",
+  "9b11816e5c265b76": "Redigera projektmål",
+  "bf73f9838481dd33": "Beskriv projektmålet för koordinatorn och arbetarna…",
+  "3d7f0127e2fee356": "Sparar…",
+  "ab72d114d0d156a9": "Spara",
+  "ca98653df75d7135": "På reservmodell",
+  "0670253c1ecef382": "Reservmodell väntar",
+  "56370bde777b95b9": "Byte väntar",
+  "169a5e256b6b89b3": "Koordinatormodell",
+  "3a9e4f74c01e29fe": "Ärv standard",
+  "d5042c871aa6729a": "Aktiverad",
+  "e42fd25c651cf773": "Inaktiverad",
+  "8c7f6fe597bb81ab": "Rensa",
+  "6bde037da19d512f": "Återgå till primär",
+  "dc37199b4627a2ed": "Avbryt reservmodell",
+  "613af07c8a76e2ec": "Tysta timmar",
+  "ad506e893a9c71fc": "Stör ej aktivt",
+  "93efe2d31392f93f": "Pausad",
+  "2d5f7003efd61026": "Aktiv",
+  "17c494134f422dce": "Stör ej: På",
+  "ba138c4fce4ffcff": "Stör ej: Av",
+  "96bb78f8e7b4939b": "Tysta timmar: På",
+  "6139996ae30e5ec6": "Tysta timmar: Av",
+  "65a184efc05ae09f": "Redigera tysta timmar",
+  "23c97c6e268f9aa1": "Minska starttimme för tysta timmar",
+  "5c492f3b4270cb7c": "Öka starttimme för tysta timmar",
+  "6f91be85cffc588d": "Minska sluttimme för tysta timmar",
+  "d6fb43bb19a398dc": "Öka sluttimme för tysta timmar",
+  "8ecb08b54b32a97e": "Tidszon för tysta timmar",
+  "ad8313efc30d50cb": "Serverns lokala tid",
+  "33db9717f03232b4": "Olästa",
+  "be559a996589cce0": "Alla",
+  "5fe784fb6801ba4f": "Läst",
+  "58d2f89f470f1f63": "Avfärdad",
+  "0aa794c9d06bfe69": ["Läs hela sammanfattningen: ", ["title"]],
+  "a23adc330fb9a3a3": "Visa mindre",
+  "7158a4426927cf45": "Läs mer",
+  "74a387c170aefad6": "Läs hela sammanfattningen",
+  "255cc925a9439dbd": "Öppna artefakt",
+  "2a8a775041a05483": "Markera som läst",
+  "007d4b865c68a6d9": "Stänger av…",
+  "e5178ca78da24bfa": "Stäng av Hub",
+  "eb15425249b50038": "Stänga av Project Hub?",
+  "ca28df216cea5dae": "Att stänga av Hub stoppar Coordinator-väckningar och schemalagda timers. All data i Memory, Board och Artifacts finns kvar så att du kan aktivera Hub igen när som helst.",
+  "70f5f66080d49f11": "Kunde inte stänga av Project Hub",
+  "73469c20d4368464": "Koordinatormodell",
+  "7883f9f9f912c75a": "Använd projektets standardmodell för koordinatorsessioner.",
+  "8a135e63b19b5636": "Inställningar",
+  "7a6e56002545748d": "Sammanfattning",
+  "20211c196e65e8d7": [
+    "Activity since ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52e1f4c4ad114e99": "Allt lugnt sedan ditt senaste besök.",
+  "aeb719c679b49454": [
+    "Completed tasks (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bedf7f60de171511": [
+    "Blocked & failed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "3dbfe5c802405707": [
+    "Unread outbox (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "470bd8f3b5adf604": [
+    "Decisions & reviews (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b37b2cee9c768edc": [
+    "Merged PRs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "db2fec7c6c08a6b4": "Arbetare",
+  "a697d09d9d25dd04": "Redo",
+  "3c8dfb45f2b672ca": "Pågår",
+  "25911e4a4804b73e": "Blockerade",
+  "53b819d2fa81dd3e": "Projektmål",
+  "f5b66c481aa3e4df": "Redigera",
+  "964040c902da6728": "Inget projektmål angett ännu.",
+  "d5b2b4436d9f0f28": "Koordinatormodell",
+  "e10760e1963552d1": "Primär modell för koordinatorsessioner och rotationer. Lämna oangivet för att ärva projektets standard.",
+  "2c2b437431e4cd1d": "Inga leverantörer tillgängliga",
+  "dce80efb754257c1": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " instead of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "0351f8dc3a5ed5fe": [
+    "Currently running on a fallback model instead of",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Körs just nu på en reservmodell.",
+  "1cb1801262c94318": "Ett byte till reservmodellen ligger i kö och träder i kraft när den aktuella turen är klar.",
+  "c956b4c7792dc3c6": [
+    "Active session is running on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; switching to",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " after the current turn finishes."
+  ],
+  "a589a6f644bdeb38": "Artighet och Stör ej",
+  "d027602139bddc6d": [
+    "Quiet hours:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8d00f45ebc1baaff": "Starttimme",
+  "443619189dc444e2": "Sluttimme",
+  "36c41d0d11bf948e": "Tidszon (valfritt)",
+  "41dfb2b206ae1806": "Start- och sluttid måste vara olika.",
+  "5790f6be26474bf2": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
+  "fa98c79005d67207": "Utkorg",
+  "e31af8cf3fec2376": "Inga meddelanden i utkorgen ännu.",
+  "5d77932040433b50": "Allt ikapp. Inga olästa eller brådskande poster i utkorgen.",
+  "57bcf59cf0f172a3": "Stäng av Project Hub",
+  "41dcc83157ad275b": "Stoppar Coordinator-väckningar och schemalagda timers för det här projektet. All data i Memory, Board, Artifacts samt inställningar finns kvar så att du kan slå på den igen när som helst.",
+  "bad1a3ceba8f76d1": "Arbetartråd",
+  "22e18a62399d020f": "Koordinator",
+  "73e8b461a9d43596": "Expandera",
+  "6371fb3da8dd7313": "Kunde inte skapa koordinatortråd",
+  "4810a30ceea7f1c6": "Hubb",
+  "b725d5af5e6ac805": "Arbetare",
+  "9e5648debd22fd23": "Koordinator",
+  "b76c5492d9ce27ff": "Ingen koordinatortråd ännu",
+  "1458c73f2d534967": "Skapa en dedikerad koordinatortråd för att planera uppgifter, hantera minne och ta emot automatiska arbetaruppdateringar.",
+  "df4195b0c5fdbdc1": "Skapar koordinator…",
+  "2e43360fd0ef13e1": "Skapa koordinatortråd",
+  "47c8eb0cdb708ecc": "Projekthubb är inte tillgänglig i den här miljön",
+  "10b398d0e0cfd5e9": "Den här servern annonserar inte stöd för Projekthubb. Uppgradera till en version med Projekthubb aktiverat för att använda arbetsytan.",
+  "3ac42a97a191eade": "Översikt",
+  "081f0674287a720d": "Tavla",
+  "d2ba7eb85d867371": "Minne",
+  "effc7ac3cd09fe7d": "Artefakter",
+  "cdb78fa68fae39a3": "Alla",
+  "2aaca48d89efb225": "Redo",
+  "f60f0865e73b1b35": "Tagen",
+  "ca11fd6c6c0b4504": "Väntar",
+  "0583f806823dfb98": "Blockerade",
+  "7363ccdde1c00e1f": "Under granskning",
+  "c2c25c5c22042bfa": "Slutförd",
+  "b17e2af964a32ddd": "Misslyckades",
+  "8821edd8415d6c87": "Avbruten",
+  "199f5abd4f32d8cd": "Prioritet",
+  "fae91f54997d992d": "Nyligen uppdaterade",
+  "e604dd51f7698cbd": "Nyaste (#seq)",
+  "98ed826889d10801": "Äldsta (#seq)",
+  "1fcdde37476edbbc": "Anteckning",
+  "7c409385ad37bca1": "Status",
+  "0c9d74566b5f5b61": "Beslut",
+  "e03acd4e3a2e22f2": "Överlämning",
+  "815b05dbebc0172c": "Fråga",
+  "ea5b1c03dc54e5f5": "Granskning",
+  "ff51a1eca6400c2a": "Systemhändelse",
+  "1f88a730cb6c6322": "Alla",
+  "7990e7f8e8200a0f": "Markdown",
+  "f1cd977d6b773e7f": "JSON",
+  "8d368dcf851b4aa0": "Kodref.",
+  "c49e341337710525": "Filref.",
+  "a2abf7c762846f68": "Bild",
+  "5067aae525269552": "om <1 min",
+  "b14f3ea04823081f": "nyss",
+  "9992cf459813ce6c": "om {mins} min",
+  "c6f41a782e99dc51": "{mins} min sedan",
+  "673c547345da60d4": "om {hours} tim",
+  "20ac295145c56a9a": "{hours} tim sedan",
+  "8eaee248d4d4202c": "om {days} d",
+  "4f31657941d18369": "{days} d sedan",
+  "ce43e802180a2112": "Brådskande",
+  "b6e3cf3506d17c05": "Uppmärksamhet",
+  "cec27204157e1c11": "Sammandrag",
+  "015720a9daa44b23": "Tyst",
   "1e9683e8ced34c3f": "Navigera uppåt",
   "3d7bbc303ccd2dd1": "Fler åtgärder",
   "7396d44bd1e6a2d7": "Rensa sökning",
@@ -6656,7 +7415,6 @@
   "07d9fc3607440c16": "Kunde inte öppna dokumentet",
   "9f18808ae1cd9c06": "En kompatibel visare måste vara installerad. Kontrollera anslutningen och försök igen.",
   "a39913dc5792060e": "Dokument",
-  "a2abf7c762846f68": "Bild",
   "1baf224aab602ee7": "Stäng bild",
   "58484d70352b3296": "Öppnar dokumentet…",
   "29da24ca262f08fb": "Förhandsvisning",
@@ -6966,7 +7724,6 @@
   "67e439ff3d0be9b6": ["Hanteras av ", ["product"], ". Tunneldetaljer uppdateras automatiskt."],
   "4511b9ef8154582f": "Etikett",
   "85ef3a0deeaf2ece": "Min MacBook",
-  "ab72d114d0d156a9": "Spara",
   "e5d7d7bfda837f88": "Återanslut miljön",
   "c799e4f42463451c": "Ta bort miljön",
   "9eb2dbf6073def42": "Spara",
@@ -7029,8 +7786,6 @@
   "ca4c9a2f87404e30": "Datorer",
   "39b198b273068df8": "Länkar…",
   "84612fadbee54841": "Länkad",
-  "7a06c344a44a1337": "Avmarkera allt",
-  "9dd213c5175c8eca": "Markera allt",
   "522b0a03d2b2eae6": "Vad agenter här får göra där",
   "dbc792cc6573e39b": [
     [
@@ -7538,7 +8293,6 @@
   "bd9638c8c6126488": "Svara kunden",
   "133d7c7d7e275e56": "Redigera titel",
   "5409427d66947407": "Redigera beskrivning",
-  "3d7f0127e2fee356": "Sparar…",
   "3ae8121f7b01bef0": "Ärendets titel",
   "5339ba60011cc1f8": "Ärendets beskrivning",
   "a08dc15d5a75f0af": "Titel",
@@ -7700,7 +8454,6 @@
   "53c4c5ac161a2ca9": "Välj en tråd i sidofältet eller starta en ny uppgift.",
   "276b8f37e4b18bd0": "Ändra storlek på granskaren",
   "94aec532dda0da44": "Granskaren kunde inte visas",
-  "37f93cf8a394f529": "Sök",
   "c2d5baa7f1db1236": "Maximera innehållet",
   "01b207e2441ffb52": "Visa sidofältet",
   "12019a2608ba018f": "Ändra storlek på detaljpanelen",
@@ -7708,16 +8461,34 @@
   "d80ba0b64baf79e6": "Gör panelen smalare",
   "8451b629b604f32b": [["width"], " punkter bred"],
   "ae81653f020635c8": "Skicka anslutningsspårningar",
+  "187522a19058a7fa": "Kunde inte läsa in Projekthubb",
+  "f91fa5d1762baf68": "Läser in Projekthubb…",
+  "26de386af200c088": "Frågan ändrades efter att aviseringen skickades, så ditt tryck tillämpades inte.",
+  "776d776945439829": "Frågan togs bort innan du tryckte, så inget skickades.",
+  "a3faa9309f5ca15a": "Den här miljön anslöt inte. Svara på frågan i Utkorgen i stället.",
+  "2d1ac8bc596eb536": "Kontrollera frågan i appen",
+  "704115e86d8f75f6": "Aviseringen stämde inte med frågan på värden, så ditt tryck tillämpades inte. Svara i Utkorgen.",
+  "2a73d208eebbe964": "Den här miljön behöver uppdateras för att svara från en avisering. Svara i Utkorgen.",
+  "940f1e22028d723b": "Brådskande projektvarning",
   "d3f64b38320167b5": "Projektet finns redan",
   "cbb42841a3261502": [["title"], " är fortfarande arkiverat. Försök igen senare."],
+  "cb1112229fdd0e39": "Projektet lades till",
+  "b7dc7d87177ab427": "Projektet skapades men har inte nått den här enheten än. Det visas i projektlistan när anslutningen har kommit ikapp.",
   "f5e7433b460e2114": "Projektet lades inte till",
   "87bead743baad3be": [
     "Den här anslutningen kan inte lägga till projekt just nu. Befintliga filer finns kvar på ",
     ["path"],
     "."
   ],
-  "cb1112229fdd0e39": "Projektet lades till",
-  "b7dc7d87177ab427": "Projektet skapades men har inte nått den här enheten än. Det visas i projektlistan när anslutningen har kommit ikapp.",
+  "b9e65b518f3e925d": [
+    ["title"],
+    " använder redan den här mappen. Vill du öppna det eller lägga till ett till projekt från samma mapp?"
+  ],
+  "9ba5ad904403d888": "Öppna befintligt",
+  "4cf3be1a6ba03dec": "Lägg till ett till",
+  "89ca018d87fbdced": "Lägg till ett till projekt",
+  "200b118f02777c45": "Lägg till",
+  "23a43b9fa07f2e48": "Ange ett projektnamn.",
   "f547f83be0bbe900": "Skapat utan en första commit",
   "9311d191093f2b50": ["Kunde inte skapa ", ["provider"], "-repot"],
   "ea5758af01cd62b9": "Starta eller återanslut en miljö innan du lägger till ett projekt.",
@@ -7852,7 +8623,6 @@
   "0ad6e26fba455611": "Ändrade filer",
   "ad03131bb7d27eb4": "Fäll ihop beskrivningen",
   "da1a1a1b707bd671": "Fäll ut beskrivningen",
-  "a23adc330fb9a3a3": "Visa mindre",
   "c269e209043238c5": "Visa mer",
   "85308c9317c0d751": "Ingen beskrivning angiven.",
   "bf66f2a6e7907771": "Bilagor",
@@ -7868,7 +8638,6 @@
   "0625920ba828a476": "Läs in fler svar",
   "568d74daad15fc42": "Svar i diskussionen",
   "c40cfafd34538c75": "Svara…",
-  "32b9a8aee18479fd": "Publicerar…",
   "b27e46db0aa49b8b": "Svara",
   "116f7f1241573507": "Diskussionen är inte längre tillgänglig.",
   "863a6af8f7742c8a": "Återanslut för att spara ändringar.",
@@ -8020,7 +8789,6 @@
   "b7593803ebac3aeb": "Filtrera efter författare",
   "91d9b01ea9009bb3": "Stäng etikettfiltret",
   "23f502eecfad76da": "Stäng författarfiltret",
-  "ce89e5688d38d96b": "Rensa etikettsökningen",
   "9717a51a17fd5411": "Rensa författarsökningen",
   "11bcecdb3aa5806e": "Inga matchande författare",
   "437648969f55db6f": "Värden svarade inte. Försök igen om en stund.",
@@ -9223,7 +9991,6 @@
   "a68b246164e32833": "Namn, t.ex. Jobb",
   "58e26374ba52ebca": [["provider"], "-konfigurationsmapp"],
   "4453bd64f3953ed4": ["Konfigurationsmapp, t.ex. ", ["path"]],
-  "200b118f02777c45": "Lägg till",
   "7fd64dbb5d3ef423": "Molnleverantör",
   "bd9f90b23eb90dc2": "Använd din egen API-nyckel",
   "c64ab020a8d1c210": "Modell",
@@ -9472,20 +10239,29 @@
   "93e4cb5e21ff0d3c": ["Flytta upp ", ["tab"]],
   "4f64e3b547e31a00": ["Flytta ned ", ["tab"]],
   "efc1c9bd6297535c": "Återställ flikar",
-  "2e6a07a7d9171845": ["Aviseringar kräver ", ["product"], " i den här appversionen."],
-  "ef321515d35aa916": "Installera en nyare appversion för att aktivera aviseringar",
+  "af303641e397a79c": "Inaktivera aviseringar",
+  "e51066bbde412e6d": [
+    "Öppna systeminställningarna för att inaktivera aviseringar för ",
+    ["product"],
+    "."
+  ],
   "b06180a9433ec7bc": "Aviseringar är inte tillgängliga",
   "a38154647e6810ab": "Kunde inte begära behörighet för aviseringar.",
+  "a4003c18149ab034": "Agentaviseringar är inte tillgängliga på den här plattformen.",
+  "3b3b00b87a721ef5": "Aviseringar inaktiverade",
+  "c32e8b907cbdc263": "Aviseringar aktiverades inte.",
+  "dfe4a75c3fdd310a": "Aviseringar nekades för den här appen. Öppna Inställningar för att aktivera dem.",
+  "e33f0feb585df7c0": "Lokala aviseringar",
+  "4460b17b208c4014": "Brådskande aviseringar från Project Hub",
+  "8e1629a52ecf6a86": "Visa lokala aviseringar för brådskande utkorgsvarningar från Project Hub när du är ansluten.",
+  "2e6a07a7d9171845": ["Aviseringar kräver ", ["product"], " i den här appversionen."],
+  "ef321515d35aa916": "Installera en nyare appversion för att aktivera aviseringar",
   "20c5f881388e0d08": "Kunde inte slutföra aktiveringen av aviseringar",
   "ba8ca8505f83237b": [
     "Åtkomst till aviseringar beviljades, men enheten kunde inte registreras hos ",
     ["product"],
     ". Aviseringar startar när registreringen lyckas."
   ],
-  "a4003c18149ab034": "Agentaviseringar är inte tillgängliga på den här plattformen.",
-  "3b3b00b87a721ef5": "Aviseringar inaktiverade",
-  "c32e8b907cbdc263": "Aviseringar aktiverades inte.",
-  "dfe4a75c3fdd310a": "Aviseringar nekades för den här appen. Öppna Inställningar för att aktivera dem.",
   "5489739014bd2a51": [
     "Uppdateringar av liveaktiviteter kräver ",
     ["product"],
@@ -9508,12 +10284,6 @@
     "Enheten kunde inte registreras hos ",
     ["product"],
     ", så aktivitetsuppdateringar visas inte än. De startar när registreringen lyckas."
-  ],
-  "af303641e397a79c": "Inaktivera aviseringar",
-  "e51066bbde412e6d": [
-    "Öppna systeminställningarna för att inaktivera aviseringar för ",
-    ["product"],
-    "."
   ],
   "dfcfe85561376db5": "Vissa miljöer uppdaterades",
   "7b645ac406ceafe3": [
@@ -9558,6 +10328,7 @@
   "a7e28cc09bb85621": "Ta bort utcheckning",
   "006696ad3b4cd3fd": "Ta bort projekt",
   "ece74a6a5db59887": ["Kunde inte ta bort ”", ["project"], "”"],
+  "fcd608ad734737d9": "Kunde inte uppdatera projektikonen",
   "6b790262919a7486": [
     [
       "count",
@@ -9569,6 +10340,9 @@
     ]
   ],
   "8ba15fd303692673": "Spara projektnamn",
+  "62f028f671eb6131": "Välj ikon",
+  "1ae0f59f32d82ff4": "Återställ till standard",
+  "98c8d9401f9f9bf9": "Öppna koordinator, tavla, delat minne och artefakter.",
   "5e8486b4fd70d886": "Organisera",
   "afe1ac560807e2bf": "Fäst",
   "deb41defe99b5896": "Anslut alla datorer med det här projektet för att ändra detta.",
@@ -9601,10 +10375,23 @@
     ]
   ],
   "d179fae673996bf1": "Tar bort projektposten och dess trådar. Filer på disken berörs inte.",
+  "12e60a73fb110baf": "Ikoner",
+  "99787fcc8906b220": "Emoji",
+  "9f218771174cc38d": "Monogram",
+  "3cbbd60df20d4944": "Välj projektikon",
+  "aa0df4eab06f5182": "Bokstäver",
+  "226f216d4807b637": "Anpassad emoji",
+  "38961df1c9b91935": "Klistra in en emoji",
+  "f3b4fb45a6771be7": "Spara ikon",
   "f6847180c0cc3391": ["Ta bort utcheckningen ", ["path"]],
   "82c158f932fbb0db": "Välj ett projekt med filtret ovan för att hantera dess namn, utcheckningar och borttagning.",
   "fa38c677c3af4f00": "Projektet har ingen utcheckning i de valda anslutna miljöerna. Ändra filtret ovan.",
   "4614a422f1430cd7": "Namn",
+  "ee17bba6cb048438": "Projektikon",
+  "b0cbc9acb4698e63": "Färg",
+  "236f83dec2ef4eba": "Bokstäver",
+  "cd2acbace965052d": "En eller två bokstäver eller siffror.",
+  "6ef24bba1cd07d9b": "Anpassad emoji",
   "89c5ab924f851b78": "Ta bort utcheckning",
   "edfb4e1dda239c75": [
     "Den här sessionen kan visa leverantörerna för ",
@@ -9660,7 +10447,6 @@
   "3a062e698b951ddc": "Projektet är inte tillgängligt",
   "ee4d104c54e60bd3": "Agenter",
   "6eefc4a4a2fea182": "Kod",
-  "3da73251e71a30f9": "Arkiv",
   "e0aa6fd386bfdbbc": "Ny tråd vid varje körning",
   "2c4a1f91841daf05": "En tråd, samma konversation",
   "f6073c3a3b8a7b7a": "En tråd, ny session",
@@ -9901,7 +10687,6 @@
   "3d34e58fcc4397f3": "Radhöjd",
   "51b6768e2444e508": "Anpassa efter varje tråd",
   "6229a06c98d4204f": "Samma höjd",
-  "1ae0f59f32d82ff4": "Återställ till standard",
   "195f45e34fcbb18e": "Endast ikon",
   "410063bc7b926619": "Ikon och namn",
   "7d87cf28496f22d7": "En rad",
@@ -10404,7 +11189,6 @@
       "v": "v"
     }
   ],
-  "43c5fbd02c6f330a": "Visa mindre",
   "918cd5477d0c0e9b": "Visa hela meddelandet",
   "9291d0f6e8eeb956": "Bildbibliotek",
   "bff221736dc3a885": "Välj filer",
@@ -10984,7 +11768,6 @@
   "00a81a460be9ba18": ["Öppna godkännande från ", ["title"]],
   "dbfac68a98ec122a": ["Öppna fråga från ", ["title"]],
   "3f4ff0cbfbaa6f2b": "Återuppta mål",
-  "3ec5fb24a1d31358": "Rensa",
   "38333eaa6421616f": "Rensa mål",
   "b502327429c3d723": "Feedback på godkännande",
   "95954cda3130bded": "Skicka feedback om godkännandet utan bilagor eller tillagd kontext.",
@@ -11173,6 +11956,7 @@
   "f174b5d3c91658f9": "Tråden flyttas med sin konversation och sin kod, inklusive commits som du inte har pushat och ändringar som inte är committade. Den här kopian blir skrivskyddad.",
   "a87c05459518cd4a": "Ett meddelande väntar fortfarande på att skickas från den här enheten. Skicka eller ta bort det först.",
   "7fa8a4d836b4d075": "Den här datorn har inga länkade datorer. Länka en i Inställningar på datorn eller webben.",
+  "5ed11c4698122b3f": "Öppna Projekthubb",
   "195408eb265c7db4": "Stäng filer",
   "5f0a36b3db7db055": "Öppna filer",
   "e24e37b097fc521a": ["Öppna i ", ["editor"]],
@@ -11451,7 +12235,6 @@
   "f7f2709e6c390635": "Kunde inte byta dator",
   "432b9348e3be0d06": "Servern kunde inte förbereda triage.",
   "46215f972e430c49": "Gäst",
-  "d709f5b9ca38b7d9": "Skickar…",
   "55122b5dbc32e6d1": "Identifieringen av leverantörer misslyckades.",
   "346e42415ac6d374": "Tidigare utdata visas inte",
   "ff8499f923b0d7d6": "Tråd flyttad från",
@@ -11512,7 +12295,6 @@
   "e7de49df44a55333": "Kasta",
   "4eee0e126aaba815": "Stäng aviseringen Väckt",
   "3b5b5a99c61ce092": "Väckt",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "2901319785f41e37": ["Kasta ", ["title"]],
   "70989c70aca57392": "Ej skickade",
   "6ca37631ec036fbf": "Öppnar utkastet i inmatningsfältet för ny uppgift. Svep åt vänster för att kasta.",

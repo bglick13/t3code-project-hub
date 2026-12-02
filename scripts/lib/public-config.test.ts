@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { loadRepoEnv } from "./public-config.ts";
+import { loadRepoEnv, resolveBuildHostedAppUrl } from "./public-config.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -50,6 +50,71 @@ describe("loadRepoEnv", () => {
       T3CODE_RELAY_URL: "https://ci.example.test",
       VITE_T3CODE_RELAY_URL: "https://ci.example.test",
     });
+  });
+});
+
+describe("resolveBuildHostedAppUrl", () => {
+  it("normalizes a single configured hosted app origin and ignores malformed values", () => {
+    expect(
+      resolveBuildHostedAppUrl({ T3CODE_HOSTED_APP_URL: " https://App.Custom.Dev:443/ " }),
+    ).toBe("https://app.custom.dev");
+    expect(resolveBuildHostedAppUrl({ VITE_HOSTED_APP_URL: "https://app.custom.dev/" })).toBe(
+      "https://app.custom.dev",
+    );
+    expect(
+      resolveBuildHostedAppUrl({ T3CODE_HOSTED_APP_URL: "https://user:pass@app.custom.dev" }),
+    ).toBeUndefined();
+    expect(
+      resolveBuildHostedAppUrl({ VITE_HOSTED_APP_URL: "http://app.custom.dev" }),
+    ).toBeUndefined();
+    expect(
+      resolveBuildHostedAppUrl({ T3CODE_HOSTED_APP_URL: "https://app.custom.dev/nested" }),
+    ).toBeUndefined();
+  });
+
+  it("allows matching T3CODE_HOSTED_APP_URL and VITE_HOSTED_APP_URL and fails closed when they disagree", () => {
+    expect(
+      resolveBuildHostedAppUrl({
+        T3CODE_HOSTED_APP_URL: "https://app.custom.dev/",
+        VITE_HOSTED_APP_URL: "https://App.Custom.Dev:443",
+      }),
+    ).toBe("https://app.custom.dev");
+    expect(() =>
+      resolveBuildHostedAppUrl({
+        T3CODE_HOSTED_APP_URL: "https://app.custom.dev",
+        VITE_HOSTED_APP_URL: "https://app.b3hub.dev",
+      }),
+    ).toThrow(/Conflicting hosted app URLs/u);
+    expect(() =>
+      resolveBuildHostedAppUrl({
+        T3CODE_HOSTED_APP_URL: "https://user:pass@app.custom.dev",
+        VITE_HOSTED_APP_URL: "https://app.custom.dev",
+      }),
+    ).toThrow(/T3CODE_HOSTED_APP_URL must be a bare HTTPS origin/u);
+  });
+
+  it("falls back to Vercel deployment URLs only when includeVercel is enabled", () => {
+    const vercelEnv = {
+      VERCEL_ENV: "production",
+      VERCEL_PROJECT_PRODUCTION_URL: "app.example.dev",
+      VERCEL_URL: "preview.example.dev",
+    };
+    expect(resolveBuildHostedAppUrl(vercelEnv)).toBeUndefined();
+    expect(resolveBuildHostedAppUrl(vercelEnv, { includeVercel: true })).toBe(
+      "https://app.example.dev",
+    );
+    expect(
+      resolveBuildHostedAppUrl({ VERCEL_URL: "preview.example.dev" }, { includeVercel: true }),
+    ).toBe("https://preview.example.dev");
+  });
+
+  it("pairs official T3 Connect relay builds with https://app.t3.codes when no hosted app URL is set", () => {
+    expect(resolveBuildHostedAppUrl({ T3CODE_RELAY_URL: "https://relay.t3.codes" })).toBe(
+      "https://app.t3.codes",
+    );
+    expect(
+      resolveBuildHostedAppUrl({ T3CODE_RELAY_URL: "https://relay.b3hub.dev" }),
+    ).toBeUndefined();
   });
 });
 

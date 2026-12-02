@@ -17,7 +17,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 
 import { createInitialDesktopUpdateState } from "../updates/updateMachine.ts";
-import { listen, resolveStartupRecoveryOffer } from "./DesktopStartupRecovery.ts";
+import { listen, RELEASES_URL, resolveStartupRecoveryOffer } from "./DesktopStartupRecovery.ts";
 
 const updateState = (patch: Partial<DesktopUpdateState>): DesktopUpdateState => ({
   ...createInitialDesktopUpdateState(
@@ -94,6 +94,7 @@ describe("resolveStartupRecoveryOffer", () => {
     expect(resolveStartupRecoveryOffer(updateState({ status: "up-to-date" }), null)).toEqual({
       _tag: "Releases",
     });
+    expect(RELEASES_URL).toBe("https://github.com/bglick13/t3code-project-hub/releases");
   });
 });
 

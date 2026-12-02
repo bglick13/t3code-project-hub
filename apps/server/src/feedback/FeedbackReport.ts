@@ -77,6 +77,18 @@ export class FeedbackOffError extends Schema.TaggedError<FeedbackOffError>()(
   }
 }
 
+export const FEEDBACK_NO_DESTINATION_MESSAGE =
+  "Agent feedback has nowhere to go: this build sends reports only when T3CODE_TELEMETRY_HOST and T3CODE_TELEMETRY_KEY are set. Nothing was sent.";
+
+export class FeedbackNoDestinationError extends Schema.TaggedError<FeedbackNoDestinationError>()(
+  "FeedbackNoDestinationError",
+  {},
+) {
+  override get message() {
+    return FEEDBACK_NO_DESTINATION_MESSAGE;
+  }
+}
+
 export type FeedbackSource = "mcp" | "cli";
 
 // Requested reports count when their card is shown, unprompted ones when stored.
@@ -157,6 +169,10 @@ export const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 project add",
   "t3 project remove",
   "t3 project rename",
+  "t3 project-hub",
+  "t3 project-hub export",
+  "t3 project-hub import",
+  "t3 project-hub list",
   "t3 thread",
   "t3 thread list",
   "t3 thread start",

@@ -85,13 +85,24 @@ export const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHos
     : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
 );
 
-function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+function resolveDesktopClerkScheme(environment: {
+  readonly isDevelopment: boolean;
+  readonly personalOverlayUrlScheme?: Option.Option<string> | undefined;
+}): string {
+  return !environment.isDevelopment &&
+    environment.personalOverlayUrlScheme !== undefined &&
+    Option.isSome(environment.personalOverlayUrlScheme)
+    ? environment.personalOverlayUrlScheme.value
+    : ElectronProtocol.getDesktopScheme(environment.isDevelopment);
+}
+
+function createDesktopClerkBridge(tokenDirectory: string, scheme: string) {
   return createClerkBridge({
     storage: storage({ path: tokenDirectory }),
     manageSingleInstanceLock: false,
     passkeys: true,
     renderer: {
-      scheme: ElectronProtocol.getDesktopScheme(isDevelopment),
+      scheme,
       host: ElectronProtocol.DESKTOP_HOST,
     },
   });
@@ -106,6 +117,7 @@ export const make = Effect.gen(function* () {
 
   // Must not yield: the bridge registers a scheme Electron rejects once ready.
   const userDataPath = yield* DesktopUserData.resolveUserDataPath(environment);
+  yield* DesktopUserData.validatePersonalStateDir(environment);
   yield* electronApp.setPath("userData", userDataPath);
 
   // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
@@ -136,13 +148,12 @@ export const make = Effect.gen(function* () {
     if (handleOpenUrl(url)) event.preventDefault();
   });
 
+  const callbackScheme = resolveDesktopClerkScheme(environment);
+
   yield* Effect.acquireRelease(
     Effect.try({
       try: () =>
-        createDesktopClerkBridge(
-          path.resolve(environment.stateDir, "clerk"),
-          environment.isDevelopment,
-        ),
+        createDesktopClerkBridge(path.resolve(environment.stateDir, "clerk"), callbackScheme),
       catch: (cause) =>
         new DesktopClerkBridgeInitializationError({
           stateDir: environment.stateDir,
@@ -161,6 +172,9 @@ export const make = Effect.gen(function* () {
           }),
       }).pipe(Effect.orDie),
   );
+  // @clerk/electron calls registerSchemesAsPrivileged([callbackScheme]), which replaces
+  // Electron's secure/cors/fetch switches and strips t3code://app privileges; restore the union.
+  yield* ElectronProtocol.registerDesktopSchemePrivileges([callbackScheme]);
 
   return DesktopClerk.of({
     configure: Effect.gen(function* () {
@@ -170,9 +184,20 @@ export const make = Effect.gen(function* () {
       const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
       const runPromise = Effect.runPromiseWith(context);
 
+      const registeredUrlSchemes =
+        environment.personalOverlayUrlScheme && Option.isSome(environment.personalOverlayUrlScheme)
+          ? [
+              environment.personalOverlayUrlScheme.value,
+              ...environment.personalOverlayExtraUrlSchemes,
+            ]
+          : [];
       const startProviderAuthHandoff = (value: string | undefined) => {
         if (!value) return false;
-        const request = readCodexAuthHandoff(value, environment.isDevelopment);
+        const request = readCodexAuthHandoff(
+          value,
+          environment.isDevelopment,
+          registeredUrlSchemes,
+        );
         if (!request) return false;
         void runPromise(
           Effect.gen(function* () {

@@ -2581,6 +2581,12 @@
     ["host"],
     " to connect."
   ],
+  "51b6ed8c42cbe5c2": [["host"], " is running on copied state; automatic work is paused"],
+  "9596608e079bb742": [
+    "Its database came from another server, so it resumes nothing it inherited. If this is the real server, restart it with ",
+    ["variable"],
+    " to adopt the state."
+  ],
   "061db4286660c980": "This device is offline",
   "7ada273df5553bca": "This device is still loading its T3 Connect sign-in",
   "bc1e9f13486ec3a5": [["host"], " is waiting for someone to approve this device"],
@@ -2746,6 +2752,15 @@
   ],
   "dbd54874f8c4c135": "The route order must list every saved route once.",
   "29c315e16c5b92cc": "T3 Connect environments cannot be renamed here.",
+  "a9d67cad0625fc6a": [
+    "This server installs releases from ",
+    ["repository"],
+    "; ",
+    ["version"],
+    " comes from ",
+    ["source"],
+    "."
+  ],
   "35ae3cbd471897be": ["Connection profile ", ["connectionId"], " is not a bearer connection."],
   "da5aa1c1c5cb3638": ["Connection profile ", ["connectionId"], " is not an SSH connection."],
   "05d5d32d5a866e9e": "Tailscale HTTPS",
@@ -2813,6 +2828,7 @@
   "4b158536bcdefb51": "Relay rejected the cloud session token.",
   "cf2d0f7908e7e145": "Relay rejected the DPoP proof.",
   "c0f95819f7b40c4a": "Relay rejected the authenticated request.",
+  "5ddb6683f33b5897": "This T3 Connect relay does not allow your account. Sign in with an allowed account, or ask the relay's operator to add yours.",
   "d97bd3895f42af39": "Relay rejected an expired environment link proof.",
   "ef1c3cc4ca798ef0": ["Relay rejected the environment link proof (", ["reason"], ")."],
   "f1d9007e232392b0": "Relay has no active link for this environment. If it was deregistered from T3 Connect, link it again on that machine.",
@@ -2831,15 +2847,6 @@
     "."
   ],
   "0eb6b4d6d8d550e8": ["Relay cannot provision the managed endpoint (", ["reason"], ")."],
-  "9d908d3bc33e3492": [
-    "Relay refused the link: this account already has its maximum of ",
-    ["maxTunnels"],
-    " managed tunnels. Unlink an environment, or link a paid T3 Chat account in your T3 Connect account settings on web or desktop. Pro raises the default limit to ",
-    ["pro"],
-    " and Premier to ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "Relay refused the link: this account already has its maximum of ",
     ["maxTunnels"],
@@ -2905,8 +2912,6 @@
   "33a1468c910c1c59": "Timed out obtaining the T3 Connect session token.",
   "8d8c6560ae7c6983": "The T3 Connect session token is unavailable.",
   "5dcd1920bf4390e5": "Sign in to T3 Connect before deregistering an environment.",
-  "90eecee7de5a621f": "Sign in to T3 Connect before linking T3 Chat.",
-  "165d0f587b040a74": "Sign in to T3 Connect before unlinking T3 Chat.",
   "4ab74e5b04bcbbdb": "Sign in to T3 Connect before loading relay data.",
   "f50c2c167df8c59e": "Could not load T3 Connect data.",
   "3d04fa76db44a4c8": ["This connection requires ", ["scope"], "."],
@@ -5378,6 +5383,33 @@
   "099eef32a2cf82a1": "Image template",
   "26916b8f5cd2d44b": "Email template",
   "06b52c7c27f85367": "Slack template",
+  "ad732ab834d0a1fa": [
+    "An unofficial fork based on the ",
+    ["upstream"],
+    " source code. Not affiliated with ",
+    ["company"],
+    "."
+  ],
+  "f66f1209ef5d9508": [
+    "Uses the ",
+    ["relay"],
+    " relay run by ",
+    ["company"],
+    ". ",
+    ["product"],
+    " is not affiliated with ",
+    ["shortCompany"],
+    "."
+  ],
+  "59ea3ff46d64a83e": [
+    "Uses a self-hosted relay (",
+    ["host"],
+    "). ",
+    ["product"],
+    " is not affiliated with ",
+    ["shortCompany"],
+    "."
+  ],
   "a9fc75232c0c5868": [["ms"], "ms"],
   "e52d745db2bfc09c": [["minutes"], "m ", ["seconds"], "s"],
   "69643c4709fff61e": [["hours"], "h ", ["minutes"], "m ", ["seconds"], "s"],
@@ -5671,6 +5703,7 @@
   "bbf9a49fb1803539": "Run",
   "4caaafb5bd6e5556": "Legal",
   "7ab6ee084822c3f4": ["Set up ", ["product"]],
+  "aefb57c929cb278f": "Project Hub",
   "2fbd421139ce3c29": "Go back",
   "534ca1f3a56c84db": "Open settings",
   "515074fe681f38bb": "Return home",
@@ -6459,6 +6492,45 @@
   "04c97ae61f290b83": "Side chats start after the first message.",
   "48b6684ebd5e0190": "Available once the thread's worktree is set up.",
   "dda9fdfd76d93cca": ["Running for ", ["elapsed"], "s"],
+  "15281448a40f22c2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent working"],
+        "other": [["count"], " agents working"]
+      }
+    ]
+  ],
+  "05495f3ff0f3d3cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent waiting"],
+        "other": [["count"], " agents waiting"]
+      }
+    ]
+  ],
+  "91a3730c2ebbaf87": [
+    [
+      "activeCount",
+      "plural",
+      {
+        "one": [["activeCount"], " agent"],
+        "other": [["activeCount"], " agents"]
+      }
+    ],
+    " · ",
+    [
+      "waitingCount",
+      "plural",
+      {
+        "one": [["waitingCount"], " waiting"],
+        "other": [["waitingCount"], " waiting"]
+      }
+    ]
+  ],
   "222febaf80bd2401": "Out of date",
   "8f29268b15b0a3c9": "Failed",
   "23690dc2752c51ab": "Done",
@@ -6561,6 +6633,693 @@
   "4254e3d054697333": ["Next reset ", ["time"]],
   "d476966d0432c477": ["Reset ", ["time"]],
   "d4111b58decfa721": "Reset time unavailable",
+  "d28a53358f0d9cc0": "Question already answered",
+  "d9f00f06e5dcbf57": "This question was already answered while you were typing. Review the latest answer before replying again.",
+  "85b74cf23fa995b4": "Question no longer available",
+  "ca789caf5b81f9a1": "This question was dismissed before your reply was sent.",
+  "88775e85f8c5debd": "Could not send your answer",
+  "1c54565da39cb92b": [["label"], ", recommended"],
+  "2bf948e6d03d35e1": "Other…",
+  "af577f33e98c3dc5": "Custom reply to Coordinator question",
+  "63ecec456d435ffc": "Write a custom reply or ask to discuss tradeoffs…",
+  "d709f5b9ca38b7d9": "Sending…",
+  "7e0989cf449d9745": "Send reply",
+  "0756035616a26f92": "Could not dismiss message",
+  "90a52264a85a1906": "Expand Coordinator question",
+  "11a23d279aa96d21": "Collapse Coordinator question",
+  "980089927b14a1ff": "Dismiss question",
+  "dab4344d7a6c0f1d": ["Dismiss ", ["title"]],
+  "c8912796c9f3d539": [
+    "Answered: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”. Pick an option or edit your reply to change it."
+  ],
+  "12f84ff993cc2d54": "Answered. Pick another option to change your answer.",
+  "a9360bc756c73c16": "The Coordinator is asking",
+  "36ebc3c4a41e0fb4": "Expand",
+  "3955ef75f35e88cf": "Collapse",
+  "5a8b7ed8982653e0": "Dismiss",
+  "43c5fbd02c6f330a": "Show less",
+  "cfd874b32f0c1855": "Read more",
+  "2efd1eae64d5d6f2": "Active",
+  "12e51738bbe86a12": "Archived",
+  "bb45695c36f6f1a3": "Failed to reply to comment",
+  "6542f9a974f1c173": "Failed to update comment status",
+  "7ac2d326db96c0fe": "Failed to update pin state",
+  "0c69087e3deb3e05": "Failed to archive artifact",
+  "1431286b74585fbc": "Failed to restore artifact",
+  "9a7eeafc5fb4e289": "All artifacts",
+  "a375dcd0b23c850d": "Preview",
+  "fc5935daa9106307": "Raw",
+  "b3b87fb870e58948": "Unpin",
+  "107ff5d9c23c6c12": "Pin",
+  "38cff4f1fa314e4a": "Restore",
+  "3da73251e71a30f9": "Archive",
+  "824ce6d82e91b64a": ["v", ["version"]],
+  "81b2a8c5c92c283a": [["slug"], " · ", ["when"]],
+  "46973b0ffc5e6b75": "View HTML source",
+  "3dc40a26e47ea7ba": ["Bound JSON Sources (", ["count"], ")"],
+  "a0a6c3a4c4dbd693": ["Open JSON dataset ", ["title"]],
+  "06cd96c9cd4042a7": ["Missing declared datasets: ", ["slugs"]],
+  "71bfb294242b8fd2": ["Inline comments (", ["count"], ")"],
+  "0f3cb55985277e4a": "Hide resolved",
+  "8748058a3680a782": ["Show resolved (", ["count"], ")"],
+  "228813d7c27cd33d": ["Passage changed in v", ["version"]],
+  "bc634cc80569a10f": "Reply to comment thread",
+  "b1cd562b66f0d9c0": "Reply in thread…",
+  "9f25feb90583ab95": "Reopen",
+  "fa70d2a49fb3a393": "Resolve",
+  "9a726dafca1759f6": "Reply",
+  "e76a8886a977ac45": "Filter artifacts",
+  "6e36b7f246066913": "Filter by title, slug, or tag…",
+  "715e862b55db8a9c": ["Archived artifacts (", ["count"], ")"],
+  "ab63cbae49083f48": ["Artifacts (", ["count"], ")"],
+  "fdeb205d613d82e7": ["Open artifact ", ["title"]],
+  "9e0e71048f2e77ca": "Archived",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Interactive HTML dashboards run in the sandboxed web and desktop Artifact Studio. Live Board metrics and bound JSON datasets are summarized below.",
+  "8b0927b44705ca3c": "Live Board State",
+  "f865d442f354396d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " total ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " completed ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " active ·",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    " ready ·",
+    " ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " blocked"
+  ],
+  "4574c2d30e2b56cb": "No JSON artifacts bound yet.",
+  "1a2cc39f39e5dd32": "No open inline comments on this artifact.",
+  "453894637a81520e": "Resolved",
+  "e9cecf73d5c80d6c": "No archived artifacts.",
+  "9a523a3cad5899b4": "No artifacts match the current filter.",
+  "dafa605904720123": "Stale parent tasks",
+  "9db208a68b302d06": "Duplicate or typo labels",
+  "971e1ce7078ad135": "Stale waiting tasks",
+  "49c4bac0912a7c00": "Stale high-priority tasks",
+  "c53afdfd9d42fa43": "Board grooming completed",
+  "0a61e1e6e9a53603": [
+    "Applied ",
+    ["applied"],
+    ", skipped ",
+    ["skipped"],
+    " that changed concurrently."
+  ],
+  "27e8752c7f1e59c1": "Board grooming failed",
+  "061619055945e7ae": ["Select #", ["seq"], ": Close stale parent"],
+  "7a411fb35c44ea20": ["Select: Merge label ", ["from"], " to ", ["to"]],
+  "cbd42b7d189744ef": ["Select #", ["seq"], ": Cancel stale waiting task"],
+  "c1e879e916b5b861": ["Select #", ["seq"], ": Demote priority from P", ["from"], " to P", ["to"]],
+  "47cce5bee7f3f8e7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["All ", ["count"], " child task (", ["seqs"], ") is completed."],
+        "other": ["All ", ["count"], " child tasks (", ["seqs"], ") are completed."]
+      }
+    ]
+  ],
+  "96f63337a480c23c": [
+    "\"",
+    ["from"],
+    "\" → \"",
+    ["to"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ],
+    ")"
+  ],
+  "ee3c41d07cb6a043": "Fuzzy match",
+  "21793d5007dea987": [
+    ["seqs"],
+    ": Case or separator variant of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    ")."
+  ],
+  "1d981d7c80a17708": [
+    ["seqs"],
+    ": Possible typo of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    "). Review before applying."
+  ],
+  "ea8b1bed3403a5f8": ["Dream-proposed waiting task untouched for ", ["days"], "d."],
+  "37b840993ba98dcd": ["Waiting task with no active blockers untouched for ", ["days"], "d."],
+  "fdd0a749369e9e47": [
+    "High-priority (P",
+    ["from"],
+    ") task untouched for ",
+    ["days"],
+    "d; demote to normal priority (P",
+    ["to"],
+    ")."
+  ],
+  "4ca9a2686ea505b1": "Close",
+  "56d3f4a265db57b9": "Refreshing…",
+  "ad1f12f61fb545dc": "Refresh preview",
+  "9dd213c5175c8eca": "Select all",
+  "7a06c344a44a1337": "Select none",
+  "553b6ca4dea977db": "Applying…",
+  "04ec6d08b129f62b": ["Apply selected (", ["count"], ")"],
+  "4605bff835c35907": "Groom Board",
+  "57d5ef602fdab942": "Review suggested cleanups before applying.",
+  "d449343aa5478934": "Scanning Board for cleanup suggestions…",
+  "f2aaa6687941aca6": "The Board changed since this preview was generated.",
+  "5eb679d7ac5a58e3": "Board looks clean. No grooming suggestions right now.",
+  "957c5b5920ad9440": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "c46f3514848529c3": "Task update failed",
+  "59c140b5b6b39f0e": "Failed to post message",
+  "744120d6c35abb5d": "All tasks",
+  "8a2f10d94fba1dfb": ["Round ", ["round"]],
+  "57160f1de7b63347": ["P", ["priority"]],
+  "57bf8161bd74f0fd": ["Open task #", ["seq"], ": ", ["title"]],
+  "30b3fa2dba8f00d6": ["Filter by label ", ["label"]],
+  "4ee824f829e4aba5": "Open worker thread",
+  "ef327596025a8dba": "Artifact",
+  "4cac88b897ccee17": "Mark landed",
+  "958b3266afb45674": "Complete",
+  "2d89c37551be35d8": "Fail",
+  "ba778cdf41a7d442": "Release",
+  "ba16225e64e4f5b9": "Cancel",
+  "69a09946b4759f4c": "Reopen",
+  "51aa3d4326648ccc": ["Labels (", ["count"], ")"],
+  "2ad8a7f430365a5e": "Labels",
+  "c408c53b5cb4efe6": "Sort tasks",
+  "ac22caf7954ad510": ["Groom Board (", ["count"], ")"],
+  "c363d5f79223d724": ["Remove label ", ["label"]],
+  "09e85eded010c554": "Clear labels",
+  "edbf20fd9c940163": "Clear filters",
+  "265df05a11b25324": ["Showing ", ["shown"], " of ", ["total"]],
+  "f3004103a09dc9e9": "Clear highlight",
+  "8e8ac6dcefd8f766": "Linked post could not be found.",
+  "663d334534f2de61": "Could not load linked post.",
+  "683c72bddf3a059a": "Loading older…",
+  "7071c8e3ab521863": "Load older",
+  "3489c42515406776": ["Open task #", ["seq"]],
+  "e6a303e4c6bade09": "View thread",
+  "c5e90bfdddf65555": "All",
+  "2bcbcd623e2ecd2f": ["Tasks (", ["count"], ")"],
+  "41d02d92ad22789e": ["Posts (", ["count"], ")"],
+  "3d5029ce8c266ce2": "Posts",
+  "4a70661e518a0ea1": "Search board tasks and posts",
+  "c7104ed79a95a24b": "Clear board search",
+  "6073d216e347df79": "Search #seq, tasks, label:name, workers, or posts…",
+  "2c2110cecf8edd3b": "Board post message",
+  "dbbdbf1cd6ead3fb": "Write a Markdown note… Mention @coordinator to wake it.",
+  "32b9a8aee18479fd": "Posting…",
+  "40929e8c086d5e8d": "Post",
+  "25d309041cc0946d": "Filter labels",
+  "3ec5fb24a1d31358": "Clear",
+  "1bb2a025c06fa8e5": "Done",
+  "ce89e5688d38d96b": "Clear label search",
+  "ac9919c76e32545f": "Filter labels…",
+  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
+  "0b5da43b5a664624": "Result",
+  "078d3ec0a92b48ac": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " tasks"
+  ],
+  "2533b25d8c3e1b48": "No tasks match your search.",
+  "5623cb725b8fe55f": "No tasks match the current channel and status filter.",
+  "88c4214c745418be": "No tasks in this channel yet.",
+  "64056fb63d6cb470": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " posts"
+  ],
+  "78d2417383216df6": [
+    "Related posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "91a6bc4f9a5c11a6": [
+    "#",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " posts (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "8219b89d6edb3ace": [
+    "Recent posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "No related posts yet. Reply below to link a note to this task.",
+  "7472b68925f2a400": "No related posts yet.",
+  "e90a2abceb41dd12": "No posts match your search.",
+  "1eac434e2b42a6e0": "No posts here yet. Mention @coordinator below to wake the coordinator.",
+  "86a1723448d09f92": "No posts here yet.",
+  "e3ea1fd8f93bcbb7": [
+    "Reply on #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5836e275837a6170": [
+    "Post to #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4063df9e55861d5a": "No labels match.",
+  "af8c8867b67b1ae9": [" · ", ["count"], " unread"],
+  "ce623f2def715e7d": [" · ", ["count"], " ready"],
+  "4a6a2ad2283a70a8": ["Project Hub", ["suffix"]],
+  "d2f3d887fb3f6315": ["Open Project Hub for ", ["project"]],
+  "678638aa8d41036c": "Failed to promote habit",
+  "9f76e67b5b187dc9": "Failed to reconfirm habit",
+  "da70a248a27a1f52": "Failed to dismiss habit",
+  "57b9bd48108eaba6": "Failed to restore habit",
+  "5abe5a1db5edabd4": "Failed to prune stale habits",
+  "20c9aea648868d36": "Dream",
+  "b1b06e8d3a4b2542": "Coordinator",
+  "ec2907065395afb4": "Worker",
+  "02662c444962cc78": "All files",
+  "bf9b71e3f3bf5156": ["r", ["revision"]],
+  "ae7279f0060e8f0d": ["Updated ", ["when"], " · ", ["size"]],
+  "e70822715981552b": "Search project memory",
+  "43e83f6188ff10e0": "Search memory files…",
+  "5b94ee79cfc2f548": "…",
+  "37f93cf8a394f529": "Search",
+  "67e0cbc05a227cfc": ["Open memory file ", ["path"]],
+  "043da2476c64ace8": "Toggle Provisional Habits",
+  "bbbf40df0f40eb1f": [["count"], " stale"],
+  "0f8bf9c96f5dc5c4": [["count"], " active"],
+  "c1fd50e6ade0de43": [["count"], " dismissed"],
+  "e3ca85732a79f787": "Pruning…",
+  "b4ffcc5b00d86555": ["Prune stale (", ["count"], ")"],
+  "7f375ae755eeaed8": "Hide dismissed",
+  "60b27f468600ba69": ["Show dismissed (", ["count"], ")"],
+  "517611b50bee1502": "Promote to Law",
+  "a51e035ce74eef1f": "Keep",
+  "a584da8881eb66de": ["Memory files (", ["count"], ")"],
+  "cf257fa56bec8aa2": ["Toggle folder ", ["path"]],
+  "4ef2a00698c7547a": [["size"], " · ", ["when"]],
+  "7492154dd5e4243f": "Human-Signed Laws",
+  "7f07417284b86b74": "Dated Facts",
+  "51f4446328a1c12a": "This memory file is currently empty.",
+  "7a5d825198a62c86": "Memory search failed",
+  "6ab5c9e1716851a2": [
+    "Search matches (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bae6f907b61aba20": "No memory files matched that search.",
+  "d0eb292ee23db0a8": "Provisional Habits",
+  "998320580584eff2": "No active provisional habits. Show dismissed to review or restore pruned habits.",
+  "b8cefd30c14c9aa0": "Stale · model changed",
+  "a4c9877d99af398f": "Stale · inactive",
+  "77f488fe61f2c751": "Probation",
+  "6e96ce482c3d701e": "Dismissed",
+  "7835e3f247962dd6": "No memory files yet.",
+  "96f7e33c47803d3d": "No matching file paths.",
+  "00e31cdf0cba9868": "Failed to enable Project Hub",
+  "02f25f0648bbf031": "Re-enable Project Hub on this environment?",
+  "3b8215708db673f3": [
+    "This Hub moved to ",
+    ["destination"],
+    " on ",
+    ["movedAt"],
+    ". If the Hub on ",
+    ["destination"],
+    " is still enabled, both will coordinate the same project. Disable it there first."
+  ],
+  "4c97482c79330dc3": "Re-enable here",
+  "a32abd7c38369a3a": "Always-on Coordinator",
+  "42e70d85a3e9707d": "A dedicated coordinator thread wakes on task completions, mentions, and follow-ups.",
+  "14bb42bad16dcca0": "Coordination Board",
+  "4b90bf5d6c3012fd": "Dependency-aware tasks, worker leases, and channel discussions with @coordinator mentions.",
+  "d2cdbb89198f466f": "Shared Memory",
+  "5bbc468a8e30679a": "Versioned Markdown knowledge (INSTRUCTIONS.md, MEMORY.md, decisions) accessible to every agent.",
+  "5fd7611a667cc7ba": "Artifacts Library",
+  "999bfdf6186bc486": "Versioned Markdown specs, JSON outputs, and code references shared across devices.",
+  "348972e2b364eca0": "Project Goal",
+  "1ab25509af124516": "What is the primary goal for this project?",
+  "e18637b3082f7303": "Enabling Project Hub…",
+  "4d9b370df76cdaa9": "Re-enable Project Hub here",
+  "9a3e416177e859ca": "Enable Project Hub",
+  "090ebbacd5f9d7c0": [
+    "This Project Hub moved to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c5a0c2cbdff3205": [
+    "It was handed off on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and is disabled here so only one server coordinates this project. Re-enable it here only if the Hub on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " is disabled or gone."
+  ],
+  "3ee5735a65563a3e": "Project Hub is turned off",
+  "eda19218acfe15b0": "Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts, and settings are preserved and will be restored when you enable the Hub again.",
+  "d27aa965d279f488": [
+    "Enable Project Hub for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b705b073466cdf9e": "Coordinate multi-agent work with shared memory, durable task boards, versioned artifacts, and an always-on coordinator.",
+  "00dd1de0ae026cab": "Project Goal (optional)",
+  "0a77df028822b0ed": "Quiet",
+  "1ba90e6829bbe4ea": "Balanced",
+  "652d47018014fd73": "Active",
+  "b0bd7d4c5e7b3c2b": "Failed to update coordinator model",
+  "8efe57166539dbf3": "Failed to update goal",
+  "c81263597ba14c79": "Failed to update attention policy",
+  "ffe21442a8f30f94": "Failed to wake coordinator",
+  "565fbc529212c2f0": "Could not mark message as read",
+  "a39800db88f2d5c6": ["Project settings for ", ["project"]],
+  "d5b673ff2f9db543": "Paused for session",
+  "11789df2006817eb": "Re-enable Quiet Hours",
+  "c279945e11301385": "Re-enable DND",
+  "0a839ec20c1432b9": "Waking…",
+  "247e334c796ad0f3": "Wake Coordinator",
+  "41aa38fa98fc822e": "Jump to Coordinator",
+  "9b11816e5c265b76": "Edit project goal",
+  "bf73f9838481dd33": "Describe the project goal for the coordinator and workers…",
+  "3d7f0127e2fee356": "Saving…",
+  "ab72d114d0d156a9": "Save",
+  "ca98653df75d7135": "On fallback",
+  "0670253c1ecef382": "Fallback pending",
+  "56370bde777b95b9": "Switch pending",
+  "169a5e256b6b89b3": "Coordinator model",
+  "3a9e4f74c01e29fe": "Inherit default",
+  "d5042c871aa6729a": "Enabled",
+  "e42fd25c651cf773": "Disabled",
+  "8c7f6fe597bb81ab": "Clear",
+  "6bde037da19d512f": "Return to primary",
+  "dc37199b4627a2ed": "Cancel fallback",
+  "613af07c8a76e2ec": "Quiet hours",
+  "ad506e893a9c71fc": "DND active",
+  "93efe2d31392f93f": "Paused",
+  "2d5f7003efd61026": "Active",
+  "17c494134f422dce": "DND: On",
+  "ba138c4fce4ffcff": "DND: Off",
+  "96bb78f8e7b4939b": "Quiet hours: On",
+  "6139996ae30e5ec6": "Quiet hours: Off",
+  "65a184efc05ae09f": "Edit quiet hours",
+  "23c97c6e268f9aa1": "Decrease quiet hours start",
+  "5c492f3b4270cb7c": "Increase quiet hours start",
+  "6f91be85cffc588d": "Decrease quiet hours end",
+  "d6fb43bb19a398dc": "Increase quiet hours end",
+  "8ecb08b54b32a97e": "Quiet hours timezone",
+  "ad8313efc30d50cb": "Server local",
+  "33db9717f03232b4": "Unread",
+  "be559a996589cce0": "All",
+  "5fe784fb6801ba4f": "Read",
+  "58d2f89f470f1f63": "Dismissed",
+  "0aa794c9d06bfe69": ["Read full brief: ", ["title"]],
+  "a23adc330fb9a3a3": "Show less",
+  "7158a4426927cf45": "Read more",
+  "74a387c170aefad6": "Read full brief",
+  "255cc925a9439dbd": "Open artifact",
+  "2a8a775041a05483": "Mark read",
+  "007d4b865c68a6d9": "Turning off…",
+  "e5178ca78da24bfa": "Turn off Hub",
+  "eb15425249b50038": "Turn off Project Hub?",
+  "ca28df216cea5dae": "Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.",
+  "70f5f66080d49f11": "Failed to turn off Project Hub",
+  "73469c20d4368464": "Coordinator Model",
+  "7883f9f9f912c75a": "Use the project default model for Coordinator sessions.",
+  "8a135e63b19b5636": "Settings",
+  "7a6e56002545748d": "Catch-Up Brief",
+  "20211c196e65e8d7": [
+    "Activity since ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52e1f4c4ad114e99": "All quiet since your last visit.",
+  "aeb719c679b49454": [
+    "Completed tasks (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bedf7f60de171511": [
+    "Blocked & failed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "3dbfe5c802405707": [
+    "Unread outbox (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "470bd8f3b5adf604": [
+    "Decisions & reviews (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b37b2cee9c768edc": [
+    "Merged PRs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "db2fec7c6c08a6b4": "Workers",
+  "a697d09d9d25dd04": "Ready",
+  "3c8dfb45f2b672ca": "In flight",
+  "25911e4a4804b73e": "Blocked",
+  "53b819d2fa81dd3e": "Project Goal",
+  "f5b66c481aa3e4df": "Edit",
+  "964040c902da6728": "No project goal set yet.",
+  "d5b2b4436d9f0f28": "Coordinator Model",
+  "e10760e1963552d1": "Primary model for Coordinator sessions and rotations. Leave unset to inherit the project default.",
+  "2c2b437431e4cd1d": "No providers available",
+  "dce80efb754257c1": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " instead of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "0351f8dc3a5ed5fe": [
+    "Currently running on a fallback model instead of",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Currently running on a fallback model.",
+  "1cb1801262c94318": "A switch to the fallback model is queued and will take effect once the current turn finishes.",
+  "c956b4c7792dc3c6": [
+    "Active session is running on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; switching to",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " after the current turn finishes."
+  ],
+  "a589a6f644bdeb38": "Politeness & DND",
+  "d027602139bddc6d": [
+    "Quiet hours:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8d00f45ebc1baaff": "Start hour",
+  "443619189dc444e2": "End hour",
+  "36c41d0d11bf948e": "Timezone (optional)",
+  "41dfb2b206ae1806": "Start and end hours must be different.",
+  "5790f6be26474bf2": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
+  "fa98c79005d67207": "Outbox",
+  "e31af8cf3fec2376": "No outbox messages yet.",
+  "5d77932040433b50": "All caught up. No unread or urgent outbox items.",
+  "57bcf59cf0f172a3": "Turn off Project Hub",
+  "41dcc83157ad275b": "Stop Coordinator wakes and scheduled timers for this project. All Memory, Board, Artifacts, and settings stay intact so you can turn it back on anytime.",
+  "bad1a3ceba8f76d1": "Worker thread",
+  "22e18a62399d020f": "Coordinator",
+  "73e8b461a9d43596": "Expand",
+  "6371fb3da8dd7313": "Failed to create coordinator thread",
+  "4810a30ceea7f1c6": "Hub",
+  "b725d5af5e6ac805": "Worker",
+  "9e5648debd22fd23": "Coordinator",
+  "b76c5492d9ce27ff": "No coordinator thread yet",
+  "1458c73f2d534967": "Create a dedicated Coordinator thread to plan tasks, manage memory, and receive automatic worker updates.",
+  "df4195b0c5fdbdc1": "Creating Coordinator…",
+  "2e43360fd0ef13e1": "Create Coordinator Thread",
+  "47c8eb0cdb708ecc": "Project Hub is not available on this environment",
+  "10b398d0e0cfd5e9": "This server does not advertise Project Hub support. Upgrade it to a build with Project Hub enabled to use this workspace.",
+  "3ac42a97a191eade": "Overview",
+  "081f0674287a720d": "Board",
+  "d2ba7eb85d867371": "Memory",
+  "effc7ac3cd09fe7d": "Artifacts",
+  "cdb78fa68fae39a3": "All",
+  "2aaca48d89efb225": "Ready",
+  "f60f0865e73b1b35": "Claimed",
+  "ca11fd6c6c0b4504": "Waiting",
+  "0583f806823dfb98": "Blocked",
+  "7363ccdde1c00e1f": "In review",
+  "c2c25c5c22042bfa": "Completed",
+  "b17e2af964a32ddd": "Failed",
+  "8821edd8415d6c87": "Canceled",
+  "199f5abd4f32d8cd": "Priority",
+  "fae91f54997d992d": "Recently updated",
+  "e604dd51f7698cbd": "Newest (#seq)",
+  "98ed826889d10801": "Oldest (#seq)",
+  "1fcdde37476edbbc": "Note",
+  "7c409385ad37bca1": "Status",
+  "0c9d74566b5f5b61": "Decision",
+  "e03acd4e3a2e22f2": "Handoff",
+  "815b05dbebc0172c": "Question",
+  "ea5b1c03dc54e5f5": "Review",
+  "ff51a1eca6400c2a": "System event",
+  "1f88a730cb6c6322": "All",
+  "7990e7f8e8200a0f": "Markdown",
+  "f1cd977d6b773e7f": "JSON",
+  "8d368dcf851b4aa0": "Code Ref",
+  "c49e341337710525": "File Ref",
+  "a2abf7c762846f68": "Image",
+  "5067aae525269552": "in <1m",
+  "b14f3ea04823081f": "just now",
+  "9992cf459813ce6c": "in {mins}m",
+  "c6f41a782e99dc51": "{mins}m ago",
+  "673c547345da60d4": "in {hours}h",
+  "20ac295145c56a9a": "{hours}h ago",
+  "8eaee248d4d4202c": "in {days}d",
+  "4f31657941d18369": "{days}d ago",
+  "ce43e802180a2112": "Urgent",
+  "b6e3cf3506d17c05": "Attention",
+  "cec27204157e1c11": "Digest",
+  "015720a9daa44b23": "Silent",
   "1e9683e8ced34c3f": "Navigate up",
   "3d7bbc303ccd2dd1": "More actions",
   "7396d44bd1e6a2d7": "Clear search",
@@ -6573,7 +7332,6 @@
   "07d9fc3607440c16": "Could not open document",
   "9f18808ae1cd9c06": "A compatible viewer must be installed. Check your connection and try again.",
   "a39913dc5792060e": "Document",
-  "a2abf7c762846f68": "Image",
   "1baf224aab602ee7": "Close image",
   "58484d70352b3296": "Opening document…",
   "29da24ca262f08fb": "Preview",
@@ -6875,7 +7633,6 @@
   "67e439ff3d0be9b6": ["Managed by ", ["product"], ". Tunnel details update automatically."],
   "4511b9ef8154582f": "Label",
   "85ef3a0deeaf2ece": "My MacBook",
-  "ab72d114d0d156a9": "Save",
   "e5d7d7bfda837f88": "Reconnect environment",
   "c799e4f42463451c": "Remove environment",
   "9eb2dbf6073def42": "Save",
@@ -6934,8 +7691,6 @@
   "ca4c9a2f87404e30": "Machines",
   "39b198b273068df8": "Linking…",
   "84612fadbee54841": "Linked",
-  "7a06c344a44a1337": "Select none",
-  "9dd213c5175c8eca": "Select all",
   "522b0a03d2b2eae6": "What agents here may do there",
   "dbc792cc6573e39b": [
     [
@@ -7446,7 +8201,6 @@
   "bd9638c8c6126488": "Reply to customer",
   "133d7c7d7e275e56": "Edit title",
   "5409427d66947407": "Edit description",
-  "3d7f0127e2fee356": "Saving…",
   "3ae8121f7b01bef0": "Issue title",
   "5339ba60011cc1f8": "Issue description",
   "a08dc15d5a75f0af": "Title",
@@ -7608,7 +8362,6 @@
   "53c4c5ac161a2ca9": "Choose a thread from the sidebar or start a new task.",
   "276b8f37e4b18bd0": "Resize inspector",
   "94aec532dda0da44": "The inspector couldn't be displayed",
-  "37f93cf8a394f529": "Search",
   "c2d5baa7f1db1236": "Maximize content",
   "01b207e2441ffb52": "Show sidebar",
   "12019a2608ba018f": "Resize detail pane",
@@ -7616,16 +8369,34 @@
   "d80ba0b64baf79e6": "Make pane narrower",
   "8451b629b604f32b": [["width"], " points wide"],
   "ae81653f020635c8": "Send connection traces",
+  "187522a19058a7fa": "Could not load Project Hub",
+  "f91fa5d1762baf68": "Loading Project Hub…",
+  "26de386af200c088": "This question changed after the notification was sent, so your tap was not applied.",
+  "776d776945439829": "This question was removed before your tap, so nothing was sent.",
+  "a3faa9309f5ca15a": "This environment did not connect. Answer the question in the Outbox instead.",
+  "2d1ac8bc596eb536": "Check this question in the app",
+  "704115e86d8f75f6": "This alert did not match the question on its host, so your tap was not applied. Answer it in the Outbox.",
+  "2a73d208eebbe964": "This environment needs an update to answer from a notification. Answer it in the Outbox.",
+  "940f1e22028d723b": "Urgent project alert",
   "d3f64b38320167b5": "Project already exists",
   "cbb42841a3261502": [["title"], " is still archived. Try again later."],
+  "cb1112229fdd0e39": "Project added",
+  "b7dc7d87177ab427": "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up.",
   "f5e7433b460e2114": "Project not added",
   "87bead743baad3be": [
     "This connection cannot add projects right now. Any existing files remain at ",
     ["path"],
     "."
   ],
-  "cb1112229fdd0e39": "Project added",
-  "b7dc7d87177ab427": "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up.",
+  "b9e65b518f3e925d": [
+    ["title"],
+    " already uses this folder. Open it or add another project from this folder?"
+  ],
+  "9ba5ad904403d888": "Open existing",
+  "4cf3be1a6ba03dec": "Add another",
+  "89ca018d87fbdced": "Add another project",
+  "200b118f02777c45": "Add",
+  "23a43b9fa07f2e48": "Enter a project name.",
   "f547f83be0bbe900": "Created without a first commit",
   "9311d191093f2b50": ["Could not create the ", ["provider"], " repository"],
   "ea5758af01cd62b9": "Start or reconnect an environment before adding a project.",
@@ -7760,7 +8531,6 @@
   "0ad6e26fba455611": "Changed files",
   "ad03131bb7d27eb4": "Collapse description",
   "da1a1a1b707bd671": "Expand description",
-  "a23adc330fb9a3a3": "Show less",
   "c269e209043238c5": "Show more",
   "85308c9317c0d751": "No description provided.",
   "bf66f2a6e7907771": "Attachments",
@@ -7776,7 +8546,6 @@
   "0625920ba828a476": "Load more replies",
   "568d74daad15fc42": "Discussion reply",
   "c40cfafd34538c75": "Reply…",
-  "32b9a8aee18479fd": "Posting…",
   "b27e46db0aa49b8b": "Reply",
   "116f7f1241573507": "This discussion is no longer available.",
   "863a6af8f7742c8a": "Reconnect to save changes.",
@@ -7942,7 +8711,6 @@
   "b7593803ebac3aeb": "Filter by author",
   "91d9b01ea9009bb3": "Close label filter",
   "23f502eecfad76da": "Close author filter",
-  "ce89e5688d38d96b": "Clear label search",
   "9717a51a17fd5411": "Clear author search",
   "11bcecdb3aa5806e": "No matching authors",
   "437648969f55db6f": "The host didn't answer. Try again in a moment.",
@@ -9152,7 +9920,6 @@
   "a68b246164e32833": "Name, e.g. Work",
   "58e26374ba52ebca": [["provider"], " config folder"],
   "4453bd64f3953ed4": ["Config folder, e.g. ", ["path"]],
-  "200b118f02777c45": "Add",
   "7fd64dbb5d3ef423": "Cloud provider",
   "bd9f90b23eb90dc2": "Use your own API key",
   "c64ab020a8d1c210": "Model",
@@ -9392,20 +10159,25 @@
   "93e4cb5e21ff0d3c": ["Move ", ["tab"], " up"],
   "4f64e3b547e31a00": ["Move ", ["tab"], " down"],
   "efc1c9bd6297535c": "Reset tabs",
-  "2e6a07a7d9171845": ["Notifications require ", ["product"], " in this app build."],
-  "ef321515d35aa916": "Install a newer app build to enable notifications",
+  "af303641e397a79c": "Disable notifications",
+  "e51066bbde412e6d": ["Open system Settings to disable notifications for ", ["product"], "."],
   "b06180a9433ec7bc": "Notifications unavailable",
   "a38154647e6810ab": "Could not request notification permission.",
+  "a4003c18149ab034": "Agent notifications are unavailable on this platform.",
+  "3b3b00b87a721ef5": "Notifications disabled",
+  "c32e8b907cbdc263": "Notifications were not enabled.",
+  "dfe4a75c3fdd310a": "Notifications were denied for this app. Open Settings to enable them.",
+  "e33f0feb585df7c0": "Local alerts",
+  "4460b17b208c4014": "Project Hub Urgent Alerts",
+  "8e1629a52ecf6a86": "Show local notifications for urgent Project Hub outbox alerts while connected.",
+  "2e6a07a7d9171845": ["Notifications require ", ["product"], " in this app build."],
+  "ef321515d35aa916": "Install a newer app build to enable notifications",
   "20c5f881388e0d08": "Couldn't finish enabling notifications",
   "ba8ca8505f83237b": [
     "Notification access was granted, but this device could not be registered with ",
     ["product"],
     ". Notifications will start once registration succeeds."
   ],
-  "a4003c18149ab034": "Agent notifications are unavailable on this platform.",
-  "3b3b00b87a721ef5": "Notifications disabled",
-  "c32e8b907cbdc263": "Notifications were not enabled.",
-  "dfe4a75c3fdd310a": "Notifications were denied for this app. Open Settings to enable them.",
   "5489739014bd2a51": [
     "Live Activity updates require ",
     ["product"],
@@ -9429,8 +10201,6 @@
     ["product"],
     ", so activity updates won't appear yet. They'll start once registration succeeds."
   ],
-  "af303641e397a79c": "Disable notifications",
-  "e51066bbde412e6d": ["Open system Settings to disable notifications for ", ["product"], "."],
   "dfcfe85561376db5": "Some environments were updated",
   "7b645ac406ceafe3": [
     "The device setting was not saved. The new setting was applied to: ",
@@ -9474,6 +10244,7 @@
   "a7e28cc09bb85621": "Remove checkout",
   "006696ad3b4cd3fd": "Remove project",
   "ece74a6a5db59887": ["Failed to remove \"", ["project"], "\""],
+  "fcd608ad734737d9": "Failed to update project icon",
   "6b790262919a7486": [
     [
       "count",
@@ -9485,6 +10256,9 @@
     ]
   ],
   "8ba15fd303692673": "Save project name",
+  "62f028f671eb6131": "Choose icon",
+  "1ae0f59f32d82ff4": "Reset to default",
+  "98c8d9401f9f9bf9": "Open coordinator, board, shared memory, and artifacts.",
   "5e8486b4fd70d886": "Organize",
   "afe1ac560807e2bf": "Pin",
   "deb41defe99b5896": "Connect every machine with this project to change this.",
@@ -9512,10 +10286,23 @@
     ]
   ],
   "d179fae673996bf1": "Deletes the project entry and its threads. Files on disk are not touched.",
+  "12e60a73fb110baf": "Icons",
+  "99787fcc8906b220": "Emoji",
+  "9f218771174cc38d": "Monogram",
+  "3cbbd60df20d4944": "Choose project icon",
+  "aa0df4eab06f5182": "Letters",
+  "226f216d4807b637": "Custom emoji",
+  "38961df1c9b91935": "Paste an emoji",
+  "f3b4fb45a6771be7": "Save icon",
   "f6847180c0cc3391": ["Remove checkout ", ["path"]],
   "82c158f932fbb0db": "Choose a project with the filter above to manage its name, checkouts and removal.",
   "fa38c677c3af4f00": "This project has no checkout on the selected connected environments. Change the filter above.",
   "4614a422f1430cd7": "Name",
+  "ee17bba6cb048438": "Project icon",
+  "b0cbc9acb4698e63": "Color",
+  "236f83dec2ef4eba": "Letters",
+  "cd2acbace965052d": "One or two letters or numbers.",
+  "6ef24bba1cd07d9b": "Custom emoji",
   "89c5ab924f851b78": "Remove checkout",
   "edfb4e1dda239c75": [
     "This session can view ",
@@ -9571,7 +10358,6 @@
   "3a062e698b951ddc": "Unavailable project",
   "ee4d104c54e60bd3": "Agents",
   "6eefc4a4a2fea182": "Code",
-  "3da73251e71a30f9": "Archive",
   "e0aa6fd386bfdbbc": "New thread each run",
   "2c4a1f91841daf05": "One thread, same conversation",
   "f6073c3a3b8a7b7a": "One thread, fresh session",
@@ -9809,7 +10595,6 @@
   "3d34e58fcc4397f3": "Row height",
   "51b6768e2444e508": "Fit each thread",
   "6229a06c98d4204f": "Same height",
-  "1ae0f59f32d82ff4": "Reset to default",
   "195f45e34fcbb18e": "Icon only",
   "410063bc7b926619": "Icon and name",
   "7d87cf28496f22d7": "One line",
@@ -10309,7 +11094,6 @@
       "v": "v"
     }
   ],
-  "43c5fbd02c6f330a": "Show less",
   "918cd5477d0c0e9b": "Show full message",
   "9291d0f6e8eeb956": "Photo Library",
   "bff221736dc3a885": "Choose Files",
@@ -10886,7 +11670,6 @@
   "00a81a460be9ba18": ["Open approval from ", ["title"]],
   "dbfac68a98ec122a": ["Open question from ", ["title"]],
   "3f4ff0cbfbaa6f2b": "Resume goal",
-  "3ec5fb24a1d31358": "Clear",
   "38333eaa6421616f": "Clear goal",
   "b502327429c3d723": "Approval feedback",
   "95954cda3130bded": "Send approval feedback without attachments or added context.",
@@ -11075,6 +11858,7 @@
   "f174b5d3c91658f9": "The thread moves with its conversation and its code, including commits you have not pushed and uncommitted changes. This copy becomes read-only.",
   "a87c05459518cd4a": "A message is still waiting to send from this device. Send or discard it first.",
   "7fa8a4d836b4d075": "This machine has no linked machines. Link one in Settings on desktop or web.",
+  "5ed11c4698122b3f": "Open Project Hub",
   "195408eb265c7db4": "Close files",
   "5f0a36b3db7db055": "Open files",
   "e24e37b097fc521a": ["Open in ", ["editor"]],
@@ -11353,7 +12137,6 @@
   "f7f2709e6c390635": "Could not switch machine",
   "432b9348e3be0d06": "The server could not prepare triage.",
   "46215f972e430c49": "Guest",
-  "d709f5b9ca38b7d9": "Sending…",
   "55122b5dbc32e6d1": "Provider discovery failed.",
   "346e42415ac6d374": "Earlier output not shown",
   "ff8499f923b0d7d6": "Thread moved from",
@@ -11414,7 +12197,6 @@
   "e7de49df44a55333": "Discard",
   "4eee0e126aaba815": "Dismiss Woke notification",
   "3b5b5a99c61ce092": "Woke",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "2901319785f41e37": ["Discard ", ["title"]],
   "70989c70aca57392": "Unsent",
   "6ca37631ec036fbf": "Opens the draft in the new task composer. Swipe left to discard.",

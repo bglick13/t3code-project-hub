@@ -1,0 +1,124 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+  </head>
+  <body>
+    <!--
+      Artifact Studio frame shell. Served with Connection-Allowlist and CSP headers
+      (packages/shared/src/artifactFrame.ts). It says ready to its parent, then takes one message:
+      - mount: replace this document with the given HTML, which keeps the headers' policies;
+      - probe: report whether the browser blocks WebRTC here. Probe frames never get artifact bytes.
+    -->
+    <script>
+      (function () {
+        var P = window.parent;
+        if (!P || P === window) return;
+
+        // Blocked only on positive evidence: a local candidate was gathered, yet both peers fail
+        // ICE without ever checking a pair. Anything else, including the timeout, reports false.
+        // Probe here, never in a child: Chromium 152-156 kills the renderer when a srcdoc child
+        // under Connection-Allowlist constructs an RTCPeerConnection.
+        function probe(done) {
+          var RTC = window.RTCPeerConnection;
+          if (typeof RTC !== "function") return done(false);
+          var a = null;
+          var b = null;
+          var settled = false;
+          var failed = 0;
+          var sawCandidate = false;
+          var timer = setTimeout(function () {
+            finish(false);
+          }, 3000);
+          function finish(blocked) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            try {
+              if (a) a.close();
+              if (b) b.close();
+            } catch (err) {}
+            done(blocked);
+          }
+          // Under the header, addIceCandidate returns undefined rather than a promise.
+          function relay(pc, candidate) {
+            try {
+              Promise.resolve(pc.addIceCandidate(candidate)).catch(function () {});
+            } catch (err) {}
+          }
+          function check() {
+            if (failed === 2 && sawCandidate) finish(true);
+          }
+          try {
+            a = new RTC();
+            b = new RTC();
+            [a, b].forEach(function (pc) {
+              var counted = false;
+              pc.oniceconnectionstatechange = function () {
+                var state = pc.iceConnectionState;
+                if (state === "checking" || state === "connected" || state === "completed") {
+                  finish(false);
+                } else if (state === "failed" && !counted) {
+                  counted = true;
+                  failed += 1;
+                  check();
+                }
+              };
+            });
+            a.onicecandidate = function (e) {
+              if (!e.candidate) return;
+              sawCandidate = true;
+              check();
+              relay(b, e.candidate);
+            };
+            b.onicecandidate = function (e) {
+              if (e.candidate) relay(a, e.candidate);
+            };
+            a.createDataChannel("probe");
+            a.createOffer()
+              .then(function (offer) {
+                return a.setLocalDescription(offer);
+              })
+              .then(function () {
+                return b.setRemoteDescription(a.localDescription);
+              })
+              .then(function () {
+                return b.createAnswer();
+              })
+              .then(function (answer) {
+                return b.setLocalDescription(answer);
+              })
+              .then(function () {
+                return a.setRemoteDescription(b.localDescription);
+              })
+              .catch(function () {
+                finish(false);
+              });
+          } catch (err) {
+            finish(false);
+          }
+        }
+
+        function onMessage(event) {
+          if (event.source !== P) return;
+          var m = event.data;
+          if (!m || typeof m !== "object") return;
+          if (m.type === "t3:artifact-frame-probe") {
+            window.removeEventListener("message", onMessage);
+            probe(function (blocked) {
+              P.postMessage({ type: "t3:artifact-frame-probe-result", blocked: blocked }, "*");
+            });
+          } else if (m.type === "t3:artifact-frame-mount" && typeof m.html === "string") {
+            window.removeEventListener("message", onMessage);
+            document.open();
+            document.write(m.html);
+            document.close();
+          }
+        }
+        window.addEventListener("message", onMessage);
+        P.postMessage({ type: "t3:artifact-frame-ready" }, "*");
+      })();
+    </script>
+  </body>
+</html>

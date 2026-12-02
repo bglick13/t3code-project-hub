@@ -711,5 +711,108 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         assert.isTrue(NodeFS.existsSync(workspaceRoot));
       }),
     );
+
+    it.effect("requires --new to add another project for an already-registered folder", () =>
+      Effect.gen(function* () {
+        const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+        const duplicateError = yield* runCli([
+          "project",
+          "add",
+          workspaceRoot,
+          "--title",
+          "Pangram Verify",
+          "--base-dir",
+          baseDir,
+        ]).pipe(Effect.flip);
+        assert.include(duplicateError.message, "Pass --new");
+
+        yield* runCli([
+          "project",
+          "add",
+          workspaceRoot,
+          "--title",
+          "Pangram Verify",
+          "--new",
+          "--base-dir",
+          baseDir,
+        ]);
+        const projects = (yield* readProjects(baseDir)).projects;
+        assert.equal(projects.length, 2);
+        const original = projects.find((entry) => entry.id === project.id);
+        const added = projects.find((entry) => entry.id !== project.id);
+        assert.isDefined(original);
+        assert.isDefined(added);
+        assert.equal(added?.title, "Pangram Verify");
+        assert.equal(added?.workspaceRoot, workspaceRoot);
+      }),
+    );
+
+    it.effect(
+      "rejects ambiguous workspace path targets for remove and rename while allowing exact project IDs",
+      () =>
+        Effect.gen(function* () {
+          const { baseDir, workspaceRoot, project } = yield* makeProjectLookupFixture();
+          yield* runCli([
+            "project",
+            "add",
+            workspaceRoot,
+            "--title",
+            "Pangram Verify",
+            "--new",
+            "--base-dir",
+            baseDir,
+          ]);
+          const projects = (yield* readProjects(baseDir)).projects;
+          assert.equal(projects.length, 2);
+          const second = projects.find((entry) => entry.id !== project.id)!;
+
+          // Removing by ambiguous workspace path fails and lists both matching projects.
+          const removeError = yield* runCli([
+            "project",
+            "remove",
+            workspaceRoot,
+            "--force",
+            "--base-dir",
+            baseDir,
+          ]).pipe(Effect.flip);
+          assert.include(removeError.message, "Multiple active projects share");
+          assert.include(removeError.message, project.id);
+          assert.include(removeError.message, second.id);
+          assert.include(removeError.message, project.title);
+          assert.include(removeError.message, second.title);
+          assert.include(removeError.message, "Pass a project ID instead");
+          assert.equal((yield* readProjects(baseDir)).projects.length, 2);
+
+          // Renaming by ambiguous workspace path also fails and leaves titles untouched.
+          const renameError = yield* runCli([
+            "project",
+            "rename",
+            workspaceRoot,
+            "Renamed",
+            "--base-dir",
+            baseDir,
+          ]).pipe(Effect.flip);
+          assert.include(renameError.message, "Multiple active projects share");
+          assert.include(renameError.message, project.id);
+          assert.include(renameError.message, second.id);
+          assert.deepEqual(
+            (yield* readProjects(baseDir)).projects.map((entry) => entry.title).sort(),
+            [project.title, "Pangram Verify"].sort(),
+          );
+
+          // Exact project ID succeeds for rename and remove.
+          yield* runCli(["project", "rename", second.id, "Pangram QA", "--base-dir", baseDir]);
+          assert.equal(
+            (yield* readProjects(baseDir)).projects.find((entry) => entry.id === second.id)?.title,
+            "Pangram QA",
+          );
+
+          yield* runCli(["project", "remove", second.id, "--base-dir", baseDir]);
+          assert.deepEqual(
+            (yield* readProjects(baseDir)).projects.map((entry) => entry.id),
+            [project.id],
+          );
+        }),
+    );
   },
 );

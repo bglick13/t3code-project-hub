@@ -39,6 +39,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
@@ -73,6 +74,8 @@ import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as ProjectHubLayer from "../projectHub/ProjectHubLayer.ts";
+import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
@@ -304,7 +307,10 @@ it.effect("rejects a metadata-only response when the screenshot is saved", () =>
   ).pipe(Effect.provide(layerTest)),
 );
 
-const layerRecordingTools = (calls: Array<unknown>) => {
+const layerRecordingTools = (
+  calls: Array<unknown>,
+  extraLayer?: Layer.Layer<AnalyticsService.AnalyticsService>,
+) => {
   const RecordingToolkit = Toolkit.make(
     OrchestratorToolkit.tools.delegate_task,
     OrchestratorToolkit.tools.t3_thread_list,
@@ -352,9 +358,12 @@ const layerRecordingTools = (calls: Array<unknown>) => {
         Layer.mock(GitVcsDriver.GitVcsDriver)({}),
         Layer.mock(ServerSettings.ServerSettingsService)({}),
         Layer.mock(DocumentText.DocumentText)({}),
-        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" }),
         NodeCrypto.layer,
+        ...(extraLayer ? [extraLayer] : []),
       ),
     ),
     Layer.provideMerge(NodeServices.layer),
@@ -750,6 +759,44 @@ it.effect("rejects arguments a tool does not declare instead of dropping them", 
     expect(wait.message).toContain('Unknown argument "timeout"');
   }).pipe(Effect.provide(layerRecordingTools(calls)));
 });
+
+it.effect(
+  "records errorCode invalid_parameters instead of exception when a registered tool fails with InvalidParams",
+  () => {
+    const calls: Array<unknown> = [];
+    return Effect.gen(function* () {
+      const recordedEvent = yield* Deferred.make<{
+        readonly event: string;
+        readonly properties: unknown;
+      }>();
+      const analyticsLayer = Layer.succeed(
+        AnalyticsService.AnalyticsService,
+        AnalyticsService.AnalyticsService.of({
+          record: (event, properties) =>
+            Deferred.succeed(recordedEvent, { event, properties }).pipe(Effect.as(true)),
+          flush: Effect.void,
+          recordOwners: () => Effect.void,
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          callTool("t3_thread_wait", { threadId: "thread-invalid-arg", timeout: 5_000 }),
+        );
+        expect(error).toBeInstanceOf(McpSchema.InvalidParams);
+      }).pipe(Effect.provide(layerRecordingTools(calls, analyticsLayer)));
+
+      const recorded = yield* Deferred.await(recordedEvent).pipe(Effect.timeout("5 seconds"));
+      expect(recorded).toEqual({
+        event: "mcp.tool.invoked",
+        properties: expect.objectContaining({
+          tool: "t3_thread_wait",
+          outcome: "error",
+          errorCode: "invalid_parameters",
+        }),
+      });
+    });
+  },
+);
 
 it.effect("accepts a nested key the merged advertised schema shows", () => {
   const calls: Array<unknown> = [];
@@ -2667,4 +2714,481 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "T-210 R2 Finding 2: McpHttpServer auth boundary binds T3-Federation-Source to authenticated peer link and rejects standalone or spoofed tokens",
+  () => {
+    const authLayer = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+      Layer.provideMerge(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      ),
+      Layer.provideMerge(Sqlite.layerMemory),
+      Layer.provide(ServerSecretStore.layer),
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provideMerge(ServerEnvironment.layerIdentity),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-federation-auth-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const hubRootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-fed-hub-" });
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+
+        const targetProjectId = ProjectId.make("proj-fed-http-target");
+        const sourceProjectId = ProjectId.make("proj-fed-http-source");
+        const sourceCoordThreadId = ThreadId.make("thread:fed-http-coord");
+        const peerEnvA = EnvironmentId.make("env-paired-peer-a");
+        const spoofedEnv = EnvironmentId.make("env-spoofed-peer-b");
+
+        const standaloneOAuth = yield* auth.issueMcpClientSession({
+          label: "Standalone OAuth Client",
+          access: "full-access",
+          peerLink: false,
+          client: { deviceType: "bot" },
+        });
+        const legacyUnboundPeer = yield* auth.issueMcpClientSession({
+          label: "Legacy Unbound Peer Link",
+          access: "full-access",
+          peerLink: true,
+          client: { deviceType: "bot" },
+        });
+        const boundPeerFull = yield* auth.issueMcpClientSession({
+          label: "T3 Code · Paired Peer A",
+          access: "full-access",
+          peerLink: true,
+          peerEnvironmentId: peerEnvA,
+          client: { deviceType: "bot" },
+        });
+        const boundPeerAuto = yield* auth.issueMcpClientSession({
+          label: "T3 Code · Narrowed Peer A",
+          access: "auto",
+          peerLink: true,
+          peerEnvironmentId: peerEnvA,
+          client: { deviceType: "bot" },
+        });
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed({
+              _tag: "Some",
+              value: {
+                id,
+                title: `Project ${id}`,
+                workspaceRoot: `/repos/${id}`,
+                deletedAt: null,
+              },
+            } as never),
+          listShells: (options) =>
+            Effect.succeed(
+              [{ id: targetProjectId, title: "Target Hub", workspaceRoot: "/repos/target" }].filter(
+                (p) => !options?.projectIds || options.projectIds.includes(p.id),
+              ) as never,
+            ),
+        });
+        const hubLayer = ProjectHubLayer.layerTest(hubRootDir).pipe(
+          Layer.provide(projectServiceMock),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const hubContext = yield* Layer.build(hubLayer);
+        const hub = Context.get(hubContext, ProjectHubService.ProjectHubService);
+        yield* hub.enable({
+          projectId: targetProjectId,
+          goal: "HTTP Auth Boundary Target Hub",
+          createCoordinatorThread: false,
+        });
+
+        const projectHubToolkitLayer = McpHttpServer.layerProjectHubToolkit.pipe(
+          Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+          Layer.provide(projectServiceMock),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-project-hub-config-" }),
+          ),
+        );
+
+        yield* HttpRouter.serve(
+          McpHttpServer.layerMcpTransport(projectHubToolkitLayer).pipe(
+            Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+            Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+            Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+          ),
+          { disableListenLog: true, disableLogger: true },
+        ).pipe(Layer.build);
+
+        const httpClient = yield* HttpClient.HttpClient;
+        const makeFederationHeader = (envId: EnvironmentId) =>
+          [envId, sourceProjectId, sourceCoordThreadId, "Alpha Source"]
+            .map((part) => encodeURIComponent(part))
+            .join("/");
+
+        const initialize = (token: string, extraHeaders: Record<string, string> = {}) =>
+          httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...extraHeaders,
+            },
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fed-auth-test","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+
+        const callProjectHub = (
+          token: string,
+          sessionId: string,
+          args: Record<string, unknown>,
+          extraHeaders: Record<string, string> = {},
+        ) =>
+          httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              "mcp-session-id": sessionId,
+              "mcp-protocol-version": "2025-06-18",
+              ...extraHeaders,
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "tools/call",
+                params: { name: "project_hub", arguments: args },
+              }),
+              "application/json",
+            ),
+          });
+
+        // (a) Standalone OAuth token sending T3-Federation-Source is rejected with HTTP 403 at McpHttpServer.
+        const standaloneInit = yield* initialize(standaloneOAuth.token);
+        expect(standaloneInit.status).toBe(200);
+        const standaloneSessionId = standaloneInit.headers["mcp-session-id"]!;
+        const standaloneWithFed = yield* callProjectHub(
+          standaloneOAuth.token,
+          standaloneSessionId,
+          { action: "message_project", targetProjectId, body: "Spoofed from standalone OAuth" },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(standaloneWithFed.status).toBe(403);
+        expect(yield* standaloneWithFed.text).toContain("invalid_federation_source");
+
+        // (b1) Legacy unbound peer link without server-bound peerEnvironmentId is rejected with HTTP 403
+        //      on T3-Federation-Source and T3-Sender-Thread, and denied privileged Hub control without them.
+        const legacyInit = yield* initialize(legacyUnboundPeer.token);
+        expect(legacyInit.status).toBe(200);
+        const legacySessionId = legacyInit.headers["mcp-session-id"]!;
+        const legacyWithFed = yield* callProjectHub(
+          legacyUnboundPeer.token,
+          legacySessionId,
+          { action: "list_hubs" },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(legacyWithFed.status).toBe(403);
+        expect(yield* legacyWithFed.text).toContain("invalid_federation_source");
+
+        const legacyWithSender = yield* callProjectHub(
+          legacyUnboundPeer.token,
+          legacySessionId,
+          { action: "update_config", projectId: targetProjectId, nightlyDreamTime: "04:00" },
+          {
+            [McpInvocationContext.SENDER_THREAD_HEADER]: [
+              peerEnvA,
+              sourceCoordThreadId,
+              "Legacy Worker",
+            ]
+              .map((part) => encodeURIComponent(part))
+              .join("/"),
+          },
+        );
+        expect(legacyWithSender.status).toBe(403);
+        expect(yield* legacyWithSender.text).toContain("invalid_sender_thread");
+
+        const legacyOwnerAttempt = yield* callProjectHub(legacyUnboundPeer.token, legacySessionId, {
+          action: "update_config",
+          projectId: targetProjectId,
+          nightlyDreamTime: "04:00",
+        });
+        expect(legacyOwnerAttempt.status).toBe(200);
+        expect(yield* legacyOwnerAttempt.text).toContain("capability_denied");
+
+        // (b2) Authenticated peer link bound to peerEnvA CANNOT spoof sourceEnvironmentId = spoofedEnv.
+        const peerFullInit = yield* initialize(boundPeerFull.token);
+        expect(peerFullInit.status).toBe(200);
+        const peerFullSessionId = peerFullInit.headers["mcp-session-id"]!;
+        const spoofedRes = yield* callProjectHub(
+          boundPeerFull.token,
+          peerFullSessionId,
+          { action: "message_project", targetProjectId, body: "Spoofed peer env" },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(spoofedEnv) },
+        );
+        expect(spoofedRes.status).toBe(403);
+        expect(yield* spoofedRes.text).toContain("invalid_federation_source");
+        expect(yield* hub.inbox.countPending(targetProjectId)).toBe(0);
+
+        // (b3) Valid T3-Federation-Source paired with a mismatched T3-Sender-Thread environment
+        //      must NOT be silently accepted after withSenderThread drops the mismatched sender.
+        const mismatchedSenderHeader = [spoofedEnv, sourceCoordThreadId, "Spoofed Sender"]
+          .map((part) => encodeURIComponent(part))
+          .join("/");
+        const mismatchedSenderRes = yield* callProjectHub(
+          boundPeerFull.token,
+          peerFullSessionId,
+          { action: "message_project", targetProjectId, body: "Mismatched sender header" },
+          {
+            [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA),
+            [McpInvocationContext.SENDER_THREAD_HEADER]: mismatchedSenderHeader,
+          },
+        );
+        expect(mismatchedSenderRes.status).toBe(403);
+        expect(yield* mismatchedSenderRes.text).toContain("invalid_federation_source");
+        expect(yield* hub.inbox.countPending(targetProjectId)).toBe(0);
+
+        // (c1) Legitimately paired full-access peer link with matching bound peerEnvA succeeds with
+        //      server-bound sourceEnvironmentId persisted in the destination inbox event.
+        const legitRes = yield* callProjectHub(
+          boundPeerFull.token,
+          peerFullSessionId,
+          {
+            action: "message_project",
+            targetProjectId,
+            body: "Legit paired peer message",
+          },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(legitRes.status).toBe(200);
+        const legitText = yield* legitRes.text;
+        expect(legitText).not.toContain('"isError":true');
+        const inboxEvents = yield* hub.inbox.listRecent(targetProjectId, 5);
+        expect(inboxEvents).toHaveLength(1);
+        expect(inboxEvents[0]!.payload).toMatchObject({
+          sourceEnvironmentId: peerEnvA,
+          sourceProjectId,
+          sourceThreadId: sourceCoordThreadId,
+          body: "Legit paired peer message",
+          dispatchModeLimit: {
+            maxRuntimeMode: "full-access",
+            maxInteractionMode: "default",
+          },
+        });
+
+        // (c2) Legitimately paired peer link with narrower `auto` mode ceiling cannot perform
+        //      cross-project federation writes (enforced peer link mode ceiling).
+        const peerAutoInit = yield* initialize(boundPeerAuto.token);
+        expect(peerAutoInit.status).toBe(200);
+        const narrowedWriteRes = yield* callProjectHub(
+          boundPeerAuto.token,
+          peerAutoInit.headers["mcp-session-id"]!,
+          {
+            action: "message_project",
+            targetProjectId,
+            body: "Must be blocked by peer link auto ceiling",
+          },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(narrowedWriteRes.status).toBe(200);
+        const narrowedText = yield* narrowedWriteRes.text;
+        expect(narrowedText).toContain("capability_denied");
+        expect(yield* hub.inbox.countPending(targetProjectId)).toBe(1);
+      }),
+    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+  },
+);
+
+it.effect(
+  "scopes dream thread MCP credentials strictly to allowedTools on both tools/list and tools/call",
+  () => {
+    const authLayer = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+      Layer.provideMerge(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      ),
+      Layer.provideMerge(Sqlite.layerMemory),
+      Layer.provide(ServerSecretStore.layer),
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provideMerge(ServerEnvironment.layerIdentity),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-dream-scope-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const hubRootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-dream-scope-hub-" });
+        const targetProjectId = ProjectId.make("project-dream-scope");
+        const dreamThreadId = ThreadId.make("thread:dream:run-scoped");
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed({
+              _tag: "Some",
+              value: {
+                id,
+                title: `Project ${id}`,
+                workspaceRoot: `/repos/${id}`,
+                deletedAt: null,
+              },
+            } as never),
+          listShells: () =>
+            Effect.succeed([
+              { id: targetProjectId, title: "Dream Hub", workspaceRoot: "/repos/dream" },
+            ] as never),
+        });
+        const hubLayer = ProjectHubLayer.layerTest(hubRootDir).pipe(
+          Layer.provide(projectServiceMock),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const hubContext = yield* Layer.build(hubLayer);
+        const hub = Context.get(hubContext, ProjectHubService.ProjectHubService);
+        yield* hub.enable({
+          projectId: targetProjectId,
+          goal: "Dream scope test",
+          createCoordinatorThread: false,
+        });
+
+        const dreamThreadShell = {
+          id: dreamThreadId,
+          projectId: targetProjectId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          title: "Dream",
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          deletedAt: null,
+          delegatedFrom: undefined,
+          linkOrigin: undefined,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: dreamThreadId,
+          },
+        } as never;
+        const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(dreamThreadShell),
+        });
+        const toolkitLayer = Layer.mergeAll(
+          McpHttpServer.layerProjectHubToolkit,
+          McpHttpServer.layerToolSearch,
+        ).pipe(
+          Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+          Layer.provide(projectServiceMock),
+          Layer.provide(threadsLayer),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-dream-scope-cfg-" }),
+          ),
+        );
+
+        const projectionsLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: () =>
+            Effect.succeed({
+              id: dreamThreadId,
+              projectId: targetProjectId,
+              delegatedFrom: undefined,
+              linkOrigin: undefined,
+            } as never),
+        });
+        yield* HttpRouter.serve(
+          McpHttpServer.layerMcpTransport(toolkitLayer).pipe(
+            Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+            Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+            Layer.provide(projectionsLayer),
+            Layer.provide(ServerSettings.layerTest({})),
+          ),
+          { disableListenLog: true, disableLogger: true },
+        ).pipe(Layer.build);
+
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const issued = yield* registry.issue({
+          threadId: dreamThreadId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          browserToolsAvailable: false,
+          capabilities: new Set(["orchestration"]),
+          allowedTools: new Set(["project_memory"]),
+        });
+        const httpClient = yield* HttpClient.HttpClient;
+        const headers = {
+          accept: "application/json, text/event-stream",
+          authorization: issued.config.authorizationHeader,
+          "t3-tool-exposure": "deferred-proxy",
+        };
+        const initRes = yield* httpClient.post("/mcp", {
+          headers,
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"dream-scope-test","version":"1.0.0"}}}`,
+            "application/json",
+          ),
+        });
+        expect(initRes.status).toBe(200);
+        const sessionId = initRes.headers["mcp-session-id"]!;
+
+        const listRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+            "application/json",
+          ),
+        });
+        const listText = yield* listRes.text;
+        expect(listText).toContain('"name":"project_memory"');
+        expect(listText).not.toContain('"name":"project_board"');
+        expect(listText).not.toContain('"name":"project_hub"');
+        expect(listText).not.toContain('"name":"project_artifact"');
+        expect(listText).not.toContain('"name":"tool_call"');
+        expect(listText).not.toContain('"name":"tool_search"');
+
+        // Allowed tool works.
+        const readRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: "project_memory", arguments: { action: "list" } },
+            }),
+            "application/json",
+          ),
+        });
+        const readText = yield* readRes.text;
+        expect(readText).not.toContain('"isError":true');
+        expect(readText).toContain("MEMORY.md");
+
+        // Disallowed tools (direct and via tool_call) are rejected fail-closed.
+        const boardRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 4,
+              method: "tools/call",
+              params: { name: "project_board", arguments: { action: "list_tasks" } },
+            }),
+            "application/json",
+          ),
+        });
+        const boardText = yield* boardRes.text;
+        expect(boardText).toContain("capability_denied");
+
+        const proxyRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 5,
+              method: "tools/call",
+              params: {
+                name: "tool_call",
+                arguments: { name: "project_board", arguments: { action: "list_tasks" } },
+              },
+            }),
+            "application/json",
+          ),
+        });
+        const proxyText = yield* proxyRes.text;
+        expect(proxyText).toContain("not permitted for this session");
+      }),
+    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+  },
 );

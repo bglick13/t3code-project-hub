@@ -22,8 +22,10 @@ import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "eff
 import {
   AuthSessionId,
   DeviceToolError,
+  EnvironmentId,
   OrchestratorMcpFailure,
   PreviewAutomationError,
+  ProjectId,
   ProviderInteractionMode,
   type RunId,
   RuntimeMode,
@@ -89,6 +91,9 @@ import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
+import { ProjectHubToolkit } from "./toolkits/projectHub/tools.ts";
+import * as ProjectHubHandlers from "./toolkits/projectHub/handlers.ts";
+import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -263,17 +268,34 @@ const withModeLimit = (
 
 const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
 
-/** Records the thread a linked environment calls for; a malformed header only loses the name. */
+const invalidSenderThread = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_sender_thread",
+    message:
+      "T3-Sender-Thread must be valid and bound to the authenticated peer link's environmentId.",
+  },
+  { status: 403, headers: { "cache-control": "no-store" } },
+);
+
+/**
+ * Records the thread a linked environment calls for, strictly bound to the authenticated peer
+ * link session's server-verified `peerEnvironmentId`. Fails closed (undefined -> 403) when a
+ * linked request sends a malformed header, lacks a bound peerEnvironmentId, or claims a
+ * mismatched/local environmentId so a forwarded thread can never drop into threadless owner access.
+ */
 const withSenderThread = (
   invocation: McpInvocationContext.McpInvocationScope,
   request: HttpServerRequest.HttpServerRequest,
-): McpInvocationContext.McpInvocationScope => {
+): McpInvocationContext.McpInvocationScope | undefined => {
   const header = request.headers[McpInvocationContext.SENDER_THREAD_HEADER];
   if (header === undefined || invocation.client?.linked !== true) return invocation;
+  const boundPeerEnvironmentId = invocation.client.peerEnvironmentId;
+  if (boundPeerEnvironmentId === undefined) return undefined;
   const [environmentId, threadId, title, ...rest] = header.trim().split("/");
-  if (environmentId === undefined || threadId === undefined || title === undefined)
-    return invocation;
-  if (rest.length > 0) return invocation;
+  if (environmentId === undefined || threadId === undefined || title === undefined) {
+    return undefined;
+  }
+  if (rest.length > 0) return undefined;
   let decoded: Option.Option<OrchestrationV2LinkedSender>;
   try {
     decoded = decodeSenderThread({
@@ -282,11 +304,163 @@ const withSenderThread = (
       title: decodeURIComponent(title),
     });
   } catch {
-    return invocation;
+    return undefined;
   }
-  return Option.isNone(decoded)
-    ? invocation
-    : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
+  if (Option.isNone(decoded)) return undefined;
+  if (decoded.value.environmentId === invocation.environmentId) {
+    return undefined;
+  }
+  if (decoded.value.environmentId !== boundPeerEnvironmentId) {
+    return undefined;
+  }
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      senderThread: {
+        ...decoded.value,
+        environmentId: boundPeerEnvironmentId,
+      },
+    },
+  };
+};
+
+const invalidPeerDelivery = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_peer_delivery",
+    message:
+      "T3-Peer-Delivery must be <expectedProjectId>/<postId>/<0|1>/<0|1> on an authenticated peer link.",
+  },
+  { status: 400, headers: { "cache-control": "no-store" } },
+);
+
+const decodePeerDelivery = Schema.decodeUnknownOption(
+  Schema.Struct({
+    expectedProjectId: ProjectId,
+    postId: Schema.String.check(Schema.isMinLength(1)),
+  }),
+);
+
+/** Records Project Hub peer-delivery provenance from an authenticated peer link; ignored otherwise. */
+const withPeerDelivery = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope | undefined => {
+  const header = request.headers[McpInvocationContext.PEER_DELIVERY_HEADER];
+  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  const [expectedProjectId, postId, abortFlag, delegatedFlag, ...rest] = header.trim().split("/");
+  if (
+    expectedProjectId === undefined ||
+    postId === undefined ||
+    (abortFlag !== "0" && abortFlag !== "1") ||
+    (delegatedFlag !== "0" && delegatedFlag !== "1") ||
+    rest.length > 0
+  ) {
+    return undefined;
+  }
+  let decoded: Option.Option<{ readonly expectedProjectId: ProjectId; readonly postId: string }>;
+  try {
+    decoded = decodePeerDelivery({
+      expectedProjectId: decodeURIComponent(expectedProjectId),
+      postId: decodeURIComponent(postId),
+    });
+  } catch {
+    return undefined;
+  }
+  if (Option.isNone(decoded)) return undefined;
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      peerDelivery: {
+        expectedProjectId: decoded.value.expectedProjectId,
+        postId: decoded.value.postId,
+        abortIfSettled: abortFlag === "1",
+        ...(delegatedFlag === "1" ? { requireDelegatedFromPeer: true } : {}),
+      },
+    },
+  };
+};
+
+const decodeFederationSource = Schema.decodeUnknownOption(
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    coordinatorThreadId: ThreadId,
+    projectTitle: Schema.String,
+  }),
+);
+
+const invalidFederationSource = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_federation_source",
+    message:
+      "T3-Federation-Source requires an authenticated peer link bound to a verified source environment ID.",
+  },
+  { status: 403, headers: { "cache-control": "no-store" } },
+);
+
+/**
+ * Binds Coordinator federation provenance to the authenticated peer link session's verified
+ * environmentId. Returns undefined (HTTP 403) if a non-peer client sends T3-Federation-Source,
+ * the peer session lacks a verified peerEnvironmentId, or header provenance mismatches it.
+ */
+const withFederationSource = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope | undefined => {
+  const header = request.headers[McpInvocationContext.FEDERATION_SOURCE_HEADER];
+  if (header === undefined) return invocation;
+  if (invocation.client?.linked !== true) return undefined;
+  const boundPeerEnvironmentId = invocation.client.peerEnvironmentId;
+  if (boundPeerEnvironmentId === undefined) return undefined;
+  const [environmentId, projectId, coordinatorThreadId, projectTitle, ...rest] = header
+    .trim()
+    .split("/");
+  if (
+    environmentId === undefined ||
+    projectId === undefined ||
+    coordinatorThreadId === undefined ||
+    projectTitle === undefined ||
+    rest.length > 0
+  ) {
+    return undefined;
+  }
+  let decoded: Option.Option<McpInvocationContext.McpLinkedFederationSource>;
+  try {
+    decoded = decodeFederationSource({
+      environmentId: decodeURIComponent(environmentId),
+      projectId: decodeURIComponent(projectId),
+      coordinatorThreadId: decodeURIComponent(coordinatorThreadId),
+      projectTitle: decodeURIComponent(projectTitle),
+    });
+  } catch {
+    return undefined;
+  }
+  if (Option.isNone(decoded)) return undefined;
+  if (decoded.value.environmentId !== boundPeerEnvironmentId) return undefined;
+  const rawSenderHeader = request.headers[McpInvocationContext.SENDER_THREAD_HEADER];
+  const senderThread = invocation.client.senderThread;
+  if (rawSenderHeader !== undefined && senderThread === undefined) {
+    return undefined;
+  }
+  if (
+    senderThread !== undefined &&
+    (senderThread.environmentId !== boundPeerEnvironmentId ||
+      senderThread.threadId !== decoded.value.coordinatorThreadId)
+  ) {
+    return undefined;
+  }
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      federationSource: {
+        ...decoded.value,
+        environmentId: boundPeerEnvironmentId,
+      },
+    },
+  };
 };
 
 // The Linked environments beta is off here: links wait until it is on again.
@@ -319,6 +493,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
+  const projectHub = yield* Effect.serviceOption(ProjectHubService.ProjectHubService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   // Auth runs once per request, so a response that streams on ends when the outside client's
@@ -361,6 +536,32 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           ),
   });
+  const projectHubOfThread = yield* Cache.make({
+    capacity: 1_000,
+    timeToLive: Duration.seconds(15),
+    lookup: (
+      threadId: ThreadId,
+    ): Effect.Effect<{
+      readonly localEnabled: boolean;
+      readonly remoteLinked: boolean;
+    }> =>
+      Option.isNone(projectHub) || Option.isNone(projections)
+        ? Effect.succeed({ localEnabled: false, remoteLinked: false })
+        : projections.value.getThreadShell(threadId).pipe(
+            Effect.flatMap((thread) =>
+              thread === null
+                ? Effect.succeed({ localEnabled: false, remoteLinked: false })
+                : projectHub.value.isEnabled(thread.projectId).pipe(
+                    Effect.map((localEnabled) => ({
+                      localEnabled,
+                      remoteLinked:
+                        thread.delegatedFrom !== undefined || thread.linkOrigin !== undefined,
+                    })),
+                  ),
+            ),
+            Effect.orElseSucceed(() => ({ localEnabled: false, remoteLinked: false })),
+          ),
+  });
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -388,11 +589,21 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const asked = withModeLimit(withSenderThread(invocation, request), request);
+    const withSender = withSenderThread(invocation, request);
+    if (withSender === undefined) {
+      return request.headers[McpInvocationContext.FEDERATION_SOURCE_HEADER] !== undefined
+        ? invalidFederationSource
+        : invalidSenderThread;
+    }
+    const withPeer = withPeerDelivery(withSender, request);
+    if (withPeer === undefined) return invalidPeerDelivery;
+    const asked = withModeLimit(withPeer, request);
     if (asked === undefined) return invalidModeLimit;
-    const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
-    if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
+    if (asked.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
+    const federated = withFederationSource(asked, request);
+    if (federated === undefined) return invalidFederationSource;
+    const limited = McpInvocationContext.withRuntimeModeCeiling(federated, runtimeModeCeiling);
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     // A hung forge CLI must not hold the request past the client's connect timeout, and an
     // abandoned wait must not interrupt the lookup, or every retry starts it over.
@@ -405,6 +616,21 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.timeoutOption(FORGE_LOOKUP_WAIT),
             Effect.map(Option.getOrUndefined),
           );
+    const threadProjectHub =
+      limited.thread === undefined
+        ? undefined
+        : yield* Cache.get(projectHubOfThread, limited.thread.threadId);
+    const projectHubEnabled =
+      limited.thread === undefined
+        ? Option.isSome(projectHub)
+        : threadProjectHub !== undefined &&
+          (threadProjectHub.localEnabled || (linkedEnvironments && threadProjectHub.remoteLinked));
+    const projectHubRemoteOnly =
+      limited.thread !== undefined &&
+      threadProjectHub !== undefined &&
+      !threadProjectHub.localEnabled &&
+      linkedEnvironments &&
+      threadProjectHub.remoteLinked;
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -412,6 +638,8 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       origin,
+      projectHubEnabled,
+      ...(projectHubRemoteOnly ? { projectHubRemoteOnly } : {}),
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };
@@ -706,6 +934,7 @@ const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
     structuredContent: {
       error: {
         _tag: errorTag,
+        ...(isOrchestratorMcpFailure(firstFailure) ? { code: firstFailure.code } : {}),
         operation: "snapshot",
         failureCount: failures.length,
         ...(message === undefined ? {} : { message }),
@@ -890,6 +1119,7 @@ const imageToolFailure =
       structuredContent: {
         error: {
           _tag: errorTag,
+          ...(isOrchestratorMcpFailure(firstFailure) ? { code: firstFailure.code } : {}),
           operation,
           failureCount: failures.length,
           ...(message === undefined ? {} : { message }),
@@ -1164,12 +1394,13 @@ const withToolAnalytics =
           result: McpSchema.CallToolResult | undefined,
           durationMs: number,
           declared: string | undefined,
+          failure?: unknown,
         ) {
           const handoff =
             HANDOFF_TOOLS.has(tool) ||
             isInputTargetHandoff(tool, args) ||
             hasAction(RESULT_TARGET_ACTIONS, tool, args);
-          const outcome = toolOutcome(result, declared);
+          const outcome = toolOutcome(result, failure, declared);
           // Client credentials (no calling thread) report an unknown caller.
           const invocation = Option.getOrUndefined(
             yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
@@ -1224,7 +1455,8 @@ const withToolAnalytics =
             yield* analytics.value.record("mcp.tool.invoked", properties);
           }
         },
-        (effect, _tool, _args, _result, _durationMs, _declared) => effect.pipe(Effect.ignoreCause),
+        (effect, _tool, _args, _result, _durationMs, _declared, _failure) =>
+          effect.pipe(Effect.ignoreCause),
       );
     const recordingServer = McpServer.McpServer.of({
       ...server,
@@ -1235,17 +1467,29 @@ const withToolAnalytics =
             /* Request instrumentation already owns the span; keep this helper in that context. */
             Effect.fnUntraced(function* (payload) {
               const startedAt = yield* Clock.currentTimeMillis;
-              const failure: { code?: string } = {};
+              const declaredFailure: { code?: string } = {};
               return yield* options.handle(payload).pipe(
-                Effect.provideService(ToolFailures.ToolCallFailure, failure),
+                Effect.provideService(ToolFailures.ToolCallFailure, declaredFailure),
                 Effect.onExit((exit) => {
                   const result = exit._tag === "Success" ? exit.value : undefined;
+                  const exitFailure =
+                    exit._tag === "Failure"
+                      ? (exit.cause.reasons.find(Cause.isFailReason)?.error ??
+                        exit.cause.reasons.find(Cause.isDieReason)?.defect)
+                      : undefined;
                   // A call that asks for input is retried with it, and that call is the one counted.
                   if (result instanceof McpSchema.InputRequired) return Effect.void;
                   // Handoff tools look up threads to record; the response must not wait on them.
                   return Clock.currentTimeMillis.pipe(
                     Effect.flatMap((endedAt) =>
-                      record(options.tool.name, payload, result, endedAt - startedAt, failure.code),
+                      record(
+                        options.tool.name,
+                        payload,
+                        result,
+                        endedAt - startedAt,
+                        declaredFailure.code,
+                        exitFailure,
+                      ),
                     ),
                     Effect.forkDetach,
                     Effect.asVoid,
@@ -1461,6 +1705,44 @@ const provideRegistrationServices = <Services>() =>
     ),
   );
 
+/** Enforces per-session MCP tool allowlists (e.g., dream workers limited to `project_memory`). */
+const withAllowedToolsCheck = Effect.fn("McpHttpServer.withAllowedToolsCheck")(function* <A, E, R>(
+  registration: Effect.Effect<A, E, R>,
+) {
+  const server = yield* McpServer.McpServer;
+  const scopedServer = McpServer.McpServer.of({
+    ...server,
+    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+      const toolName = options.tool.name;
+      return server.addTool({
+        ...options,
+        handle: Effect.fnUntraced(function* (payload) {
+          const scope = Option.getOrUndefined(
+            yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext),
+          );
+          if (scope?.allowedTools !== undefined && !scope.allowedTools.has(toolName)) {
+            return new McpSchema.CallToolResult({
+              isError: true,
+              content: [
+                {
+                  type: "text",
+                  text: encodeJsonText({
+                    _tag: "OrchestratorMcpFailure",
+                    code: "capability_denied",
+                    message: `Tool '${toolName}' is not permitted for this session.`,
+                  }),
+                },
+              ],
+            });
+          }
+          return yield* options.handle(payload);
+        }),
+      });
+    }),
+  });
+  return yield* registration.pipe(Effect.provideService(McpServer.McpServer, scopedServer));
+});
+
 /**
  * Tools declare their handler services as request-level dependencies. Those
  * built with the server are provided here; `McpInvocationContext` is left to
@@ -1474,8 +1756,13 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
     withToolAnalytics(
       withToolResultCapture(
         withToolSpans(
-          withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+          withAllowedToolsCheck(
+            withClientInput(
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+              ),
+            ),
           ),
         ),
       ),
@@ -1494,9 +1781,9 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) =>
-  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
-  );
+  Layer.effectDiscard(
+    withToolAnalytics(withToolResultCapture(withToolSpans(withAllowedToolsCheck(register)))),
+  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
 
 export const layerHtmlToolkit = Layer.mergeAll(
   toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
@@ -1525,6 +1812,10 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
+export const layerProjectHubToolkit = toolkitRegistration(
+  ProjectHubToolkit,
+  ProjectHubHandlers.layer,
+);
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
@@ -1622,6 +1913,7 @@ export const layerTools = Layer.mergeAll(
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerWorkflowToolkit,
+  layerProjectHubToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerFeedbackToolkit,
@@ -1715,6 +2007,16 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
           return Effect.fail(
             new McpSchema.InvalidParams({
               message: "tool_call requires an active T3 thread session.",
+            }),
+          );
+        }
+        if (
+          invocation.allowedTools !== undefined &&
+          !invocation.allowedTools.has(McpToolExposure.TOOL_CALL)
+        ) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: `Tool '${McpToolExposure.TOOL_CALL}' is not permitted for this session.`,
             }),
           );
         }
@@ -1815,7 +2117,11 @@ const layerDeferredListing = McpServer.visibility(
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
+      const invocation = Option.getOrUndefined(scope);
+      if (invocation?.allowedTools !== undefined) {
+        return invocation.allowedTools.has(target);
+      }
+      const providerSessionId = invocation?.thread?.providerSessionId;
       const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;

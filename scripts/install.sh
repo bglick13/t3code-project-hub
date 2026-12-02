@@ -2,7 +2,7 @@
 # Installs the T3 Code CLI from a GitHub Release archive. Needs only sh, tar,
 # sha256sum or shasum, and curl or wget; no Node, npm, or compiler.
 #
-#   curl -fsSL https://t3.codes/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | sh
 #
 # Environment:
 #   T3CODE_CHANNEL           release train to follow: stable, nightly, or preview
@@ -17,8 +17,66 @@
 # instead of fetching the release again.
 set -eu
 
-repo="pingdotgg/t3code"
+repo="bglick13/t3code-project-hub"
 base_url="${T3CODE_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}"
+while [ "${base_url%/}" != "$base_url" ] && [ "$base_url" != / ]; do base_url="${base_url%/}"; done
+
+fail() {
+  printf '\nt3 install: %s\n' "$1" >&2
+  exit 1
+}
+
+valid_version() {
+  case "$1" in
+    *-) return 1 ;;
+    *-*)
+      v_core="${1%%-*}"
+      v_pre="${1#*-}"
+      ;;
+    *)
+      v_core="$1"
+      v_pre=
+      ;;
+  esac
+  case "$v_core" in
+    *.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  v_maj="${v_core%%.*}"
+  v_rest="${v_core#*.}"
+  v_min="${v_rest%%.*}"
+  v_pat="${v_rest#*.}"
+  case "$v_maj" in '' | *[!0123456789]*) return 1 ;; esac
+  case "$v_min" in '' | *[!0123456789]*) return 1 ;; esac
+  case "$v_pat" in '' | *[!0123456789]*) return 1 ;; esac
+  [ -n "$v_pre" ] || return 0
+  case "$v_pre" in
+    hub.*)
+      v_num="${v_pre#hub.}"
+      case "$v_num" in [123456789]*) ;; *) return 1 ;; esac
+      case "$v_num" in *[!0123456789]*) return 1 ;; esac
+      return 0
+      ;;
+    nightly.*.* | preview.*.*)
+      v_rest="${v_pre#*.}"
+      case "$v_rest" in *.*.*) return 1 ;; esac
+      v_date="${v_rest%%.*}"
+      v_run="${v_rest#*.}"
+      case "$v_date" in '' | *[!0123456789]*) return 1 ;; esac
+      case "$v_run" in '' | *[!0123456789]*) return 1 ;; esac
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+version="${T3CODE_VERSION:-}"
+if [ -n "$version" ]; then
+  case "$version" in v[0123456789]*) version="${version#v}" ;; esac
+  valid_version "$version" || fail "invalid T3CODE_VERSION; expected X.Y.Z, X.Y.Z-hub.N, or X.Y.Z-(nightly|preview).<date>.<run>"
+fi
+
 t3_home="${T3CODE_HOME:-$HOME/.t3}"
 case "$t3_home" in
   /*) ;;
@@ -34,11 +92,6 @@ while [ "${t3_home%/}" != "$t3_home" ] && [ "$t3_home" != / ]; do t3_home="${t3_
 while [ "${bin_dir%/}" != "$bin_dir" ] && [ "$bin_dir" != / ]; do bin_dir="${bin_dir%/}"; done
 # Absolute, so the PATH hint never adds a folder that changes with the working directory.
 case "$bin_dir" in /*) ;; *) bin_dir="$PWD/$bin_dir" ;; esac
-
-fail() {
-  printf '\nt3 install: %s\n' "$1" >&2
-  exit 1
-}
 
 # ANSI stays on stderr, so `curl ... | sh` still gets progress.
 interactive=false
@@ -171,7 +224,7 @@ case "$(uname -m)" in
   *) fail "unsupported architecture $(uname -m)" ;;
 esac
 if [ "${platform}-${arch}" = darwin-x64 ]; then
-  fail "there is no t3 CLI for Intel Macs. Install the desktop app from https://t3.codes/download, or run a server from source: https://github.com/${repo}/blob/main/docs/user/install.md#intel-macs"
+  fail "there is no t3 CLI for Intel Macs, and prebuilt macOS desktop builds are Apple Silicon (arm64) only. Run a server from source (https://github.com/${repo}/blob/main/docs/user/install.md#intel-macs) or see https://b3hub.dev/start"
 fi
 command -v tar >/dev/null 2>&1 || fail "tar is required"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -183,30 +236,32 @@ else
 fi
 
 channel="${T3CODE_CHANNEL:-stable}"
-version="${T3CODE_VERSION:-}"
-if [ -z "$version" ]; then
+if [ -n "$version" ]; then
+  :
+else
   case "$channel" in
-    stable) tag_pattern='v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)' ;;
-    nightly | preview) tag_pattern="v\([0-9][^\"]*-${channel}\.[0-9]*\.[0-9]*\)" ;;
+    stable) tag_pattern='v([0-9]+\.[0-9]+\.[0-9]+(-hub\.[1-9][0-9]*)?)' ;;
+    nightly | preview) tag_pattern="v([0-9]+\.[0-9]+\.[0-9]+-${channel}\.[0-9]+\.[0-9]+)" ;;
     *) fail "T3CODE_CHANNEL must be stable, nightly, or preview" ;;
   esac
   tmp_index="$(mktemp)"
   if [ "$channel" = stable ]; then
-    # release.yml marks only plain stable releases latest. This is a github.com
+    # hub-release.yml marks only stable releases latest. This is a github.com
     # page, so it is not cut off by a page of newer nightlies or the API quota.
     fetch "https://github.com/${repo}/releases/latest" "$tmp_index" application/json
-    version="$(sed -n "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
+    version="$(sed -nE "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
   else
     page=1
     while [ -z "$version" ] && [ "$page" -le 10 ]; do
       fetch "https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}" "$tmp_index"
-      version="$(sed -n "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
+      version="$(sed -nE "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
       grep -q '"tag_name"' "$tmp_index" || break
       page=$((page + 1))
     done
   fi
   rm -f "$tmp_index"
   [ -n "$version" ] || fail "could not find a ${channel} release; set T3CODE_VERSION"
+  valid_version "$version" || fail "invalid release version"
 fi
 case "$version" in
   *-preview.*)

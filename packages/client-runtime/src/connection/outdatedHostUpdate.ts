@@ -31,6 +31,7 @@ import {
 } from "../state/server.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import { guardReleaseRepository } from "./releaseRepositoryGuard.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import {
   connectionRoutes,
@@ -84,6 +85,8 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
     environmentId: EnvironmentId,
     input: ServerSelfUpdateInput,
     onStage: (stage: OutdatedHostUpdateStage) => Effect.Effect<void>,
+    /** Where `input.targetVersion` came from; undefined means upstream. */
+    releaseRepository: string | undefined,
   ) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     const webSocketConstructor = yield* Socket.WebSocketConstructor;
@@ -106,6 +109,14 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
       yield* switchBackOn;
       return { targetVersion: descriptor.serverVersion };
     }
+
+    // Checked against the descriptor just fetched, since the button may predate it.
+    yield* guardReleaseRepository({
+      environmentId,
+      serverRepository: descriptor.releaseRepository,
+      releaseRepository,
+      targetVersion: input.targetVersion,
+    });
 
     const capabilities = descriptor.capabilities;
     if (

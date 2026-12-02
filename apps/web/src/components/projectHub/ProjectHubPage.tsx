@@ -1,0 +1,1230 @@
+import { useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  groupIconFallbacks,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
+import {
+  acknowledgeProjectHubVisit,
+  dismissProjectHubCatchUpBrief,
+  getProjectHubCatchUpState,
+  markProjectHubCatchUpBriefAutoFocused,
+  subscribeProjectHubCatchUp,
+} from "@t3tools/client-runtime/project-hub-catch-up";
+import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import {
+  EnvironmentId,
+  ProjectId,
+  type ProjectHubHandoffTombstone,
+  type ProjectHubSnapshot,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { Link, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  ArrowLeftIcon,
+  BookOpenIcon,
+  BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  InfoIcon,
+  KanbanIcon,
+  LayersIcon,
+  Maximize2Icon,
+  OrbitIcon,
+  PlusIcon,
+  ServerIcon,
+  TriangleAlertIcon,
+  XIcon,
+  ZapIcon,
+} from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+import { requestConfirmDialog } from "~/confirmDialog";
+import { isElectron } from "~/env";
+import { useClientSettings } from "~/hooks/useSettings";
+import { formatFullTimestamp } from "~/timestampFormat";
+import { cn } from "~/lib/utils";
+import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
+import {
+  getSidebarProjectSettingsKey,
+  resolveProjectHubEnvironmentOptions,
+  type ProjectHubEnvironmentOption,
+} from "../../sidebarProjectGrouping";
+import {
+  useProject,
+  useProjects,
+  useQuietThreadShell,
+  useServerConfigs,
+  useThreadShellsForProjectRefs,
+} from "../../state/entities";
+import type { Project } from "../../types";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
+import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+import { ResizablePane, useSplitFits } from "../ResizablePane";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
+import { ScrollArea } from "../ui/scroll-area";
+import { SidebarInset } from "../ui/sidebar";
+import { Spinner } from "../ui/spinner";
+import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+  WorkspaceBreadcrumbText,
+} from "../WorkspaceBreadcrumb";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { collectAllowedProjectThreadIds } from "./artifactStudioBridge";
+import { ProjectHubIdentityPopover } from "./ProjectHubIdentityPopover";
+import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
+import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
+import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
+import { CoordinatorOutboxQuestions } from "./OutboxQuestion";
+import { ProjectHubEmbeddedThread } from "./ProjectHubEmbeddedThread";
+import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
+import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
+import {
+  isCircuitBreakerActivelyTripped,
+  resolveInboxStatusCounts,
+} from "./projectHubAutomationLogic";
+import {
+  PROJECT_HUB_TABS,
+  projectHubSummariesAcrossAtom,
+  projectHubSummaryKey,
+  projectHubTabFocusRequestAtom,
+  type ProjectHubTab,
+  type ProjectHubTabFocusRequest,
+} from "./projectHubUtils";
+
+const WORKSPACE_MIN_WIDTH = 420;
+const WORKSPACE_MAX_WIDTH = 1600;
+const COORDINATOR_MIN_WIDTH = 360;
+
+function ProjectHubOnboarding({
+  environmentId,
+  projectId,
+  project,
+  fallbackProjects,
+  projectName,
+  initialGoal,
+  hasExistingHub,
+  handoffTombstone,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly project?: Project | null | undefined;
+  readonly fallbackProjects?: ReadonlyArray<ProjectFaviconProject> | undefined;
+  readonly projectName: string;
+  readonly initialGoal: string;
+  readonly hasExistingHub: boolean;
+  readonly handoffTombstone: ProjectHubHandoffTombstone | null;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const [goal, setGoal] = useState(initialGoal);
+  const [enabling, setEnabling] = useState(false);
+  const canEnable = useAtomValue(serverEnvironment.projectHubEnable.permissionAtom(environmentId));
+  const enableHub = useAtomCommand(serverEnvironment.projectHubEnable);
+  const movedAt =
+    handoffTombstone === null ? "" : formatFullTimestamp(handoffTombstone.movedAt, timestampFormat);
+
+  const handleEnable = async () => {
+    if (!canEnable || enabling) return;
+    if (handoffTombstone !== null) {
+      const confirmed = await requestConfirmDialog(
+        gt`Re-enable Project Hub on this environment?\nThis Hub moved to ${{ destination: handoffTombstone.movedTo }} on ${{ movedAt }}. If the Hub on ${{ destination: handoffTombstone.movedTo }} is still enabled, both will coordinate the same project. Disable it there first.`,
+        { variant: "destructive" },
+      );
+      if (confirmed !== true) return;
+    }
+    setEnabling(true);
+    const result = await enableHub({
+      environmentId,
+      input: {
+        projectId,
+        goal: goal.trim(),
+        createCoordinatorThread: true,
+        ...(handoffTombstone === null ? {} : { confirmMovedTo: handoffTombstone.movedTo }),
+      },
+    });
+    setEnabling(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Project Hub enabled for ${{ project: projectName }}`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to enable Project Hub`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const pillars = [
+    {
+      key: "coordinator",
+      icon: BotIcon,
+      title: gt`Always-on Coordinator`,
+      description: gt`A dedicated project coordinator thread wakes on task completions, mentions, and scheduled follow-ups.`,
+    },
+    {
+      key: "memory",
+      icon: BookOpenIcon,
+      title: gt`Shared Memory`,
+      description: gt`Versioned Markdown knowledge (INSTRUCTIONS.md, MEMORY.md, decisions, topics) accessible to every agent.`,
+    },
+    {
+      key: "artifacts",
+      icon: LayersIcon,
+      title: gt`Artifacts Library`,
+      description: gt`Publish versioned Markdown specs, interactive HTML previews, JSON outputs, and code references.`,
+    },
+    {
+      key: "board",
+      icon: KanbanIcon,
+      title: gt`Coordination Board`,
+      description: gt`Dependency-aware tasks, worker leases, and channel discussions with @coordinator mentions.`,
+    },
+  ];
+
+  return (
+    <ScrollArea className="min-h-0 flex-1">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-6 sm:py-10">
+        {handoffTombstone !== null ? (
+          <Alert variant="warning">
+            <TriangleAlertIcon />
+            <AlertTitle>
+              <T>
+                This Project Hub moved to <Var>{handoffTombstone.movedTo}</Var>
+              </T>
+            </AlertTitle>
+            <AlertDescription>
+              <T>
+                It was handed off on <Var>{movedAt}</Var> and is disabled here so only one server
+                coordinates this project. Re-enable it here only if the Hub on{" "}
+                <Var>{handoffTombstone.movedTo}</Var> is disabled or gone.
+              </T>
+            </AlertDescription>
+          </Alert>
+        ) : hasExistingHub ? (
+          <Alert variant="info">
+            <InfoIcon />
+            <AlertTitle>
+              <T>Project Hub is turned off</T>
+            </AlertTitle>
+            <AlertDescription>
+              <T>
+                Coordinator wakes and scheduled timers are paused. Your Memory, Board, Artifacts,
+                and settings are preserved and will be restored when you enable the Hub again.
+              </T>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        <div className="flex flex-col gap-5 rounded-xl border border-border bg-card p-6">
+          <div className="flex items-start gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-foreground">
+              {project ? (
+                <ProjectFavicon
+                  project={project}
+                  {...(fallbackProjects ? { fallbackProjects } : {})}
+                  monogramTitle={projectName}
+                  className="size-6"
+                />
+              ) : (
+                <OrbitIcon className="size-5" />
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              <h2 className="text-base font-semibold text-foreground">
+                <T>
+                  Enable T3 Project Hub for <Var>{projectName}</Var>
+                </T>
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                <T>
+                  Coordinate long-running multi-agent work with shared memory, durable task boards,
+                  versioned artifacts, and an always-on project coordinator.
+                </T>
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {pillars.map((pillar) => {
+              const Icon = pillar.icon;
+              return (
+                <div
+                  key={pillar.key}
+                  className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-background p-3.5"
+                >
+                  <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                    <Icon className="size-4 text-muted-foreground" />
+                    {pillar.title}
+                  </div>
+                  <p className="text-xs text-muted-foreground">{pillar.description}</p>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="project-hub-initial-goal"
+              className="text-xs font-medium text-foreground"
+            >
+              <T>Project Goal (optional)</T>
+            </label>
+            <Textarea
+              id="project-hub-initial-goal"
+              rows={3}
+              value={goal}
+              onChange={(event) => setGoal(event.target.value)}
+              placeholder={gt`What is the primary goal for this project? You can update this anytime.`}
+            />
+          </div>
+
+          <div className="flex justify-end">
+            <Button disabled={!canEnable || enabling} onClick={() => void handleEnable()}>
+              <OrbitIcon />
+              {enabling ? (
+                <T>Enabling Project Hub...</T>
+              ) : handoffTombstone !== null ? (
+                <T>Re-enable Project Hub here</T>
+              ) : (
+                <T>Enable Project Hub</T>
+              )}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </ScrollArea>
+  );
+}
+
+function InspectedWorkerHeader({
+  environmentId,
+  threadId,
+  onClose,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const shell = useQuietThreadShell(scopeThreadRef(environmentId, threadId));
+
+  return (
+    <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b px-3">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={onClose}
+          aria-label={gt`Back to project threads`}
+        >
+          <ArrowLeftIcon />
+          <T>Threads</T>
+        </Button>
+        <span className="text-xs text-muted-foreground">/</span>
+        <span className="truncate text-xs font-medium text-foreground">
+          {shell?.title ?? gt`Thread`}
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={gt`Open thread full screen`}
+          render={<Link to="/$environmentId/$threadId" params={{ environmentId, threadId }} />}
+        >
+          <Maximize2Icon className="size-3.5" />
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          onClick={onClose}
+          aria-label={gt`Close thread preview`}
+        >
+          <XIcon className="size-3.5" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ProjectHubEnvironmentSwitcher({
+  currentEnvironmentId,
+  currentProjectId,
+  options,
+  onSelect,
+}: {
+  readonly currentEnvironmentId: EnvironmentId;
+  readonly currentProjectId: ProjectId;
+  readonly options: ReadonlyArray<ProjectHubEnvironmentOption>;
+  readonly onSelect: (option: ProjectHubEnvironmentOption) => void;
+}) {
+  const gt = useGT();
+  if (options.length <= 1) return null;
+  const activeOption =
+    options.find(
+      (option) =>
+        option.environmentId === currentEnvironmentId && option.projectId === currentProjectId,
+    ) ??
+    options.find((option) => option.environmentId === currentEnvironmentId) ??
+    options[0]!;
+
+  return (
+    <Menu>
+      <MenuTrigger
+        aria-label={gt`Switch Project Hub environment (${{ environment: activeOption.environmentLabel }})`}
+        render={<Button size="xs" variant="outline" />}
+      >
+        <ServerIcon aria-hidden="true" />
+        <span className="max-w-32 truncate">{activeOption.environmentLabel}</span>
+        <ChevronDownIcon aria-hidden="true" />
+      </MenuTrigger>
+      <MenuPopup align="start">
+        {options.map((option) => {
+          const isCurrent =
+            option.environmentId === currentEnvironmentId && option.projectId === currentProjectId;
+          return (
+            <MenuItem
+              key={`${option.environmentId}:${option.projectId}`}
+              onClick={() => {
+                if (!isCurrent) onSelect(option);
+              }}
+            >
+              <CheckIcon aria-hidden="true" className={isCurrent ? "opacity-100" : "opacity-0"} />
+              <MenuItemLabel>{option.environmentLabel}</MenuItemLabel>
+              <span className="ms-auto flex shrink-0 items-center ps-2">
+                {option.hubEnabled ? (
+                  <Badge variant="success" size="sm">
+                    <T context="Project Hub environment status">Enabled</T>
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" size="sm">
+                    <T context="Project Hub environment status">Not enabled</T>
+                  </Badge>
+                )}
+              </span>
+            </MenuItem>
+          );
+        })}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
+export function ProjectHubSplitWorkspace({
+  environmentId,
+  projectId,
+  project,
+  fallbackProjects,
+  projectSettingsKey,
+  projectSettingsCheckoutKey,
+  projectName,
+  workspaceRoot,
+  snapshot,
+  requestedTab,
+  navigationKey,
+  focusRequest,
+  environmentOptions,
+  onSelectEnvironment,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly project?: Project | null | undefined;
+  readonly fallbackProjects?: ReadonlyArray<ProjectFaviconProject> | undefined;
+  readonly projectSettingsKey?: string | null | undefined;
+  readonly projectSettingsCheckoutKey?: string | null | undefined;
+  readonly projectName: string;
+  readonly workspaceRoot: string | undefined;
+  readonly snapshot: ProjectHubSnapshot;
+  readonly requestedTab?: ProjectHubTab | undefined;
+  readonly navigationKey: string;
+  readonly focusRequest: ProjectHubTabFocusRequest | null;
+  readonly environmentOptions: ReadonlyArray<ProjectHubEnvironmentOption>;
+  readonly onSelectEnvironment: (option: ProjectHubEnvironmentOption) => void;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const navigate = useNavigate({ from: "/project-hub/$environmentId/$projectId" });
+  const handleNewThread = useNewThreadHandler();
+  const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake, {
+    reportFailure: false,
+  });
+  const enableHub = useAtomCommand(serverEnvironment.projectHubEnable, {
+    reportFailure: false,
+  });
+  const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
+    reportFailure: false,
+  });
+  const canAcknowledgeVisit = useAtomValue(
+    serverEnvironment.projectHubAcknowledgeVisit.permissionAtom(environmentId),
+  );
+  const visitKey = `${environmentId}:${projectId}`;
+  const catchUpState = useSyncExternalStore(
+    (listener) => subscribeProjectHubCatchUp(visitKey, listener),
+    () => getProjectHubCatchUpState(visitKey),
+    () => getProjectHubCatchUpState(visitKey),
+  );
+  const catchUpBrief = catchUpState.brief;
+  const acknowledgedVisitKeyRef = useRef<string | null>(null);
+
+  const resolvedTab: ProjectHubTab = requestedTab ?? "threads";
+  const tabNavigationKey = `${requestedTab ?? ""}:${navigationKey}`;
+  const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string>(tabNavigationKey);
+  const nextFocusSeq = focusRequest?.seq ?? 0;
+  const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
+  const [activeTab, setActiveTab] = useState<ProjectHubTab>(resolvedTab);
+  const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
+    WORKSPACE_MIN_WIDTH + COORDINATOR_MIN_WIDTH,
+  );
+  const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
+    requestedTab ? "workspace" : "coordinator",
+  );
+  const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
+  if (syncedTabNavigationKey !== tabNavigationKey) {
+    setSyncedTabNavigationKey(tabNavigationKey);
+    setActiveTab(resolvedTab);
+    setInspectedThreadId(null);
+    if (requestedTab !== undefined) {
+      setMobilePane("workspace");
+    }
+  }
+  if (syncedFocusSeq !== nextFocusSeq) {
+    setSyncedFocusSeq(nextFocusSeq);
+    if (focusRequest !== null) {
+      setActiveTab(focusRequest.tab);
+      setInspectedThreadId(null);
+      setMobilePane("workspace");
+    }
+  }
+  const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
+  const [waking, setWaking] = useState(false);
+  const [creatingCoordinator, setCreatingCoordinator] = useState(false);
+
+  const [autoFocusedBriefAt, setAutoFocusedBriefAt] = useState<string | null>(
+    () => catchUpState.autoFocusedGeneratedAt,
+  );
+  if (catchUpBrief !== null && autoFocusedBriefAt !== catchUpBrief.generatedAt) {
+    setAutoFocusedBriefAt(catchUpBrief.generatedAt);
+    if (requestedTab === undefined) {
+      setActiveTab("overview");
+      setInspectedThreadId(null);
+      setMobilePane("workspace");
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges Project Hub visit once per project session into shared client store so Strict Mode / tab changes never drop the brief
+  useEffect(() => {
+    if (!canAcknowledgeVisit || snapshot.config?.enabled !== true) return;
+    if (acknowledgedVisitKeyRef.current === visitKey) return;
+    acknowledgedVisitKeyRef.current = visitKey;
+    void acknowledgeProjectHubVisit(visitKey, async () => {
+      const result = await acknowledgeVisit({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag !== "Success") {
+        if (acknowledgedVisitKeyRef.current === visitKey) {
+          acknowledgedVisitKeyRef.current = null;
+        }
+        return { ok: false };
+      }
+      return { ok: true, brief: result.value.brief };
+    });
+  }, [
+    acknowledgeVisit,
+    canAcknowledgeVisit,
+    environmentId,
+    projectId,
+    snapshot.config?.enabled,
+    visitKey,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- marks the Catch-Up Brief as auto-focused in the shared client store so remounts do not hijack tab navigation
+  useEffect(() => {
+    if (catchUpBrief === null) return;
+    if (catchUpState.autoFocusedGeneratedAt === catchUpBrief.generatedAt) return;
+    markProjectHubCatchUpBriefAutoFocused(visitKey, catchUpBrief.generatedAt);
+  }, [catchUpBrief, catchUpState.autoFocusedGeneratedAt, visitKey]);
+
+  const handleDismissCatchUpBrief = () => {
+    void dismissProjectHubCatchUpBrief(
+      visitKey,
+      canAcknowledgeVisit
+        ? async () => {
+            const result = await acknowledgeVisit({
+              environmentId,
+              input: { projectId, dismissBrief: true },
+            });
+            return { ok: result._tag === "Success" };
+          }
+        : undefined,
+    );
+  };
+
+  const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
+  const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
+  const activeWorkerThreadCount = projectThreads.filter((thread) => {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
+    if (coordinatorThreadId !== null && thread.id === coordinatorThreadId) return false;
+    if (thread.settledOverride === "settled") return false;
+    if (thread.settledOverride !== "active" && thread.settledAt !== null) return false;
+    return true;
+  }).length;
+
+  const outboxCounts = resolveProjectHubOutboxCounts(snapshot);
+  const unreadOutboxCount = outboxCounts.unread;
+  const urgentUnreadCount = outboxCounts.urgentUnread;
+  const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
+  const staleHabitCount = (snapshot.provisionalHabits ?? []).filter(
+    (habit) => habit.status === "stale",
+  ).length;
+  const pendingInboxCount = resolveInboxStatusCounts(snapshot).pending;
+  const circuitBreakerTripped = isCircuitBreakerActivelyTripped(snapshot.circuitBreaker);
+
+  const handleWake = async () => {
+    setWaking(true);
+    const result = await wakeCoordinator({
+      environmentId,
+      input: {
+        projectId,
+        reason: "Manual wake from Project Hub split view",
+      },
+    });
+    setWaking(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Coordinator wake queued`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to wake coordinator`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleCreateCoordinator = async () => {
+    setCreatingCoordinator(true);
+    const result = await enableHub({
+      environmentId,
+      input: {
+        projectId,
+        createCoordinatorThread: true,
+      },
+    });
+    setCreatingCoordinator(false);
+    if (result._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to create coordinator thread`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const selectTab = (nextTab: ProjectHubTab) => {
+    setActiveTab(nextTab);
+    void navigate({
+      search: (previous) => ({ ...previous, tab: nextTab }),
+      replace: true,
+    });
+  };
+
+  const handleOpenArtifact = (artifactId: string) => {
+    setInspectedThreadId(null);
+    setRequestedArtifactId(artifactId);
+    selectTab("artifacts");
+    setMobilePane("workspace");
+  };
+
+  const allowedProjectThreadIds = collectAllowedProjectThreadIds(snapshot, projectThreads, {
+    environmentId,
+    projectId,
+  });
+
+  const handleSelectThread = (threadId: ThreadId) => {
+    if (!allowedProjectThreadIds.has(threadId)) return;
+    setInspectedThreadId(threadId);
+    setMobilePane("workspace");
+  };
+
+  const handleCreateProjectThread = () => {
+    void handleNewThread(scopeProjectRef(environmentId, projectId));
+  };
+
+  return (
+    <div
+      ref={observeSplitRow}
+      className={cn("flex min-h-0 min-w-0 flex-1", splitFits ? "flex-row" : "flex-col")}
+    >
+      <div
+        className={cn(
+          "shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5",
+          splitFits ? "hidden" : "flex",
+        )}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {project ? (
+            <ProjectHubIdentityPopover
+              project={project}
+              projectName={projectName}
+              fallbackProjects={fallbackProjects}
+              projectSettingsKey={projectSettingsKey ?? null}
+            />
+          ) : (
+            <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-foreground">
+              <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{projectName}</span>
+            </span>
+          )}
+          <ProjectHubEnvironmentSwitcher
+            currentEnvironmentId={environmentId}
+            currentProjectId={projectId}
+            options={environmentOptions}
+            onSelect={onSelectEnvironment}
+          />
+        </div>
+        <ToggleGroup
+          value={[mobilePane]}
+          onValueChange={(next) => {
+            const picked = next[0];
+            if (picked === "coordinator" || picked === "workspace") {
+              setMobilePane(picked);
+            }
+          }}
+          aria-label={gt`Project Hub pane`}
+        >
+          <Toggle value="coordinator">
+            <T>Coordinator</T>
+          </Toggle>
+          <Toggle value="workspace">
+            <T>Workspace</T>
+          </Toggle>
+        </ToggleGroup>
+      </div>
+
+      <section
+        aria-label={gt`Project Coordinator`}
+        className={cn(
+          "min-h-0 min-w-0 flex-1 flex-col bg-background",
+          splitFits || mobilePane === "coordinator" ? "flex" : "hidden",
+        )}
+      >
+        <WorkspacePageHeader electron={isElectron} className="border-b">
+          <WorkspaceBreadcrumb ariaLabel={gt`Project Hub breadcrumb`} className="flex-1">
+            <WorkspaceBreadcrumbItem>
+              {project ? (
+                <ProjectHubIdentityPopover
+                  project={project}
+                  projectName={projectName}
+                  fallbackProjects={fallbackProjects}
+                  projectSettingsKey={projectSettingsKey ?? null}
+                  projectSettingsCheckoutKey={projectSettingsCheckoutKey ?? null}
+                />
+              ) : (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <OrbitIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
+                </span>
+              )}
+            </WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbSeparator />
+            <WorkspaceBreadcrumbItem current>
+              <h1 className="flex items-center gap-1.5 truncate">
+                <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <WorkspaceBreadcrumbText>
+                  <T>Coordinator</T>
+                </WorkspaceBreadcrumbText>
+              </h1>
+            </WorkspaceBreadcrumbItem>
+          </WorkspaceBreadcrumb>
+
+          <div className={splitFits ? "contents" : "hidden"}>
+            <ProjectHubEnvironmentSwitcher
+              currentEnvironmentId={environmentId}
+              currentProjectId={projectId}
+              options={environmentOptions}
+              onSelect={onSelectEnvironment}
+            />
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              disabled={waking}
+              onClick={() => void handleWake()}
+              aria-label={gt`Wake Coordinator`}
+              title={gt`Wake Coordinator`}
+            >
+              <ZapIcon className="size-3.5" />
+            </Button>
+            {coordinatorThreadId ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={gt`Open Coordinator Thread`}
+                title={gt`Open Coordinator Thread`}
+                render={
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={{ environmentId, threadId: coordinatorThreadId }}
+                  />
+                }
+              >
+                <Maximize2Icon className="size-3.5" />
+              </Button>
+            ) : null}
+          </div>
+        </WorkspacePageHeader>
+
+        {coordinatorThreadId ? (
+          <>
+            <CoordinatorOutboxQuestions
+              environmentId={environmentId}
+              outbox={snapshot.outbox}
+              supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+            />
+            <ProjectHubEmbeddedThread
+              key={`${environmentId}:${coordinatorThreadId}`}
+              environmentId={environmentId}
+              threadId={coordinatorThreadId}
+            />
+          </>
+        ) : (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <BotIcon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>No coordinator thread yet</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>
+                    Create a dedicated Coordinator thread to plan tasks, manage shared memory, and
+                    receive automatic worker updates.
+                  </T>
+                </EmptyDescription>
+              </EmptyHeader>
+              <Button
+                size="sm"
+                disabled={creatingCoordinator}
+                onClick={() => void handleCreateCoordinator()}
+              >
+                <BotIcon />
+                {creatingCoordinator ? (
+                  <T>Creating Coordinator...</T>
+                ) : (
+                  <T>Create Coordinator Thread</T>
+                )}
+              </Button>
+            </Empty>
+          </div>
+        )}
+      </section>
+
+      <ResizablePane
+        as="aside"
+        aria-label={gt`Project Workspace`}
+        resizable={splitFits}
+        storageKey="t3code.projectHub.workspaceWidth"
+        edge="left"
+        defaultWidth={WORKSPACE_MAX_WIDTH}
+        defaultWidthFraction={0.5}
+        minWidth={WORKSPACE_MIN_WIDTH}
+        maxWidth={WORKSPACE_MAX_WIDTH}
+        contentMinWidth={COORDINATOR_MIN_WIDTH}
+        resizeLabel={gt`Resize Project Workspace`}
+        className={cn(
+          "flex-col bg-background",
+          splitFits ? "flex border-s" : mobilePane === "workspace" ? "flex" : "hidden",
+        )}
+      >
+        {inspectedThreadId !== null ? (
+          <>
+            <InspectedWorkerHeader
+              environmentId={environmentId}
+              threadId={inspectedThreadId}
+              onClose={() => setInspectedThreadId(null)}
+            />
+            <ProjectHubEmbeddedThread
+              key={`${environmentId}:${inspectedThreadId}`}
+              environmentId={environmentId}
+              threadId={inspectedThreadId}
+            />
+          </>
+        ) : (
+          <>
+            <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b px-3">
+              <div className="min-w-0 flex-1 overflow-x-auto">
+                <ToggleGroup
+                  value={[activeTab]}
+                  onValueChange={(next) => {
+                    const picked = next[0];
+                    if (picked !== undefined) selectTab(picked as ProjectHubTab);
+                  }}
+                  aria-label={gt`Project Hub sections`}
+                >
+                  {PROJECT_HUB_TABS.map((tab) => (
+                    <Toggle key={tab.value} value={tab.value}>
+                      {resolveMessage(tab.label)}
+                      {tab.value === "threads" && activeWorkerThreadCount > 0 ? (
+                        <Badge variant="info" size="sm">
+                          {activeWorkerThreadCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "board" && readyTaskCount > 0 ? (
+                        <Badge variant="info" size="sm">
+                          {readyTaskCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "memory" && staleHabitCount > 0 ? (
+                        <Badge variant="warning" size="sm">
+                          {staleHabitCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "automation" && circuitBreakerTripped ? (
+                        <Badge variant="destructive" size="sm">
+                          !
+                        </Badge>
+                      ) : tab.value === "automation" && pendingInboxCount > 0 ? (
+                        <Badge variant="warning" size="sm">
+                          {pendingInboxCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "overview" && unreadOutboxCount > 0 ? (
+                        <Badge
+                          variant={urgentUnreadCount > 0 ? "destructive" : "warning"}
+                          size="sm"
+                        >
+                          {unreadOutboxCount}
+                        </Badge>
+                      ) : tab.value === "overview" && catchUpBrief !== null ? (
+                        <Badge variant="info" size="sm">
+                          <T>Brief</T>
+                        </Badge>
+                      ) : null}
+                    </Toggle>
+                  ))}
+                </ToggleGroup>
+              </div>
+
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                onClick={handleCreateProjectThread}
+                aria-label={gt`New thread in ${{ project: projectName }}`}
+                title={gt`New thread in ${{ project: projectName }}`}
+              >
+                <PlusIcon className="size-4" />
+              </Button>
+            </div>
+
+            {activeTab === "threads" ? (
+              <ProjectHubThreadsTab
+                environmentId={environmentId}
+                projectId={projectId}
+                snapshot={snapshot}
+                onSelectThread={handleSelectThread}
+                onOpenArtifact={handleOpenArtifact}
+                onSwitchToOverview={() => selectTab("overview")}
+              />
+            ) : activeTab === "board" ? (
+              <ProjectHubBoardTab
+                environmentId={environmentId}
+                projectId={projectId}
+                workspaceRoot={workspaceRoot}
+                snapshot={snapshot}
+              />
+            ) : activeTab === "memory" ? (
+              <ProjectHubMemoryTab
+                environmentId={environmentId}
+                projectId={projectId}
+                snapshot={snapshot}
+              />
+            ) : activeTab === "artifacts" ? (
+              <ProjectHubArtifactsTab
+                key={requestedArtifactId ?? "artifacts"}
+                environmentId={environmentId}
+                projectId={projectId}
+                workspaceRoot={workspaceRoot}
+                snapshot={snapshot}
+                requestedArtifactId={requestedArtifactId}
+                onOpenThread={handleSelectThread}
+              />
+            ) : activeTab === "automation" ? (
+              <ProjectHubAutomationTab
+                environmentId={environmentId}
+                projectId={projectId}
+                workspaceRoot={workspaceRoot}
+                snapshot={snapshot}
+              />
+            ) : (
+              <ProjectHubOverviewTab
+                environmentId={environmentId}
+                projectId={projectId}
+                workspaceRoot={workspaceRoot}
+                snapshot={snapshot}
+                catchUpBrief={catchUpBrief}
+                onDismissCatchUpBrief={handleDismissCatchUpBrief}
+              />
+            )}
+          </>
+        )}
+      </ResizablePane>
+    </div>
+  );
+}
+
+export function ProjectHubPage() {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const params = useParams({ from: "/_chat/project-hub/$environmentId/$projectId" });
+  const search = useSearch({ from: "/_chat/project-hub/$environmentId/$projectId" });
+  const navigationKey = useLocation({
+    select: (location) => location.state.__TSR_key ?? location.state.key ?? "",
+  });
+  const focusRequest = useAtomValue(projectHubTabFocusRequestAtom);
+  const environmentId = EnvironmentId.make(params.environmentId);
+  const projectId = ProjectId.make(params.projectId);
+  const matchingFocusRequest =
+    focusRequest !== null &&
+    focusRequest.environmentId === environmentId &&
+    focusRequest.projectId === projectId
+      ? focusRequest
+      : null;
+  const project = useProject({ environmentId, projectId });
+  const allProjects = useProjects();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const projectName = project?.title ?? projectId;
+  const serverConfigs = useServerConfigs();
+  const serverConfig = serverConfigs.get(environmentId);
+  const serverConfigUnsupported =
+    serverConfig !== undefined && serverConfig.environment?.capabilities?.projectHub !== true;
+  const projectGroups = useSidebarProjectGroups();
+  const environments = useEnvironmentIdentities();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const projectHubEnvironmentIds = connectedEnvironmentIds.filter(
+    (candidateId) => serverConfigs.get(candidateId)?.environment?.capabilities?.projectHub === true,
+  );
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
+  );
+
+  const live = useEnvironmentQuery(
+    serverConfigUnsupported
+      ? null
+      : serverEnvironment.projectHubLive({
+          environmentId,
+          input: { projectId },
+        }),
+  );
+
+  const projectHubUnsupported = serverConfigUnsupported || live.data?.status === "unsupported";
+  const snapshot = live.data?.status === "supported" ? live.data.snapshot : null;
+  const isEnabled = snapshot?.config !== null && snapshot?.config.enabled === true;
+
+  const currentGroup =
+    projectGroups.find(
+      (group) =>
+        (group.environmentId === environmentId && group.id === projectId) ||
+        group.memberProjectRefs.some(
+          (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
+        ),
+    ) ?? null;
+  const projectFallbackIcons =
+    currentGroup && project ? groupIconFallbacks(currentGroup.memberProjects, project) : undefined;
+  const currentGroupMember =
+    currentGroup?.memberProjects.find(
+      (member) => member.environmentId === environmentId && member.id === projectId,
+    ) ?? null;
+  const projectSettingsCheckoutKey = currentGroupMember?.physicalProjectKey ?? null;
+  const projectSettingsKey =
+    currentGroup !== null
+      ? getSidebarProjectSettingsKey(
+          currentGroup,
+          projectGroupingSettings,
+          allProjects,
+          scopeProjectRef(environmentId, projectId),
+        )
+      : null;
+  const environmentLabelById = new Map(
+    environments.map((environment) => [environment.environmentId, environment.label] as const),
+  );
+  const environmentOptions = resolveProjectHubEnvironmentOptions({
+    group: currentGroup,
+    currentEnvironmentId: environmentId,
+    currentProjectId: projectId,
+    hasProjectHubCapability: (candidateId) =>
+      serverConfigs.get(candidateId)?.environment?.capabilities?.projectHub === true,
+    hasEnabledProjectHub: (ref) => {
+      if (ref.environmentId === environmentId && ref.projectId === projectId && snapshot !== null) {
+        return isEnabled;
+      }
+      return (
+        projectHubSummaries.get(projectHubSummaryKey(ref.environmentId, ref.projectId))?.enabled ===
+        true
+      );
+    },
+    resolveEnvironmentLabel: (candidateId) => environmentLabelById.get(candidateId) ?? null,
+  });
+
+  const handleSelectEnvironment = (option: ProjectHubEnvironmentOption) => {
+    void navigate({
+      to: "/project-hub/$environmentId/$projectId",
+      params: {
+        environmentId: option.environmentId,
+        projectId: option.projectId,
+      },
+      ...(search.tab !== undefined ? { search: { tab: search.tab } } : {}),
+    });
+  };
+
+  if (isEnabled && snapshot) {
+    return (
+      <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+        <ProjectHubSplitWorkspace
+          key={`${environmentId}:${projectId}`}
+          environmentId={environmentId}
+          projectId={projectId}
+          project={project}
+          fallbackProjects={projectFallbackIcons}
+          projectSettingsKey={projectSettingsKey}
+          projectSettingsCheckoutKey={projectSettingsCheckoutKey}
+          projectName={projectName}
+          workspaceRoot={project?.workspaceRoot}
+          snapshot={snapshot}
+          requestedTab={search.tab}
+          navigationKey={navigationKey}
+          focusRequest={matchingFocusRequest}
+          environmentOptions={environmentOptions}
+          onSelectEnvironment={handleSelectEnvironment}
+        />
+      </SidebarInset>
+    );
+  }
+
+  return (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <WorkspacePageHeader electron={isElectron} className="border-b">
+          <WorkspaceBreadcrumb ariaLabel={gt`Project Hub breadcrumb`} className="flex-1">
+            <WorkspaceBreadcrumbItem>
+              {project ? (
+                <ProjectHubIdentityPopover
+                  key={`${environmentId}:${projectId}`}
+                  project={project}
+                  projectName={projectName}
+                  fallbackProjects={projectFallbackIcons}
+                  projectSettingsKey={projectSettingsKey}
+                  projectSettingsCheckoutKey={projectSettingsCheckoutKey}
+                />
+              ) : (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <OrbitIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
+                </span>
+              )}
+            </WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbSeparator />
+            <WorkspaceBreadcrumbItem current>
+              <h1 className="flex items-center gap-1.5 truncate">
+                <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <WorkspaceBreadcrumbText>
+                  <T>Project Hub</T>
+                </WorkspaceBreadcrumbText>
+              </h1>
+            </WorkspaceBreadcrumbItem>
+          </WorkspaceBreadcrumb>
+          <ProjectHubEnvironmentSwitcher
+            currentEnvironmentId={environmentId}
+            currentProjectId={projectId}
+            options={environmentOptions}
+            onSelect={handleSelectEnvironment}
+          />
+        </WorkspacePageHeader>
+
+        {projectHubUnsupported ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <OrbitIcon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>Project Hub is not available on this environment</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>
+                    This server does not advertise Project Hub support. Upgrade it to a build with
+                    Project Hub enabled to use this workspace.
+                  </T>
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : live.error ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <OrbitIcon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>Could not load Project Hub</T>
+                </EmptyTitle>
+                <EmptyDescription>{live.error}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : !snapshot ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
+            <Spinner size="sm" />
+            <span>
+              <T>Loading Project Hub...</T>
+            </span>
+          </div>
+        ) : (
+          <ProjectHubOnboarding
+            environmentId={environmentId}
+            projectId={projectId}
+            project={project}
+            fallbackProjects={projectFallbackIcons}
+            projectName={projectName}
+            initialGoal={snapshot.config?.goal ?? ""}
+            hasExistingHub={snapshot.config !== null}
+            handoffTombstone={snapshot.config?.handoffTombstone ?? null}
+          />
+        )}
+      </div>
+    </SidebarInset>
+  );
+}

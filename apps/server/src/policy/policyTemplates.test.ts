@@ -57,4 +57,7 @@ it("keeps carriage returns in the macOS profile's provider environment strings",
   );
   assert(profile._tag === "Valid");
   assert.include(profile.profile, "<string>first&#13;\nsecond&#13;third\n&lt;&amp;&gt;</string>");
+  assert.include(profile.profile, "<string>com.bglick13.projecthub</string>");
+  assert.include(profile.profile, "<string>com.bglick13.projecthub.policy</string>");
+  assert.notInclude(profile.profile, "com.t3tools.t3code");
 });

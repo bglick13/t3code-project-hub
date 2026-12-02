@@ -12,10 +12,11 @@ import * as Hash from "effect/Hash";
 import pkg from "./package.json" with { type: "json" };
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
-import { loadRepoEnv } from "../../scripts/lib/public-config";
+import { loadRepoEnv, resolveBuildHostedAppUrl } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { tailwindPlugins } from "./vite/tailwind";
@@ -47,19 +48,9 @@ const configuredDesktopUpdateRepository =
   process.env.T3CODE_DESKTOP_UPDATE_REPOSITORY?.trim() ||
   process.env.GITHUB_REPOSITORY?.trim() ||
   "";
-const configuredHostedAppUrl = (() => {
-  const explicitHostedAppUrl = process.env.VITE_HOSTED_APP_URL?.trim();
-  if (explicitHostedAppUrl) {
-    return explicitHostedAppUrl;
-  }
-  if (process.env.VERCEL_ENV === "production" && process.env.VERCEL_PROJECT_PRODUCTION_URL) {
-    return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
-  }
-  if (process.env.VERCEL_URL) {
-    return `https://${process.env.VERCEL_URL}`;
-  }
-  return undefined;
-})();
+const configuredDesktopUrlScheme =
+  process.env.T3CODE_DESKTOP_URL_SCHEME?.trim().toLowerCase() || "";
+const configuredHostedAppUrl = resolveBuildHostedAppUrl(repoEnv, { includeVercel: true });
 const sourcemapEnv = process.env.T3CODE_WEB_SOURCEMAP?.trim().toLowerCase();
 
 // `vp run dev --share --built` rebuilds on every change. The license manifest
@@ -221,6 +212,23 @@ function devCompressionPlugin(): Plugin {
   };
 }
 
+// The server, desktop protocol and vercel.ts set the same headers for built bundles.
+function artifactFrameHeadersPlugin(): Plugin {
+  const middleware: Connect.NextHandleFunction = (req, res, next) => {
+    if (req.url?.split(/[?#]/, 1)[0] === ARTIFACT_FRAME_PATH) {
+      for (const [name, value] of Object.entries(ARTIFACT_FRAME_HEADERS)) {
+        res.setHeader(name, value);
+      }
+    }
+    next();
+  };
+  return {
+    name: "t3code:artifact-frame-headers",
+    configureServer: (server) => void server.middlewares.use(middleware),
+    configurePreviewServer: (server) => void server.middlewares.use(middleware),
+  };
+}
+
 // A static import cycle between chunks can run a chunk before the values it imports exist,
 // which blanks the app at boot. Fail the build instead of shipping it.
 function chunkCycleGuardPlugin(): Plugin {
@@ -310,6 +318,7 @@ export default defineConfig(({ command, mode }) => {
     plugins: [
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
+      artifactFrameHeadersPlugin(),
       chunkCycleGuardPlugin(),
       builtDev
         ? undefined
@@ -360,10 +369,12 @@ export default defineConfig(({ command, mode }) => {
       ),
       "import.meta.env.VITE_RELAY_OTLP_TRACES_TOKEN": JSON.stringify(configuredRelayTracingToken),
       "import.meta.env.VITE_HOSTED_APP_URL": JSON.stringify(configuredHostedAppUrl ?? ""),
+      __T3CODE_BUILD_HOSTED_APP_URL__: JSON.stringify(configuredHostedAppUrl ?? ""),
       "import.meta.env.VITE_HOSTED_APP_CHANNEL": JSON.stringify(configuredHostedAppChannel),
       "import.meta.env.T3CODE_DESKTOP_UPDATE_REPOSITORY": JSON.stringify(
         configuredDesktopUpdateRepository,
       ),
+      "import.meta.env.T3CODE_DESKTOP_URL_SCHEME": JSON.stringify(configuredDesktopUrlScheme),
       "import.meta.env.VITE_RELEASE_CHANNEL": JSON.stringify(configuredReleaseChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
     },

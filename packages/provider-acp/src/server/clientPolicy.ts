@@ -306,9 +306,15 @@ function isAcpMutationKind(toolKind: string): boolean {
   return toolKind === "edit" || toolKind === "delete" || toolKind === "move";
 }
 
+export interface AcpPermissionContext {
+  /** When set, the session's T3 MCP credential is scoped to only these exact tool names. */
+  readonly mcpAllowedTools?: ReadonlySet<string> | undefined;
+}
+
 export function acpPermissionDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
+  _context?: AcpPermissionContext,
 ): AcpPermissionDisposition {
   return acpOperationDisposition(runtimePolicy, {
     kind: request.toolCall.kind,
@@ -320,6 +326,7 @@ export function acpMcpToolApprovalElicitationDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.CreateElicitationRequest,
   nativeRequestId?: string,
+  context?: AcpPermissionContext,
 ): "ask" | "allow" | undefined {
   if (
     request.mode !== "form" ||
@@ -327,6 +334,30 @@ export function acpMcpToolApprovalElicitationDisposition(
       nativeRequestId?.startsWith("mcp_tool_call_approval_") !== true)
   ) {
     return undefined;
+  }
+  const meta = unknownRecord(request._meta);
+  const serverName =
+    typeof meta?.server_name === "string"
+      ? meta.server_name
+      : typeof meta?.serverName === "string"
+        ? meta.serverName
+        : undefined;
+  const toolName =
+    typeof meta?.tool_name === "string"
+      ? meta.tool_name
+      : typeof meta?.toolName === "string"
+        ? meta.toolName
+        : typeof meta?.tool === "string"
+          ? meta.tool
+          : undefined;
+  if (
+    context?.mcpAllowedTools !== undefined &&
+    context.mcpAllowedTools.size > 0 &&
+    serverName === "t3-code" &&
+    toolName !== undefined &&
+    context.mcpAllowedTools.has(toolName)
+  ) {
+    return "allow";
   }
   // T3's authenticated MCP endpoint enforces scope; only explicit approval mode needs a user prompt.
   return acpPolicyRequiresApproval(runtimePolicy) ? "ask" : "allow";

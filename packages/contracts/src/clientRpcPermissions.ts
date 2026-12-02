@@ -15,6 +15,12 @@ import {
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
+import {
+  isProjectHubMaintainerReviewOutboxMessageId,
+  PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+  PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
+  ProjectHubOutboxAnswerInput,
+} from "./projectHub.ts";
 import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
@@ -80,6 +86,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
 
   // Starts an agent session on this environment that can read its logs and database.
   [WS_METHODS.serverPrepareTriage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverRecordClientAnalytics]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksUpsert]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksSetEnabled]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,
@@ -109,12 +116,53 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubEnable]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubDisable]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubUpdateConfig]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubAcknowledgeVisit]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubWake]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubResetCircuitBreaker]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubRotateCoordinator]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubMemoryWrite]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubMemoryRevert]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubHabitPromote]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubHabitKeep]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubHabitDismiss]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubHabitRestore]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubHabitPruneStale]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactPublish]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactPin]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactArchive]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactCreateComment]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactReplyComment]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactResolveComment]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardCreateChannel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardPost]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardCreateTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardUpdateTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardCompleteTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardFailTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardReleaseLease]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardGroomPreview]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubBoardGroomApply]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubTimerCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubTimerCancel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubTimerResume]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubTimerUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubOutboxMarkRead]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubOutboxDismiss]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubOutboxAnswer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubDreamTrigger]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubDreamRevert]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubUpdateDevOpsPolicy]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubScheduleUpstreamWatchdog]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
+const decodeProjectHubOutboxAnswer = Schema.decodeUnknownSync(ProjectHubOutboxAnswerInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -132,6 +180,17 @@ export function clientRpcRequiredScopes(
       (payload.action === "create_pr" || payload.action === "commit_push_pr")
     )
       return [AuthSourceControlWriteScope, AuthOrchestrationReadScope];
+  }
+  // Maintainer-review Outbox cards gate sensitive fork release changes, so scoped operators cannot answer them.
+  if (method === WS_METHODS.projectHubOutboxAnswer && input !== undefined) {
+    const payload = decodeProjectHubOutboxAnswer(input);
+    if (
+      isProjectHubMaintainerReviewOutboxMessageId(payload.messageId) ||
+      payload.optionId === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
+      payload.optionId === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID
+    ) {
+      return [AuthOrchestrationOperateScope, AuthEnvironmentMaintainScope, AuthAccessWriteScope];
+    }
   }
   // Handing out access takes holding it: the caller gets back a credential it can spend itself.
   if (method === WS_METHODS.peerLinksPairLink && input !== undefined) {

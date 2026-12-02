@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   type ManagedPolicyDocument,
+  ProjectId,
   type ProjectTrackedFolder,
   TaskFolderError,
   ThreadId,
@@ -368,6 +369,84 @@ it.live.each([{ projectIsRepository: true }, { projectIsRepository: false }])(
         }
       }),
     ),
+);
+
+it.live(
+  "uses the requested projectId's tracked folders and start-from-origin setting when siblings share a workspace",
+  () => {
+    const siblingProjectId = ProjectId.make("project:task-folders-sibling");
+    const state: TaskFoldersTestState = {
+      workspaceRoot: "/unset",
+      trackedFolders: [],
+      extraProjects: [],
+      settings: {
+        newWorktreesStartFromOrigin: false,
+        projectSettingsOverrides: {
+          [projectId]: { newWorktreesStartFromOrigin: false },
+          [siblingProjectId]: { newWorktreesStartFromOrigin: true },
+        },
+      },
+      thread: null,
+    };
+    return Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const shop = yield* repository("shop");
+      const api = yield* repository("api");
+      const web = yield* repository("web");
+
+      // Advance origin/main ahead of local main on `web` (sibling's tracked repository)
+      // so sibling's `newWorktreesStartFromOrigin: true` override is observable.
+      const bareOrigin = path.join(tmp, "web-origin.git");
+      yield* run(tmp, "init", "--bare", bareOrigin);
+      yield* run(web, "remote", "add", "origin", bareOrigin);
+      yield* run(web, "push", "-u", "origin", "main");
+      const localHead = yield* run(web, "rev-parse", "HEAD");
+      const upstreamClone = path.join(tmp, "web-upstream");
+      yield* run(tmp, "clone", bareOrigin, upstreamClone);
+      yield* run(upstreamClone, "config", "user.email", "task-folders@example.test");
+      yield* run(upstreamClone, "config", "user.name", "Task folders");
+      yield* fileSystem.writeFileString(path.join(upstreamClone, "UPSTREAM.md"), "from origin\n");
+      yield* run(upstreamClone, "add", ".");
+      yield* run(upstreamClone, "commit", "-m", "upstream commit");
+      yield* run(upstreamClone, "push", "origin", "main");
+      const originHead = yield* run(upstreamClone, "rev-parse", "HEAD");
+      assert.notEqual(originHead, localHead);
+
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      state.extraProjects = [
+        {
+          projectId: siblingProjectId,
+          workspaceRoot: shop,
+          trackedFolders: tracked(web),
+        },
+      ];
+
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const created = yield* taskFolders.createForProjectFolder(
+        {
+          cwd: shop,
+          projectId: siblingProjectId,
+          refName: "main",
+          newRefName: "feature-sibling",
+          path: null,
+        },
+        { projectCommands: "permitted" },
+      );
+
+      assert.isNotNull(created);
+      const taskFolder = yield* taskFolders.find(created!.worktree.path);
+      assert.equal(taskFolder?.projectId, siblingProjectId);
+      assert.deepEqual(
+        taskFolder?.repositories.map((entry) => entry.repositoryPath),
+        [web],
+      );
+      assert.equal(
+        yield* run(taskFolder!.repositories[0]!.worktreePath, "rev-parse", "HEAD"),
+        originHead,
+      );
+    }).pipe(Effect.provide(layerFor(state)), Effect.scoped);
+  },
 );
 
 it.live("puts a clone the project ignores inside the project's worktree", () =>

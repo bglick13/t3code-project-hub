@@ -2617,6 +2617,15 @@
     ["host"],
     " para conectarte."
   ],
+  "51b6ed8c42cbe5c2": [
+    ["host"],
+    " se ejecuta con un estado copiado; el trabajo automático está en pausa"
+  ],
+  "9596608e079bb742": [
+    "Su base de datos procede de otro servidor, así que no reanuda nada de lo heredado. Si este es el servidor real, reinícialo con ",
+    ["variable"],
+    " para adoptar el estado."
+  ],
   "061db4286660c980": "Este dispositivo no tiene conexión",
   "7ada273df5553bca": "Este dispositivo aún está cargando su inicio de sesión de T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " está esperando a que alguien apruebe este dispositivo"],
@@ -2792,6 +2801,15 @@
   ],
   "dbd54874f8c4c135": "El orden de rutas debe incluir cada ruta guardada una vez.",
   "29c315e16c5b92cc": "No se puede cambiar el nombre de los entornos de T3 Connect aquí.",
+  "a9d67cad0625fc6a": [
+    "Este servidor instala versiones de ",
+    ["repository"],
+    "; ",
+    ["version"],
+    " proviene de ",
+    ["source"],
+    "."
+  ],
   "35ae3cbd471897be": ["El perfil de conexión ", ["connectionId"], " no es una conexión bearer."],
   "da5aa1c1c5cb3638": ["El perfil de conexión ", ["connectionId"], " no es una conexión SSH."],
   "05d5d32d5a866e9e": "Tailscale HTTPS",
@@ -2875,6 +2893,7 @@
   "4b158536bcdefb51": "El relay rechazó el token de sesión en la nube.",
   "cf2d0f7908e7e145": "El relay rechazó la prueba DPoP.",
   "c0f95819f7b40c4a": "El relay rechazó la solicitud autenticada.",
+  "5ddb6683f33b5897": "Este relay de T3 Connect no admite tu cuenta. Inicia sesión con una cuenta permitida o pide al operador del relay que añada la tuya.",
   "d97bd3895f42af39": "El relay rechazó una prueba de vinculación de entorno caducada.",
   "ef1c3cc4ca798ef0": ["El relay rechazó la prueba de vinculación del entorno (", ["reason"], ")."],
   "f1d9007e232392b0": "El relay no tiene ningún vínculo activo para este entorno. Si se dio de baja de T3 Connect, vuelve a vincularlo en esa máquina.",
@@ -2893,15 +2912,6 @@
     "."
   ],
   "0eb6b4d6d8d550e8": ["El relay no puede aprovisionar el endpoint gestionado (", ["reason"], ")."],
-  "9d908d3bc33e3492": [
-    "El relay rechazó el vínculo: esta cuenta ya tiene el máximo de ",
-    ["maxTunnels"],
-    " túneles gestionados. Desvincula un entorno o vincula una cuenta de pago de T3 Chat en los ajustes de tu cuenta de T3 Connect en la web o en el escritorio. Pro sube el límite predeterminado a ",
-    ["pro"],
-    " y Premier a ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "El relay rechazó el vínculo: esta cuenta ya tiene el máximo de ",
     ["maxTunnels"],
@@ -2971,8 +2981,6 @@
   "33a1468c910c1c59": "Se agotó el tiempo al obtener el token de sesión de T3 Connect.",
   "8d8c6560ae7c6983": "El token de sesión de T3 Connect no está disponible.",
   "5dcd1920bf4390e5": "Inicia sesión en T3 Connect antes de dar de baja un entorno.",
-  "90eecee7de5a621f": "Inicia sesión en T3 Connect antes de vincular T3 Chat.",
-  "165d0f587b040a74": "Inicia sesión en T3 Connect antes de desvincular T3 Chat.",
   "4ab74e5b04bcbbdb": "Inicia sesión en T3 Connect antes de cargar los datos del relay.",
   "f50c2c167df8c59e": "No se pudieron cargar los datos de T3 Connect.",
   "3d04fa76db44a4c8": ["Esta conexión requiere ", ["scope"], "."],
@@ -5477,6 +5485,33 @@
   "099eef32a2cf82a1": "Plantilla de imagen",
   "26916b8f5cd2d44b": "Plantilla de correo electrónico",
   "06b52c7c27f85367": "Plantilla de Slack",
+  "ad732ab834d0a1fa": [
+    "Un fork no oficial basado en el código fuente de ",
+    ["upstream"],
+    ". Sin afiliación con ",
+    ["company"],
+    "."
+  ],
+  "f66f1209ef5d9508": [
+    "Usa el relay de ",
+    ["relay"],
+    " operado por ",
+    ["company"],
+    ". ",
+    ["product"],
+    " no está afiliado a ",
+    ["shortCompany"],
+    "."
+  ],
+  "59ea3ff46d64a83e": [
+    "Usa un relay autoalojado (",
+    ["host"],
+    "). ",
+    ["product"],
+    " no está afiliado a ",
+    ["shortCompany"],
+    "."
+  ],
   "a9fc75232c0c5868": [["ms"], " ms"],
   "e52d745db2bfc09c": [["minutes"], " min ", ["seconds"], " s"],
   "69643c4709fff61e": [["hours"], " h ", ["minutes"], " min ", ["seconds"], " s"],
@@ -5783,6 +5818,7 @@
   "bbf9a49fb1803539": "Ejecución",
   "4caaafb5bd6e5556": "Legal",
   "7ab6ee084822c3f4": ["Configurar ", ["product"]],
+  "aefb57c929cb278f": "Hub del proyecto",
   "2fbd421139ce3c29": "Atrás",
   "534ca1f3a56c84db": "Abrir ajustes",
   "515074fe681f38bb": "Volver al inicio",
@@ -6591,6 +6627,45 @@
   "04c97ae61f290b83": "Los chats laterales empiezan después del primer mensaje.",
   "48b6684ebd5e0190": "Disponible cuando el worktree del hilo esté configurado.",
   "dda9fdfd76d93cca": ["En ejecución desde hace ", ["elapsed"], " s"],
+  "15281448a40f22c2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent working"],
+        "other": [["count"], " agents working"]
+      }
+    ]
+  ],
+  "05495f3ff0f3d3cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent waiting"],
+        "other": [["count"], " agents waiting"]
+      }
+    ]
+  ],
+  "91a3730c2ebbaf87": [
+    [
+      "activeCount",
+      "plural",
+      {
+        "one": [["activeCount"], " agent"],
+        "other": [["activeCount"], " agents"]
+      }
+    ],
+    " · ",
+    [
+      "waitingCount",
+      "plural",
+      {
+        "one": [["waitingCount"], " waiting"],
+        "other": [["waitingCount"], " waiting"]
+      }
+    ]
+  ],
   "222febaf80bd2401": "Desactualizado",
   "8f29268b15b0a3c9": "Con errores",
   "23690dc2752c51ab": "Terminado",
@@ -6693,6 +6768,704 @@
   "4254e3d054697333": ["Próximo restablecimiento ", ["time"]],
   "d476966d0432c477": ["Restablecimiento ", ["time"]],
   "d4111b58decfa721": "Hora de restablecimiento no disponible",
+  "d28a53358f0d9cc0": "Pregunta ya respondida",
+  "d9f00f06e5dcbf57": "Esta pregunta ya fue respondida mientras escribías. Revisa la última respuesta antes de volver a responder.",
+  "85b74cf23fa995b4": "La pregunta ya no está disponible",
+  "ca789caf5b81f9a1": "Esta pregunta fue descartada antes de que se enviara tu respuesta.",
+  "88775e85f8c5debd": "No se pudo enviar tu respuesta",
+  "1c54565da39cb92b": [["label"], ", recomendado"],
+  "2bf948e6d03d35e1": "Otro…",
+  "af577f33e98c3dc5": "Respuesta personalizada a la pregunta del Coordinator",
+  "63ecec456d435ffc": "Escribe una respuesta personalizada o pide discutir las compensaciones…",
+  "d709f5b9ca38b7d9": "Enviando…",
+  "7e0989cf449d9745": "Enviar respuesta",
+  "0756035616a26f92": "No se pudo descartar el mensaje",
+  "90a52264a85a1906": "Expandir la pregunta del Coordinator",
+  "11a23d279aa96d21": "Contraer la pregunta del Coordinator",
+  "980089927b14a1ff": "Descartar pregunta",
+  "dab4344d7a6c0f1d": ["Descartar ", ["title"]],
+  "c8912796c9f3d539": [
+    "Answered: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”. Pick an option or edit your reply to change it."
+  ],
+  "12f84ff993cc2d54": "Respondida. Elige otra opción para cambiar tu respuesta.",
+  "a9360bc756c73c16": "El Coordinator pregunta",
+  "36ebc3c4a41e0fb4": "Expandir",
+  "3955ef75f35e88cf": "Contraer",
+  "5a8b7ed8982653e0": "Descartar",
+  "43c5fbd02c6f330a": "Mostrar menos",
+  "cfd874b32f0c1855": "Leer más",
+  "2efd1eae64d5d6f2": "Activo",
+  "12e51738bbe86a12": "Archivados",
+  "bb45695c36f6f1a3": "No se pudo responder al comentario",
+  "6542f9a974f1c173": "No se pudo actualizar el estado del comentario",
+  "7ac2d326db96c0fe": "No se pudo actualizar el estado de fijación",
+  "0c69087e3deb3e05": "No se pudo archivar el artefacto",
+  "1431286b74585fbc": "No se pudo restaurar el artefacto",
+  "9a7eeafc5fb4e289": "Todos los artefactos",
+  "a375dcd0b23c850d": "Vista previa",
+  "fc5935daa9106307": "Sin formato",
+  "b3b87fb870e58948": "Desfijar",
+  "107ff5d9c23c6c12": "Fijar",
+  "38cff4f1fa314e4a": "Restaurar",
+  "3da73251e71a30f9": "Archivados",
+  "824ce6d82e91b64a": ["v", ["version"]],
+  "81b2a8c5c92c283a": [["slug"], " · ", ["when"]],
+  "46973b0ffc5e6b75": "Ver código HTML",
+  "3dc40a26e47ea7ba": ["Fuentes JSON vinculadas (", ["count"], ")"],
+  "a0a6c3a4c4dbd693": ["Abrir conjunto JSON ", ["title"]],
+  "06cd96c9cd4042a7": ["Conjuntos declarados faltantes: ", ["slugs"]],
+  "71bfb294242b8fd2": ["Comentarios en línea (", ["count"], ")"],
+  "0f3cb55985277e4a": "Ocultar resueltos",
+  "8748058a3680a782": ["Mostrar resueltos (", ["count"], ")"],
+  "228813d7c27cd33d": ["El pasaje cambió en v", ["version"]],
+  "bc634cc80569a10f": "Responder al hilo de comentarios",
+  "b1cd562b66f0d9c0": "Responder en el hilo…",
+  "9f25feb90583ab95": "Reabrir",
+  "fa70d2a49fb3a393": "Resolver",
+  "9a726dafca1759f6": "Responder",
+  "e76a8886a977ac45": "Filtrar artefactos",
+  "6e36b7f246066913": "Filtrar por título, slug o etiqueta…",
+  "715e862b55db8a9c": ["Artefactos archivados (", ["count"], ")"],
+  "ab63cbae49083f48": ["Artefactos (", ["count"], ")"],
+  "fdeb205d613d82e7": ["Abrir artefacto ", ["title"]],
+  "9e0e71048f2e77ca": "Archivado",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Los paneles HTML interactivos se ejecutan en el Artifact Studio aislado de web y escritorio. A continuación se resumen las métricas del tablero y los conjuntos JSON vinculados.",
+  "8b0927b44705ca3c": "Estado del tablero en vivo",
+  "f865d442f354396d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " total ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " completed ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " active ·",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    " ready ·",
+    " ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " blocked"
+  ],
+  "4574c2d30e2b56cb": "Aún no hay artefactos JSON vinculados.",
+  "1a2cc39f39e5dd32": "No hay comentarios en línea abiertos en este artefacto.",
+  "453894637a81520e": "Resuelto",
+  "e9cecf73d5c80d6c": "No hay artefactos archivados.",
+  "9a523a3cad5899b4": "Ningún artefacto coincide con el filtro actual.",
+  "dafa605904720123": "Tareas padre obsoletas",
+  "9db208a68b302d06": "Etiquetas duplicadas o con erratas",
+  "971e1ce7078ad135": "Tareas en espera obsoletas",
+  "49c4bac0912a7c00": "Tareas de alta prioridad obsoletas",
+  "c53afdfd9d42fa43": "Limpieza del tablero completada",
+  "0a61e1e6e9a53603": [
+    "Se aplicaron ",
+    ["applied"],
+    ", se omitieron ",
+    ["skipped"],
+    " que cambiaron simultáneamente."
+  ],
+  "27e8752c7f1e59c1": "Error al limpiar el tablero",
+  "061619055945e7ae": ["Seleccionar #", ["seq"], ": Cerrar tarea principal obsoleta"],
+  "7a411fb35c44ea20": ["Seleccionar: Combinar etiqueta ", ["from"], " en ", ["to"]],
+  "cbd42b7d189744ef": ["Seleccionar #", ["seq"], ": Cancelar tarea en espera obsoleta"],
+  "c1e879e916b5b861": [
+    "Seleccionar #",
+    ["seq"],
+    ": Bajar prioridad de P",
+    ["from"],
+    " a P",
+    ["to"]
+  ],
+  "47cce5bee7f3f8e7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["All ", ["count"], " child task (", ["seqs"], ") is completed."],
+        "other": ["All ", ["count"], " child tasks (", ["seqs"], ") are completed."]
+      }
+    ]
+  ],
+  "96f63337a480c23c": [
+    "\"",
+    ["from"],
+    "\" → \"",
+    ["to"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ],
+    ")"
+  ],
+  "ee3c41d07cb6a043": "Coincidencia aproximada",
+  "21793d5007dea987": [
+    ["seqs"],
+    ": Case or separator variant of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    ")."
+  ],
+  "1d981d7c80a17708": [
+    ["seqs"],
+    ": Possible typo of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    "). Review before applying."
+  ],
+  "ea8b1bed3403a5f8": ["Tarea en espera propuesta por Dream sin cambios durante ", ["days"], " d."],
+  "37b840993ba98dcd": [
+    "Tarea en espera sin bloqueos activos sin cambios durante ",
+    ["days"],
+    " d."
+  ],
+  "fdd0a749369e9e47": [
+    "Tarea de alta prioridad (P",
+    ["from"],
+    ") sin cambios durante ",
+    ["days"],
+    " d; bajar a prioridad normal (P",
+    ["to"],
+    ")."
+  ],
+  "4ca9a2686ea505b1": "Cerrar",
+  "56d3f4a265db57b9": "Actualizando…",
+  "ad1f12f61fb545dc": "Actualizar vista previa",
+  "9dd213c5175c8eca": "Seleccionar todo",
+  "7a06c344a44a1337": "No seleccionar nada",
+  "553b6ca4dea977db": "Aplicando…",
+  "04ec6d08b129f62b": ["Aplicar seleccionadas (", ["count"], ")"],
+  "4605bff835c35907": "Limpiar tablero",
+  "57d5ef602fdab942": "Revisa las limpiezas sugeridas antes de aplicarlas.",
+  "d449343aa5478934": "Buscando sugerencias de limpieza en el tablero…",
+  "f2aaa6687941aca6": "El tablero cambió desde que se generó esta vista previa.",
+  "5eb679d7ac5a58e3": "El tablero está limpio. No hay sugerencias por ahora.",
+  "957c5b5920ad9440": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "c46f3514848529c3": "Error al actualizar la tarea",
+  "59c140b5b6b39f0e": "No se pudo publicar el mensaje",
+  "744120d6c35abb5d": "Todas las tareas",
+  "8a2f10d94fba1dfb": ["Ronda ", ["round"]],
+  "57160f1de7b63347": ["P", ["priority"]],
+  "57bf8161bd74f0fd": ["Abrir tarea #", ["seq"], ": ", ["title"]],
+  "30b3fa2dba8f00d6": ["Filtrar por etiqueta ", ["label"]],
+  "4ee824f829e4aba5": "Abrir hilo del worker",
+  "ef327596025a8dba": "Artefacto",
+  "4cac88b897ccee17": "Marcar como integrada",
+  "958b3266afb45674": "Completar",
+  "2d89c37551be35d8": "Fallar",
+  "ba778cdf41a7d442": "Liberar",
+  "ba16225e64e4f5b9": "Cancelar",
+  "69a09946b4759f4c": "Reabrir",
+  "51aa3d4326648ccc": ["Etiquetas (", ["count"], ")"],
+  "2ad8a7f430365a5e": "Etiquetas",
+  "c408c53b5cb4efe6": "Ordenar tareas",
+  "ac22caf7954ad510": ["Limpiar tablero (", ["count"], ")"],
+  "c363d5f79223d724": ["Quitar etiqueta ", ["label"]],
+  "09e85eded010c554": "Limpiar etiquetas",
+  "edbf20fd9c940163": "Limpiar filtros",
+  "265df05a11b25324": ["Mostrando ", ["shown"], " de ", ["total"]],
+  "f3004103a09dc9e9": "Quitar resaltado",
+  "8e8ac6dcefd8f766": "No se pudo encontrar la publicación vinculada.",
+  "663d334534f2de61": "No se pudo cargar la publicación vinculada.",
+  "683c72bddf3a059a": "Cargando anteriores…",
+  "7071c8e3ab521863": "Cargar anteriores",
+  "3489c42515406776": ["Abrir tarea #", ["seq"]],
+  "e6a303e4c6bade09": "Ver hilo",
+  "c5e90bfdddf65555": "Todos",
+  "2bcbcd623e2ecd2f": ["Tareas (", ["count"], ")"],
+  "41d02d92ad22789e": ["Publicaciones (", ["count"], ")"],
+  "3d5029ce8c266ce2": "Publicaciones",
+  "4a70661e518a0ea1": "Buscar tareas y publicaciones del tablero",
+  "c7104ed79a95a24b": "Borrar búsqueda del tablero",
+  "6073d216e347df79": "Buscar #seq, tareas, label:name, workers o publicaciones…",
+  "2c2110cecf8edd3b": "Mensaje del tablero",
+  "dbbdbf1cd6ead3fb": "Escribe una nota en Markdown… Menciona a @coordinator para despertarlo.",
+  "32b9a8aee18479fd": "Publicando…",
+  "40929e8c086d5e8d": "Publicar",
+  "25d309041cc0946d": "Filtrar etiquetas",
+  "3ec5fb24a1d31358": "Borrar",
+  "1bb2a025c06fa8e5": "Terminada",
+  "ce89e5688d38d96b": "Borrar búsqueda de etiquetas",
+  "ac9919c76e32545f": "Filtrar etiquetas…",
+  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
+  "0b5da43b5a664624": "Resultado",
+  "078d3ec0a92b48ac": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " tasks"
+  ],
+  "2533b25d8c3e1b48": "Ninguna tarea coincide con tu búsqueda.",
+  "5623cb725b8fe55f": "Ninguna tarea coincide con el filtro de canal y estado actual.",
+  "88c4214c745418be": "Aún no hay tareas en este canal.",
+  "64056fb63d6cb470": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " posts"
+  ],
+  "78d2417383216df6": [
+    "Related posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "91a6bc4f9a5c11a6": [
+    "#",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " posts (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "8219b89d6edb3ace": [
+    "Recent posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Todavía no hay publicaciones relacionadas. Responde abajo para vincular una nota a esta tarea.",
+  "7472b68925f2a400": "Todavía no hay publicaciones relacionadas.",
+  "e90a2abceb41dd12": "Ninguna publicación coincide con tu búsqueda.",
+  "1eac434e2b42a6e0": "Aún no hay publicaciones aquí. Menciona a @coordinator abajo para despertar al coordinador.",
+  "86a1723448d09f92": "Aún no hay publicaciones aquí.",
+  "e3ea1fd8f93bcbb7": [
+    "Reply on #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5836e275837a6170": [
+    "Post to #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4063df9e55861d5a": "Ninguna etiqueta coincide.",
+  "af8c8867b67b1ae9": [" · ", ["count"], " sin leer"],
+  "ce623f2def715e7d": [" · ", ["count"], " listas"],
+  "4a6a2ad2283a70a8": ["Hub del proyecto", ["suffix"]],
+  "d2f3d887fb3f6315": ["Abrir Hub del proyecto para ", ["project"]],
+  "678638aa8d41036c": "No se pudo promover el hábito",
+  "9f76e67b5b187dc9": "No se pudo reconfirmar el hábito",
+  "da70a248a27a1f52": "No se pudo descartar el hábito",
+  "57b9bd48108eaba6": "No se pudo restaurar el hábito",
+  "5abe5a1db5edabd4": "No se pudieron depurar los hábitos obsoletos",
+  "20c9aea648868d36": "Dream",
+  "b1b06e8d3a4b2542": "Coordinador",
+  "ec2907065395afb4": "Trabajador",
+  "02662c444962cc78": "Todos los archivos",
+  "bf9b71e3f3bf5156": ["r", ["revision"]],
+  "ae7279f0060e8f0d": ["Actualizado ", ["when"], " · ", ["size"]],
+  "e70822715981552b": "Buscar en la memoria del proyecto",
+  "43e83f6188ff10e0": "Buscar archivos de memoria…",
+  "5b94ee79cfc2f548": "…",
+  "37f93cf8a394f529": "Buscar",
+  "67e0cbc05a227cfc": ["Abrir archivo de memoria ", ["path"]],
+  "043da2476c64ace8": "Alternar hábitos provisionales",
+  "bbbf40df0f40eb1f": [["count"], " obsoletos"],
+  "0f8bf9c96f5dc5c4": [["count"], " activos"],
+  "c1fd50e6ade0de43": [["count"], " descartados"],
+  "e3ca85732a79f787": "Depurando…",
+  "b4ffcc5b00d86555": ["Depurar obsoletos (", ["count"], ")"],
+  "7f375ae755eeaed8": "Ocultar descartados",
+  "60b27f468600ba69": ["Mostrar descartados (", ["count"], ")"],
+  "517611b50bee1502": "Promover a regla",
+  "a51e035ce74eef1f": "Conservar",
+  "a584da8881eb66de": ["Archivos de memoria (", ["count"], ")"],
+  "cf257fa56bec8aa2": ["Alternar carpeta ", ["path"]],
+  "4ef2a00698c7547a": [["size"], " · ", ["when"]],
+  "7492154dd5e4243f": "Reglas firmadas por humanos",
+  "7f07417284b86b74": "Hechos fechados",
+  "51f4446328a1c12a": "Este archivo de memoria está vacío actualmente.",
+  "7a5d825198a62c86": "Error al buscar en la memoria",
+  "6ab5c9e1716851a2": [
+    "Search matches (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bae6f907b61aba20": "Ningún archivo de memoria coincidió con esa búsqueda.",
+  "d0eb292ee23db0a8": "Hábitos provisionales",
+  "998320580584eff2": "No hay hábitos provisionales activos. Muestra los descartados para revisar o restaurar hábitos depurados.",
+  "b8cefd30c14c9aa0": "Obsoleto · modelo cambiado",
+  "a4c9877d99af398f": "Obsoleto · inactivo",
+  "77f488fe61f2c751": "En prueba",
+  "6e96ce482c3d701e": "Descartado",
+  "7835e3f247962dd6": "Aún no hay archivos de memoria.",
+  "96f7e33c47803d3d": "No hay rutas de archivo coincidentes.",
+  "00e31cdf0cba9868": "No se pudo activar el Hub del proyecto",
+  "02f25f0648bbf031": "¿Reactivar Project Hub en este entorno?",
+  "3b8215708db673f3": [
+    "Este Hub se trasladó a ",
+    ["destination"],
+    " el ",
+    ["movedAt"],
+    ". Si el Hub de ",
+    ["destination"],
+    " sigue activado, ambos coordinarán el mismo proyecto. Desactívalo allí primero."
+  ],
+  "4c97482c79330dc3": "Reactivar aquí",
+  "a32abd7c38369a3a": "Coordinador siempre activo",
+  "42e70d85a3e9707d": "Un hilo coordinador dedicado se despierta al completarse tareas, menciones y seguimientos.",
+  "14bb42bad16dcca0": "Tablero de coordinación",
+  "4b90bf5d6c3012fd": "Tareas con dependencias, asignaciones de workers y discusiones por canal con menciones a @coordinator.",
+  "d2cdbb89198f466f": "Memoria compartida",
+  "5bbc468a8e30679a": "Conocimiento en Markdown versionado (INSTRUCTIONS.md, MEMORY.md, decisiones) accesible para todos los agentes.",
+  "5fd7611a667cc7ba": "Biblioteca de artefactos",
+  "999bfdf6186bc486": "Especificaciones Markdown versionadas, salidas JSON y referencias de código compartidas entre dispositivos.",
+  "348972e2b364eca0": "Objetivo del proyecto",
+  "1ab25509af124516": "¿Cuál es el objetivo principal de este proyecto?",
+  "e18637b3082f7303": "Activando Hub del proyecto…",
+  "4d9b370df76cdaa9": "Reactivar Project Hub aquí",
+  "9a3e416177e859ca": "Activar Hub del proyecto",
+  "090ebbacd5f9d7c0": [
+    "This Project Hub moved to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c5a0c2cbdff3205": [
+    "It was handed off on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and is disabled here so only one server coordinates this project. Re-enable it here only if the Hub on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " is disabled or gone."
+  ],
+  "3ee5735a65563a3e": "Project Hub está desactivado",
+  "eda19218acfe15b0": "Las activaciones del Coordinator y los temporizadores programados están en pausa. Tus datos de Memory, Board, Artifacts y la configuración se conservan y se restaurarán cuando vuelvas a activar el Hub.",
+  "d27aa965d279f488": [
+    "Enable Project Hub for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b705b073466cdf9e": "Coordina trabajo multiagente con memoria compartida, tableros de tareas duraderos, artefactos versionados y un coordinador siempre activo.",
+  "00dd1de0ae026cab": "Objetivo del proyecto (opcional)",
+  "0a77df028822b0ed": "Silencioso",
+  "1ba90e6829bbe4ea": "Equilibrado",
+  "652d47018014fd73": "Activo",
+  "b0bd7d4c5e7b3c2b": "No se pudo actualizar el modelo del coordinador",
+  "8efe57166539dbf3": "No se pudo actualizar el objetivo",
+  "c81263597ba14c79": "No se pudo actualizar la política de atención",
+  "ffe21442a8f30f94": "No se pudo despertar al coordinador",
+  "565fbc529212c2f0": "No se pudo marcar el mensaje como leído",
+  "a39800db88f2d5c6": ["Ajustes del proyecto ", ["project"]],
+  "d5b673ff2f9db543": "En pausa para esta sesión",
+  "11789df2006817eb": "Reactivar horas de silencio",
+  "c279945e11301385": "Reactivar No molestar",
+  "0a839ec20c1432b9": "Despertando…",
+  "247e334c796ad0f3": "Despertar coordinador",
+  "41aa38fa98fc822e": "Ir al coordinador",
+  "9b11816e5c265b76": "Editar objetivo del proyecto",
+  "bf73f9838481dd33": "Describe el objetivo del proyecto para el coordinador y los workers…",
+  "3d7f0127e2fee356": "Guardando…",
+  "ab72d114d0d156a9": "Guardar",
+  "ca98653df75d7135": "En respaldo",
+  "0670253c1ecef382": "Respaldo pendiente",
+  "56370bde777b95b9": "Cambio pendiente",
+  "169a5e256b6b89b3": "Modelo del coordinador",
+  "3a9e4f74c01e29fe": "Heredar predeterminado",
+  "d5042c871aa6729a": "Activada",
+  "e42fd25c651cf773": "Desactivado",
+  "8c7f6fe597bb81ab": "Borrar",
+  "6bde037da19d512f": "Volver al principal",
+  "dc37199b4627a2ed": "Cancelar respaldo",
+  "613af07c8a76e2ec": "Horas de silencio",
+  "ad506e893a9c71fc": "No molestar activo",
+  "93efe2d31392f93f": "En pausa",
+  "2d5f7003efd61026": "Activo",
+  "17c494134f422dce": "No molestar: Sí",
+  "ba138c4fce4ffcff": "No molestar: No",
+  "96bb78f8e7b4939b": "Horas silenciosas: Activadas",
+  "6139996ae30e5ec6": "Horas silenciosas: Desactivadas",
+  "65a184efc05ae09f": "Editar horas silenciosas",
+  "23c97c6e268f9aa1": "Disminuir hora de inicio de horas silenciosas",
+  "5c492f3b4270cb7c": "Aumentar hora de inicio de horas silenciosas",
+  "6f91be85cffc588d": "Disminuir hora de fin de horas silenciosas",
+  "d6fb43bb19a398dc": "Aumentar hora de fin de horas silenciosas",
+  "8ecb08b54b32a97e": "Zona horaria de horas silenciosas",
+  "ad8313efc30d50cb": "Local del servidor",
+  "33db9717f03232b4": "Sin leer",
+  "be559a996589cce0": "Todos",
+  "5fe784fb6801ba4f": "Leído",
+  "58d2f89f470f1f63": "Descartado",
+  "0aa794c9d06bfe69": ["Leer resumen completo: ", ["title"]],
+  "a23adc330fb9a3a3": "Mostrar menos",
+  "7158a4426927cf45": "Leer más",
+  "74a387c170aefad6": "Leer resumen completo",
+  "255cc925a9439dbd": "Abrir artefacto",
+  "2a8a775041a05483": "Marcar como leído",
+  "007d4b865c68a6d9": "Desactivando…",
+  "e5178ca78da24bfa": "Desactivar Hub",
+  "eb15425249b50038": "¿Desactivar Project Hub?",
+  "ca28df216cea5dae": "Desactivar el Hub detiene las activaciones del Coordinator y los temporizadores programados. Todos los datos de Memory, Board y Artifacts permanecen intactos para que puedas volver a activar el Hub en cualquier momento.",
+  "70f5f66080d49f11": "No se pudo desactivar Project Hub",
+  "73469c20d4368464": "Modelo del coordinador",
+  "7883f9f9f912c75a": "Usa el modelo predeterminado del proyecto para las sesiones del coordinador.",
+  "8a135e63b19b5636": "Ajustes",
+  "7a6e56002545748d": "Resumen de novedades",
+  "20211c196e65e8d7": [
+    "Activity since ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52e1f4c4ad114e99": "Todo tranquilo desde tu última visita.",
+  "aeb719c679b49454": [
+    "Completed tasks (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bedf7f60de171511": [
+    "Blocked & failed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "3dbfe5c802405707": [
+    "Unread outbox (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "470bd8f3b5adf604": [
+    "Decisions & reviews (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b37b2cee9c768edc": [
+    "Merged PRs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "db2fec7c6c08a6b4": "Workers",
+  "a697d09d9d25dd04": "Listas",
+  "3c8dfb45f2b672ca": "En curso",
+  "25911e4a4804b73e": "Bloqueadas",
+  "53b819d2fa81dd3e": "Objetivo del proyecto",
+  "f5b66c481aa3e4df": "Editar",
+  "964040c902da6728": "Aún no se ha definido un objetivo del proyecto.",
+  "d5b2b4436d9f0f28": "Modelo del coordinador",
+  "e10760e1963552d1": "Modelo principal para sesiones y rotaciones del coordinador. Déjalo sin definir para heredar el predeterminado del proyecto.",
+  "2c2b437431e4cd1d": "No hay proveedores disponibles",
+  "dce80efb754257c1": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " instead of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "0351f8dc3a5ed5fe": [
+    "Currently running on a fallback model instead of",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Ejecutándose actualmente en un modelo de respaldo.",
+  "1cb1801262c94318": "Hay un cambio al modelo de respaldo en cola que surtirá efecto cuando termine el turno actual.",
+  "c956b4c7792dc3c6": [
+    "Active session is running on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; switching to",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " after the current turn finishes."
+  ],
+  "a589a6f644bdeb38": "Cortesía y No molestar",
+  "d027602139bddc6d": [
+    "Quiet hours:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8d00f45ebc1baaff": "Hora de inicio",
+  "443619189dc444e2": "Hora de fin",
+  "36c41d0d11bf948e": "Zona horaria (opcional)",
+  "41dfb2b206ae1806": "Las horas de inicio y fin deben ser distintas.",
+  "5790f6be26474bf2": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
+  "fa98c79005d67207": "Bandeja de salida",
+  "e31af8cf3fec2376": "Aún no hay mensajes en la bandeja de salida.",
+  "5d77932040433b50": "Todo al día. No hay elementos sin leer ni urgentes.",
+  "57bcf59cf0f172a3": "Desactivar Project Hub",
+  "41dcc83157ad275b": "Detiene las activaciones del Coordinator y los temporizadores programados de este proyecto. Todos los datos de Memory, Board, Artifacts y la configuración permanecen intactos para que puedas volver a activarlo en cualquier momento.",
+  "bad1a3ceba8f76d1": "Hilo del worker",
+  "22e18a62399d020f": "Coordinador",
+  "73e8b461a9d43596": "Expandir",
+  "6371fb3da8dd7313": "No se pudo crear el hilo del coordinador",
+  "4810a30ceea7f1c6": "Hub",
+  "b725d5af5e6ac805": "Trabajador",
+  "9e5648debd22fd23": "Coordinador",
+  "b76c5492d9ce27ff": "Aún no hay hilo coordinador",
+  "1458c73f2d534967": "Crea un hilo coordinador dedicado para planificar tareas, gestionar memoria y recibir actualizaciones automáticas de los workers.",
+  "df4195b0c5fdbdc1": "Creando coordinador…",
+  "2e43360fd0ef13e1": "Crear hilo coordinador",
+  "47c8eb0cdb708ecc": "El Hub del proyecto no está disponible en este entorno",
+  "10b398d0e0cfd5e9": "Este servidor no anuncia compatibilidad con el Hub del proyecto. Actualízalo a una compilación con Hub del proyecto habilitado para usar este espacio de trabajo.",
+  "3ac42a97a191eade": "Resumen",
+  "081f0674287a720d": "Tablero",
+  "d2ba7eb85d867371": "Memoria",
+  "effc7ac3cd09fe7d": "Artefactos",
+  "cdb78fa68fae39a3": "Todos",
+  "2aaca48d89efb225": "Listas",
+  "f60f0865e73b1b35": "Asignada",
+  "ca11fd6c6c0b4504": "Esperando",
+  "0583f806823dfb98": "Bloqueadas",
+  "7363ccdde1c00e1f": "En revisión",
+  "c2c25c5c22042bfa": "Completado",
+  "b17e2af964a32ddd": "Falló",
+  "8821edd8415d6c87": "Cancelada",
+  "199f5abd4f32d8cd": "Prioridad",
+  "fae91f54997d992d": "Actualizadas recientemente",
+  "e604dd51f7698cbd": "Más recientes (#seq)",
+  "98ed826889d10801": "Más antiguas (#seq)",
+  "1fcdde37476edbbc": "Nota",
+  "7c409385ad37bca1": "Estado",
+  "0c9d74566b5f5b61": "Decisión",
+  "e03acd4e3a2e22f2": "Traspaso",
+  "815b05dbebc0172c": "Pregunta",
+  "ea5b1c03dc54e5f5": "Revisión",
+  "ff51a1eca6400c2a": "Evento del sistema",
+  "1f88a730cb6c6322": "Todos",
+  "7990e7f8e8200a0f": "Markdown",
+  "f1cd977d6b773e7f": "JSON",
+  "8d368dcf851b4aa0": "Ref. código",
+  "c49e341337710525": "Ref. archivo",
+  "a2abf7c762846f68": "Imagen",
+  "5067aae525269552": "en <1 min",
+  "b14f3ea04823081f": "ahora mismo",
+  "9992cf459813ce6c": "en {mins} min",
+  "c6f41a782e99dc51": "hace {mins} min",
+  "673c547345da60d4": "en {hours} h",
+  "20ac295145c56a9a": "hace {hours} h",
+  "8eaee248d4d4202c": "en {days} d",
+  "4f31657941d18369": "hace {days} d",
+  "ce43e802180a2112": "Urgente",
+  "b6e3cf3506d17c05": "Atención",
+  "cec27204157e1c11": "Resumen",
+  "015720a9daa44b23": "Silencioso",
   "1e9683e8ced34c3f": "Subir un nivel",
   "3d7bbc303ccd2dd1": "Más acciones",
   "7396d44bd1e6a2d7": "Borrar búsqueda",
@@ -6705,7 +7478,6 @@
   "07d9fc3607440c16": "No se pudo abrir el documento",
   "9f18808ae1cd9c06": "Debe haber un visor compatible instalado. Revisa tu conexión e inténtalo de nuevo.",
   "a39913dc5792060e": "Documento",
-  "a2abf7c762846f68": "Imagen",
   "1baf224aab602ee7": "Cerrar imagen",
   "58484d70352b3296": "Abriendo documento…",
   "29da24ca262f08fb": "Vista previa",
@@ -7023,7 +7795,6 @@
   ],
   "4511b9ef8154582f": "Etiqueta",
   "85ef3a0deeaf2ece": "Mi MacBook",
-  "ab72d114d0d156a9": "Guardar",
   "e5d7d7bfda837f88": "Reconectar entorno",
   "c799e4f42463451c": "Quitar entorno",
   "9eb2dbf6073def42": "Guardar",
@@ -7086,8 +7857,6 @@
   "ca4c9a2f87404e30": "Máquinas",
   "39b198b273068df8": "Vinculando…",
   "84612fadbee54841": "Vinculada",
-  "7a06c344a44a1337": "No seleccionar nada",
-  "9dd213c5175c8eca": "Seleccionar todo",
   "522b0a03d2b2eae6": "Qué pueden hacer allí los agentes de aquí",
   "dbc792cc6573e39b": [
     [
@@ -7604,7 +8373,6 @@
   "bd9638c8c6126488": "Responder al cliente",
   "133d7c7d7e275e56": "Editar título",
   "5409427d66947407": "Editar descripción",
-  "3d7f0127e2fee356": "Guardando…",
   "3ae8121f7b01bef0": "Título de la issue",
   "5339ba60011cc1f8": "Descripción de la issue",
   "a08dc15d5a75f0af": "Título",
@@ -7762,7 +8530,6 @@
   "53c4c5ac161a2ca9": "Elige un hilo de la barra lateral o inicia una tarea nueva.",
   "276b8f37e4b18bd0": "Cambiar el tamaño del inspector",
   "94aec532dda0da44": "No se pudo mostrar el inspector",
-  "37f93cf8a394f529": "Buscar",
   "c2d5baa7f1db1236": "Maximizar contenido",
   "01b207e2441ffb52": "Mostrar barra lateral",
   "12019a2608ba018f": "Cambiar el tamaño del panel de detalles",
@@ -7770,16 +8537,34 @@
   "d80ba0b64baf79e6": "Estrechar panel",
   "8451b629b604f32b": [["width"], " puntos de ancho"],
   "ae81653f020635c8": "Enviar trazas de conexión",
+  "187522a19058a7fa": "No se pudo cargar el Hub del proyecto",
+  "f91fa5d1762baf68": "Cargando Hub del proyecto…",
+  "26de386af200c088": "Esta pregunta cambió después de enviarse la notificación, así que tu toque no se aplicó.",
+  "776d776945439829": "Esta pregunta se eliminó antes de tu toque, así que no se envió nada.",
+  "a3faa9309f5ca15a": "Este entorno no se conectó. Responde a la pregunta en la Bandeja de salida.",
+  "2d1ac8bc596eb536": "Revisa esta pregunta en la app",
+  "704115e86d8f75f6": "Esta alerta no coincidía con la pregunta de su host, así que tu toque no se aplicó. Respóndela en la Bandeja de salida.",
+  "2a73d208eebbe964": "Este entorno necesita una actualización para responder desde una notificación. Responde en la Bandeja de salida.",
+  "940f1e22028d723b": "Alerta urgente del proyecto",
   "d3f64b38320167b5": "El proyecto ya existe",
   "cbb42841a3261502": [["title"], " sigue archivado. Inténtalo más tarde."],
+  "cb1112229fdd0e39": "Proyecto añadido",
+  "b7dc7d87177ab427": "El proyecto se creó, pero aún no ha llegado a este dispositivo. Aparecerá en la lista de proyectos cuando la conexión se ponga al día.",
   "f5e7433b460e2114": "No se añadió el proyecto",
   "87bead743baad3be": [
     "Esta conexión no puede añadir proyectos ahora mismo. Los archivos existentes siguen en ",
     ["path"],
     "."
   ],
-  "cb1112229fdd0e39": "Proyecto añadido",
-  "b7dc7d87177ab427": "El proyecto se creó, pero aún no ha llegado a este dispositivo. Aparecerá en la lista de proyectos cuando la conexión se ponga al día.",
+  "b9e65b518f3e925d": [
+    ["title"],
+    " ya usa esta carpeta. ¿Abrirlo o añadir otro proyecto desde esta carpeta?"
+  ],
+  "9ba5ad904403d888": "Abrir existente",
+  "4cf3be1a6ba03dec": "Añadir otro",
+  "89ca018d87fbdced": "Añadir otro proyecto",
+  "200b118f02777c45": "Añadir",
+  "23a43b9fa07f2e48": "Introduce un nombre de proyecto.",
   "f547f83be0bbe900": "Creado sin un primer commit",
   "9311d191093f2b50": ["No se pudo crear el repositorio de ", ["provider"]],
   "ea5758af01cd62b9": "Inicia o vuelve a conectar un entorno antes de añadir un proyecto.",
@@ -7914,7 +8699,6 @@
   "0ad6e26fba455611": "Archivos modificados",
   "ad03131bb7d27eb4": "Contraer descripción",
   "da1a1a1b707bd671": "Expandir descripción",
-  "a23adc330fb9a3a3": "Mostrar menos",
   "c269e209043238c5": "Mostrar más",
   "85308c9317c0d751": "No se proporcionó descripción.",
   "bf66f2a6e7907771": "Adjuntos",
@@ -7930,7 +8714,6 @@
   "0625920ba828a476": "Cargar más respuestas",
   "568d74daad15fc42": "Respuesta en la conversación",
   "c40cfafd34538c75": "Responder…",
-  "32b9a8aee18479fd": "Publicando…",
   "b27e46db0aa49b8b": "Responder",
   "116f7f1241573507": "Esta conversación ya no está disponible.",
   "863a6af8f7742c8a": "Vuelve a conectarte para guardar los cambios.",
@@ -8096,7 +8879,6 @@
   "b7593803ebac3aeb": "Filtrar por autor",
   "91d9b01ea9009bb3": "Cerrar filtro de etiquetas",
   "23f502eecfad76da": "Cerrar filtro de autores",
-  "ce89e5688d38d96b": "Borrar búsqueda de etiquetas",
   "9717a51a17fd5411": "Borrar búsqueda de autores",
   "11bcecdb3aa5806e": "No hay autores coincidentes",
   "437648969f55db6f": "El host no respondió. Inténtalo de nuevo en un momento.",
@@ -9305,7 +10087,6 @@
   "a68b246164e32833": "Nombre, p. ej., Trabajo",
   "58e26374ba52ebca": ["Carpeta de configuración de ", ["provider"]],
   "4453bd64f3953ed4": ["Carpeta de configuración, p. ej., ", ["path"]],
-  "200b118f02777c45": "Añadir",
   "7fd64dbb5d3ef423": "Proveedor en la nube",
   "bd9f90b23eb90dc2": "Usar tu propia clave de API",
   "c64ab020a8d1c210": "Modelo",
@@ -9558,24 +10339,33 @@
   "93e4cb5e21ff0d3c": ["Subir ", ["tab"]],
   "4f64e3b547e31a00": ["Bajar ", ["tab"]],
   "efc1c9bd6297535c": "Restablecer pestañas",
+  "af303641e397a79c": "Desactivar notificaciones",
+  "e51066bbde412e6d": [
+    "Abre los ajustes del sistema para desactivar las notificaciones de ",
+    ["product"],
+    "."
+  ],
+  "b06180a9433ec7bc": "Notificaciones no disponibles",
+  "a38154647e6810ab": "No se pudo solicitar el permiso de notificaciones.",
+  "a4003c18149ab034": "Las notificaciones de agentes no están disponibles en esta plataforma.",
+  "3b3b00b87a721ef5": "Notificaciones desactivadas",
+  "c32e8b907cbdc263": "No se activaron las notificaciones.",
+  "dfe4a75c3fdd310a": "Se denegaron las notificaciones para esta app. Abre Ajustes para activarlas.",
+  "e33f0feb585df7c0": "Alertas locales",
+  "4460b17b208c4014": "Alertas urgentes de Project Hub",
+  "8e1629a52ecf6a86": "Mostrar notificaciones locales para alertas urgentes de la bandeja de salida de Project Hub mientras haya conexión.",
   "2e6a07a7d9171845": [
     "Las notificaciones requieren ",
     ["product"],
     " en esta compilación de la app."
   ],
   "ef321515d35aa916": "Instala una compilación más reciente de la app para activar las notificaciones",
-  "b06180a9433ec7bc": "Notificaciones no disponibles",
-  "a38154647e6810ab": "No se pudo solicitar el permiso de notificaciones.",
   "20c5f881388e0d08": "No se pudo terminar de activar las notificaciones",
   "ba8ca8505f83237b": [
     "Se concedió el acceso a las notificaciones, pero no se pudo registrar este dispositivo en ",
     ["product"],
     ". Las notificaciones empezarán cuando el registro se complete."
   ],
-  "a4003c18149ab034": "Las notificaciones de agentes no están disponibles en esta plataforma.",
-  "3b3b00b87a721ef5": "Notificaciones desactivadas",
-  "c32e8b907cbdc263": "No se activaron las notificaciones.",
-  "dfe4a75c3fdd310a": "Se denegaron las notificaciones para esta app. Abre Ajustes para activarlas.",
   "5489739014bd2a51": [
     "Las actualizaciones de Actividad en directo requieren ",
     ["product"],
@@ -9598,12 +10388,6 @@
     "No se pudo registrar este dispositivo en ",
     ["product"],
     ", así que aún no aparecerán actualizaciones de actividad. Empezarán cuando el registro se complete."
-  ],
-  "af303641e397a79c": "Desactivar notificaciones",
-  "e51066bbde412e6d": [
-    "Abre los ajustes del sistema para desactivar las notificaciones de ",
-    ["product"],
-    "."
   ],
   "dfcfe85561376db5": "Se actualizaron algunos entornos",
   "7b645ac406ceafe3": [
@@ -9648,6 +10432,7 @@
   "a7e28cc09bb85621": "Quitar checkout",
   "006696ad3b4cd3fd": "Quitar proyecto",
   "ece74a6a5db59887": ["No se pudo quitar \"", ["project"], "\""],
+  "fcd608ad734737d9": "No se pudo actualizar el icono del proyecto",
   "6b790262919a7486": [
     [
       "count",
@@ -9659,6 +10444,9 @@
     ]
   ],
   "8ba15fd303692673": "Guardar nombre del proyecto",
+  "62f028f671eb6131": "Elegir icono",
+  "1ae0f59f32d82ff4": "Restablecer valores predeterminados",
+  "98c8d9401f9f9bf9": "Abre el coordinador, tablero, memoria compartida y artefactos.",
   "5e8486b4fd70d886": "Organizar",
   "afe1ac560807e2bf": "Fijar",
   "deb41defe99b5896": "Conecta todas las máquinas con este proyecto para cambiar esto.",
@@ -9687,10 +10475,23 @@
     ]
   ],
   "d179fae673996bf1": "Elimina la entrada del proyecto y sus hilos. No se tocan los archivos en disco.",
+  "12e60a73fb110baf": "Iconos",
+  "99787fcc8906b220": "Emoji",
+  "9f218771174cc38d": "Monograma",
+  "3cbbd60df20d4944": "Elegir icono del proyecto",
+  "aa0df4eab06f5182": "Letras",
+  "226f216d4807b637": "Emoji personalizado",
+  "38961df1c9b91935": "Pega un emoji",
+  "f3b4fb45a6771be7": "Guardar icono",
   "f6847180c0cc3391": ["Quitar el checkout ", ["path"]],
   "82c158f932fbb0db": "Elige un proyecto con el filtro de arriba para gestionar su nombre, sus checkouts y su eliminación.",
   "fa38c677c3af4f00": "Este proyecto no tiene checkout en los entornos conectados seleccionados. Cambia el filtro de arriba.",
   "4614a422f1430cd7": "Nombre",
+  "ee17bba6cb048438": "Icono del proyecto",
+  "b0cbc9acb4698e63": "Color",
+  "236f83dec2ef4eba": "Letras",
+  "cd2acbace965052d": "Una o dos letras o números.",
+  "6ef24bba1cd07d9b": "Emoji personalizado",
   "89c5ab924f851b78": "Quitar checkout",
   "edfb4e1dda239c75": [
     "Esta sesión puede ver los proveedores de ",
@@ -9746,7 +10547,6 @@
   "3a062e698b951ddc": "Proyecto no disponible",
   "ee4d104c54e60bd3": "Agentes",
   "6eefc4a4a2fea182": "Código",
-  "3da73251e71a30f9": "Archivados",
   "e0aa6fd386bfdbbc": "Un hilo nuevo en cada ejecución",
   "2c4a1f91841daf05": "Un solo hilo, misma conversación",
   "f6073c3a3b8a7b7a": "Un solo hilo, sesión nueva",
@@ -9987,7 +10787,6 @@
   "3d34e58fcc4397f3": "Altura de fila",
   "51b6768e2444e508": "Ajustar a cada hilo",
   "6229a06c98d4204f": "Misma altura",
-  "1ae0f59f32d82ff4": "Restablecer valores predeterminados",
   "195f45e34fcbb18e": "Solo icono",
   "410063bc7b926619": "Icono y nombre",
   "7d87cf28496f22d7": "Una línea",
@@ -10498,7 +11297,6 @@
       "v": "v"
     }
   ],
-  "43c5fbd02c6f330a": "Mostrar menos",
   "918cd5477d0c0e9b": "Mostrar el mensaje completo",
   "9291d0f6e8eeb956": "Fototeca",
   "bff221736dc3a885": "Elegir archivos",
@@ -11077,7 +11875,6 @@
   "00a81a460be9ba18": ["Abrir la aprobación de ", ["title"]],
   "dbfac68a98ec122a": ["Abrir la pregunta de ", ["title"]],
   "3f4ff0cbfbaa6f2b": "Reanudar objetivo",
-  "3ec5fb24a1d31358": "Borrar",
   "38333eaa6421616f": "Borrar objetivo",
   "b502327429c3d723": "Comentarios de la aprobación",
   "95954cda3130bded": "Envía los comentarios de aprobación sin adjuntos ni contexto añadido.",
@@ -11266,6 +12063,7 @@
   "f174b5d3c91658f9": "El hilo se mueve con su conversación y su código, incluidos los commits que no has enviado y los cambios sin confirmar. Esta copia pasa a ser de solo lectura.",
   "a87c05459518cd4a": "Aún hay un mensaje pendiente de envío en este dispositivo. Envíalo o descártalo primero.",
   "7fa8a4d836b4d075": "Esta máquina no tiene máquinas vinculadas. Vincula una en Ajustes desde la app de escritorio o la web.",
+  "5ed11c4698122b3f": "Abrir Hub del proyecto",
   "195408eb265c7db4": "Cerrar archivos",
   "5f0a36b3db7db055": "Abrir archivos",
   "e24e37b097fc521a": ["Abrir en ", ["editor"]],
@@ -11549,7 +12347,6 @@
   "f7f2709e6c390635": "No se pudo cambiar de máquina",
   "432b9348e3be0d06": "El servidor no pudo preparar el triaje.",
   "46215f972e430c49": "Invitado",
-  "d709f5b9ca38b7d9": "Enviando…",
   "55122b5dbc32e6d1": "Falló la detección de proveedores.",
   "346e42415ac6d374": "No se muestra la salida anterior",
   "ff8499f923b0d7d6": "Hilo movido desde",
@@ -11610,7 +12407,6 @@
   "e7de49df44a55333": "Descartar",
   "4eee0e126aaba815": "Descartar notificación de reactivación",
   "3b5b5a99c61ce092": "Reactivado",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "2901319785f41e37": ["Descartar ", ["title"]],
   "70989c70aca57392": "Sin enviar",
   "6ca37631ec036fbf": "Abre el borrador en el cuadro de mensaje de la tarea nueva. Desliza a la izquierda para descartarlo.",

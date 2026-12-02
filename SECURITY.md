@@ -134,6 +134,7 @@ revocation and ceilings hold, not what a full-scope session can do once issued.
 - Managed policy: [`apps/server/src/policy`](apps/server/src/policy)
 - T3 Connect: [`cloud/CloudLink.ts`](apps/server/src/cloud/CloudLink.ts), [`EnvironmentConnector.ts`](infra/relay/src/environments/EnvironmentConnector.ts)
 - Desktop preview isolation: [`preview/WebviewPreferences.ts`](apps/desktop/src/preview/WebviewPreferences.ts)
+- Artifact Studio frame egress: [`artifactFrame.ts`](packages/shared/src/artifactFrame.ts) headers on [`artifact-frame.html`](apps/web/public/artifact-frame.html), gated by [`artifactFrameProbe.ts`](apps/web/src/components/projectHub/artifactFrameProbe.ts)
 
 ## How to audit and triage
 

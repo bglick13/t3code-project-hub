@@ -128,6 +128,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
 
   function requestServerUpdate() {
     const targetVersion = checkedRelease?.targetVersion;
+    const releaseRepository = checkedRelease?.releaseRepository;
     if (disabled || !targetVersion || !capabilities || !supportsEnvironmentUpdate(capabilities))
       return;
     Dialog.alert(
@@ -156,6 +157,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               const result = await updateServer({
                 environmentId,
                 input: { targetVersion },
+                releaseRepository,
               });
               if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
               setNotice(gt`Updated to ${{ version: result.value.targetVersion }}.`);
@@ -308,9 +310,9 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       loading={pending === "check"}
                       onPress={() => {
                         if (disabled) return;
-                        const fromVersion = config.environment.serverVersion;
+                        const server = config.environment;
                         void run("check", async () => {
-                          const exit = await checkRelease(async () => fromVersion);
+                          const exit = await checkRelease(async () => server);
                           // `run` owns the error message, so a failed lookup rethrows to it.
                           if (Exit.isFailure(exit)) throw Cause.squash(exit.cause);
                         });

@@ -23,8 +23,11 @@ count as product use.
 - Client dimensions (`surface`, etc.) belong to the event's WebSocket connection, never a
   server-global "current client". Keep client and server dimensions separate, and leave missing
   client metadata unknown rather than backfilling from server properties.
-- Active-use reports count `client.turn.requested` (deduplicated by command ID), not connections
-  (T3 Connect sessions renew hourly).
+- Active-use reports count `client.turn.requested` (deduplicated by command ID) and
+  `client.session.started` (emitted once per connected environment per client app launch over the
+  authenticated `server.recordClientAnalytics` RPC), not raw WebSocket connects (T3 Connect
+  sessions renew hourly). This keeps client installs driving remote servers countable while the
+  server remains the sole owner of delivery, opt-out, and schema validation.
 
 ## Collection boundary and delivery
 
@@ -47,6 +50,12 @@ count as product use.
 - Delivery ([`AnalyticsService.ts`](../../apps/server/src/telemetry/AnalyticsService.ts)) attaches a
   UUID per event, backs off on failure, and drops batches after bounded retries so a stuck batch
   cannot loop forever.
+- Source builds of this fork have no ingest destination. Analytics and `agent.feedback` send
+  nothing unless both `T3CODE_TELEMETRY_HOST` and `T3CODE_TELEMETRY_KEY` resolve, and without them
+  feedback reports are refused and clients hide the feedback switch. Hub-release desktop/CLI builds
+  bake our own PostHog project in from `HUB_TELEMETRY_KEY` / `HUB_TELEMETRY_HOST`, checked never to
+  be T3's ([`relay-build-config.ts`](../../scripts/projectHub/relay-build-config.ts)); the
+  environment still overrides them at runtime.
 - Dev-runner servers and servers on CI runners disable telemetry (and relay tracing) by default so
   they do not inflate install counts. CI detection is `isCiEnvironment` in
   [`otelEnvironment.ts`](../../packages/shared/src/otelEnvironment.ts). An explicit

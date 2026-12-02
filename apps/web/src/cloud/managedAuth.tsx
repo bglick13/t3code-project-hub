@@ -1,4 +1,5 @@
 import { useClerk } from "@clerk/react";
+import { enqueueClientAnalyticsEvent } from "@t3tools/client-runtime/connection";
 import {
   createCloudAccountService,
   ManagedRelay,
@@ -13,6 +14,7 @@ import {
 import * as Effect from "effect/Effect";
 import { useEffect, type ReactNode } from "react";
 
+import { consumePendingRedirectSignIn } from "../components/clerk/authRedirect";
 import { environmentCatalog } from "../connection/catalog";
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -56,13 +58,25 @@ async function cleanUpManagedRelayAccount(): Promise<void> {
   if (removal._tag !== "Success") throw squashAtomCommandFailure(removal);
 }
 
-const managedRelayAccountService = createCloudAccountService<ClerkInstance>({
-  deactivate: deactivateManagedRelayAuthentication,
-  detach: deactivateManagedRelayAuthentication,
-  cleanUp: cleanUpManagedRelayAccount,
-  activate: ({ source, accountId }) =>
-    activateManagedRelayAuthentication(accountId, clerkTokenReader(source)),
-});
+export function createManagedRelayAccountService() {
+  return createCloudAccountService<ClerkInstance>({
+    deactivate: deactivateManagedRelayAuthentication,
+    detach: deactivateManagedRelayAuthentication,
+    cleanUp: cleanUpManagedRelayAccount,
+    activate: ({ source, accountId, isAccountTransition, isAccountSwitch }) => {
+      activateManagedRelayAuthentication(accountId, clerkTokenReader(source));
+      const completedRedirectSignIn = consumePendingRedirectSignIn();
+      if (isAccountTransition || completedRedirectSignIn) {
+        enqueueClientAnalyticsEvent({
+          event: "onboarding.signed_in",
+          isAccountSwitch,
+        });
+      }
+    },
+  });
+}
+
+const managedRelayAccountService = createManagedRelayAccountService();
 
 export function ManagedRelayAuthProvider({ children }: { readonly children: ReactNode }) {
   // ClerkProvider creates the Clerk instance and owns its lifetime, so the

@@ -30,6 +30,7 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as StateOwnership from "./environment/StateOwnership.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -54,6 +55,7 @@ it.effect.each([
   "launch-failure",
   "project-failure",
   "project-refused",
+  "copied-state",
 ] as const)("keeps bootstrap launch failures separate from project failures: %s", (scenario) =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("bootstrap-project");
@@ -61,6 +63,7 @@ it.effect.each([
       scenario === "disabled-default" ? "custom" : "codex",
     );
     const events: ServerLifecycleStreamEvent[] = [];
+    const copied = scenario === "copied-state";
     const recovery = {
       terminalizedRuns: 0,
       stoppedSessions: 0,
@@ -69,6 +72,7 @@ it.effect.each([
       requeuedEffects: 0,
     };
     const imports = { importedThreadCount: 0, importedMessageCount: 0 };
+    const shutdownCalls: Array<string> = [];
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Path.layer,
@@ -111,12 +115,19 @@ it.effect.each([
         reconcileShells: Effect.succeed(imports),
         importPendingTranscripts: Effect.succeed(imports),
       }),
+      // Copied state neither ends nor continues the original server's work, at startup or shutdown.
       Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
-        recover: Effect.succeed(recovery),
-        prepareForShutdown: Effect.void,
-        reconcile: () => Effect.succeed(recovery),
+        recover: copied ? Effect.die("recovered copied state") : Effect.succeed(recovery),
+        prepareForShutdown: Effect.sync(() => void shutdownCalls.push("prepare")),
+        reconcile: (trigger) =>
+          Effect.sync(() => {
+            shutdownCalls.push(`reconcile:${trigger}`);
+            return recovery;
+          }),
       }),
-      Layer.mock(Orchestrator.OrchestratorV2)({ recoverDelegatedTasks: Effect.void }),
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        recoverDelegatedTasks: copied ? Effect.die("delivered copied results") : Effect.void,
+      }),
       Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
       Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({ start: () => Effect.void }),
       Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
@@ -144,6 +155,7 @@ it.effect.each([
           },
         }),
       }),
+      StateOwnership.layerCopiedFrom(copied ? EnvironmentId.make("original-environment") : null),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("bootstrap-environment"),
@@ -243,6 +255,7 @@ it.effect.each([
       Effect.provide(ServerRuntimeStartup.layerWithOptions().pipe(Layer.provide(dependencies))),
       Effect.provideService(ServerActivation, Effect.never),
     );
+    assert.deepEqual(shutdownCalls, copied ? [] : ["prepare", "reconcile:shutdown"]);
   }),
 );
 

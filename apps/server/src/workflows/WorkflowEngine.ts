@@ -35,6 +35,7 @@ import {
 } from "@t3tools/contracts";
 
 import { checkOutput, rejectionText } from "../orchestration-v2/runOutput.ts";
+import * as ProjectHubWorkflowBridge from "../projectHub/ProjectHubWorkflowBridge.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { isMissedFixedTimeRun, nextScheduledRunAt } from "../scheduledTasks/Schedule.ts";
 import { currentScheduleId } from "./triggers.ts";
@@ -1468,7 +1469,25 @@ export const layer = (
     Layer.empty,
     ...registered.map(([definition, engine]) => layerDefinition(definition, engine)),
   );
+  const layerProjectHubWatcher =
+    registered.length === 0
+      ? Layer.empty
+      : Layer.unwrap(
+          Effect.map(
+            Effect.serviceOption(ProjectHubWorkflowBridge.ProjectHubWorkflowBridge),
+            Option.match({
+              onNone: () => Layer.empty,
+              onSome: (bridge) =>
+                ProjectHubWorkflowBridge.layerWatcher.pipe(
+                  Layer.provide(
+                    Layer.succeed(ProjectHubWorkflowBridge.ProjectHubWorkflowBridge, bridge),
+                  ),
+                ),
+            }),
+          ),
+        );
   return Layer.effect(Workflows, make(registered)).pipe(
+    Layer.provide(layerProjectHubWatcher),
     Layer.provide(layerDefinitions),
     Layer.provide(store),
     Layer.provide(Layer.merge(layerKeyValues, layerEngineLink)),

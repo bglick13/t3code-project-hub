@@ -42,3 +42,19 @@ backend.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).
+- A database copied to another server still points at the original's worktrees and provider
+  sessions. `statev2.sqlite` records the environment ID that owns it
+  ([StateOwnership](../../apps/server/src/environment/StateOwnership.ts)). When it names another
+  environment, the server starts nothing automatic and changes nothing it inherited: no startup
+  recovery or shutdown reconciliation, an effect worker that claims only effects stamped with this
+  process's boot id (clocks on the two hosts can disagree, so not a time cutoff), no scheduler,
+  webhooks, workflows, settlement, auto-pull, relay activity, pull request watches, Project Hubs,
+  or worktree and checkpoint-ref cleanup, and a turn or rewind refused on any native conversation
+  this process did not start. That provenance is per provider thread, not per session: one live
+  Codex session serves the copy's new threads and would otherwise admit inherited ones.
+  It must stay non-destructive because the same mismatch fires on the real server after its
+  `environment-id` was lost or restored: `T3CODE_ADOPT_COPIED_STATE=1` makes it the owner and normal
+  recovery picks the parked work back up. Detection misses a snapshot taken before the owner row
+  existed (the first server to boot it claims it) and a copy that includes `environment-id`. The
+  owner table and the outbox `boot_id` column are added at runtime, not as migrations, because
+  upstream shares this database.

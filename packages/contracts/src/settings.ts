@@ -301,6 +301,13 @@ const LegacyConfirmQuit = Schema.Boolean.pipe(
 
 const QuitConfirmationModeSetting = Schema.Union([QuitConfirmationMode, LegacyConfirmQuit]);
 
+/**
+ * Artifact Studio live data. `auto` sends it only to clients whose frame probe shows the browser
+ * blocks the frame's network egress; `on` sends it to every client; `off` to none.
+ */
+export const ArtifactLiveDataMode = Schema.Literals(["auto", "on", "off"]);
+export type ArtifactLiveDataMode = typeof ArtifactLiveDataMode.Type;
+
 export const FontFamilyPreference = Schema.String.check(Schema.isMaxLength(200));
 export type FontFamilyPreference = typeof FontFamilyPreference.Type;
 
@@ -1556,6 +1563,10 @@ export const ServerSettings = Schema.Struct({
   linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Shipped clients read this switch; it is on exactly when `artifactLiveData` is `on`. */
+  artifactLiveDataEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Off, Artifact Studio frames get no live project data and the server refuses their dataset reads. */
+  artifactLiveData: Schema.optionalKey(ArtifactLiveDataMode),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)),
@@ -1785,6 +1796,21 @@ export const withIdleCompaction = <S extends IdleCompactionSettings>(
   mode: IdleCompactionMode,
 ): S => ({ ...settings, idleCompaction: mode, compactIdleThreads: mode === "beforeCacheExpires" });
 
+type ArtifactLiveDataSettings = Pick<
+  ServerSettings,
+  "artifactLiveData" | "artifactLiveDataEnabled"
+>;
+
+/** A server from before live data modes sends only the switch it enforces, so off there is off. */
+export const artifactLiveDataMode = (settings: ArtifactLiveDataSettings): ArtifactLiveDataMode =>
+  settings.artifactLiveData ?? (settings.artifactLiveDataEnabled ? "on" : "off");
+
+/** Sets the mode, and the legacy switch shipped clients and servers still read alongside it. */
+export const withArtifactLiveData = <S extends ArtifactLiveDataSettings>(
+  settings: S,
+  mode: ArtifactLiveDataMode,
+): S => ({ ...settings, artifactLiveData: mode, artifactLiveDataEnabled: mode === "on" });
+
 /** Whether a server reads modes, rather than only the boolean switch from before them. */
 export const readsIdleCompactionModes = (settings: IdleCompactionSettings) =>
   settings.idleCompaction !== undefined || typeof settings.compactIdleThreads === "string";
@@ -2004,6 +2030,8 @@ export const ServerSettingsPatch = Schema.Struct({
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
+  artifactLiveDataEnabled: Schema.optionalKey(Schema.Boolean),
+  artifactLiveData: Schema.optionalKey(ArtifactLiveDataMode),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(

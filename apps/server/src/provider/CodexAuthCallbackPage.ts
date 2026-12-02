@@ -1,6 +1,11 @@
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
 
-export const codexAuthReturnUrl = providerAuthReturnUrl;
+import { defaultHostedAppUrl } from "../cloud/publicConfig.ts";
+
+export const codexAuthReturnUrl = (
+  value: string | undefined,
+  hostedAppUrl: string | undefined = defaultHostedAppUrl,
+) => providerAuthReturnUrl(value, hostedAppUrl);
 
 const escapeHtml = (value: string) =>
   value.replace(
@@ -13,8 +18,9 @@ export function codexAuthCallbackPage(
   success: boolean,
   returnUrl: string | undefined,
   nonce: string,
+  hostedAppUrl: string | undefined = defaultHostedAppUrl,
 ) {
-  const destination = codexAuthReturnUrl(returnUrl);
+  const destination = codexAuthReturnUrl(returnUrl, hostedAppUrl);
   const title = success ? "You're signed in" : "Sign-in couldn't finish";
   const description = success
     ? destination

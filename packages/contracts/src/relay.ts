@@ -11,6 +11,8 @@ import * as OpenApi from "effect/http-api/OpenApi";
 import {
   DpopFailureReason,
   EnvironmentId,
+  NonNegativeInt,
+  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -116,6 +118,52 @@ export const RelayDeviceUnregistrationParams = Schema.Struct({
 });
 export type RelayDeviceUnregistrationParams = typeof RelayDeviceUnregistrationParams.Type;
 
+const MIN_RELAY_AGENT_ACTIVITY_ACTIONS = 2;
+const MAX_RELAY_AGENT_ACTIVITY_ACTIONS = 4;
+
+export const MAX_RELAY_CHILD_TITLES = 3;
+export const MAX_RELAY_CHILD_TITLE_LENGTH = 48;
+export const MAX_RELAY_CHILD_WAITING_IDS = 10;
+const MAX_RELAY_CHILD_WAITING_ID_LENGTH = 64;
+
+export const RelayAgentActivityChildrenSummary = Schema.Struct({
+  activeCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  titles: Schema.Array(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_RELAY_CHILD_TITLE_LENGTH)),
+  ).check(Schema.isMaxLength(MAX_RELAY_CHILD_TITLES)),
+  waitingCount: NonNegativeInt,
+  /** Sorted ids of currently waiting child requests so a new child wait can alert. */
+  waitingRequestIds: Schema.optional(
+    Schema.Array(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_RELAY_CHILD_WAITING_ID_LENGTH)),
+    ).check(Schema.isMaxLength(MAX_RELAY_CHILD_WAITING_IDS)),
+  ),
+}).check(
+  Schema.makeFilter(
+    (summary) =>
+      summary.waitingCount <= summary.activeCount &&
+      summary.titles.length <= summary.activeCount &&
+      (summary.waitingRequestIds === undefined ||
+        summary.waitingRequestIds.length <= summary.waitingCount),
+  ),
+);
+export type RelayAgentActivityChildrenSummary = typeof RelayAgentActivityChildrenSummary.Type;
+
+export const RelayAgentActivityAction = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type RelayAgentActivityAction = typeof RelayAgentActivityAction.Type;
+
+/** The Project Hub Outbox question a row's actions answer, echoed to the device as is. */
+export const RelayAgentActivityActionTarget = Schema.Struct({
+  projectId: ProjectId,
+  outboxId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  /** The question's answer revision when it was published; a newer one makes the tap stale. */
+  revision: NonNegativeInt,
+});
+export type RelayAgentActivityActionTarget = typeof RelayAgentActivityActionTarget.Type;
+
 export const RelayAgentActivityState = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -127,8 +175,125 @@ export const RelayAgentActivityState = Schema.Struct({
   modelTitle: TrimmedNonEmptyString,
   updatedAt: TrimmedNonEmptyString,
   deepLink: TrimmedNonEmptyString,
+  /**
+   * One-tap choices for a waiting row, shown as lettered push buttons in order. Relays and
+   * clients that predate them drop the field and send a plain alert.
+   */
+  actions: Schema.optional(
+    Schema.Array(RelayAgentActivityAction).check(
+      Schema.isMinLength(MIN_RELAY_AGENT_ACTIVITY_ACTIONS),
+      Schema.isMaxLength(MAX_RELAY_AGENT_ACTIVITY_ACTIONS),
+    ),
+  ),
+  actionTarget: Schema.optional(RelayAgentActivityActionTarget),
+  /** Compact summary of live subagent/delegated children folded into this top-level thread. */
+  children: Schema.optional(RelayAgentActivityChildrenSummary),
 });
 export type RelayAgentActivityState = typeof RelayAgentActivityState.Type;
+
+export const MAX_RELAY_SUMMARY_TEXT_LENGTH = 120;
+const MAX_RELAY_CHOICE_LABEL_LENGTH = 60;
+const RELAY_CHOICE_LETTERS = ["A", "B", "C", "D"] as const;
+
+export function truncateRelayText(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) {
+    return trimmed;
+  }
+  return (
+    trimmed
+      .slice(0, maxLength - 3)
+      .replace(/[\uD800-\uDBFF]$/, "")
+      .trimEnd() + "..."
+  );
+}
+
+/** The headline a Coordinator row shows for its leading Outbox item. */
+export function clipRelayHeadline(text: string, fallback: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return fallback;
+  return trimmed.length <= MAX_RELAY_SUMMARY_TEXT_LENGTH
+    ? trimmed
+    : `${trimmed.slice(0, MAX_RELAY_SUMMARY_TEXT_LENGTH - 1).trimEnd()}…`;
+}
+
+export const coordinatorRelayThreadTitle = (projectTitle: string): string =>
+  `Coordinator · ${projectTitle}`;
+
+/**
+ * The alert body of a lettered choice push. The phone rebuilds it from the host's own question
+ * and answers in one tap only when it matches what was shown. Null when the options would not
+ * read as distinct choices once shortened.
+ */
+export function relayChoiceNotificationBody(
+  headline: string,
+  labels: ReadonlyArray<string>,
+): string | null {
+  if (
+    labels.length < MIN_RELAY_AGENT_ACTIVITY_ACTIONS ||
+    labels.length > RELAY_CHOICE_LETTERS.length
+  )
+    return null;
+  // One line per option: a line break inside text could pass for another letter.
+  const oneLine = (text: string) => text.replace(/\s+/g, " ");
+  const shown = labels.map((label) =>
+    truncateRelayText(oneLine(label), MAX_RELAY_CHOICE_LABEL_LENGTH),
+  );
+  if (new Set(shown).size !== shown.length) return null;
+  return [
+    truncateRelayText(oneLine(headline), MAX_RELAY_SUMMARY_TEXT_LENGTH),
+    ...shown.map((label, index) => `${RELAY_CHOICE_LETTERS[index]}. ${label}`),
+  ].join("\n");
+}
+
+export function sanitizeRelayChildrenSummary(
+  children: RelayAgentActivityChildrenSummary | undefined,
+  maxTitleLength: number = MAX_RELAY_CHILD_TITLE_LENGTH,
+): RelayAgentActivityChildrenSummary | undefined {
+  if (children === undefined || children.activeCount < 1) {
+    return undefined;
+  }
+  const activeCount = Math.trunc(children.activeCount);
+  const waitingCount = Math.max(0, Math.min(Math.trunc(children.waitingCount), activeCount));
+  const titleCap = Math.max(4, Math.min(maxTitleLength, MAX_RELAY_CHILD_TITLE_LENGTH));
+  const titles = children.titles
+    .map((title) => truncateRelayText(title.replace(/\s+/g, " "), titleCap))
+    .filter((title) => title.length > 0)
+    .slice(0, Math.min(MAX_RELAY_CHILD_TITLES, activeCount));
+  const waitingRequestIds =
+    waitingCount === 0 || children.waitingRequestIds === undefined
+      ? undefined
+      : [
+          ...new Set(
+            children.waitingRequestIds
+              .map((id) => id.trim())
+              .filter((id) => id.length > 0 && id.length <= MAX_RELAY_CHILD_WAITING_ID_LENGTH),
+          ),
+        ]
+          .sort()
+          .slice(0, Math.min(MAX_RELAY_CHILD_WAITING_IDS, waitingCount));
+  return {
+    activeCount,
+    titles,
+    waitingCount,
+    ...(waitingRequestIds && waitingRequestIds.length > 0 ? { waitingRequestIds } : {}),
+  };
+}
+
+export function formatRelayChildrenSummary(children: RelayAgentActivityChildrenSummary): string {
+  const agentWord = children.activeCount === 1 ? "agent" : "agents";
+  const prefix =
+    children.waitingCount === 0
+      ? `${children.activeCount} ${agentWord} working`
+      : children.waitingCount >= children.activeCount
+        ? `${children.activeCount} ${agentWord} waiting`
+        : `${children.activeCount} ${agentWord} · ${children.waitingCount} waiting`;
+  if (children.titles.length === 0) {
+    return prefix;
+  }
+  const suffix = children.activeCount > children.titles.length ? "…" : "";
+  return `${prefix} · ${children.titles.join(", ")}${suffix}`;
+}
 
 export const RelayAgentActivityAggregateRow = Schema.Struct({
   environmentId: EnvironmentId,
@@ -140,6 +305,7 @@ export const RelayAgentActivityAggregateRow = Schema.Struct({
   status: TrimmedNonEmptyString,
   updatedAt: TrimmedNonEmptyString,
   deepLink: TrimmedNonEmptyString,
+  children: Schema.optional(RelayAgentActivityChildrenSummary),
 });
 export type RelayAgentActivityAggregateRow = typeof RelayAgentActivityAggregateRow.Type;
 
@@ -438,6 +604,19 @@ export class RelayAuthInvalidError extends Schema.TaggedError<RelayAuthInvalidEr
   }
 }
 
+export class RelayUserNotAllowedError extends Schema.TaggedError<RelayUserNotAllowedError>()(
+  "RelayUserNotAllowedError",
+  {
+    code: Schema.Literal("user_not_allowed"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 403 },
+) {
+  override get message(): string {
+    return "Relay does not allow this account";
+  }
+}
+
 export class RelayEnvironmentLinkProofExpiredError extends Schema.TaggedError<RelayEnvironmentLinkProofExpiredError>()(
   "RelayEnvironmentLinkProofExpiredError",
   {
@@ -609,6 +788,7 @@ export class RelayInternalError extends Schema.TaggedError<RelayInternalError>()
 
 export const RelayProtectedError = Schema.Union([
   RelayAuthInvalidError,
+  RelayUserNotAllowedError,
   RelayEnvironmentLinkProofExpiredError,
   RelayEnvironmentLinkProofInvalidError,
   RelayEnvironmentConnectNotAuthorizedError,
@@ -645,6 +825,7 @@ const RelayEnvironmentConnectErrors = [
 
 const RelayAgentActivityPublishErrors = [
   RelayAuthInvalidError,
+  RelayUserNotAllowedError,
   RelayAgentActivityPublishProofExpiredError,
   RelayAgentActivityPublishProofInvalidError,
   RelayInternalError,
@@ -679,7 +860,7 @@ export class RelayClientAuth extends HttpApiMiddleware.Service<
   RelayClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayClientAuth", {
-  error: RelayAuthInvalidError,
+  error: [RelayAuthInvalidError, RelayUserNotAllowedError],
   security: { clientBearer: RelayClientBearerAuthorization },
 }) {}
 
@@ -709,7 +890,7 @@ export class RelayDpopClientAuth extends HttpApiMiddleware.Service<
   RelayDpopClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayDpopClientAuth", {
-  error: RelayAuthInvalidError,
+  error: [RelayAuthInvalidError, RelayUserNotAllowedError],
   security: { relayDpop: RelayDpopAuthorization },
 }) {}
 
@@ -1162,7 +1343,7 @@ export const RelayExchangeDpopAccessTokenEndpoint = HttpApiEndpoint.post(
     headers: RelayDpopProofRequestHeaders,
     payload: RelayDpopAccessTokenRequest,
     success: RelayDpopAccessTokenResponse,
-    error: RelayAuthAndInternalErrors,
+    error: [...RelayAuthAndInternalErrors, RelayUserNotAllowedError],
   },
 )
   .annotate(OpenApi.Summary, "Exchange a Clerk token for a DPoP access token")
@@ -1229,7 +1410,7 @@ const RelayServerGroup = HttpApiGroup.make("server")
         }),
         payload: RelayManagedEndpointRecoveryRegistrationRequest,
         success: RelayManagedEndpointRecoveryRegistrationResponse,
-        error: RelayAuthAndInternalErrors,
+        error: [...RelayAuthAndInternalErrors, RelayUserNotAllowedError],
       },
     ).annotate(OpenApi.Summary, "Register managed tunnel recovery without provisioning"),
     HttpApiEndpoint.post("recoverManagedEndpoint", "/v1/environments/:environmentId/tunnel", {
@@ -1238,7 +1419,7 @@ const RelayServerGroup = HttpApiGroup.make("server")
       }),
       payload: RelayManagedEndpointRecoveryRequest,
       success: RelayManagedEndpointRecoveryResponse,
-      error: RelayAuthAndInternalErrors,
+      error: [...RelayAuthAndInternalErrors, RelayUserNotAllowedError],
     }).annotate(OpenApi.Summary, "Recover an environment's managed tunnel"),
     HttpApiEndpoint.post(
       "publishAgentActivity",

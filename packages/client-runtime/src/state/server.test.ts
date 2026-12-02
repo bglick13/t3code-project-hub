@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  ProjectId,
+  type ProjectHubSnapshot,
   ProviderDriverKind,
   ServerSelfUpdateError,
   ProviderInstanceId,
@@ -40,6 +42,7 @@ import * as Socket from "effect/socket/Socket";
 
 import {
   AVAILABLE_CONNECTION_STATE,
+  ConnectionTransientError,
   PrimaryConnectionTarget,
   type PreparedConnection,
   type SupervisorConnectionState,
@@ -373,7 +376,11 @@ describe("accepted server update recovery", () => {
       const pending = runAtomCommand(
         registry,
         atoms.updateServer,
-        { environmentId: TARGET.environmentId, input: { targetVersion: "0.0.31" } },
+        {
+          environmentId: TARGET.environmentId,
+          input: { targetVersion: "0.0.31" },
+          releaseRepository: undefined,
+        },
         { reportFailure: false, reportDefect: false },
       );
       if (loss === "cancel") {
@@ -1691,7 +1698,11 @@ describe("launcher update resume", () => {
       runAtomCommand(
         registry,
         atoms.updateServer,
-        { environmentId: TARGET.environmentId, input: { targetVersion: "0.0.31" } },
+        {
+          environmentId: TARGET.environmentId,
+          input: { targetVersion: "0.0.31" },
+          releaseRepository: undefined,
+        },
         { reportFailure: false, reportDefect: false, signal },
       ),
     ).pipe(Effect.forkScoped);
@@ -2042,5 +2053,445 @@ describe("resource telemetry history", () => {
           vi.useRealTimers();
         }
       }),
+  );
+});
+
+describe("projectHubLive capability transitions", () => {
+  const makeSnapshot = (projectId: ProjectId, revision: number): ProjectHubSnapshot => ({
+    projectId,
+    config: null,
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    recentDreamRuns: [],
+    circuitBreaker: {
+      wakesInWindow: 0,
+      maxWakesPerHour: 20,
+      tripped: false,
+      cooldownUntil: null,
+    },
+    revision,
+  });
+
+  const makeProjectHubAtomHarness = Effect.fn("makeProjectHubAtomHarness")(function* (
+    initialSession: RpcSession,
+  ) {
+    const activeSession = yield* SubscriptionRef.make(Option.some(initialSession));
+    const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+      target: TARGET,
+      state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "connected",
+      }),
+      session: activeSession,
+      prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+      connect: Effect.void,
+      disconnect: Effect.void,
+      retryNow: Effect.void,
+    });
+    const environments = EnvironmentRegistry.EnvironmentRegistry.of({
+      run: (_id, effect) =>
+        Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      followStream: (_id, stream) =>
+        Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+    } as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+    const runtime = Atom.runtime(
+      Layer.merge(
+        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
+        Layer.succeed(Persistence.EnvironmentCacheStore, {
+          loadServerConfig: () => Effect.succeedNone,
+        } as unknown as Persistence.EnvironmentCacheStore["Service"]),
+      ),
+    );
+    const atoms = createServerEnvironmentAtoms(runtime, {
+      initialConfigValueAtom: () => Atom.make(CONFIG),
+    });
+    const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+      Effect.sync(() => value.dispose()),
+    );
+    return { activeSession, atoms, registry };
+  });
+
+  it.effect(
+    "recovers projectHubLive atom across unsupported -> supported upgrades without caching a failure",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const projectId = ProjectId.make("proj-atom-upgrade");
+          let unsupportedCalls = 0;
+          let supportedCalls = 0;
+          const snapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+
+          const unsupportedSession: RpcSession = {
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                unsupportedCalls += 1;
+                return Stream.die("unsupported server must not receive projectHub.subscribe");
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: {} },
+            } as unknown as ServerConfig),
+          };
+          const supportedSession: RpcSession = {
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                supportedCalls += 1;
+                return Stream.fromQueue(snapshots);
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: { projectHub: true } },
+            } as unknown as ServerConfig),
+          };
+
+          const { activeSession, atoms, registry } =
+            yield* makeProjectHubAtomHarness(unsupportedSession);
+          const hubAtom = atoms.projectHubLive({
+            environmentId: TARGET.environmentId,
+            input: { projectId },
+          });
+
+          const sawUnsupported = yield* Deferred.make<void>();
+          const firstUnmount = registry.mount(hubAtom);
+          const cancelInitialWatch = registry.subscribe(
+            hubAtom,
+            (result) => {
+              if (AsyncResult.isSuccess(result) && result.value.status === "unsupported") {
+                Deferred.doneUnsafe(sawUnsupported, Effect.void);
+              }
+            },
+            { immediate: true },
+          );
+          yield* Deferred.await(sawUnsupported);
+          cancelInitialWatch();
+          expect(unsupportedCalls).toBe(0);
+
+          // Simulate unmounting while unsupported, upgrading while idle within TTL, then remounting.
+          firstUnmount();
+          const upgraded = makeSnapshot(projectId, 1);
+          yield* SubscriptionRef.set(activeSession, Option.some(supportedSession));
+          yield* Queue.offer(snapshots, upgraded);
+
+          const recovered = yield* Deferred.make<void>();
+          const secondUnmount = registry.mount(hubAtom);
+          const cancelRecoveredWatch = registry.subscribe(
+            hubAtom,
+            (result) => {
+              if (
+                AsyncResult.isSuccess(result) &&
+                result.value.status === "supported" &&
+                result.value.snapshot.revision === 1
+              ) {
+                Deferred.doneUnsafe(recovered, Effect.void);
+              }
+            },
+            { immediate: true },
+          );
+
+          yield* Deferred.await(recovered);
+          cancelRecoveredWatch();
+          secondUnmount();
+
+          expect(unsupportedCalls).toBe(0);
+          expect(supportedCalls).toBe(1);
+          const latest = registry.get(hubAtom);
+          expect(AsyncResult.isSuccess(latest)).toBe(true);
+          if (AsyncResult.isSuccess(latest)) {
+            expect(latest.value).toEqual({ status: "supported", snapshot: upgraded });
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "transitions projectHubLive atom across supported -> unsupported -> supported sessions",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const projectId = ProjectId.make("proj-atom-cycle");
+          let unsupportedCalls = 0;
+          let supportedCalls = 0;
+          const firstSnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+          const secondSnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+
+          const makeSupportedSession = (queue: Queue.Queue<ProjectHubSnapshot>): RpcSession => ({
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                supportedCalls += 1;
+                return Stream.fromQueue(queue);
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: { projectHub: true } },
+            } as unknown as ServerConfig),
+          });
+          const unsupportedSession: RpcSession = {
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                unsupportedCalls += 1;
+                return Stream.die("unsupported server must not receive projectHub.subscribe");
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: {} },
+            } as unknown as ServerConfig),
+          };
+
+          const { activeSession, atoms, registry } = yield* makeProjectHubAtomHarness(
+            makeSupportedSession(firstSnapshots),
+          );
+          const hubAtom = atoms.projectHubLive({
+            environmentId: TARGET.environmentId,
+            input: { projectId },
+          });
+          const unmount = registry.mount(hubAtom);
+
+          const snap1 = makeSnapshot(projectId, 1);
+          const snap2 = makeSnapshot(projectId, 2);
+          const sawSnap1 = yield* Deferred.make<void>();
+          const sawUnsupported = yield* Deferred.make<void>();
+          const sawSnap2 = yield* Deferred.make<void>();
+          const cancelWatch = registry.subscribe(hubAtom, (result) => {
+            if (!AsyncResult.isSuccess(result)) return;
+            if (result.value.status === "supported" && result.value.snapshot.revision === 1) {
+              Deferred.doneUnsafe(sawSnap1, Effect.void);
+            } else if (result.value.status === "unsupported") {
+              Deferred.doneUnsafe(sawUnsupported, Effect.void);
+            } else if (
+              result.value.status === "supported" &&
+              result.value.snapshot.revision === 2
+            ) {
+              Deferred.doneUnsafe(sawSnap2, Effect.void);
+            }
+          });
+
+          yield* Queue.offer(firstSnapshots, snap1);
+          yield* Deferred.await(sawSnap1);
+
+          yield* SubscriptionRef.set(activeSession, Option.some(unsupportedSession));
+          yield* Deferred.await(sawUnsupported);
+          expect(unsupportedCalls).toBe(0);
+
+          yield* SubscriptionRef.set(
+            activeSession,
+            Option.some(makeSupportedSession(secondSnapshots)),
+          );
+          yield* Queue.offer(secondSnapshots, snap2);
+          yield* Deferred.await(sawSnap2);
+
+          cancelWatch();
+          unmount();
+          expect(unsupportedCalls).toBe(0);
+          expect(supportedCalls).toBe(2);
+          const latest = registry.get(hubAtom);
+          expect(AsyncResult.isSuccess(latest)).toBe(true);
+          if (AsyncResult.isSuccess(latest)) {
+            expect(latest.value).toEqual({ status: "supported", snapshot: snap2 });
+          }
+        }),
+      ),
+  );
+});
+
+const FORK = "bglick13/t3code-project-hub";
+
+/** Runs one update command against a host whose UI config and session config can disagree. */
+const runGuardedUpdate = Effect.fnUntraced(function* (input: {
+  readonly uiRepository: string | undefined;
+  readonly sessionConfig: RpcSession["initialConfig"];
+  readonly releaseRepository: string | undefined;
+  readonly stage?: boolean;
+}) {
+  const withRepository = (repository: string | undefined) =>
+    ({
+      ...CONFIG,
+      environment: {
+        ...CONFIG.environment,
+        serverVersion: "0.0.30",
+        ...(repository === undefined ? {} : { releaseRepository: repository }),
+        capabilities: { serverSelfUpdate: "boot-service", serverSelfUpdateProgress: true },
+      },
+    }) as ServerConfig;
+  let requested = false;
+  const client = {
+    [WS_METHODS.subscribeServerConfig]: () => Stream.never,
+    [WS_METHODS.subscribeServerLifecycle]: () => Stream.never,
+    [WS_METHODS.serverUpdateServer]: () =>
+      Effect.sync(() => {
+        requested = true;
+      }).pipe(Effect.andThen(Effect.never)),
+    [WS_METHODS.serverUpdateServerWithProgress]: () =>
+      Stream.fromEffect(
+        Effect.sync(() => {
+          requested = true;
+        }),
+      ).pipe(Stream.drain, Stream.concat(Stream.never)),
+  } as unknown as WsRpcProtocolClient;
+  const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+    target: TARGET,
+    state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+    session: yield* SubscriptionRef.make(
+      Option.some({ ...session(client), initialConfig: input.sessionConfig }),
+    ),
+    prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+  });
+  const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+    Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+  const runStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["runStream"] = (
+    _id,
+    stream,
+  ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+  const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+    run,
+    runStream,
+    // A boot-service update would read the accepting ready first; none arrives here.
+    followStream: () => Stream.empty,
+    stateChanges: () => Stream.never,
+    retryNow: () => Effect.void,
+  } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+  const runtime = Atom.runtime(
+    Layer.mergeAll(
+      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+      Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
+      Layer.succeed(Persistence.EnvironmentCacheStore, {
+        loadServerConfig: () => Effect.succeedNone,
+      } as unknown as Persistence.EnvironmentCacheStore["Service"]),
+    ),
+  );
+  const atoms = createServerEnvironmentAtoms(runtime, {
+    initialConfigValueAtom: () => Atom.make(withRepository(input.uiRepository)),
+  });
+  const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+    Effect.sync(() => value.dispose()),
+  );
+  yield* AtomRegistry.mount(registry, serverUpdateStateAtom(TARGET.environmentId));
+  const result = yield* Effect.promise(() =>
+    input.stage === true
+      ? runAtomCommand(
+          registry,
+          atoms.stageServerUpdate,
+          {
+            environmentId: TARGET.environmentId,
+            input: {
+              targetVersion: "0.0.31",
+              stageOnly: true,
+              releaseRepository: input.releaseRepository,
+            },
+          },
+          { reportFailure: false, reportDefect: false },
+        )
+      : runAtomCommand(
+          registry,
+          atoms.updateServer,
+          {
+            environmentId: TARGET.environmentId,
+            input: { targetVersion: "0.0.31" },
+            releaseRepository: input.releaseRepository,
+          },
+          { reportFailure: false, reportDefect: false },
+        ),
+  );
+  return {
+    requested,
+    failure: AsyncResult.isFailure(result) ? Cause.squash(result.cause) : undefined,
+    state: registry.get(serverUpdateStateAtom(TARGET.environmentId)),
+    withRepository,
+  };
+});
+
+describe("server update release repository", () => {
+  it.effect.each([
+    { serverRepository: FORK, releaseRepository: undefined },
+    { serverRepository: undefined, releaseRepository: FORK },
+  ])(
+    "refuses at dispatch a host on $serverRepository for a release from $releaseRepository",
+    ({ serverRepository, releaseRepository }) =>
+      Effect.gen(function* () {
+        const config = {
+          ...CONFIG,
+          environment: {
+            ...CONFIG.environment,
+            ...(serverRepository === undefined ? {} : { releaseRepository: serverRepository }),
+          },
+        } as ServerConfig;
+        const { requested, failure, state } = yield* runGuardedUpdate({
+          uiRepository: serverRepository,
+          sessionConfig: Effect.succeed(config),
+          releaseRepository,
+        });
+        expect(failure).toMatchObject({ _tag: "ForeignReleaseRepositoryError" });
+        expect(requested).toBe(false);
+        expect(state).toMatchObject({
+          status: "failed",
+          ...(releaseRepository === undefined ? {} : { releaseRepository }),
+        });
+      }),
+  );
+
+  it.effect("checks the host the session reached, not the config the UI last saw", () =>
+    Effect.gen(function* () {
+      // The UI still shows an upstream host; the client has since reconnected to a fork host.
+      const forkConfig = {
+        ...CONFIG,
+        environment: { ...CONFIG.environment, releaseRepository: FORK },
+      } as ServerConfig;
+      const { requested, failure } = yield* runGuardedUpdate({
+        uiRepository: undefined,
+        sessionConfig: Effect.succeed(forkConfig),
+        releaseRepository: undefined,
+      });
+      expect(failure).toMatchObject({
+        _tag: "ForeignReleaseRepositoryError",
+        message: `This server installs releases from ${FORK}; 0.0.31 comes from pingdotgg/t3code.`,
+      });
+      expect(requested).toBe(false);
+    }),
+  );
+
+  it.effect("refuses a session that never delivered its config instead of skipping the check", () =>
+    Effect.gen(function* () {
+      const { requested, failure } = yield* runGuardedUpdate({
+        uiRepository: undefined,
+        sessionConfig: Effect.fail(
+          new ConnectionTransientError({ reason: "network", detail: "no config" }),
+        ),
+        releaseRepository: undefined,
+      });
+      expect(failure).toBeDefined();
+      expect(requested).toBe(false);
+    }),
+  );
+
+  it.effect("checks staging the same way, before the host downloads anything", () =>
+    Effect.gen(function* () {
+      const forkConfig = {
+        ...CONFIG,
+        environment: { ...CONFIG.environment, releaseRepository: FORK },
+      } as ServerConfig;
+      const refused = yield* runGuardedUpdate({
+        uiRepository: undefined,
+        sessionConfig: Effect.succeed(forkConfig),
+        releaseRepository: undefined,
+        stage: true,
+      });
+      expect(refused.failure).toMatchObject({ _tag: "ServerSelfUpdateError" });
+      expect(errorDisplayMessage(refused.failure)).toBe(
+        `This server installs releases from ${FORK}; 0.0.31 comes from pingdotgg/t3code.`,
+      );
+      expect(refused.requested).toBe(false);
+    }),
   );
 });

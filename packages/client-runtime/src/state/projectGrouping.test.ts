@@ -5,11 +5,17 @@ import type { EnvironmentProject } from "./models.ts";
 import { chooseLoadBalancedEnvironment } from "../load-balancing.ts";
 import {
   buildProjectGroups,
+  buildSharedWorkspacePhysicalKeys,
   deriveLogicalProjectKeyFromSettings,
+  deriveQualifiedPhysicalProjectKey,
+  getProjectOrderKey,
+  getProjectOrderPreferenceIds,
   groupIconFallbacks,
   pickableProjectGroups,
   derivePhysicalProjectKey,
   resolveGroupDefaultProject,
+  resolvePhysicalProjectKey,
+  resolveProjectGroupingOverride,
   resolveScratchProjectScopeKey,
   sortProjectsByGroupOrder,
   type ProjectGroupingSettings,
@@ -505,12 +511,154 @@ describe("buildProjectGroups", () => {
     ]);
   });
 
-  it("dedupes stale registrations at one physical path using the freshest project", () => {
-    const stale = makeProject("stale", "/work/t3code", {
+  it("keeps the oldest shared-workspace project on legacy keys while isolating additional registrations", () => {
+    const internal = makeProject("pangram-internal", "/home/ben/pangram", {
+      title: "Pangram Internal",
+      createdAt: "2026-07-01T00:00:00.000Z",
+    });
+    const verify = makeProject("pangram-verify", "/home/ben/pangram/", {
+      title: "Pangram Verify",
+      createdAt: "2026-07-02T00:00:00.000Z",
+    });
+    const remoteEnv = EnvironmentId.make("remote");
+    const remoteCopy = makeProject("pangram-remote", "/home/ben/pangram", {
+      environmentId: remoteEnv,
+      title: "Pangram",
+      createdAt: "2026-07-01T00:00:00.000Z",
+    });
+
+    // Baseline before adding the second project on the same repo.
+    const soloPhysicalKey = resolvePhysicalProjectKey(internal, [internal]);
+    const soloLogicalKey = deriveLogicalProjectKeyFromSettings(internal, settings("repository"), {
+      projects: [internal],
+    });
+    const soloOrderKey = getProjectOrderKey(internal, buildSharedWorkspacePhysicalKeys([internal]));
+    const overrideSettings = settings("repository", {
+      [soloPhysicalKey]: "separate",
+    });
+    const soloOverrideLogicalKey = deriveLogicalProjectKeyFromSettings(internal, overrideSettings, {
+      projects: [internal],
+    });
+
+    const all = [internal, verify, remoteCopy];
+    const sharedKeys = buildSharedWorkspacePhysicalKeys(all);
+
+    // Adding a second project on the same workspace never changes the oldest/primary project's keys.
+    expect(resolvePhysicalProjectKey(internal, sharedKeys)).toBe(soloPhysicalKey);
+    expect(resolvePhysicalProjectKey(internal, sharedKeys)).toBe(
+      `${environmentId}:/home/ben/pangram`,
+    );
+    expect(
+      deriveLogicalProjectKeyFromSettings(internal, settings("repository"), { projects: all }),
+    ).toBe(soloLogicalKey);
+    expect(getProjectOrderKey(internal, sharedKeys)).toBe(soloOrderKey);
+    expect(deriveLogicalProjectKeyFromSettings(internal, overrideSettings, { projects: all })).toBe(
+      soloOverrideLogicalKey,
+    );
+
+    // Every additional project gets project-id-qualified physical, order, and logical keys.
+    expect(resolvePhysicalProjectKey(verify, sharedKeys)).toBe(
+      `${environmentId}:/home/ben/pangram::pangram-verify`,
+    );
+    expect(resolvePhysicalProjectKey(remoteCopy, sharedKeys)).toBe(
+      `${remoteEnv}:/home/ben/pangram`,
+    );
+    expect(getProjectOrderKey(internal, sharedKeys)).not.toBe(
+      getProjectOrderKey(verify, sharedKeys),
+    );
+    expect(
+      deriveLogicalProjectKeyFromSettings(verify, settings("repository"), { projects: all }),
+    ).toBe(`${environmentId}:/home/ben/pangram::pangram-verify`);
+    expect(resolveGroupDefaultProject(verify, all, settings("repository")).id).toBe(verify.id);
+
+    // In repository mode, the primary project keeps grouping with the remote checkout while
+    // the secondary project stays in its own isolated group.
+    const repoGroups = buildProjectGroups({
+      projects: all,
+      settings: settings("repository"),
+    });
+    expect(repoGroups).toHaveLength(2);
+    const primaryGroup = repoGroups.find((group) =>
+      group.members.some((member) => member.project.id === internal.id),
+    )!;
+    const secondaryGroup = repoGroups.find((group) =>
+      group.members.some((member) => member.project.id === verify.id),
+    )!;
+    expect(primaryGroup.key).toBe(soloLogicalKey);
+    expect(primaryGroup.memberProjectRefs).toEqual([
+      { environmentId, projectId: internal.id },
+      { environmentId: remoteEnv, projectId: remoteCopy.id },
+    ]);
+    expect(secondaryGroup.key).toBe(`${environmentId}:/home/ben/pangram::pangram-verify`);
+    expect(secondaryGroup.label).toBe("Pangram Verify");
+    expect(secondaryGroup.members.map((member) => member.physicalProjectKey)).toEqual([
+      `${environmentId}:/home/ben/pangram::pangram-verify`,
+    ]);
+    expect(secondaryGroup.memberProjectRefs).toEqual([{ environmentId, projectId: verify.id }]);
+
+    // In separate mode, all three remain distinct groups and primary keeps its unqualified key.
+    const separateGroups = buildProjectGroups({
+      projects: all,
+      settings: settings("separate"),
+    });
+    expect(separateGroups).toHaveLength(3);
+    expect(separateGroups.map((group) => group.key)).toEqual([
+      `${environmentId}:/home/ben/pangram`,
+      `${environmentId}:/home/ben/pangram::pangram-verify`,
+      `${remoteEnv}:/home/ben/pangram`,
+    ]);
+
+    // Deleting the secondary project leaves the primary project's keys 100% unchanged.
+    const afterDelete = [internal];
+    expect(resolvePhysicalProjectKey(internal, afterDelete)).toBe(soloPhysicalKey);
+    expect(
+      deriveLogicalProjectKeyFromSettings(internal, settings("repository"), {
+        projects: afterDelete,
+      }),
+    ).toBe(soloLogicalKey);
+    expect(
+      deriveLogicalProjectKeyFromSettings(internal, overrideSettings, {
+        projects: afterDelete,
+      }),
+    ).toBe(soloOverrideLogicalKey);
+
+    // Deleting the primary project leaves the surviving secondary's saved order and grouping override intact.
+    const verifyQualifiedKey = deriveQualifiedPhysicalProjectKey(verify);
+    const savedOrder = [soloPhysicalKey, `${environmentId}:/home/ben/other`, verifyQualifiedKey];
+    const survivorSharedKeys = buildSharedWorkspacePhysicalKeys([verify]);
+    expect(getProjectOrderPreferenceIds(verify, survivorSharedKeys, savedOrder)).toEqual([
+      verifyQualifiedKey,
+    ]);
+
+    const survivorOverrides = {
+      [soloPhysicalKey]: "repository" as const,
+      [verifyQualifiedKey]: "separate" as const,
+    };
+    expect(
+      resolveProjectGroupingOverride(
+        verify,
+        survivorOverrides,
+        resolvePhysicalProjectKey(verify, survivorSharedKeys),
+      ),
+    ).toBe("separate");
+    const survivorGroups = buildProjectGroups({
+      projects: [verify, remoteCopy],
+      settings: settings("repository", survivorOverrides),
+    });
+    expect(survivorGroups).toHaveLength(2);
+    expect(
+      survivorGroups.find((group) =>
+        group.members.some((member) => member.project.id === verify.id),
+      )?.key,
+    ).toBe(soloPhysicalKey);
+  });
+
+  it("dedupes repeated entries for the exact same project id using the freshest copy", () => {
+    const stale = makeProject("same-id", "/work/t3code", {
       repositoryIdentity: null,
       updatedAt: "2026-07-01T00:00:00.000Z",
     });
-    const fresh = makeProject("fresh", "/work/t3code/", {
+    const fresh = makeProject("same-id", "/work/t3code/", {
       updatedAt: "2026-07-02T00:00:00.000Z",
     });
 
@@ -520,60 +668,8 @@ describe("buildProjectGroups", () => {
     });
     expect(groups).toHaveLength(1);
     expect(groups[0]?.members).toHaveLength(1);
-    expect(groups[0]?.representative.id).toBe("fresh");
-    expect(groups[0]?.memberProjectRefs).toHaveLength(2);
-  });
-
-  it("uses the freshest winner's repository identity when stale duplicates disagree", () => {
-    const staleIdentity = {
-      ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
-      name: "old-repository",
-      displayName: "Old Repository",
-    };
-    const stale = makeProject("stale", "/work/t3code", {
-      repositoryIdentity: staleIdentity,
-      updatedAt: "2026-07-01T00:00:00.000Z",
-    });
-    const fresh = makeProject("fresh", "/work/t3code/", {
-      updatedAt: "2026-07-02T00:00:00.000Z",
-    });
-    const sibling = makeProject("sibling", "/work/t3code-2");
-
-    const groups = buildProjectGroups({
-      projects: [stale, fresh, sibling],
-      settings: settings("repository"),
-    });
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.members.map((member) => member.project.id)).toEqual(["fresh", "sibling"]);
-  });
-
-  it("uses the freshest identity-bearing duplicate when the winner lacks identity", () => {
-    const staleIdentity = {
-      ...repositoryIdentity,
-      canonicalKey: "github.com/t3tools/old-repository",
-      name: "old-repository",
-      displayName: "Old Repository",
-    };
-    const staleIdentified = makeProject("stale-identified", "/work/t3code", {
-      repositoryIdentity: staleIdentity,
-      updatedAt: "2026-07-01T00:00:00.000Z",
-    });
-    const freshIdentified = makeProject("fresh-identified", "/work/t3code/", {
-      updatedAt: "2026-07-02T00:00:00.000Z",
-    });
-    const winner = makeProject("winner", "/work/t3code", {
-      repositoryIdentity: null,
-      updatedAt: "2026-07-03T00:00:00.000Z",
-    });
-    const sibling = makeProject("sibling", "/work/t3code-2");
-
-    const groups = buildProjectGroups({
-      projects: [staleIdentified, freshIdentified, winner, sibling],
-      settings: settings("repository"),
-    });
-    expect(groups).toHaveLength(1);
-    expect(groups[0]?.members.map((member) => member.project.id)).toEqual(["winner", "sibling"]);
+    expect(groups[0]?.representative.updatedAt).toBe("2026-07-02T00:00:00.000Z");
+    expect(groups[0]?.memberProjectRefs).toHaveLength(1);
   });
 });
 

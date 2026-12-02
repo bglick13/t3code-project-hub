@@ -138,19 +138,63 @@ describe("link round trips", () => {
   it("maps app scheme and hosted links to in-app paths, and nothing else", () => {
     expect(promptLinkAppPath("t3code://new?prompt=hi")).toBe("/new?prompt=hi");
     expect(promptLinkAppPath("t3code-dev://threads/env-1/thread-1")).toBe("/env-1/thread-1");
-    expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1?prompt=go")).toBe(
+    expect(promptLinkAppPath("t3code://project-hub/env-1/proj-1")).toBe(
+      "/project-hub/env-1/proj-1",
+    );
+    expect(promptLinkAppPath("t3code-dev://project-hub/env-1/proj-1?tab=overview")).toBe(
+      "/project-hub/env-1/proj-1?tab=overview",
+    );
+    expect(promptLinkAppPath("t3code-hub://project-hub/env-1/proj-1?tab=overview")).toBe(
+      "/project-hub/env-1/proj-1?tab=overview",
+    );
+    expect(promptLinkAppPath("t3code-hub-2://threads/env-1/thread-1")).toBe("/env-1/thread-1");
+    expect(promptLinkAppPath("projecthub://project-hub/env-1/proj-1")).toBe(
+      "/project-hub/env-1/proj-1",
+    );
+    expect(promptLinkAppPath("project-hub://threads/env-1/thread-1")).toBeNull();
+    expect(promptLinkDeepLink("/project-hub/env-1/proj-1?tab=overview")).toBe(
+      "t3code://project-hub/env-1/proj-1?tab=overview",
+    );
+    expect(promptLinkDeepLink("/project-hub/env-1/proj-1?tab=overview", "t3code-hub")).toBe(
+      "t3code-hub://project-hub/env-1/proj-1?tab=overview",
+    );
+    // Ordinary hosted Project Hub routes must not be hijacked by the prompt-link landing interceptor.
+    expect(promptLinkAppPath("https://app.b3hub.dev/project-hub/env-1/proj-1")).toBeNull();
+    expect(
+      promptLinkAppPath("https://app.b3hub.dev/project-hub/env-1/proj-1?tab=board"),
+    ).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/../proj-1")).toBeNull();
+    // Malformed percent-escapes, whitespace-only decoded IDs, and encoded traversal/separator segments are rejected cleanly.
+    expect(promptLinkAppPath("t3code://project-hub/%E0%A4%A/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%ZZ")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%2e%2e/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/a%2Fb")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%20/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%09/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%20%20/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%20")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%09")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%20%20")).toBeNull();
+    expect(promptLinkAppPath("t3code-hub://project-hub/%20/proj-1?tab=overview")).toBeNull();
+    expect(promptLinkAppPath("t3code-hub://project-hub/env-1/%20%09?tab=overview")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/%E0%A4%A/thread-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/env-1/%ZZ")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/%20/thread-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/env-1/%20%20")).toBeNull();
+    expect(promptLinkAppPath("https://app.b3hub.dev/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1/thread-1")).toBe(
+    expect(promptLinkAppPath("https://app.b3hub.dev/threads/env-1/thread-1")).toBe(
       "/env-1/thread-1",
     );
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1/thread-1?prompt=go")).toBe(
+    expect(promptLinkAppPath("https://app.b3hub.dev/threads/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );
     // The web app's own thread route, reloaded, is no link.
-    expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1")).toBeNull();
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1")).toBeNull();
-    expect(promptLinkAppPath("https://app.t3.codes/settings/general")).toBeNull();
+    expect(promptLinkAppPath("https://app.b3hub.dev/env-1/thread-1")).toBeNull();
+    expect(promptLinkAppPath("https://app.b3hub.dev/threads/env-1")).toBeNull();
+    expect(promptLinkAppPath("https://app.b3hub.dev/settings/general")).toBeNull();
     expect(promptLinkAppPath("https://evil.test/new?prompt=hi")).toBeNull();
     expect(promptLinkAppPath("t3code://app/index.html")).toBeNull();
   });
@@ -159,8 +203,8 @@ describe("link round trips", () => {
     const canParse = URL.canParse;
     Reflect.deleteProperty(URL, "canParse");
     try {
-      expect(promptLinkAppPath("https://app.t3.codes/new?prompt=hi")).toBe("/new?prompt=hi");
-      expect(promptLinkAppPath("https://app.t3.codes/")).toBeNull();
+      expect(promptLinkAppPath("https://app.b3hub.dev/new?prompt=hi")).toBe("/new?prompt=hi");
+      expect(promptLinkAppPath("https://app.b3hub.dev/")).toBeNull();
       expect(promptLinkAppPath("not a url")).toBeNull();
     } finally {
       URL.canParse = canParse;

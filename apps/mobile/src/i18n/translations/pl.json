@@ -3200,6 +3200,15 @@
     ["host"],
     ", aby się połączyć."
   ],
+  "51b6ed8c42cbe5c2": [
+    ["host"],
+    " działa na skopiowanym stanie; automatyczna praca jest wstrzymana"
+  ],
+  "9596608e079bb742": [
+    "Jego baza danych pochodzi z innego serwera, więc nie wznawia niczego, co odziedziczył. Jeśli to właściwy serwer, uruchom go ponownie z ",
+    ["variable"],
+    ", aby przejąć ten stan."
+  ],
   "061db4286660c980": "To urządzenie jest offline",
   "7ada273df5553bca": "To urządzenie nadal wczytuje swoje logowanie T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " czeka, aż ktoś zatwierdzi to urządzenie"],
@@ -3377,6 +3386,15 @@
   ],
   "dbd54874f8c4c135": "Kolejność tras musi wymieniać każdą zapisaną trasę raz.",
   "29c315e16c5b92cc": "Środowisk T3 Connect nie można tutaj zmienić nazwy.",
+  "a9d67cad0625fc6a": [
+    "Ten serwer instaluje wydania z ",
+    ["repository"],
+    "; wersja ",
+    ["version"],
+    " pochodzi z ",
+    ["source"],
+    "."
+  ],
   "35ae3cbd471897be": ["Profil połączenia ", ["connectionId"], " nie jest połączeniem bearer."],
   "da5aa1c1c5cb3638": ["Profil połączenia ", ["connectionId"], " nie jest połączeniem SSH."],
   "05d5d32d5a866e9e": "Tailscale HTTPS",
@@ -3460,6 +3478,7 @@
   "4b158536bcdefb51": "Relay odrzucił token sesji chmury.",
   "cf2d0f7908e7e145": "Relay odrzucił dowód DPoP.",
   "c0f95819f7b40c4a": "Relay odrzucił uwierzytelnione żądanie.",
+  "5ddb6683f33b5897": "To relay T3 Connect nie dopuszcza Twojego konta. Zaloguj się na dozwolone konto albo poproś operatora relay o dodanie Twojego.",
   "d97bd3895f42af39": "Relay odrzucił wygasły dowód linku środowiska.",
   "ef1c3cc4ca798ef0": ["Relay odrzucił dowód linku środowiska (", ["reason"], ")."],
   "f1d9007e232392b0": "Relay nie ma aktywnego linku dla tego środowiska. Jeśli został wyrejestrowany z T3 Connect, połącz go ponownie na tej maszynie.",
@@ -3481,15 +3500,6 @@
     "Relay nie może zaopatrzyć zarządzanego punktu końcowego (",
     ["reason"],
     ")."
-  ],
-  "9d908d3bc33e3492": [
-    "Relay odmówił połączenia: to konto ma już swoje maksimum ",
-    ["maxTunnels"],
-    " zarządzanych tuneli. Odłącz środowisko albo podepnij płatne konto T3 Chat w ustawieniach konta T3 Connect na webie lub desktopie. Pro podnosi domyślny limit do ",
-    ["pro"],
-    ", a Premier do ",
-    ["premier"],
-    "."
   ],
   "393dd3ea657c1ffd": [
     "Relay odmówił połączenia: to konto ma już swoje maksimum ",
@@ -3556,8 +3566,6 @@
   "33a1468c910c1c59": "Przekroczono limit czasu uzyskiwania tokena sesji T3 Connect.",
   "8d8c6560ae7c6983": "Token sesji T3 Connect jest niedostępny.",
   "5dcd1920bf4390e5": "Zaloguj się do T3 Connect przed wyrejestrowaniem środowiska.",
-  "90eecee7de5a621f": "Zaloguj się do T3 Connect przed połączeniem T3 Chat.",
-  "165d0f587b040a74": "Zaloguj się do T3 Connect przed odłączeniem T3 Chat.",
   "4ab74e5b04bcbbdb": "Zaloguj się do T3 Connect przed wczytaniem danych relaya.",
   "f50c2c167df8c59e": "Nie udało się wczytać danych T3 Connect.",
   "3d04fa76db44a4c8": ["To połączenie wymaga ", ["scope"], "."],
@@ -6115,6 +6123,33 @@
   "099eef32a2cf82a1": "Szablon obrazu",
   "26916b8f5cd2d44b": "Szablon e-maila",
   "06b52c7c27f85367": "Szablon Slacka",
+  "ad732ab834d0a1fa": [
+    "Nieoficjalny fork oparty na kodzie źródłowym ",
+    ["upstream"],
+    ". Niepowiązany z ",
+    ["company"],
+    "."
+  ],
+  "f66f1209ef5d9508": [
+    "Korzysta z przekaźnika ",
+    ["relay"],
+    " prowadzonego przez ",
+    ["company"],
+    ". ",
+    ["product"],
+    " nie jest powiązany z ",
+    ["shortCompany"],
+    "."
+  ],
+  "59ea3ff46d64a83e": [
+    "Korzysta z samodzielnie hostowanego przekaźnika (",
+    ["host"],
+    "). ",
+    ["product"],
+    " nie jest powiązany z ",
+    ["shortCompany"],
+    "."
+  ],
   "a9fc75232c0c5868": [["ms"], "ms"],
   "e52d745db2bfc09c": [["minutes"], " min ", ["seconds"], " s"],
   "69643c4709fff61e": [["hours"], " godz. ", ["minutes"], " min ", ["seconds"], " s"],
@@ -6424,6 +6459,7 @@
   "bbf9a49fb1803539": "Uruchom",
   "4caaafb5bd6e5556": "Informacje prawne",
   "7ab6ee084822c3f4": ["Skonfiguruj ", ["product"]],
+  "aefb57c929cb278f": "Project Hub",
   "2fbd421139ce3c29": "Wróć",
   "534ca1f3a56c84db": "Otwórz ustawienia",
   "515074fe681f38bb": "Wróć na stronę główną",
@@ -7435,6 +7471,45 @@
   "04c97ae61f290b83": "Czaty boczne rozpoczynają się po pierwszej wiadomości.",
   "48b6684ebd5e0190": "Dostępne po skonfigurowaniu worktree wątku.",
   "dda9fdfd76d93cca": ["Działa od ", ["elapsed"], "s"],
+  "15281448a40f22c2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent working"],
+        "other": [["count"], " agents working"]
+      }
+    ]
+  ],
+  "05495f3ff0f3d3cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent waiting"],
+        "other": [["count"], " agents waiting"]
+      }
+    ]
+  ],
+  "91a3730c2ebbaf87": [
+    [
+      "activeCount",
+      "plural",
+      {
+        "one": [["activeCount"], " agent"],
+        "other": [["activeCount"], " agents"]
+      }
+    ],
+    " · ",
+    [
+      "waitingCount",
+      "plural",
+      {
+        "one": [["waitingCount"], " waiting"],
+        "other": [["waitingCount"], " waiting"]
+      }
+    ]
+  ],
   "222febaf80bd2401": "Nieaktualne",
   "8f29268b15b0a3c9": "Nieudane",
   "23690dc2752c51ab": "Dokończone",
@@ -7549,6 +7624,701 @@
   "4254e3d054697333": ["Następny reset ", ["time"]],
   "d476966d0432c477": ["Reset ", ["time"]],
   "d4111b58decfa721": "Czas resetu niedostępny",
+  "d28a53358f0d9cc0": "Na pytanie już odpowiedziano",
+  "d9f00f06e5dcbf57": "Na to pytanie udzielono już odpowiedzi, gdy pisałeś. Sprawdź najnowszą odpowiedź, zanim odpowiesz ponownie.",
+  "85b74cf23fa995b4": "Pytanie nie jest już dostępne",
+  "ca789caf5b81f9a1": "To pytanie zostało odrzucone przed wysłaniem Twojej odpowiedzi.",
+  "88775e85f8c5debd": "Nie udało się wysłać odpowiedzi",
+  "1c54565da39cb92b": [["label"], ", zalecane"],
+  "2bf948e6d03d35e1": "Inne…",
+  "af577f33e98c3dc5": "Własna odpowiedź na pytanie Koordynatora",
+  "63ecec456d435ffc": "Napisz własną odpowiedź lub poproś o omówienie kompromisów…",
+  "d709f5b9ca38b7d9": "Wysyłanie…",
+  "7e0989cf449d9745": "Wyślij odpowiedź",
+  "0756035616a26f92": "Nie udało się odrzucić wiadomości",
+  "90a52264a85a1906": "Rozwiń pytanie Koordynatora",
+  "11a23d279aa96d21": "Zwiń pytanie Koordynatora",
+  "980089927b14a1ff": "Odrzuć pytanie",
+  "dab4344d7a6c0f1d": ["Odrzuć ", ["title"]],
+  "c8912796c9f3d539": [
+    "Answered: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”. Pick an option or edit your reply to change it."
+  ],
+  "12f84ff993cc2d54": "Odpowiedziano. Wybierz inną opcję, aby zmienić odpowiedź.",
+  "a9360bc756c73c16": "Koordynator pyta",
+  "36ebc3c4a41e0fb4": "Rozwiń",
+  "3955ef75f35e88cf": "Zwiń",
+  "5a8b7ed8982653e0": "Odrzuć",
+  "43c5fbd02c6f330a": "Pokaż mniej",
+  "cfd874b32f0c1855": "Czytaj więcej",
+  "2efd1eae64d5d6f2": "Aktywny",
+  "12e51738bbe86a12": "Zarchiwizowane",
+  "bb45695c36f6f1a3": "Nie udało się odpowiedzieć na komentarz",
+  "6542f9a974f1c173": "Nie udało się zaktualizować statusu komentarza",
+  "7ac2d326db96c0fe": "Nie udało się zmienić stanu przypięcia",
+  "0c69087e3deb3e05": "Nie udało się zarchiwizować artefaktu",
+  "1431286b74585fbc": "Nie udało się przywrócić artefaktu",
+  "9a7eeafc5fb4e289": "Wszystkie artefakty",
+  "a375dcd0b23c850d": "Podgląd",
+  "fc5935daa9106307": "Surowy",
+  "b3b87fb870e58948": "Odepnij",
+  "107ff5d9c23c6c12": "Przypnij",
+  "38cff4f1fa314e4a": "Przywróć",
+  "3da73251e71a30f9": "Archiwum",
+  "824ce6d82e91b64a": ["v", ["version"]],
+  "81b2a8c5c92c283a": [["slug"], " · ", ["when"]],
+  "46973b0ffc5e6b75": "Pokaż źródło HTML",
+  "3dc40a26e47ea7ba": ["Powiązane źródła JSON (", ["count"], ")"],
+  "a0a6c3a4c4dbd693": ["Otwórz zbiór danych JSON ", ["title"]],
+  "06cd96c9cd4042a7": ["Brakujące zadeklarowane zbiory danych: ", ["slugs"]],
+  "71bfb294242b8fd2": ["Komentarze w tekście (", ["count"], ")"],
+  "0f3cb55985277e4a": "Ukryj rozwiązane",
+  "8748058a3680a782": ["Pokaż rozwiązane (", ["count"], ")"],
+  "228813d7c27cd33d": ["Fragment zmieniony w v", ["version"]],
+  "bc634cc80569a10f": "Odpowiedz w wątku komentarza",
+  "b1cd562b66f0d9c0": "Odpowiedz w wątku…",
+  "9f25feb90583ab95": "Otwórz ponownie",
+  "fa70d2a49fb3a393": "Rozwiąż",
+  "9a726dafca1759f6": "Odpowiedz",
+  "e76a8886a977ac45": "Filtruj artefakty",
+  "6e36b7f246066913": "Filtruj według tytułu, sluga lub tagu…",
+  "715e862b55db8a9c": ["Zarchiwizowane artefakty (", ["count"], ")"],
+  "ab63cbae49083f48": ["Artefakty (", ["count"], ")"],
+  "fdeb205d613d82e7": ["Otwórz artefakt ", ["title"]],
+  "9e0e71048f2e77ca": "Zarchiwizowany",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Interaktywne dashboardy HTML działają w piaskownicy Artifact Studio w wersji web i desktop. Metryki Board na żywo i powiązane zbiory danych JSON są podsumowane poniżej.",
+  "8b0927b44705ca3c": "Stan Board na żywo",
+  "f865d442f354396d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " total ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " completed ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " active ·",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    " ready ·",
+    " ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " blocked"
+  ],
+  "4574c2d30e2b56cb": "Brak powiązanych artefaktów JSON.",
+  "1a2cc39f39e5dd32": "Brak otwartych komentarzy w tekście w tym artefakcie.",
+  "453894637a81520e": "Rozwiązane",
+  "e9cecf73d5c80d6c": "Brak zarchiwizowanych artefaktów.",
+  "9a523a3cad5899b4": "Żaden artefakt nie pasuje do bieżącego filtra.",
+  "dafa605904720123": "Nieaktualne zadania nadrzędne",
+  "9db208a68b302d06": "Zduplikowane lub błędne etykiety",
+  "971e1ce7078ad135": "Nieaktualne oczekujące zadania",
+  "49c4bac0912a7c00": "Nieaktualne zadania o wysokim priorytecie",
+  "c53afdfd9d42fa43": "Ukończono porządkowanie tablicy",
+  "0a61e1e6e9a53603": [
+    "Zastosowano ",
+    ["applied"],
+    ", pominięto ",
+    ["skipped"],
+    " zmienione równolegle."
+  ],
+  "27e8752c7f1e59c1": "Porządkowanie tablicy nie powiodło się",
+  "061619055945e7ae": ["Zaznacz #", ["seq"], ": Zamknij nieaktualne zadanie nadrzędne"],
+  "7a411fb35c44ea20": ["Zaznacz: Połącz etykietę ", ["from"], " z ", ["to"]],
+  "cbd42b7d189744ef": ["Zaznacz #", ["seq"], ": Anuluj nieaktualne zadanie oczekujące"],
+  "c1e879e916b5b861": ["Zaznacz #", ["seq"], ": Obniż priorytet z P", ["from"], " do P", ["to"]],
+  "47cce5bee7f3f8e7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["All ", ["count"], " child task (", ["seqs"], ") is completed."],
+        "other": ["All ", ["count"], " child tasks (", ["seqs"], ") are completed."]
+      }
+    ]
+  ],
+  "96f63337a480c23c": [
+    "\"",
+    ["from"],
+    "\" → \"",
+    ["to"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ],
+    ")"
+  ],
+  "ee3c41d07cb6a043": "Dopasowanie przybliżone",
+  "21793d5007dea987": [
+    ["seqs"],
+    ": Case or separator variant of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    ")."
+  ],
+  "1d981d7c80a17708": [
+    ["seqs"],
+    ": Possible typo of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    "). Review before applying."
+  ],
+  "ea8b1bed3403a5f8": [
+    "Oczekujące zadanie zaproponowane przez Dream bez zmian od ",
+    ["days"],
+    " dni."
+  ],
+  "37b840993ba98dcd": [
+    "Oczekujące zadanie bez aktywnych blokerów bez zmian od ",
+    ["days"],
+    " dni."
+  ],
+  "fdd0a749369e9e47": [
+    "Zadanie o wysokim priorytecie (P",
+    ["from"],
+    ") bez zmian od ",
+    ["days"],
+    " dni; obniż do zwykłego priorytetu (P",
+    ["to"],
+    ")."
+  ],
+  "4ca9a2686ea505b1": "Zamknij",
+  "56d3f4a265db57b9": "Odświeżanie…",
+  "ad1f12f61fb545dc": "Odśwież podgląd",
+  "9dd213c5175c8eca": "Wybierz wszystkie",
+  "7a06c344a44a1337": "Nie wybieraj żadnej",
+  "553b6ca4dea977db": "Stosowanie…",
+  "04ec6d08b129f62b": ["Zastosuj zaznaczone (", ["count"], ")"],
+  "4605bff835c35907": "Uporządkuj tablicę",
+  "57d5ef602fdab942": "Przejrzyj sugerowane porządki przed zastosowaniem.",
+  "d449343aa5478934": "Skanowanie tablicy pod kątem sugestii porządkowania…",
+  "f2aaa6687941aca6": "Tablica zmieniła się od czasu wygenerowania tego podglądu.",
+  "5eb679d7ac5a58e3": "Tablica jest uporządkowana. Brak sugestii w tej chwili.",
+  "957c5b5920ad9440": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "c46f3514848529c3": "Aktualizacja zadania nie powiodła się",
+  "59c140b5b6b39f0e": "Nie udało się opublikować wiadomości",
+  "744120d6c35abb5d": "Wszystkie zadania",
+  "8a2f10d94fba1dfb": ["Runda ", ["round"]],
+  "57160f1de7b63347": ["P", ["priority"]],
+  "57bf8161bd74f0fd": ["Otwórz zadanie #", ["seq"], ": ", ["title"]],
+  "30b3fa2dba8f00d6": ["Filtruj według etykiety ", ["label"]],
+  "4ee824f829e4aba5": "Otwórz wątek workera",
+  "ef327596025a8dba": "Artefakt",
+  "4cac88b897ccee17": "Oznacz jako scalone",
+  "958b3266afb45674": "Ukończ",
+  "2d89c37551be35d8": "Oznacz jako nieudane",
+  "ba778cdf41a7d442": "Zwolnij",
+  "ba16225e64e4f5b9": "Anuluj",
+  "69a09946b4759f4c": "Otwórz ponownie",
+  "51aa3d4326648ccc": ["Etykiety (", ["count"], ")"],
+  "2ad8a7f430365a5e": "Etykiety",
+  "c408c53b5cb4efe6": "Sortuj zadania",
+  "ac22caf7954ad510": ["Uporządkuj tablicę (", ["count"], ")"],
+  "c363d5f79223d724": ["Usuń etykietę ", ["label"]],
+  "09e85eded010c554": "Wyczyść etykiety",
+  "edbf20fd9c940163": "Wyczyść filtry",
+  "265df05a11b25324": ["Wyświetlono ", ["shown"], " z ", ["total"]],
+  "f3004103a09dc9e9": "Wyczyść wyróżnienie",
+  "8e8ac6dcefd8f766": "Nie znaleziono powiązanego wpisu.",
+  "663d334534f2de61": "Nie udało się wczytać powiązanego wpisu.",
+  "683c72bddf3a059a": "Ładowanie starszych…",
+  "7071c8e3ab521863": "Załaduj starsze",
+  "3489c42515406776": ["Otwórz zadanie #", ["seq"]],
+  "e6a303e4c6bade09": "Zobacz wątek",
+  "c5e90bfdddf65555": "Wszystkie",
+  "2bcbcd623e2ecd2f": ["Zadania (", ["count"], ")"],
+  "41d02d92ad22789e": ["Wpisy (", ["count"], ")"],
+  "3d5029ce8c266ce2": "Wpisy",
+  "4a70661e518a0ea1": "Szukaj zadań i wpisów na Board",
+  "c7104ed79a95a24b": "Wyczyść wyszukiwanie na Board",
+  "6073d216e347df79": "Szukaj #seq, zadań, label:name, workerów lub wpisów…",
+  "2c2110cecf8edd3b": "Wiadomość we wpisie Board",
+  "dbbdbf1cd6ead3fb": "Napisz notatkę Markdown… Wspomnij @coordinator, aby go obudzić.",
+  "32b9a8aee18479fd": "Wysyłanie…",
+  "40929e8c086d5e8d": "Opublikuj",
+  "25d309041cc0946d": "Filtruj etykiety",
+  "3ec5fb24a1d31358": "Wyczyść",
+  "1bb2a025c06fa8e5": "Gotowe",
+  "ce89e5688d38d96b": "Wyczyść wyszukiwanie etykiet",
+  "ac9919c76e32545f": "Filtruj etykiety…",
+  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
+  "0b5da43b5a664624": "Wynik",
+  "078d3ec0a92b48ac": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " tasks"
+  ],
+  "2533b25d8c3e1b48": "Żadne zadania nie pasują do wyszukiwania.",
+  "5623cb725b8fe55f": "Żadne zadania nie pasują do bieżącego filtra kanału i statusu.",
+  "88c4214c745418be": "Brak zadań w tym kanale.",
+  "64056fb63d6cb470": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " posts"
+  ],
+  "78d2417383216df6": [
+    "Related posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "91a6bc4f9a5c11a6": [
+    "#",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " posts (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "8219b89d6edb3ace": [
+    "Recent posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Brak powiązanych wpisów. Odpowiedz poniżej, aby powiązać notatkę z tym zadaniem.",
+  "7472b68925f2a400": "Brak powiązanych wpisów.",
+  "e90a2abceb41dd12": "Żadne wpisy nie pasują do wyszukiwania.",
+  "1eac434e2b42a6e0": "Brak wpisów. Wspomnij @coordinator poniżej, aby wybudzić Koordynatora.",
+  "86a1723448d09f92": "Brak wpisów.",
+  "e3ea1fd8f93bcbb7": [
+    "Reply on #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5836e275837a6170": [
+    "Post to #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4063df9e55861d5a": "Brak pasujących etykiet.",
+  "af8c8867b67b1ae9": [" · nieprzeczytane: ", ["count"]],
+  "ce623f2def715e7d": [" · gotowe: ", ["count"]],
+  "4a6a2ad2283a70a8": ["Project Hub", ["suffix"]],
+  "d2f3d887fb3f6315": ["Otwórz Project Hub dla ", ["project"]],
+  "678638aa8d41036c": "Nie udało się awansować nawyku",
+  "9f76e67b5b187dc9": "Nie udało się ponownie potwierdzić nawyku",
+  "da70a248a27a1f52": "Nie udało się odrzucić nawyku",
+  "57b9bd48108eaba6": "Nie udało się przywrócić nawyku",
+  "5abe5a1db5edabd4": "Nie udało się wyczyścić nieaktualnych nawyków",
+  "20c9aea648868d36": "Dream",
+  "b1b06e8d3a4b2542": "Koordynator",
+  "ec2907065395afb4": "Worker",
+  "02662c444962cc78": "Wszystkie pliki",
+  "bf9b71e3f3bf5156": ["r", ["revision"]],
+  "ae7279f0060e8f0d": ["Zaktualizowano ", ["when"], " · ", ["size"]],
+  "e70822715981552b": "Szukaj w pamięci projektu",
+  "43e83f6188ff10e0": "Szukaj plików pamięci…",
+  "5b94ee79cfc2f548": "…",
+  "37f93cf8a394f529": "Szukaj",
+  "67e0cbc05a227cfc": ["Otwórz plik pamięci ", ["path"]],
+  "043da2476c64ace8": "Przełącz tymczasowe nawyki",
+  "bbbf40df0f40eb1f": [["count"], " nieaktualnych"],
+  "0f8bf9c96f5dc5c4": [["count"], " aktywnych"],
+  "c1fd50e6ade0de43": [["count"], " odrzuconych"],
+  "e3ca85732a79f787": "Czyszczenie…",
+  "b4ffcc5b00d86555": ["Wyczyść nieaktualne (", ["count"], ")"],
+  "7f375ae755eeaed8": "Ukryj odrzucone",
+  "60b27f468600ba69": ["Pokaż odrzucone (", ["count"], ")"],
+  "517611b50bee1502": "Awansuj do zasady",
+  "a51e035ce74eef1f": "Zachowaj",
+  "a584da8881eb66de": ["Pliki pamięci (", ["count"], ")"],
+  "cf257fa56bec8aa2": ["Przełącz folder ", ["path"]],
+  "4ef2a00698c7547a": [["size"], " · ", ["when"]],
+  "7492154dd5e4243f": "Zasady zatwierdzone przez człowieka",
+  "7f07417284b86b74": "Datowane fakty",
+  "51f4446328a1c12a": "Ten plik pamięci jest obecnie pusty.",
+  "7a5d825198a62c86": "Wyszukiwanie w pamięci nie powiodło się",
+  "6ab5c9e1716851a2": [
+    "Search matches (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bae6f907b61aba20": "Żaden plik pamięci nie pasuje do tego wyszukiwania.",
+  "d0eb292ee23db0a8": "Tymczasowe nawyki",
+  "998320580584eff2": "Brak aktywnych tymczasowych nawyków. Pokaż odrzucone, aby przejrzeć lub przywrócić usunięte nawyki.",
+  "b8cefd30c14c9aa0": "Nieaktualny · zmiana modelu",
+  "a4c9877d99af398f": "Nieaktualny · brak aktywności",
+  "77f488fe61f2c751": "Okres próbny",
+  "6e96ce482c3d701e": "Odrzucony",
+  "7835e3f247962dd6": "Brak plików pamięci.",
+  "96f7e33c47803d3d": "Brak pasujących ścieżek plików.",
+  "00e31cdf0cba9868": "Nie udało się włączyć Project Hub",
+  "02f25f0648bbf031": "Ponownie włączyć Project Hub w tym środowisku?",
+  "3b8215708db673f3": [
+    "Ten Hub został przeniesiony do ",
+    ["destination"],
+    " dnia ",
+    ["movedAt"],
+    ". Jeśli Hub w ",
+    ["destination"],
+    " jest nadal włączony, oba będą koordynować ten sam projekt. Najpierw wyłącz go tam."
+  ],
+  "4c97482c79330dc3": "Włącz ponownie tutaj",
+  "a32abd7c38369a3a": "Zawsze aktywny Koordynator",
+  "42e70d85a3e9707d": "Dedykowany wątek Koordynatora budzi się po ukończeniu zadań, wzmiankach i działaniach następczych.",
+  "14bb42bad16dcca0": "Board koordynacji",
+  "4b90bf5d6c3012fd": "Zadania z zależnościami, dzierżawy workerów i dyskusje w kanałach z wzmiankami @coordinator.",
+  "d2cdbb89198f466f": "Pamięć współdzielona",
+  "5bbc468a8e30679a": "Wersjonowana wiedza w Markdown (INSTRUCTIONS.md, MEMORY.md, decyzje) dostępna dla każdego agenta.",
+  "5fd7611a667cc7ba": "Biblioteka artefaktów",
+  "999bfdf6186bc486": "Wersjonowane specyfikacje Markdown, wyniki JSON i odwołania do kodu współdzielone między urządzeniami.",
+  "348972e2b364eca0": "Cel projektu",
+  "1ab25509af124516": "Jaki jest główny cel tego projektu?",
+  "e18637b3082f7303": "Włączanie Project Hub…",
+  "4d9b370df76cdaa9": "Włącz ponownie Project Hub tutaj",
+  "9a3e416177e859ca": "Włącz Project Hub",
+  "090ebbacd5f9d7c0": [
+    "This Project Hub moved to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c5a0c2cbdff3205": [
+    "It was handed off on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and is disabled here so only one server coordinates this project. Re-enable it here only if the Hub on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " is disabled or gone."
+  ],
+  "3ee5735a65563a3e": "Project Hub jest wyłączony",
+  "eda19218acfe15b0": "Wybudzenia Coordinatora i zaplanowane timery są wstrzymane. Dane Memory, Board, Artifacts oraz ustawienia są zachowane i zostaną przywrócone po ponownym włączeniu Hubu.",
+  "d27aa965d279f488": [
+    "Enable Project Hub for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b705b073466cdf9e": "Koordynuj pracę wielu agentów dzięki pamięci współdzielonej, trwałym tablicom zadań, wersjonowanym artefaktom i zawsze aktywnemu Koordynatorowi.",
+  "00dd1de0ae026cab": "Cel projektu (opcjonalnie)",
+  "0a77df028822b0ed": "Cichy",
+  "1ba90e6829bbe4ea": "Zrównoważony",
+  "652d47018014fd73": "Aktywny",
+  "b0bd7d4c5e7b3c2b": "Nie udało się zaktualizować modelu koordynatora",
+  "8efe57166539dbf3": "Nie udało się zaktualizować celu",
+  "c81263597ba14c79": "Nie udało się zaktualizować zasad powiadamiania",
+  "ffe21442a8f30f94": "Nie udało się wybudzić Koordynatora",
+  "565fbc529212c2f0": "Nie udało się oznaczyć wiadomości jako przeczytanej",
+  "a39800db88f2d5c6": ["Ustawienia projektu dla ", ["project"]],
+  "d5b673ff2f9db543": "Wstrzymano na sesję",
+  "11789df2006817eb": "Włącz ponownie godziny ciszy",
+  "c279945e11301385": "Włącz ponownie DND",
+  "0a839ec20c1432b9": "Budzenie…",
+  "247e334c796ad0f3": "Wybudź Koordynatora",
+  "41aa38fa98fc822e": "Przejdź do Koordynatora",
+  "9b11816e5c265b76": "Edytuj cel projektu",
+  "bf73f9838481dd33": "Opisz cel projektu dla Koordynatora i workerów…",
+  "3d7f0127e2fee356": "Zapisywanie…",
+  "ab72d114d0d156a9": "Zapisz",
+  "ca98653df75d7135": "Model zapasowy",
+  "0670253c1ecef382": "Oczekuje na zapasowy",
+  "56370bde777b95b9": "Oczekuje na zmianę",
+  "169a5e256b6b89b3": "Model koordynatora",
+  "3a9e4f74c01e29fe": "Dziedzicz domyślny",
+  "d5042c871aa6729a": "Włączone",
+  "e42fd25c651cf773": "Wyłączono",
+  "8c7f6fe597bb81ab": "Wyczyść",
+  "6bde037da19d512f": "Wróć do głównego",
+  "dc37199b4627a2ed": "Anuluj zapasowy",
+  "613af07c8a76e2ec": "Godziny ciszy",
+  "ad506e893a9c71fc": "DND aktywne",
+  "93efe2d31392f93f": "Wstrzymane",
+  "2d5f7003efd61026": "Aktywny",
+  "17c494134f422dce": "DND: włączone",
+  "ba138c4fce4ffcff": "DND: wyłączone",
+  "96bb78f8e7b4939b": "Godziny ciszy: włączone",
+  "6139996ae30e5ec6": "Godziny ciszy: wyłączone",
+  "65a184efc05ae09f": "Edytuj godziny ciszy",
+  "23c97c6e268f9aa1": "Zmniejsz początek godzin ciszy",
+  "5c492f3b4270cb7c": "Zwiększ początek godzin ciszy",
+  "6f91be85cffc588d": "Zmniejsz koniec godzin ciszy",
+  "d6fb43bb19a398dc": "Zwiększ koniec godzin ciszy",
+  "8ecb08b54b32a97e": "Strefa czasowa godzin ciszy",
+  "ad8313efc30d50cb": "Lokalna serwera",
+  "33db9717f03232b4": "Nieprzeczytane",
+  "be559a996589cce0": "Wszystkie",
+  "5fe784fb6801ba4f": "Przeczytane",
+  "58d2f89f470f1f63": "Odrzucone",
+  "0aa794c9d06bfe69": ["Przeczytaj cały raport: ", ["title"]],
+  "a23adc330fb9a3a3": "Pokaż mniej",
+  "7158a4426927cf45": "Czytaj więcej",
+  "74a387c170aefad6": "Przeczytaj cały raport",
+  "255cc925a9439dbd": "Otwórz artefakt",
+  "2a8a775041a05483": "Oznacz jako przeczytane",
+  "007d4b865c68a6d9": "Wyłączanie…",
+  "e5178ca78da24bfa": "Wyłącz Hub",
+  "eb15425249b50038": "Wyłączyć Project Hub?",
+  "ca28df216cea5dae": "Wyłączenie Hubu zatrzymuje wybudzenia Coordinatora i zaplanowane timery. Wszystkie dane Memory, Board i Artifacts pozostają nienaruszone, więc możesz ponownie włączyć Hub w dowolnym momencie.",
+  "70f5f66080d49f11": "Nie udało się wyłączyć Project Hub",
+  "73469c20d4368464": "Model koordynatora",
+  "7883f9f9f912c75a": "Użyj domyślnego modelu projektu dla sesji koordynatora.",
+  "8a135e63b19b5636": "Ustawienia",
+  "7a6e56002545748d": "Podsumowanie zmian",
+  "20211c196e65e8d7": [
+    "Activity since ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52e1f4c4ad114e99": "Cisza od Twojej ostatniej wizyty.",
+  "aeb719c679b49454": [
+    "Completed tasks (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bedf7f60de171511": [
+    "Blocked & failed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "3dbfe5c802405707": [
+    "Unread outbox (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "470bd8f3b5adf604": [
+    "Decisions & reviews (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b37b2cee9c768edc": [
+    "Merged PRs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "db2fec7c6c08a6b4": "Workerzy",
+  "a697d09d9d25dd04": "Gotowe",
+  "3c8dfb45f2b672ca": "W toku",
+  "25911e4a4804b73e": "Zablokowane",
+  "53b819d2fa81dd3e": "Cel projektu",
+  "f5b66c481aa3e4df": "Edytuj",
+  "964040c902da6728": "Nie ustawiono jeszcze celu projektu.",
+  "d5b2b4436d9f0f28": "Model koordynatora",
+  "e10760e1963552d1": "Główny model dla sesji i rotacji koordynatora. Pozostaw puste, aby dziedziczyć domyślny model projektu.",
+  "2c2b437431e4cd1d": "Brak dostępnych dostawców",
+  "dce80efb754257c1": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " instead of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "0351f8dc3a5ed5fe": [
+    "Currently running on a fallback model instead of",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Obecnie działa na modelu zapasowym.",
+  "1cb1801262c94318": "Przełączenie na model zapasowy jest w kolejce i zacznie obowiązywać po zakończeniu bieżącej tury.",
+  "c956b4c7792dc3c6": [
+    "Active session is running on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; switching to",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " after the current turn finishes."
+  ],
+  "a589a6f644bdeb38": "Uprzejmość i DND",
+  "d027602139bddc6d": [
+    "Quiet hours:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8d00f45ebc1baaff": "Godzina rozpoczęcia",
+  "443619189dc444e2": "Godzina zakończenia",
+  "36c41d0d11bf948e": "Strefa czasowa (opcjonalnie)",
+  "41dfb2b206ae1806": "Godzina rozpoczęcia i zakończenia muszą się różnić.",
+  "5790f6be26474bf2": "Podaj prawidłową strefę czasową IANA (na przykład America/New_York lub UTC).",
+  "fa98c79005d67207": "Outbox",
+  "e31af8cf3fec2376": "Brak wiadomości w Outbox.",
+  "5d77932040433b50": "Wszystko nadrobione. Brak nieprzeczytanych ani pilnych elementów w Outbox.",
+  "57bcf59cf0f172a3": "Wyłącz Project Hub",
+  "41dcc83157ad275b": "Zatrzymuje wybudzenia Coordinatora i zaplanowane timery dla tego projektu. Wszystkie dane Memory, Board, Artifacts i ustawienia pozostają nienaruszone, więc możesz włączyć Hub ponownie w dowolnym momencie.",
+  "bad1a3ceba8f76d1": "Wątek workera",
+  "22e18a62399d020f": "Koordynator",
+  "73e8b461a9d43596": "Rozwiń",
+  "6371fb3da8dd7313": "Nie udało się utworzyć wątku Koordynatora",
+  "4810a30ceea7f1c6": "Hub",
+  "b725d5af5e6ac805": "Worker",
+  "9e5648debd22fd23": "Koordynator",
+  "b76c5492d9ce27ff": "Brak wątku Koordynatora",
+  "1458c73f2d534967": "Utwórz dedykowany wątek Koordynatora, aby planować zadania, zarządzać pamięcią i automatycznie otrzymywać aktualizacje od workerów.",
+  "df4195b0c5fdbdc1": "Tworzenie Koordynatora…",
+  "2e43360fd0ef13e1": "Utwórz wątek Koordynatora",
+  "47c8eb0cdb708ecc": "Project Hub nie jest dostępny w tym środowisku",
+  "10b398d0e0cfd5e9": "Ten serwer nie zgłasza obsługi Project Hub. Zaktualizuj go do wersji z włączonym Project Hub, aby korzystać z tej przestrzeni roboczej.",
+  "3ac42a97a191eade": "Przegląd",
+  "081f0674287a720d": "Board",
+  "d2ba7eb85d867371": "Pamięć",
+  "effc7ac3cd09fe7d": "Artefakty",
+  "cdb78fa68fae39a3": "Wszystkie",
+  "2aaca48d89efb225": "Gotowe",
+  "f60f0865e73b1b35": "Przejęte",
+  "ca11fd6c6c0b4504": "Czeka",
+  "0583f806823dfb98": "Zablokowane",
+  "7363ccdde1c00e1f": "W przeglądzie",
+  "c2c25c5c22042bfa": "Ukończone",
+  "b17e2af964a32ddd": "Nieudane",
+  "8821edd8415d6c87": "Anulowane",
+  "199f5abd4f32d8cd": "Priorytet",
+  "fae91f54997d992d": "Ostatnio zaktualizowane",
+  "e604dd51f7698cbd": "Najnowsze (#seq)",
+  "98ed826889d10801": "Najstarsze (#seq)",
+  "1fcdde37476edbbc": "Notatka",
+  "7c409385ad37bca1": "Status",
+  "0c9d74566b5f5b61": "Decyzja",
+  "e03acd4e3a2e22f2": "Przekazanie",
+  "815b05dbebc0172c": "Pytanie",
+  "ea5b1c03dc54e5f5": "Przegląd",
+  "ff51a1eca6400c2a": "Zdarzenie systemowe",
+  "1f88a730cb6c6322": "Wszystkie",
+  "7990e7f8e8200a0f": "Markdown",
+  "f1cd977d6b773e7f": "JSON",
+  "8d368dcf851b4aa0": "Odwołanie do kodu",
+  "c49e341337710525": "Odwołanie do pliku",
+  "a2abf7c762846f68": "Obraz",
+  "5067aae525269552": "za <1 min",
+  "b14f3ea04823081f": "przed chwilą",
+  "9992cf459813ce6c": "za {mins} min",
+  "c6f41a782e99dc51": "{mins} min temu",
+  "673c547345da60d4": "za {hours} godz.",
+  "20ac295145c56a9a": "{hours} godz. temu",
+  "8eaee248d4d4202c": "za {days} d.",
+  "4f31657941d18369": "{days} d. temu",
+  "ce43e802180a2112": "Pilne",
+  "b6e3cf3506d17c05": "Uwaga",
+  "cec27204157e1c11": "Podsumowanie",
+  "015720a9daa44b23": "Ciche",
   "1e9683e8ced34c3f": "Przejdź w górę",
   "3d7bbc303ccd2dd1": "Więcej akcji",
   "7396d44bd1e6a2d7": "Wyczyść wyszukiwanie",
@@ -7561,7 +8331,6 @@
   "07d9fc3607440c16": "Nie udało się otworzyć dokumentu",
   "9f18808ae1cd9c06": "Trzeba zainstalować zgodną przeglądarkę dokumentów. Sprawdź połączenie i spróbuj ponownie.",
   "a39913dc5792060e": "Dokument",
-  "a2abf7c762846f68": "Obraz",
   "1baf224aab602ee7": "Zamknij obraz",
   "58484d70352b3296": "Otwieranie dokumentu…",
   "29da24ca262f08fb": "Podgląd",
@@ -7875,7 +8644,6 @@
   ],
   "4511b9ef8154582f": "Etykieta",
   "85ef3a0deeaf2ece": "Mój MacBook",
-  "ab72d114d0d156a9": "Zapisz",
   "e5d7d7bfda837f88": "Połącz środowisko ponownie",
   "c799e4f42463451c": "Usuń środowisko",
   "9eb2dbf6073def42": "Zapisz",
@@ -7934,8 +8702,6 @@
   "ca4c9a2f87404e30": "Maszyny",
   "39b198b273068df8": "Łączenie…",
   "84612fadbee54841": "Połączono",
-  "7a06c344a44a1337": "Nie wybieraj żadnej",
-  "9dd213c5175c8eca": "Wybierz wszystkie",
   "522b0a03d2b2eae6": "Co agenci tutaj mogą robić tam",
   "dbc792cc6573e39b": [
     [
@@ -8505,7 +9271,6 @@
   "bd9638c8c6126488": "Odpowiedz klientowi",
   "133d7c7d7e275e56": "Edytuj tytuł",
   "5409427d66947407": "Edytuj opis",
-  "3d7f0127e2fee356": "Zapisywanie…",
   "3ae8121f7b01bef0": "Tytuł zgłoszenia",
   "5339ba60011cc1f8": "Opis zgłoszenia",
   "a08dc15d5a75f0af": "Tytuł",
@@ -8671,7 +9436,6 @@
   "53c4c5ac161a2ca9": "Wybierz wątek z paska bocznego albo zacznij nowe zadanie.",
   "276b8f37e4b18bd0": "Zmień rozmiar inspektora",
   "94aec532dda0da44": "Nie udało się wyświetlić inspektora",
-  "37f93cf8a394f529": "Szukaj",
   "c2d5baa7f1db1236": "Zmaksymalizuj zawartość",
   "01b207e2441ffb52": "Pokaż pasek boczny",
   "12019a2608ba018f": "Zmień rozmiar panelu szczegółów",
@@ -8679,16 +9443,34 @@
   "d80ba0b64baf79e6": "Zwęż panel",
   "8451b629b604f32b": ["Szerokość: ", ["width"], " pkt"],
   "ae81653f020635c8": "Wysyłaj ślady połączeń",
+  "187522a19058a7fa": "Nie udało się załadować Project Hub",
+  "f91fa5d1762baf68": "Ładowanie Project Hub…",
+  "26de386af200c088": "To pytanie zmieniło się po wysłaniu powiadomienia, więc Twój wybór nie został zastosowany.",
+  "776d776945439829": "To pytanie zostało usunięte przed Twoim dotknięciem, więc nic nie wysłano.",
+  "a3faa9309f5ca15a": "To środowisko się nie połączyło. Odpowiedz na pytanie w Outbox.",
+  "2d1ac8bc596eb536": "Sprawdź to pytanie w aplikacji",
+  "704115e86d8f75f6": "To powiadomienie nie pasowało do pytania na hoście, więc Twoje dotknięcie nie zostało zastosowane. Odpowiedz w Outbox.",
+  "2a73d208eebbe964": "To środowisko wymaga aktualizacji, aby odpowiadać z powiadomienia. Odpowiedz w Outbox.",
+  "940f1e22028d723b": "Pilny alert projektu",
   "d3f64b38320167b5": "Projekt już istnieje",
   "cbb42841a3261502": [["title"], " jest nadal zarchiwizowany. Spróbuj ponownie później."],
+  "cb1112229fdd0e39": "Projekt dodany",
+  "b7dc7d87177ab427": "Projekt został utworzony, ale jeszcze nie dotarł na to urządzenie. Pojawi się na liście projektów, gdy połączenie nadgoni.",
   "f5e7433b460e2114": "Projekt nie został dodany",
   "87bead743baad3be": [
     "To połączenie nie może teraz dodawać projektów. Istniejące pliki pozostają w ",
     ["path"],
     "."
   ],
-  "cb1112229fdd0e39": "Projekt dodany",
-  "b7dc7d87177ab427": "Projekt został utworzony, ale jeszcze nie dotarł na to urządzenie. Pojawi się na liście projektów, gdy połączenie nadgoni.",
+  "b9e65b518f3e925d": [
+    ["title"],
+    " używa już tego folderu. Otworzyć go czy dodać kolejny projekt z tego folderu?"
+  ],
+  "9ba5ad904403d888": "Otwórz istniejący",
+  "4cf3be1a6ba03dec": "Dodaj kolejny",
+  "89ca018d87fbdced": "Dodaj kolejny projekt",
+  "200b118f02777c45": "Dodaj",
+  "23a43b9fa07f2e48": "Podaj nazwę projektu.",
   "f547f83be0bbe900": "Utworzono bez pierwszego commita",
   "9311d191093f2b50": ["Nie udało się utworzyć repozytorium ", ["provider"]],
   "ea5758af01cd62b9": "Uruchom albo połącz ponownie środowisko przed dodaniem projektu.",
@@ -8827,7 +9609,6 @@
   "0ad6e26fba455611": "Zmienione pliki",
   "ad03131bb7d27eb4": "Zwiń opis",
   "da1a1a1b707bd671": "Rozwiń opis",
-  "a23adc330fb9a3a3": "Pokaż mniej",
   "c269e209043238c5": "Pokaż więcej",
   "85308c9317c0d751": "Nie podano opisu.",
   "bf66f2a6e7907771": "Załączniki",
@@ -8843,7 +9624,6 @@
   "0625920ba828a476": "Wczytaj więcej odpowiedzi",
   "568d74daad15fc42": "Odpowiedź w dyskusji",
   "c40cfafd34538c75": "Odpowiedz…",
-  "32b9a8aee18479fd": "Wysyłanie…",
   "b27e46db0aa49b8b": "Odpowiedz",
   "116f7f1241573507": "Ta dyskusja nie jest już dostępna.",
   "863a6af8f7742c8a": "Połącz ponownie, aby zapisać zmiany.",
@@ -9025,7 +9805,6 @@
   "b7593803ebac3aeb": "Filtruj według autora",
   "91d9b01ea9009bb3": "Zamknij filtr etykiet",
   "23f502eecfad76da": "Zamknij filtr autora",
-  "ce89e5688d38d96b": "Wyczyść wyszukiwanie etykiet",
   "9717a51a17fd5411": "Wyczyść wyszukiwanie autora",
   "11bcecdb3aa5806e": "Brak pasujących autorów",
   "437648969f55db6f": "Host nie odpowiedział. Spróbuj ponownie za chwilę.",
@@ -10270,7 +11049,6 @@
   "a68b246164e32833": "Nazwa, np. Praca",
   "58e26374ba52ebca": ["Folder konfiguracji ", ["provider"]],
   "4453bd64f3953ed4": ["Folder konfiguracji, np. ", ["path"]],
-  "200b118f02777c45": "Dodaj",
   "7fd64dbb5d3ef423": "Dostawca chmury",
   "bd9f90b23eb90dc2": "Użyj własnego klucza API",
   "c64ab020a8d1c210": "Model",
@@ -10518,20 +11296,29 @@
   "93e4cb5e21ff0d3c": ["Przenieś ", ["tab"], " wyżej"],
   "4f64e3b547e31a00": ["Przenieś ", ["tab"], " niżej"],
   "efc1c9bd6297535c": "Resetuj karty",
-  "2e6a07a7d9171845": ["Powiadomienia wymagają ", ["product"], " w tej wersji aplikacji."],
-  "ef321515d35aa916": "Zainstaluj nowszą wersję aplikacji, aby włączyć powiadomienia",
+  "af303641e397a79c": "Wyłącz powiadomienia",
+  "e51066bbde412e6d": [
+    "Otwórz ustawienia systemu, aby wyłączyć powiadomienia dla ",
+    ["product"],
+    "."
+  ],
   "b06180a9433ec7bc": "Powiadomienia niedostępne",
   "a38154647e6810ab": "Nie udało się poprosić o uprawnienie do powiadomień.",
+  "a4003c18149ab034": "Powiadomienia agenta są niedostępne na tej platformie.",
+  "3b3b00b87a721ef5": "Powiadomienia wyłączone",
+  "c32e8b907cbdc263": "Powiadomienia nie zostały włączone.",
+  "dfe4a75c3fdd310a": "Powiadomienia zostały odrzucone dla tej aplikacji. Otwórz Ustawienia, aby je włączyć.",
+  "e33f0feb585df7c0": "Alerty lokalne",
+  "4460b17b208c4014": "Pilne alerty Project Hub",
+  "8e1629a52ecf6a86": "Pokazuj lokalne powiadomienia o pilnych alertach Outbox z Project Hub, gdy jesteś połączony.",
+  "2e6a07a7d9171845": ["Powiadomienia wymagają ", ["product"], " w tej wersji aplikacji."],
+  "ef321515d35aa916": "Zainstaluj nowszą wersję aplikacji, aby włączyć powiadomienia",
   "20c5f881388e0d08": "Nie udało się dokończyć włączania powiadomień",
   "ba8ca8505f83237b": [
     "Dostęp do powiadomień został przyznany, ale nie udało się zarejestrować tego urządzenia w ",
     ["product"],
     ". Powiadomienia zaczną działać, gdy rejestracja się uda."
   ],
-  "a4003c18149ab034": "Powiadomienia agenta są niedostępne na tej platformie.",
-  "3b3b00b87a721ef5": "Powiadomienia wyłączone",
-  "c32e8b907cbdc263": "Powiadomienia nie zostały włączone.",
-  "dfe4a75c3fdd310a": "Powiadomienia zostały odrzucone dla tej aplikacji. Otwórz Ustawienia, aby je włączyć.",
   "5489739014bd2a51": [
     "Aktualizacje Live Activity wymagają ",
     ["product"],
@@ -10554,12 +11341,6 @@
     "Nie udało się zarejestrować tego urządzenia w ",
     ["product"],
     ", więc aktualizacje aktywności jeszcze się nie pojawią. Zaczną działać, gdy rejestracja się uda."
-  ],
-  "af303641e397a79c": "Wyłącz powiadomienia",
-  "e51066bbde412e6d": [
-    "Otwórz ustawienia systemu, aby wyłączyć powiadomienia dla ",
-    ["product"],
-    "."
   ],
   "dfcfe85561376db5": "Niektóre środowiska zostały zaktualizowane",
   "7b645ac406ceafe3": [
@@ -10604,6 +11385,7 @@
   "a7e28cc09bb85621": "Usuń checkout",
   "006696ad3b4cd3fd": "Usuń projekt",
   "ece74a6a5db59887": ["Nie udało się usunąć „", ["project"], "”"],
+  "fcd608ad734737d9": "Nie udało się zaktualizować ikony projektu",
   "6b790262919a7486": [
     [
       "count",
@@ -10617,6 +11399,9 @@
     ]
   ],
   "8ba15fd303692673": "Zapisz nazwę projektu",
+  "62f028f671eb6131": "Wybierz ikonę",
+  "1ae0f59f32d82ff4": "Przywróć domyślne",
+  "98c8d9401f9f9bf9": "Otwórz Koordynatora, Board, pamięć współdzieloną i artefakty.",
   "5e8486b4fd70d886": "Organizuj",
   "afe1ac560807e2bf": "Przypnij",
   "deb41defe99b5896": "Połącz każdą maszynę z tym projektem, aby to zmienić.",
@@ -10654,10 +11439,23 @@
     ]
   ],
   "d179fae673996bf1": "Usuwa wpis projektu i jego wątki. Pliki na dysku pozostają nietknięte.",
+  "12e60a73fb110baf": "Ikony",
+  "99787fcc8906b220": "Emoji",
+  "9f218771174cc38d": "Monogram",
+  "3cbbd60df20d4944": "Wybierz ikonę projektu",
+  "aa0df4eab06f5182": "Litery",
+  "226f216d4807b637": "Własny emoji",
+  "38961df1c9b91935": "Wklej emoji",
+  "f3b4fb45a6771be7": "Zapisz ikonę",
   "f6847180c0cc3391": ["Usuń checkout ", ["path"]],
   "82c158f932fbb0db": "Wybierz projekt filtrem powyżej, aby zarządzać jego nazwą, checkoutami i usuwaniem.",
   "fa38c677c3af4f00": "Ten projekt nie ma checkoutu na wybranych połączonych środowiskach. Zmień filtr powyżej.",
   "4614a422f1430cd7": "Nazwa",
+  "ee17bba6cb048438": "Ikona projektu",
+  "b0cbc9acb4698e63": "Kolor",
+  "236f83dec2ef4eba": "Litery",
+  "cd2acbace965052d": "Jedna lub dwie litery albo cyfry.",
+  "6ef24bba1cd07d9b": "Własny emoji",
   "89c5ab924f851b78": "Usuń checkout",
   "edfb4e1dda239c75": [
     "Ta sesja może wyświetlać dostawców ",
@@ -10713,7 +11511,6 @@
   "3a062e698b951ddc": "Niedostępny projekt",
   "ee4d104c54e60bd3": "Agenci",
   "6eefc4a4a2fea182": "Kod",
-  "3da73251e71a30f9": "Archiwum",
   "e0aa6fd386bfdbbc": "Nowy wątek przy każdym uruchomieniu",
   "2c4a1f91841daf05": "Jeden wątek, ta sama rozmowa",
   "f6073c3a3b8a7b7a": "Jeden wątek, świeża sesja",
@@ -10951,7 +11748,6 @@
   "3d34e58fcc4397f3": "Wysokość wiersza",
   "51b6768e2444e508": "Dopasuj do każdego wątku",
   "6229a06c98d4204f": "Ta sama wysokość",
-  "1ae0f59f32d82ff4": "Przywróć domyślne",
   "195f45e34fcbb18e": "Tylko ikona",
   "410063bc7b926619": "Ikona i nazwa",
   "7d87cf28496f22d7": "Jedna linia",
@@ -11474,7 +12270,6 @@
       "v": "v"
     }
   ],
-  "43c5fbd02c6f330a": "Pokaż mniej",
   "918cd5477d0c0e9b": "Pokaż pełną wiadomość",
   "9291d0f6e8eeb956": "Biblioteka zdjęć",
   "bff221736dc3a885": "Wybierz pliki",
@@ -12082,7 +12877,6 @@
   "00a81a460be9ba18": ["Otwórz zatwierdzenie od ", ["title"]],
   "dbfac68a98ec122a": ["Otwórz pytanie od ", ["title"]],
   "3f4ff0cbfbaa6f2b": "Wznów cel",
-  "3ec5fb24a1d31358": "Wyczyść",
   "38333eaa6421616f": "Wyczyść cel",
   "b502327429c3d723": "Feedback zatwierdzenia",
   "95954cda3130bded": "Wyślij feedback zatwierdzenia bez załączników ani dodanego kontekstu.",
@@ -12273,6 +13067,7 @@
   "f174b5d3c91658f9": "Wątek przenosi się z rozmową i kodem, łącznie z niewypchniętymi commitami i niezatwierdzonymi zmianami. Ta kopia staje się tylko do odczytu.",
   "a87c05459518cd4a": "Wiadomość z tego urządzenia nadal czeka na wysłanie. Najpierw ją wyślij lub odrzuć.",
   "7fa8a4d836b4d075": "Ten komputer nie ma powiązanych komputerów. Powiąż jeden w Ustawieniach w aplikacji na komputer lub w przeglądarce.",
+  "5ed11c4698122b3f": "Otwórz Project Hub",
   "195408eb265c7db4": "Zamknij pliki",
   "5f0a36b3db7db055": "Otwórz pliki",
   "e24e37b097fc521a": ["Otwórz w ", ["editor"]],
@@ -12567,7 +13362,6 @@
   "f7f2709e6c390635": "Nie udało się przełączyć maszyny",
   "432b9348e3be0d06": "Serwer nie mógł przygotować triage.",
   "46215f972e430c49": "Gość",
-  "d709f5b9ca38b7d9": "Wysyłanie…",
   "55122b5dbc32e6d1": "Wykrywanie dostawców nie powiodło się.",
   "346e42415ac6d374": "Wcześniejsze wyjście niewyświetlone",
   "ff8499f923b0d7d6": "Wątek przeniesiony z",
@@ -12634,7 +13428,6 @@
   "e7de49df44a55333": "Porzuć",
   "4eee0e126aaba815": "Odrzuć powiadomienie o obudzeniu",
   "3b5b5a99c61ce092": "Obudzony",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "2901319785f41e37": ["Porzuć ", ["title"]],
   "70989c70aca57392": "Niewysłane",
   "6ca37631ec036fbf": "Otwiera szkic w composerze nowego zadania. Przesuń w lewo, aby porzucić.",

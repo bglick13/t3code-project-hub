@@ -4,6 +4,8 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
+import { normalizeHostedAppOrigin } from "@t3tools/shared/connectAuth";
+
 export interface T3CodePublicConfig {
   readonly clerkPublishableKey: string | undefined;
   readonly clerkJwtTemplate: string | undefined;
@@ -162,6 +164,55 @@ function firstNonEmpty(sources: readonly Environment[], ...names: readonly strin
         return value;
       }
     }
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the single validated hosted-app HTTPS origin shared by web, desktop, and server builds.
+ * Fails closed when both `T3CODE_HOSTED_APP_URL` and `VITE_HOSTED_APP_URL` are set and disagree
+ * (or either is malformed), preventing web vs desktop/server origin mismatches.
+ */
+export function resolveBuildHostedAppUrl(
+  env: Environment,
+  options?: { readonly includeVercel?: boolean },
+): string | undefined {
+  const rawT3Code = env.T3CODE_HOSTED_APP_URL?.trim() || undefined;
+  const rawVite = env.VITE_HOSTED_APP_URL?.trim() || undefined;
+  const t3Origin = rawT3Code !== undefined ? normalizeHostedAppOrigin(rawT3Code) : null;
+  const viteOrigin = rawVite !== undefined ? normalizeHostedAppOrigin(rawVite) : null;
+
+  if (rawT3Code !== undefined && rawVite !== undefined) {
+    if (t3Origin === null) {
+      throw new Error(`T3CODE_HOSTED_APP_URL must be a bare HTTPS origin (got "${rawT3Code}").`);
+    }
+    if (viteOrigin === null) {
+      throw new Error(`VITE_HOSTED_APP_URL must be a bare HTTPS origin (got "${rawVite}").`);
+    }
+    if (t3Origin !== viteOrigin) {
+      throw new Error(
+        `Conflicting hosted app URLs: T3CODE_HOSTED_APP_URL (${t3Origin}) !== VITE_HOSTED_APP_URL (${viteOrigin}).`,
+      );
+    }
+    return t3Origin;
+  }
+
+  if (rawT3Code !== undefined) return t3Origin ?? undefined;
+  if (rawVite !== undefined) return viteOrigin ?? undefined;
+
+  if (options?.includeVercel) {
+    if (env.VERCEL_ENV === "production" && env.VERCEL_PROJECT_PRODUCTION_URL?.trim()) {
+      return (
+        normalizeHostedAppOrigin(`https://${env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`) ?? undefined
+      );
+    }
+    if (env.VERCEL_URL?.trim()) {
+      return normalizeHostedAppOrigin(`https://${env.VERCEL_URL.trim()}`) ?? undefined;
+    }
+  }
+  // Keep local official T3 Connect builds (.env.example) aligned with T3's Clerk/hosted app.
+  if (normalizeHostedAppOrigin(env.T3CODE_RELAY_URL) === "https://relay.t3.codes") {
+    return "https://app.t3.codes";
   }
   return undefined;
 }

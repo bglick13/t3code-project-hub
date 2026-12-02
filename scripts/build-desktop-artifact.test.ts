@@ -42,6 +42,7 @@ import {
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
+  wantsMacPasskeySigning,
   resolveMergedStageDependencies,
   resolveBuildOptions,
   stageWslRuntimeArchive,
@@ -600,6 +601,18 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       );
 
       assert.nestedPropertyVal(linux, "linux.desktop.entry.StartupWMClass", "com.t3tools.T3Code");
+
+      const fs = yield* FileSystem.FileSystem;
+      const linuxConfig = linux.linux as { readonly executableName: string };
+      const debConfig = linux.deb as { readonly fpm: ReadonlyArray<string> };
+      const metainfoMapping = debConfig.fpm.find((entry) => entry.includes(".metainfo.xml="));
+      assert.isDefined(metainfoMapping);
+      const metainfoSource = metainfoMapping!.split("=")[0]!;
+      const metainfoXml = yield* fs.readFileString(metainfoSource);
+      assert.include(
+        metainfoXml,
+        `<launchable type="desktop-id">${linuxConfig.executableName}.desktop</launchable>`,
+      );
     }),
   );
 
@@ -1617,6 +1630,23 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       ),
     ),
   );
+
+  it("signs personal overlay macOS builds without passkeys unless they bring a profile", () => {
+    const personal = {
+      T3CODE_DESKTOP_COEXIST: "0",
+      T3CODE_DESKTOP_APP_ID: "com.example.projecthub",
+      T3CODE_DESKTOP_PRODUCT_NAME: "Example Hub",
+      T3CODE_DESKTOP_URL_SCHEME: "projecthub",
+      T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "1",
+    };
+
+    assert.strictEqual(wantsMacPasskeySigning({}), true);
+    assert.strictEqual(wantsMacPasskeySigning(personal), false);
+    assert.strictEqual(
+      wantsMacPasskeySigning({ ...personal, T3CODE_MACOS_PROVISIONING_PROFILE: "/tmp/p" }),
+      true,
+    );
+  });
 
   it("derives macOS passkey signing configuration from the Clerk publishable key", () => {
     const configuration = resolveMacPasskeySigningConfiguration({

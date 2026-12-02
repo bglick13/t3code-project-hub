@@ -35,6 +35,13 @@
     ". T3 Code spróbuje ponownie w tle. Dzienniki: ",
     ["logDir"]
   ],
+  "ad732ab834d0a1fa": [
+    "Nieoficjalny fork oparty na kodzie źródłowym ",
+    ["upstream"],
+    ". Niepowiązany z ",
+    ["company"],
+    "."
+  ],
   "4f12f349194f1c68": "Backend WSL nadal jest niedostępny",
   "1f0546c43b56fda7": "Przy tym uruchomieniu T3 Code użyje backendu Windows i spróbuje ponownie z WSL przy następnym starcie aplikacji.",
   "1d2cdba7f33a334f": "Nie udało się uruchomić backendu WSL",

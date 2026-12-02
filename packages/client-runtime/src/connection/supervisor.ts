@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 
+import { runConnectedClientAnalytics } from "./analytics.ts";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
@@ -1156,6 +1157,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     if (options?.learnRoutes !== undefined) {
       yield* learnRoutesFrom(options.learnRoutes, connectedLease).pipe(Effect.forkScoped);
     }
+    yield* runConnectedClientAnalytics({
+      prepared: connectedLease.prepared,
+      client: connectedLease.session.client,
+    }).pipe(Effect.forkScoped);
     yield* setState({
       desired: true,
       network: currentIntent.network,

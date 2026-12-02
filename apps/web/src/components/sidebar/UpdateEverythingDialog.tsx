@@ -5,6 +5,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { Fragment, type RefObject, useRef } from "react";
 
+import { APP_VERSION } from "~/branding";
 import { environmentThreadShells } from "~/state/threads";
 import {
   AlertDialog,
@@ -44,6 +45,8 @@ interface UpdateEverythingDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly version: string | null;
+  /** The build this app installs, when it differs from `version`; null until its feed offers one. */
+  readonly localVersion?: string | null;
   readonly providerCount: number;
   readonly rows: ReadonlyArray<UpdateEverythingRow>;
   readonly restarts: ReadonlyArray<RestartingMachine>;
@@ -95,6 +98,7 @@ const APP_LABELS = {
 
 function UpdateEverythingDialogContent({
   version,
+  localVersion = version,
   providerCount,
   rows,
   restarts,
@@ -182,11 +186,12 @@ function UpdateEverythingDialogContent({
                 {note}
               </p>
             ))}
-            {/* Machine names truncate first. Provider lists wrap between names, never inside one. */}
+            {/* Machine names truncate first. Provider lists wrap between names, never inside one;
+                this app's versions wrap at the arrow. */}
             {updating.length > 0 ? (
               <div
                 role="table"
-                className="grid grid-cols-[minmax(4rem,max-content)_max-content_minmax(min-content,1fr)_max-content] gap-x-4 text-sm"
+                className="grid grid-cols-[minmax(4rem,max-content)_minmax(min-content,max-content)_minmax(min-content,1fr)_max-content] gap-x-4 text-sm"
               >
                 <div
                   role="row"
@@ -212,7 +217,15 @@ function UpdateEverythingDialogContent({
                       <MiddleTruncate value={row.label} aria-hidden />
                     </span>
                     <span role="cell">
-                      {row.app !== null ? m(APP_LABELS[row.app]) : null}
+                      {row.app === "this-app" && localVersion !== null ? (
+                        <span className="font-mono text-xs">
+                          <span className="whitespace-nowrap">{APP_VERSION}</span>
+                          {" → "}
+                          <span className="whitespace-nowrap">{localVersion}</span>
+                        </span>
+                      ) : row.app !== null ? (
+                        m(APP_LABELS[row.app])
+                      ) : null}
                       {row.app === null && row.skipped !== null ? (
                         <span className="text-muted-foreground">
                           <T>Skipped</T>

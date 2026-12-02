@@ -194,6 +194,20 @@ class AgentNotificationsTest : AgentNotificationsFixture() {
   }
 
   @Test
+  fun coordinatorAlertOpensItsProjectHub() {
+    AgentNotifications.receive(
+      context,
+      update("coordinator", false) + ("alert_path" to "/project-hub/environment/project/overview")
+    )
+
+    val alert = manager.activeNotifications.single { it.tag.startsWith("t3-agent-alert") }
+    assertEquals(
+      "t3code-dev://project-hub/environment/project/overview",
+      shadowOf(alert.notification.contentIntent).savedIntent.dataString
+    )
+  }
+
+  @Test
   fun foregroundGroupForOtherThreadsAlertsOnceAcrossBackgroundRetry() {
     val grouped = update("group-attention", true) - "alert_group" + mapOf(
       "alert_title" to "2 agents need attention",
@@ -499,6 +513,96 @@ class AgentNotificationsTest : AgentNotificationsFixture() {
       finished.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
     )
     assertEquals("Project · 2 threads", finished.extras.getString(Notification.EXTRA_SUB_TEXT))
+  }
+
+  @Test
+  fun childrenSummaryAppearsUnderCoordinatorAndMultiRowCards() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    val summary = "3 agents working · #72 (desktop self-update), #65 (i18n regen)…"
+    AgentNotifications.receive(
+      context,
+      update("coord", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "0",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val singleCard = manager.activeNotifications.single().notification
+    assertEquals(
+      "Coordinator · Project",
+      singleCard.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+    )
+    assertEquals(
+      "Working Project\n$summary",
+      singleCard.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+
+    AgentNotifications.receive(
+      context,
+      update("coord-multi", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "1",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
+        "activity_line_1" to "Working\tOther thread\tProject",
+        "activity_phase" to "running",
+        "activity_active_count" to "2",
+      )
+    )
+    val multiCard = manager.activeNotifications.single().notification
+    val mixedSummary = "3 agents · 1 waiting · #72 (desktop self-update), #65 (i18n regen)…"
+    assertEquals(
+      "Working Coordinator · Project\n$mixedSummary\nWorking Other thread",
+      multiCard.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+  }
+
+  @Test
+  @Config(qualifiers = "de")
+  fun childrenSummaryFormatsLocalizedGermanResources() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    AgentNotifications.receive(
+      context,
+      update("coord-de", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "1",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val card = manager.activeNotifications.single().notification
+    assertEquals(
+      "Working Project\n3 Agenten · 1 wartet · #72 (desktop self-update), #65 (i18n regen)…",
+      card.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+  }
+
+  @Test
+  fun childrenSummaryFollowsAppConfiguredLocale() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    AgentNotifications.setLocale(context, "pl")
+    AgentNotifications.receive(
+      context,
+      update("coord-pl", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "1",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val card = manager.activeNotifications.single().notification
+    assertEquals(
+      "Working Project\n3 agenty · 1 czeka · #72 (desktop self-update), #65 (i18n regen)…",
+      card.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+    AgentNotifications.setLocale(context, null)
   }
 
   private fun assertTimeout(card: Notification, expected: LongRange) {

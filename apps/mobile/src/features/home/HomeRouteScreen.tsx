@@ -224,6 +224,15 @@ export function HomeRouteScreen() {
               },
             });
           }}
+          onOpenProjectHub={(environmentId, projectId) =>
+            selectDetail({
+              name: "ProjectHub",
+              params: {
+                environmentId: String(environmentId),
+                projectId: String(projectId),
+              },
+            })
+          }
           onStartNewTask={startNewTask}
           pendingTasks={pendingTasks}
           projectGroupingMode={listOptions.projectGroupingMode}

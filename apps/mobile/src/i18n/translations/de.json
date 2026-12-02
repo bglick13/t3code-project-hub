@@ -2632,6 +2632,12 @@
     ["host"],
     ", um dich zu verbinden."
   ],
+  "51b6ed8c42cbe5c2": [["host"], " läuft mit kopiertem Zustand; automatische Arbeit ist pausiert"],
+  "9596608e079bb742": [
+    "Seine Datenbank stammt von einem anderen Server, daher setzt er nichts Übernommenes fort. Wenn dies der echte Server ist, starte ihn mit ",
+    ["variable"],
+    " neu, um den Zustand zu übernehmen."
+  ],
   "061db4286660c980": "Dieses Gerät ist offline",
   "7ada273df5553bca": "Dieses Gerät lädt noch seine T3-Connect-Anmeldung",
   "bc1e9f13486ec3a5": [["host"], " wartet darauf, dass jemand dieses Gerät genehmigt"],
@@ -2814,6 +2820,15 @@
   ],
   "dbd54874f8c4c135": "Die Routenreihenfolge muss jede gespeicherte Route genau einmal enthalten.",
   "29c315e16c5b92cc": "T3 Connect-Umgebungen können hier nicht umbenannt werden.",
+  "a9d67cad0625fc6a": [
+    "Dieser Server installiert Releases aus ",
+    ["repository"],
+    "; ",
+    ["version"],
+    " stammt aus ",
+    ["source"],
+    "."
+  ],
   "35ae3cbd471897be": ["Verbindungsprofil ", ["connectionId"], " ist keine Bearer-Verbindung."],
   "da5aa1c1c5cb3638": ["Verbindungsprofil ", ["connectionId"], " ist keine SSH-Verbindung."],
   "05d5d32d5a866e9e": "Tailscale HTTPS",
@@ -2893,6 +2908,7 @@
   "4b158536bcdefb51": "Das Relay hat das Cloud-Sitzungstoken abgelehnt.",
   "cf2d0f7908e7e145": "Das Relay hat den DPoP-Nachweis abgelehnt.",
   "c0f95819f7b40c4a": "Das Relay hat die authentifizierte Anfrage abgelehnt.",
+  "5ddb6683f33b5897": "Dieses T3 Connect-Relay lässt dein Konto nicht zu. Melde dich mit einem zugelassenen Konto an oder bitte den Betreiber des Relays, deins hinzuzufügen.",
   "d97bd3895f42af39": "Das Relay hat einen abgelaufenen Nachweis für die Umgebungsverknüpfung abgelehnt.",
   "ef1c3cc4ca798ef0": [
     "Das Relay hat den Nachweis für die Umgebungsverknüpfung abgelehnt (",
@@ -2926,15 +2942,6 @@
     "Das Relay kann den verwalteten Endpunkt nicht bereitstellen (",
     ["reason"],
     ")."
-  ],
-  "9d908d3bc33e3492": [
-    "Das Relay hat die Verknüpfung abgelehnt: Dieses Konto hat bereits das Maximum von ",
-    ["maxTunnels"],
-    " verwalteten Tunneln. Löse eine Umgebung oder verknüpfe ein kostenpflichtiges T3-Chat-Konto in deinen T3-Connect-Kontoeinstellungen im Web oder auf dem Desktop. Pro hebt das Standardlimit auf ",
-    ["pro"],
-    " an, Premier auf ",
-    ["premier"],
-    "."
   ],
   "393dd3ea657c1ffd": [
     "Das Relay hat die Verknüpfung abgelehnt: Dieses Konto hat bereits das Maximum von ",
@@ -3005,8 +3012,6 @@
   "33a1468c910c1c59": "Zeitüberschreitung beim Abrufen des Sitzungstokens für T3 Connect.",
   "8d8c6560ae7c6983": "Das Sitzungstoken für T3 Connect ist nicht verfügbar.",
   "5dcd1920bf4390e5": "Melde dich bei T3 Connect an, bevor du eine Umgebung abmeldest.",
-  "90eecee7de5a621f": "Melde dich bei T3 Connect an, bevor du T3 Chat verknüpfst.",
-  "165d0f587b040a74": "Melde dich bei T3 Connect an, bevor du T3 Chat trennst.",
   "4ab74e5b04bcbbdb": "Melde dich bei T3 Connect an, bevor du Relay-Daten lädst.",
   "f50c2c167df8c59e": "T3-Connect-Daten konnten nicht geladen werden.",
   "3d04fa76db44a4c8": ["Diese Verbindung erfordert ", ["scope"], "."],
@@ -5538,6 +5543,33 @@
   "099eef32a2cf82a1": "Bildvorlage",
   "26916b8f5cd2d44b": "E-Mail-Vorlage",
   "06b52c7c27f85367": "Slack-Vorlage",
+  "ad732ab834d0a1fa": [
+    "Ein inoffizieller Fork auf Basis des Quellcodes von ",
+    ["upstream"],
+    ". Nicht mit ",
+    ["company"],
+    " verbunden."
+  ],
+  "f66f1209ef5d9508": [
+    "Verwendet das ",
+    ["relay"],
+    "-Relay, betrieben von ",
+    ["company"],
+    ". ",
+    ["product"],
+    " ist nicht mit ",
+    ["shortCompany"],
+    " verbunden."
+  ],
+  "59ea3ff46d64a83e": [
+    "Verwendet ein selbst gehostetes Relay (",
+    ["host"],
+    "). ",
+    ["product"],
+    " ist nicht mit ",
+    ["shortCompany"],
+    " verbunden."
+  ],
   "a9fc75232c0c5868": [["ms"], " ms"],
   "e52d745db2bfc09c": [["minutes"], " Min. ", ["seconds"], " s"],
   "69643c4709fff61e": [["hours"], " Std. ", ["minutes"], " Min. ", ["seconds"], " s"],
@@ -5839,6 +5871,7 @@
   "bbf9a49fb1803539": "Ausführung",
   "4caaafb5bd6e5556": "Rechtliches",
   "7ab6ee084822c3f4": [["product"], " einrichten"],
+  "aefb57c929cb278f": "Projekt-Hub",
   "2fbd421139ce3c29": "Zurück",
   "534ca1f3a56c84db": "Einstellungen öffnen",
   "515074fe681f38bb": "Zur Startseite",
@@ -6648,6 +6681,45 @@
   "04c97ae61f290b83": "Nebenchats sind nach der ersten Nachricht verfügbar.",
   "48b6684ebd5e0190": "Verfügbar, sobald der Worktree des Threads eingerichtet ist.",
   "dda9fdfd76d93cca": ["Läuft seit ", ["elapsed"], " s"],
+  "15281448a40f22c2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent working"],
+        "other": [["count"], " agents working"]
+      }
+    ]
+  ],
+  "05495f3ff0f3d3cf": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " agent waiting"],
+        "other": [["count"], " agents waiting"]
+      }
+    ]
+  ],
+  "91a3730c2ebbaf87": [
+    [
+      "activeCount",
+      "plural",
+      {
+        "one": [["activeCount"], " agent"],
+        "other": [["activeCount"], " agents"]
+      }
+    ],
+    " · ",
+    [
+      "waitingCount",
+      "plural",
+      {
+        "one": [["waitingCount"], " waiting"],
+        "other": [["waitingCount"], " waiting"]
+      }
+    ]
+  ],
   "222febaf80bd2401": "Veraltet",
   "8f29268b15b0a3c9": "Fehlgeschlagen",
   "23690dc2752c51ab": "Fertig",
@@ -6750,6 +6822,704 @@
   "4254e3d054697333": ["Nächste Zurücksetzung ", ["time"]],
   "d476966d0432c477": ["Zurücksetzung ", ["time"]],
   "d4111b58decfa721": "Zeitpunkt der Zurücksetzung nicht verfügbar",
+  "d28a53358f0d9cc0": "Frage bereits beantwortet",
+  "d9f00f06e5dcbf57": "Diese Frage wurde bereits beantwortet, während du geschrieben hast. Prüfe die aktuelle Antwort, bevor du erneut antwortest.",
+  "85b74cf23fa995b4": "Frage nicht mehr verfügbar",
+  "ca789caf5b81f9a1": "Diese Frage wurde verworfen, bevor deine Antwort gesendet wurde.",
+  "88775e85f8c5debd": "Deine Antwort konnte nicht gesendet werden",
+  "1c54565da39cb92b": [["label"], ", empfohlen"],
+  "2bf948e6d03d35e1": "Sonstiges…",
+  "af577f33e98c3dc5": "Eigene Antwort auf die Frage des Coordinator",
+  "63ecec456d435ffc": "Eigene Antwort schreiben oder um Diskussion der Abwägungen bitten…",
+  "d709f5b9ca38b7d9": "Wird gesendet…",
+  "7e0989cf449d9745": "Antwort senden",
+  "0756035616a26f92": "Nachricht konnte nicht verworfen werden",
+  "90a52264a85a1906": "Frage des Coordinator ausklappen",
+  "11a23d279aa96d21": "Frage des Coordinator einklappen",
+  "980089927b14a1ff": "Frage verwerfen",
+  "dab4344d7a6c0f1d": [["title"], " verwerfen"],
+  "c8912796c9f3d539": [
+    "Answered: “",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "”. Pick an option or edit your reply to change it."
+  ],
+  "12f84ff993cc2d54": "Beantwortet. Wähle eine andere Option, um deine Antwort zu ändern.",
+  "a9360bc756c73c16": "Der Coordinator fragt",
+  "36ebc3c4a41e0fb4": "Ausklappen",
+  "3955ef75f35e88cf": "Einklappen",
+  "5a8b7ed8982653e0": "Verwerfen",
+  "43c5fbd02c6f330a": "Weniger anzeigen",
+  "cfd874b32f0c1855": "Mehr lesen",
+  "2efd1eae64d5d6f2": "Aktiv",
+  "12e51738bbe86a12": "Archiviert",
+  "bb45695c36f6f1a3": "Antwort auf Kommentar fehlgeschlagen",
+  "6542f9a974f1c173": "Kommentarstatus konnte nicht aktualisiert werden",
+  "7ac2d326db96c0fe": "Anheftungsstatus konnte nicht aktualisiert werden",
+  "0c69087e3deb3e05": "Artefakt konnte nicht archiviert werden",
+  "1431286b74585fbc": "Artefakt konnte nicht wiederhergestellt werden",
+  "9a7eeafc5fb4e289": "Alle Artefakte",
+  "a375dcd0b23c850d": "Vorschau",
+  "fc5935daa9106307": "Rohdaten",
+  "b3b87fb870e58948": "Lösen",
+  "107ff5d9c23c6c12": "Anheften",
+  "38cff4f1fa314e4a": "Wiederherstellen",
+  "3da73251e71a30f9": "Archivieren",
+  "824ce6d82e91b64a": ["v", ["version"]],
+  "81b2a8c5c92c283a": [["slug"], " · ", ["when"]],
+  "46973b0ffc5e6b75": "HTML-Quelltext anzeigen",
+  "3dc40a26e47ea7ba": ["Gebundene JSON-Quellen (", ["count"], ")"],
+  "a0a6c3a4c4dbd693": ["JSON-Datensatz ", ["title"], " öffnen"],
+  "06cd96c9cd4042a7": ["Fehlende deklarierte Datensätze: ", ["slugs"]],
+  "71bfb294242b8fd2": ["Inline-Kommentare (", ["count"], ")"],
+  "0f3cb55985277e4a": "Erledigte ausblenden",
+  "8748058a3680a782": ["Erledigte anzeigen (", ["count"], ")"],
+  "228813d7c27cd33d": ["Textstelle in v", ["version"], " geändert"],
+  "bc634cc80569a10f": "Auf Kommentar-Thread antworten",
+  "b1cd562b66f0d9c0": "Im Thread antworten…",
+  "9f25feb90583ab95": "Wieder öffnen",
+  "fa70d2a49fb3a393": "Erledigen",
+  "9a726dafca1759f6": "Antworten",
+  "e76a8886a977ac45": "Artefakte filtern",
+  "6e36b7f246066913": "Nach Titel, Slug oder Tag filtern…",
+  "715e862b55db8a9c": ["Archivierte Artefakte (", ["count"], ")"],
+  "ab63cbae49083f48": ["Artefakte (", ["count"], ")"],
+  "fdeb205d613d82e7": ["Artefakt ", ["title"], " öffnen"],
+  "9e0e71048f2e77ca": "Archiviert",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Interaktive HTML-Dashboards laufen im gekapselten Web- und Desktop-Artifact Studio. Live-Board-Kennzahlen und gebundene JSON-Datensätze werden unten zusammengefasst.",
+  "8b0927b44705ca3c": "Live-Board-Status",
+  "f865d442f354396d": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " total ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " completed ·",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " active ·",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    },
+    " ready ·",
+    " ",
+    {
+      "i": 5,
+      "v": "v"
+    },
+    " blocked"
+  ],
+  "4574c2d30e2b56cb": "Noch keine JSON-Artefakte gebunden.",
+  "1a2cc39f39e5dd32": "Keine offenen Inline-Kommentare zu diesem Artefakt.",
+  "453894637a81520e": "Erledigt",
+  "e9cecf73d5c80d6c": "Keine archivierten Artefakte.",
+  "9a523a3cad5899b4": "Keine Artefakte entsprechen dem aktuellen Filter.",
+  "dafa605904720123": "Veraltete übergeordnete Aufgaben",
+  "9db208a68b302d06": "Doppelte oder fehlerhafte Labels",
+  "971e1ce7078ad135": "Veraltete wartende Aufgaben",
+  "49c4bac0912a7c00": "Veraltete Aufgaben mit hoher Priorität",
+  "c53afdfd9d42fa43": "Board-Bereinigung abgeschlossen",
+  "0a61e1e6e9a53603": [
+    ["applied"],
+    " angewendet, ",
+    ["skipped"],
+    " aufgrund gleichzeitiger Änderung übersprungen."
+  ],
+  "27e8752c7f1e59c1": "Board-Bereinigung fehlgeschlagen",
+  "061619055945e7ae": ["#", ["seq"], " auswählen: Veraltete übergeordnete Aufgabe schließen"],
+  "7a411fb35c44ea20": ["Auswählen: Label ", ["from"], " in ", ["to"], " zusammenführen"],
+  "cbd42b7d189744ef": ["#", ["seq"], " auswählen: Veraltete wartende Aufgabe abbrechen"],
+  "c1e879e916b5b861": [
+    "#",
+    ["seq"],
+    " auswählen: Priorität von P",
+    ["from"],
+    " auf P",
+    ["to"],
+    " herabstufen"
+  ],
+  "47cce5bee7f3f8e7": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["All ", ["count"], " child task (", ["seqs"], ") is completed."],
+        "other": ["All ", ["count"], " child tasks (", ["seqs"], ") are completed."]
+      }
+    ]
+  ],
+  "96f63337a480c23c": [
+    "\"",
+    ["from"],
+    "\" → \"",
+    ["to"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ],
+    ")"
+  ],
+  "ee3c41d07cb6a043": "Unscharfe Übereinstimmung",
+  "21793d5007dea987": [
+    ["seqs"],
+    ": Case or separator variant of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    ")."
+  ],
+  "1d981d7c80a17708": [
+    ["seqs"],
+    ": Possible typo of \"",
+    ["canonical"],
+    "\" (",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open task"],
+        "other": [["count"], " open tasks"]
+      }
+    ],
+    "). Review before applying."
+  ],
+  "ea8b1bed3403a5f8": [
+    "Von Dream vorgeschlagene wartende Aufgabe seit ",
+    ["days"],
+    " T. unverändert."
+  ],
+  "37b840993ba98dcd": ["Wartende Aufgabe ohne aktive Blocker seit ", ["days"], " T. unverändert."],
+  "fdd0a749369e9e47": [
+    "Aufgabe mit hoher Priorität (P",
+    ["from"],
+    ") seit ",
+    ["days"],
+    " T. unverändert; auf normale Priorität (P",
+    ["to"],
+    ") herabstufen."
+  ],
+  "4ca9a2686ea505b1": "Schließen",
+  "56d3f4a265db57b9": "Aktualisiere…",
+  "ad1f12f61fb545dc": "Vorschau aktualisieren",
+  "9dd213c5175c8eca": "Alles auswählen",
+  "7a06c344a44a1337": "Nichts auswählen",
+  "553b6ca4dea977db": "Wird angewendet…",
+  "04ec6d08b129f62b": ["Ausgewählte anwenden (", ["count"], ")"],
+  "4605bff835c35907": "Board bereinigen",
+  "57d5ef602fdab942": "Vorgeschlagene Bereinigungen vor dem Anwenden prüfen.",
+  "d449343aa5478934": "Board wird nach Bereinigungsvorschlägen durchsucht…",
+  "f2aaa6687941aca6": "Das Board wurde geändert, seit diese Vorschau erstellt wurde.",
+  "5eb679d7ac5a58e3": "Das Board sieht sauber aus. Aktuell keine Bereinigungsvorschläge.",
+  "957c5b5920ad9440": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "c46f3514848529c3": "Aufgabenaktualisierung fehlgeschlagen",
+  "59c140b5b6b39f0e": "Nachricht konnte nicht gepostet werden",
+  "744120d6c35abb5d": "Alle Aufgaben",
+  "8a2f10d94fba1dfb": ["Runde ", ["round"]],
+  "57160f1de7b63347": ["P", ["priority"]],
+  "57bf8161bd74f0fd": ["Aufgabe #", ["seq"], " öffnen: ", ["title"]],
+  "30b3fa2dba8f00d6": ["Nach Label ", ["label"], " filtern"],
+  "4ee824f829e4aba5": "Worker-Thread öffnen",
+  "ef327596025a8dba": "Artefakt",
+  "4cac88b897ccee17": "Als gelandet markieren",
+  "958b3266afb45674": "Abschließen",
+  "2d89c37551be35d8": "Fehlgeschlagen",
+  "ba778cdf41a7d442": "Freigeben",
+  "ba16225e64e4f5b9": "Abbrechen",
+  "69a09946b4759f4c": "Wieder öffnen",
+  "51aa3d4326648ccc": ["Labels (", ["count"], ")"],
+  "2ad8a7f430365a5e": "Labels",
+  "c408c53b5cb4efe6": "Aufgaben sortieren",
+  "ac22caf7954ad510": ["Board bereinigen (", ["count"], ")"],
+  "c363d5f79223d724": ["Label ", ["label"], " entfernen"],
+  "09e85eded010c554": "Labels zurücksetzen",
+  "edbf20fd9c940163": "Filter zurücksetzen",
+  "265df05a11b25324": [["shown"], " von ", ["total"], " angezeigt"],
+  "f3004103a09dc9e9": "Markierung entfernen",
+  "8e8ac6dcefd8f766": "Der verlinkte Beitrag konnte nicht gefunden werden.",
+  "663d334534f2de61": "Der verlinkte Beitrag konnte nicht geladen werden.",
+  "683c72bddf3a059a": "Ältere werden geladen…",
+  "7071c8e3ab521863": "Ältere laden",
+  "3489c42515406776": ["Aufgabe #", ["seq"], " öffnen"],
+  "e6a303e4c6bade09": "Thread ansehen",
+  "c5e90bfdddf65555": "Alle",
+  "2bcbcd623e2ecd2f": ["Aufgaben (", ["count"], ")"],
+  "41d02d92ad22789e": ["Beiträge (", ["count"], ")"],
+  "3d5029ce8c266ce2": "Beiträge",
+  "4a70661e518a0ea1": "Board-Aufgaben und -Beiträge durchsuchen",
+  "c7104ed79a95a24b": "Board-Suche leeren",
+  "6073d216e347df79": "#seq, Aufgaben, label:name, Worker oder Beiträge suchen…",
+  "2c2110cecf8edd3b": "Board-Beitrag",
+  "dbbdbf1cd6ead3fb": "Markdown-Notiz schreiben… Erwähne @coordinator zum Aufwecken.",
+  "32b9a8aee18479fd": "Wird gepostet…",
+  "40929e8c086d5e8d": "Posten",
+  "25d309041cc0946d": "Labels filtern",
+  "3ec5fb24a1d31358": "Löschen",
+  "1bb2a025c06fa8e5": "Fertig",
+  "ce89e5688d38d96b": "Label-Suche leeren",
+  "ac9919c76e32545f": "Labels filtern…",
+  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
+  "0b5da43b5a664624": "Ergebnis",
+  "078d3ec0a92b48ac": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " tasks"
+  ],
+  "2533b25d8c3e1b48": "Keine Aufgaben entsprechen Ihrer Suche.",
+  "5623cb725b8fe55f": "Keine Aufgaben entsprechen dem aktuellen Kanal- und Statusfilter.",
+  "88c4214c745418be": "Noch keine Aufgaben in diesem Kanal.",
+  "64056fb63d6cb470": [
+    "Showing ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " posts"
+  ],
+  "78d2417383216df6": [
+    "Related posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "91a6bc4f9a5c11a6": [
+    "#",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " posts (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "8219b89d6edb3ace": [
+    "Recent posts (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "eaed4be3a3435398": "Noch keine zugehörigen Beiträge. Antworte unten, um eine Notiz mit dieser Aufgabe zu verknüpfen.",
+  "7472b68925f2a400": "Noch keine zugehörigen Beiträge.",
+  "e90a2abceb41dd12": "Keine Beiträge entsprechen Ihrer Suche.",
+  "1eac434e2b42a6e0": "Hier gibt es noch keine Beiträge. Erwähne unten @coordinator, um den Koordinator aufzuwecken.",
+  "86a1723448d09f92": "Hier gibt es noch keine Beiträge.",
+  "e3ea1fd8f93bcbb7": [
+    "Reply on #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5836e275837a6170": [
+    "Post to #",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4063df9e55861d5a": "Keine passenden Labels.",
+  "af8c8867b67b1ae9": [" · ", ["count"], " ungelesen"],
+  "ce623f2def715e7d": [" · ", ["count"], " bereit"],
+  "4a6a2ad2283a70a8": ["Projekt-Hub", ["suffix"]],
+  "d2f3d887fb3f6315": ["Projekt-Hub für ", ["project"], " öffnen"],
+  "678638aa8d41036c": "Gewohnheit konnte nicht befördert werden",
+  "9f76e67b5b187dc9": "Gewohnheit konnte nicht erneut bestätigt werden",
+  "da70a248a27a1f52": "Gewohnheit konnte nicht verworfen werden",
+  "57b9bd48108eaba6": "Gewohnheit konnte nicht wiederhergestellt werden",
+  "5abe5a1db5edabd4": "Veraltete Gewohnheiten konnten nicht bereinigt werden",
+  "20c9aea648868d36": "Dream",
+  "b1b06e8d3a4b2542": "Koordinator",
+  "ec2907065395afb4": "Worker",
+  "02662c444962cc78": "Alle Dateien",
+  "bf9b71e3f3bf5156": ["r", ["revision"]],
+  "ae7279f0060e8f0d": ["Aktualisiert ", ["when"], " · ", ["size"]],
+  "e70822715981552b": "Projektspeicher durchsuchen",
+  "43e83f6188ff10e0": "Speicherdateien durchsuchen…",
+  "5b94ee79cfc2f548": "…",
+  "37f93cf8a394f529": "Suchen",
+  "67e0cbc05a227cfc": ["Speicherdatei ", ["path"], " öffnen"],
+  "043da2476c64ace8": "Vorläufige Gewohnheiten umschalten",
+  "bbbf40df0f40eb1f": [["count"], " veraltet"],
+  "0f8bf9c96f5dc5c4": [["count"], " aktiv"],
+  "c1fd50e6ade0de43": [["count"], " verworfen"],
+  "e3ca85732a79f787": "Bereinige…",
+  "b4ffcc5b00d86555": ["Veraltete bereinigen (", ["count"], ")"],
+  "7f375ae755eeaed8": "Verworfene ausblenden",
+  "60b27f468600ba69": ["Verworfene anzeigen (", ["count"], ")"],
+  "517611b50bee1502": "Zur Regel befördern",
+  "a51e035ce74eef1f": "Behalten",
+  "a584da8881eb66de": ["Speicherdateien (", ["count"], ")"],
+  "cf257fa56bec8aa2": ["Ordner ", ["path"], " umschalten"],
+  "4ef2a00698c7547a": [["size"], " · ", ["when"]],
+  "7492154dd5e4243f": "Vom Menschen unterzeichnete Regeln",
+  "7f07417284b86b74": "Datierte Fakten",
+  "51f4446328a1c12a": "Diese Speicherdatei ist derzeit leer.",
+  "7a5d825198a62c86": "Speichersuche fehlgeschlagen",
+  "6ab5c9e1716851a2": [
+    "Search matches (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bae6f907b61aba20": "Keine Speicherdateien entsprechen dieser Suche.",
+  "d0eb292ee23db0a8": "Vorläufige Gewohnheiten",
+  "998320580584eff2": "Keine aktiven vorläufigen Gewohnheiten. Verworfene anzeigen, um bereinigte Gewohnheiten zu prüfen oder wiederherzustellen.",
+  "b8cefd30c14c9aa0": "Veraltet · Modell geändert",
+  "a4c9877d99af398f": "Veraltet · inaktiv",
+  "77f488fe61f2c751": "Auf Probe",
+  "6e96ce482c3d701e": "Verworfen",
+  "7835e3f247962dd6": "Noch keine Speicherdateien.",
+  "96f7e33c47803d3d": "Keine passenden Dateipfade.",
+  "00e31cdf0cba9868": "Projekt-Hub konnte nicht aktiviert werden",
+  "02f25f0648bbf031": "Project Hub in dieser Umgebung wieder aktivieren?",
+  "3b8215708db673f3": [
+    "Dieser Hub wurde am ",
+    ["movedAt"],
+    " nach ",
+    ["destination"],
+    " verschoben. Wenn der Hub auf ",
+    ["destination"],
+    " noch aktiv ist, koordinieren beide dasselbe Projekt. Deaktiviere ihn dort zuerst."
+  ],
+  "4c97482c79330dc3": "Hier wieder aktivieren",
+  "a32abd7c38369a3a": "Stets aktiver Koordinator",
+  "42e70d85a3e9707d": "Ein dedizierter Koordinator-Thread wacht bei abgeschlossenen Aufgaben, Erwähnungen und Follow-ups auf.",
+  "14bb42bad16dcca0": "Koordinations-Board",
+  "4b90bf5d6c3012fd": "Abhängigkeitsbewusste Aufgaben, Worker-Leases und Kanal-Diskussionen mit @coordinator-Erwähnungen.",
+  "d2cdbb89198f466f": "Geteilter Speicher",
+  "5bbc468a8e30679a": "Versioniertes Markdown-Wissen (INSTRUCTIONS.md, MEMORY.md, Entscheidungen) für jeden Agenten.",
+  "5fd7611a667cc7ba": "Artefakt-Bibliothek",
+  "999bfdf6186bc486": "Versionierte Markdown-Spezifikationen, JSON-Ausgaben und Code-Referenzen geräteübergreifend geteilt.",
+  "348972e2b364eca0": "Projektziel",
+  "1ab25509af124516": "Was ist das Hauptziel dieses Projekts?",
+  "e18637b3082f7303": "Projekt-Hub wird aktiviert…",
+  "4d9b370df76cdaa9": "Project Hub hier wieder aktivieren",
+  "9a3e416177e859ca": "Projekt-Hub aktivieren",
+  "090ebbacd5f9d7c0": [
+    "This Project Hub moved to ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4c5a0c2cbdff3205": [
+    "It was handed off on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and is disabled here so only one server coordinates this project. Re-enable it here only if the Hub on",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " is disabled or gone."
+  ],
+  "3ee5735a65563a3e": "Project Hub ist ausgeschaltet",
+  "eda19218acfe15b0": "Coordinator-Wakes und geplante Timer sind pausiert. Deine Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten und werden wiederhergestellt, sobald du den Hub wieder aktivierst.",
+  "d27aa965d279f488": [
+    "Enable Project Hub for ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "b705b073466cdf9e": "Koordiniere Multi-Agent-Arbeit mit geteiltem Speicher, dauerhaften Aufgaben-Boards, versionierten Artefakten und einem stets aktiven Koordinator.",
+  "00dd1de0ae026cab": "Projektziel (optional)",
+  "0a77df028822b0ed": "Ruhig",
+  "1ba90e6829bbe4ea": "Ausgewogen",
+  "652d47018014fd73": "Aktiv",
+  "b0bd7d4c5e7b3c2b": "Koordinator-Modell konnte nicht aktualisiert werden",
+  "8efe57166539dbf3": "Ziel konnte nicht aktualisiert werden",
+  "c81263597ba14c79": "Aufmerksamkeitsrichtlinie konnte nicht aktualisiert werden",
+  "ffe21442a8f30f94": "Koordinator konnte nicht aufgeweckt werden",
+  "565fbc529212c2f0": "Nachricht konnte nicht als gelesen markiert werden",
+  "a39800db88f2d5c6": ["Projekteinstellungen für ", ["project"]],
+  "d5b673ff2f9db543": "Für diese Sitzung pausiert",
+  "11789df2006817eb": "Ruhezeiten wieder aktivieren",
+  "c279945e11301385": "Bitte nicht stören aktivieren",
+  "0a839ec20c1432b9": "Wird aufgeweckt…",
+  "247e334c796ad0f3": "Koordinator aufwecken",
+  "41aa38fa98fc822e": "Zum Koordinator springen",
+  "9b11816e5c265b76": "Projektziel bearbeiten",
+  "bf73f9838481dd33": "Beschreibe das Projektziel für Koordinator und Worker…",
+  "3d7f0127e2fee356": "Wird gespeichert…",
+  "ab72d114d0d156a9": "Speichern",
+  "ca98653df75d7135": "Ausweichmodell aktiv",
+  "0670253c1ecef382": "Ausweichmodell ausstehend",
+  "56370bde777b95b9": "Wechsel ausstehend",
+  "169a5e256b6b89b3": "Koordinator-Modell",
+  "3a9e4f74c01e29fe": "Standard übernehmen",
+  "d5042c871aa6729a": "Aktiviert",
+  "e42fd25c651cf773": "Deaktiviert",
+  "8c7f6fe597bb81ab": "Löschen",
+  "6bde037da19d512f": "Zum primären zurückkehren",
+  "dc37199b4627a2ed": "Ausweichwechsel abbrechen",
+  "613af07c8a76e2ec": "Ruhezeiten",
+  "ad506e893a9c71fc": "Bitte nicht stören aktiv",
+  "93efe2d31392f93f": "Pausiert",
+  "2d5f7003efd61026": "Aktiv",
+  "17c494134f422dce": "Bitte nicht stören: Ein",
+  "ba138c4fce4ffcff": "Bitte nicht stören: Aus",
+  "96bb78f8e7b4939b": "Ruhezeiten: Ein",
+  "6139996ae30e5ec6": "Ruhezeiten: Aus",
+  "65a184efc05ae09f": "Ruhezeiten bearbeiten",
+  "23c97c6e268f9aa1": "Startstunde der Ruhezeiten verringern",
+  "5c492f3b4270cb7c": "Startstunde der Ruhezeiten erhöhen",
+  "6f91be85cffc588d": "Endstunde der Ruhezeiten verringern",
+  "d6fb43bb19a398dc": "Endstunde der Ruhezeiten erhöhen",
+  "8ecb08b54b32a97e": "Zeitzone der Ruhezeiten",
+  "ad8313efc30d50cb": "Lokal (Server)",
+  "33db9717f03232b4": "Ungelesen",
+  "be559a996589cce0": "Alle",
+  "5fe784fb6801ba4f": "Gelesen",
+  "58d2f89f470f1f63": "Verworfen",
+  "0aa794c9d06bfe69": ["Vollständigen Bericht lesen: ", ["title"]],
+  "a23adc330fb9a3a3": "Weniger anzeigen",
+  "7158a4426927cf45": "Mehr lesen",
+  "74a387c170aefad6": "Vollständigen Bericht lesen",
+  "255cc925a9439dbd": "Artefakt öffnen",
+  "2a8a775041a05483": "Als gelesen markieren",
+  "007d4b865c68a6d9": "Wird ausgeschaltet…",
+  "e5178ca78da24bfa": "Hub ausschalten",
+  "eb15425249b50038": "Project Hub ausschalten?",
+  "ca28df216cea5dae": "Das Ausschalten des Hubs stoppt Coordinator-Wakes und geplante Timer. Alle Daten in Memory, Board und Artifacts bleiben erhalten, sodass du den Hub jederzeit wieder aktivieren kannst.",
+  "70f5f66080d49f11": "Project Hub konnte nicht ausgeschaltet werden",
+  "73469c20d4368464": "Koordinator-Modell",
+  "7883f9f9f912c75a": "Das Projekt-Standardmodell für Koordinator-Sitzungen verwenden.",
+  "8a135e63b19b5636": "Einstellungen",
+  "7a6e56002545748d": "Zusammenfassung",
+  "20211c196e65e8d7": [
+    "Activity since ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52e1f4c4ad114e99": "Alles ruhig seit Ihrem letzten Besuch.",
+  "aeb719c679b49454": [
+    "Completed tasks (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bedf7f60de171511": [
+    "Blocked & failed (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "3dbfe5c802405707": [
+    "Unread outbox (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "470bd8f3b5adf604": [
+    "Decisions & reviews (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "b37b2cee9c768edc": [
+    "Merged PRs (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "db2fec7c6c08a6b4": "Worker",
+  "a697d09d9d25dd04": "Bereit",
+  "3c8dfb45f2b672ca": "In Arbeit",
+  "25911e4a4804b73e": "Blockiert",
+  "53b819d2fa81dd3e": "Projektziel",
+  "f5b66c481aa3e4df": "Bearbeiten",
+  "964040c902da6728": "Noch kein Projektziel festgelegt.",
+  "d5b2b4436d9f0f28": "Koordinator-Modell",
+  "e10760e1963552d1": "Primäres Modell für Koordinator-Sitzungen und Rotationen. Leer lassen, um den Projektstandard zu übernehmen.",
+  "2c2b437431e4cd1d": "Keine Anbieter verfügbar",
+  "dce80efb754257c1": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " instead of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "0351f8dc3a5ed5fe": [
+    "Currently running on a fallback model instead of",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "a74dadb89b8fc2f5": "Läuft derzeit mit einem Ausweichmodell.",
+  "1cb1801262c94318": "Ein Wechsel zum Ausweichmodell ist in der Warteschlange und wird nach Abschluss des aktuellen Zugs wirksam.",
+  "c956b4c7792dc3c6": [
+    "Active session is running on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; switching to",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " after the current turn finishes."
+  ],
+  "a589a6f644bdeb38": "Höflichkeit & Bitte nicht stören",
+  "d027602139bddc6d": [
+    "Quiet hours:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8d00f45ebc1baaff": "Startstunde",
+  "443619189dc444e2": "Endstunde",
+  "36c41d0d11bf948e": "Zeitzone (optional)",
+  "41dfb2b206ae1806": "Start- und Endstunde müssen unterschiedlich sein.",
+  "5790f6be26474bf2": "Gültige IANA-Zeitzone eingeben (z. B. America/New_York oder UTC).",
+  "fa98c79005d67207": "Postausgang",
+  "e31af8cf3fec2376": "Noch keine Postausgangs-Nachrichten.",
+  "5d77932040433b50": "Alles auf dem neuesten Stand. Keine ungelesenen oder dringenden Einträge.",
+  "57bcf59cf0f172a3": "Project Hub ausschalten",
+  "41dcc83157ad275b": "Stoppt Coordinator-Wakes und geplante Timer für dieses Projekt. Alle Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten, sodass du es jederzeit wieder einschalten kannst.",
+  "bad1a3ceba8f76d1": "Worker-Thread",
+  "22e18a62399d020f": "Koordinator",
+  "73e8b461a9d43596": "Erweitern",
+  "6371fb3da8dd7313": "Koordinator-Thread konnte nicht erstellt werden",
+  "4810a30ceea7f1c6": "Hub",
+  "b725d5af5e6ac805": "Worker",
+  "9e5648debd22fd23": "Koordinator",
+  "b76c5492d9ce27ff": "Noch kein Koordinator-Thread",
+  "1458c73f2d534967": "Erstelle einen dedizierten Koordinator-Thread, um Aufgaben zu planen, Speicher zu verwalten und automatische Worker-Updates zu erhalten.",
+  "df4195b0c5fdbdc1": "Koordinator wird erstellt…",
+  "2e43360fd0ef13e1": "Koordinator-Thread erstellen",
+  "47c8eb0cdb708ecc": "Projekt-Hub ist in dieser Umgebung nicht verfügbar",
+  "10b398d0e0cfd5e9": "Dieser Server unterstützt keinen Projekt-Hub. Aktualisiere auf einen Build mit aktiviertem Projekt-Hub, um diesen Arbeitsbereich zu nutzen.",
+  "3ac42a97a191eade": "Übersicht",
+  "081f0674287a720d": "Board",
+  "d2ba7eb85d867371": "Speicher",
+  "effc7ac3cd09fe7d": "Artefakte",
+  "cdb78fa68fae39a3": "Alle",
+  "2aaca48d89efb225": "Bereit",
+  "f60f0865e73b1b35": "Übernommen",
+  "ca11fd6c6c0b4504": "Wartet",
+  "0583f806823dfb98": "Blockiert",
+  "7363ccdde1c00e1f": "In Prüfung",
+  "c2c25c5c22042bfa": "Abgeschlossen",
+  "b17e2af964a32ddd": "Fehlgeschlagen",
+  "8821edd8415d6c87": "Abgebrochen",
+  "199f5abd4f32d8cd": "Priorität",
+  "fae91f54997d992d": "Kürzlich aktualisiert",
+  "e604dd51f7698cbd": "Neueste (#seq)",
+  "98ed826889d10801": "Älteste (#seq)",
+  "1fcdde37476edbbc": "Notiz",
+  "7c409385ad37bca1": "Status",
+  "0c9d74566b5f5b61": "Entscheidung",
+  "e03acd4e3a2e22f2": "Übergabe",
+  "815b05dbebc0172c": "Frage",
+  "ea5b1c03dc54e5f5": "Review",
+  "ff51a1eca6400c2a": "Systemereignis",
+  "1f88a730cb6c6322": "Alle",
+  "7990e7f8e8200a0f": "Markdown",
+  "f1cd977d6b773e7f": "JSON",
+  "8d368dcf851b4aa0": "Code-Ref",
+  "c49e341337710525": "Datei-Ref",
+  "a2abf7c762846f68": "Bild",
+  "5067aae525269552": "in <1 Min.",
+  "b14f3ea04823081f": "gerade eben",
+  "9992cf459813ce6c": "in {mins} Min.",
+  "c6f41a782e99dc51": "vor {mins} Min.",
+  "673c547345da60d4": "in {hours} Std.",
+  "20ac295145c56a9a": "vor {hours} Std.",
+  "8eaee248d4d4202c": "in {days} Tg.",
+  "4f31657941d18369": "vor {days} Tg.",
+  "ce43e802180a2112": "Dringend",
+  "b6e3cf3506d17c05": "Achtung",
+  "cec27204157e1c11": "Übersicht",
+  "015720a9daa44b23": "Leise",
   "1e9683e8ced34c3f": "Nach oben navigieren",
   "3d7bbc303ccd2dd1": "Weitere Aktionen",
   "7396d44bd1e6a2d7": "Suche leeren",
@@ -6762,7 +7532,6 @@
   "07d9fc3607440c16": "Dokument konnte nicht geöffnet werden",
   "9f18808ae1cd9c06": "Ein kompatibler Viewer muss installiert sein. Prüfe deine Verbindung und versuch es erneut.",
   "a39913dc5792060e": "Dokument",
-  "a2abf7c762846f68": "Bild",
   "1baf224aab602ee7": "Bild schließen",
   "58484d70352b3296": "Dokument wird geöffnet…",
   "29da24ca262f08fb": "Vorschau",
@@ -7086,7 +7855,6 @@
   ],
   "4511b9ef8154582f": "Bezeichnung",
   "85ef3a0deeaf2ece": "Mein MacBook",
-  "ab72d114d0d156a9": "Speichern",
   "e5d7d7bfda837f88": "Umgebung erneut verbinden",
   "c799e4f42463451c": "Umgebung entfernen",
   "9eb2dbf6073def42": "Speichern",
@@ -7149,8 +7917,6 @@
   "ca4c9a2f87404e30": "Rechner",
   "39b198b273068df8": "Wird verknüpft…",
   "84612fadbee54841": "Verknüpft",
-  "7a06c344a44a1337": "Nichts auswählen",
-  "9dd213c5175c8eca": "Alles auswählen",
   "522b0a03d2b2eae6": "Was Agenten von hier dort tun dürfen",
   "dbc792cc6573e39b": [
     [
@@ -7668,7 +8434,6 @@
   "bd9638c8c6126488": "Dem Kunden antworten",
   "133d7c7d7e275e56": "Titel bearbeiten",
   "5409427d66947407": "Beschreibung bearbeiten",
-  "3d7f0127e2fee356": "Wird gespeichert…",
   "3ae8121f7b01bef0": "Issue-Titel",
   "5339ba60011cc1f8": "Issue-Beschreibung",
   "a08dc15d5a75f0af": "Titel",
@@ -7830,7 +8595,6 @@
   "53c4c5ac161a2ca9": "Wähle einen Thread aus der Seitenleiste oder starte eine neue Aufgabe.",
   "276b8f37e4b18bd0": "Inspektor skalieren",
   "94aec532dda0da44": "Der Inspektor konnte nicht angezeigt werden",
-  "37f93cf8a394f529": "Suchen",
   "c2d5baa7f1db1236": "Inhalt maximieren",
   "01b207e2441ffb52": "Seitenleiste anzeigen",
   "12019a2608ba018f": "Detailbereich skalieren",
@@ -7838,16 +8602,34 @@
   "d80ba0b64baf79e6": "Bereich verschmälern",
   "8451b629b604f32b": [["width"], " Punkte breit"],
   "ae81653f020635c8": "Verbindungs-Traces senden",
+  "187522a19058a7fa": "Projekt-Hub konnte nicht geladen werden",
+  "f91fa5d1762baf68": "Projekt-Hub wird geladen…",
+  "26de386af200c088": "Diese Frage hat sich geändert, nachdem die Benachrichtigung gesendet wurde. Dein Tippen wurde daher nicht übernommen.",
+  "776d776945439829": "Diese Frage wurde vor deinem Tippen entfernt, daher wurde nichts gesendet.",
+  "a3faa9309f5ca15a": "Diese Umgebung hat sich nicht verbunden. Beantworte die Frage stattdessen im Postausgang.",
+  "2d1ac8bc596eb536": "Prüfe diese Frage in der App",
+  "704115e86d8f75f6": "Diese Mitteilung passte nicht zur Frage auf ihrem Host. Dein Tippen wurde daher nicht übernommen. Beantworte sie im Postausgang.",
+  "2a73d208eebbe964": "Diese Umgebung braucht ein Update, um aus einer Benachrichtigung zu antworten. Beantworte die Frage im Postausgang.",
+  "940f1e22028d723b": "Dringende Projektbenachrichtigung",
   "d3f64b38320167b5": "Projekt existiert bereits",
   "cbb42841a3261502": [["title"], " ist noch archiviert. Versuch es später erneut."],
+  "cb1112229fdd0e39": "Projekt hinzugefügt",
+  "b7dc7d87177ab427": "Das Projekt wurde erstellt, ist aber noch nicht auf diesem Gerät angekommen. Es erscheint in der Projektliste, sobald die Verbindung aufgeholt hat.",
   "f5e7433b460e2114": "Projekt nicht hinzugefügt",
   "87bead743baad3be": [
     "Diese Verbindung kann gerade keine Projekte hinzufügen. Vorhandene Dateien bleiben unter ",
     ["path"],
     "."
   ],
-  "cb1112229fdd0e39": "Projekt hinzugefügt",
-  "b7dc7d87177ab427": "Das Projekt wurde erstellt, ist aber noch nicht auf diesem Gerät angekommen. Es erscheint in der Projektliste, sobald die Verbindung aufgeholt hat.",
+  "b9e65b518f3e925d": [
+    ["title"],
+    " verwendet diesen Ordner bereits. Öffnen oder ein weiteres Projekt aus diesem Ordner hinzufügen?"
+  ],
+  "9ba5ad904403d888": "Vorhandenes öffnen",
+  "4cf3be1a6ba03dec": "Weiteres hinzufügen",
+  "89ca018d87fbdced": "Weiteres Projekt hinzufügen",
+  "200b118f02777c45": "Hinzufügen",
+  "23a43b9fa07f2e48": "Gib einen Projektnamen ein.",
   "f547f83be0bbe900": "Ohne ersten Commit erstellt",
   "9311d191093f2b50": ["Das ", ["provider"], "-Repository konnte nicht erstellt werden"],
   "ea5758af01cd62b9": "Starte eine Umgebung oder verbinde sie erneut, bevor du ein Projekt hinzufügst.",
@@ -7980,7 +8762,6 @@
   "0ad6e26fba455611": "Geänderte Dateien",
   "ad03131bb7d27eb4": "Beschreibung einklappen",
   "da1a1a1b707bd671": "Beschreibung ausklappen",
-  "a23adc330fb9a3a3": "Weniger anzeigen",
   "c269e209043238c5": "Mehr anzeigen",
   "85308c9317c0d751": "Keine Beschreibung angegeben.",
   "bf66f2a6e7907771": "Anhänge",
@@ -7996,7 +8777,6 @@
   "0625920ba828a476": "Weitere Antworten laden",
   "568d74daad15fc42": "Antwort in der Diskussion",
   "c40cfafd34538c75": "Antworten…",
-  "32b9a8aee18479fd": "Wird gepostet…",
   "b27e46db0aa49b8b": "Antworten",
   "116f7f1241573507": "Diese Diskussion ist nicht mehr verfügbar.",
   "863a6af8f7742c8a": "Verbinde dich erneut, um Änderungen zu speichern.",
@@ -8158,7 +8938,6 @@
   "b7593803ebac3aeb": "Nach Autor filtern",
   "91d9b01ea9009bb3": "Label-Filter schließen",
   "23f502eecfad76da": "Autor-Filter schließen",
-  "ce89e5688d38d96b": "Label-Suche leeren",
   "9717a51a17fd5411": "Autor-Suche leeren",
   "11bcecdb3aa5806e": "Keine passenden Autoren",
   "437648969f55db6f": "Der Host hat nicht geantwortet. Versuch es gleich noch einmal.",
@@ -9318,7 +10097,6 @@
   "a68b246164e32833": "Name, z. B. Arbeit",
   "58e26374ba52ebca": [["provider"], "-Konfigurationsordner"],
   "4453bd64f3953ed4": ["Konfigurationsordner, z. B. ", ["path"]],
-  "200b118f02777c45": "Hinzufügen",
   "7fd64dbb5d3ef423": "Cloud-Anbieter",
   "bd9f90b23eb90dc2": "Eigenen API-Schlüssel verwenden",
   "c64ab020a8d1c210": "Modell",
@@ -9572,20 +10350,29 @@
   "93e4cb5e21ff0d3c": [["tab"], " nach oben verschieben"],
   "4f64e3b547e31a00": [["tab"], " nach unten verschieben"],
   "efc1c9bd6297535c": "Tabs zurücksetzen",
-  "2e6a07a7d9171845": ["Benachrichtigungen erfordern ", ["product"], " in diesem App-Build."],
-  "ef321515d35aa916": "Installiere einen neueren App-Build, um Benachrichtigungen zu aktivieren",
+  "af303641e397a79c": "Benachrichtigungen deaktivieren",
+  "e51066bbde412e6d": [
+    "Öffne die Systemeinstellungen, um Benachrichtigungen für ",
+    ["product"],
+    " zu deaktivieren."
+  ],
   "b06180a9433ec7bc": "Benachrichtigungen nicht verfügbar",
   "a38154647e6810ab": "Benachrichtigungsberechtigung konnte nicht angefordert werden.",
+  "a4003c18149ab034": "Agenten-Benachrichtigungen sind auf dieser Plattform nicht verfügbar.",
+  "3b3b00b87a721ef5": "Benachrichtigungen deaktiviert",
+  "c32e8b907cbdc263": "Benachrichtigungen wurden nicht aktiviert.",
+  "dfe4a75c3fdd310a": "Benachrichtigungen wurden für diese App verweigert. Öffne die Einstellungen, um sie zu aktivieren.",
+  "e33f0feb585df7c0": "Lokale Hinweise",
+  "4460b17b208c4014": "Dringende Project-Hub-Benachrichtigungen",
+  "8e1629a52ecf6a86": "Lokale Benachrichtigungen für dringende Project-Hub-Postausgangsmeldungen anzeigen, solange eine Verbindung besteht.",
+  "2e6a07a7d9171845": ["Benachrichtigungen erfordern ", ["product"], " in diesem App-Build."],
+  "ef321515d35aa916": "Installiere einen neueren App-Build, um Benachrichtigungen zu aktivieren",
   "20c5f881388e0d08": "Aktivieren der Benachrichtigungen konnte nicht abgeschlossen werden",
   "ba8ca8505f83237b": [
     "Der Benachrichtigungszugriff wurde gewährt, aber dieses Gerät konnte nicht bei ",
     ["product"],
     " registriert werden. Benachrichtigungen starten, sobald die Registrierung erfolgreich ist."
   ],
-  "a4003c18149ab034": "Agenten-Benachrichtigungen sind auf dieser Plattform nicht verfügbar.",
-  "3b3b00b87a721ef5": "Benachrichtigungen deaktiviert",
-  "c32e8b907cbdc263": "Benachrichtigungen wurden nicht aktiviert.",
-  "dfe4a75c3fdd310a": "Benachrichtigungen wurden für diese App verweigert. Öffne die Einstellungen, um sie zu aktivieren.",
   "5489739014bd2a51": [
     "Live-Aktivitäten-Updates erfordern ",
     ["product"],
@@ -9608,12 +10395,6 @@
     "Dieses Gerät konnte nicht bei ",
     ["product"],
     " registriert werden, daher erscheinen noch keine Aktivitäts-Updates. Sie starten, sobald die Registrierung erfolgreich ist."
-  ],
-  "af303641e397a79c": "Benachrichtigungen deaktivieren",
-  "e51066bbde412e6d": [
-    "Öffne die Systemeinstellungen, um Benachrichtigungen für ",
-    ["product"],
-    " zu deaktivieren."
   ],
   "dfcfe85561376db5": "Einige Umgebungen wurden aktualisiert",
   "7b645ac406ceafe3": [
@@ -9658,6 +10439,7 @@
   "a7e28cc09bb85621": "Checkout entfernen",
   "006696ad3b4cd3fd": "Projekt entfernen",
   "ece74a6a5db59887": ["„", ["project"], "“ konnte nicht entfernt werden"],
+  "fcd608ad734737d9": "Projektsymbol konnte nicht aktualisiert werden",
   "6b790262919a7486": [
     [
       "count",
@@ -9669,6 +10451,9 @@
     ]
   ],
   "8ba15fd303692673": "Projektnamen speichern",
+  "62f028f671eb6131": "Symbol auswählen",
+  "1ae0f59f32d82ff4": "Auf Standard zurücksetzen",
+  "98c8d9401f9f9bf9": "Koordinator, Board, geteilten Speicher und Artefakte öffnen.",
   "5e8486b4fd70d886": "Organisieren",
   "afe1ac560807e2bf": "Anheften",
   "deb41defe99b5896": "Verbinde jeden Rechner mit diesem Projekt, um das zu ändern.",
@@ -9701,10 +10486,23 @@
     ]
   ],
   "d179fae673996bf1": "Löscht den Projekteintrag und seine Threads. Dateien auf der Festplatte bleiben unberührt.",
+  "12e60a73fb110baf": "Symbole",
+  "99787fcc8906b220": "Emoji",
+  "9f218771174cc38d": "Monogramm",
+  "3cbbd60df20d4944": "Projektsymbol auswählen",
+  "aa0df4eab06f5182": "Buchstaben",
+  "226f216d4807b637": "Eigenes Emoji",
+  "38961df1c9b91935": "Emoji einfügen",
+  "f3b4fb45a6771be7": "Symbol speichern",
   "f6847180c0cc3391": ["Checkout ", ["path"], " entfernen"],
   "82c158f932fbb0db": "Wähle mit dem Filter oben ein Projekt, um Name, Checkouts und Entfernen zu verwalten.",
   "fa38c677c3af4f00": "Dieses Projekt hat keinen Checkout in den ausgewählten verbundenen Umgebungen. Ändere den Filter oben.",
   "4614a422f1430cd7": "Name",
+  "ee17bba6cb048438": "Projektsymbol",
+  "b0cbc9acb4698e63": "Farbe",
+  "236f83dec2ef4eba": "Buchstaben",
+  "cd2acbace965052d": "Ein oder zwei Buchstaben oder Ziffern.",
+  "6ef24bba1cd07d9b": "Eigenes Emoji",
   "89c5ab924f851b78": "Checkout entfernen",
   "edfb4e1dda239c75": [
     "Diese Sitzung kann die Anbieter von ",
@@ -9760,7 +10558,6 @@
   "3a062e698b951ddc": "Projekt nicht verfügbar",
   "ee4d104c54e60bd3": "Agenten",
   "6eefc4a4a2fea182": "Code",
-  "3da73251e71a30f9": "Archivieren",
   "e0aa6fd386bfdbbc": "Neuer Thread bei jeder Ausführung",
   "2c4a1f91841daf05": "Ein Thread, gleiche Unterhaltung",
   "f6073c3a3b8a7b7a": "Ein Thread, neue Sitzung",
@@ -10001,7 +10798,6 @@
   "3d34e58fcc4397f3": "Zeilenhöhe",
   "51b6768e2444e508": "An jeden Thread anpassen",
   "6229a06c98d4204f": "Gleiche Höhe",
-  "1ae0f59f32d82ff4": "Auf Standard zurücksetzen",
   "195f45e34fcbb18e": "Nur Symbol",
   "410063bc7b926619": "Symbol und Name",
   "7d87cf28496f22d7": "Eine Zeile",
@@ -10517,7 +11313,6 @@
       "v": "v"
     }
   ],
-  "43c5fbd02c6f330a": "Weniger anzeigen",
   "918cd5477d0c0e9b": "Vollständige Nachricht anzeigen",
   "9291d0f6e8eeb956": "Fotomediathek",
   "bff221736dc3a885": "Dateien auswählen",
@@ -11116,7 +11911,6 @@
   "00a81a460be9ba18": ["Genehmigungsanfrage von ", ["title"], " öffnen"],
   "dbfac68a98ec122a": ["Frage von ", ["title"], " öffnen"],
   "3f4ff0cbfbaa6f2b": "Ziel fortsetzen",
-  "3ec5fb24a1d31358": "Löschen",
   "38333eaa6421616f": "Ziel löschen",
   "b502327429c3d723": "Feedback zur Genehmigung",
   "95954cda3130bded": "Sende Feedback zur Genehmigung ohne Anhänge oder zusätzlichen Kontext.",
@@ -11305,6 +12099,7 @@
   "f174b5d3c91658f9": "Der Thread zieht mit seiner Unterhaltung und seinem Code um, einschließlich nicht gepushter Commits und nicht committeter Änderungen. Diese Kopie wird schreibgeschützt.",
   "a87c05459518cd4a": "Auf diesem Gerät wartet noch eine Nachricht auf den Versand. Sende oder verwirf sie zuerst.",
   "7fa8a4d836b4d075": "Dieser Rechner hat keine verknüpften Rechner. Verknüpfe einen in den Einstellungen der Desktop- oder Web-App.",
+  "5ed11c4698122b3f": "Projekt-Hub öffnen",
   "195408eb265c7db4": "Dateien schließen",
   "5f0a36b3db7db055": "Dateien öffnen",
   "e24e37b097fc521a": ["In ", ["editor"], " öffnen"],
@@ -11591,7 +12386,6 @@
   "f7f2709e6c390635": "Rechner konnte nicht gewechselt werden",
   "432b9348e3be0d06": "Der Server konnte die Triage nicht vorbereiten.",
   "46215f972e430c49": "Gast",
-  "d709f5b9ca38b7d9": "Wird gesendet…",
   "55122b5dbc32e6d1": "Anbietererkennung fehlgeschlagen.",
   "346e42415ac6d374": "Frühere Ausgabe nicht angezeigt",
   "ff8499f923b0d7d6": "Thread verschoben von",
@@ -11652,7 +12446,6 @@
   "e7de49df44a55333": "Verwerfen",
   "4eee0e126aaba815": "Aufgeweckt-Hinweis schließen",
   "3b5b5a99c61ce092": "Aufgeweckt",
-  "eb9aaa1c6dc69dd7": [["label"], " (", ["count"], ")"],
   "2901319785f41e37": [["title"], " verwerfen"],
   "70989c70aca57392": "Nicht gesendet",
   "6ca37631ec036fbf": "Öffnet den Entwurf im Eingabefeld für neue Aufgaben. Nach links wischen zum Verwerfen.",

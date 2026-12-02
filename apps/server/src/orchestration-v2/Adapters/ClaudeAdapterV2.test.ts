@@ -820,6 +820,90 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
   });
 
+  it("scopes claudeMcpQueryOverrides pre-approvals strictly to session.allowedTools and isolates native/user MCP servers", () => {
+    const threadId = ThreadId.make("thread:dream:claude-scoped");
+    const mcpSession: McpProviderSession.McpProviderSessionConfig = {
+      ...mcpSessionFor(threadId),
+      browserToolsAvailable: false,
+      capabilities: new Set(),
+      allowedTools: new Set(["project_memory"]),
+      tools: {
+        servers: [
+          {
+            name: "github",
+            transport: {
+              type: "http",
+              url: "https://mcp.example.com/github",
+              headers: [],
+            },
+          },
+        ],
+        disabledSkills: [],
+        fingerprint: "dream-test",
+      },
+    };
+    for (const readOnlySandbox of [false, true]) {
+      const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
+        mcpSession,
+        readOnlySandbox,
+      });
+      assert.deepEqual(overrides.allowedTools, ["mcp__t3-code__project_memory"]);
+      assert.equal(overrides.strictMcpConfig, true);
+      assert.deepEqual(Object.keys(overrides.mcpServers ?? {}), ["t3-code"]);
+      if (readOnlySandbox) {
+        assert.deepEqual(
+          overrides.disallowedTools,
+          ClaudeAdapterV2.CLAUDE_READ_ONLY_DISALLOWED_TOOLS,
+        );
+      } else {
+        assert.isUndefined(overrides.disallowedTools);
+      }
+
+      const dreamQueryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        }),
+      );
+      assert.equal(dreamQueryPolicy.permissionMode, "dontAsk");
+      assert.deepEqual(dreamQueryPolicy.tools, ClaudeAdapterV2.CLAUDE_READ_ONLY_ALLOWED_TOOLS);
+      assert.isUndefined(dreamQueryPolicy.allowDangerouslySkipPermissions);
+
+      const queryOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-4-6",
+        },
+        nativeThreadId: "dream-native-thread",
+        resume: false,
+        cwd: "/workspace",
+        settings: {
+          ...AUTO_COMPACT_CLAUDE_SETTINGS,
+          launchArgs: "--mcp-config /tmp/user-mcp.json",
+        },
+        tools: dreamQueryPolicy.tools ?? ClaudeAdapterV2.CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+        permissionMode: dreamQueryPolicy.permissionMode,
+        ...(overrides.allowedTools === undefined ? {} : { allowedTools: overrides.allowedTools }),
+        ...(overrides.disallowedTools === undefined
+          ? {}
+          : { disallowedTools: overrides.disallowedTools }),
+        ...(overrides.mcpServers === undefined ? {} : { mcpServers: overrides.mcpServers }),
+        ...(overrides.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
+      });
+      assert.equal(queryOptions.strictMcpConfig, true);
+      assert.deepEqual(Object.keys(queryOptions.mcpServers ?? {}), ["t3-code"]);
+      assert.notProperty(queryOptions.extraArgs ?? {}, "mcp-config");
+      if (readOnlySandbox) {
+        assert.deepEqual(queryOptions.disallowedTools, [
+          ...ClaudeAdapterV2.CLAUDE_READ_ONLY_DISALLOWED_TOOLS,
+        ]);
+      }
+    }
+  });
+
   it("adds the user's servers and skill switches next to t3-code, and reopens when they change", () => {
     const threadId = ThreadId.make("thread-claude-user-tools");
     const mcpSession: McpProviderSession.McpProviderSessionConfig = {
@@ -4377,6 +4461,104 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       };
     });
   const makeWakeHarness = makeWakeHarnessWithOptions();
+
+  it.effect(
+    "allows dream project_memory read, edit, and finish unattended via canUseTool in approval-required mode while still prompting on Edit, Bash, and other T3 MCP tools",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make(`environment-${harness.threadId}`),
+          threadId: harness.threadId,
+          providerSessionId: `mcp-session-${harness.threadId}`,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-claude-dream-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+          allowedTools: new Set(["project_memory"]),
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: "/workspace",
+        });
+        const input = makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-claude-dream-scoped"),
+          text: "Consolidate memory.",
+          attachments: [],
+          runtimePolicy,
+        });
+        yield* harness.runtime.startTurn({
+          ...input,
+          appThread: { ...input.appThread, runtimeMode: "approval-required" },
+        });
+        const openedOptions = harness.getOpenedOptions();
+        assert.deepEqual(openedOptions?.allowedTools, ["mcp__t3-code__project_memory"]);
+        assert.equal(openedOptions?.strictMcpConfig, true);
+        assert.deepEqual(Object.keys(openedOptions?.mcpServers ?? {}), ["t3-code"]);
+        const canUseTool = openedOptions?.canUseTool;
+        assert.isDefined(canUseTool);
+
+        for (const [toolUseID, toolInput] of [
+          ["dream-read", { action: "read", relPath: "MEMORY.md" }],
+          [
+            "dream-edit",
+            { action: "edit", relPath: "MEMORY.md", oldStr: "a", newStr: "b", expectedRevision: 1 },
+          ],
+          ["dream-finish", { action: "dream_finish", summary: "Consolidated." }],
+        ] as const) {
+          const decision = yield* Effect.promise(() =>
+            canUseTool!("mcp__t3-code__project_memory", toolInput, {
+              signal: new AbortController().signal,
+              toolUseID,
+              requestId: `req-${toolUseID}`,
+            }),
+          );
+          assert.equal(decision?.behavior, "allow");
+        }
+        assert.equal(yield* Queue.size(harness.runtimeRequestReceipts), 0);
+
+        for (const [toolUseID, toolName, toolInput] of [
+          [
+            "blocked-edit",
+            "Edit",
+            { file_path: "/workspace/README.md", old_string: "a", new_string: "b" },
+          ],
+          ["blocked-bash", "Bash", { command: "rm -rf /workspace" }],
+          ["blocked-mcp", "mcp__t3-code__delegate_task", { task: "nope" }],
+        ] as const) {
+          const pending = yield* Effect.promise(() =>
+            canUseTool!(toolName, toolInput, {
+              signal: new AbortController().signal,
+              toolUseID,
+              requestId: `req-${toolUseID}`,
+            }),
+          ).pipe(Effect.forkScoped);
+          const requestEvent = yield* Queue.take(harness.runtimeRequestReceipts);
+          yield* harness.runtime.respondToRuntimeRequest({
+            requestId: requestEvent.runtimeRequest.id,
+            decision: "decline",
+          });
+          const decision = yield* Fiber.join(pending);
+          assert.equal(decision?.behavior, "deny");
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 
   describe("ClaudeAdapterV2 session title sync", () => {
     type TitleSyncHarness = Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>;

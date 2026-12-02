@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { MarkdownAnnotationContext } from "./markdownAnnotationContext";
 import { findRevealRef, MarkdownFindContext } from "./markdownFindContext";
 
 const focusOnMount = (element: HTMLElement | null) => {
@@ -27,6 +28,7 @@ export function MarkdownDetails({
   const [isOpen, setIsOpen] = useState(open);
   const [armed, setArmed] = useState<"hover" | "focus" | null>(null);
   const searching = use(MarkdownFindContext);
+  const annotating = use(MarkdownAnnotationContext);
   const expanded = isOpen;
   const revealForFind = () => setIsOpen(true);
   // Base UI only listens for `beforematch` on a panel mounted at its first
@@ -44,7 +46,7 @@ export function MarkdownDetails({
   const content = childNodes.filter((_, index) => index !== summaryIndex);
 
   // Most details stay closed: mount Base UI on hover or focus, before the first click.
-  if (!armed && !expanded && !searching) {
+  if (!armed && !expanded && !searching && !annotating) {
     return (
       <div className="my-2 border-y border-border/60" dir={dir}>
         <div data-slot="collapsible" data-markdown-details="" data-markdown-details-open="false">
@@ -93,7 +95,7 @@ export function MarkdownDetails({
           />
           <span>{summary}</span>
         </CollapsibleTrigger>
-        <CollapsiblePanel ref={revealRef} hiddenUntilFound={searching}>
+        <CollapsiblePanel ref={revealRef} hiddenUntilFound={searching} keepMounted={annotating}>
           <div
             className="pb-3 ps-6 text-foreground/[calc(90%+var(--appearance-contrast-boost)/10)]"
             data-markdown-details-content=""

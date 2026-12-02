@@ -39,14 +39,20 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
+  AuthAccessWriteScope,
+  AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
+  AuthRelayConfigureScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
+  type ProjectOutboxAnswerActor,
   ProviderDriverKind,
   type ScheduledTaskListResult,
   WorkflowRequestError,
+  ProjectHubRequestError,
   AuthSessionId,
+  type ClientAnalyticsEventInput,
   ClientConnectionMethod,
   ClientDeviceType,
   ClientOs,
@@ -55,7 +61,9 @@ import {
   type DiscoveredLocalServerList,
   type EditorId,
   type FileManagerRevealKind,
+  type ModelSelection,
   type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
   type GitActionProgressEvent,
   type GitManagerServiceError,
   type MessageId,
@@ -143,6 +151,8 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
+import { type ProjectHubDomainError } from "./projectHub/ProjectHubErrors.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
@@ -255,6 +265,7 @@ import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as StateOwnership from "./environment/StateOwnership.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
@@ -270,6 +281,7 @@ import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
+import * as FirstTurnTracker from "./telemetry/FirstTurnTracker.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
@@ -830,9 +842,55 @@ const isClientConnectionMethod = Schema.is(ClientConnectionMethod);
 const isClientDeviceType = Schema.is(ClientDeviceType);
 const isClientOs = Schema.is(ClientOs);
 const isClientWebDeployment = Schema.is(ClientWebDeployment);
-const MAX_CLIENT_APP_VERSION_LENGTH = 64;
-const MAX_CLIENT_BROWSER_LENGTH = 64;
-const MAX_CLIENT_DEVICE_MODEL_LENGTH = 80;
+const MAX_CLIENT_ANALYTICS_EVENTS_PER_CONNECTION = 16;
+
+const CLIENT_BROWSER_FAMILIES = {
+  chrome: "chrome",
+  safari: "safari",
+  firefox: "firefox",
+  edge: "edge",
+  electron: "electron",
+  opera: "other",
+  "samsung internet": "other",
+  other: "other",
+} as const;
+type ClientBrowserFamily = (typeof CLIENT_BROWSER_FAMILIES)[keyof typeof CLIENT_BROWSER_FAMILIES];
+
+function normalizeClientBrowserFamily(browser: unknown): ClientBrowserFamily | undefined {
+  if (typeof browser !== "string") return undefined;
+  const normalized = browser.trim().toLowerCase();
+  if (normalized === "" || !Object.hasOwn(CLIENT_BROWSER_FAMILIES, normalized)) {
+    return undefined;
+  }
+  return CLIENT_BROWSER_FAMILIES[normalized as keyof typeof CLIENT_BROWSER_FAMILIES];
+}
+
+function sanitizeClientAnalyticsProps(
+  props: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  const surface = isClientSurface(props.surface) ? props.surface : undefined;
+  const clientOs = isClientOs(props.clientOs) ? props.clientOs : undefined;
+  const clientDeviceType = isClientDeviceType(props.clientDeviceType)
+    ? props.clientDeviceType
+    : undefined;
+  const webDeployment =
+    surface === "web" && isClientWebDeployment(props.webDeployment)
+      ? props.webDeployment
+      : undefined;
+  const clientBrowser =
+    surface === "web" ? normalizeClientBrowserFamily(props.clientBrowser) : undefined;
+  const connectionMethod = isClientConnectionMethod(props.connectionMethod)
+    ? props.connectionMethod
+    : undefined;
+  return {
+    ...(surface === undefined ? {} : { surface }),
+    ...(clientOs === undefined ? {} : { clientOs }),
+    ...(clientDeviceType === undefined ? {} : { clientDeviceType }),
+    ...(webDeployment === undefined ? {} : { webDeployment }),
+    ...(clientBrowser === undefined ? {} : { clientBrowser }),
+    ...(connectionMethod === undefined ? {} : { connectionMethod }),
+  };
+}
 
 function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   return (
@@ -857,48 +915,20 @@ function shouldUseBoundedThreadSnapshot(input: {
 }
 
 // Keep telemetry per socket; several client types can connect simultaneously.
-function readClientAnalyticsProps(request: HttpServerRequest.HttpServerRequest) {
+export function readClientAnalyticsProps(request: HttpServerRequest.HttpServerRequest) {
   const url = requestUrl(request);
   if (Option.isNone(url)) {
     return {};
   }
 
-  const surface = url.value.searchParams.get("clientSurface");
-  const appVersion = url.value.searchParams.get("clientAppVersion")?.trim() ?? "";
-  const deviceType = url.value.searchParams.get("clientDeviceType");
-  const os = url.value.searchParams.get("clientOs");
-  const webDeployment = url.value.searchParams.get("clientWebDeployment");
-  const browser = url.value.searchParams.get("clientBrowser")?.trim() ?? "";
-  const connectionMethod = url.value.searchParams.get("connectionMethod");
-  const rawOsMajorVersion = url.value.searchParams.get("clientOsMajorVersion") ?? "";
-  const osMajorVersion = Number(rawOsMajorVersion);
-  const deviceModel = url.value.searchParams.get("clientDeviceModel")?.trim() ?? "";
-  const isMobile = surface === "mobile";
-  const hasOsMajorVersion =
-    isMobile && rawOsMajorVersion !== "" && Number.isInteger(osMajorVersion) && osMajorVersion > 0;
-  const hasDeviceModel =
-    isMobile && deviceModel !== "" && deviceModel.length <= MAX_CLIENT_DEVICE_MODEL_LENGTH;
-
-  return {
-    ...(isClientSurface(surface) ? { surface } : {}),
-    ...(appVersion !== "" && appVersion.length <= MAX_CLIENT_APP_VERSION_LENGTH
-      ? { appVersion, clientAppVersion: appVersion }
-      : {}),
-    ...(isClientOs(os)
-      ? {
-          clientOs: os,
-          ...(isMobile && (os === "iOS" || os === "Android") ? { os } : {}),
-        }
-      : {}),
-    ...(isClientDeviceType(deviceType) ? { clientDeviceType: deviceType } : {}),
-    ...(surface === "web" && isClientWebDeployment(webDeployment) ? { webDeployment } : {}),
-    ...(surface === "web" && browser !== "" && browser.length <= MAX_CLIENT_BROWSER_LENGTH
-      ? { clientBrowser: browser }
-      : {}),
-    ...(hasOsMajorVersion ? { osMajorVersion, clientOsMajorVersion: osMajorVersion } : {}),
-    ...(hasDeviceModel ? { deviceModel, clientDeviceModel: deviceModel } : {}),
-    ...(isClientConnectionMethod(connectionMethod) ? { connectionMethod } : {}),
-  };
+  return sanitizeClientAnalyticsProps({
+    surface: url.value.searchParams.get("clientSurface"),
+    clientOs: url.value.searchParams.get("clientOs"),
+    clientDeviceType: url.value.searchParams.get("clientDeviceType"),
+    webDeployment: url.value.searchParams.get("clientWebDeployment"),
+    clientBrowser: url.value.searchParams.get("clientBrowser"),
+    connectionMethod: url.value.searchParams.get("connectionMethod"),
+  });
 }
 
 /**
@@ -1515,13 +1545,80 @@ export const layerWsRpc = (
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
       const analytics = yield* AnalyticsService.AnalyticsService;
-      const originProps = clientAnalyticsProps;
-      const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
+      const firstTurn = yield* FirstTurnTracker.FirstTurnTracker;
+      const originProps = sanitizeClientAnalyticsProps(clientAnalyticsProps);
+      const clientAnalyticsQuotaRef = yield* Ref.make({
+        acceptedEvents: 0,
+        sessionStartedRecorded: false,
+      });
+      const recordClientAnalyticsEvent = (input: ClientAnalyticsEventInput) =>
+        Ref.modify(clientAnalyticsQuotaRef, (quota) => {
+          if (quota.acceptedEvents >= MAX_CLIENT_ANALYTICS_EVENTS_PER_CONNECTION) {
+            return [false, quota] as const;
+          }
+          if (input.event === "client.session.started" && quota.sessionStartedRecorded) {
+            return [false, quota] as const;
+          }
+          return [
+            true,
+            {
+              acceptedEvents: quota.acceptedEvents + 1,
+              sessionStartedRecorded:
+                quota.sessionStartedRecorded || input.event === "client.session.started",
+            },
+          ] as const;
+        }).pipe(
+          Effect.flatMap((allowed) => {
+            if (!allowed) return Effect.succeed(false);
+            switch (input.event) {
+              case "client.session.started":
+                return analytics.record("client.session.started", {
+                  ...originProps,
+                  connectionMethod: input.connectionMethod,
+                  environmentKind: input.environmentKind,
+                });
+              case "onboarding.signed_in":
+                return analytics.record("onboarding.signed_in", {
+                  ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+                  isAccountSwitch: input.isAccountSwitch,
+                });
+              case "onboarding.environment.added":
+                return analytics.record("onboarding.environment.added", {
+                  ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+                  kind: input.kind,
+                });
+              case "onboarding.relay_link.completed":
+                return analytics.record("onboarding.relay_link.completed", {
+                  ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+                  outcome: input.outcome,
+                  mode: input.mode,
+                  source: "client",
+                  errorCategory: input.errorCategory,
+                });
+            }
+          }),
+        );
+      const recordClientCommandAnalytics = (
+        command: OrchestrationV2Command,
+        storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
+      ) => {
         const usage = commandFeatureUsage(command);
+        const createdRunEvent = storedEvents.find((entry) => entry.event.type === "run.created");
+        const createdRunId =
+          createdRunEvent?.event.type === "run.created" ? createdRunEvent.event.payload.id : null;
         return Effect.all(
           [
             command.type === "message.dispatch"
-              ? analytics.record("client.turn.requested", originProps)
+              ? analytics.record("client.turn.requested", originProps).pipe(
+                  Effect.andThen(
+                    createdRunId === null
+                      ? Effect.void
+                      : firstTurn.recordTurnStarted({
+                          runId: createdRunId,
+                          properties: originProps,
+                        }),
+                  ),
+                )
               : Effect.void,
             usage === undefined
               ? Effect.void
@@ -1540,6 +1637,74 @@ export const layerWsRpc = (
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const projectHub = yield* ProjectHubService.ProjectHubService;
+      const syncCoordinatorModelFromClientCommand = (
+        command: OrchestrationV2Command,
+        result: {
+          readonly sequence: number;
+          readonly storedEvents: ReadonlyArray<{
+            readonly sequence: number;
+            readonly event: OrchestrationV2DomainEvent;
+          }>;
+        },
+      ) => {
+        let matched: {
+          readonly modelSelection: ModelSelection;
+          readonly eventSequence: number;
+          readonly occurredAtMs: number;
+        } | null = null;
+        for (const entry of result.storedEvents) {
+          if (
+            entry.event.type === "thread.model-selection-updated" ||
+            entry.event.type === "thread.provider-switched"
+          ) {
+            matched = {
+              modelSelection: entry.event.payload.modelSelection,
+              eventSequence: entry.sequence,
+              occurredAtMs: DateTime.toEpochMillis(entry.event.occurredAt),
+            };
+          }
+        }
+        if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
+          return projectHub
+            .syncCoordinatorModelFromComposer({
+              threadId: command.threadId,
+              modelSelection: matched?.modelSelection ?? command.modelSelection,
+              eventSequence: matched?.eventSequence ?? result.sequence,
+              ...(matched === null ? {} : { occurredAtMs: matched.occurredAtMs }),
+            })
+            .pipe(Effect.asVoid, Effect.ignore);
+        }
+        if (command.type === "message.dispatch" && command.guestMessageId === undefined) {
+          if (matched !== null) {
+            return projectHub
+              .syncCoordinatorModelFromComposer({
+                threadId: command.threadId,
+                modelSelection: matched.modelSelection,
+                eventSequence: matched.eventSequence,
+                occurredAtMs: matched.occurredAtMs,
+              })
+              .pipe(Effect.asVoid, Effect.ignore);
+          }
+        }
+        return Effect.void;
+      };
+      const toProjectHubRequestError = (error: ProjectHubDomainError) => {
+        const code =
+          error._tag === "ProjectHubNotFoundError"
+            ? ("not_found" as const)
+            : error._tag === "ProjectHubConflictError"
+              ? ("conflict" as const)
+              : error._tag === "ProjectHubClaimLostError"
+                ? ("claim_lost" as const)
+                : error._tag === "ProjectHubValidationError" ||
+                    error._tag === "ProjectHubCrossProjectDeniedError"
+                  ? ("invalid_request" as const)
+                  : error._tag === "ProjectHubNotEnabledError"
+                    ? ("not_enabled" as const)
+                    : ("internal" as const);
+        return new ProjectHubRequestError({ code, message: error.message });
+      };
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
@@ -1633,6 +1798,7 @@ export const layerWsRpc = (
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+      const { copiedFrom } = yield* StateOwnership.StateOwnership;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -1690,6 +1856,35 @@ export const layerWsRpc = (
         currentSession.scopes.includes(requiredScope)
           ? effect
           : Effect.fail(rpcAuthorizationError(requiredScope));
+
+      const OWNER_SESSION_SUBJECTS = new Set([
+        "desktop-bootstrap",
+        "browser",
+        "administrative-bootstrap",
+        "reusable-dev-token",
+        "cli-issued-session",
+      ]);
+      const deriveOutboxAnswerActor = (
+        session: EnvironmentAuth.AuthenticatedSession,
+      ): ProjectOutboxAnswerActor => {
+        const hasMaintainerScopes =
+          session.subject !== "mcp-client" &&
+          session.scopes.includes(AuthOrchestrationOperateScope) &&
+          session.scopes.includes(AuthEnvironmentMaintainScope) &&
+          session.scopes.includes(AuthAccessWriteScope);
+        const role: ProjectOutboxAnswerActor["role"] = !hasMaintainerScopes
+          ? "operator"
+          : OWNER_SESSION_SUBJECTS.has(session.subject) ||
+              session.scopes.includes(AuthRelayConfigureScope)
+            ? "owner"
+            : "maintainer";
+        return {
+          sessionId: session.sessionId,
+          subject: session.subject,
+          method: session.method,
+          role,
+        };
+      };
 
       const listAcpRegistrySessions = Effect.fn("ws.acpRegistry.listSessions")(function* (
         input: AcpRegistryListSessionsInput,
@@ -2006,6 +2201,7 @@ export const layerWsRpc = (
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
+          ...(copiedFrom === null ? {} : { copiedStateFrom: copiedFrom }),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
@@ -2141,7 +2337,15 @@ export const layerWsRpc = (
                 )
                 .pipe(
                   Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
+                    result.replayed
+                      ? Effect.void
+                      : Effect.all(
+                          [
+                            recordClientCommandAnalytics(command, result.storedEvents),
+                            syncCoordinatorModelFromClientCommand(command, result),
+                          ],
+                          { discard: true },
+                        ),
                   ),
                   Effect.map((result) => ({ sequence: result.sequence })),
                   Effect.mapError((cause) => {
@@ -2361,7 +2565,17 @@ export const layerWsRpc = (
                             Effect.andThen(
                               input.initialMessage === undefined
                                 ? Effect.void
-                                : analytics.record("client.turn.requested", originProps),
+                                : analytics.record("client.turn.requested", originProps).pipe(
+                                    Effect.andThen(() => {
+                                      const launchedRunId = result.projection.runs.at(-1)?.id;
+                                      return launchedRunId === undefined
+                                        ? Effect.void
+                                        : firstTurn.recordTurnStarted({
+                                            runId: launchedRunId,
+                                            properties: originProps,
+                                          });
+                                    }),
+                                  ),
                             ),
                             Effect.ignore,
                           ),
@@ -2493,6 +2707,233 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.projectHubSubscribe]: (input) =>
+          projectHub
+            .watchSnapshot(input.projectId, {
+              includeCrossProjectEvents: input.includeCrossProjectEvents === true,
+            })
+            .pipe(Stream.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubSummariesSubscribe]: (_input) =>
+          projectHub.watchSummaries.pipe(Stream.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubEnable]: (input) =>
+          projectHub.enable(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubDisable]: (input) =>
+          projectHub.disable(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubUpdateConfig]: (input) =>
+          projectHub.updateConfig(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubAcknowledgeVisit]: (input) =>
+          projectHub.acknowledgeUserVisit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubWake]: (input) =>
+          projectHub.wake(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubResetCircuitBreaker]: (input) =>
+          projectHub.resetCircuitBreaker(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubRotateCoordinator]: (input) =>
+          projectHub.rotateCoordinator(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemoryRead]: (input) =>
+          projectHub
+            .readMemory(input.projectId, input.relPath)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemoryWrite]: (input) =>
+          projectHub.writeMemoryAsUser(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemoryHistory]: (input) =>
+          projectHub.memoryHistory(input.projectId, input.relPath, input.limit).pipe(
+            Effect.map((revisions) => ({ revisions })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubMemoryRevert]: (input) =>
+          projectHub.revertMemoryAsUser(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemorySearch]: (input) =>
+          projectHub.memorySearch(input.projectId, input.query, input.limit).pipe(
+            Effect.map((hits) => ({ hits })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubHabitPromote]: (input) =>
+          projectHub.promoteProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitKeep]: (input) =>
+          projectHub.keepProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitDismiss]: (input) =>
+          projectHub.dismissProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitRestore]: (input) =>
+          projectHub.restoreProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitPruneStale]: (input) =>
+          projectHub
+            .pruneStaleProvisionalHabits(input)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactList]: (input) =>
+          projectHub
+            .listArtifacts(input.projectId, {
+              ...(input.includeArchived === undefined
+                ? {}
+                : { includeArchived: input.includeArchived }),
+              ...(input.archivedOnly === undefined ? {} : { archivedOnly: input.archivedOnly }),
+              ...(input.kind === undefined ? {} : { kind: input.kind }),
+              ...(input.tag === undefined ? {} : { tag: input.tag }),
+              ...(input.pinnedOnly === undefined ? {} : { pinnedOnly: input.pinnedOnly }),
+            })
+            .pipe(
+              Effect.map((artifacts) => ({ artifacts })),
+              Effect.mapError(toProjectHubRequestError),
+            ),
+        [WS_METHODS.projectHubArtifactRead]: (input) =>
+          projectHub
+            .readArtifact(
+              input.projectId,
+              input.artifactIdOrSlug,
+              input.version,
+              input.maxBytes === undefined ? undefined : { maxBytes: input.maxBytes },
+            )
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactPublish]: (input) =>
+          projectHub.publishArtifact(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactPin]: (input) =>
+          projectHub
+            .pinArtifact(input.projectId, input.artifactId, input.pinned)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactArchive]: (input) =>
+          projectHub
+            .archiveArtifact(input.projectId, input.artifactId, input.archived)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactHistory]: (input) =>
+          projectHub.artifactHistory(input.projectId, input.artifactId).pipe(
+            Effect.map((versions) => ({ versions })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubArtifactListComments]: (input) =>
+          projectHub
+            .listArtifactComments(
+              input.projectId,
+              input.artifactId,
+              input.includeResolved === undefined
+                ? undefined
+                : { includeResolved: input.includeResolved },
+            )
+            .pipe(
+              Effect.map((comments) => ({ comments })),
+              Effect.mapError(toProjectHubRequestError),
+            ),
+        [WS_METHODS.projectHubArtifactCreateComment]: (input) =>
+          projectHub
+            .createArtifactComment({
+              ...input,
+              authorKind: "user",
+              authorLabel: "You",
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactReplyComment]: (input) =>
+          projectHub
+            .replyArtifactComment({
+              ...input,
+              authorKind: "user",
+              authorLabel: "You",
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactResolveComment]: (input) =>
+          projectHub
+            .resolveArtifactComment({
+              ...input,
+              resolvedBy: input.resolved ? "You" : null,
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardCreateChannel]: (input) =>
+          projectHub.createChannel(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardPost]: (input) =>
+          projectHub
+            .createPost({
+              ...input,
+              authorKind: "user",
+              authorLabel: "You",
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardListPosts]: (input) =>
+          projectHub
+            .listPostsPage(input.projectId, {
+              ...(input.postId === undefined ? {} : { postId: input.postId }),
+              ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+              ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardCreateTask]: (input) =>
+          projectHub.createTask(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardUpdateTask]: (input) =>
+          projectHub.updateTask(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardCompleteTask]: (input) =>
+          serverEnvironment.getEnvironmentId.pipe(
+            Effect.flatMap((actorEnvironmentId) =>
+              projectHub.completeTask({ ...input, actorEnvironmentId, force: true }),
+            ),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubBoardFailTask]: (input) =>
+          projectHub
+            .failTask({ ...input, force: true })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardReleaseLease]: (input) =>
+          projectHub
+            .releaseLease({ ...input, force: true })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardGroomPreview]: (input) =>
+          projectHub
+            .previewBoardGrooming(input.projectId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardGroomApply]: (input) =>
+          projectHub.applyBoardGrooming(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerCreate]: (input) =>
+          projectHub.createTimer(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerUpdate]: (input) =>
+          projectHub.updateTimer(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerCancel]: (input) =>
+          projectHub
+            .cancelTimer(input.projectId, input.timerId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerResume]: (input) =>
+          projectHub
+            .resumeTimer(input.projectId, input.timerId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxList]: (input) =>
+          projectHub
+            .listOutboxPage(input.projectId, {
+              ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+              ...(input.status === undefined ? {} : { status: input.status }),
+              ...(input.level === undefined ? {} : { level: input.level }),
+              ...(input.unreadOnly === undefined ? {} : { unreadOnly: input.unreadOnly }),
+              ...(input.urgentOnly === undefined ? {} : { urgentOnly: input.urgentOnly }),
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxMarkRead]: (input) =>
+          projectHub
+            .markOutboxRead(input.projectId, input.messageId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxDismiss]: (input) =>
+          projectHub
+            .dismissOutbox(input.projectId, input.messageId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxAnswer]: (input) =>
+          projectHub
+            .answerOutbox({ ...input, actor: deriveOutboxAnswerActor(currentSession) })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubDreamTrigger]: (input) =>
+          projectHub.triggerDream(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubDreamList]: (input) =>
+          projectHub.listDreamRuns(input.projectId, input.limit).pipe(
+            Effect.map((runs) => ({ runs })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubDreamRevert]: (input) =>
+          projectHub.revertDreamRun(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubGetDevOpsPolicy]: (input) =>
+          projectHub
+            .getDevOpsPolicy(input.projectId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubUpdateDevOpsPolicy]: (input) =>
+          projectHub.updateDevOpsPolicy(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubScheduleUpstreamWatchdog]: (input) =>
+          projectHub
+            .scheduleUpstreamWatchdog(input)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
@@ -3033,6 +3474,11 @@ export const layerWsRpc = (
               ),
             ),
           ),
+        [WS_METHODS.serverRecordClientAnalytics]: (input) =>
+          recordClientAnalyticsEvent(input).pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.map((recorded) => ({ recorded })),
+          ),
         [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
         [WS_METHODS.cloudInstallRelayClient]: (_input) =>
           Stream.callback<RelayClientInstallProgressEvent, RelayClientInstallFailedError>((queue) =>
@@ -3170,6 +3616,7 @@ export const layerWsRpc = (
                   title: project.title,
                   workspaceRoot: project.workspaceRoot,
                   createWorkspaceRootIfMissing: true,
+                  requireUniqueWorkspace: true,
                 })
                 .pipe(
                   Effect.asVoid,
@@ -3376,30 +3823,35 @@ export const layerWsRpc = (
               });
             }
             if (input.resource._tag === "project-favicon") {
-              const project = yield* projectStore
-                .findActiveByWorkspaceRoot(input.resource.cwd)
+              const resource = input.resource;
+              const activeProjects = yield* projectStore
+                .listActiveByWorkspaceRoot(resource.cwd)
                 .pipe(
                   Effect.mapError(
                     (cause) =>
                       new AssetWorkspaceContextResolutionError({
-                        resource: input.resource,
+                        resource,
                         cause,
                       }),
                   ),
                 );
-              if (Option.isNone(project)) {
+              const project =
+                activeProjects.find((candidate) =>
+                  resource.path === undefined
+                    ? candidate.faviconPath === null
+                    : candidate.faviconPath === resource.path,
+                ) ?? activeProjects[0];
+              if (project === undefined) {
                 return yield* new AssetWorkspaceContextNotFoundError({
-                  resource: input.resource,
+                  resource,
                 });
               }
               // Clone projects precede their files; clients retry asset URLs after clone completion.
-              const clone = yield* projectCloneTracker.get(project.value.projectId);
+              const clone = yield* projectCloneTracker.get(project.projectId);
               return yield* issueAssetUrl({
-                resource: input.resource,
-                ...(project.value.faviconPath
-                  ? { projectFaviconPath: project.value.faviconPath }
-                  : {}),
-                ...(clone !== null && clone.destinationPath === project.value.workspaceRoot
+                resource,
+                ...(project.faviconPath ? { projectFaviconPath: project.faviconPath } : {}),
+                ...(clone !== null && clone.destinationPath === project.workspaceRoot
                   ? { projectCheckout: clone.phase === "done" ? "cloned" : "pending" }
                   : {}),
               });

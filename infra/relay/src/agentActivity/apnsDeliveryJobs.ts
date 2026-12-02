@@ -1,4 +1,5 @@
 import {
+  RelayAgentActivityActionTarget,
   RelayAgentActivityAggregateState,
   RelayAgentAwarenessPhase,
 } from "@t3tools/contracts/relay";
@@ -29,6 +30,16 @@ const ApnsDeliveryJobContext = {
   deviceId: Schema.String,
 };
 
+/**
+ * The Outbox question a choice push answers. The relay stamps `environmentId` from the publishing
+ * environment's credential, never from the published state, and the phone answers only there.
+ */
+export const ApnsNotificationActionTarget = Schema.Struct({
+  ...RelayAgentActivityActionTarget.fields,
+  environmentId: Schema.String,
+});
+export type ApnsNotificationActionTarget = typeof ApnsNotificationActionTarget.Type;
+
 export const ApnsNotificationPayload = Schema.Struct({
   title: Schema.String,
   body: Schema.String,
@@ -37,6 +48,9 @@ export const ApnsNotificationPayload = Schema.Struct({
   deepLink: Schema.String,
   phase: Schema.optional(RelayAgentAwarenessPhase),
   updatedAt: Schema.optional(Schema.String),
+  /** Button order; the device letters them A–D under a `hub-choice-<n>` category. */
+  actionIds: Schema.optional(Schema.Array(Schema.String)),
+  actionTarget: Schema.optional(ApnsNotificationActionTarget),
 });
 export type ApnsNotificationPayload = typeof ApnsNotificationPayload.Type;
 
@@ -68,7 +82,12 @@ export type ApnsDeliveryJobPayload = typeof ApnsDeliveryJobPayload.Type;
 export const SignedApnsDeliveryJob = Schema.Struct({
   algorithm: Schema.Literal(APNS_DELIVERY_JOB_SIGNING_ALGORITHM),
   payload: ApnsDeliveryJobPayload,
+  /** Covers the payload without choice or children fields, which older consumers strip before verifying. */
   signature: Schema.String,
+  /** Covers the whole payload; required whenever it carries choice fields. */
+  choiceSignature: Schema.optional(Schema.String),
+  /** Covers the whole payload; required for children-aware Live Activity aggregates. */
+  childrenSignature: Schema.optional(Schema.String),
 });
 export type SignedApnsDeliveryJob = typeof SignedApnsDeliveryJob.Type;
 
@@ -318,19 +337,80 @@ const signingKey = (secret: Redacted.Redacted<string>) =>
 const payloadBytes = (payload: ApnsDeliveryJobPayload) =>
   new TextEncoder().encode(stableStringify(payload));
 
+const hasChoice = (payload: ApnsDeliveryJobPayload) =>
+  payload.notification !== null &&
+  (payload.notification.actionIds !== undefined || payload.notification.actionTarget !== undefined);
+
+const hasChildren = (payload: ApnsDeliveryJobPayload) =>
+  payload.aggregate !== null &&
+  payload.aggregate.activities.some((row) => row.children !== undefined);
+
+// A job queued before a relay rollback still verifies on the older consumer, which drops the
+// choice and children fields while decoding and then delivers the baseline alert or Live Activity.
+function withoutChoice(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  if (payload.notification === null || !hasChoice(payload)) return payload;
+  const {
+    actionIds: _actionIds,
+    actionTarget: _actionTarget,
+    ...notification
+  } = payload.notification;
+  return { ...payload, notification };
+}
+
+function withoutChildren(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  if (payload.aggregate === null || !hasChildren(payload)) return payload;
+  return {
+    ...payload,
+    aggregate: {
+      ...payload.aggregate,
+      activities: payload.aggregate.activities.map(({ children: _children, ...row }) => row),
+    },
+  };
+}
+
+function withoutChildrenWaitingRequestIds(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  if (payload.aggregate === null || !hasChildren(payload)) return payload;
+  return {
+    ...payload,
+    aggregate: {
+      ...payload.aggregate,
+      activities: payload.aggregate.activities.map((row) => {
+        if (row.children === undefined || row.children.waitingRequestIds === undefined) return row;
+        const { waitingRequestIds: _waitingRequestIds, ...children } = row.children;
+        return { ...row, children };
+      }),
+    },
+  };
+}
+
+function withoutExtensions(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  return withoutChildren(withoutChoice(payload));
+}
+
 export const signApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.sign")(function* (input: {
   readonly secret: Redacted.Redacted<string>;
   readonly payload: ApnsDeliveryJobPayload;
 }) {
   const mac = yield* Mac.Mac;
-  const signature = yield* signingKey(input.secret).pipe(
-    Effect.flatMap((key) => mac.sign(key, payloadBytes(input.payload))),
-    Effect.orDie,
-  );
+  const sign = (payload: ApnsDeliveryJobPayload) =>
+    signingKey(input.secret).pipe(
+      Effect.flatMap((key) => mac.sign(key, payloadBytes(payload))),
+      Effect.map(Base64Url.encode),
+      Effect.orDie,
+    );
+  const childrenNormalizedPayload = withoutChildrenWaitingRequestIds(input.payload);
   return {
     algorithm: APNS_DELIVERY_JOB_SIGNING_ALGORITHM,
-    payload: input.payload,
-    signature: Base64Url.encode(signature),
+    payload: childrenNormalizedPayload,
+    signature: yield* sign(withoutExtensions(childrenNormalizedPayload)),
+    ...(hasChoice(childrenNormalizedPayload)
+      ? { choiceSignature: yield* sign(childrenNormalizedPayload) }
+      : {}),
+    // Emit childrenSignature on every aggregate job over displayable children fields only
+    // (no internal waitingRequestIds), keeping R1/R2/legacy rolling deploys compatible.
+    ...(childrenNormalizedPayload.aggregate !== null
+      ? { childrenSignature: yield* sign(childrenNormalizedPayload) }
+      : {}),
   } satisfies SignedApnsDeliveryJob;
 });
 
@@ -345,14 +425,23 @@ export const verifySignedApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.v
     if (invalid !== null) {
       return yield* invalid;
     }
-    const tag = Base64Url.decode(input.job.signature);
     const mac = yield* Mac.Mac;
+    const verify = (signature: string | undefined, signed: ApnsDeliveryJobPayload) => {
+      const tag = signature === undefined ? null : Base64Url.decode(signature);
+      return tag === null || !Result.isSuccess(tag)
+        ? Effect.succeed(false)
+        : signingKey(input.secret).pipe(
+            Effect.flatMap((key) => mac.verify(key, tag.success, payloadBytes(signed))),
+            Effect.orDie,
+          );
+    };
+    const childrenNormalizedPayload = withoutChildrenWaitingRequestIds(payload);
     const verified =
-      Result.isSuccess(tag) &&
-      (yield* signingKey(input.secret).pipe(
-        Effect.flatMap((key) => mac.verify(key, tag.success, payloadBytes(payload))),
-        Effect.orDie,
-      ));
+      (yield* verify(input.job.signature, withoutExtensions(childrenNormalizedPayload))) &&
+      (!hasChoice(childrenNormalizedPayload) ||
+        (yield* verify(input.job.choiceSignature, childrenNormalizedPayload))) &&
+      ((!hasChildren(childrenNormalizedPayload) && input.job.childrenSignature === undefined) ||
+        (yield* verify(input.job.childrenSignature, childrenNormalizedPayload)));
     if (!verified) {
       return yield* new ApnsDeliveryJobSignatureInvalid({
         jobId: payload.jobId,
@@ -361,7 +450,7 @@ export const verifySignedApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.v
         deviceId: payload.target.deviceId,
       });
     }
-    return payload;
+    return childrenNormalizedPayload;
   },
 );
 

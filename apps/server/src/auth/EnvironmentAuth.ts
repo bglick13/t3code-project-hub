@@ -21,8 +21,11 @@ import {
   type ServerAuthSessionMethod,
   type AuthWebSocketTicketResult,
   type AuthWebSocketTicketUse,
+  ClientDeviceType,
+  ClientOs,
   DpopFailureReason,
   type DpopFailureReason as DpopFailureReasonType,
+  type EnvironmentId,
   mcpClientScopes,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
@@ -52,6 +55,7 @@ import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import {
   MCP_APPROVAL_SUBJECT_PREFIX,
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
@@ -102,6 +106,8 @@ export interface McpClientSession {
   readonly access: AuthMcpClientAccess;
   /** Another T3 Code environment's link, whose work here stays within it. */
   readonly peerLink: boolean;
+  /** Verified environmentId bound to this peer link session at pairing time. */
+  readonly peerEnvironmentId?: EnvironmentId;
   /** When a peer link's session ends unless it is used again; the linking side keeps this. */
   readonly linkExpiresAt?: DateTime.Utc;
 }
@@ -652,6 +658,7 @@ export class EnvironmentAuth extends Context.Service<
       readonly label: string;
       readonly access: AuthMcpClientAccess;
       readonly peerLink: boolean;
+      readonly peerEnvironmentId?: EnvironmentId;
       readonly client: AuthClientMetadata;
       /**
        * `otherSessionRevocationCount` read before the sign-in was approved. The session is
@@ -818,8 +825,34 @@ function isBrowserOriginAllowed(
   );
 }
 
+const isClientOs = Schema.is(ClientOs);
+const isClientDeviceType = Schema.is(ClientDeviceType);
+
+function isNativeMobileClientMetadata(metadata: AuthClientMetadata | undefined): boolean {
+  if (metadata === undefined) return false;
+  if (metadata.surface !== undefined) {
+    return metadata.surface === "mobile";
+  }
+  // Older native mobile builds predate `client_surface` and identify with `T3 Code Mobile`
+  // and no browser User-Agent; mobile web browsers set `surface: "web"`, `browser`, or `T3 Code Web`.
+  return (
+    metadata.browser === undefined &&
+    metadata.label === "T3 Code Mobile" &&
+    (metadata.deviceType === "mobile" ||
+      metadata.deviceType === "tablet" ||
+      metadata.os === "iOS" ||
+      metadata.os === "Android")
+  );
+}
+
+function analyticsDeviceType(deviceType: AuthClientMetadata["deviceType"]): ClientDeviceType {
+  if (deviceType === "mobile") return "phone";
+  return isClientDeviceType(deviceType) ? deviceType : "unknown";
+}
+
 /** @public */
 export const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
   const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
   const sessions = yield* SessionStore.SessionStore;
@@ -1045,7 +1078,7 @@ export const make = Effect.gen(function* () {
 
   type ResolvedBootstrapGrant = Pick<
     PairingGrantStore.BootstrapGrant,
-    "scopes" | "subject" | "label"
+    "scopes" | "subject" | "label" | "requiresConnectApproval" | "connectRequestedClientPresent"
   > & {
     readonly method: PairingGrantStore.BootstrapGrant["method"] | "reusable-dev-token";
   };
@@ -1140,6 +1173,26 @@ export const make = Effect.gen(function* () {
     return yield* toAccessTokenResult(session);
   });
 
+  const recordMobilePaired = (
+    method: "pairing_code" | "connect",
+    metadata: AuthClientMetadata | null | undefined,
+  ) => {
+    if (
+      metadata == null ||
+      !isNativeMobileClientMetadata(metadata) ||
+      Option.isNone(analyticsOpt)
+    ) {
+      return Effect.void;
+    }
+    return analyticsOpt.value
+      .record("onboarding.mobile.paired", {
+        method,
+        clientOs: isClientOs(metadata.os) ? metadata.os : "unknown",
+        clientDeviceType: analyticsDeviceType(metadata.deviceType),
+      })
+      .pipe(Effect.ignoreCause);
+  };
+
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuth["Service"]["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) => {
       const exchangeSince = (revocationsAtStart: number) =>
@@ -1148,17 +1201,28 @@ export const make = Effect.gen(function* () {
           requestMetadata,
           ...(requestedScopes !== undefined ? { requestedScopes } : {}),
         }).pipe(
-          // Every T3 Connect key that gets in is remembered, so turning approval on later
-          // keeps the devices already in use and lists them for review.
-          Effect.tap((grant) =>
-            grant.subject === CLOUD_CONNECT_SUBJECT && input?.proofKeyThumbprint
-              ? bootstrapCredentials
-                  .trustConnectDevice(input.proofKeyThumbprint, requestMetadata)
-                  .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })))
-              : Effect.void,
-          ),
           Effect.flatMap((grant) =>
             Effect.gen(function* () {
+              const isMobileClient = isNativeMobileClientMetadata(requestMetadata);
+              let newlyTrustedConnectDevice = false;
+              // Every T3 Connect key that gets in is remembered, so turning approval on later
+              // keeps the devices already in use and lists them for review.
+              if (grant.subject === CLOUD_CONNECT_SUBJECT && input?.proofKeyThumbprint) {
+                if (isMobileClient && Option.isSome(analyticsOpt)) {
+                  if (grant.requiresConnectApproval === true) {
+                    // When approval had client metadata, `approveConnectDevice` already recorded it.
+                    newlyTrustedConnectDevice = grant.connectRequestedClientPresent !== true;
+                  } else {
+                    const wasTrusted = yield* bootstrapCredentials
+                      .isConnectDeviceTrusted(input.proofKeyThumbprint)
+                      .pipe(Effect.orElseSucceed(() => true));
+                    newlyTrustedConnectDevice = !wasTrusted;
+                  }
+                }
+                yield* bootstrapCredentials
+                  .trustConnectDevice(input.proofKeyThumbprint, requestMetadata)
+                  .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+              }
               const grantedScopes =
                 requestedScopes === undefined
                   ? grant.scopes
@@ -1196,9 +1260,15 @@ export const make = Effect.gen(function* () {
                   ),
                 );
               // A proof-key exchange holds the lock from before it spends its credential.
-              return yield* input?.proofKeyThumbprint
+              const issued = yield* input?.proofKeyThumbprint
                 ? issue
                 : issueUnlessOthersRevokedSince(revocationsAtStart, issue);
+              if (grant.method === "one-time-token" && grant.subject === PAIRING_LINK_SUBJECT) {
+                yield* recordMobilePaired("pairing_code", requestMetadata);
+              } else if (newlyTrustedConnectDevice) {
+                yield* recordMobilePaired("connect", requestMetadata);
+              }
+              return issued;
             }),
           ),
           Effect.flatMap(toAccessTokenResult),
@@ -1333,6 +1403,12 @@ export const make = Effect.gen(function* () {
   ) =>
     bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
       Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+      Effect.tap((result) =>
+        result.approved && result.newlyTrusted
+          ? recordMobilePaired("connect", result.client)
+          : Effect.void,
+      ),
+      Effect.map((result) => result.approved),
       Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
     );
 
@@ -1678,6 +1754,9 @@ export const make = Effect.gen(function* () {
               ? (session.runtimeModeCeiling ?? "approval-required")
               : "read-only",
             peerLink: session.peerLink === true,
+            ...(session.peerLink === true && session.peerEnvironmentId !== undefined
+              ? { peerEnvironmentId: session.peerEnvironmentId }
+              : {}),
           } satisfies McpClientSession;
           if (session.peerLink !== true || session.expiresAt === undefined) return client;
           return {
@@ -1717,6 +1796,9 @@ export const make = Effect.gen(function* () {
         ttl: MCP_CLIENT_SESSION_TTL,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,
+        ...(input.peerLink && input.peerEnvironmentId !== undefined
+          ? { peerEnvironmentId: input.peerEnvironmentId }
+          : {}),
         client: { ...input.client, label: input.label, deviceType: "bot" },
       })
       .pipe(

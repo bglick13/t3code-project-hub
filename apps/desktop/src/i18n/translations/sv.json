@@ -39,6 +39,13 @@
     ". T3 Code försöker igen i bakgrunden. Loggar: ",
     ["logDir"]
   ],
+  "ad732ab834d0a1fa": [
+    "En inofficiell fork baserad på källkoden för ",
+    ["upstream"],
+    ". Inte knuten till ",
+    ["company"],
+    "."
+  ],
   "4f12f349194f1c68": "WSL-backend är fortfarande inte tillgänglig",
   "1f0546c43b56fda7": "T3 Code använder Windows-backend för den här starten och försöker med WSL igen nästa gång appen startar.",
   "1d2cdba7f33a334f": "WSL-backend kunde inte starta",

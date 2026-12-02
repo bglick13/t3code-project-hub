@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -18,6 +19,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.service.ExpoFirebaseMessagingService
 import java.security.MessageDigest
+import java.util.Locale
 
 class AgentMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -82,9 +84,36 @@ object AgentNotifications {
   }
 
   @Synchronized
+  fun setLocale(context: Context, locale: String?) {
+    val normalized = locale?.trim()?.takeIf { it.isNotEmpty() }
+    val editor = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit()
+    if (normalized == null) {
+      editor.remove("locale").apply()
+    } else {
+      editor.putString("locale", normalized).apply()
+    }
+  }
+
+  private fun localizedContext(context: Context): Context {
+    val tag = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString("locale", null)
+      ?.trim()
+      ?.takeIf { it.isNotEmpty() }
+      ?: return context
+    val config = Configuration(context.resources.configuration)
+    config.setLocale(Locale.forLanguageTag(tag))
+    return context.createConfigurationContext(config)
+  }
+
+  @Synchronized
   fun clear(context: Context) {
     cancelActivity(context)
-    context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear().apply()
+    val prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+    val savedLocale = prefs.getString("locale", null)
+    val editor = prefs.edit().clear()
+    if (savedLocale != null) {
+      editor.putString("locale", savedLocale)
+    }
+    editor.apply()
     val manager = manager(context)
     manager.activeNotifications.filter {
       it.tag == ACTIVITY_TAG || it.tag == ALERT_TAG ||
@@ -354,7 +383,7 @@ object AgentNotifications {
       .setShortCriticalText(if (ongoing) presentation.chip else null)
       .setContentIntent(openThread)
       .setDeleteIntent(dismissIntent)
-    presentation.applyTo(builder, context)
+    presentation.applyTo(builder, localizedContext(context))
     val action = presentation.action
     if (action != null && openThread != null) builder.addAction(0, action, openThread)
     if (ongoing) builder.addAction(0, "Dismiss", dismissIntent)
@@ -426,8 +455,9 @@ object AgentNotifications {
     path: String?,
     id: Int
   ): PendingIntent? {
-    val threadPath = path?.takeIf { it.startsWith("/threads/") }
-    val route = threadPath?.takeUnless { it.contains('?') || it.contains('#') } ?: "/"
+    // Agent rows open their thread; the Coordinator's row opens its Project Hub.
+    val appPath = path?.takeIf { it.startsWith("/threads/") || it.startsWith("/project-hub/") }
+    val route = appPath?.takeUnless { it.contains('?') || it.contains('#') } ?: "/"
     val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
       ?: return null
     intent.setAction(Intent.ACTION_VIEW).setData(Uri.parse("$scheme:/$route"))

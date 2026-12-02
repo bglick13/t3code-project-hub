@@ -194,5 +194,6 @@ export function deriveAuthClientMetadata(input: {
     deviceType: input.presented?.deviceType ?? inferDeviceType(userAgent),
     ...(os ? { os } : {}),
     ...(browser ? { browser } : {}),
+    ...(input.presented?.surface ? { surface: input.presented.surface } : {}),
   };
 }

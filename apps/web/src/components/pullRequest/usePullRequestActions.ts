@@ -26,7 +26,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useClientSettings, useEnvironmentSettings } from "~/hooks/useSettings";
 import {
   deriveLogicalProjectKeyFromSettings,
-  derivePhysicalProjectKey,
+  resolvePhysicalProjectKey,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildPhysicalToLogicalProjectKeyMap } from "~/sidebarProjectGrouping";
@@ -78,8 +78,8 @@ export function usePullRequestDefaultMergeMethodResolver(
         projects,
         settings: grouping,
         primaryEnvironmentId,
-      }).get(derivePhysicalProjectKey(project)) ??
-      deriveLogicalProjectKeyFromSettings(project, grouping);
+      }).get(resolvePhysicalProjectKey(project, projects)) ??
+      deriveLogicalProjectKeyFromSettings(project, grouping, { projects });
     return legacyOverrides[key];
   };
 }

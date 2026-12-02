@@ -26,6 +26,7 @@ import {
 } from "@t3tools/shared/model";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
+import * as FirstTurnTracker from "./FirstTurnTracker.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 
 // Bump when a field changes meaning, so reports can split old and new rows.
@@ -400,6 +401,7 @@ export const layer = Layer.effect(
   ProviderTurnAnalytics,
   Effect.gen(function* () {
     const analytics = yield* AnalyticsService.AnalyticsService;
+    const firstTurn = yield* FirstTurnTracker.FirstTurnTracker;
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const ledger = new RequestUsageLedger();
     const labeler = Effect.map(
@@ -423,6 +425,18 @@ export const layer = Layer.effect(
         const properties = ledger.settle(report, yield* labeler);
         if (properties !== undefined) {
           yield* analytics.record("provider.request.completed", properties);
+        }
+        if (
+          report.status === "completed" ||
+          report.status === "failed" ||
+          report.status === "interrupted" ||
+          report.status === "cancelled"
+        ) {
+          yield* firstTurn.recordTurnCompleted({
+            runId: report.runId,
+            terminalStatus: report.status,
+            provider: typeof properties?.provider === "string" ? properties.provider : "unknown",
+          });
         }
       }),
     };

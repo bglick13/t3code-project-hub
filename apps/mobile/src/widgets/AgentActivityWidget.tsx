@@ -1,4 +1,5 @@
 import { HStack, Image, Spacer, Text, VStack } from "@expo/ui/swift-ui";
+import Constants from "expo-constants";
 import {
   containerBackground,
   font,
@@ -12,10 +13,12 @@ import {
 import { createWidget, type WidgetEnvironment } from "expo-widgets";
 
 import type {
+  AgentActivityChildrenProps,
   AgentActivityPhase,
   AgentActivityProps,
   AgentActivityRowProps,
 } from "./AgentActivity";
+import { bindWidgetLayoutDefaultIdentity, resolveWidgetAppIdentity } from "./widgetAppIdentity";
 
 // Home-screen and Lock Screen counterpart of the AgentActivity Live Activity.
 // It shares the Live Activity's name, but expo-widgets stores widget and Live
@@ -93,16 +96,18 @@ export function AgentActivityWidget(
               ? (text?.done ?? "Done")
               : "";
   const summaryTint = rows[0] ? phaseTint(rows[0].phase) : secondaryForeground;
+  const brandName = props.appName?.trim() || "T3 Code";
+  const urlScheme = props.urlScheme?.trim() || "t3code";
+  const showBrandLogo = props.showBrandLogo !== false;
   const emptyMessage = loaded
     ? (props.subtitle ?? text?.noActiveAgents ?? "No active agents")
-    : "Open T3 Code to load agent activity";
+    : `Open ${brandName} to load agent activity`;
 
-  // Widget taps open the containing app, and every build accepts the prod
-  // scheme as a link prefix, so dev and preview builds route this too.
+  // Widget taps target the containing app's configured URL scheme so personal coexistence builds open themselves.
   const linkRow = rows[0];
   const deepLink =
     linkRow && linkRow.deepLink.startsWith("/") && !linkRow.deepLink.startsWith("//")
-      ? `t3code://${linkRow.deepLink.slice(1)}`
+      ? `${urlScheme}://${linkRow.deepLink.slice(1)}`
       : null;
 
   const background = accessory ? "clear" : isLightScheme ? "#ffffff" : "#1c1c1e";
@@ -115,36 +120,109 @@ export function AgentActivityWidget(
   // and tint it through a container the resizable image fills.
   const renderLogo = (height: number) => (
     <HStack
-      modifiers={[frame({ width: height * 1.5, height }), foregroundStyle(primaryForeground)]}
+      modifiers={[
+        frame({ width: showBrandLogo ? height * 1.5 : height, height }),
+        foregroundStyle(primaryForeground),
+      ]}
     >
-      <Image assetName="T3Mark" modifiers={[resizable()]} />
+      {showBrandLogo ? (
+        <Image assetName="T3Mark" modifiers={[resizable()]} />
+      ) : (
+        <Image systemName="square.grid.2x2.fill" modifiers={[resizable()]} />
+      )}
     </HStack>
   );
 
-  const renderRow = (row: AgentActivityRowProps, key: string) =>
-    small || accessory ? (
-      <VStack key={key} alignment="leading" spacing={1}>
-        <Text
-          modifiers={[
-            font({ weight: "semibold", size: accessory ? 13 : 12 }),
-            foregroundStyle(primaryForeground),
-            lineLimit(1),
-          ]}
-        >
-          {row.threadTitle}
-        </Text>
-        <Text
-          modifiers={[
-            font({ weight: "medium", size: 11 }),
-            foregroundStyle(phaseTint(row.phase)),
-            lineLimit(1),
-          ]}
-        >
-          {row.status}
-        </Text>
-      </VStack>
-    ) : (
-      <HStack key={key} spacing={7} alignment="center">
+  const pluralCategory = (count: number, loc: string | undefined): string => {
+    if (typeof Intl !== "undefined" && typeof Intl.PluralRules === "function") {
+      try {
+        return new Intl.PluralRules(loc || "en").select(count);
+      } catch {
+        // Fall through to simple singular/plural fallback.
+      }
+    }
+    return count === 1 ? "one" : "other";
+  };
+
+  const formatChildrenPrefix = (children: AgentActivityChildrenProps): string => {
+    const key = `${children.activeCount}:${children.waitingCount}`;
+    const exact = text?.childrenLabels?.[key];
+    if (exact) return exact;
+    const templates = text?.childrenTemplates;
+    if (templates) {
+      const activeCat = pluralCategory(children.activeCount, templates.locale);
+      if (children.waitingCount === 0) {
+        const pattern = templates.working[activeCat] ?? templates.working.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else if (children.waitingCount >= children.activeCount) {
+        const pattern = templates.waiting[activeCat] ?? templates.waiting.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else {
+        const waitingCat = pluralCategory(children.waitingCount, templates.locale);
+        const pattern =
+          templates.mixed[`${activeCat}:${waitingCat}`] ??
+          templates.mixed[`${activeCat}:other`] ??
+          templates.mixed[`other:${waitingCat}`] ??
+          templates.mixed["other:other"];
+        if (pattern) {
+          return pattern
+            .replace("{activeCount}", String(children.activeCount))
+            .replace("{waitingCount}", String(children.waitingCount));
+        }
+      }
+    }
+    const childWord = children.activeCount === 1 ? "agent" : "agents";
+    return children.waitingCount === 0
+      ? `${children.activeCount} ${childWord} working`
+      : children.waitingCount >= children.activeCount
+        ? `${children.activeCount} ${childWord} waiting`
+        : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`;
+  };
+
+  const formatChildrenSummary = (children: AgentActivityChildrenProps): string => {
+    const prefix = formatChildrenPrefix(children);
+    if (children.titles.length === 0) return prefix;
+    const suffix = children.activeCount > children.titles.length ? "…" : "";
+    return `${prefix} · ${children.titles.join(", ")}${suffix}`;
+  };
+
+  const activeChildrenOf = (row: AgentActivityRowProps): AgentActivityChildrenProps | null =>
+    row.phase !== "stale" &&
+    row.phase !== "completed" &&
+    row.phase !== "failed" &&
+    row.children &&
+    row.children.activeCount > 0
+      ? row.children
+      : null;
+
+  const renderRow = (row: AgentActivityRowProps, key: string) => {
+    const rowChildren = activeChildrenOf(row);
+    if (small || accessory) {
+      return (
+        <VStack key={key} alignment="leading" spacing={1}>
+          <Text
+            modifiers={[
+              font({ weight: "semibold", size: accessory ? 13 : 12 }),
+              foregroundStyle(primaryForeground),
+              lineLimit(1),
+            ]}
+          >
+            {row.threadTitle}
+          </Text>
+          <Text
+            modifiers={[
+              font({ weight: "medium", size: 11 }),
+              foregroundStyle(phaseTint(row.phase)),
+              lineLimit(1),
+            ]}
+          >
+            {rowChildren ? `${row.status} · ${formatChildrenPrefix(rowChildren)}` : row.status}
+          </Text>
+        </VStack>
+      );
+    }
+    const header = (
+      <HStack key={rowChildren ? undefined : key} spacing={7} alignment="center">
         <Text
           modifiers={[
             font({ weight: "semibold", size: 13 }),
@@ -169,6 +247,27 @@ export function AgentActivityWidget(
         </Text>
       </HStack>
     );
+    if (!rowChildren) return header;
+    return (
+      <VStack key={key} alignment="leading" spacing={2}>
+        {header}
+        <Text
+          modifiers={[
+            font({
+              weight: rowChildren.waitingCount > 0 ? "medium" : "regular",
+              size: 11,
+            }),
+            foregroundStyle(
+              rowChildren.waitingCount > 0 ? phaseTint("waiting_for_input") : secondaryForeground,
+            ),
+            lineLimit(1),
+          ]}
+        >
+          {formatChildrenSummary(rowChildren)}
+        </Text>
+      </VStack>
+    );
+  };
 
   return (
     <VStack alignment="leading" spacing={accessory ? 2 : 8} modifiers={rootModifiers}>
@@ -181,7 +280,7 @@ export function AgentActivityWidget(
             lineLimit(1),
           ]}
         >
-          {summary || (accessory ? "T3 Code" : "")}
+          {summary || (accessory ? brandName : "")}
         </Text>
         <Spacer minLength={0} />
       </HStack>
@@ -199,4 +298,25 @@ export function AgentActivityWidget(
   );
 }
 
-export default createWidget<Partial<AgentActivityProps>>("AgentActivity", AgentActivityWidget);
+const runtimeEnv = typeof process !== "undefined" ? process.env : undefined;
+const defaultWidgetIdentity = resolveWidgetAppIdentity(Constants?.expoConfig, {
+  urlScheme:
+    process.env.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME ??
+    runtimeEnv?.T3CODE_MOBILE_URL_SCHEME ??
+    runtimeEnv?.T3_MOBILE_URL_SCHEME,
+  appName:
+    process.env.EXPO_PUBLIC_T3_WIDGET_APP_NAME ??
+    runtimeEnv?.T3CODE_MOBILE_APP_NAME ??
+    runtimeEnv?.T3_MOBILE_APP_NAME,
+  personalOverlay:
+    process.env.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY ??
+    runtimeEnv?.T3CODE_MOBILE_PERSONAL_OVERLAY ??
+    runtimeEnv?.T3_MOBILE_PERSONAL_OVERLAY,
+  allowOfficialScheme:
+    runtimeEnv?.T3CODE_MOBILE_ALLOW_OFFICIAL_SCHEME ?? runtimeEnv?.T3_MOBILE_ALLOW_OFFICIAL_SCHEME,
+});
+
+export default createWidget<Partial<AgentActivityProps>>(
+  "AgentActivity",
+  bindWidgetLayoutDefaultIdentity(AgentActivityWidget, defaultWidgetIdentity),
+);

@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   scopes: new Set<string>(),
   baseDirectory: "",
   projects: [] as string[],
+  createdProjects: [] as { workspaceRoot: string; title: string }[],
   existingProjects: [] as {
     environmentId: string;
     id: string;
@@ -38,6 +39,7 @@ const state = vi.hoisted(() => ({
   waitForProject: vi.fn(),
   dispatch: vi.fn(),
   alert: vi.fn(),
+  prompt: vi.fn(),
   navigationState: undefined as NavigationState | undefined,
   environments: [{ environmentId: "environment", environmentLabel: "Environment" }],
 }));
@@ -71,7 +73,7 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({ ThemedSwitch: "Switch" }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   ActivityIndicator: "ActivityIndicator",
-  Alert: { alert: state.alert },
+  Alert: { alert: state.alert, prompt: state.prompt },
   Pressable: "Pressable",
   ScrollView: "ScrollView",
   View: "View",
@@ -177,13 +179,14 @@ vi.mock("../../state/sourceControl", () => ({
 vi.mock("../../state/projects", () => ({
   projectEnvironment: {
     createNew: () => state.createNewResult,
-    create: ({ input }: { input: { workspaceRoot: string } }) => {
+    create: ({ input }: { input: { workspaceRoot: string; title: string } }) => {
       if (!state.scopes.has(AuthOrchestrationOperateScope)) {
         return Promise.resolve(
           AsyncResult.failure(Cause.fail(new Error("Project creation denied"))),
         );
       }
       state.projects.push(input.workspaceRoot);
+      state.createdProjects.push({ workspaceRoot: input.workspaceRoot, title: input.title });
       return state.createResult ?? Promise.resolve(AsyncResult.success(undefined));
     },
   },
@@ -203,6 +206,23 @@ import {
   AddProjectSourceScreen,
 } from "./AddProjectScreen";
 import { AddProjectSourceRoute } from "./AddProjectSourceRoute";
+
+function findErrorBannerMessage(node: ReactNode): string | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const message = findErrorBannerMessage(child);
+      if (message !== null) return message;
+    }
+    return null;
+  }
+  if (!isValidElement<{ message?: string; children?: ReactNode }>(node)) {
+    return null;
+  }
+  if (node.type === "ErrorBanner" && typeof node.props.message === "string") {
+    return node.props.message;
+  }
+  return findErrorBannerMessage(node.props.children);
+}
 
 function findAction(
   node: ReactNode,
@@ -661,8 +681,10 @@ describe("local project navigation", () => {
     state.scopes = new Set([AuthOrchestrationOperateScope]);
     state.baseDirectory = baseDirectory;
     state.projects = [];
+    state.createdProjects = [];
     state.dispatch.mockReset();
     state.alert.mockReset();
+    state.prompt.mockReset();
     state.waitForProject.mockReset();
     const created = Promise.withResolvers<ReturnType<typeof AsyncResult.success<void>>>();
     const projected = Promise.withResolvers<unknown>();
@@ -708,8 +730,101 @@ describe("local project navigation", () => {
       await submit();
 
       expect(state.projects).toEqual([]);
+      const buttons = state.alert.mock.calls[0]?.[2] as
+        | Array<{ text: string; onPress?: () => void }>
+        | undefined;
+      expect(buttons?.map((button) => button.text)).toEqual([
+        "Cancel",
+        "Open existing",
+        "Add another",
+      ]);
+
+      // Choosing "Add another" prompts for a title and creates a second project for the same folder.
+      buttons?.find((button) => button.text === "Add another")?.onPress?.();
+      expect(state.prompt).toHaveBeenCalledTimes(1);
+      const promptButtons = state.prompt.mock.calls[0]?.[2] as
+        | Array<{ text: string; onPress?: (value?: string) => void }>
+        | undefined;
+      await act(async () => {
+        promptButtons?.find((button) => button.text === "Add")?.onPress?.("Bike Verify");
+        await Promise.resolve();
+      });
+      expect(state.createdProjects).toEqual([
+        { workspaceRoot: "~/projects/bike-documents", title: "Bike Verify" },
+      ]);
     } finally {
       state.existingProjects = [];
+    }
+  });
+
+  it("rejects blank titles and surfaces creation failures in Add another project", async () => {
+    state.existingProjects = [
+      {
+        environmentId: "environment",
+        id: "existing",
+        title: "bike-documents",
+        workspaceRoot: "/home/tester/projects/bike-documents",
+      },
+    ];
+    state.navigationState = undefined;
+    state.scopes = new Set([AuthOrchestrationOperateScope, AuthFilesystemReadScope]);
+    state.baseDirectory = "~/projects/bike-documents/";
+    state.projects = [];
+    state.createdProjects = [];
+    state.dispatch.mockReset();
+    state.alert.mockReset();
+    state.prompt.mockReset();
+    state.waitForProject.mockReset();
+    state.createResult = Promise.resolve(
+      AsyncResult.failure(Cause.fail(new Error("Folder is reserved"))),
+    );
+
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const root = createRoot(document.createElement("div"));
+    mountedRoots.push(root);
+    let screen: ReactNode;
+    function LocalObserver() {
+      screen = AddProjectLocalFolderScreen({ environmentId: "environment" });
+      return null;
+    }
+
+    try {
+      await act(() => root.render(createElement(LocalObserver)));
+      const submit = findAction(screen, "Add project");
+      if (!submit) throw new Error("Add project action missing");
+      await act(async () => {
+        await submit();
+      });
+
+      const alertButtons = state.alert.mock.calls[0]?.[2] as
+        | Array<{ text: string; onPress?: () => void }>
+        | undefined;
+      alertButtons?.find((button) => button.text === "Add another")?.onPress?.();
+      const promptButtons = state.prompt.mock.calls[0]?.[2] as
+        | Array<{ text: string; onPress?: (value?: string) => void }>
+        | undefined;
+
+      // Blank/whitespace title is refused without creating a project.
+      await act(async () => {
+        promptButtons?.find((button) => button.text === "Add")?.onPress?.("   ");
+        await Promise.resolve();
+      });
+      expect(state.createdProjects).toEqual([]);
+      expect(findErrorBannerMessage(screen)).toBe("Enter a project name.");
+
+      // A valid title that fails on the server surfaces the error banner and clears pending state.
+      await act(async () => {
+        promptButtons?.find((button) => button.text === "Add")?.onPress?.("Bike QA");
+        await Promise.resolve();
+      });
+      expect(state.createdProjects).toEqual([
+        { workspaceRoot: "~/projects/bike-documents", title: "Bike QA" },
+      ]);
+      expect(findErrorBannerMessage(screen)).toBe("Folder is reserved");
+      expect(findAction(screen, "Add project")).not.toBeNull();
+    } finally {
+      state.existingProjects = [];
+      state.createResult = null;
     }
   });
 

@@ -52,6 +52,7 @@ import { forkParked, forkParkedFiber } from "./serverActivation.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as StateOwnership from "./environment/StateOwnership.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { headlessServeOutput, resolveLocalOrigin } from "./startupAccess.ts";
 
@@ -449,6 +450,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+  const { copiedFrom } = yield* StateOwnership.StateOwnership;
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
@@ -470,6 +472,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
+      // Reconciling would end the runs a copy inherited, which belong to the original server.
+      if (copiedFrom !== null) return yield* providerSessions.shutdown;
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
         Effect.ensuring(providerSessions.shutdown),
       );
@@ -540,15 +544,27 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ),
         ),
       ),
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-      recoverDelegatedTasks: runStartupPhase(
-        "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks,
-      ),
+      // A copy leaves inherited runs and sessions as they are, neither ended nor continued.
+      recover:
+        copiedFrom === null
+          ? runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover)
+          : Effect.succeed(null),
+      // Delivering a child's result starts a turn in its parent.
+      recoverDelegatedTasks:
+        copiedFrom === null
+          ? runStartupPhase(
+              "orchestration-v2.delegated-tasks.recover",
+              orchestrator.recoverDelegatedTasks,
+            )
+          : Effect.void,
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",
         startEffectWorkerWithRelay({
-          runWorker: EffectWorker.runDaemon,
+          // A copy runs only the effects it creates: what it inherited stays pending for the owner.
+          runWorker:
+            copiedFrom === null
+              ? EffectWorker.runDaemon
+              : EffectWorker.runDaemonWithOptions({ ownBootOnly: true }),
           startRelay: agentAwarenessRelay.start(),
           workerFiberRef: effectWorkerFiber,
         }),
@@ -563,7 +579,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         : Effect.succeed({})
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
-    yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    if (recovery !== null) yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
     const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -588,10 +604,13 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         yield* autoPullEnabledProjects;
       }
     }).pipe(Effect.forever);
-    yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
-      Effect.andThen(autoPullOnFetchInterval),
-      forkParked,
-    );
+    // Pulling moves the original server's checkouts.
+    if (copiedFrom === null) {
+      yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
+        Effect.andThen(autoPullOnFetchInterval),
+        forkParked,
+      );
+    }
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
       Effect.tap((summary) =>

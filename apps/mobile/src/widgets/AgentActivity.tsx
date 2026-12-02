@@ -1,4 +1,5 @@
 import { HStack, Image, Spacer, Text, VStack, ZStack } from "@expo/ui/swift-ui";
+import Constants from "expo-constants";
 import type { ComponentProps } from "react";
 import {
   accessibilityElement,
@@ -20,6 +21,8 @@ import {
   type LiveActivityLayout,
 } from "expo-widgets";
 
+import { bindWidgetLayoutDefaultIdentity, resolveWidgetAppIdentity } from "./widgetAppIdentity";
+
 type LiveActivityEnvironment = Parameters<LiveActivityComponent<AgentActivityProps>>[1];
 
 export type AgentActivityPhase =
@@ -31,6 +34,12 @@ export type AgentActivityPhase =
   | "failed"
   | "stale";
 
+export interface AgentActivityChildrenProps {
+  readonly activeCount: number;
+  readonly titles: ReadonlyArray<string>;
+  readonly waitingCount: number;
+}
+
 export interface AgentActivityRowProps {
   readonly environmentId: string;
   readonly threadId: string;
@@ -41,11 +50,20 @@ export interface AgentActivityRowProps {
   readonly status: string;
   readonly updatedAt: string;
   readonly deepLink: string;
+  readonly children?: AgentActivityChildrenProps;
+}
+
+export interface AgentActivityChildrenTemplates {
+  readonly locale?: string;
+  readonly working: Readonly<Record<string, string>>;
+  readonly waiting: Readonly<Record<string, string>>;
+  readonly mixed: Readonly<Record<string, string>>;
 }
 
 /**
- * Copy for the widget extension, which runs without the app's catalogs. Count-keyed tables hold
- * one string per count. Live Activities updated by push have none and fall back to English.
+ * Copy for the widget extension, which runs without the app's catalogs. Count-keyed tables and
+ * plural-category templates are also baked into the registered Live Activity layout so remote
+ * APNs updates render in the user's active UI language.
  */
 export interface AgentActivityText {
   readonly outOfDate: string;
@@ -61,10 +79,15 @@ export interface AgentActivityText {
   readonly active: Readonly<Record<string, string>>;
   readonly needAttention: Readonly<Record<string, string>>;
   readonly needYou: Readonly<Record<string, string>>;
+  readonly childrenLabels?: Readonly<Record<string, string>>;
+  readonly childrenTemplates?: AgentActivityChildrenTemplates;
 }
 
 export interface AgentActivityProps {
   readonly text?: AgentActivityText;
+  readonly urlScheme?: string;
+  readonly appName?: string;
+  readonly showBrandLogo?: boolean;
   readonly title: string;
   readonly subtitle: string;
   readonly activeCount: number;
@@ -174,11 +197,13 @@ function AgentActivity(
   const showCompactGlyph = !attentionRow && !failedRow && !allDone && !environment.isStale;
   const summary = attentionSuffix || activeLabel;
 
-  // Widget taps target the containing app, so its production scheme is safe in every build.
+  // Widget taps target the containing app's configured URL scheme so personal coexistence builds open themselves.
+  const urlScheme = props.urlScheme?.trim() || "t3code";
+  const showBrandLogo = props.showBrandLogo !== false;
   const deepLinkRow = attentionRow ?? row0;
   const deepLink =
     deepLinkRow && deepLinkRow.deepLink.startsWith("/") && !deepLinkRow.deepLink.startsWith("//")
-      ? `t3code://${deepLinkRow.deepLink.slice(1)}`
+      ? `${urlScheme}://${deepLinkRow.deepLink.slice(1)}`
       : null;
   const linkModifiers = deepLink ? [widgetURL(deepLink)] : [];
 
@@ -219,33 +244,118 @@ function AgentActivity(
     </HStack>
   );
 
-  const renderCompactRow = (row: AgentActivityRowProps) => (
-    <HStack spacing={7} alignment="center">
-      <Text
-        modifiers={[
-          font({ weight: "semibold", size: 13 }),
-          foregroundStyle(primaryForeground),
-          lineLimit(1),
-        ]}
-      >
-        {row.threadTitle}
-      </Text>
-      {/* Bare texts share shrinkage proportionally; project frames or layoutPriority would prevent balanced truncation. */}
-      <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
-        {row.projectTitle}
-      </Text>
-      <Spacer minLength={8} />
-      <Text
-        modifiers={[
-          font({ weight: "semibold", size: 11 }),
-          foregroundStyle(phaseTint(row.phase)),
-          layoutPriority(1),
-        ]}
-      >
-        {row.status}
-      </Text>
-    </HStack>
-  );
+  const pluralCategory = (count: number, loc: string | undefined): string => {
+    if (typeof Intl !== "undefined" && typeof Intl.PluralRules === "function") {
+      try {
+        return new Intl.PluralRules(loc || "en").select(count);
+      } catch {
+        // Fall through to simple singular/plural fallback.
+      }
+    }
+    return count === 1 ? "one" : "other";
+  };
+
+  const formatChildrenPrefix = (children: AgentActivityChildrenProps): string => {
+    const key = `${children.activeCount}:${children.waitingCount}`;
+    const exact = text?.childrenLabels?.[key];
+    if (exact) return exact;
+    const templates = text?.childrenTemplates;
+    if (templates) {
+      const activeCat = pluralCategory(children.activeCount, templates.locale);
+      if (children.waitingCount === 0) {
+        const pattern = templates.working[activeCat] ?? templates.working.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else if (children.waitingCount >= children.activeCount) {
+        const pattern = templates.waiting[activeCat] ?? templates.waiting.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else {
+        const waitingCat = pluralCategory(children.waitingCount, templates.locale);
+        const pattern =
+          templates.mixed[`${activeCat}:${waitingCat}`] ??
+          templates.mixed[`${activeCat}:other`] ??
+          templates.mixed[`other:${waitingCat}`] ??
+          templates.mixed["other:other"];
+        if (pattern) {
+          return pattern
+            .replace("{activeCount}", String(children.activeCount))
+            .replace("{waitingCount}", String(children.waitingCount));
+        }
+      }
+    }
+    const childWord = children.activeCount === 1 ? "agent" : "agents";
+    return children.waitingCount === 0
+      ? `${children.activeCount} ${childWord} working`
+      : children.waitingCount >= children.activeCount
+        ? `${children.activeCount} ${childWord} waiting`
+        : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`;
+  };
+
+  const formatChildrenSummary = (children: AgentActivityChildrenProps): string => {
+    const prefix = formatChildrenPrefix(children);
+    if (children.titles.length === 0) return prefix;
+    const suffix = children.activeCount > children.titles.length ? "…" : "";
+    return `${prefix} · ${children.titles.join(", ")}${suffix}`;
+  };
+
+  const activeChildrenOf = (row: AgentActivityRowProps): AgentActivityChildrenProps | null =>
+    !environment.isStale &&
+    row.phase !== "completed" &&
+    row.phase !== "failed" &&
+    row.children &&
+    row.children.activeCount > 0
+      ? row.children
+      : null;
+
+  const renderCompactRow = (row: AgentActivityRowProps) => {
+    const rowChildren = activeChildrenOf(row);
+    const header = (
+      <HStack spacing={7} alignment="center">
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 13 }),
+            foregroundStyle(primaryForeground),
+            lineLimit(1),
+          ]}
+        >
+          {row.threadTitle}
+        </Text>
+        {/* Bare texts share shrinkage proportionally; project frames or layoutPriority would prevent balanced truncation. */}
+        <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
+          {row.projectTitle}
+        </Text>
+        <Spacer minLength={8} />
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 11 }),
+            foregroundStyle(phaseTint(row.phase)),
+            layoutPriority(1),
+          ]}
+        >
+          {row.status}
+        </Text>
+      </HStack>
+    );
+    if (!rowChildren) return header;
+    return (
+      <VStack alignment="leading" spacing={2}>
+        {header}
+        <Text
+          modifiers={[
+            font({
+              weight: rowChildren.waitingCount > 0 ? "medium" : "regular",
+              size: 11,
+            }),
+            foregroundStyle(
+              rowChildren.waitingCount > 0 ? phaseTint("waiting_for_input") : secondaryForeground,
+            ),
+            lineLimit(1),
+          ]}
+        >
+          {formatChildrenSummary(rowChildren)}
+        </Text>
+      </VStack>
+    );
+  };
 
   // Image views only honor `resizable` directly (frame/foregroundStyle are
   // dropped), so we size it via a container frame the resizable image fills and
@@ -253,9 +363,17 @@ function AgentActivity(
   // inherits.
   const renderLogo = (height: number, color: Foreground, modifiers: typeof linkModifiers = []) => (
     <HStack
-      modifiers={[frame({ width: height * 1.5, height }), foregroundStyle(color), ...modifiers]}
+      modifiers={[
+        frame({ width: showBrandLogo ? height * 1.5 : height, height }),
+        foregroundStyle(color),
+        ...modifiers,
+      ]}
     >
-      <Image assetName="T3Mark" modifiers={[resizable()]} />
+      {showBrandLogo ? (
+        <Image assetName="T3Mark" modifiers={[resizable()]} />
+      ) : (
+        <Image systemName="square.grid.2x2.fill" modifiers={[resizable()]} />
+      )}
     </HStack>
   );
 
@@ -327,21 +445,41 @@ function AgentActivity(
           <Spacer minLength={6} />
         </HStack>
         {row0 ? (
-          <HStack spacing={7} alignment="center">
-            <Text
-              modifiers={[
-                font({ weight: "semibold", size: 12 }),
-                foregroundStyle(primaryForeground),
-                lineLimit(1),
-              ]}
-            >
-              {row0.threadTitle}
-            </Text>
-            <Spacer minLength={6} />
-            <Text modifiers={[font({ size: 11 }), foregroundStyle(phaseTint(row0.phase))]}>
-              {row0.status}
-            </Text>
-          </HStack>
+          <VStack alignment="leading" spacing={2}>
+            <HStack spacing={7} alignment="center">
+              <Text
+                modifiers={[
+                  font({ weight: "semibold", size: 12 }),
+                  foregroundStyle(primaryForeground),
+                  lineLimit(1),
+                ]}
+              >
+                {row0.threadTitle}
+              </Text>
+              <Spacer minLength={6} />
+              <Text modifiers={[font({ size: 11 }), foregroundStyle(phaseTint(row0.phase))]}>
+                {row0.status}
+              </Text>
+            </HStack>
+            {activeChildrenOf(row0) ? (
+              <Text
+                modifiers={[
+                  font({
+                    weight: activeChildrenOf(row0)!.waitingCount > 0 ? "medium" : "regular",
+                    size: 10,
+                  }),
+                  foregroundStyle(
+                    activeChildrenOf(row0)!.waitingCount > 0
+                      ? phaseTint("waiting_for_input")
+                      : secondaryForeground,
+                  ),
+                  lineLimit(1),
+                ]}
+              >
+                {formatChildrenSummary(activeChildrenOf(row0)!)}
+              </Text>
+            ) : null}
+          </VStack>
         ) : null}
       </VStack>
     ),
@@ -412,4 +550,30 @@ function AgentActivity(
   };
 }
 
-export default createLiveActivity<AgentActivityProps>("AgentActivity", AgentActivity);
+const runtimeEnv = typeof process !== "undefined" ? process.env : undefined;
+const defaultWidgetIdentity = resolveWidgetAppIdentity(Constants?.expoConfig, {
+  urlScheme:
+    process.env.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME ??
+    runtimeEnv?.T3CODE_MOBILE_URL_SCHEME ??
+    runtimeEnv?.T3_MOBILE_URL_SCHEME,
+  appName:
+    process.env.EXPO_PUBLIC_T3_WIDGET_APP_NAME ??
+    runtimeEnv?.T3CODE_MOBILE_APP_NAME ??
+    runtimeEnv?.T3_MOBILE_APP_NAME,
+  personalOverlay:
+    process.env.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY ??
+    runtimeEnv?.T3CODE_MOBILE_PERSONAL_OVERLAY ??
+    runtimeEnv?.T3_MOBILE_PERSONAL_OVERLAY,
+  allowOfficialScheme:
+    runtimeEnv?.T3CODE_MOBILE_ALLOW_OFFICIAL_SCHEME ?? runtimeEnv?.T3_MOBILE_ALLOW_OFFICIAL_SCHEME,
+});
+
+export {
+  AgentActivity as AgentActivityLayout,
+  defaultWidgetIdentity as defaultAgentActivityWidgetIdentity,
+};
+
+export default createLiveActivity<AgentActivityProps>(
+  "AgentActivity",
+  bindWidgetLayoutDefaultIdentity(AgentActivity, defaultWidgetIdentity),
+);

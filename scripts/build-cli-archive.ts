@@ -459,10 +459,11 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
     );
     return;
   }
-  // notarytool requires an archive; bare executables rely on online tickets because they cannot be stapled.
-  const notarizeZip = path.join(path.dirname(input.executablePath), ".notarize-t3.zip");
+  // notarytool requires an archive; submit the entire staged content directory so Apple notarizes
+  // t3 alongside every bundled native addon, dylib, spawn-helper, and resource monitor.
+  const notarizeZip = path.join(path.dirname(input.contentDir), ".notarize-t3-cli.zip");
   yield* runCommand(
-    ChildProcess.make("ditto", ["-c", "-k", "--keepParent", input.executablePath, notarizeZip]),
+    ChildProcess.make("ditto", ["-c", "-k", "--keepParent", input.contentDir, notarizeZip]),
     "ditto (notarization zip)",
   );
   const submission = yield* notarytool(

@@ -4,6 +4,8 @@ import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
+  artifactLiveDataMode,
+  type ArtifactLiveDataMode,
   globalIdleCompaction,
   type IdleCompactionMode,
   isProviderAvailable,
@@ -22,6 +24,7 @@ import {
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
+  withArtifactLiveData,
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -384,6 +387,17 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+/** A client from before live data modes patches only the switch, which means on or off. */
+function patchedArtifactLiveData(
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+): ArtifactLiveDataMode {
+  if (patch.artifactLiveData !== undefined) return patch.artifactLiveData;
+  if (patch.artifactLiveDataEnabled !== undefined)
+    return patch.artifactLiveDataEnabled ? "on" : "off";
+  return artifactLiveDataMode(current);
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -666,7 +680,10 @@ export function applyServerSettingsPatch(
     normalizedBackgroundActivity,
   );
   const nextWithReplacements = {
-    ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
+    ...withArtifactLiveData(
+      withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
+      patchedArtifactLiveData(current, patch),
+    ),
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
     backgroundActivity: normalizedBackgroundActivity,
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,

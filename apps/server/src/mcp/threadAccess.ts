@@ -45,15 +45,19 @@ const suggestedThreadId = (threadId: ThreadId) => {
 };
 
 // A pasted link (bare, Markdown, or hosted) names its thread; only this environment's can be read here.
-const candidateThreadIds = (threadId: ThreadId, environmentId: EnvironmentId) => {
-  if (!hasThreadLinks(threadId)) {
+const candidateThreadIds = (
+  threadId: ThreadId,
+  environmentId: EnvironmentId,
+  hostedAppUrl?: string,
+) => {
+  if (!hasThreadLinks(threadId, hostedAppUrl)) {
     const suggested = suggestedThreadId(threadId);
     return suggested === null ? [] : [suggested];
   }
-  const link = parseThreadLinkHref(threadId);
+  const link = parseThreadLinkHref(threadId, hostedAppUrl);
   const refs =
     link === null
-      ? threadLinkRefs(threadId, environmentId)
+      ? threadLinkRefs(threadId, environmentId, hostedAppUrl)
       : threadLinkCandidates(link, environmentId);
   return refs.filter((ref) => ref.environmentId === environmentId).map((ref) => ref.threadId);
 };
@@ -71,7 +75,11 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
   message: string,
 ) {
   let suggested: ThreadId | null = null;
-  for (const candidate of candidateThreadIds(threadId, scope.environmentId)) {
+  for (const candidate of candidateThreadIds(
+    threadId,
+    scope.environmentId,
+    scope.client?.hostedAppUrl,
+  )) {
     const shell = yield* threads.getThreadShell(candidate).pipe(Effect.orElseSucceed(() => null));
     if (shell !== null && shell.deletedAt === null) {
       suggested = candidate;
