@@ -117,17 +117,15 @@ export function formatHubTimestamp(
   }
   const mins = Math.round(absMs / 60_000);
   if (mins < 60) {
-    return future ? resolve(msg("in {mins}m"), { mins }) : resolve(msg("{mins}m ago"), { mins });
+    return future ? resolve(msg`in ${{ mins }}m`) : resolve(msg`${{ mins }}m ago`);
   }
   const hours = Math.round(mins / 60);
   if (hours < 24) {
-    return future
-      ? resolve(msg("in {hours}h"), { hours })
-      : resolve(msg("{hours}h ago"), { hours });
+    return future ? resolve(msg`in ${{ hours }}h`) : resolve(msg`${{ hours }}h ago`);
   }
   const days = Math.round(hours / 24);
   if (days < 14) {
-    return future ? resolve(msg("in {days}d"), { days }) : resolve(msg("{days}d ago"), { days });
+    return future ? resolve(msg`in ${{ days }}d`) : resolve(msg`${{ days }}d ago`);
   }
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
