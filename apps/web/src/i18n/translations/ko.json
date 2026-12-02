@@ -14511,8 +14511,6 @@
   "d1c4c7f643d77d77": "{skipped, plural, other {동시 변경된 정리 {skipped}건을 건너뛰었습니다}}",
   "efd2046edcf8b2eb": "보드 정리에 실패했습니다",
   "7f86a90d5f8ebc17": "({count, plural, other {작업 {count}개}})",
-  "3ecf1fa560f2fc36": "라벨 {from}을(를) {to}(으)로 병합",
-  "a855772a91d9c468": "작업 #{seq} 선택",
   "bd6f6ad30343a414": "적용 중…",
   "c682efc9fc3bde8b": "선택 항목 적용 ({count})",
   "4605bff835c35907": "보드 정리",

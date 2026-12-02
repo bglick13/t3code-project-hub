@@ -14577,8 +14577,6 @@
   "d1c4c7f643d77d77": "{skipped, plural, one {Se omitió {skipped} limpieza que cambió simultáneamente} other {Se omitieron {skipped} limpiezas que cambiaron simultáneamente}}",
   "efd2046edcf8b2eb": "Error al limpiar el tablero",
   "7f86a90d5f8ebc17": "({count, plural, one {{count} tarea} other {{count} tareas}})",
-  "3ecf1fa560f2fc36": "Combinar etiqueta {from} en {to}",
-  "a855772a91d9c468": "Seleccionar tarea #{seq}",
   "bd6f6ad30343a414": "Aplicando…",
   "c682efc9fc3bde8b": "Aplicar seleccionadas ({count})",
   "4605bff835c35907": "Limpiar tablero",

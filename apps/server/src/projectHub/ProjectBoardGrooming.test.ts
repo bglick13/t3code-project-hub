@@ -1024,4 +1024,132 @@ describe("ProjectBoardGrooming service integration", () => {
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("selective"))),
   );
+
+  it.effect(
+    "blocks implicit parents with open #seq refs, enforces apply precedence & canonical label direction, bounds 128-char label IDs, and caps fuzzy scan on total distinct labels",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fs = yield* FileSystem.FileSystem;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+
+        const projectId = ProjectId.make("proj-groom-r2");
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+        const oldIso = isoFromEpochMs(NOW_MS - 20 * DAY_MS);
+        const done1 = yield* board.createTask({ projectId, title: "Dep 1" });
+        const done2 = yield* board.createTask({ projectId, title: "Dep 2" });
+        const open3 = yield* board.createTask({ projectId, title: "Still open #3" });
+        yield* board.completeTask({ projectId, taskId: done1.id, force: true });
+        yield* board.completeTask({ projectId, taskId: done2.id, force: true });
+
+        // 1. Implicit parent (no explicit parent cue) with 2 stale completed deps + "Includes #3" open.
+        const implicitParent = yield* board.createTask({
+          projectId,
+          title: "Ship release bundle",
+          description: `Includes #${open3.seq}`,
+          dependsOn: [done1.id, done2.id],
+        });
+
+        // 2. Stale waiting parent that is close-eligible: apply must NOT allow archive_stale_waiting.
+        const closeableWaitingParent = yield* board.createTask({
+          projectId,
+          title: "Epic: Waiting parent ready to close",
+          initialStatus: "waiting",
+          dependsOn: [done1.id],
+        });
+
+        // 3. Exact canonical direction (Bug -> bug) & 128-char label variants producing <= 256-char ID.
+        const longLower = "a".repeat(128);
+        const longUpper = `A${"a".repeat(127)}`;
+        const canonicalBug = yield* board.createTask({
+          projectId,
+          title: "Canonical bug",
+          labels: ["bug", longLower],
+        });
+        const variantBug = yield* board.createTask({
+          projectId,
+          title: "Variant Bug",
+          labels: ["Bug", longUpper],
+        });
+
+        yield* db.sql`
+          UPDATE hub_tasks
+          SET updated_at = ${oldIso}, completed_at = CASE WHEN status = 'completed' THEN ${oldIso} ELSE completed_at END
+          WHERE project_id = ${projectId}
+            AND id IN (${done1.id}, ${done2.id}, ${implicitParent.id}, ${closeableWaitingParent.id}, ${canonicalBug.id}, ${variantBug.id})
+        `;
+
+        const preview = yield* hub.previewBoardGrooming(projectId);
+        // Implicit parent with open #3 must NOT be offered for close.
+        expect(
+          preview.suggestions.some(
+            (s) => s.category === "close_stale_parent" && s.taskId === implicitParent.id,
+          ),
+        ).toBe(false);
+        // 128-char case variant ID stays strictly <= 256 chars and decodes cleanly.
+        const longMerge = preview.suggestions.find(
+          (s) => s.category === "merge_duplicate_label" && s.fromLabel === longUpper,
+        );
+        expect(longMerge).toBeDefined();
+        expect(longMerge!.id.length).toBeLessThanOrEqual(256);
+
+        // Apply must reject archiving closeableWaitingParent AND reversing exact canonical direction (bug -> Bug).
+        const applyRes = yield* hub.applyBoardGrooming({
+          projectId,
+          actions: [
+            {
+              suggestionId: "archive-closeable-parent",
+              category: "archive_stale_waiting",
+              taskId: closeableWaitingParent.id,
+              targetStatus: "canceled",
+              expectedUpdatedAt: oldIso,
+            },
+            {
+              suggestionId: "reverse-exact-label",
+              category: "merge_duplicate_label",
+              fromLabel: "bug",
+              toLabel: "Bug",
+              tasks: [{ taskId: canonicalBug.id, expectedUpdatedAt: oldIso }],
+            },
+          ],
+        });
+        expect(applyRes.appliedCount).toBe(0);
+        expect(applyRes.skippedCount).toBe(2);
+
+        // 4. Fuzzy cap counts total distinct open labels BEFORE removing exact aliases (201 > 200).
+        const syntheticTasks: Array<ProjectBoardTask> = [
+          makeTask({ id: "cap-1", seq: 1, labels: ["exact-alias"] }),
+          makeTask({ id: "cap-2", seq: 2, labels: ["Exact-Alias"] }),
+          makeTask({ id: "cap-3", seq: 3, labels: ["authentication"] }),
+          makeTask({ id: "cap-4", seq: 4, labels: ["authentication"] }),
+          makeTask({ id: "cap-5", seq: 5, labels: ["authentiction"] }),
+        ];
+        for (let i = 0; i < 197; i += 1) {
+          syntheticTasks.push(
+            makeTask({ id: `cap-u-${i}`, seq: 10 + i, labels: [`unique-label-${i}`] }),
+          );
+        }
+        // 201 distinct open labels total (including 1 exact alias pair) -> exact still runs, fuzzy skipped.
+        const cappedReport = detectBoardGrooming({
+          projectId,
+          tasks: syntheticTasks,
+          nowMs: NOW_MS,
+        });
+        expect(
+          cappedReport.suggestions.some(
+            (s) => s.category === "merge_duplicate_label" && s.matchKind === "exact",
+          ),
+        ).toBe(true);
+        expect(
+          cappedReport.suggestions.some(
+            (s) => s.category === "merge_duplicate_label" && s.matchKind === "fuzzy",
+          ),
+        ).toBe(false);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("r2-regressions"))),
+  );
 });

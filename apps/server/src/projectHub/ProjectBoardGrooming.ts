@@ -1,4 +1,5 @@
 import {
+  PROJECT_BOARD_GROOMING_MAX_ID_LENGTH,
   PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH,
   PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS,
   PROJECT_BOARD_TASK_MAX_PRIORITY,
@@ -265,16 +266,14 @@ export function evaluateCloseStaleParentCandidate(input: {
   }
 
   const referencedChildren: Array<ProjectBoardTask> = [];
-  if (parentCue) {
-    const candidateSeqs = extractReferencedTaskSeqs(`${task.title}\n${task.description}`, task.seq);
-    for (const seq of candidateSeqs) {
-      const candidate = taskBySeq.get(seq);
-      if (candidate === undefined) continue;
-      if (candidate.status !== "completed") {
-        return null;
-      }
-      referencedChildren.push(candidate);
+  const candidateSeqs = extractReferencedTaskSeqs(`${task.title}\n${task.description}`, task.seq);
+  for (const seq of candidateSeqs) {
+    const candidate = taskBySeq.get(seq);
+    if (candidate === undefined) continue;
+    if (candidate.status !== "completed") {
+      return null;
     }
+    referencedChildren.push(candidate);
   }
 
   let qualifiesByDeps = false;
@@ -300,7 +299,7 @@ export function evaluateCloseStaleParentCandidate(input: {
     }
   }
 
-  const qualifiesByRefs = referencedChildren.length > 0;
+  const qualifiesByRefs = parentCue && referencedChildren.length > 0;
   if (!qualifiesByDeps && !qualifiesByRefs) {
     return null;
   }
@@ -443,6 +442,49 @@ function addBoundedIndexEntry(index: Map<string, Array<string>>, key: string, la
   }
 }
 
+export function compareCanonicalGroomingLabelPreference(
+  a: string,
+  b: string,
+  counts: {
+    readonly aOpen: number;
+    readonly bOpen: number;
+    readonly aTotal: number;
+    readonly bTotal: number;
+  },
+): number {
+  if (counts.aOpen !== counts.bOpen) return counts.bOpen - counts.aOpen;
+  if (counts.aTotal !== counts.bTotal) return counts.bTotal - counts.aTotal;
+  const aLower = a === a.toLowerCase() ? 1 : 0;
+  const bLower = b === b.toLowerCase() ? 1 : 0;
+  if (aLower !== bLower) return bLower - aLower;
+  const aHyphen = a.includes("_") ? 0 : 1;
+  const bHyphen = b.includes("_") ? 0 : 1;
+  if (aHyphen !== bHyphen) return bHyphen - aHyphen;
+  return a.localeCompare(b);
+}
+
+function hashLabelMergePair(fromLabel: string, toLabel: string): string {
+  const input = `${fromLabel}\0${toLabel}`;
+  const mask64 = 0xffff_ffff_ffff_ffffn;
+  const prime = 0x0000_0100_0000_01b3n;
+  let h1 = 0xcbf2_9ce4_8422_2325n;
+  let h2 = 0x8422_2325_cbf2_9ce4n;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = BigInt(input.charCodeAt(i));
+    h1 = ((h1 ^ code) * prime) & mask64;
+    h2 = ((h2 ^ (code + BigInt(i) * 31n)) * prime) & mask64;
+  }
+  return `${h1.toString(16).padStart(16, "0")}${h2.toString(16).padStart(16, "0")}`;
+}
+
+function makeLabelMergeSuggestionId(fromLabel: string, toLabel: string): string {
+  const raw = `merge_duplicate_label:${fromLabel}=>${toLabel}`;
+  if (raw.length <= PROJECT_BOARD_GROOMING_MAX_ID_LENGTH) {
+    return raw;
+  }
+  return `merge_duplicate_label:h:${hashLabelMergePair(fromLabel, toLabel)}`;
+}
+
 function detectMergeDuplicateLabelSuggestions(
   tasks: ReadonlyArray<ProjectBoardTask>,
 ): ReadonlyArray<Extract<ProjectBoardGroomingSuggestion, { category: "merge_duplicate_label" }>> {
@@ -479,21 +521,13 @@ function detectMergeDuplicateLabelSuggestions(
     }
   }
 
-  const compareCanonicalPreference = (a: string, b: string): number => {
-    const aOpen = openLabelCounts.get(a) ?? 0;
-    const bOpen = openLabelCounts.get(b) ?? 0;
-    if (aOpen !== bOpen) return bOpen - aOpen;
-    const aTotal = totalLabelCounts.get(a) ?? 0;
-    const bTotal = totalLabelCounts.get(b) ?? 0;
-    if (aTotal !== bTotal) return bTotal - aTotal;
-    const aLower = a === a.toLowerCase() ? 1 : 0;
-    const bLower = b === b.toLowerCase() ? 1 : 0;
-    if (aLower !== bLower) return bLower - aLower;
-    const aHyphen = a.includes("_") ? 0 : 1;
-    const bHyphen = b.includes("_") ? 0 : 1;
-    if (aHyphen !== bHyphen) return bHyphen - aHyphen;
-    return a.localeCompare(b);
-  };
+  const compareCanonicalPreference = (a: string, b: string): number =>
+    compareCanonicalGroomingLabelPreference(a, b, {
+      aOpen: openLabelCounts.get(a) ?? 0,
+      bOpen: openLabelCounts.get(b) ?? 0,
+      aTotal: totalLabelCounts.get(a) ?? 0,
+      bTotal: totalLabelCounts.get(b) ?? 0,
+    });
 
   const mappings = new Map<
     string,
@@ -506,7 +540,7 @@ function detectMergeDuplicateLabelSuggestions(
   >();
   const canonicalTargets = new Set<string>();
 
-  // Pass 1: O(L) exact case/separator-normalized duplicate grouping.
+  // Pass 1: Strictly O(L) exact case/separator-normalized duplicate grouping (no per-group sorting).
   const byExactKey = new Map<string, Array<string>>();
   for (const label of openLabelCounts.keys()) {
     const key = normalizeExactDuplicateLabelKey(label);
@@ -520,11 +554,16 @@ function detectMergeDuplicateLabelSuggestions(
 
   for (const variants of byExactKey.values()) {
     if (variants.length < 2) continue;
-    const sorted = [...variants].sort(compareCanonicalPreference);
-    const canonical = sorted[0];
-    if (canonical === undefined) continue;
+    let canonical = variants[0]!;
+    for (let i = 1; i < variants.length; i += 1) {
+      const candidate = variants[i]!;
+      if (compareCanonicalPreference(candidate, canonical) < 0) {
+        canonical = candidate;
+      }
+    }
     const canonicalUsageCount = openLabelCounts.get(canonical) ?? 1;
-    for (const variant of sorted.slice(1)) {
+    for (const variant of variants) {
+      if (variant === canonical) continue;
       if ((mutableLabelTasks.get(variant)?.length ?? 0) === 0) continue;
       canonicalTargets.add(canonical);
       mappings.set(variant, {
@@ -536,11 +575,11 @@ function detectMergeDuplicateLabelSuggestions(
     }
   }
 
-  // Pass 2: Bounded O(L * k) indexed single-edit fuzzy typo scan (skipped beyond distinct-label cap).
-  const remainingLabels = Array.from(openLabelCounts.keys()).filter(
-    (label) => !mappings.has(label),
-  );
-  if (remainingLabels.length <= BOARD_GROOMING_MAX_FUZZY_DISTINCT_LABELS) {
+  // Pass 2: Bounded O(L * k) indexed single-edit fuzzy typo scan, capped on total distinct open labels.
+  if (openLabelCounts.size <= BOARD_GROOMING_MAX_FUZZY_DISTINCT_LABELS) {
+    const remainingLabels = Array.from(openLabelCounts.keys()).filter(
+      (label) => !mappings.has(label),
+    );
     const sortedCandidates = [...remainingLabels].sort(compareCanonicalPreference);
     const candidateRank = new Map<string, number>();
     const exactIndex = new Map<string, Array<string>>();
@@ -639,16 +678,55 @@ function detectMergeDuplicateLabelSuggestions(
     }
   }
 
+  // Retain at most BOARD_GROOMING_MAX_SUGGESTIONS smallest (toLabel, fromLabel) pairs in O(L * K)
+  // so Pass 1 stays linear in L even on boards with thousands of distinct exact-alias labels.
+  const compareMappingEntry = (
+    a: readonly [string, { readonly toLabel: string }],
+    b: readonly [string, { readonly toLabel: string }],
+  ): number => {
+    const byTarget = a[1].toLabel.localeCompare(b[1].toLabel);
+    if (byTarget !== 0) return byTarget;
+    return a[0].localeCompare(b[0]);
+  };
+  const topMappings: Array<
+    readonly [
+      string,
+      {
+        readonly toLabel: string;
+        readonly matchKind: ProjectBoardGroomingLabelMatchKind;
+        readonly canonicalUsageCount: number;
+        readonly reason: string;
+      },
+    ]
+  > = [];
+  for (const entry of mappings.entries()) {
+    if ((mutableLabelTasks.get(entry[0])?.length ?? 0) === 0) continue;
+    if (
+      topMappings.length === BOARD_GROOMING_MAX_SUGGESTIONS &&
+      compareMappingEntry(entry, topMappings[topMappings.length - 1]!) >= 0
+    ) {
+      continue;
+    }
+    let insertAt = topMappings.length;
+    while (insertAt > 0 && compareMappingEntry(entry, topMappings[insertAt - 1]!) < 0) {
+      insertAt -= 1;
+    }
+    topMappings.splice(insertAt, 0, entry);
+    if (topMappings.length > BOARD_GROOMING_MAX_SUGGESTIONS) {
+      topMappings.pop();
+    }
+  }
+
   const suggestions: Array<
     Extract<ProjectBoardGroomingSuggestion, { category: "merge_duplicate_label" }>
   > = [];
-  for (const [fromLabel, target] of mappings.entries()) {
+  for (const [fromLabel, target] of topMappings) {
     const affected = [...(mutableLabelTasks.get(fromLabel) ?? [])]
       .sort((a, b) => a.seq - b.seq)
       .slice(0, PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS);
     if (affected.length === 0) continue;
     suggestions.push({
-      id: `merge_duplicate_label:${fromLabel}=>${target.toLabel}`,
+      id: makeLabelMergeSuggestionId(fromLabel, target.toLabel),
       category: "merge_duplicate_label",
       fromLabel,
       toLabel: target.toLabel,
@@ -664,11 +742,7 @@ function detectMergeDuplicateLabelSuggestions(
     });
   }
 
-  return suggestions.sort((a, b) => {
-    const byTarget = a.toLabel.localeCompare(b.toLabel);
-    if (byTarget !== 0) return byTarget;
-    return a.fromLabel.localeCompare(b.fromLabel);
-  });
+  return suggestions;
 }
 
 function detectArchiveStaleWaitingSuggestions(

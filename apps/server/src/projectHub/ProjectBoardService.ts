@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import {
   classifyGroomingLabelMerge,
+  compareCanonicalGroomingLabelPreference,
   detectBoardGrooming,
   evaluateArchiveStaleWaitingCandidate,
   evaluateCloseStaleParentCandidate,
@@ -2682,15 +2683,27 @@ const make = Effect.gen(function* () {
 
               let fromOpenCount = 0;
               let toOpenCount = 0;
+              let fromTotalCount = 0;
+              let toTotalCount = 0;
               for (const task of currentTasks.values()) {
+                const hasFrom = task.labels.includes(fromLabel);
+                const hasTo = task.labels.includes(toLabel);
+                if (hasFrom) fromTotalCount += 1;
+                if (hasTo) toTotalCount += 1;
                 if (!OPEN_LABEL_USAGE_STATUSES.has(task.status)) continue;
-                if (task.labels.includes(fromLabel)) fromOpenCount += 1;
-                if (task.labels.includes(toLabel)) toOpenCount += 1;
+                if (hasFrom) fromOpenCount += 1;
+                if (hasTo) toOpenCount += 1;
               }
-              if (
-                toOpenCount === 0 ||
-                (matchKind === "fuzzy" && toOpenCount < Math.max(2, fromOpenCount * 2))
-              ) {
+              const canonicalDirectionValid =
+                matchKind === "exact"
+                  ? compareCanonicalGroomingLabelPreference(toLabel, fromLabel, {
+                      aOpen: toOpenCount,
+                      bOpen: fromOpenCount,
+                      aTotal: toTotalCount,
+                      bTotal: fromTotalCount,
+                    }) < 0
+                  : toOpenCount >= Math.max(2, fromOpenCount * 2);
+              if (toOpenCount === 0 || !canonicalDirectionValid) {
                 skipped.push({
                   suggestionId: action.suggestionId,
                   reason: `label "${toLabel}" is no longer eligible as a merge target`,
@@ -2789,12 +2802,22 @@ const make = Effect.gen(function* () {
                 });
                 continue;
               }
-              const eligible = evaluateReprioritizeStaleCandidate({
+              const closeEligible = evaluateCloseStaleParentCandidate({
                 task: current,
                 taskById: currentTasks,
+                taskBySeq: currentTasksBySeq,
                 nowMs,
                 stalenessUpdatedAt: initial.updatedAt,
               });
+              const eligible =
+                closeEligible !== null
+                  ? null
+                  : evaluateReprioritizeStaleCandidate({
+                      task: current,
+                      taskById: currentTasks,
+                      nowMs,
+                      stalenessUpdatedAt: initial.updatedAt,
+                    });
               if (eligible === null) {
                 skipped.push({
                   suggestionId: action.suggestionId,
@@ -2847,12 +2870,22 @@ const make = Effect.gen(function* () {
                 });
                 continue;
               }
-              const eligible = evaluateArchiveStaleWaitingCandidate({
+              const closeEligible = evaluateCloseStaleParentCandidate({
                 task: current,
                 taskById: currentTasks,
+                taskBySeq: currentTasksBySeq,
                 nowMs,
                 stalenessUpdatedAt: initial.updatedAt,
               });
+              const eligible =
+                closeEligible !== null
+                  ? null
+                  : evaluateArchiveStaleWaitingCandidate({
+                      task: current,
+                      taskById: currentTasks,
+                      nowMs,
+                      stalenessUpdatedAt: initial.updatedAt,
+                    });
               if (eligible === null) {
                 skipped.push({
                   suggestionId: action.suggestionId,

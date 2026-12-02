@@ -14590,8 +14590,6 @@
   "d1c4c7f643d77d77": "{skipped, plural, one {Hoppade över {skipped} rensning som ändrades samtidigt} other {Hoppade över {skipped} rensningar som ändrades samtidigt}}",
   "efd2046edcf8b2eb": "Tavelrensning misslyckades",
   "7f86a90d5f8ebc17": "({count, plural, one {{count} uppgift} other {{count} uppgifter}})",
-  "3ecf1fa560f2fc36": "Slå ihop etikett {from} till {to}",
-  "a855772a91d9c468": "Välj uppgift #{seq}",
   "bd6f6ad30343a414": "Tillämpar…",
   "c682efc9fc3bde8b": "Tillämpa valda ({count})",
   "4605bff835c35907": "Rensa tavlan",

@@ -6468,8 +6468,6 @@
   "efd2046edcf8b2eb": "Board grooming failed",
   "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} task} other {{count} tasks}})",
   "c3b7202f30462d85": "Close",
-  "3ecf1fa560f2fc36": "Merge label {from} to {to}",
-  "a855772a91d9c468": "Select task #{seq}",
   "bd6f6ad30343a414": "Applying…",
   "c682efc9fc3bde8b": "Apply selected ({count})",
   "4605bff835c35907": "Groom Board",

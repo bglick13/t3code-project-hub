@@ -14602,8 +14602,6 @@
   "d1c4c7f643d77d77": "{skipped, plural, one {Skipped {skipped} cleanup that changed concurrently} other {Skipped {skipped} cleanups that changed concurrently}}",
   "efd2046edcf8b2eb": "Board grooming failed",
   "7f86a90d5f8ebc17": "({count, plural, one {{count} task} other {{count} tasks}})",
-  "3ecf1fa560f2fc36": "Merge label {from} to {to}",
-  "a855772a91d9c468": "Select task #{seq}",
   "bd6f6ad30343a414": "Applying…",
   "c682efc9fc3bde8b": "Apply selected ({count})",
   "4605bff835c35907": "Groom Board",

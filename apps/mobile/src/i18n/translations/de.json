@@ -6464,8 +6464,6 @@
   "efd2046edcf8b2eb": "Board-Bereinigung fehlgeschlagen",
   "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} Aufgabe} other {{count} Aufgaben}})",
   "c3b7202f30462d85": "Schließen",
-  "3ecf1fa560f2fc36": "Label {from} mit {to} zusammenführen",
-  "a855772a91d9c468": "Aufgabe #{seq} auswählen",
   "bd6f6ad30343a414": "Wird angewendet…",
   "c682efc9fc3bde8b": "Ausgewählte anwenden ({count})",
   "4605bff835c35907": "Board bereinigen",

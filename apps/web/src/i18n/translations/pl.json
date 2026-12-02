@@ -14595,8 +14595,6 @@
   "d1c4c7f643d77d77": "{skipped, plural, one {Pominięto {skipped} porządkowanie zmienione równolegle} few {Pominięto {skipped} porządkowania zmienione równolegle} many {Pominięto {skipped} porządkowań zmienionych równolegle} other {Pominięto {skipped} porządkowań zmienionych równolegle}}",
   "efd2046edcf8b2eb": "Porządkowanie tablicy nie powiodło się",
   "7f86a90d5f8ebc17": "({count, plural, one {{count} zadanie} few {{count} zadania} many {{count} zadań} other {{count} zadań}})",
-  "3ecf1fa560f2fc36": "Scal etykietę {from} z {to}",
-  "a855772a91d9c468": "Wybierz zadanie #{seq}",
   "bd6f6ad30343a414": "Stosowanie…",
   "c682efc9fc3bde8b": "Zastosuj zaznaczone ({count})",
   "4605bff835c35907": "Uporządkuj tablicę",
