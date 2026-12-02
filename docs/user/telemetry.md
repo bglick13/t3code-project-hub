@@ -21,7 +21,7 @@ T3 Connect sends connection timings, request paths, environment/thread IDs, and 
 
 Tool for agents to report B3 Project Hub bugs or missing capabilities. Configure in **Settings → Labs → Agent feedback** (shown in builds with a configured telemetry destination; source builds without one keep feedback tools disabled):
 
-- **Automatic** (default in configured B3 Project Hub releases): Sends minimal automated reports (problem kind + tool/command name only—no text or conversation) when an agent hits a tool failure, and enables `t3 feedback` CLI reporting (up to 10/hour). Upgrading from an install without an explicit saved `agentFeedback` setting enables **Automatic** by default.
+- **Automatic** (default in configured B3 Project Hub releases): Sends minimal automated reports (problem kind, tool/command name, submission source, failure code, provider/model dimensions, and release metadata—no free text or conversation) when an agent hits a tool failure, and enables `t3 feedback` CLI reporting (up to 10/hour). Upgrading from an install without an explicit saved `agentFeedback` setting enables **Automatic** by default.
 - **When I ask**: Agents submit a report only when you ask, shown as an interactive approval card before anything leaves your machine.
 - **Off**: Feedback tools and `t3 feedback` are disabled. Switching to **When I ask** or **Off** in **Settings → Labs** saves your choice to `settings.json` and is respected across upgrades.
 
