@@ -3,6 +3,7 @@ import {
   ProjectId,
   type ProjectArtifactCommentThread,
 } from "@t3tools/contracts";
+import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -83,7 +84,7 @@ describe("projectHubArtifactComments (mobile)", () => {
     const markdown =
       "# Menu\n\nThe **Caf&eacute;** charges 4 &euro; for cr&egrave;me br&ucirc;l&eacute;e &#x1F36E;.";
     // Exactly what the web DOM records for this Markdown.
-    const rendered = "Menu\n\nThe Café charges 4 € for crème brûlée 🍮.";
+    const rendered = "Menu\nThe Café charges 4 € for crème brûlée 🍮.";
     const quote = "Café charges 4 € for crème brûlée 🍮";
     const start = rendered.indexOf(quote);
     const thread = makeThread({ id: "a-unicode", quote, startOffset: start });
@@ -148,5 +149,45 @@ describe("projectHubArtifactComments (mobile)", () => {
       "second",
       "detached",
     ]);
+  });
+
+  it("anchors literal pipes outside tables when a GFM table is in the same document, plus balanced-paren links and escaped syntax", () => {
+    const markdown = [
+      "| Key | Value |",
+      "| --- | --- |",
+      "| Escaped | `a \\| b` |",
+      "",
+      "Outside tables: Caf&eacute; | &euro; and [the spec](https://example.com/a_(b)) plus \\*literal\\*.",
+      "",
+      "- [x] Task with &#39;quotes&#x27;",
+      "",
+      "```ts",
+      "const pipe = 'x | y';",
+      "```",
+    ].join("\n");
+    const rendered = projectMarkdownToAnchorText(markdown);
+
+    for (const quote of [
+      "Escaped a | b",
+      "Caf\u00e9 | \u20ac and the spec plus *literal*.",
+      "Task with 'quotes'",
+      "const pipe = 'x | y';",
+    ]) {
+      const start = rendered.indexOf(quote);
+      expect(start).toBeGreaterThanOrEqual(0);
+      const selector = extractArtifactCommentAnchorSelector(rendered, start, start + quote.length)!;
+      const base = makeThread({ id: `parity-${start}`, quote, startOffset: start });
+      const resolved = resolveMobileArtifactCommentAnchor(markdown, 1, {
+        ...base.anchor,
+        ...selector,
+      });
+      expect(resolved).toMatchObject({
+        status: "anchored",
+        matchKind: "exact_offset",
+        startOffset: start,
+        endOffset: start + quote.length,
+        matchedText: quote,
+      });
+    }
   });
 });

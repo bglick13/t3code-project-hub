@@ -2,13 +2,17 @@ import {
   EnvironmentId,
   ProjectId,
   extractArtifactCommentAnchorSelector,
+  reanchorArtifactComment,
   type ProjectArtifactCommentThread,
+  type ResolvedArtifactCommentAnchor,
 } from "@t3tools/contracts";
+import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import "../../index.css";
+import { collectAnnotatableTextNodes, selectionRangeToAnchorSelector } from "./artifactCommentDom";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
 
 const ENV_ID = EnvironmentId.make("env-annotator");
@@ -201,4 +205,172 @@ it("re-measures highlight geometry on resize without re-anchoring the comments",
   // New threads still re-anchor.
   await screen.rerender(annotator(140, [...threads]));
   await expect.poll(() => onAnchorsResolved.mock.calls.length).toBeGreaterThan(anchoredCalls);
+});
+
+it("matches shared projectMarkdownToAnchorText identically in rendered Chromium DOM across edge-case Markdown", async () => {
+  await page.viewport(1280, 800);
+  const edgeMarkdown = [
+    "# R&amp;D Spec",
+    "",
+    "| Metric | Target |",
+    "| --- | --- |",
+    "| Pipe | `a \\| b` |",
+    "| Budget | &lt; $50k |",
+    "",
+    "Outside tables, **Caf&eacute; | &euro;** keeps literal pipes, &#39;quotes&#x27;, and [the spec](https://example.com/a_(b)).",
+    "",
+    "See ![broken diagram](https://invalid.example.test/missing.png) and ~~draft~~ *notes*.",
+    "",
+    "> [!NOTE]",
+    "> Alert body with `R&amp;D` inline code.",
+    "",
+    "- Parent item",
+    "  - Nested child",
+    "- [x] Completed task with &#x1F36E;",
+    "",
+    "Soft",
+    "break and hard  ",
+    "break.",
+    "",
+    "```ts",
+    "const label = 'R&amp;D';",
+    "const pipe = 'x | y';",
+    "```",
+  ].join("\n");
+
+  const sharedProjected = projectMarkdownToAnchorText(edgeMarkdown);
+  const quotes = [
+    ["pipe-comment", "Caf\u00e9 | \u20ac keeps literal pipes, 'quotes', and the spec."],
+    ["table-comment", "Pipe a | b"],
+    ["alert-comment", "Alert body with R&amp;D inline code."],
+    ["task-comment", "Completed task with \ud83c\udf6e"],
+    ["code-comment", "const pipe = 'x | y';"],
+  ] as const;
+
+  const threads: Array<ProjectArtifactCommentThread> = quotes.map(([id, quote]) => {
+    const start = sharedProjected.indexOf(quote);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const selector = extractArtifactCommentAnchorSelector(
+      sharedProjected,
+      start,
+      start + quote.length,
+    )!;
+    return {
+      anchor: {
+        id,
+        projectId: PROJECT_ID,
+        artifactId: "art-parity",
+        artifactVersion: 1,
+        rootPostId: `post-${id}`,
+        ...selector,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      rootPost: {
+        id: `post-${id}`,
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "user",
+        authorThreadId: null,
+        authorLabel: "You",
+        kind: "review",
+        body: "Parity check",
+        artifactIds: ["art-parity"],
+        mentions: [],
+        createdAt: now,
+      },
+      replies: [],
+    };
+  });
+
+  let latestResolved: ReadonlyMap<string, ResolvedArtifactCommentAnchor> = new Map();
+
+  await using screen = await render(
+    <ArtifactMarkdownAnnotator
+      artifactKey="art-parity:1"
+      artifactVersion={1}
+      markdown={edgeMarkdown}
+      cwd={undefined}
+      environmentId={ENV_ID}
+      threads={threads}
+      showResolved={false}
+      activeThreadId={null}
+      scrollTarget={null}
+      pendingDraftAnchor={null}
+      canComment
+      onStartComment={() => {}}
+      onSelectThread={() => {}}
+      onAnchorsResolved={(resolved) => {
+        latestResolved = resolved;
+      }}
+    />,
+  );
+
+  // Wait for Shiki syntax highlighting and comment overlays to settle.
+  await expect.poll(() => screen.container.querySelector(".chat-markdown-shiki")).not.toBeNull();
+  for (const [id] of quotes) {
+    await expect.poll(() => overlayFor(id)).not.toBeNull();
+  }
+
+  const contentEl = screen.container.querySelector<HTMLElement>(
+    '[data-artifact-key="art-parity:1"]',
+  )!;
+  expect(contentEl).not.toBeNull();
+
+  const { plainText, segments } = collectAnnotatableTextNodes(contentEl);
+  expect(plainText).toBe(sharedProjected);
+
+  for (const [id, quote] of quotes) {
+    const resolved = latestResolved.get(id);
+    const expectedStart = sharedProjected.indexOf(quote);
+    expect(resolved).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_offset",
+      startOffset: expectedStart,
+      endOffset: expectedStart + quote.length,
+      matchedText: quote,
+    });
+  }
+
+  // Selecting text in the rendered Chromium DOM produces an anchor that resolves via exact_offset on mobile's projection.
+  const taskSeg = segments.find((seg) => (seg.node.nodeValue ?? "").includes("Completed task"))!;
+  expect(taskSeg).toBeDefined();
+  const range = document.createRange();
+  range.setStart(taskSeg.node, taskSeg.nodeStart);
+  range.setEnd(taskSeg.node, taskSeg.nodeEnd);
+  const domSelector = selectionRangeToAnchorSelector(contentEl, range);
+  expect(domSelector).not.toBeNull();
+  expect(
+    reanchorArtifactComment(sharedProjected, domSelector!, { onRecordedVersion: true }),
+  ).toMatchObject({
+    status: "anchored",
+    matchKind: "exact_offset",
+    startOffset: domSelector!.startOffset,
+    endOffset: domSelector!.endOffset,
+    matchedText: "Completed task with \ud83c\udf6e",
+  });
+
+  // Selecting via element boundaries (e.g. triple-click across a paragraph) resolves identically.
+  const noteParagraph = Array.from(contentEl.querySelectorAll("p")).find((p) =>
+    (p.textContent ?? "").includes("Alert body"),
+  )!;
+  expect(noteParagraph).toBeDefined();
+  const elementRange = document.createRange();
+  elementRange.setStart(noteParagraph, 0);
+  elementRange.setEnd(noteParagraph, noteParagraph.childNodes.length);
+  const elementSelector = selectionRangeToAnchorSelector(contentEl, elementRange);
+  expect(elementSelector).not.toBeNull();
+  expect(elementSelector!.quote).toBe("Alert body with R&amp;D inline code.");
+  expect(
+    reanchorArtifactComment(sharedProjected, elementSelector!, { onRecordedVersion: true }),
+  ).toMatchObject({
+    status: "anchored",
+    matchKind: "exact_offset",
+    startOffset: elementSelector!.startOffset,
+    endOffset: elementSelector!.endOffset,
+    matchedText: "Alert body with R&amp;D inline code.",
+  });
 });

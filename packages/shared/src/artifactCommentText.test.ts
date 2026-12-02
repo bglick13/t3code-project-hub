@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { projectMarkdownToAnchorText } from "./artifactCommentText.ts";
+import {
+  projectHastToAnchorText,
+  projectMarkdownToAnchorText,
+  projectTreeToAnchorText,
+  type AnchorHastNode,
+  type AnchorTextTreeAdapter,
+} from "./artifactCommentText.ts";
 
 describe("projectMarkdownToAnchorText", () => {
   it("projects Markdown to rendered anchor text while decoding character references outside code", () => {
@@ -15,10 +21,14 @@ describe("projectMarkdownToAnchorText", () => {
       "```",
     ].join("\n");
     const projected = projectMarkdownToAnchorText(md);
-    expect(projected).toContain("R&D Roadmap");
-    expect(projected).toContain("Verify R&D budgets < $50k — it's draft ready.");
-    expect(projected).toContain("Keep inline code R&amp;D literal.");
-    expect(projected).toContain("const label = 'R&amp;D';");
+    expect(projected).toBe(
+      [
+        "R&D Roadmap",
+        "Verify R&D budgets < $50k — it's draft ready.",
+        "Keep inline code R&amp;D literal.",
+        "const label = 'R&amp;D';",
+      ].join("\n"),
+    );
   });
 
   it("decodes every named, decimal, and hex reference the renderer decodes", () => {
@@ -33,10 +43,175 @@ describe("projectMarkdownToAnchorText", () => {
     expect(projectMarkdownToAnchorText("\\&amp;")).toBe("&amp;");
   });
 
-  it("keeps literal pipes outside tables and balanced parentheses in link destinations", () => {
-    expect(projectMarkdownToAnchorText("Caf&eacute; | &euro;")).toBe("Café | €");
-    expect(
-      projectMarkdownToAnchorText("See [the spec](https://example.com/a_(b)) for details."),
-    ).toBe("See the spec for details.");
+  it("keeps literal pipes outside tables even when a GFM table appears in the same document", () => {
+    const md = [
+      "| Col A | Col B |",
+      "| --- | --- |",
+      "| `x \\| y` | **2** |",
+      "",
+      "Caf&eacute; | &euro;",
+      "",
+      "See [the spec](https://example.com/a_(b)) for details.",
+    ].join("\n");
+    expect(projectMarkdownToAnchorText(md)).toBe(
+      ["Col A Col B", "x | y 2", "Café | €", "See the spec for details."].join("\n"),
+    );
+  });
+
+  it("handles links, reference links, autolinks, images, escapes, and emphasis", () => {
+    const md = [
+      "Escaped \\*stars\\*, \\_under\\_, \\[raw\\], and \\\\slash.",
+      "",
+      "[ref link][r] and [missing][m] and <https://example.com/x>.",
+      "",
+      "Before ![alt text](https://example.com/img.png) after.",
+      "",
+      "**bold** *italic* ~~struck~~ and **已返回总部工作。**据美联社报道",
+      "",
+      "[r]: https://example.com/r",
+    ].join("\n");
+    expect(projectMarkdownToAnchorText(md)).toBe(
+      [
+        "Escaped *stars*, _under_, [raw], and \\slash.",
+        "ref link and [missing][m] and https://example.com/x.",
+        "Before  after.",
+        "bold italic struck and 已返回总部工作。据美联社报道",
+      ].join("\n"),
+    );
+  });
+
+  it("handles blockquotes, GitHub alerts, nested lists, headings, and breaks", () => {
+    const md = [
+      "## Heading ##",
+      "",
+      "> [!NOTE]",
+      "> Alert line",
+      "",
+      "> Outer quote",
+      ">",
+      "> Second paragraph",
+      "",
+      "- Parent",
+      "  - Child",
+      "- [ ] Open task",
+      "",
+      "Soft",
+      "break and hard  ",
+      "break\\",
+      "end<br>html",
+    ].join("\n");
+    expect(projectMarkdownToAnchorText(md)).toBe(
+      [
+        "Heading",
+        "Alert line",
+        "Outer quote",
+        "Second paragraph",
+        "Parent",
+        "Child",
+        "Open task",
+        "Soft\nbreak and hard\nbreak\nend\nhtml",
+      ].join("\n"),
+    );
+  });
+
+  it("preserves indented and fenced code blocks without leaking empty fences", () => {
+    const md = [
+      "Intro",
+      "",
+      "```",
+      "```",
+      "",
+      "```",
+      "",
+      "```",
+      "",
+      "    const a = 1;",
+      "    const b = 2;",
+      "",
+      "Outro",
+    ].join("\n");
+    expect(projectMarkdownToAnchorText(md)).toBe(
+      ["Intro", "const a = 1;\nconst b = 2;", "Outro"].join("\n"),
+    );
+  });
+
+  it("returns empty string for empty or non-text Markdown", () => {
+    expect(projectMarkdownToAnchorText("")).toBe("");
+    expect(projectMarkdownToAnchorText("   \n\n  ")).toBe("");
+    expect(projectMarkdownToAnchorText("---")).toBe("");
+    expect(projectMarkdownToAnchorText("<!-- comment only -->")).toBe("");
+    expect(projectMarkdownToAnchorText("![only](https://example.com/a.png)")).toBe("");
+  });
+});
+
+describe("projectTreeToAnchorText and projectHastToAnchorText", () => {
+  it("tracks exact UTF-16 slice offsets across trimmed nodes and synthetic separators", () => {
+    const tree: AnchorHastNode = {
+      type: "root",
+      children: [
+        {
+          type: "element",
+          tagName: "ul",
+          children: [
+            {
+              type: "element",
+              tagName: "li",
+              children: [
+                { type: "element", tagName: "input", properties: { type: "checkbox" } },
+                { type: "text", value: " done item\n" },
+                {
+                  type: "element",
+                  tagName: "ul",
+                  children: [
+                    {
+                      type: "element",
+                      tagName: "li",
+                      children: [{ type: "text", value: "nested" }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: "element",
+          tagName: "div",
+          properties: { dataThreadFindIgnore: "" },
+          children: [{ type: "text", value: "ignored chrome" }],
+        },
+      ],
+    };
+
+    const adapter: AnchorTextTreeAdapter<AnchorHastNode> = {
+      getText: (node) =>
+        node.type === "text" && typeof node.value === "string" ? node.value : null,
+      getTagName: (node) =>
+        node.type === "element" && typeof node.tagName === "string" ? node.tagName : null,
+      isIgnoredElement: (node) => node.properties?.dataThreadFindIgnore !== undefined,
+      getChildren: (node) => node.children ?? [],
+    };
+
+    const result = projectTreeToAnchorText(tree, adapter);
+    expect(result.plainText).toBe("done item\nnested");
+    expect(projectHastToAnchorText(tree)).toBe("done item\nnested");
+    expect(result.segments).toHaveLength(2);
+    for (const seg of result.segments) {
+      expect(result.plainText.slice(seg.start, seg.end)).toBe(
+        (seg.node.value ?? "").slice(seg.nodeStart, seg.nodeEnd),
+      );
+    }
+    expect(result.segments[0]).toMatchObject({
+      nodeStart: 1,
+      nodeEnd: 10,
+      start: 0,
+      end: 9,
+    });
+    expect(result.segments[1]).toMatchObject({
+      nodeStart: 0,
+      nodeEnd: 6,
+      start: 10,
+      end: 16,
+    });
   });
 });
