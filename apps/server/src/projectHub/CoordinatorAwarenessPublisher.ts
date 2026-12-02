@@ -81,6 +81,26 @@ function leadActions(
     : {};
 }
 
+function buildCoordinatorWorkingState(input: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly projectTitle: string;
+  readonly thread: AgentAwarenessThread;
+}): RelayAgentActivityState {
+  const { environmentId, projectId, projectTitle, thread } = input;
+  return {
+    environmentId,
+    threadId: thread.id,
+    projectTitle,
+    threadTitle: coordinatorRelayThreadTitle(projectTitle),
+    phase: "running",
+    headline: "Coordinator is working",
+    modelTitle: thread.modelSelection.model,
+    updatedAt: DateTime.formatIso(thread.updatedAt),
+    deepLink: `/project-hub/${encodeURIComponent(environmentId)}/${encodeURIComponent(projectId)}/overview`,
+  };
+}
+
 /**
  * The Coordinator's relay row, or null to show nothing while idle so no completion alerts. An
  * unread failure alert outranks unread attention and urgent items, which outrank the run state.
@@ -107,15 +127,10 @@ function resolveCoordinatorAwarenessState(input: {
               [null, ""];
   if (phase === null) return null;
   return {
-    environmentId,
-    threadId: thread.id,
-    projectTitle,
-    threadTitle: coordinatorRelayThreadTitle(projectTitle),
+    ...buildCoordinatorWorkingState({ environmentId, projectId, projectTitle, thread }),
     phase,
     headline,
-    modelTitle: thread.modelSelection.model,
     updatedAt: lead?.sentAt ?? DateTime.formatIso(thread.updatedAt),
-    deepLink: `/project-hub/${encodeURIComponent(environmentId)}/${encodeURIComponent(projectId)}/overview`,
     ...(phase === "waiting_for_input" ? leadActions(projectId, headline, lead) : {}),
   };
 }
@@ -137,7 +152,7 @@ const make = Effect.gen(function* () {
   const episodes = new Map<ThreadId, RelayAgentActivityState>();
   const wake = yield* Queue.dropping<void>(1);
 
-  /** Undefined hands the thread back; null shows nothing while keeping the claim. */
+  /** Undefined hands the thread back; null state shows nothing unless child workers are live. */
   const desiredState = Effect.fnUntraced(function* (
     environmentId: EnvironmentId,
     projectId: ProjectId,
@@ -147,13 +162,22 @@ const make = Effect.gen(function* () {
     if (thread === undefined || thread.archivedAt !== null) return undefined;
     const project = yield* projects.getById(projectId);
     if (Option.isNone(project)) return undefined;
-    return resolveCoordinatorAwarenessState({
-      environmentId,
-      projectId,
-      projectTitle: project.value.title,
-      thread,
-      lead: yield* outbox.unreadAttentionLead(projectId, COORDINATOR_FAILURE_ALERT),
-    });
+    const projectTitle = project.value.title;
+    return {
+      state: resolveCoordinatorAwarenessState({
+        environmentId,
+        projectId,
+        projectTitle,
+        thread,
+        lead: yield* outbox.unreadAttentionLead(projectId, COORDINATOR_FAILURE_ALERT),
+      }),
+      idleWithChildrenState: buildCoordinatorWorkingState({
+        environmentId,
+        projectId,
+        projectTitle,
+        thread,
+      }),
+    };
   });
 
   // Serialized by the single loop fiber in `start`; tests call it directly. The relay skips
@@ -169,7 +193,11 @@ const make = Effect.gen(function* () {
       let settled = true;
       const desired = new Map<
         ThreadId,
-        { readonly projectId: ProjectId; readonly state: RelayAgentActivityState | null }
+        {
+          readonly projectId: ProjectId;
+          readonly state: RelayAgentActivityState | null;
+          readonly idleWithChildrenState: RelayAgentActivityState;
+        }
       >();
       // A project whose read failed keeps its claim until a read succeeds.
       const unreadable = new Set<string>();
@@ -179,7 +207,7 @@ const make = Effect.gen(function* () {
         if (config.coordinatorThreadId === null) continue;
         const threadId = config.coordinatorThreadId;
         const read = yield* desiredState(environmentId, config.projectId, threadId).pipe(
-          Effect.map((state) => ({ state })),
+          Effect.map((resolved) => ({ resolved })),
           Effect.catchCause((cause) =>
             Effect.logWarning("coordinator awareness read failed", {
               projectId: config.projectId,
@@ -190,13 +218,19 @@ const make = Effect.gen(function* () {
         if (read === null) {
           settled = false;
           unreadable.add(config.projectId);
-        } else if (read.state !== undefined) {
+        } else if (read.resolved !== undefined) {
           const pinned = episodes.get(threadId);
           const state =
-            read.state !== null && pinned?.phase === read.state.phase ? pinned : read.state;
+            read.resolved.state !== null && pinned?.phase === read.resolved.state.phase
+              ? pinned
+              : read.resolved.state;
           if (state !== null && ALERTING_PHASES.has(state.phase)) episodes.set(threadId, state);
           else episodes.delete(threadId);
-          desired.set(threadId, { projectId: config.projectId, state });
+          desired.set(threadId, {
+            projectId: config.projectId,
+            state,
+            idleWithChildrenState: read.resolved.idleWithChildrenState,
+          });
         } else {
           episodes.delete(threadId);
         }
@@ -213,14 +247,14 @@ const make = Effect.gen(function* () {
         }
       }
       const claimed = new Set(claims.map((claim) => claim.thread_id));
-      for (const [threadId, { projectId, state }] of desired) {
+      for (const [threadId, { projectId, state, idleWithChildrenState }] of desired) {
         if (!claimed.has(threadId)) {
           yield* db.sql`
             INSERT OR IGNORE INTO hub_relay_claims (thread_id, project_id, claimed_at)
             VALUES (${threadId}, ${projectId}, ${yield* nowIso})
           `;
         }
-        yield* relay.publishState(threadId, state);
+        yield* relay.publishState(threadId, state, { idleWithChildrenState });
       }
       return settled;
     },

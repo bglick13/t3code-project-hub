@@ -229,6 +229,29 @@ describe("apnsDeliveryJobs", () => {
         expect(legacy.payload.aggregate?.activities[0]).not.toHaveProperty("children");
         const delivered = yield* verifySignedApnsDeliveryJob({ secret, job: legacy, nowMs: 0 });
         expect(delivered.aggregate?.activities[0]?.threadTitle).toBe("Coordinator · Project");
+
+        // Aggregates without children still carry childrenSignature from new producers so consumers
+        // can distinguish them from legacy producers that never serialized children.
+        const plainPayload = makeApnsDeliveryJobPayload({
+          kind: "live_activity_update",
+          userId: "user-1",
+          deviceId: "device-1",
+          token: "token-1",
+          aggregate: {
+            ...childrenPayload.aggregate!,
+            activities: childrenPayload.aggregate!.activities.map(
+              ({ children: _ignored, ...row }) => row,
+            ),
+          },
+          createdAt: "2026-05-25T00:00:00.000Z",
+          expiresAt: "2026-05-25T00:05:00.000Z",
+          jobId: "job-plain-aggregate",
+        });
+        const plainSigned = yield* signApnsDeliveryJob({ secret, payload: plainPayload });
+        expect(plainSigned.childrenSignature).toBeDefined();
+        expect(yield* verifySignedApnsDeliveryJob({ secret, job: plainSigned, nowMs: 0 })).toEqual(
+          plainPayload,
+        );
       }).pipe(Effect.provide(NodeCryptoLayer.layerMac)),
     );
 

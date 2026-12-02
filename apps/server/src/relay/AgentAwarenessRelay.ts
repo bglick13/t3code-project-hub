@@ -12,6 +12,7 @@ import {
 import {
   MAX_RELAY_CHILD_TITLE_LENGTH,
   MAX_RELAY_CHILD_TITLES,
+  MAX_RELAY_CHILD_WAITING_IDS,
   RelayApi,
   sanitizeRelayChildrenSummary,
   truncateRelayText,
@@ -68,12 +69,14 @@ export class AgentAwarenessRelay extends Context.Service<
     readonly publishThread: (threadId: ThreadId) => Effect.Effect<void>;
     /**
      * Claims a thread's row for another service: its state replaces the thread's projection, and
-     * null shows nothing while keeping the claim. Published by the projection's worker, so the
-     * claim lands after any in-flight publish and is replayed after a relink.
+     * null shows nothing while keeping the claim unless tracked child workers remain live.
+     * Published by the projection's worker, so the claim lands after any in-flight publish and is
+     * replayed after a relink.
      */
     readonly publishState: (
       threadId: ThreadId,
       state: RelayAgentActivityState | null,
+      options?: { readonly idleWithChildrenState?: RelayAgentActivityState },
     ) => Effect.Effect<void>;
     /** Hands a claimed row back to the projection. True once the relay's row was replaced or cleared. */
     readonly releaseState: (threadId: ThreadId) => Effect.Effect<boolean>;
@@ -338,11 +341,39 @@ function describeThreadShellForAwareness(
 interface TrackedSubagent {
   readonly topLevelThreadId: ThreadId;
   readonly requestId: RuntimeRequestId | undefined;
+  readonly title: string;
+  readonly createdAtMs: number;
+  readonly startOrder: number;
+  readonly updatedAt: DateTime.Utc;
+  readonly waitsForInput: boolean;
+  readonly stale: boolean;
 }
 
 interface SubagentAlert {
   readonly requestId: RuntimeRequestId;
   readonly updatedAt: string;
+}
+
+function maxIsoTimestamp(baseIso: string, childUpdatedAt: DateTime.Utc | null): string {
+  if (childUpdatedAt === null) return baseIso;
+  const baseDate = DateTime.make(baseIso);
+  if (Option.isNone(baseDate)) return DateTime.formatIso(childUpdatedAt);
+  return DateTime.formatIso(DateTime.max(baseDate.value, childUpdatedAt));
+}
+
+function workingTemplateFromOwnedState(state: RelayAgentActivityState): RelayAgentActivityState {
+  const {
+    actions: _actions,
+    actionTarget: _actionTarget,
+    detail: _detail,
+    children: _children,
+    ...rest
+  } = state;
+  return {
+    ...rest,
+    phase: "running",
+    headline: state.phase === "running" ? state.headline : "Coordinator is working",
+  };
 }
 
 const waitingApprovalId = (thread: AgentAwarenessThread | null) =>
@@ -489,8 +520,11 @@ export const make = Effect.gen(function* () {
   // its first alert time through parent renames, relinks and the parent's own requests.
   const childAlertByThread = new Map<ThreadId, SubagentAlert>();
   const trackedSubagents = new Map<ThreadId, TrackedSubagent>();
+  let nextSubagentOrder = 0;
   // Rows another service claimed through publishState; their own projection stays silent.
   const ownedStates = new Map<ThreadId, RelayAgentActivityState | null>();
+  // Fallback working row for an owned thread (e.g. a Coordinator whose own turn ended) while workers run.
+  const ownedFallbacks = new Map<ThreadId, RelayAgentActivityState>();
   // Handed-back rows whose replacement has not reached the relay yet.
   const releasedThreads = new Set<ThreadId>();
   // Hand-backs the relay took, so a repeated release cannot clear the projection's newer row.
@@ -556,6 +590,9 @@ export const make = Effect.gen(function* () {
     cachedRelayClient = undefined;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
+    for (const [childId, entry] of trackedSubagents) {
+      trackedSubagents.set(childId, { ...entry, stale: true });
+    }
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
 
@@ -647,9 +684,10 @@ export const make = Effect.gen(function* () {
     // Ownership is resolved here, in the one worker, so a claim always lands after in-flight work.
     if (ownedStates.has(threadId)) {
       const owned = ownedStates.get(threadId) ?? null;
+      const ownedTemplate = ownedFallbacks.get(threadId) ?? null;
       const subagentAwareness =
         threadShell === null || threadShell.archivedAt !== null
-          ? { pendingRequest: null, children: undefined }
+          ? { pendingRequest: null, children: undefined, latestUpdatedAt: null }
           : yield* currentSubagentAwarenessFor(threadId);
       // A child waiting on the user still raises its owned parent, as it raises a projected one.
       const pendingChild =
@@ -672,17 +710,71 @@ export const make = Effect.gen(function* () {
         owned !== null && owned.phase !== "completed" && owned.phase !== "failed"
           ? sanitizeRelayChildrenSummary(subagentAwareness.children ?? owned.children)
           : undefined;
-      const baseOwned =
+      let baseOwned: RelayAgentActivityState | null =
         owned === null
           ? null
           : ownedChildren === undefined
             ? owned
             : { ...owned, children: ownedChildren };
-      const [state, identity] =
+      // Keep an idle owned row (such as a Coordinator between turns) active while workers run.
+      if (baseOwned === null && subagentAwareness.children !== undefined) {
+        const sanitizedChildren = sanitizeRelayChildrenSummary(subagentAwareness.children);
+        if (sanitizedChildren !== undefined) {
+          if (ownedTemplate !== null) {
+            baseOwned = sanitizeRelayAgentActivityState({
+              ...ownedTemplate,
+              updatedAt: maxIsoTimestamp(
+                ownedTemplate.updatedAt,
+                subagentAwareness.latestUpdatedAt,
+              ),
+              children: sanitizedChildren,
+            });
+          } else if (threadShell !== null) {
+            const project = yield* projects.getById(threadShell.projectId);
+            if (Option.isSome(project)) {
+              baseOwned = sanitizeRelayAgentActivityState({
+                environmentId,
+                threadId,
+                projectTitle: project.value.title,
+                threadTitle: threadShell.title,
+                phase: "running",
+                headline: "Agent is working",
+                modelTitle: threadShell.modelSelection.model,
+                updatedAt: maxIsoTimestamp(
+                  DateTime.formatIso(threadShell.updatedAt),
+                  subagentAwareness.latestUpdatedAt,
+                ),
+                deepLink: `/threads/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`,
+                children: sanitizedChildren,
+              });
+            }
+          }
+        }
+      }
+      const ownedChildWaitState =
         childWait?.state != null && childWait.subagentWait !== null
+          ? ownedTemplate === null
+            ? childWait.state
+            : {
+                ...childWait.state,
+                threadTitle: ownedTemplate.threadTitle,
+                deepLink: ownedTemplate.deepLink,
+              }
+          : null;
+      const childRequestId =
+        ownedChildWaitState !== null ? childWait?.subagentWait?.requestId : undefined;
+      const childAlert = childAlertByThread.get(threadId);
+      const stabilizedChildWait =
+        ownedChildWaitState !== null &&
+        childRequestId !== undefined &&
+        childAlert?.requestId === childRequestId
+          ? { ...ownedChildWaitState, updatedAt: childAlert.updatedAt }
+          : ownedChildWaitState;
+      const [state, identity] =
+        stabilizedChildWait !== null && childWait?.subagentWait != null
           ? [
-              childWait.state,
-              agentAwarenessPublishIdentity(childWait.state, childWait.subagentWait),
+              stabilizedChildWait,
+              agentAwarenessPublishIdentity(stabilizedChildWait, childWait.subagentWait),
             ]
           : [baseOwned, agentAwarenessPublishIdentity(baseOwned)];
       if ((yield* Ref.get(publishedStateByThreadRef)).get(threadId) === identity) return;
@@ -691,6 +783,9 @@ export const make = Effect.gen(function* () {
         state,
         reason: "owner",
       }).pipe(withRelayClientTracing);
+      if (state !== null && childRequestId !== undefined) {
+        childAlertByThread.set(threadId, { requestId: childRequestId, updatedAt: state.updatedAt });
+      }
       publishConfirmDeadlines.delete(threadId);
       heldCompletions.delete(threadId);
       yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
@@ -898,7 +993,6 @@ export const make = Effect.gen(function* () {
     const requestId = waitingApprovalId(threadShell);
     const live = isActiveSubagent(threadShell) || requestId !== undefined;
     const previous = trackedSubagents.get(threadId);
-    // An unchanged child still republishes its parent: a relink catch-up reaches it only here.
     if (threadShell === null || !live) {
       if (previous === undefined) return;
       trackedSubagents.delete(threadId);
@@ -908,57 +1002,101 @@ export const make = Effect.gen(function* () {
     const topLevelThreadId =
       previous?.topLevelThreadId ?? (yield* findTopLevelThreadId(threadShell));
     if (topLevelThreadId === null) return;
-    trackedSubagents.set(threadId, { topLevelThreadId, requestId });
-    yield* enqueueTopLevelPublish(topLevelThreadId);
+    const waitsForInput = threadShell.pendingRuntimeRequest?.kind === "user_input";
+    const nextEntry: TrackedSubagent = {
+      topLevelThreadId,
+      requestId,
+      title: threadShell.title,
+      createdAtMs: DateTime.toEpochMillis(threadShell.createdAt),
+      startOrder: previous?.startOrder ?? ++nextSubagentOrder,
+      updatedAt: threadShell.updatedAt,
+      waitsForInput,
+      stale: false,
+    };
+    trackedSubagents.set(threadId, nextEntry);
+    const meaningfulChange =
+      previous === undefined ||
+      previous.stale ||
+      previous.topLevelThreadId !== topLevelThreadId ||
+      previous.requestId !== requestId ||
+      previous.waitsForInput !== waitsForInput ||
+      previous.title !== threadShell.title;
+    if (
+      meaningfulChange ||
+      !hasLivePublishedState(yield* Ref.get(publishedStateByThreadRef), topLevelThreadId)
+    ) {
+      yield* enqueueTopLevelPublish(topLevelThreadId);
+    }
   });
 
-  // The map can miss a child's update while publishing is off or the relay is
-  // unlinked, so each tracked child is re-read before its parent is published.
+  // Cached per-child entries avoid re-reading every sibling on normal events; only entries marked
+  // stale after a relink or disable/re-enable fall back to a fresh read.
   const currentSubagentAwarenessFor = Effect.fnUntraced(function* (topLevelThreadId: ThreadId) {
     let pendingRequest: SubagentRequestAwareness | null = null;
+    let latestUpdatedAt: DateTime.Utc | null = null;
+    const waitingRequestIds: Array<RuntimeRequestId> = [];
     const liveChildren: Array<{
       readonly id: ThreadId;
       readonly title: string;
-      readonly updatedAtMs: number;
+      readonly createdAtMs: number;
+      readonly startOrder: number;
       readonly waiting: boolean;
     }> = [];
-    for (const [childId, entry] of trackedSubagents) {
-      if (entry.topLevelThreadId !== topLevelThreadId) continue;
-      const child = yield* readAwarenessThread(childId);
-      const requestId = waitingApprovalId(child);
-      const live = isActiveSubagent(child) || requestId !== undefined;
-      if (child === null || !live) {
-        trackedSubagents.delete(childId);
-        continue;
-      }
-      if (requestId !== entry.requestId) {
-        trackedSubagents.set(childId, { ...entry, requestId });
-      }
-      // The newest wait is the one to announce.
-      if (
-        requestId !== undefined &&
-        (pendingRequest === null ||
-          DateTime.isGreaterThan(child.updatedAt, pendingRequest.updatedAt))
-      ) {
-        pendingRequest = {
+    for (const [childId, cachedEntry] of trackedSubagents) {
+      if (cachedEntry.topLevelThreadId !== topLevelThreadId) continue;
+      let entry = cachedEntry;
+      if (entry.stale) {
+        const child = yield* readAwarenessThread(childId);
+        const requestId = waitingApprovalId(child);
+        const live = isActiveSubagent(child) || requestId !== undefined;
+        if (child === null || !live) {
+          trackedSubagents.delete(childId);
+          continue;
+        }
+        entry = {
+          topLevelThreadId,
           requestId,
+          title: child.title,
+          createdAtMs: DateTime.toEpochMillis(child.createdAt),
+          startOrder: cachedEntry.startOrder,
           updatedAt: child.updatedAt,
           waitsForInput: child.pendingRuntimeRequest?.kind === "user_input",
+          stale: false,
         };
+        trackedSubagents.set(childId, entry);
+      }
+      if (latestUpdatedAt === null || DateTime.isGreaterThan(entry.updatedAt, latestUpdatedAt)) {
+        latestUpdatedAt = entry.updatedAt;
+      }
+      // The newest wait is the one to announce.
+      if (entry.requestId !== undefined) {
+        waitingRequestIds.push(entry.requestId);
+        if (
+          pendingRequest === null ||
+          DateTime.isGreaterThan(entry.updatedAt, pendingRequest.updatedAt)
+        ) {
+          pendingRequest = {
+            requestId: entry.requestId,
+            updatedAt: entry.updatedAt,
+            waitsForInput: entry.waitsForInput,
+          };
+        }
       }
       liveChildren.push({
-        id: child.id,
-        title: child.title,
-        updatedAtMs: DateTime.toEpochMillis(child.updatedAt),
-        waiting: requestId !== undefined,
+        id: childId,
+        title: entry.title,
+        createdAtMs: entry.createdAtMs,
+        startOrder: entry.startOrder,
+        waiting: entry.requestId !== undefined,
       });
     }
     if (liveChildren.length === 0) {
-      return { pendingRequest, children: undefined };
+      return { pendingRequest, children: undefined, latestUpdatedAt: null };
     }
     liveChildren.sort((a, b) => {
       if (a.waiting !== b.waiting) return a.waiting ? -1 : 1;
-      if (b.updatedAtMs !== a.updatedAtMs) return b.updatedAtMs - a.updatedAtMs;
+      if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
+      if (a.startOrder !== b.startOrder) return a.startOrder - b.startOrder;
       return a.id.localeCompare(b.id);
     });
     const titles = liveChildren
@@ -966,13 +1104,17 @@ export const make = Effect.gen(function* () {
         truncateRelayText(child.title.replace(/\s+/g, " "), MAX_RELAY_CHILD_TITLE_LENGTH),
       )
       .filter((title) => title.length > 0)
-      .slice(0, MAX_RELAY_CHILD_TITLES);
+      .slice(0, Math.min(MAX_RELAY_CHILD_TITLES, liveChildren.length));
+    const uniqueWaitingIds = [...new Set(waitingRequestIds)]
+      .sort()
+      .slice(0, MAX_RELAY_CHILD_WAITING_IDS);
     const children: RelayAgentActivityChildrenSummary = {
       activeCount: liveChildren.length,
       titles,
       waitingCount: liveChildren.filter((child) => child.waiting).length,
+      ...(uniqueWaitingIds.length > 0 ? { waitingRequestIds: uniqueWaitingIds } : {}),
     };
-    return { pendingRequest, children };
+    return { pendingRequest, children, latestUpdatedAt };
   });
 
   const processThreadPublish = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -1195,8 +1337,13 @@ export const make = Effect.gen(function* () {
 
   const publishState: AgentAwarenessRelay["Service"]["publishState"] = Effect.fn(
     "AgentAwarenessRelay.publishState",
-  )(function* (threadId, state) {
+  )(function* (threadId, state, options) {
     ownedStates.set(threadId, state);
+    if (options?.idleWithChildrenState !== undefined) {
+      ownedFallbacks.set(threadId, options.idleWithChildrenState);
+    } else if (state !== null) {
+      ownedFallbacks.set(threadId, workingTemplateFromOwnedState(state));
+    }
     releasedThreads.delete(threadId);
     acknowledgedReleases.delete(threadId);
     yield* enqueueThreadPublish(threadId);
@@ -1207,6 +1354,7 @@ export const make = Effect.gen(function* () {
   )(function* (threadId) {
     if (acknowledgedReleases.has(threadId)) return true;
     ownedStates.delete(threadId);
+    ownedFallbacks.delete(threadId);
     releasedThreads.add(threadId);
     yield* enqueueThreadPublish(threadId);
     yield* worker.drain;

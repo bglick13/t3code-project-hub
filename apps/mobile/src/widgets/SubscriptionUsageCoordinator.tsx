@@ -7,6 +7,7 @@ import { Platform } from "react-native";
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { environmentCatalog } from "../connection/catalog";
 import { environmentPresentations } from "../state/presentation";
+import { syncAgentLiveActivityLocale } from "../features/agent-awareness/agentLiveActivity";
 import { republishAgentActivityWidget } from "./publishAgentActivityWidget";
 import { publishSubscriptionUsage } from "./publishSubscriptionUsage";
 import { buildSubscriptionUsageSnapshot } from "./subscriptionUsageSnapshot";
@@ -72,6 +73,7 @@ export function SubscriptionUsageCoordinator() {
     androidAppearance,
   ]);
   const republishActivity = useEffectEvent(() => {
+    syncAgentLiveActivityLocale(resolve, locale);
     republishAgentActivityWidget(resolve).catch((error: unknown) => {
       console.warn("Could not update agent activity widget", error);
     });

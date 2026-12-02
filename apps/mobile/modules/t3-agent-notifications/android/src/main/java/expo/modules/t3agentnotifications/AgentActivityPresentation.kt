@@ -9,11 +9,18 @@ import android.text.style.StyleSpan
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
+internal data class ActivityChildren(
+  val activeCount: Int,
+  val waitingCount: Int,
+  val titles: List<String>
+)
+
 internal data class ActivityRow(
   val status: String,
   val title: String,
   val project: String,
-  val children: String = ""
+  val children: ActivityChildren? = null,
+  val legacyChildren: String = ""
 )
 
 internal enum class ActivityPhase(
@@ -75,11 +82,27 @@ internal fun activityRows(data: Map<String, String>) = (0..4).mapNotNull {
   if (parts.size != 3 || parts[1].isBlank()) {
     null
   } else {
+    val activeChildren =
+      data["activity_children_active_$it"]?.toIntOrNull()?.takeIf { count -> count >= 1 }
+    val children = if (activeChildren != null) {
+      val waitingChildren =
+        (data["activity_children_waiting_$it"]?.toIntOrNull() ?: 0).coerceIn(0, activeChildren)
+      val titles = data["activity_children_titles_$it"]
+        ?.split('\t')
+        ?.map { title -> title.trim().take(48) }
+        ?.filter { title -> title.isNotEmpty() }
+        ?.take(minOf(3, activeChildren))
+        .orEmpty()
+      ActivityChildren(activeChildren, waitingChildren, titles)
+    } else {
+      null
+    }
     ActivityRow(
       parts[0].take(40),
       parts[1].take(120),
       parts[2].take(120),
-      data["activity_children_$it"]?.trim()?.take(180).orEmpty()
+      children,
+      if (children == null) data["activity_children_$it"]?.trim()?.take(180).orEmpty() else ""
     )
   }
 }
@@ -163,28 +186,68 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
     hero == null -> legacyBody
     rows.size == 1 -> {
       val line = statusLine(context, hero.copy(title = hero.project), "")
-      if (hero.children.isBlank()) {
+      val summary = formatChildrenSummary(context, hero)
+      if (summary.isBlank()) {
         line
       } else {
         SpannableStringBuilder(line)
           .append("\n")
-          .append(childrenLine(context, hero.children))
+          .append(childrenLine(context, summary, hero.children?.waitingCount ?: 0))
       }
     }
     else -> SpannableStringBuilder().apply {
       rows.forEachIndexed { index, row ->
         if (index > 0) append("\n")
         append(statusLine(context, row, row.project.takeUnless { singleProject }.orEmpty()))
-        if (row.children.isNotBlank()) {
+        val summary = formatChildrenSummary(context, row)
+        if (summary.isNotBlank()) {
           append("\n")
-          append(childrenLine(context, row.children))
+          append(childrenLine(context, summary, row.children?.waitingCount ?: 0))
         }
       }
     }
   }
 
-  private fun childrenLine(context: Context, summary: String): CharSequence =
-    tinted(summary, ContextCompat.getColor(context, R.color.agent_activity_waiting))
+  private fun formatChildrenSummary(context: Context, row: ActivityRow): String {
+    if (ActivityPhase.forStatus(row.status)?.finished == true) return ""
+    val children = row.children ?: return row.legacyChildren
+    val resources = context.resources
+    val prefix = when {
+      children.waitingCount <= 0 ->
+        resources.getQuantityString(
+          R.plurals.agent_activity_children_working,
+          children.activeCount,
+          children.activeCount
+        )
+      children.waitingCount >= children.activeCount ->
+        resources.getQuantityString(
+          R.plurals.agent_activity_children_waiting,
+          children.activeCount,
+          children.activeCount
+        )
+      else -> {
+        val activePart = resources.getQuantityString(
+          R.plurals.agent_activity_children_active_part,
+          children.activeCount,
+          children.activeCount
+        )
+        val waitingPart = resources.getQuantityString(
+          R.plurals.agent_activity_children_waiting_part,
+          children.waitingCount,
+          children.waitingCount
+        )
+        "$activePart · $waitingPart"
+      }
+    }
+    if (children.titles.isEmpty()) return prefix
+    val suffix = if (children.activeCount > children.titles.size) "…" else ""
+    return "$prefix · ${children.titles.joinToString(", ")}$suffix"
+  }
+
+  private fun childrenLine(context: Context, summary: String, waitingCount: Int): CharSequence {
+    val color = if (waitingCount > 0) R.color.agent_activity_input else R.color.agent_activity_waiting
+    return tinted(summary, ContextCompat.getColor(context, color))
+  }
 
   private fun statusLine(context: Context, row: ActivityRow, trailing: String): CharSequence =
     SpannableStringBuilder().apply {

@@ -158,7 +158,7 @@ describe("agent activity children summary", () => {
     expect(decodeLegacyState(withChildren)).toEqual(request.state);
   });
 
-  it("rejects out-of-bounds child counts, title counts, and title lengths", () => {
+  it("rejects out-of-bounds child counts, title counts, waiting request ids, and title lengths", () => {
     expect(
       decodeStateExit({
         ...plain,
@@ -174,7 +174,41 @@ describe("agent activity children summary", () => {
     expect(
       decodeStateExit({
         ...plain,
+        children: { activeCount: 1, titles: ["one", "two"], waitingCount: 0 },
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeStateExit({
+        ...plain,
+        children: { activeCount: 2, titles: ["one", "two", "three"], waitingCount: 0 },
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeStateExit({
+        ...plain,
         children: { activeCount: 4, titles: ["a", "b", "c", "d"], waitingCount: 0 },
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeStateExit({
+        ...plain,
+        children: {
+          activeCount: 1,
+          titles: ["one"],
+          waitingCount: 0,
+          waitingRequestIds: ["req-1"],
+        },
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeStateExit({
+        ...plain,
+        children: {
+          activeCount: 2,
+          titles: ["one", "two"],
+          waitingCount: 1,
+          waitingRequestIds: ["req-1", "req-2"],
+        },
       })._tag,
     ).toBe("Failure");
     expect(
@@ -195,11 +229,25 @@ describe("agent activity children summary", () => {
         activeCount: 4,
         titles: ["  #72\n(desktop self-update)  ", "x".repeat(80), "third", "fourth"],
         waitingCount: 9,
+        waitingRequestIds: [" req-b ", "req-a", "req-a", ""],
       }),
     ).toEqual({
       activeCount: 4,
       titles: ["#72 (desktop self-update)", `${"x".repeat(45)}...`, "third"],
       waitingCount: 4,
+      waitingRequestIds: ["req-a", "req-b"],
+    });
+    expect(
+      sanitizeRelayChildrenSummary({
+        activeCount: 1,
+        titles: ["first", "second", "third"],
+        waitingCount: 0,
+        waitingRequestIds: ["stale-req"],
+      }),
+    ).toEqual({
+      activeCount: 1,
+      titles: ["first"],
+      waitingCount: 0,
     });
     expect(
       formatRelayChildrenSummary({

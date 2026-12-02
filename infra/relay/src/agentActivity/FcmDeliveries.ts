@@ -58,6 +58,21 @@ export class FcmDeliveryError extends Schema.TaggedError<FcmDeliveryError>()("Fc
   }
 }
 
+function alertIdentityKey(row: {
+  readonly environmentId: string;
+  readonly threadId: string;
+  readonly phase: string;
+  readonly updatedAt: string;
+  readonly children?:
+    | { readonly waitingRequestIds?: ReadonlyArray<string> | undefined }
+    | undefined;
+}) {
+  const waitingIds = row.children?.waitingRequestIds;
+  return waitingIds && waitingIds.length > 0
+    ? [row.environmentId, row.threadId, row.phase, row.updatedAt, waitingIds]
+    : [row.environmentId, row.threadId, row.phase, row.updatedAt];
+}
+
 export function androidAlertForState(
   state: RelayAgentActivityState,
   preferences: RelayAgentAwarenessPreferences,
@@ -66,7 +81,7 @@ export function androidAlertForState(
   if (!shouldAlertForActivity({ ...state, preferences, nowMs })) return null;
   const notification = notificationForActivity({ ...state, status: statusForPhase(state.phase) });
   return {
-    alert_id: JSON.stringify([state.environmentId, state.threadId, state.phase, state.updatedAt]),
+    alert_id: JSON.stringify(alertIdentityKey(state)),
     alert_group: JSON.stringify([state.environmentId, state.threadId]),
     alert_title: notification.title,
     alert_body: notification.body,
@@ -92,7 +107,7 @@ export function androidAlertForAggregate(input: {
   if (activities.length === 1) {
     const notification = notificationForActivity(first);
     return {
-      alert_id: JSON.stringify([first.environmentId, first.threadId, first.phase, first.updatedAt]),
+      alert_id: JSON.stringify(alertIdentityKey(first)),
       alert_group: JSON.stringify([first.environmentId, first.threadId]),
       alert_title: notification.title,
       alert_body: notification.body,
@@ -103,7 +118,7 @@ export function androidAlertForAggregate(input: {
     // Stable group IDs let the native handler deduplicate across jobs, retries, and row orders.
     alert_id: JSON.stringify(
       activities
-        .map((row) => [row.environmentId, row.threadId, row.phase, row.updatedAt])
+        .map((row) => alertIdentityKey(row))
         .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
     ),
     alert_title: alert.title,

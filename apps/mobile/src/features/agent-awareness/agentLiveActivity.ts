@@ -1,5 +1,8 @@
 import type { LiveActivity } from "expo-widgets";
+import type { MessageResolver } from "../../i18n/messages";
 import type { AgentActivityProps } from "../../widgets/AgentActivity";
+
+export function syncAgentLiveActivityLocale(_resolve: MessageResolver, _locale?: string): void {}
 
 export function dismissEndedAgentLiveActivities(): void {}
 

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <plurals name="agent_activity_children_working">
+    <item quantity="one">%d агент работает</item>
+    <item quantity="few">%d агента работают</item>
+    <item quantity="many">%d агентов работают</item>
+    <item quantity="other">%d агента работает</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting">
+    <item quantity="one">%d агент ожидает</item>
+    <item quantity="few">%d агента ожидают</item>
+    <item quantity="many">%d агентов ожидают</item>
+    <item quantity="other">%d агента ожидает</item>
+  </plurals>
+  <plurals name="agent_activity_children_active_part">
+    <item quantity="one">%d агент</item>
+    <item quantity="few">%d агента</item>
+    <item quantity="many">%d агентов</item>
+    <item quantity="other">%d агента</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting_part">
+    <item quantity="one">%d ожидает</item>
+    <item quantity="few">%d ожидают</item>
+    <item quantity="many">%d ожидают</item>
+    <item quantity="other">%d ожидает</item>
+  </plurals>
+</resources>

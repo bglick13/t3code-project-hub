@@ -400,4 +400,94 @@ describe("AgentActivity", () => {
     );
     expect(JSON.stringify(smallWidget)).toContain("Working · 3 agents working");
   });
+
+  it("renders localized children summaries on APNs remote updates without props.text using baked layout defaults", () => {
+    const liveEnv = {
+      colorScheme: "dark",
+      isLuminanceReduced: false,
+      isLiquidGlassAvailable: false,
+      isStale: false,
+      widgetRenderingMode: "fullColor",
+    };
+    const germanDefaults = {
+      outOfDate: "Veraltet",
+      failed: "Fehlgeschlagen",
+      done: "Fertig",
+      workFailed: "Agentenarbeit fehlgeschlagen",
+      workCompleted: "Agentenarbeit abgeschlossen",
+      statusOutOfDate: "Agentenstatus veraltet",
+      approval: "Freigabe",
+      input: "Eingabe",
+      noActiveAgents: "Keine aktiven Agenten",
+      activeAgents: { "1": "1 aktiver Agent" },
+      active: { "1": "1 aktiv" },
+      needAttention: { "1": "1 benötigt Aufmerksamkeit" },
+      needYou: { "1": "1 braucht dich" },
+      childrenTemplates: {
+        locale: "de",
+        working: { one: "{count} Agent arbeitet", other: "{count} Agenten arbeiten" },
+        waiting: { one: "{count} Agent wartet", other: "{count} Agenten warten" },
+        mixed: {
+          "one:one": "{activeCount} Agent · {waitingCount} wartet",
+          "one:other": "{activeCount} Agent · {waitingCount} warten",
+          "other:one": "{activeCount} Agenten · {waitingCount} wartet",
+          "other:other": "{activeCount} Agenten · {waitingCount} warten",
+        },
+      },
+    };
+    const identity = resolveWidgetAppIdentity({
+      scheme: "t3code",
+      name: "T3 Code",
+      extra: { personalOverlay: false },
+    });
+    const localizedLiveActivity = bindWidgetLayoutDefaultIdentity(
+      AgentActivityLayout,
+      identity,
+      germanDefaults,
+    ) as unknown as (props: AgentActivityProps, environment: unknown) => LiveActivityLayout;
+
+    // Simulate an APNs remote update payload that omits `text` completely.
+    const remoteWorkingLayout = localizedLiveActivity(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work in progress",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [
+          row({
+            threadTitle: "Coordinator · t3code",
+            projectTitle: "t3code",
+            children: {
+              activeCount: 4,
+              titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
+              waitingCount: 1,
+            },
+          }),
+        ],
+      },
+      liveEnv,
+    );
+    expect(JSON.stringify(remoteWorkingLayout.banner)).toContain(
+      "4 Agenten · 1 wartet · #72 (desktop self-update), #65 (i18n regen)…",
+    );
+    expect(JSON.stringify(remoteWorkingLayout.banner)).toContain("1 aktiver Agent");
+
+    // Also verify the serialized Babel string path used inside WidgetKit's JSContext.
+    const serializedStub =
+      "function(props){return {hasText:Boolean(props.text),locale:props.text&&props.text.childrenTemplates&&props.text.childrenTemplates.locale};}";
+    const wrapped = bindWidgetLayoutDefaultIdentity(serializedStub, identity, germanDefaults);
+    const evaluate = new Function(`return (${wrapped});`)() as (props: AgentActivityProps) => {
+      readonly hasText: boolean;
+      readonly locale: string;
+    };
+    expect(
+      evaluate({
+        title: "T3 Code",
+        subtitle: "",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [row({})],
+      }),
+    ).toEqual({ hasText: true, locale: "de" });
+  });
 });

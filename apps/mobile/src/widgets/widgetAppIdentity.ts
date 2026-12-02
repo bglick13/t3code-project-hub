@@ -80,22 +80,25 @@ export function resolveWidgetAppIdentity(
 }
 
 /**
- * Bakes the active build's resolved identity into an expo-widgets layout (either a Babel-serialized
- * JS function string for the iOS WidgetKit JSContext, or a live JS function in tests) so APNs
- * content-state pushes that omit identity props keep the personal URL scheme and branding.
+ * Bakes the active build's resolved identity (and optional localized copy defaults) into an
+ * expo-widgets layout (either a Babel-serialized JS function string for the iOS WidgetKit
+ * JSContext, or a live JS function in tests) so APNs content-state pushes that omit identity
+ * or text props keep the personal URL scheme, branding, and active UI language.
  */
 export function bindWidgetLayoutDefaultIdentity<TLayout>(
   layout: TLayout,
   identity: WidgetAppIdentity,
+  defaultText?: unknown,
 ): TLayout {
   const defaults = {
     urlScheme: identity.urlScheme,
     appName: identity.appName,
     showBrandLogo: identity.showBrandLogo,
+    ...(defaultText === undefined ? {} : { text: defaultText }),
   };
   if (typeof layout === "string") {
     const defaultsJson = JSON.stringify(defaults);
-    return `function(props,environment){var d=${defaultsJson};var p=props&&typeof props==="object"?Object.assign({},props):{};if(typeof p.urlScheme!=="string"||!p.urlScheme.trim())p.urlScheme=d.urlScheme;if(typeof p.appName!=="string"||!p.appName.trim())p.appName=d.appName;if(typeof p.showBrandLogo!=="boolean")p.showBrandLogo=d.showBrandLogo;return (${layout})(p,environment);}` as unknown as TLayout;
+    return `function(props,environment){var d=${defaultsJson};var p=props&&typeof props==="object"?Object.assign({},props):{};if(typeof p.urlScheme!=="string"||!p.urlScheme.trim())p.urlScheme=d.urlScheme;if(typeof p.appName!=="string"||!p.appName.trim())p.appName=d.appName;if(typeof p.showBrandLogo!=="boolean")p.showBrandLogo=d.showBrandLogo;if(d.text!==undefined&&p.text===undefined)p.text=d.text;return (${layout})(p,environment);}` as unknown as TLayout;
   }
   if (typeof layout === "function") {
     const renderLayout = layout as (props: unknown, environment: unknown) => unknown;
@@ -110,6 +113,9 @@ export function bindWidgetLayoutDefaultIdentity<TLayout>(
       }
       if (typeof merged.showBrandLogo !== "boolean") {
         merged.showBrandLogo = defaults.showBrandLogo;
+      }
+      if (defaultText !== undefined && merged.text === undefined) {
+        merged.text = defaultText;
       }
       return renderLayout(merged, environment);
     }) as unknown as TLayout;

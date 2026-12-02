@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <plurals name="agent_activity_children_working">
+    <item quantity="one">%d agent pracuje</item>
+    <item quantity="few">%d agenty pracują</item>
+    <item quantity="many">%d agentów pracuje</item>
+    <item quantity="other">%d agentów pracuje</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting">
+    <item quantity="one">%d agent czeka</item>
+    <item quantity="few">%d agenty czekają</item>
+    <item quantity="many">%d agentów czeka</item>
+    <item quantity="other">%d agentów czeka</item>
+  </plurals>
+  <plurals name="agent_activity_children_active_part">
+    <item quantity="one">%d agent</item>
+    <item quantity="few">%d agenty</item>
+    <item quantity="many">%d agentów</item>
+    <item quantity="other">%d agentów</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting_part">
+    <item quantity="one">%d czeka</item>
+    <item quantity="few">%d czekają</item>
+    <item quantity="many">%d czeka</item>
+    <item quantity="other">%d czeka</item>
+  </plurals>
+</resources>

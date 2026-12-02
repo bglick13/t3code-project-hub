@@ -86,7 +86,7 @@ export const SignedApnsDeliveryJob = Schema.Struct({
   signature: Schema.String,
   /** Covers the whole payload; required whenever it carries choice fields. */
   choiceSignature: Schema.optional(Schema.String),
-  /** Covers the whole payload; required whenever any aggregate row carries children summaries. */
+  /** Covers the whole payload; required for children-aware Live Activity aggregates. */
   childrenSignature: Schema.optional(Schema.String),
 });
 export type SignedApnsDeliveryJob = typeof SignedApnsDeliveryJob.Type;
@@ -388,7 +388,9 @@ export const signApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.sign")(fu
     payload: input.payload,
     signature: yield* sign(withoutExtensions(input.payload)),
     ...(hasChoice(input.payload) ? { choiceSignature: yield* sign(input.payload) } : {}),
-    ...(hasChildren(input.payload) ? { childrenSignature: yield* sign(input.payload) } : {}),
+    // Emit childrenSignature on every aggregate job so consumers can tell children-aware producers
+    // apart from legacy producers that omit children during rolling deploys.
+    ...(input.payload.aggregate !== null ? { childrenSignature: yield* sign(input.payload) } : {}),
   } satisfies SignedApnsDeliveryJob;
 });
 
@@ -416,7 +418,8 @@ export const verifySignedApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.v
     const verified =
       (yield* verify(input.job.signature, withoutExtensions(payload))) &&
       (!hasChoice(payload) || (yield* verify(input.job.choiceSignature, payload))) &&
-      (!hasChildren(payload) || (yield* verify(input.job.childrenSignature, payload)));
+      ((!hasChildren(payload) && input.job.childrenSignature === undefined) ||
+        (yield* verify(input.job.childrenSignature, payload)));
     if (!verified) {
       return yield* new ApnsDeliveryJobSignatureInvalid({
         jobId: payload.jobId,

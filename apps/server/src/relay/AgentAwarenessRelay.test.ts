@@ -1125,7 +1125,7 @@ describe("AgentAwarenessRelay", () => {
         yield* relay.drain;
         assert.isUndefined(publications[0]?.state?.children);
 
-        // Start 4 workers: capped at 3 truncated titles, full activeCount.
+        // Start 4 workers: capped at 3 truncated titles in stable start order, full activeCount.
         for (const id of [child1, child2, child3, child4]) {
           yield* relay.publishThread(id);
         }
@@ -1133,16 +1133,18 @@ describe("AgentAwarenessRelay", () => {
         assert.equal(withFour?.activeCount, 4);
         assert.equal(withFour?.waitingCount, 0);
         assert.equal(withFour?.titles.length, 3);
-        assert.isTrue((withFour?.titles[0]?.length ?? 999) <= 48);
-        assert.equal(withFour?.titles[1], "#80 (branding cleanup)");
-        assert.equal(withFour?.titles[2], "#65 (i18n regen)");
+        assert.deepEqual(withFour?.titles, [
+          "#72 (desktop self-update)",
+          "#65 (i18n regen)",
+          "#80 (branding cleanup)",
+        ]);
 
-        // Child 1 waits on user input: moves to front of titles and increments waitingCount.
+        // Child 4 waits on user input: moves to front of titles, truncates long title, and records waitingRequestIds.
         yield* setShell(
-          worker(child1, "#72 (desktop self-update)", {
-            updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+          worker(child4, `#99 (${"very-long-worker-title-".repeat(4)})`, {
+            updatedAt: DateTime.makeUnsafe("2026-09-04T12:05:00.000Z"),
             pendingRuntimeRequest: {
-              id: RuntimeRequestId.make("req-worker-1"),
+              id: RuntimeRequestId.make("req-worker-4"),
               kind: "user_input",
               createdAt: DateTime.makeUnsafe("2026-09-04T12:05:00.000Z"),
               blocking: true,
@@ -1150,13 +1152,15 @@ describe("AgentAwarenessRelay", () => {
             },
           }),
         );
-        yield* relay.publishThread(child1);
+        yield* relay.publishThread(child4);
         assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
-        assert.deepEqual(publications.at(-1)?.state?.children, {
-          activeCount: 4,
-          titles: ["#72 (desktop self-update)", withFour!.titles[0]!, "#80 (branding cleanup)"],
-          waitingCount: 1,
-        });
+        const waitingChildren = publications.at(-1)?.state?.children;
+        assert.equal(waitingChildren?.activeCount, 4);
+        assert.equal(waitingChildren?.waitingCount, 1);
+        assert.deepEqual(waitingChildren?.waitingRequestIds, ["req-worker-4"]);
+        assert.isTrue((waitingChildren?.titles[0]?.length ?? 999) <= 48);
+        assert.equal(waitingChildren?.titles[1], "#72 (desktop self-update)");
+        assert.equal(waitingChildren?.titles[2], "#65 (i18n regen)");
 
         // All 4 workers finish: parent republishes without children summary.
         for (const id of [child1, child2, child3, child4]) {
@@ -1171,6 +1175,320 @@ describe("AgentAwarenessRelay", () => {
         }
         assert.equal(publications.at(-1)?.state?.phase, "running");
         assert.isUndefined(publications.at(-1)?.state?.children);
+      }),
+  );
+
+  it.effect(
+    "keeps an idle owned coordinator card live while workers run, wait, and finish, clearing only after the last worker exits",
+    () =>
+      Effect.gen(function* () {
+        const child1 = ThreadId.make("coord-worker-1");
+        const child2 = ThreadId.make("coord-worker-2");
+        const worker = (
+          id: ThreadId,
+          title: string,
+          overrides: Partial<OrchestrationV2ThreadShell> = {},
+        ) =>
+          waitingChild({
+            id,
+            title,
+            pendingRuntimeRequest: null,
+            ...overrides,
+          });
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ status: "running", title: "Project Coordinator" })],
+            [
+              child1,
+              worker(child1, "#73 (worker summary)", {
+                createdAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+                updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+              }),
+            ],
+            [
+              child2,
+              worker(child2, "#74 (relay fix)", {
+                createdAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z"),
+                updatedAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z"),
+              }),
+            ],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+        });
+        const coordinatorWorking = owned({
+          phase: "running",
+          headline: "Coordinator is working",
+          deepLink: "/project-hub/relay-env/relay-project/overview",
+        });
+
+        // Coordinator starts, launches two workers, then immediately ends its own turn (null owned state).
+        yield* relay.publishState(THREAD_ID, coordinatorWorking, {
+          idleWithChildrenState: coordinatorWorking,
+        });
+        yield* relay.drain;
+        yield* relay.publishThread(child1);
+        yield* relay.publishThread(child2);
+        yield* setShell(shell({ status: "completed", title: "Project Coordinator" }));
+        yield* relay.publishState(THREAD_ID, null, {
+          idleWithChildrenState: coordinatorWorking,
+        });
+        yield* relay.drain;
+
+        // Card must remain active (running) with both workers, not cleared.
+        assert.equal(publications.at(-1)?.state?.phase, "running");
+        assert.equal(publications.at(-1)?.state?.threadTitle, "Coordinator · Project");
+        assert.equal(
+          publications.at(-1)?.state?.deepLink,
+          "/project-hub/relay-env/relay-project/overview",
+        );
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 2,
+          titles: ["#73 (worker summary)", "#74 (relay fix)"],
+          waitingCount: 0,
+        });
+
+        // Worker 2 enters user wait while Coordinator's own turn is still idle.
+        yield* setShell(
+          worker(child2, "#74 (relay fix)", {
+            createdAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z"),
+            updatedAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("req-coord-worker-2"),
+              kind: "user_input",
+              createdAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+              blocking: true,
+              userOnly: true,
+            },
+          }),
+        );
+        yield* relay.publishThread(child2);
+        assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
+        assert.equal(publications.at(-1)?.state?.threadTitle, "Coordinator · Project");
+        assert.equal(
+          publications.at(-1)?.state?.deepLink,
+          "/project-hub/relay-env/relay-project/overview",
+        );
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 2,
+          titles: ["#74 (relay fix)", "#73 (worker summary)"],
+          waitingCount: 1,
+          waitingRequestIds: ["req-coord-worker-2"],
+        });
+
+        // Worker 2 finishes: card stays running with Worker 1.
+        yield* setShell(
+          worker(child2, "#74 (relay fix)", {
+            status: "completed",
+            activityRunStatus: null,
+            pendingRuntimeRequest: null,
+          }),
+        );
+        yield* relay.publishThread(child2);
+        assert.equal(publications.at(-1)?.state?.phase, "running");
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 1,
+          titles: ["#73 (worker summary)"],
+          waitingCount: 0,
+        });
+
+        // Worker 1 (the last live worker) finishes: Coordinator card finally clears to null.
+        yield* setShell(
+          worker(child1, "#73 (worker summary)", {
+            status: "completed",
+            activityRunStatus: null,
+            pendingRuntimeRequest: null,
+          }),
+        );
+        yield* relay.publishThread(child1);
+        assert.isNull(publications.at(-1)?.state);
+      }),
+  );
+
+  it.effect(
+    "keeps stable child title order across sibling heartbeats and avoids re-reading unchanged siblings",
+    () =>
+      Effect.gen(function* () {
+        const child1 = ThreadId.make("stable-worker-1");
+        const child2 = ThreadId.make("stable-worker-2");
+        const child3 = ThreadId.make("stable-worker-3");
+        const child4 = ThreadId.make("stable-worker-4");
+        const worker = (id: ThreadId, title: string, createdAt: string, updatedAt: string) =>
+          waitingChild({
+            id,
+            title,
+            pendingRuntimeRequest: null,
+            createdAt: DateTime.makeUnsafe(createdAt),
+            updatedAt: DateTime.makeUnsafe(updatedAt),
+          });
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ status: "running", title: "Coordinator" })],
+            [
+              child1,
+              worker(child1, "Worker A", "2026-09-04T12:00:01.000Z", "2026-09-04T12:00:01.000Z"),
+            ],
+            [
+              child2,
+              worker(child2, "Worker B", "2026-09-04T12:00:02.000Z", "2026-09-04T12:00:02.000Z"),
+            ],
+            [
+              child3,
+              worker(child3, "Worker C", "2026-09-04T12:00:03.000Z", "2026-09-04T12:00:03.000Z"),
+            ],
+            [
+              child4,
+              worker(child4, "Worker D", "2026-09-04T12:00:04.000Z", "2026-09-04T12:00:04.000Z"),
+            ],
+          ]),
+        );
+        const reads: Array<ThreadId> = [];
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (threadId) =>
+            Effect.sync(() => {
+              reads.push(threadId);
+            }).pipe(
+              Effect.andThen(Ref.get(shells)),
+              Effect.map((current) => current.get(threadId) ?? null),
+            ),
+        });
+        yield* relay.publishState(THREAD_ID, owned({ phase: "running", headline: "Working" }));
+        yield* relay.drain;
+        for (const id of [child1, child2, child3, child4]) {
+          yield* relay.publishThread(id);
+        }
+        const baselinePublications = publications.length;
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 4,
+          titles: ["Worker A", "Worker B", "Worker C"],
+          waitingCount: 0,
+        });
+
+        // Heartbeat on child4 bumps only its updatedAt: must not shuffle titles, republish, or re-read siblings.
+        reads.length = 0;
+        yield* Ref.update(shells, (current) =>
+          new Map(current).set(
+            child4,
+            worker(child4, "Worker D", "2026-09-04T12:00:04.000Z", "2026-09-04T12:05:00.000Z"),
+          ),
+        );
+        yield* relay.publishThread(child4);
+        assert.equal(publications.length, baselinePublications);
+        assert.deepEqual(reads, [child4]);
+
+        // Title change on child2 updates only child2 and republishes the parent without re-reading child1/child3/child4.
+        reads.length = 0;
+        yield* Ref.update(shells, (current) =>
+          new Map(current).set(
+            child2,
+            worker(
+              child2,
+              "Worker B renamed",
+              "2026-09-04T12:00:02.000Z",
+              "2026-09-04T12:06:00.000Z",
+            ),
+          ),
+        );
+        yield* relay.publishThread(child2);
+        assert.equal(publications.length, baselinePublications + 1);
+        assert.deepEqual(publications.at(-1)?.state?.children?.titles, [
+          "Worker A",
+          "Worker B renamed",
+          "Worker C",
+        ]);
+        assert.deepEqual(reads, [child2, THREAD_ID]);
+      }),
+  );
+
+  it.effect(
+    "republishes waitingRequestIds when a child enters a new wait while its owned parent is already waiting",
+    () =>
+      Effect.gen(function* () {
+        const child = ThreadId.make("wait-under-waiting-parent");
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ status: "running", title: "Coordinator" })],
+            [
+              child,
+              waitingChild({
+                id: child,
+                title: "Worker 1",
+                pendingRuntimeRequest: null,
+              }),
+            ],
+          ]),
+        );
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+        });
+        yield* relay.publishState(
+          THREAD_ID,
+          owned({ phase: "waiting_for_input", headline: "Ship it?" }),
+        );
+        yield* relay.drain;
+        yield* relay.publishThread(child);
+        assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
+        assert.equal(publications.at(-1)?.state?.headline, "Ship it?");
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 1,
+          titles: ["Worker 1"],
+          waitingCount: 0,
+        });
+
+        // Worker enters wait req-1 while Coordinator is already waiting on its own Outbox item.
+        yield* Ref.update(shells, (current) =>
+          new Map(current).set(
+            child,
+            waitingChild({
+              id: child,
+              title: "Worker 1",
+              pendingRuntimeRequest: {
+                id: RuntimeRequestId.make("req-1"),
+                kind: "user_input",
+                createdAt: DateTime.makeUnsafe("2026-09-04T12:05:00.000Z"),
+                blocking: true,
+                userOnly: true,
+              },
+            }),
+          ),
+        );
+        yield* relay.publishThread(child);
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 1,
+          titles: ["Worker 1"],
+          waitingCount: 1,
+          waitingRequestIds: ["req-1"],
+        });
+
+        // Worker moves straight to a new wait req-2: publish identity changes and republishes.
+        yield* Ref.update(shells, (current) =>
+          new Map(current).set(
+            child,
+            waitingChild({
+              id: child,
+              title: "Worker 1",
+              pendingRuntimeRequest: {
+                id: RuntimeRequestId.make("req-2"),
+                kind: "user_input",
+                createdAt: DateTime.makeUnsafe("2026-09-04T12:06:00.000Z"),
+                blocking: true,
+                userOnly: true,
+              },
+            }),
+          ),
+        );
+        yield* relay.publishThread(child);
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 1,
+          titles: ["Worker 1"],
+          waitingCount: 1,
+          waitingRequestIds: ["req-2"],
+        });
       }),
   );
 

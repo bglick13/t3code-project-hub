@@ -97,6 +97,8 @@ function makeAgentActivityRows(
       return Effect.succeed([activeState]);
     },
     getForUserThread: () => Effect.succeed(null),
+    getQueuedAttentionAlerts: () => Effect.succeed({}),
+    recordQueuedAttentionAlerts: () => Effect.void,
     ...overrides,
   };
 }
