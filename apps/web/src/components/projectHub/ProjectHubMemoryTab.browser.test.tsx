@@ -1253,4 +1253,37 @@ it("renders a collapsible directory tree with root files first, clean basenames,
   await userEvent.click(page.getByRole("button", { name: "Clear search" }));
   await expect.element(decisionsFolder).toHaveAttribute("aria-expanded", "false");
   await expect.element(sidebar.getByRole("button", { name: /^MEMORY\.md/ })).toBeVisible();
+
+  // Submitting a content search and then typing a different query clears old hits, invalidates
+  // in-flight searches, and immediately returns to live tree filtering.
+  const staleSearch = deferred<unknown>();
+  mockState.search.mockImplementationOnce(() => staleSearch.promise);
+  await userEvent.fill(searchInput, "sqlite");
+  await userEvent.keyboard("{Enter}");
+
+  mockState.search.mockResolvedValueOnce({
+    _tag: "Success",
+    value: { hits: [{ relPath: "MEMORY.md", snippet: "Submitted search hit", revision: 1 }] },
+  });
+  await userEvent.fill(searchInput, "deploy");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(sidebar.getByText("Submitted search hit")).toBeVisible();
+
+  await userEvent.fill(searchInput, "v0-architecture");
+  expect(sidebar.getByText("Submitted search hit").query()).toBeNull();
+  await expect
+    .element(sidebar.getByRole("button", { name: /^001-v0-architecture\.md/ }))
+    .toBeVisible();
+
+  await act(async () => {
+    staleSearch.resolve({
+      _tag: "Success",
+      value: { hits: [{ relPath: "MEMORY.md", snippet: "Late stale hit", revision: 1 }] },
+    });
+    await staleSearch.promise;
+  });
+  expect(sidebar.getByText("Late stale hit").query()).toBeNull();
+  await expect
+    .element(sidebar.getByRole("button", { name: /^001-v0-architecture\.md/ }))
+    .toBeVisible();
 });

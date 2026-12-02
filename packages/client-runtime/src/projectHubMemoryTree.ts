@@ -28,7 +28,6 @@ export interface MemoryTreeFolderNode<TFile extends MemoryTreeFileInput = Projec
   readonly depth: number;
   readonly fileCount: number;
   readonly directFileCount: number;
-  readonly hasPinnedDescendant: boolean;
   readonly collapsedByDefault: boolean;
   readonly tier: ProjectMemoryFileTier | null;
   readonly children: ReadonlyArray<MemoryTreeNode<TFile>>;
@@ -118,8 +117,10 @@ function classifyMemoryFolderTier(folderId: string): ProjectMemoryFileTier | nul
 }
 
 function compareMemoryFiles<TFile extends MemoryTreeFileInput>(a: TFile, b: TFile): number {
-  const aIsLaw = classifyMemoryFileTier(a.relPath) === "laws";
-  const bIsLaw = classifyMemoryFileTier(b.relPath) === "laws";
+  const aNormalized = normalizeMemoryPath(a.relPath);
+  const bNormalized = normalizeMemoryPath(b.relPath);
+  const aIsLaw = classifyMemoryFileTier(aNormalized || a.relPath) === "laws";
+  const bIsLaw = classifyMemoryFileTier(bNormalized || b.relPath) === "laws";
   if (aIsLaw !== bIsLaw) return aIsLaw ? -1 : 1;
 
   if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
@@ -164,13 +165,19 @@ export function filterMemoryFiles<TFile extends MemoryTreeFileInput>(
   );
 }
 
+interface PendingFolderFile<TFile extends MemoryTreeFileInput> {
+  readonly name: string;
+  readonly depth: number;
+  readonly tier: ProjectMemoryFileTier;
+  readonly file: TFile;
+}
+
 interface MutableFolderBucket<TFile extends MemoryTreeFileInput> {
   readonly id: string;
-  readonly name: string;
-  readonly path: string;
+  name: string;
   readonly depth: number;
   readonly folders: Map<string, MutableFolderBucket<TFile>>;
-  readonly files: Array<MemoryTreeFileNode<TFile>>;
+  readonly files: Array<PendingFolderFile<TFile>>;
 }
 
 function compareFolderNodes<TFile extends MemoryTreeFileInput>(
@@ -194,9 +201,15 @@ function compareFileNodesWithinDirectory<TFile extends MemoryTreeFileInput>(
   if (a.file.pinned !== b.file.pinned) return a.file.pinned ? -1 : 1;
 
   if (a.depth === 0 && b.depth === 0) {
-    const aIsIndex = isRootMemoryIndex(a.relPath);
-    const bIsIndex = isRootMemoryIndex(b.relPath);
-    if (aIsIndex !== bIsIndex) return aIsIndex ? -1 : 1;
+    const aIsRoot = splitMemoryPathSegments(a.relPath).length <= 1;
+    const bIsRoot = splitMemoryPathSegments(b.relPath).length <= 1;
+    if (aIsRoot !== bIsRoot) return aIsRoot ? -1 : 1;
+
+    if (aIsRoot && bIsRoot) {
+      const aIsIndex = isRootMemoryIndex(a.relPath);
+      const bIsIndex = isRootMemoryIndex(b.relPath);
+      if (aIsIndex !== bIsIndex) return aIsIndex ? -1 : 1;
+    }
   }
 
   const nameDiff = compareStrings(a.name, b.name);
@@ -204,33 +217,46 @@ function compareFileNodesWithinDirectory<TFile extends MemoryTreeFileInput>(
   return compareStrings(a.relPath, b.relPath);
 }
 
+function pickCanonicalFolderName(current: string, candidate: string): string {
+  // Among case-equivalent spellings (e.g. "Topics" vs "topics"), prefer lowercase deterministically.
+  return candidate > current ? candidate : current;
+}
+
 function finalizeFolderBucket<TFile extends MemoryTreeFileInput>(
   bucket: MutableFolderBucket<TFile>,
+  parentPath: string | null,
 ): MemoryTreeFolderNode<TFile> {
+  const folderPath = parentPath ? `${parentPath}/${bucket.name}` : bucket.name;
   const childFolders = [...bucket.folders.values()]
-    .map(finalizeFolderBucket)
+    .map((child) => finalizeFolderBucket(child, folderPath))
     .sort(compareFolderNodes);
-  const directFiles = [...bucket.files].sort(compareFileNodesWithinDirectory);
+  const directFiles = bucket.files
+    .map((entry): MemoryTreeFileNode<TFile> => ({
+      kind: "file",
+      id: entry.file.relPath,
+      name: entry.name,
+      relPath: entry.file.relPath,
+      parentPath: folderPath,
+      depth: entry.depth,
+      tier: entry.tier,
+      file: entry.file,
+    }))
+    .sort(compareFileNodesWithinDirectory);
 
   let fileCount = directFiles.length;
-  let hasPinnedDescendant = directFiles.some((node) => node.file.pinned);
   for (const folder of childFolders) {
     fileCount += folder.fileCount;
-    if (folder.hasPinnedDescendant) {
-      hasPinnedDescendant = true;
-    }
   }
 
   return {
     kind: "folder",
     id: bucket.id,
     name: bucket.name,
-    path: bucket.path,
+    path: folderPath,
     depth: bucket.depth,
     fileCount,
     directFileCount: directFiles.length,
-    hasPinnedDescendant,
-    collapsedByDefault: isMemoryFolderCollapsedByDefault(bucket.path),
+    collapsedByDefault: isMemoryFolderCollapsedByDefault(folderPath),
     tier: classifyMemoryFolderTier(bucket.id),
     children: [...childFolders, ...directFiles],
   };
@@ -245,14 +271,15 @@ export function buildMemoryFileTree<TFile extends MemoryTreeFileInput>(
   const rootFiles: Array<MemoryTreeFileNode<TFile>> = [];
 
   for (const file of files) {
+    const normalizedPath = normalizeMemoryPath(file.relPath);
     const segments = splitMemoryPathSegments(file.relPath);
-    const tier = classifyMemoryFileTier(file.relPath);
+    const tier = classifyMemoryFileTier(normalizedPath || file.relPath);
 
-    if (segments.length <= 1) {
+    if (segments.length <= 1 || file.pinned) {
       rootFiles.push({
         kind: "file",
         id: file.relPath,
-        name: segments[0] ?? file.relPath,
+        name: segments.length <= 1 ? (segments[0] ?? file.relPath) : segments.join("/"),
         relPath: file.relPath,
         parentPath: null,
         depth: 0,
@@ -264,36 +291,33 @@ export function buildMemoryFileTree<TFile extends MemoryTreeFileInput>(
 
     let currentFolders = rootFolders;
     let currentBucket: MutableFolderBucket<TFile> | null = null;
+    let folderIdPrefix = "";
 
     for (let index = 0; index < segments.length - 1; index += 1) {
       const segmentName = segments[index]!;
-      const folderPath: string = currentBucket
-        ? `${currentBucket.path}/${segmentName}`
-        : segmentName;
-      const folderId = memoryFolderKey(folderPath);
+      const segmentKey = memoryFolderKey(segmentName);
+      const folderId = folderIdPrefix ? `${folderIdPrefix}/${segmentKey}` : segmentKey;
       let nextBucket = currentFolders.get(folderId);
       if (nextBucket === undefined) {
         nextBucket = {
           id: folderId,
           name: segmentName,
-          path: folderPath,
           depth: index,
           folders: new Map(),
           files: [],
         };
         currentFolders.set(folderId, nextBucket);
+      } else {
+        nextBucket.name = pickCanonicalFolderName(nextBucket.name, segmentName);
       }
       currentBucket = nextBucket;
       currentFolders = nextBucket.folders;
+      folderIdPrefix = folderId;
     }
 
     const leafName = segments[segments.length - 1]!;
     currentBucket!.files.push({
-      kind: "file",
-      id: file.relPath,
       name: leafName,
-      relPath: file.relPath,
-      parentPath: currentBucket!.path,
       depth: segments.length - 1,
       tier,
       file,
@@ -302,7 +326,7 @@ export function buildMemoryFileTree<TFile extends MemoryTreeFileInput>(
 
   const sortedRootFiles = [...rootFiles].sort(compareFileNodesWithinDirectory);
   const sortedTopFolders = [...rootFolders.values()]
-    .map(finalizeFolderBucket)
+    .map((bucket) => finalizeFolderBucket(bucket, null))
     .sort(compareFolderNodes);
 
   return [...sortedRootFiles, ...sortedTopFolders];

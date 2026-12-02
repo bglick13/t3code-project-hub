@@ -156,6 +156,7 @@ export function ProjectHubMemoryTab(props: {
     setLoadError(null);
     setSelectedPath(relPath);
     setFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
+    setSearchFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
     setFileRequestNonce((prev) => prev + 1);
   };
 
@@ -424,12 +425,10 @@ export function ProjectHubMemoryTab(props: {
           accessibilityLabel={gt("Search project memory")}
           value={searchQuery}
           onChangeText={(value) => {
+            searchTrackerRef.current.invalidate();
+            setSearchState(reduceMemorySearchClear());
             setSearchQuery(value);
             setSearchFolderOverrides({});
-            if (value.trim().length === 0) {
-              searchTrackerRef.current.invalidate();
-              setSearchState(reduceMemorySearchClear());
-            }
           }}
           onSubmitEditing={() => void handleSearch()}
           returnKeyType="search"

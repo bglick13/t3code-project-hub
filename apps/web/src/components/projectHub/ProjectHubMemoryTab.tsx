@@ -125,6 +125,7 @@ export function ProjectHubMemoryTab({
     setSelectedPath(relPath);
     if (relPath !== null) {
       setFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
+      setSearchFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
     }
   };
   const [reloadToken, setReloadToken] = useState(0);
@@ -330,6 +331,7 @@ export function ProjectHubMemoryTab({
     setLoadingFile(true);
     setLoadError(null);
     setFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
+    setSearchFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
     if (relPath === selectedPath) {
       setReloadToken((token) => token + 1);
       return;
@@ -976,13 +978,11 @@ export function ProjectHubMemoryTab({
                   value={searchQuery}
                   onChange={(event) => {
                     const val = event.target.value;
+                    startRequest("search");
+                    setSearching(false);
+                    setSearchHits(null);
                     setSearchQuery(val);
                     setSearchFolderOverrides({});
-                    if (!val.trim()) {
-                      startRequest("search");
-                      setSearching(false);
-                      setSearchHits(null);
-                    }
                   }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") void handleSearch();

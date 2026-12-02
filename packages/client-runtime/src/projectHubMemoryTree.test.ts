@@ -85,7 +85,7 @@ describe("projectHubMemoryTree", () => {
   it("groups arbitrarily nested subfolders with recursive and direct counts and clean basenames", () => {
     const input = [
       file("topics/overview.md"),
-      file("topics/architecture/sync/v2.md", { pinned: true }),
+      file("topics/architecture/sync/v2.md"),
       file("topics/architecture/sync/v1.md"),
       file("topics/architecture/storage.md"),
       file("topics/archive/legacy.md"),
@@ -100,7 +100,6 @@ describe("projectHubMemoryTree", () => {
     expect(topics.depth).toBe(0);
     expect(topics.fileCount).toBe(5);
     expect(topics.directFileCount).toBe(1);
-    expect(topics.hasPinnedDescendant).toBe(true);
     expect(topics.collapsedByDefault).toBe(false);
 
     expect(topics.children.map((child) => `${child.kind}:${child.name}`)).toEqual([
@@ -123,30 +122,91 @@ describe("projectHubMemoryTree", () => {
     expect(sync.path).toBe("topics/architecture/sync");
     expect(sync.depth).toBe(2);
     expect(sync.fileCount).toBe(2);
-    expect(sync.children.map((child) => child.name)).toEqual(["v2.md", "v1.md"]);
+    expect(sync.children.map((child) => child.name)).toEqual(["v1.md", "v2.md"]);
 
     const archive = topics.children[1] as MemoryTreeFolderNode;
     expect(archive.collapsedByDefault).toBe(true);
     expect(archive.fileCount).toBe(1);
   });
 
-  it("normalizes redundant slashes and merges folder segments case-insensitively", () => {
+  it("keeps nested pinned files visible at top level instead of hiding them inside collapsed folders", () => {
     const input = [
-      file("./topics//first.md"),
-      file("Topics/second.md"),
-      file("/facts/2026-12-01.md"),
+      file("INSTRUCTIONS.md", { pinned: true }),
+      file("MEMORY.md", { pinned: true }),
+      file("decisions.md"),
+      file("episodic/pin.md", { pinned: true }),
+      file("episodic/2026-11-28.md"),
+      file("archive/only-pinned.md", { pinned: true }),
     ];
 
     const tree = buildMemoryFileTree(input);
-    expect(tree.map((node) => node.name)).toEqual(["facts", "topics"]);
-    const facts = tree[0] as MemoryTreeFolderNode;
+    expect(
+      tree.map((node) => (node.kind === "file" ? `file:${node.name}` : `folder:${node.name}`)),
+    ).toEqual([
+      "file:INSTRUCTIONS.md",
+      "file:MEMORY.md",
+      "file:archive/only-pinned.md",
+      "file:episodic/pin.md",
+      "file:decisions.md",
+      "folder:episodic",
+    ]);
+
+    const rows = flattenVisibleMemoryTree(tree);
+    expect(rows.map((row) => `${row.kind}:${row.node.name}`)).toEqual([
+      "file:INSTRUCTIONS.md",
+      "file:MEMORY.md",
+      "file:archive/only-pinned.md",
+      "file:episodic/pin.md",
+      "file:decisions.md",
+      "folder:episodic",
+    ]);
+    const episodicFolder = tree[tree.length - 1] as MemoryTreeFolderNode;
+    expect(episodicFolder.fileCount).toBe(1);
+  });
+
+  it("normalizes redundant slashes, classifies tiers on normalized paths, and picks deterministic folder labels", () => {
+    const forward = [
+      file("/INSTRUCTIONS.md/"),
+      file("./topics//first.md"),
+      file("Topics/sub/second.md"),
+      file("/facts/2026-12-01.md"),
+    ];
+    const reversed = [...forward].reverse();
+
+    const forwardTree = buildMemoryFileTree(forward);
+    const reversedTree = buildMemoryFileTree(reversed);
+
+    expect(forwardTree.map((node) => `${node.kind}:${node.name}`)).toEqual([
+      "file:INSTRUCTIONS.md",
+      "folder:facts",
+      "folder:topics",
+    ]);
+    expect(reversedTree.map((node) => `${node.kind}:${node.name}`)).toEqual([
+      "file:INSTRUCTIONS.md",
+      "folder:facts",
+      "folder:topics",
+    ]);
+
+    const lawNode = forwardTree[0]!;
+    expect(lawNode.kind).toBe("file");
+    expect(lawNode.tier).toBe("laws");
+
+    const facts = forwardTree[1] as MemoryTreeFolderNode;
     expect(facts.tier).toBe("facts");
     expect(facts.fileCount).toBe(1);
 
-    const topics = tree[1] as MemoryTreeFolderNode;
-    expect(topics.id).toBe("topics");
-    expect(topics.fileCount).toBe(2);
-    expect(topics.children.map((child) => child.name)).toEqual(["first.md", "second.md"]);
+    const topicsForward = forwardTree[2] as MemoryTreeFolderNode;
+    const topicsReversed = reversedTree[2] as MemoryTreeFolderNode;
+    expect(topicsForward.id).toBe("topics");
+    expect(topicsForward.name).toBe("topics");
+    expect(topicsReversed.name).toBe("topics");
+    expect(topicsForward.path).toBe("topics");
+    expect(topicsReversed.path).toBe("topics");
+    const subReversed = topicsReversed.children[0] as MemoryTreeFolderNode;
+    expect(subReversed.path).toBe("topics/sub");
+    expect(
+      subReversed.children[0]?.kind === "file" ? subReversed.children[0].parentPath : null,
+    ).toBe("topics/sub");
   });
 
   it("collapses episodic/archive folders by default while keeping active folders expanded", () => {

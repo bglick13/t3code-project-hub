@@ -18,6 +18,7 @@ const NOW = "2026-12-01T12:00:00.000Z";
 
 const mockState = vi.hoisted(() => ({
   canOperate: true,
+  search: vi.fn(),
   promote: vi.fn(),
   keep: vi.fn(),
   dismiss: vi.fn(),
@@ -138,6 +139,7 @@ vi.mock("../../state/server", async () => {
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "search") return mockState.search(payload);
     if (cmd?.__mockKind === "promote") mockState.promote(payload);
     if (cmd?.__mockKind === "keep") mockState.keep(payload);
     if (cmd?.__mockKind === "dismiss") mockState.dismiss(payload);
@@ -501,6 +503,7 @@ it("renders a collapsible folder tree with clean basenames, smart defaults, and 
       ),
     ).not.toBeNull();
 
+    // Clearing the search query restores prior manual overrides (decisions/ was collapsed).
     act(() => {
       setInputValue("");
     });
@@ -509,6 +512,57 @@ it("renders a collapsible folder tree with clean basenames, smart defaults, and 
         .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder decisions"]')
         ?.getAttribute("aria-expanded"),
     ).toBe("false");
+
+    // Re-filter, collapse decisions/ during the active filter, submit search, open the hit, and tap
+    // "All files": selecting the hit re-expands its ancestor folder in the active filter state too.
+    act(() => {
+      setInputValue("v0-architecture");
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder decisions"]')
+        ?.click();
+    });
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder decisions"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    mockState.search.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        hits: [
+          {
+            relPath: "decisions/001-v0-architecture.md",
+            snippet: "Core architecture match",
+            revision: 2,
+          },
+        ],
+      },
+    });
+    await act(async () => {
+      Array.from(container.querySelectorAll("button"))
+        .find((button) => button.textContent === "Search")
+        ?.click();
+    });
+    const hitButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open memory file decisions/001-v0-architecture.md"]',
+    );
+    expect(hitButton).not.toBeNull();
+    await act(async () => {
+      hitButton?.click();
+    });
+    await act(async () => {
+      Array.from(container.querySelectorAll("button"))
+        .find((button) => button.textContent === "All files")
+        ?.click();
+    });
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder decisions"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
   } finally {
     act(() => {
       root.unmount();
