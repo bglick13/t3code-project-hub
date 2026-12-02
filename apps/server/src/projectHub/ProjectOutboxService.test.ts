@@ -2677,3 +2677,74 @@ it.effect(
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("question-legacy-prefix"))),
 );
+
+it.effect(
+  "publish with permanentDedupe.replacePending updates a still-pending row in place and stays idempotent once delivered",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+
+      const projectId = ProjectId.make("proj-outbox-permanent-replace-pending");
+      yield* config.upsert({
+        projectId,
+        enabled: true,
+        goal: "Permanent dedupe replacePending",
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          dedupeWindowMinutes: 5,
+        },
+      });
+
+      const initial = yield* outbox.publish({
+        projectId,
+        level: "digest",
+        title: "Dream Brief",
+        body: "The dream stopped before finishing.",
+        dedupeKey: "dream:brief:run-1",
+        permanentDedupe: { producer: "dream-brief" },
+        nowIso: "2026-11-30T16:00:00.000Z",
+      });
+      expect(initial.status).toBe("pending");
+
+      // While pending, replacePending=true updates title/body in place with the same ID.
+      const replaced = yield* outbox.publish({
+        projectId,
+        level: "digest",
+        title: "Dream Brief",
+        body: "Completed summary with proposed follow-ups.",
+        dedupeKey: "dream:brief:run-1",
+        permanentDedupe: { producer: "dream-brief", replacePending: true },
+        nowIso: "2026-11-30T16:05:00.000Z",
+      });
+      expect(replaced.id).toBe(initial.id);
+      expect(replaced.status).toBe("pending");
+      expect(replaced.body).toBe("Completed summary with proposed follow-ups.");
+
+      // Flush to delivered; subsequent replacePending publish leaves the delivered row unchanged.
+      const flushed = yield* outbox.flushPendingDigests("2026-11-30T17:10:00.000Z", projectId);
+      expect(flushed.deliveredMessages).toHaveLength(1);
+      expect(flushed.deliveredMessages[0]?.body).toBe(
+        "Completed summary with proposed follow-ups.",
+      );
+
+      const afterDelivered = yield* outbox.publish({
+        projectId,
+        level: "digest",
+        title: "Dream Brief",
+        body: "Late overwrite attempt after delivery.",
+        dedupeKey: "dream:brief:run-1",
+        permanentDedupe: { producer: "dream-brief", replacePending: true },
+        nowIso: "2026-11-30T18:00:00.000Z",
+      });
+      expect(afterDelivered.id).toBe(initial.id);
+      expect(afterDelivered.status).toBe("delivered");
+      expect(afterDelivered.body).toBe("Completed summary with proposed follow-ups.");
+      expect(yield* outbox.list(projectId, 20)).toHaveLength(1);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("permanent-replace-pending"))),
+);

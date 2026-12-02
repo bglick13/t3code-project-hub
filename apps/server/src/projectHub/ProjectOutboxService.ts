@@ -353,9 +353,15 @@ export class ProjectOutboxService extends Context.Service<
       readonly coalesceBodyMaxChars?: number | undefined;
       /**
        * A system producer's durable identity: the first row for `(producer, dedupeKey)` is returned
-       * forever after. Ordinary publishes cannot occupy or match it.
+       * forever after. Ordinary publishes cannot occupy or match it. Set `replacePending: true` to
+       * update the row's title/body in place only while it is still `pending`.
        */
-      readonly permanentDedupe?: { readonly producer: string } | undefined;
+      readonly permanentDedupe?:
+        | {
+            readonly producer: string;
+            readonly replacePending?: boolean | undefined;
+          }
+        | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
@@ -497,13 +503,43 @@ const make = Effect.gen(function* () {
         return yield* db.sql
           .withTransaction(
             Effect.gen(function* () {
-              // Atomic permanent dedupe returns the exact prior row regardless of age or dedupe window.
+              // Atomic permanent dedupe returns the exact prior row regardless of age or dedupe window,
+              // optionally replacing a still-pending row's title/body in place.
               if (systemId !== null) {
                 const existingRows = yield* db.sql<OutboxRow>`
                   SELECT * FROM hub_outbox_messages WHERE id = ${systemId} LIMIT 1
                 `;
-                if (existingRows[0] !== undefined) {
-                  return { message: decodeRow(existingRows[0]), inserted: false as const };
+                const existingRow = existingRows[0];
+                if (existingRow !== undefined) {
+                  if (
+                    input.permanentDedupe?.replacePending === true &&
+                    existingRow.status === "pending"
+                  ) {
+                    const updatedRows = yield* db.sql<OutboxRow>`
+                      UPDATE hub_outbox_messages
+                      SET
+                        title = ${input.title},
+                        body = ${input.body},
+                        source_run_id = COALESCE(${sourceRunId}, source_run_id),
+                        related_task_id = COALESCE(${relatedTaskId}, related_task_id),
+                        related_artifact_id = COALESCE(${relatedArtifactId}, related_artifact_id),
+                        created_at = ${now}
+                      WHERE id = ${systemId} AND status = 'pending'
+                      RETURNING *
+                    `;
+                    if (updatedRows[0] !== undefined) {
+                      return {
+                        message: decodeRow(updatedRows[0]),
+                        inserted: false as const,
+                        updated: true as const,
+                      };
+                    }
+                  }
+                  return {
+                    message: decodeRow(existingRow),
+                    inserted: false as const,
+                    updated: false as const,
+                  };
                 }
               }
 
@@ -540,7 +576,11 @@ const make = Effect.gen(function* () {
                       RETURNING *
                     `;
                     if (updatedRows[0] !== undefined) {
-                      return { message: decodeRow(updatedRows[0]), inserted: true as const };
+                      return {
+                        message: decodeRow(updatedRows[0]),
+                        inserted: true as const,
+                        updated: false as const,
+                      };
                     }
                   }
                 }
@@ -642,6 +682,7 @@ const make = Effect.gen(function* () {
                   readAt: null,
                 } satisfies ProjectOutboxMessage,
                 inserted: true as const,
+                updated: false as const,
               };
             }),
           )
@@ -655,8 +696,10 @@ const make = Effect.gen(function* () {
       }),
     );
 
-    if (published.inserted) {
+    if (published.inserted || published.updated) {
       yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
+    }
+    if (published.inserted) {
       yield* recordOutboxAnalytics("project_hub.outbox.sent", {
         level: published.message.level,
         hasOptions: (published.message.options?.length ?? 0) > 0,
