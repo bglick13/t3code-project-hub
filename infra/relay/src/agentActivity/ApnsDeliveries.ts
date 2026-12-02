@@ -581,6 +581,16 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const displayChildrenKey = (children: RelayAgentActivityState["children"]) => {
+    const sanitized = sanitizeRelayChildrenSummary(children);
+    if (!sanitized) return null;
+    return JSON.stringify({
+      activeCount: sanitized.activeCount,
+      waitingCount: sanitized.waitingCount,
+      titles: sanitized.titles,
+    });
+  };
+
   const aggregateRowsAreCurrent = Effect.fnUntraced(function* (input: {
     readonly userId: string;
     readonly aggregate: RelayAgentActivityAggregateState;
@@ -601,8 +611,7 @@ const make = Effect.gen(function* () {
             current.phase === row.phase &&
             current.updatedAt === row.updatedAt &&
             (!input.compareChildrenFreshness ||
-              JSON.stringify(sanitizeRelayChildrenSummary(current.children) ?? null) ===
-                JSON.stringify(sanitizeRelayChildrenSummary(row.children) ?? null))
+              displayChildrenKey(current.children) === displayChildrenKey(row.children))
           );
         });
       }),

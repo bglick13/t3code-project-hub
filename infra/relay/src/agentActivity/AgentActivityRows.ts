@@ -87,7 +87,8 @@ const encodeQueuedAttentionAlertsJson = Schema.encodeEffect(
   Schema.fromJsonString(QueuedAttentionAlertsByRecipientSchema),
 );
 
-const QUEUED_ATTENTION_ALERTS_JSON_KEY = "_queuedAttentionAlerts";
+const MAX_RECORDED_WAITING_IDS = 32;
+const MAX_RECORDED_ATTENTION_RECIPIENTS = 64;
 
 export class AgentActivityRows extends Context.Service<
   AgentActivityRows,
@@ -124,6 +125,8 @@ export class AgentActivityRows extends Context.Service<
       readonly environmentId: string;
       readonly environmentPublicKey: string;
       readonly threadId: string;
+      readonly expectedPhase: "waiting_for_approval" | "waiting_for_input";
+      readonly expectedUpdatedAt: string;
       readonly alerts: QueuedAttentionAlertsByRecipient;
     }) => Effect.Effect<void, AgentActivityRowUpsertPersistenceError>;
   }
@@ -190,10 +193,10 @@ const make = Effect.gen(function* () {
             // Preserve per-recipient queued alert dedupe across attention-episode refreshes; clear it on phase exit.
             stateJson: isAttention
               ? sql`CASE
-                  WHEN ${relayAgentActivityRows.stateJson} ? ${QUEUED_ATTENTION_ALERTS_JSON_KEY}
+                  WHEN ${relayAgentActivityRows.stateJson} ? '_queuedAttentionAlerts'
                   THEN ${serializedStateJson}::jsonb || jsonb_build_object(
-                    ${QUEUED_ATTENTION_ALERTS_JSON_KEY},
-                    ${relayAgentActivityRows.stateJson} -> ${QUEUED_ATTENTION_ALERTS_JSON_KEY}
+                    '_queuedAttentionAlerts',
+                    ${relayAgentActivityRows.stateJson} -> '_queuedAttentionAlerts'
                   )
                   ELSE ${serializedStateJson}::jsonb
                 END`
@@ -345,7 +348,7 @@ const make = Effect.gen(function* () {
       function* (input) {
         return yield* db
           .select({
-            alerts: sql<unknown>`${relayAgentActivityRows.stateJson} -> ${QUEUED_ATTENTION_ALERTS_JSON_KEY}`,
+            alerts: sql<unknown>`${relayAgentActivityRows.stateJson} -> '_queuedAttentionAlerts'`,
           })
           .from(relayAgentActivityRows)
           .where(
@@ -390,13 +393,60 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
+      // Guard on phase + updatedAt so late acks never undo phase-exit cleanup, merge per-recipient
+      // request IDs atomically across concurrent publishes, and cap stored recipients per row.
       yield* db
         .update(relayAgentActivityRows)
         .set({
           stateJson: sql`jsonb_set(
             ${relayAgentActivityRows.stateJson},
-            ARRAY[${QUEUED_ATTENTION_ALERTS_JSON_KEY}],
-            COALESCE(${relayAgentActivityRows.stateJson} -> ${QUEUED_ATTENTION_ALERTS_JSON_KEY}, '{}'::jsonb) || ${alertsJson}::jsonb,
+            '{_queuedAttentionAlerts}'::text[],
+            COALESCE(
+              (
+                SELECT jsonb_object_agg(k, v)
+                FROM (
+                  SELECT
+                    k,
+                    CASE
+                      WHEN inc.v IS NULL THEN cur.v
+                      WHEN cur.v IS NOT NULL AND cur.v ->> 'episodeKey' = inc.v ->> 'episodeKey' THEN
+                        jsonb_build_object(
+                          'episodeKey', inc.v ->> 'episodeKey',
+                          'waitingRequestIds', COALESCE(
+                            (
+                              SELECT jsonb_agg(id)
+                              FROM (
+                                SELECT id
+                                FROM (
+                                  SELECT id, min(ord) AS first_ord
+                                  FROM (
+                                    SELECT val AS id, ord
+                                    FROM jsonb_array_elements_text(COALESCE(cur.v -> 'waitingRequestIds', '[]'::jsonb)) WITH ORDINALITY AS t(val, ord)
+                                    UNION ALL
+                                    SELECT val AS id, ord + 1000000
+                                    FROM jsonb_array_elements_text(COALESCE(inc.v -> 'waitingRequestIds', '[]'::jsonb)) WITH ORDINALITY AS t(val, ord)
+                                  ) combined
+                                  GROUP BY id
+                                  ORDER BY first_ord DESC
+                                  LIMIT ${sql.raw(String(MAX_RECORDED_WAITING_IDS))}
+                                ) latest
+                                ORDER BY first_ord ASC
+                              ) capped_ids
+                            ),
+                            '[]'::jsonb
+                          )
+                        )
+                      ELSE inc.v
+                    END AS v,
+                    CASE WHEN inc.v IS NOT NULL THEN 1 ELSE 0 END AS is_incoming
+                  FROM jsonb_each(COALESCE(${relayAgentActivityRows.stateJson} -> '_queuedAttentionAlerts', '{}'::jsonb)) AS cur(k, v)
+                  FULL OUTER JOIN jsonb_each(${alertsJson}::jsonb) AS inc(k, v) USING (k)
+                  ORDER BY is_incoming DESC, k ASC
+                  LIMIT ${sql.raw(String(MAX_RECORDED_ATTENTION_RECIPIENTS))}
+                ) merged
+              ),
+              '{}'::jsonb
+            ),
             true
           )`,
         })
@@ -405,6 +455,9 @@ const make = Effect.gen(function* () {
             eq(relayAgentActivityRows.environmentId, input.environmentId),
             eq(relayAgentActivityRows.environmentPublicKey, input.environmentPublicKey),
             eq(relayAgentActivityRows.threadId, input.threadId),
+            eq(relayAgentActivityRows.updatedAt, input.expectedUpdatedAt),
+            sql`${relayAgentActivityRows.stateJson} ->> 'phase' = ${input.expectedPhase}`,
+            sql`${relayAgentActivityRows.stateJson} ->> 'phase' IN ('waiting_for_approval', 'waiting_for_input')`,
           ),
         )
         .pipe(

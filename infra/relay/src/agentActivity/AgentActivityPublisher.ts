@@ -83,14 +83,18 @@ function waitingChildKeys(state: RelayAgentActivityState): ReadonlyArray<string>
   if (children === undefined || children.waitingCount < 1) {
     return [];
   }
-  if (children.waitingRequestIds && children.waitingRequestIds.length > 0) {
-    return children.waitingRequestIds;
+  const ids = children.waitingRequestIds ?? [];
+  if (ids.length === 0) {
+    return [`waiting:${children.waitingCount}`];
   }
-  return [`waiting:${children.waitingCount}`];
+  // When more workers are waiting than the bounded ID list holds, include the count so an
+  // additional waiting worker sorting past the cap still triggers an alert.
+  return children.waitingCount > ids.length ? [...ids, `waiting:${children.waitingCount}`] : ids;
 }
 
 function attentionRecipientKey(userId: string, deviceId: string): string {
-  return `${userId}\u0000${deviceId}`;
+  // Printable ASCII key: PostgreSQL JSONB rejects NUL (\u0000) with SQLSTATE 22P05.
+  return `${encodeURIComponent(userId)}:${encodeURIComponent(deviceId)}`;
 }
 
 function shouldNotifyAttentionTarget(
@@ -304,8 +308,13 @@ const make = Effect.gen(function* () {
 
       // Deduplicate notification-only attention pushes against alerts that were actually queued,
       // so transient queue failures retry cleanly while unchanged child refreshes stay silent.
+      const attentionState =
+        input.state !== null &&
+        (input.state.phase === "waiting_for_approval" || input.state.phase === "waiting_for_input")
+          ? { phase: input.state.phase, updatedAt: input.state.updatedAt }
+          : null;
       const queuedAttentionAlerts =
-        input.state !== null && isAttentionPhase(input.state.phase) && deliveryUsers.length > 0
+        attentionState !== null && deliveryUsers.length > 0
           ? yield* rows.getQueuedAttentionAlerts({
               environmentId: input.environmentId,
               environmentPublicKey: input.environmentPublicKey,
@@ -314,13 +323,15 @@ const make = Effect.gen(function* () {
           : {};
       const newlyQueuedAttentionAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert> = {};
       const persistQueuedAlerts = Effect.suspend(() =>
-        Object.keys(newlyQueuedAttentionAlerts).length === 0
+        attentionState === null || Object.keys(newlyQueuedAttentionAlerts).length === 0
           ? Effect.void
           : rows
               .recordQueuedAttentionAlerts({
                 environmentId: input.environmentId,
                 environmentPublicKey: input.environmentPublicKey,
                 threadId: input.threadId,
+                expectedPhase: attentionState.phase,
+                expectedUpdatedAt: attentionState.updatedAt,
                 alerts: newlyQueuedAttentionAlerts,
               })
               .pipe(

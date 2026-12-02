@@ -1045,6 +1045,49 @@ describe("makeAggregateState", () => {
           },
         });
         expect(sentNotifications).toHaveLength(3);
+
+        // 7. 10 workers waiting (at ID cap) -> alerts; 11th worker sorting past the 10-ID cap
+        // bumps waitingCount from 10 -> 11 with the same 10 IDs -> still alerts!
+        const tenIds = Array.from({ length: 10 }, (_, i) => `req-${String(i).padStart(2, "0")}`);
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: {
+            activeCount: 10,
+            titles: ["Worker 0", "Worker 1", "Worker 2"],
+            waitingCount: 10,
+            waitingRequestIds: tenIds,
+          },
+        });
+        expect(sentNotifications).toHaveLength(4);
+
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: {
+            activeCount: 11,
+            titles: ["Worker 0", "Worker 1", "Worker 2"],
+            waitingCount: 11,
+            waitingRequestIds: tenIds,
+          },
+        });
+        expect(sentNotifications).toHaveLength(5);
+
+        // Subsequent unchanged refresh with 11 waiting workers stays silent.
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: {
+            activeCount: 12,
+            titles: ["Worker 0", "Worker 1", "Worker 2"],
+            waitingCount: 11,
+            waitingRequestIds: tenIds,
+          },
+        });
+        expect(sentNotifications).toHaveLength(5);
+
+        // Recipient keys must be JSONB-safe (never contain NUL bytes that trigger PostgreSQL 22P05).
+        expect(Object.keys(storedQueuedAlerts).length).toBeGreaterThan(0);
+        for (const key of Object.keys(storedQueuedAlerts)) {
+          expect(key).not.toContain("\u0000");
+        }
       }).pipe(
         Effect.provide(
           layerPublisher.pipe(
@@ -1066,9 +1109,14 @@ describe("makeAggregateState", () => {
                     getForUserThread: () => Effect.sync(() => storedRow),
                     listForUser: () => Effect.sync(() => (storedRow ? [storedRow] : [])),
                     getQueuedAttentionAlerts: () => Effect.sync(() => ({ ...storedQueuedAlerts })),
-                    recordQueuedAttentionAlerts: ({ alerts }) =>
+                    recordQueuedAttentionAlerts: ({ expectedPhase, expectedUpdatedAt, alerts }) =>
                       Effect.sync(() => {
-                        storedQueuedAlerts = { ...storedQueuedAlerts, ...alerts };
+                        if (
+                          storedRow?.phase === expectedPhase &&
+                          storedRow?.updatedAt === expectedUpdatedAt
+                        ) {
+                          storedQueuedAlerts = { ...storedQueuedAlerts, ...alerts };
+                        }
                       }),
                   }),
                 ),

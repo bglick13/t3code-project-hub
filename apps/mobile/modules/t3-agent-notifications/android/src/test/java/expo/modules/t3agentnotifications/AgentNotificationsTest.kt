@@ -582,6 +582,29 @@ class AgentNotificationsTest : AgentNotificationsFixture() {
     )
   }
 
+  @Test
+  fun childrenSummaryFollowsAppConfiguredLocale() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    AgentNotifications.setLocale(context, "pl")
+    AgentNotifications.receive(
+      context,
+      update("coord-pl", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "1",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val card = manager.activeNotifications.single().notification
+    assertEquals(
+      "Working Project\n3 agenty · 1 czeka · #72 (desktop self-update), #65 (i18n regen)…",
+      card.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+    AgentNotifications.setLocale(context, null)
+  }
+
   private fun assertTimeout(card: Notification, expected: LongRange) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       assertTrue(card.timeoutAfter in expected)

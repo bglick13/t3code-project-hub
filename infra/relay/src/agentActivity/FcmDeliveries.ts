@@ -64,12 +64,21 @@ function alertIdentityKey(row: {
   readonly phase: string;
   readonly updatedAt: string;
   readonly children?:
-    | { readonly waitingRequestIds?: ReadonlyArray<string> | undefined }
+    | {
+        readonly waitingCount?: number | undefined;
+        readonly waitingRequestIds?: ReadonlyArray<string> | undefined;
+      }
     | undefined;
 }) {
   const waitingIds = row.children?.waitingRequestIds;
-  return waitingIds && waitingIds.length > 0
-    ? [row.environmentId, row.threadId, row.phase, row.updatedAt, waitingIds]
+  const waitingCount = row.children?.waitingCount ?? 0;
+  if (waitingIds && waitingIds.length > 0) {
+    return waitingCount > waitingIds.length
+      ? [row.environmentId, row.threadId, row.phase, row.updatedAt, waitingIds, waitingCount]
+      : [row.environmentId, row.threadId, row.phase, row.updatedAt, waitingIds];
+  }
+  return waitingCount > 0
+    ? [row.environmentId, row.threadId, row.phase, row.updatedAt, waitingCount]
     : [row.environmentId, row.threadId, row.phase, row.updatedAt];
 }
 

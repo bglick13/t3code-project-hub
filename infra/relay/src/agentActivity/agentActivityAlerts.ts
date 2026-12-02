@@ -85,7 +85,9 @@ function hasNewWaitingChild(
   const previousChildren = previousRow?.children;
   if (nextChildren.waitingRequestIds && nextChildren.waitingRequestIds.length > 0) {
     const previousIds = new Set(previousChildren?.waitingRequestIds ?? []);
-    return nextChildren.waitingRequestIds.some((id) => !previousIds.has(id));
+    if (nextChildren.waitingRequestIds.some((id) => !previousIds.has(id))) {
+      return true;
+    }
   }
   return nextChildren.waitingCount > (previousChildren?.waitingCount ?? 0);
 }

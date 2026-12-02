@@ -1816,6 +1816,65 @@ describe("Outbox choice pushes", () => {
         );
         expect(staleNewResult.apnsReason).toBe("Stale APNs delivery job skipped.");
         expect(staleNewProducerRequests).toBe(0);
+
+        // Direction 3 & 4: R1 <-> R2 compatibility when storage carries waitingRequestIds.
+        const envACoordWaiting: RelayAgentActivityState = {
+          ...envACoord,
+          phase: "waiting_for_input",
+          children: {
+            activeCount: 2,
+            titles: ["Worker 1", "Worker 2"],
+            waitingCount: 1,
+            waitingRequestIds: ["req-1"],
+          },
+        };
+        const r2Aggregate: RelayAgentActivityAggregateState = {
+          ...mixedAggregateWithChildren,
+          activities: [
+            {
+              ...mixedAggregateWithChildren.activities[0]!,
+              phase: envACoordWaiting.phase,
+              children: envACoordWaiting.children,
+            },
+            mixedAggregateWithChildren.activities[1]!,
+          ],
+        };
+        const r2SignedJob = yield* signApnsDeliveryJob({
+          secret: signingConfig.apnsDeliveryJobSigningSecret,
+          payload: makeApnsDeliveryJobPayload({
+            kind: "live_activity_update",
+            userId: target.user_id,
+            deviceId: target.device_id,
+            token: target.activity_push_token!,
+            aggregate: r2Aggregate,
+            createdAt: "1970-01-01T00:00:00.000Z",
+            expiresAt: "1970-01-01T00:10:00.000Z",
+            jobId: "job-r2-with-waiting-ids",
+          }),
+        });
+        // R2 strips internal waitingRequestIds before signing so R1 consumers verify childrenSignature cleanly.
+        expect(
+          r2SignedJob.payload.aggregate?.activities[0]?.children?.waitingRequestIds,
+        ).toBeUndefined();
+        let r1ToR2Requests = 0;
+        const r1ToR2Result = yield* Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
+          deliveries.processSignedJob(r2SignedJob),
+        ).pipe(
+          Effect.provide(
+            layerFor({
+              attempts: [],
+              config: signingConfig,
+              activityStates: [envACoordWaiting, envBThread],
+              execute: (request) =>
+                Effect.sync(() => {
+                  r1ToR2Requests += 1;
+                  return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+                }),
+            }),
+          ),
+        );
+        expect(r1ToR2Result.ok).toBe(true);
+        expect(r1ToR2Requests).toBe(1);
       }).pipe(Effect.provide(NodeCryptoLayer.layerMac));
     },
   );

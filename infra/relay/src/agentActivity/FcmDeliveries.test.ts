@@ -698,6 +698,38 @@ it("alerts Android when a newly waiting child appears under an already-waiting c
   });
   expect(alert).not.toBeNull();
   expect(alert?.alert_id).toContain("req-worker-a");
+
+  // An 11th waiting worker whose ID sorts past the 10-ID cap bumps waitingCount 10 -> 11:
+  // both aggregate transition alerts and notification-only state alerts get a fresh alert_id.
+  const tenIds = Array.from({ length: 10 }, (_, i) => `req-${String(i).padStart(2, "0")}`);
+  const tenWaiting: RelayAgentActivityState = {
+    ...coordinatorWaiting,
+    children: {
+      activeCount: 10,
+      titles: ["Worker 0", "Worker 1", "Worker 2"],
+      waitingCount: 10,
+      waitingRequestIds: tenIds,
+    },
+  };
+  const elevenWaiting: RelayAgentActivityState = {
+    ...coordinatorWaiting,
+    children: {
+      activeCount: 11,
+      titles: ["Worker 0", "Worker 1", "Worker 2"],
+      waitingCount: 11,
+      waitingRequestIds: tenIds,
+    },
+  };
+  const eleventhAggAlert = FcmDeliveries.androidAlertForAggregate({
+    previousAggregate: aggregateFor([tenWaiting]),
+    nextAggregate: aggregateFor([elevenWaiting]),
+    preferences,
+    nowMs: 0,
+  });
+  expect(eleventhAggAlert).not.toBeNull();
+  const tenthStateAlert = FcmDeliveries.androidAlertForState(tenWaiting, preferences, 0);
+  const eleventhStateAlert = FcmDeliveries.androidAlertForState(elevenWaiting, preferences, 0);
+  expect(eleventhStateAlert?.alert_id).not.toBe(tenthStateAlert?.alert_id);
   expect(
     FcmDeliveries.androidAlertForAggregate({
       previousAggregate: aggregateFor([childWaiting]),

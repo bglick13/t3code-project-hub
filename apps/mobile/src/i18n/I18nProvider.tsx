@@ -5,6 +5,7 @@ import { GTProvider, initializeGT, useLocale } from "gt-react-native";
 import { useDeferredValue, useEffect, useMemo, type ReactNode } from "react";
 import { Platform, TurboModuleRegistry, View, type TurboModule } from "react-native";
 
+import { setAndroidNotificationLocale } from "../features/agent-awareness/androidNotifications";
 import { mobilePreferencesAtom } from "../state/preferences";
 import { FormattingLocaleContext } from "./formattingLocale";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
@@ -82,7 +83,10 @@ export function I18nProvider(props: { readonly children: ReactNode }) {
 
 function ActiveLocale() {
   const locale = useLocale();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- call-time m() outside React reads the committed locale, whose catalog GT has loaded
-  useEffect(() => setActiveLocale(locale), [locale]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- call-time m() outside React reads the committed locale, whose catalog GT has loaded, and Android native notifications use it for pluralized summaries
+  useEffect(() => {
+    setActiveLocale(locale);
+    setAndroidNotificationLocale(locale);
+  }, [locale]);
   return null;
 }

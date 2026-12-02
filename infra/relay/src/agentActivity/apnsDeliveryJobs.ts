@@ -368,6 +368,21 @@ function withoutChildren(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayloa
   };
 }
 
+function withoutChildrenWaitingRequestIds(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  if (payload.aggregate === null || !hasChildren(payload)) return payload;
+  return {
+    ...payload,
+    aggregate: {
+      ...payload.aggregate,
+      activities: payload.aggregate.activities.map((row) => {
+        if (row.children === undefined || row.children.waitingRequestIds === undefined) return row;
+        const { waitingRequestIds: _waitingRequestIds, ...children } = row.children;
+        return { ...row, children };
+      }),
+    },
+  };
+}
+
 function withoutExtensions(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
   return withoutChildren(withoutChoice(payload));
 }
@@ -383,14 +398,19 @@ export const signApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.sign")(fu
       Effect.map(Base64Url.encode),
       Effect.orDie,
     );
+  const childrenNormalizedPayload = withoutChildrenWaitingRequestIds(input.payload);
   return {
     algorithm: APNS_DELIVERY_JOB_SIGNING_ALGORITHM,
-    payload: input.payload,
-    signature: yield* sign(withoutExtensions(input.payload)),
-    ...(hasChoice(input.payload) ? { choiceSignature: yield* sign(input.payload) } : {}),
-    // Emit childrenSignature on every aggregate job so consumers can tell children-aware producers
-    // apart from legacy producers that omit children during rolling deploys.
-    ...(input.payload.aggregate !== null ? { childrenSignature: yield* sign(input.payload) } : {}),
+    payload: childrenNormalizedPayload,
+    signature: yield* sign(withoutExtensions(childrenNormalizedPayload)),
+    ...(hasChoice(childrenNormalizedPayload)
+      ? { choiceSignature: yield* sign(childrenNormalizedPayload) }
+      : {}),
+    // Emit childrenSignature on every aggregate job over displayable children fields only
+    // (no internal waitingRequestIds), keeping R1/R2/legacy rolling deploys compatible.
+    ...(childrenNormalizedPayload.aggregate !== null
+      ? { childrenSignature: yield* sign(childrenNormalizedPayload) }
+      : {}),
   } satisfies SignedApnsDeliveryJob;
 });
 
@@ -415,11 +435,13 @@ export const verifySignedApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.v
             Effect.orDie,
           );
     };
+    const childrenNormalizedPayload = withoutChildrenWaitingRequestIds(payload);
     const verified =
-      (yield* verify(input.job.signature, withoutExtensions(payload))) &&
-      (!hasChoice(payload) || (yield* verify(input.job.choiceSignature, payload))) &&
-      ((!hasChildren(payload) && input.job.childrenSignature === undefined) ||
-        (yield* verify(input.job.childrenSignature, payload)));
+      (yield* verify(input.job.signature, withoutExtensions(childrenNormalizedPayload))) &&
+      (!hasChoice(childrenNormalizedPayload) ||
+        (yield* verify(input.job.choiceSignature, childrenNormalizedPayload))) &&
+      ((!hasChildren(childrenNormalizedPayload) && input.job.childrenSignature === undefined) ||
+        (yield* verify(input.job.childrenSignature, childrenNormalizedPayload)));
     if (!verified) {
       return yield* new ApnsDeliveryJobSignatureInvalid({
         jobId: payload.jobId,
@@ -428,7 +450,7 @@ export const verifySignedApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.v
         deviceId: payload.target.deviceId,
       });
     }
-    return payload;
+    return childrenNormalizedPayload;
   },
 );
 
