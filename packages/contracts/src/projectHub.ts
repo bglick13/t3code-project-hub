@@ -2025,6 +2025,191 @@ export const ProjectHubScheduleUpstreamWatchdogResult = Schema.Struct({
 export type ProjectHubScheduleUpstreamWatchdogResult =
   typeof ProjectHubScheduleUpstreamWatchdogResult.Type;
 
+export const PROTECTED_UPSTREAM_EXACT_PATHS = [
+  "apps/server/src/persistence/Migrations.ts",
+  "apps/server/src/orchestration/Orchestrator.ts",
+  "apps/server/src/orchestration-v2/Orchestrator.ts",
+  "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+  "apps/mobile/eas.json",
+] as const;
+
+export const PROTECTED_UPSTREAM_PREFIX_PATHS = [
+  ".github/workflows/",
+  "apps/mobile/assets/",
+] as const;
+
+export const SENSITIVE_FORK_RELEASE_EXACT_PATHS = [
+  "apps/desktop/resources/installer.nsh",
+  "apps/desktop/resources/linux/com.bglick13.projecthub.metainfo.xml",
+  "apps/desktop/src/app/DesktopPersonalOverlay.ts",
+  "apps/desktop/src/updates/ReleaseFeedProvider.ts",
+  "apps/server/resources/cli-entitlements.plist",
+  "packages/shared/src/cliRelease.ts",
+  "packages/shared/src/forkNotice.ts",
+  "scripts/install.ps1",
+  "scripts/install.sh",
+  "scripts/projectHub/brand-overlay.ts",
+  "scripts/projectHub/build-ios-testflight.ts",
+  "scripts/projectHub/build-personal-release.ts",
+  "scripts/projectHub/desktop-overlay-env.ts",
+  "scripts/projectHub/desktop-packaging-overlay.ts",
+  "scripts/projectHub/devbox-release.sh",
+  "scripts/projectHub/fork-safety.ts",
+  "scripts/projectHub/mobile-ios-overlay.ts",
+  "scripts/projectHub/relay-build-config.ts",
+  "scripts/projectHub/update-feed-check.ts",
+  "scripts/projectHub/workflow-lockdown.ts",
+] as const;
+
+export const SENSITIVE_FORK_RELEASE_PREFIX_PATHS = [
+  "brand/",
+  "infra/hub-web/",
+  "infra/relay/",
+] as const;
+
+const PROTECTED_UPSTREAM_EXACT_LOWER: ReadonlySet<string> = new Set(
+  PROTECTED_UPSTREAM_EXACT_PATHS.map((entry) => entry.toLowerCase()),
+);
+const PROTECTED_UPSTREAM_PREFIX_LOWER = PROTECTED_UPSTREAM_PREFIX_PATHS.map((entry) =>
+  entry.toLowerCase(),
+);
+const SENSITIVE_FORK_RELEASE_EXACT_LOWER: ReadonlySet<string> = new Set(
+  SENSITIVE_FORK_RELEASE_EXACT_PATHS.map((entry) => entry.toLowerCase()),
+);
+const SENSITIVE_FORK_RELEASE_PREFIX_LOWER = SENSITIVE_FORK_RELEASE_PREFIX_PATHS.map((entry) =>
+  entry.toLowerCase(),
+);
+const FORK_RELEASE_WORKFLOW_PATTERN = /^\.github\/workflows\/hub-[^/]+\.ya?ml$/u;
+const SENSITIVE_FORK_SIGNING_CONFIG_PATTERNS = [
+  /(?:^|\/)[^/]+\.entitlements$/u,
+  /(?:^|\/)[^/]*entitlements[^/]*\.plist$/u,
+  /(?:^|\/)exportoptions\.plist$/u,
+  /(?:^|\/)[^/]*notariz[^/]*\.(?:[cm]?[jt]s|json|ya?ml|sh|plist)$/u,
+  /(?:^|\/)[^/]+\.(?:p12|p8|mobileprovision|jks|keystore)$/u,
+] as const;
+
+export type ProjectHubRepoPathClassification =
+  | "protected_upstream"
+  | "sensitive_fork_release"
+  | "standard";
+
+export interface ClassifiedProjectHubRepoPaths {
+  readonly protectedUpstreamPaths: ReadonlyArray<string>;
+  readonly sensitiveForkReleasePaths: ReadonlyArray<string>;
+}
+
+/**
+ * Resolves a repository-relative path in POSIX form clamped to repo root so `./`, `\`, `//`, and
+ * `..` segments cannot obscure upstream-protected or fork-release paths.
+ */
+export function normalizeProjectHubRepoPath(rawPath: string): string {
+  const posix = rawPath.trim().replaceAll("\\", "/");
+  if (posix.length === 0) return "";
+  const segments: Array<string> = [];
+  for (const part of posix.split("/")) {
+    if (part.length === 0 || part === ".") continue;
+    if (part === "..") {
+      if (segments.length > 0) segments.pop();
+      continue;
+    }
+    segments.push(part);
+  }
+  return segments.join("/");
+}
+
+function isForkReleaseWorkflowPath(rawPath: string): boolean {
+  const normalized = normalizeProjectHubRepoPath(rawPath).toLowerCase();
+  return FORK_RELEASE_WORKFLOW_PATTERN.test(normalized);
+}
+
+export function isProtectedUpstreamPath(rawPath: string): boolean {
+  const normalized = normalizeProjectHubRepoPath(rawPath).toLowerCase();
+  if (normalized.length === 0) return false;
+  if (isForkReleaseWorkflowPath(normalized)) return false;
+  if (PROTECTED_UPSTREAM_EXACT_LOWER.has(normalized)) return true;
+  return PROTECTED_UPSTREAM_PREFIX_LOWER.some(
+    (prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix),
+  );
+}
+
+export function isSensitiveForkReleasePath(rawPath: string): boolean {
+  const normalized = normalizeProjectHubRepoPath(rawPath).toLowerCase();
+  if (normalized.length === 0) return false;
+  if (isProtectedUpstreamPath(normalized)) return false;
+  if (isForkReleaseWorkflowPath(normalized)) return true;
+  if (SENSITIVE_FORK_RELEASE_EXACT_LOWER.has(normalized)) return true;
+  if (
+    SENSITIVE_FORK_RELEASE_PREFIX_LOWER.some(
+      (prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix),
+    )
+  ) {
+    return true;
+  }
+  return SENSITIVE_FORK_SIGNING_CONFIG_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export function classifyProjectHubRepoPath(rawPath: string): ProjectHubRepoPathClassification {
+  if (isProtectedUpstreamPath(rawPath)) return "protected_upstream";
+  if (isSensitiveForkReleasePath(rawPath)) return "sensitive_fork_release";
+  return "standard";
+}
+
+export function findProtectedUpstreamPaths(paths: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const matched: Array<string> = [];
+  for (const raw of paths) {
+    const normalized = normalizeProjectHubRepoPath(raw);
+    if (normalized.length === 0 || !isProtectedUpstreamPath(normalized)) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matched.push(normalized);
+  }
+  return matched;
+}
+
+export function findSensitiveForkReleasePaths(paths: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const matched: Array<string> = [];
+  for (const raw of paths) {
+    const normalized = normalizeProjectHubRepoPath(raw);
+    if (normalized.length === 0 || !isSensitiveForkReleasePath(normalized)) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    matched.push(normalized);
+  }
+  return matched;
+}
+
+export function classifyProjectHubRepoPaths(
+  paths: ReadonlyArray<string>,
+): ClassifiedProjectHubRepoPaths {
+  const seenProtected = new Set<string>();
+  const seenSensitive = new Set<string>();
+  const protectedUpstreamPaths: Array<string> = [];
+  const sensitiveForkReleasePaths: Array<string> = [];
+  for (const raw of paths) {
+    const normalized = normalizeProjectHubRepoPath(raw);
+    if (normalized.length === 0) continue;
+    const kind = classifyProjectHubRepoPath(normalized);
+    if (kind === "protected_upstream") {
+      const key = normalized.toLowerCase();
+      if (!seenProtected.has(key)) {
+        seenProtected.add(key);
+        protectedUpstreamPaths.push(normalized);
+      }
+    } else if (kind === "sensitive_fork_release") {
+      const key = normalized.toLowerCase();
+      if (!seenSensitive.has(key)) {
+        seenSensitive.add(key);
+        sensitiveForkReleasePaths.push(normalized);
+      }
+    }
+  }
+  return { protectedUpstreamPaths, sensitiveForkReleasePaths };
+}
+
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",
   {

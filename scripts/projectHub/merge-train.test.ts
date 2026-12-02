@@ -11,8 +11,10 @@ import {
   buildPinnedRemoteGitInvocation,
   evaluateMergeTrainRemoteSafety,
   findProtectedPaths,
+  findSensitiveForkReleasePaths,
   formatMergeTrainHelp,
   isProtectedPath,
+  isSensitiveForkReleasePath,
   parseMergeTrainArgs,
   planMergeTrainCommands,
   PROTECTED_EXACT_PATHS,
@@ -2383,6 +2385,130 @@ describe("merge-train git integration", () => {
           expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
             createdOk.verifiedSha,
           );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "separates fork-owned sensitive release paths from protected upstream paths and gates them behind --maintainer-approved",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          expect(isProtectedPath(".github/workflows/hub-release.yml")).toBe(false);
+          expect(isSensitiveForkReleasePath(".github/workflows/hub-release.yml")).toBe(true);
+          expect(isSensitiveForkReleasePath("./.GitHub\\Workflows\\Hub-Web-Deploy.yml")).toBe(true);
+          expect(isSensitiveForkReleasePath("foo/../brand/brand.json")).toBe(true);
+          expect(isSensitiveForkReleasePath("../../infra/relay/src/worker.ts")).toBe(true);
+          expect(isProtectedPath("foo/../.github/workflows/ci.yml")).toBe(true);
+          expect(
+            findSensitiveForkReleasePaths([
+              ".github/workflows/ci.yml",
+              ".github/workflows/hub-release.yml",
+              "brand/brand.json",
+              "scripts/projectHub/relay-build-config.ts",
+            ]),
+          ).toEqual([
+            ".github/workflows/hub-release.yml",
+            "brand/brand.json",
+            "scripts/projectHub/relay-build-config.ts",
+          ]);
+
+          const parsedFlag = parseMergeTrainArgs([
+            "--branch",
+            "t3/fork-release",
+            "--maintainer-approved",
+          ]);
+          expect(parsedFlag.kind).toBe("options");
+          if (parsedFlag.kind === "options") {
+            expect(parsedFlag.options.maintainerApproved).toBe(true);
+          }
+
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, targetBranch } = yield* createTestGitFixture();
+
+          // Branch touching ONLY fork-owned sensitive release files
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/fork-release-edit"]);
+          yield* fs.makeDirectory(path.join(repoDir, ".github/workflows"), { recursive: true });
+          yield* fs.makeDirectory(path.join(repoDir, "brand"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(repoDir, ".github/workflows/hub-release.yml"),
+            "name: Hub Release\n",
+          );
+          yield* fs.writeFileString(path.join(repoDir, "brand/brand.json"), '{"shortName":"B3"}\n');
+          yield* runGitOk(repoDir, ["add", "."]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: update fork release"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // Refused without --maintainer-approved, with empty touchedProtectedPaths
+          const blocked = yield* runMergeTrain({
+            branch: "t3/fork-release-edit",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            keepWorktree: false,
+          });
+          expect(blocked.ok).toBe(false);
+          expect(blocked.touchedProtectedPaths).toEqual([]);
+          expect(blocked.touchedSensitiveForkReleasePaths).toEqual([
+            ".github/workflows/hub-release.yml",
+            "brand/brand.json",
+          ]);
+          expect(blocked.errors.join(" ")).toContain("--maintainer-approved");
+
+          // Allowed in dry-run when --maintainer-approved is explicitly set
+          const approved = yield* runMergeTrain({
+            branch: "t3/fork-release-edit",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            maintainerApproved: true,
+            keepWorktree: false,
+          });
+          expect(approved.ok).toBe(true);
+          expect(approved.touchedProtectedPaths).toEqual([]);
+          expect(approved.touchedSensitiveForkReleasePaths).toEqual([
+            ".github/workflows/hub-release.yml",
+            "brand/brand.json",
+          ]);
+
+          // Mixed branch touching protected upstream ci.yml STILL fails even with --maintainer-approved
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/mixed-fork-and-upstream"]);
+          yield* fs.makeDirectory(path.join(repoDir, ".github/workflows"), { recursive: true });
+          yield* fs.writeFileString(path.join(repoDir, ".github/workflows/ci.yml"), "name: CI\n");
+          yield* fs.writeFileString(
+            path.join(repoDir, ".github/workflows/hub-release.yml"),
+            "name: Hub Release\n",
+          );
+          yield* runGitOk(repoDir, ["add", "."]);
+          yield* runGitOk(repoDir, ["commit", "-m", "bad: touches ci and hub-release"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          const mixedBlocked = yield* runMergeTrain({
+            branch: "t3/mixed-fork-and-upstream",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            maintainerApproved: true,
+            keepWorktree: false,
+          });
+          expect(mixedBlocked.ok).toBe(false);
+          expect(mixedBlocked.touchedProtectedPaths).toEqual([".github/workflows/ci.yml"]);
+          expect(mixedBlocked.touchedSensitiveForkReleasePaths).toEqual([
+            ".github/workflows/hub-release.yml",
+          ]);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

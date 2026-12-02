@@ -3,6 +3,18 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  classifyProjectHubRepoPaths,
+  findProtectedUpstreamPaths,
+  findSensitiveForkReleasePaths,
+  isProtectedUpstreamPath,
+  isSensitiveForkReleasePath,
+  normalizeProjectHubRepoPath,
+  PROTECTED_UPSTREAM_EXACT_PATHS,
+  PROTECTED_UPSTREAM_PREFIX_PATHS,
+  SENSITIVE_FORK_RELEASE_EXACT_PATHS,
+  SENSITIVE_FORK_RELEASE_PREFIX_PATHS,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
@@ -34,20 +46,14 @@ import {
   type PlannedCommand,
 } from "./fork-safety.ts";
 
-export const PROTECTED_EXACT_PATHS = [
-  "apps/server/src/persistence/Migrations.ts",
-  "apps/server/src/orchestration/Orchestrator.ts",
-  "apps/server/src/orchestration-v2/Orchestrator.ts",
-  "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
-  "apps/mobile/eas.json",
-] as const;
-
-export const PROTECTED_PREFIX_PATHS = [".github/workflows/", "apps/mobile/assets/"] as const;
-
-const PROTECTED_EXACT_PATH_SET: ReadonlySet<string> = new Set(
-  PROTECTED_EXACT_PATHS.map((entry) => entry.toLowerCase()),
-);
-const PROTECTED_PREFIX_LOWER = PROTECTED_PREFIX_PATHS.map((entry) => entry.toLowerCase());
+export const PROTECTED_EXACT_PATHS = PROTECTED_UPSTREAM_EXACT_PATHS;
+export const PROTECTED_PREFIX_PATHS = PROTECTED_UPSTREAM_PREFIX_PATHS;
+export {
+  findSensitiveForkReleasePaths,
+  isSensitiveForkReleasePath,
+  SENSITIVE_FORK_RELEASE_EXACT_PATHS,
+  SENSITIVE_FORK_RELEASE_PREFIX_PATHS,
+};
 
 const IN_PROGRESS_GIT_MARKERS = [
   "MERGE_HEAD",
@@ -69,6 +75,7 @@ export interface MergeTrainOptions {
   readonly dryRun: boolean;
   readonly allowDirtyTarget: boolean;
   readonly allowCreateRemoteBranch?: boolean | undefined;
+  readonly maintainerApproved?: boolean | undefined;
   readonly keepWorktree: boolean;
 }
 
@@ -109,6 +116,7 @@ export interface MergeTrainResult {
   readonly pushed?: boolean;
   readonly plannedCommands?: ReadonlyArray<PlannedCommand>;
   readonly touchedProtectedPaths?: ReadonlyArray<string>;
+  readonly touchedSensitiveForkReleasePaths?: ReadonlyArray<string>;
   readonly conflicts?: ReadonlyArray<string>;
   readonly errors: ReadonlyArray<string>;
 }
@@ -171,29 +179,15 @@ const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/u;
 const SCP_STYLE_URL_PATTERN = /^([A-Za-z0-9._][A-Za-z0-9._-]*)@([A-Za-z0-9.-]+):([^\s:][^\s]*)$/u;
 
 export function normalizeRepoRelativePath(rawPath: string): string {
-  const posix = rawPath.trim().replaceAll("\\", "/");
-  return posix.replace(/^(?:\.\/)+/u, "").replace(/\/+/gu, "/");
+  return normalizeProjectHubRepoPath(rawPath);
 }
 
 export function isProtectedPath(rawPath: string): boolean {
-  const normalized = normalizeRepoRelativePath(rawPath).toLowerCase();
-  if (normalized.length === 0) return false;
-  if (PROTECTED_EXACT_PATH_SET.has(normalized)) return true;
-  return PROTECTED_PREFIX_LOWER.some((prefix) => normalized.startsWith(prefix));
+  return isProtectedUpstreamPath(rawPath);
 }
 
 export function findProtectedPaths(paths: ReadonlyArray<string>): ReadonlyArray<string> {
-  const seen = new Set<string>();
-  const matches: Array<string> = [];
-  for (const rawPath of paths) {
-    const normalized = normalizeRepoRelativePath(rawPath);
-    if (normalized.length === 0 || !isProtectedPath(normalized)) continue;
-    if (!seen.has(normalized)) {
-      seen.add(normalized);
-      matches.push(normalized);
-    }
-  }
-  return matches;
+  return findProtectedUpstreamPaths(paths);
 }
 
 export function parseNulSeparatedPaths(stdout: string): ReadonlyArray<string> {
@@ -485,6 +479,7 @@ export function formatMergeTrainHelp(): string {
     "  --dry-run                    Validate args, target cleanliness, remote safety, and protected paths, then print the exact plan with zero mutations.",
     "  --allow-dirty-target         Allow running when the target checkout has uncommitted changes (default: false).",
     "  --allow-create-remote-branch Allow creating refs/heads/<target> on --remote when it does not exist yet (audits outgoing range first).",
+    "  --maintainer-approved        Acknowledge explicit maintainer review for sensitive fork-owned release/deploy/signing/brand paths (never bypasses protected upstream paths).",
     "  --keep-worktree              Keep the temporary sibling worktree after completion or failure.",
     "  -h, --help                   Show this help.",
   ].join("\n");
@@ -516,6 +511,7 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
   let dryRun = false;
   let allowDirtyTarget = false;
   let allowCreateRemoteBranch = false;
+  let maintainerApproved = false;
   let keepWorktree = false;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -541,6 +537,10 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
     }
     if (arg === "--allow-create-remote-branch") {
       allowCreateRemoteBranch = true;
+      continue;
+    }
+    if (arg === "--maintainer-approved") {
+      maintainerApproved = true;
       continue;
     }
     if (arg === "--keep-worktree") {
@@ -599,6 +599,7 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
       dryRun,
       allowDirtyTarget,
       allowCreateRemoteBranch,
+      ...(maintainerApproved ? { maintainerApproved: true } : {}),
       keepWorktree,
     },
   };
@@ -1782,7 +1783,7 @@ const resolveCandidateOid = Effect.fn("projectHub.mergeTrain.resolveCandidateOid
 });
 
 const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtectedPaths")(
-  function* (cwd: string, revRange: string) {
+  function* (cwd: string, revRange: string, maintainerApproved: boolean = false) {
     const diffResult = yield* runGitCapture(cwd, [
       "--no-optional-locks",
       "diff",
@@ -1795,19 +1796,39 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
       return {
         ok: false as const,
         touched: [] as ReadonlyArray<string>,
+        touchedSensitiveForkRelease: [] as ReadonlyArray<string>,
         error: `Failed to inspect changed paths for ${revRange}: ${diffResult.stderr.trim() || `git diff exited ${diffResult.exitCode}`}`,
       };
     }
     const changedPaths = parseNulSeparatedPaths(diffResult.stdout);
-    const touched = findProtectedPaths(changedPaths);
+    const classified = classifyProjectHubRepoPaths(changedPaths);
+    const touched = classified.protectedUpstreamPaths;
+    const touchedSensitiveForkRelease = classified.sensitiveForkReleasePaths;
     if (touched.length > 0) {
+      const forkNote =
+        touchedSensitiveForkRelease.length > 0
+          ? ` (also modifies sensitive fork-owned release path(s): ${touchedSensitiveForkRelease.join(", ")})`
+          : "";
       return {
         ok: false as const,
         touched,
-        error: `Refusing to merge: protected path(s) modified: ${touched.join(", ")}`,
+        touchedSensitiveForkRelease,
+        error: `Refusing to merge: protected upstream path(s) modified: ${touched.join(", ")}${forkNote}`,
       };
     }
-    return { ok: true as const, touched: [] as ReadonlyArray<string> };
+    if (touchedSensitiveForkRelease.length > 0 && !maintainerApproved) {
+      return {
+        ok: false as const,
+        touched: [] as ReadonlyArray<string>,
+        touchedSensitiveForkRelease,
+        error: `Refusing to merge without maintainer review: sensitive fork-owned release/deploy/signing/brand path(s) modified: ${touchedSensitiveForkRelease.join(", ")}. Re-run with --maintainer-approved after explicit maintainer review.`,
+      };
+    }
+    return {
+      ok: true as const,
+      touched: [] as ReadonlyArray<string>,
+      touchedSensitiveForkRelease,
+    };
   },
 );
 
@@ -1952,10 +1973,13 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
   }
   const candidateOid = resolvedCandidate.oid;
 
+  const maintainerApproved = Boolean(options.maintainerApproved);
+
   // 5. Preflight protected-path audit on candidate diff relative to merge-base with target.
   const preflightProtected = yield* auditDiffProtectedPaths(
     repoRoot,
     `${initialTargetOid}...${candidateOid}`,
+    maintainerApproved,
   );
   if (!preflightProtected.ok) {
     return yield* fail([preflightProtected.error], {
@@ -1963,6 +1987,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       initialTargetOid,
       candidateOid,
       touchedProtectedPaths: preflightProtected.touched,
+      ...(preflightProtected.touchedSensitiveForkRelease.length > 0
+        ? { touchedSensitiveForkReleasePaths: preflightProtected.touchedSensitiveForkRelease }
+        : {}),
     });
   }
 
@@ -1995,6 +2022,11 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       `  Push:      ${options.skipPush ? "skipped (--skip-push)" : `${options.remote}/${options.target} (${verifiedPushUrl})`}`,
     );
     yield* Console.log("  Protected: clean (0 protected paths touched)");
+    if (preflightProtected.touchedSensitiveForkRelease.length > 0) {
+      yield* Console.log(
+        `  Fork release (maintainer-approved): ${preflightProtected.touchedSensitiveForkRelease.join(", ")}`,
+      );
+    }
     if (alreadyUpToDate) {
       yield* Console.log(
         options.skipPush
@@ -2018,6 +2050,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       candidateOid,
       plannedCommands,
       touchedProtectedPaths: [],
+      ...(preflightProtected.touchedSensitiveForkRelease.length > 0
+        ? { touchedSensitiveForkReleasePaths: preflightProtected.touchedSensitiveForkRelease }
+        : {}),
       errors: [],
     } satisfies MergeTrainResult;
   }
@@ -2172,6 +2207,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     const outgoingProtected = yield* auditDiffProtectedPaths(
       repoRoot,
       `${retryAuditBaseOid}..${initialTargetOid}`,
+      maintainerApproved,
     );
     if (!outgoingProtected.ok) {
       return yield* fail([outgoingProtected.error], {
@@ -2182,6 +2218,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         verifiedSha: initialTargetOid,
         pushed: false,
         touchedProtectedPaths: outgoingProtected.touched,
+        ...(outgoingProtected.touchedSensitiveForkRelease.length > 0
+          ? { touchedSensitiveForkReleasePaths: outgoingProtected.touchedSensitiveForkRelease }
+          : {}),
       });
     }
 
@@ -2434,6 +2473,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       const localOnlyProtected = yield* auditDiffProtectedPaths(
         repoRoot,
         `${baseline.auditBaseOid}..${initialTargetOid}`,
+        maintainerApproved,
       );
       if (!localOnlyProtected.ok) {
         return yield* fail([localOnlyProtected.error], {
@@ -2441,6 +2481,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
           initialTargetOid,
           candidateOid,
           touchedProtectedPaths: localOnlyProtected.touched,
+          ...(localOnlyProtected.touchedSensitiveForkRelease.length > 0
+            ? { touchedSensitiveForkReleasePaths: localOnlyProtected.touchedSensitiveForkRelease }
+            : {}),
         });
       }
       auditBaseOid = baseline.auditBaseOid;
@@ -2466,6 +2509,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         const localOnlyProtected = yield* auditDiffProtectedPaths(
           repoRoot,
           `${initialRemoteTargetOid}..${initialTargetOid}`,
+          maintainerApproved,
         );
         if (!localOnlyProtected.ok) {
           return yield* fail([localOnlyProtected.error], {
@@ -2473,6 +2517,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
             initialTargetOid,
             candidateOid,
             touchedProtectedPaths: localOnlyProtected.touched,
+            ...(localOnlyProtected.touchedSensitiveForkRelease.length > 0
+              ? { touchedSensitiveForkReleasePaths: localOnlyProtected.touchedSensitiveForkRelease }
+              : {}),
           });
         }
         auditBaseOid = initialRemoteTargetOid;
@@ -2570,6 +2617,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     const postRebaseProtected = yield* auditDiffProtectedPaths(
       worktreePath,
       `${auditBaseOid}..HEAD`,
+      maintainerApproved,
     );
     if (!postRebaseProtected.ok) {
       return yield* fail([postRebaseProtected.error], {
@@ -2579,6 +2627,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         verifiedSha,
         worktreePath,
         touchedProtectedPaths: postRebaseProtected.touched,
+        ...(postRebaseProtected.touchedSensitiveForkRelease.length > 0
+          ? { touchedSensitiveForkReleasePaths: postRebaseProtected.touchedSensitiveForkRelease }
+          : {}),
       });
     }
 
@@ -2818,6 +2869,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       checkoutUpdated: true,
       pushed,
       touchedProtectedPaths: [],
+      ...(postRebaseProtected.touchedSensitiveForkRelease.length > 0
+        ? { touchedSensitiveForkReleasePaths: postRebaseProtected.touchedSensitiveForkRelease }
+        : {}),
       errors: [],
     } satisfies MergeTrainResult;
   });
