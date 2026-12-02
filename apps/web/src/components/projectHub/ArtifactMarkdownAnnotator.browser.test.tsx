@@ -10,9 +10,18 @@ import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import {
+  __resetClientSettingsPersistenceForTests,
+  __setClientSettingsForTests,
+  getClientSettings,
+} from "../../hooks/useSettings";
 import { render } from "../../../test/render";
 import "../../index.css";
-import { collectAnnotatableTextNodes, selectionRangeToAnchorSelector } from "./artifactCommentDom";
+import {
+  collectAnnotatableTextNodes,
+  collectLegacyAnnotatableTextNodes,
+  selectionRangeToAnchorSelector,
+} from "./artifactCommentDom";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
 
 const ENV_ID = EnvironmentId.make("env-annotator");
@@ -373,4 +382,228 @@ it("matches shared projectMarkdownToAnchorText identically in rendered Chromium 
     endOffset: elementSelector!.endOffset,
     matchedText: "Alert body with R&amp;D inline code.",
   });
+});
+
+it("keeps a legacy comment on A<br>B anchored on the first paragraph instead of jumping to a later AB paragraph", async () => {
+  await page.viewport(1280, 800);
+  const markdown = "A<br>B\n\nAB";
+
+  // Pre-shared-projection DOM projected `<p>A<br>B</p>\n<p>AB</p>` as `AB\nAB` (or `ABAB`).
+  const legacySelector = {
+    quote: "AB",
+    prefixContext: "",
+    suffixContext: "\nAB",
+    startOffset: 0,
+    endOffset: 2,
+  };
+  const legacyThread: ProjectArtifactCommentThread = {
+    anchor: {
+      id: "legacy-br",
+      projectId: PROJECT_ID,
+      artifactId: "art-legacy-br",
+      artifactVersion: 1,
+      rootPostId: "post-legacy-br",
+      ...legacySelector,
+      resolvedAt: null,
+      resolvedBy: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+    rootPost: {
+      id: "post-legacy-br",
+      projectId: PROJECT_ID,
+      channelId: "chan-reviews",
+      taskId: null,
+      authorKind: "user",
+      authorThreadId: null,
+      authorLabel: "You",
+      kind: "review",
+      body: "Legacy break comment",
+      artifactIds: ["art-legacy-br"],
+      mentions: [],
+      createdAt: now,
+    },
+    replies: [],
+  };
+
+  let latestResolved: ReadonlyMap<string, ResolvedArtifactCommentAnchor> = new Map();
+
+  await using screen = await render(
+    <ArtifactMarkdownAnnotator
+      artifactKey="art-legacy-br:1"
+      artifactVersion={1}
+      markdown={markdown}
+      cwd={undefined}
+      environmentId={ENV_ID}
+      threads={[legacyThread]}
+      showResolved={false}
+      activeThreadId={null}
+      scrollTarget={null}
+      pendingDraftAnchor={null}
+      canComment
+      onStartComment={() => {}}
+      onSelectThread={() => {}}
+      onAnchorsResolved={(resolved) => {
+        latestResolved = resolved;
+      }}
+    />,
+  );
+
+  await expect.poll(() => overlayFor("legacy-br")).not.toBeNull();
+
+  const contentEl = screen.container.querySelector<HTMLElement>(
+    '[data-artifact-key="art-legacy-br:1"]',
+  )!;
+  const legacyPlain = collectLegacyAnnotatableTextNodes(contentEl).plainText;
+  expect(legacyPlain.slice(0, 2)).toBe("AB");
+
+  expect(latestResolved.get("legacy-br")).toMatchObject({
+    status: "anchored",
+    matchKind: "exact_offset",
+    startOffset: 0,
+    endOffset: 3,
+    matchedText: "A\nB",
+  });
+
+  const paragraphs = Array.from(contentEl.querySelectorAll("p"));
+  expect(paragraphs).toHaveLength(2);
+  const firstRect = paragraphs[0]!.getBoundingClientRect();
+  const secondRect = paragraphs[1]!.getBoundingClientRect();
+  const overlays = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-artifact-comment-id="legacy-br"]'),
+  );
+  expect(overlays.length).toBeGreaterThanOrEqual(1);
+  for (const overlay of overlays) {
+    const rect = overlay.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(firstRect.top - 2);
+    expect(rect.bottom).toBeLessThanOrEqual(firstRect.bottom + 2);
+    expect(rect.bottom).toBeLessThan(secondRect.top);
+  }
+});
+
+it("keeps math and <details> anchor text aligned with shared projection even when math rendering is enabled and <details> is toggled", async () => {
+  await page.viewport(1280, 800);
+  const previousSettings = getClientSettings();
+  __setClientSettingsForTests({ ...previousSettings, mathRenderingEnabled: true });
+
+  try {
+    const markdown = [
+      "before $x^2$ after",
+      "",
+      "<details><summary>Summary</summary>Body</details>",
+      "",
+      "After details quote.",
+    ].join("\n");
+    const sharedProjected = projectMarkdownToAnchorText(markdown);
+    expect(sharedProjected).toBe("before $x^2$ after\nAfter details quote.");
+
+    const quotes = [
+      ["math-comment", "before $x^2$ after"],
+      ["after-details", "After details quote."],
+    ] as const;
+    const threads: Array<ProjectArtifactCommentThread> = quotes.map(([id, quote]) => {
+      const start = sharedProjected.indexOf(quote);
+      const selector = extractArtifactCommentAnchorSelector(
+        sharedProjected,
+        start,
+        start + quote.length,
+      )!;
+      return {
+        anchor: {
+          id,
+          projectId: PROJECT_ID,
+          artifactId: "art-math-details",
+          artifactVersion: 1,
+          rootPostId: `post-${id}`,
+          ...selector,
+          resolvedAt: null,
+          resolvedBy: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        rootPost: {
+          id: `post-${id}`,
+          projectId: PROJECT_ID,
+          channelId: "chan-reviews",
+          taskId: null,
+          authorKind: "user",
+          authorThreadId: null,
+          authorLabel: "You",
+          kind: "review",
+          body: "Parity check",
+          artifactIds: ["art-math-details"],
+          mentions: [],
+          createdAt: now,
+        },
+        replies: [],
+      };
+    });
+
+    let latestResolved: ReadonlyMap<string, ResolvedArtifactCommentAnchor> = new Map();
+
+    await using screen = await render(
+      <ArtifactMarkdownAnnotator
+        artifactKey="art-math-details:1"
+        artifactVersion={1}
+        markdown={markdown}
+        cwd={undefined}
+        environmentId={ENV_ID}
+        threads={threads}
+        showResolved={false}
+        activeThreadId={null}
+        scrollTarget={null}
+        pendingDraftAnchor={null}
+        canComment
+        onStartComment={() => {}}
+        onSelectThread={() => {}}
+        onAnchorsResolved={(resolved) => {
+          latestResolved = resolved;
+        }}
+      />,
+    );
+
+    for (const [id] of quotes) {
+      await expect.poll(() => overlayFor(id)).not.toBeNull();
+    }
+
+    const contentEl = screen.container.querySelector<HTMLElement>(
+      '[data-artifact-key="art-math-details:1"]',
+    )!;
+    expect(contentEl.querySelector("[data-markdown-math]")).toBeNull();
+    expect(collectAnnotatableTextNodes(contentEl).plainText).toBe(sharedProjected);
+    for (const [id, quote] of quotes) {
+      const expectedStart = sharedProjected.indexOf(quote);
+      expect(latestResolved.get(id)).toMatchObject({
+        status: "anchored",
+        matchKind: "exact_offset",
+        startOffset: expectedStart,
+        endOffset: expectedStart + quote.length,
+        matchedText: quote,
+      });
+    }
+
+    // Expand <details> and verify the mounted body does not shift anchor text or comment offsets.
+    const summaryButton = contentEl.querySelector<HTMLButtonElement>(
+      "[data-markdown-details-summary]",
+    )!;
+    expect(summaryButton).not.toBeNull();
+    await userEvent.click(page.elementLocator(summaryButton));
+    await expect
+      .poll(() => contentEl.querySelector("[data-markdown-details-content]")?.textContent)
+      .toContain("Body");
+
+    expect(collectAnnotatableTextNodes(contentEl).plainText).toBe(sharedProjected);
+    for (const [id, quote] of quotes) {
+      const expectedStart = sharedProjected.indexOf(quote);
+      expect(latestResolved.get(id)).toMatchObject({
+        status: "anchored",
+        matchKind: "exact_offset",
+        startOffset: expectedStart,
+        endOffset: expectedStart + quote.length,
+        matchedText: quote,
+      });
+    }
+  } finally {
+    __resetClientSettingsPersistenceForTests();
+  }
 });

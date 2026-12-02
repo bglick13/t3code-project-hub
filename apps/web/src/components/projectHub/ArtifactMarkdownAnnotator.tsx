@@ -14,14 +14,17 @@ import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import {
   areHighlightOverlayRectsEqual,
+  type AnnotatableTextMap,
   type ArtifactHighlightInput,
   type AnnotatableTextSegment,
   type ArtifactHighlightOverlayRect,
   collectAnnotatableTextNodes,
+  collectLegacyAnnotatableTextNodes,
   computeHighlightOverlayRects,
   findCommentHighlightAtPoint,
   highlightOverlayClassForKind,
   isDocumentInteractiveTarget,
+  reanchorArtifactCommentInDom,
   type ResolvedHighlightInterval,
   resolveHighlightSegments,
   selectionRangeToAnchorSelector,
@@ -55,14 +58,31 @@ function resolveAnnotatorAnchors(
   if (params.text.length === 0 && params.key.length === 0) return null;
   contentEl.dataset.artifactKey = params.key;
 
-  const { plainText, segments } = collectAnnotatableTextNodes(contentEl);
+  const canonical = collectAnnotatableTextNodes(contentEl);
+  const { plainText, segments } = canonical;
+
+  let legacyProjection: AnnotatableTextMap | null = null;
+  const getLegacyProjection = () =>
+    (legacyProjection ??= collectLegacyAnnotatableTextNodes(contentEl));
+  let canonicalSegmentByNode: Map<Text, AnnotatableTextSegment> | null = null;
+  const getCanonicalSegmentByNode = () => {
+    if (canonicalSegmentByNode === null) {
+      canonicalSegmentByNode = new Map<Text, AnnotatableTextSegment>();
+      for (const segment of segments) {
+        canonicalSegmentByNode.set(segment.node, segment);
+      }
+    }
+    return canonicalSegmentByNode;
+  };
 
   const resolvedMap = new Map<string, ResolvedArtifactCommentAnchor>();
   const highlightInputs: Array<ArtifactHighlightInput> = [];
 
   for (const thread of params.commentThreads) {
-    const resolved = reanchorArtifactComment(plainText, thread.anchor, {
+    const resolved = reanchorArtifactCommentInDom(canonical, thread.anchor, {
       onRecordedVersion: thread.anchor.artifactVersion === params.artifactVersion,
+      getLegacyProjection,
+      getCanonicalSegmentByNode,
     });
     resolvedMap.set(thread.anchor.id, resolved);
 
@@ -116,7 +136,7 @@ const MemoizedMarkdownBody = memo(function MemoizedMarkdownBody({
   readonly cwd: string | undefined;
   readonly environmentId: EnvironmentId;
 }) {
-  return <ChatMarkdown text={text} cwd={cwd} environmentId={environmentId} />;
+  return <ChatMarkdown text={text} cwd={cwd} environmentId={environmentId} renderMath={false} />;
 });
 
 export function ArtifactMarkdownAnnotator({

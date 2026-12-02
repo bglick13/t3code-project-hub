@@ -36,6 +36,7 @@ const IGNORED_TAGS = new Set([
   "audio",
   "button",
   "canvas",
+  "details",
   "embed",
   "iframe",
   "img",
@@ -59,7 +60,6 @@ const BLOCK_TAGS = new Set([
   "blockquote",
   "caption",
   "dd",
-  "details",
   "dialog",
   "div",
   "dl",
@@ -357,7 +357,12 @@ export function projectTreeToAnchorText<TNode>(
 const EMPTY_HAST_CHILDREN: ReadonlyArray<AnchorHastNode> = [];
 
 const HAST_ANCHOR_TEXT_ADAPTER: AnchorTextTreeAdapter<AnchorHastNode> = {
-  getText: (node) => (node.type === "text" && typeof node.value === "string" ? node.value : null),
+  getText: (node) =>
+    node.type === "text" && typeof node.value === "string"
+      ? node.value.includes("\r\n")
+        ? node.value.replace(/\r\n/g, "\n")
+        : node.value
+      : null,
   getTagName: (node) =>
     node.type === "element" && typeof node.tagName === "string" ? node.tagName : null,
   isIgnoredElement: (node) => {
@@ -366,6 +371,7 @@ const HAST_ANCHOR_TEXT_ADAPTER: AnchorTextTreeAdapter<AnchorHastNode> = {
     return (
       props.dataArtifactCommentIgnore !== undefined ||
       props.dataThreadFindIgnore !== undefined ||
+      props.dataMarkdownDetails !== undefined ||
       props.role === "toolbar"
     );
   },
@@ -409,12 +415,18 @@ const anchorMarkdownProcessor = unified()
 const MAX_CACHE_ENTRIES = 16;
 const MAX_CACHE_TOTAL_CHARS = 256_000;
 const MAX_CACHE_ENTRY_CHARS = 128_000;
+// Beyond 1M chars, synchronous remark/rehype parsing would stall mobile renders for seconds.
+const MAX_FULL_PARSE_MARKDOWN_CHARS = 1_000_000;
 const projectedTextCache = new Map<string, string>();
 let projectedTextCacheChars = 0;
+let lastLargeDocument: { readonly markdown: string; readonly projected: string } | null = null;
 
 function rememberProjectedText(markdown: string, projected: string): void {
   const entryChars = markdown.length + projected.length;
-  if (entryChars > MAX_CACHE_ENTRY_CHARS) return;
+  if (entryChars > MAX_CACHE_ENTRY_CHARS) {
+    lastLargeDocument = { markdown, projected };
+    return;
+  }
   projectedTextCache.set(markdown, projected);
   projectedTextCacheChars += entryChars;
   for (const [key, value] of projectedTextCache) {
@@ -435,17 +447,25 @@ function rememberProjectedText(markdown: string, projected: string): void {
  */
 export function projectMarkdownToAnchorText(markdown: string): string {
   if (markdown.length === 0) return "";
+  if (lastLargeDocument !== null && lastLargeDocument.markdown === markdown) {
+    return lastLargeDocument.projected;
+  }
   const cached = projectedTextCache.get(markdown);
   if (cached !== undefined) {
     projectedTextCache.delete(markdown);
     projectedTextCache.set(markdown, cached);
     return cached;
   }
-  const tree = anchorMarkdownProcessor.runSync(
-    anchorMarkdownProcessor.parse(markdown),
-    markdown,
-  ) as AnchorHastNode;
-  const projected = projectHastToAnchorText(tree);
+  const normalized = markdown.includes("\r") ? markdown.replace(/\r\n?/g, "\n") : markdown;
+  const projected =
+    normalized.length > MAX_FULL_PARSE_MARKDOWN_CHARS
+      ? normalized.trim()
+      : projectHastToAnchorText(
+          anchorMarkdownProcessor.runSync(
+            anchorMarkdownProcessor.parse(normalized),
+            normalized,
+          ) as AnchorHastNode,
+        );
   rememberProjectedText(markdown, projected);
   return projected;
 }
