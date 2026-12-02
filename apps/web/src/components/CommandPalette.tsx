@@ -1980,19 +1980,26 @@ function OpenCommandPaletteDialog(props: {
   const hasEnabledProjectHub = (projectRef: ScopedProjectRef) =>
     projectHubSummaries.get(projectHubSummaryKey(projectRef.environmentId, projectRef.projectId))
       ?.enabled === true;
-  const contextualProjectHubTarget =
-    contextualProjectGroup !== null && !contextualProjectGroup.isScratch
-      ? (resolveSidebarProjectHubTarget({
-          group: contextualProjectGroup,
-          preferredProjectRef: contextualProjectRef,
-          hasProjectHubCapability,
-          hasEnabledProjectHub,
-        }) ??
-        (contextualProjectRef !== null &&
-        hasProjectHubCapability(contextualProjectRef.environmentId)
-          ? contextualProjectRef
-          : null))
+  const explicitProjectHubRouteTarget =
+    projectHubRouteRef !== null && hasProjectHubCapability(projectHubRouteRef.environmentId)
+      ? projectHubRouteRef
       : null;
+  const contextualProjectHubTarget =
+    explicitProjectHubRouteTarget !== null &&
+    (contextualProjectGroup === null || !contextualProjectGroup.isScratch)
+      ? explicitProjectHubRouteTarget
+      : contextualProjectGroup !== null && !contextualProjectGroup.isScratch
+        ? (resolveSidebarProjectHubTarget({
+            group: contextualProjectGroup,
+            preferredProjectRef: contextualProjectRef,
+            hasProjectHubCapability,
+            hasEnabledProjectHub,
+          }) ??
+          (contextualProjectRef !== null &&
+          hasProjectHubCapability(contextualProjectRef.environmentId)
+            ? contextualProjectRef
+            : null))
+        : null;
   if (contextualProjectHubTarget && contextualProjectGroup) {
     const hubEnabled = hasEnabledProjectHub(contextualProjectHubTarget);
     actionItems.push({

@@ -629,4 +629,48 @@ describe("CommandPalette open intents", () => {
       expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
     });
   });
+
+  it("targets the explicit unconfigured sibling checkout on its /project-hub route instead of an enabled sibling", async () => {
+    const localEnv = EnvironmentId.make("local");
+    const remoteEnv = EnvironmentId.make("remote");
+    const sharedRepo = {
+      canonicalKey: "github.com/acme/shared",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/acme/shared.git",
+      },
+    };
+    const enabledSibling: Project = {
+      ...makeProject("Shared"),
+      id: ProjectId.make("shared-local"),
+      environmentId: localEnv,
+      repositoryIdentity: sharedRepo,
+    };
+    const unconfiguredSibling: Project = {
+      ...makeProject("Shared"),
+      id: ProjectId.make("shared-remote"),
+      environmentId: remoteEnv,
+      repositoryIdentity: sharedRepo,
+    };
+
+    setup({
+      projects: [enabledSibling, unconfiguredSibling],
+      projectHubCapability: true,
+      projectHubEnvironmentIds: [localEnv, remoteEnv],
+      connectedEnvironmentIds: [localEnv, remoteEnv],
+      enabledHubKeys: new Set([`${localEnv}:${enabledSibling.id}`]),
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/project-hub/remote/shared-remote",
+    });
+
+    openCommandPalette({ query: "Enable Project Hub" });
+    const enableRow = page.getByRole("option", { name: /Enable Project Hub/ });
+    await expect.element(enableRow).toBeVisible();
+    await enableRow.click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/project-hub/remote/shared-remote");
+    });
+  });
 });

@@ -290,7 +290,7 @@ export class ProjectHubService extends Context.Service<
     readonly listHubs: (options?: {
       readonly environmentId?: EnvironmentId | undefined;
     }) => Effect.Effect<ReadonlyArray<ProjectHubDirectoryEntry>, ProjectHubStorageError>;
-    readonly bootstrapProject: (input: {
+    readonly bootstrapProject: <E = never>(input: {
       readonly projectId: ProjectId;
       readonly goal?: string | undefined;
       readonly instructions?: string | undefined;
@@ -311,8 +311,10 @@ export class ProjectHubService extends Context.Service<
       readonly sourceProjectTitle?: string | undefined;
       readonly sourceEnvironmentId?: EnvironmentId | undefined;
       readonly sourceThreadId?: ThreadId | null | undefined;
-    }) => Effect.Effect<ProjectHubBootstrapResult, ProjectHubDomainError>;
-    readonly replayBootstrapReceipt: (input: {
+      readonly beforeCommit?: Effect.Effect<void, E> | undefined;
+      readonly onReplay?: (() => void) | undefined;
+    }) => Effect.Effect<ProjectHubBootstrapResult, ProjectHubDomainError | E>;
+    readonly replayBootstrapReceipt: <E = never>(input: {
       readonly projectId: ProjectId;
       readonly bootstrapKey: string;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
@@ -320,7 +322,8 @@ export class ProjectHubService extends Context.Service<
       readonly sourceProjectId?: ProjectId | undefined;
       readonly sourceEnvironmentId?: EnvironmentId | undefined;
       readonly sourceThreadId?: ThreadId | null | undefined;
-    }) => Effect.Effect<ProjectHubBootstrapResult | null, ProjectHubDomainError>;
+      readonly beforeCommit?: Effect.Effect<void, E> | undefined;
+    }) => Effect.Effect<ProjectHubBootstrapResult | null, ProjectHubDomainError | E>;
     readonly sendCrossProjectMessage: (input: {
       readonly targetProjectId: ProjectId;
       readonly sourceProjectId: ProjectId;
@@ -1902,19 +1905,28 @@ const make = Effect.gen(function* () {
 
   const replayBootstrapReceipt: ProjectHubService["Service"]["replayBootstrapReceipt"] = Effect.fn(
     "ProjectHubService.replayBootstrapReceipt",
-  )(function* (input) {
+  )(function* <E = never>(
+    input: Parameters<ProjectHubService["Service"]["replayBootstrapReceipt"]>[0] & {
+      readonly beforeCommit?: Effect.Effect<void, E> | undefined;
+    },
+  ) {
     const bootstrapKey = input.bootstrapKey.trim();
     if (bootstrapKey.length === 0) return null;
     return yield* rotation.withProjectLock(
       input.projectId,
-      replayBootstrapReceiptLocked({
-        projectId: input.projectId,
-        bootstrapKey,
-        sourceEnvironmentId: input.sourceEnvironmentId ?? null,
-        sourceProjectId: input.sourceProjectId ?? null,
-        sourceThreadId: input.sourceThreadId ?? null,
-        requestedCreateCoordinator: input.createCoordinatorThread !== false,
-        coordinatorModelSelection: input.coordinatorModelSelection,
+      Effect.gen(function* () {
+        if (input.beforeCommit !== undefined) {
+          yield* input.beforeCommit;
+        }
+        return yield* replayBootstrapReceiptLocked({
+          projectId: input.projectId,
+          bootstrapKey,
+          sourceEnvironmentId: input.sourceEnvironmentId ?? null,
+          sourceProjectId: input.sourceProjectId ?? null,
+          sourceThreadId: input.sourceThreadId ?? null,
+          requestedCreateCoordinator: input.createCoordinatorThread !== false,
+          coordinatorModelSelection: input.coordinatorModelSelection,
+        });
       }),
     );
   });
@@ -2110,6 +2122,9 @@ const make = Effect.gen(function* () {
     return yield* rotation.withProjectLock(
       input.projectId,
       Effect.gen(function* () {
+        if (input.beforeCommit !== undefined) {
+          yield* input.beforeCommit;
+        }
         if (bootstrapKey !== null) {
           const replayed = yield* replayBootstrapReceiptLocked({
             projectId: input.projectId,
@@ -2121,6 +2136,7 @@ const make = Effect.gen(function* () {
             coordinatorModelSelection: input.coordinatorModelSelection,
           });
           if (replayed !== null) {
+            input.onReplay?.();
             return replayed;
           }
         }

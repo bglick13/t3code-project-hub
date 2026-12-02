@@ -2254,6 +2254,66 @@ it.effect(
             { runtimeMode: "full-access", interactionMode: "plan" },
             "full-access/plan",
           );
+
+          // Concurrent receipt commit during artifact prep returns the replay without consuming this call's upload.
+          dynamicShells.set(toctouThread, {
+            ...shell(toctouThread, { runtimeMode: "full-access", interactionMode: "default" }),
+            projectId: projNoHub,
+          });
+          const replayUploadId = yield* storeUpload(
+            baseScope,
+            "concurrent-replay-spec.md",
+            new TextEncoder().encode("# Concurrent Replay Spec\n"),
+          );
+          const replayPrepStarted = yield* Deferred.make<void>();
+          const releaseReplayPrep = yield* Deferred.make<void>();
+          const baseClockForReplay = yield* Clock.Clock;
+          let replayClockCalls = 0;
+          const replayGatedClock: Clock.Clock = {
+            ...baseClockForReplay,
+            currentTimeMillis: Effect.gen(function* () {
+              replayClockCalls += 1;
+              if (replayClockCalls === 2) {
+                yield* Deferred.succeed(replayPrepStarted, undefined);
+                yield* Deferred.await(releaseReplayPrep);
+              }
+              return yield* baseClockForReplay.currentTimeMillis;
+            }),
+          };
+          const replayFiber = yield* Effect.forkChild(
+            call(baseScope, "project_hub", {
+              action: "bootstrap_project",
+              goal: "Concurrent replay should release upload",
+              dedupeKey: "concurrent-replay-key",
+              artifacts: [
+                {
+                  slug: "concurrent-spec",
+                  title: "Concurrent Spec",
+                  kind: "markdown",
+                  attachmentId: replayUploadId,
+                },
+              ],
+              createCoordinatorThread: false,
+            }).pipe(Effect.provideService(Clock.Clock, replayGatedClock)),
+          );
+          yield* Deferred.await(replayPrepStarted);
+          // Commit the matching receipt from the same initiating thread while the first call is preparing artifacts.
+          const committedFirst = yield* call(baseScope, "project_hub", {
+            action: "bootstrap_project",
+            goal: "Committed before paused call",
+            dedupeKey: "concurrent-replay-key",
+            createCoordinatorThread: false,
+          });
+          expect(committedFirst.isFailure).toBe(false);
+          yield* Deferred.succeed(releaseReplayPrep, undefined);
+          const replayedResult = yield* Fiber.join(replayFiber);
+          expect(replayedResult.isFailure).toBe(false);
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: serverConfig.attachmentsDir,
+              attachmentId: replayUploadId,
+            }),
+          ).not.toBeNull();
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

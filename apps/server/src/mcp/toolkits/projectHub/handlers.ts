@@ -26,6 +26,7 @@ import {
   resolveAttachmentPathById,
 } from "../../../attachmentStore.ts";
 import * as ServerConfig from "../../../config.ts";
+import type * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
@@ -1314,8 +1315,63 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
         input.artifacts,
         { allowMissingForReplay: hasDedupeKey, replayOnly: replayOnlyDueToReplyTo },
       );
+      // Recheck live caller authorization after async artifact preparation for both targetEnvironmentId and generic environmentId forwarding.
+      const liveAuth = yield* authorizeCrossProjectCaller("bootstrap_project", {
+        verifyLiveCaller: true,
+      }).pipe(
+        Effect.flatMap((nextAuth) => {
+          if (nextAuth.kind === "self-bootstrap" || nextAuth.kind === "self-bootstrap-replay") {
+            return Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message:
+                  "A non-Coordinator thread may only bootstrap its own local project's Hub, not a remote environment.",
+              }),
+            );
+          }
+          if (nextAuth.isPeerLinked) {
+            return Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: `Linked callers cannot forward \`${input.action}\` to another linked environment.`,
+              }),
+            );
+          }
+          if (nextAuth.caller.scope.linkedEnvironments === false) {
+            return Effect.fail(PeerForwarding.linkedEnvironmentsOff);
+          }
+          if (
+            nextAuth.caller.limits.runtimeMode !== "full-access" ||
+            nextAuth.caller.limits.interactionMode !== "default"
+          ) {
+            return Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: `Forwarding \`project_hub ${input.action}\` requires full-access/default mode, but this caller is limited to ${nextAuth.caller.limits.runtimeMode}/${nextAuth.caller.limits.interactionMode}.`,
+              }),
+            );
+          }
+          if (
+            auth.kind === "local" &&
+            (nextAuth.kind !== "local" ||
+              nextAuth.sourceProjectId !== auth.sourceProjectId ||
+              nextAuth.sourceThreadId !== auth.sourceThreadId)
+          ) {
+            return Effect.fail(
+              coordinatorOnly(
+                "bootstrap_project",
+                " (or an MCP client at full access); this thread is no longer its project's live Coordinator",
+              ),
+            );
+          }
+          return Effect.succeed(nextAuth);
+        }),
+        Effect.tapError(() =>
+          Effect.sync(() => releasePendingUploads(files, resolvedArtifacts.verifiedAttachmentIds)),
+        ),
+      );
       return {
-        auth,
+        auth: liveAuth,
         federationSource,
         verifiedAttachmentIds: resolvedArtifacts.verifiedAttachmentIds,
         params: {
@@ -2540,11 +2596,76 @@ const makeHandlers = (
                   });
                 }
               }
+              const mapBootstrapError = (
+                error: ProjectHubDomainError | OrchestratorMcpFailure,
+              ): OrchestratorMcpFailure =>
+                error._tag === "OrchestratorMcpFailure" ? error : mapDomainError(error);
+              const assertLiveBootstrapAuth = Effect.fn("ProjectHubMcp.assertLiveBootstrapAuth")(
+                function* (
+                  expectedKind:
+                    | "self-bootstrap"
+                    | "self-bootstrap-replay"
+                    | "local"
+                    | "peer"
+                    | "client",
+                  expectedSourceProjectId?: ProjectId,
+                  expectedSourceThreadId?: import("@t3tools/contracts").ThreadId | null,
+                ) {
+                  const liveAuth = yield* authorizeCrossProjectCaller("bootstrap_project", {
+                    bootstrapKey,
+                    verifyLiveCaller: true,
+                  });
+                  if (expectedKind === "self-bootstrap-replay") {
+                    if (
+                      liveAuth.kind !== "self-bootstrap-replay" ||
+                      liveAuth.sourceProjectId !== expectedSourceProjectId ||
+                      liveAuth.sourceThreadId !== expectedSourceThreadId
+                    ) {
+                      return yield* coordinatorOnly(
+                        "bootstrap_project",
+                        " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
+                      );
+                    }
+                    return liveAuth;
+                  }
+                  if (expectedKind === "self-bootstrap") {
+                    if (
+                      (liveAuth.kind !== "self-bootstrap" &&
+                        liveAuth.kind !== "self-bootstrap-replay") ||
+                      liveAuth.sourceProjectId !== targetProjectId
+                    ) {
+                      return yield* coordinatorOnly(
+                        "bootstrap_project",
+                        " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
+                      );
+                    }
+                    return liveAuth;
+                  }
+                  if (
+                    liveAuth.kind === "self-bootstrap" ||
+                    liveAuth.kind === "self-bootstrap-replay" ||
+                    (expectedKind === "local" &&
+                      (liveAuth.kind !== "local" ||
+                        liveAuth.sourceProjectId !== expectedSourceProjectId))
+                  ) {
+                    return yield* coordinatorOnly(
+                      "bootstrap_project",
+                      " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
+                    );
+                  }
+                  return liveAuth;
+                },
+              );
               const replaySelfBootstrapReceipt = Effect.fn(
                 "ProjectHubMcp.replaySelfBootstrapReceipt",
               )(function* (
                 replayAuth: Extract<typeof auth, { readonly kind: "self-bootstrap-replay" }>,
               ) {
+                const recheckContext = yield* Effect.context<
+                  | McpInvocationContext.McpInvocationContext
+                  | ProjectHubService.ProjectHubService
+                  | ThreadManagementService.ThreadManagementService
+                >();
                 const replayed = yield* replayAuth.hub
                   .replayBootstrapReceipt({
                     projectId: replayAuth.sourceProjectId,
@@ -2556,10 +2677,15 @@ const makeHandlers = (
                     ...(input.createCoordinatorThread === undefined
                       ? {}
                       : { createCoordinatorThread: input.createCoordinatorThread }),
+                    beforeCommit: assertLiveBootstrapAuth(
+                      "self-bootstrap-replay",
+                      replayAuth.sourceProjectId,
+                      replayAuth.sourceThreadId,
+                    ).pipe(Effect.asVoid, Effect.provide(recheckContext)),
                   })
                   .pipe(
                     Effect.catchTags({ ProjectHubConflictError: () => Effect.succeed(null) }),
-                    Effect.mapError(mapDomainError),
+                    Effect.mapError(mapBootstrapError),
                   );
                 if (replayed === null) {
                   return yield* coordinatorOnly(
@@ -2690,41 +2816,29 @@ const makeHandlers = (
                       replyToEventId: input.replyToEventId,
                     })
                   : undefined;
+              let replayedReceipt = false;
               return yield* Effect.acquireUseRelease(
                 resolveBootstrapArtifacts(files, auth.caller, input.artifacts),
                 ({ artifacts }) =>
                   Effect.gen(function* () {
                     // Recheck live caller liveness, modes, project ownership, and Hub state after async artifact preparation.
-                    const liveAuth = yield* authorizeCrossProjectCaller("bootstrap_project", {
-                      bootstrapKey,
-                      verifyLiveCaller: true,
-                    });
-                    if (auth.kind === "self-bootstrap") {
-                      if (
-                        (liveAuth.kind !== "self-bootstrap" &&
-                          liveAuth.kind !== "self-bootstrap-replay") ||
-                        liveAuth.sourceProjectId !== targetProjectId
-                      ) {
-                        return yield* coordinatorOnly(
-                          "bootstrap_project",
-                          " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
-                        );
-                      }
-                      if (liveAuth.kind === "self-bootstrap-replay") {
-                        return yield* replaySelfBootstrapReceipt(liveAuth);
-                      }
-                    } else if (
-                      liveAuth.kind === "self-bootstrap" ||
-                      liveAuth.kind === "self-bootstrap-replay" ||
-                      (auth.kind === "local" &&
-                        (liveAuth.kind !== "local" ||
-                          liveAuth.sourceProjectId !== auth.sourceProjectId))
+                    const liveAuth = yield* assertLiveBootstrapAuth(
+                      auth.kind,
+                      auth.sourceProjectId,
+                      auth.sourceThreadId,
+                    );
+                    if (
+                      auth.kind === "self-bootstrap" &&
+                      liveAuth.kind === "self-bootstrap-replay"
                     ) {
-                      return yield* coordinatorOnly(
-                        "bootstrap_project",
-                        " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
-                      );
+                      replayedReceipt = true;
+                      return yield* replaySelfBootstrapReceipt(liveAuth);
                     }
+                    const recheckContext = yield* Effect.context<
+                      | McpInvocationContext.McpInvocationContext
+                      | ProjectHubService.ProjectHubService
+                      | ThreadManagementService.ThreadManagementService
+                    >();
                     return yield* liveAuth.hub
                       .bootstrapProject({
                         projectId: targetProjectId,
@@ -2761,15 +2875,23 @@ const makeHandlers = (
                         },
                         ...(bootstrapKey === undefined ? {} : { bootstrapKey }),
                         ...source,
+                        beforeCommit: assertLiveBootstrapAuth(
+                          auth.kind,
+                          auth.sourceProjectId,
+                          auth.sourceThreadId,
+                        ).pipe(Effect.asVoid, Effect.provide(recheckContext)),
+                        onReplay: () => {
+                          replayedReceipt = true;
+                        },
                       })
                       .pipe(
-                        Effect.mapError(mapDomainError),
+                        Effect.mapError(mapBootstrapError),
                         Effect.map((bootstrap) => ({ bootstrap })),
                       );
                   }),
                 ({ verifiedAttachmentIds }, exit) => {
                   if (verifiedAttachmentIds.length === 0) return Effect.void;
-                  if (Exit.isSuccess(exit)) {
+                  if (Exit.isSuccess(exit) && !replayedReceipt) {
                     return consumePendingUploads(files, verifiedAttachmentIds);
                   }
                   releasePendingUploads(files, verifiedAttachmentIds);
