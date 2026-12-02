@@ -1,6 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { resolveBoardGroomingBadgeCount } from "@t3tools/client-runtime/project-hub-board-grooming";
 import {
   countLinkedBoardPostsByTaskId,
   filterBoardLabelFacets,
@@ -13,6 +14,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   boardTaskDisplayStatus,
   type EnvironmentId,
+  type ProjectBoardGroomingReport,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
@@ -42,6 +44,7 @@ import * as Dialog from "../ui/Dialog";
 import { Menu } from "../ui/Menu";
 import { SearchField } from "../ui/SearchField";
 import { SegmentedControl } from "../ui/SegmentedControl";
+import { ProjectHubBoardGroomingSheet } from "./ProjectHubBoardGroomingSheet";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import {
   clearBoardFilters,
@@ -143,6 +146,11 @@ export function ProjectHubBoardTab(props: {
   const [postingDraftKeys, setPostingDraftKeys] = useState<ReadonlyArray<string>>([]);
   const [labelPickerOpen, setLabelPickerOpen] = useState(false);
   const [labelPickerQuery, setLabelPickerQuery] = useState("");
+  const [groomSheetOpen, setGroomSheetOpen] = useState(false);
+  const [groomReport, setGroomReport] = useState<ProjectBoardGroomingReport | null>(null);
+  const [groomLoading, setGroomLoading] = useState(false);
+  const [groomError, setGroomError] = useState<string | null>(null);
+  const groomPreviewSeqRef = useRef(0);
 
   const [scopedFetchNonce, setScopedFetchNonce] = useState(0);
   const [scopedState, setScopedState] = useState<ScopedBoardHistoryState | null>(null);
@@ -171,6 +179,10 @@ export function ProjectHubBoardTab(props: {
     serverEnvironment.projectHubBoardUpdateTask.permissionAtom(environmentId),
   );
   const canPost = useAtomValue(serverEnvironment.projectHubBoardPost.permissionAtom(environmentId));
+  const canGroomBoard = useAtomValue(
+    serverEnvironment.projectHubBoardGroomApply.permissionAtom(environmentId),
+  );
+  const groomSuggestionCount = resolveBoardGroomingBadgeCount(snapshot);
 
   const completeTask = useAtomCommand(serverEnvironment.projectHubBoardCompleteTask, {
     reportFailure: false,
@@ -187,6 +199,38 @@ export function ProjectHubBoardTab(props: {
   const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost, {
     reportFailure: false,
   });
+  const previewGrooming = useAtomCommand(serverEnvironment.projectHubBoardGroomPreview, {
+    reportFailure: false,
+  });
+
+  const loadGroomPreview = async () => {
+    const seq = ++groomPreviewSeqRef.current;
+    setGroomLoading(true);
+    setGroomError(null);
+    const result = await previewGrooming({
+      environmentId,
+      input: { projectId },
+    });
+    if (groomPreviewSeqRef.current !== seq) return;
+    setGroomLoading(false);
+    if (result._tag === "Success") {
+      setGroomReport(result.value);
+    } else {
+      setGroomReport(null);
+      setGroomError(formatEnvironmentQueryError(result.cause, resolveMessage));
+    }
+  };
+
+  const handleOpenGroomSheet = () => {
+    setGroomSheetOpen(true);
+    void loadGroomPreview();
+  };
+
+  const handleCloseGroomSheet = () => {
+    setGroomSheetOpen(false);
+    groomPreviewSeqRef.current += 1;
+    setGroomLoading(false);
+  };
 
   const activeChannel =
     selectedChannelId === null
@@ -1118,6 +1162,15 @@ export function ProjectHubBoardTab(props: {
                   />
                 </Pressable>
               </Menu>
+
+              {canGroomBoard && groomSuggestionCount > 0 ? (
+                <Chip
+                  label={gt("Groom Board ({count})", { count: groomSuggestionCount })}
+                  icon="checkmark.circle"
+                  size="small"
+                  onPress={handleOpenGroomSheet}
+                />
+              ) : null}
             </View>
 
             {boardFilter.selectedLabels.length > 0 ? (
@@ -1745,6 +1798,17 @@ export function ProjectHubBoardTab(props: {
           </ScrollView>
         </View>
       </Modal>
+
+      <ProjectHubBoardGroomingSheet
+        environmentId={environmentId}
+        projectId={projectId}
+        visible={groomSheetOpen}
+        onClose={handleCloseGroomSheet}
+        report={groomReport}
+        loading={groomLoading}
+        error={groomError}
+        onRetryPreview={() => void loadGroomPreview()}
+      />
     </KeyboardAvoidingView>
   );
 }

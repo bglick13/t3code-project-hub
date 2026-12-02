@@ -14579,5 +14579,36 @@
   "33edc76d6c33d209": "Ladda senaste",
   "5d13bfceb6f86341": "Visar {shown} av {total}",
   "4379f16e1785edab": "Läser in äldre…",
-  "8904f17cba147580": "Läs in äldre"
+  "8904f17cba147580": "Läs in äldre",
+  "a064a52454c76103": "Inaktuella huvuduppgifter",
+  "0613ce0516de1dcb": "Dubblett- eller felstavade etiketter",
+  "2c76bbc9e42abbf8": "Inaktuella väntande uppgifter",
+  "4487c3b3438ae971": "Inaktuella högprioriterade uppgifter",
+  "9636a12d71e4c85d": "{count, plural, one {Tillämpade {count} tavelrensning} other {Tillämpade {count} tavelrensningar}}",
+  "b7bbafaffb15f168": "Tillämpade {applied}, hoppade över {skipped} som ändrades samtidigt",
+  "d1c4c7f643d77d77": "{skipped, plural, one {Hoppade över {skipped} rensning som ändrades samtidigt} other {Hoppade över {skipped} rensningar som ändrades samtidigt}}",
+  "efd2046edcf8b2eb": "Tavelrensning misslyckades",
+  "7f86a90d5f8ebc17": "({count, plural, one {{count} uppgift} other {{count} uppgifter}})",
+  "3ecf1fa560f2fc36": "Slå ihop etikett {from} till {to}",
+  "a855772a91d9c468": "Välj uppgift #{seq}",
+  "bd6f6ad30343a414": "Tillämpar…",
+  "c682efc9fc3bde8b": "Tillämpa valda ({count})",
+  "4605bff835c35907": "Rensa tavlan",
+  "b9e69fead08a5152": "Granska föreslagna rensningar innan de tillämpas. Inget ändras förrän du bekräftar de valda objekten.",
+  "d449343aa5478934": "Söker efter rensningsförslag på tavlan…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " valda"
+  ],
+  "5eb679d7ac5a58e3": "Tavlan ser ren ut. Inga rensningsförslag just nu."
 }

@@ -2796,6 +2796,12 @@ export const layerWsRpc = (
           projectHub
             .releaseLease({ ...input, force: true })
             .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardGroomPreview]: (input) =>
+          projectHub
+            .previewBoardGrooming(input.projectId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardGroomApply]: (input) =>
+          projectHub.applyBoardGrooming(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubTimerCreate]: (input) =>
           projectHub.createTimer(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubTimerUpdate]: (input) =>

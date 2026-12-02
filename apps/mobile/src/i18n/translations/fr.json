@@ -6440,5 +6440,37 @@
   "cff4b0db70ddc09e": "Worker",
   "5d13bfceb6f86341": "Affichage de {shown} sur {total}",
   "05f0a0ab5686097d": "Chargement des plus anciens…",
-  "7b688b42f301c7b1": "Charger les plus anciens"
+  "7b688b42f301c7b1": "Charger les plus anciens",
+  "a064a52454c76103": "Tâches parentes obsolètes",
+  "0613ce0516de1dcb": "Étiquettes en double ou avec fautes",
+  "2c76bbc9e42abbf8": "Tâches en attente obsolètes",
+  "4487c3b3438ae971": "Tâches haute priorité obsolètes",
+  "2faf1653152449ff": "Nettoyage du tableau terminé",
+  "9569397139e80c30": "{applied} appliqué(s), {skipped} ignoré(s) car modifié(s) entre-temps.",
+  "efd2046edcf8b2eb": "Échec du nettoyage du tableau",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} tâche} other {{count} tâches}})",
+  "c3b7202f30462d85": "Fermer",
+  "3ecf1fa560f2fc36": "Fusionner l'étiquette {from} vers {to}",
+  "a855772a91d9c468": "Sélectionner la tâche #{seq}",
+  "bd6f6ad30343a414": "Application…",
+  "c682efc9fc3bde8b": "Appliquer la sélection ({count})",
+  "4605bff835c35907": "Nettoyer le tableau",
+  "57d5ef602fdab942": "Vérifiez les nettoyages suggérés avant de les appliquer.",
+  "d449343aa5478934": "Analyse du tableau pour des suggestions de nettoyage…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " sélectionnés"
+  ],
+  "25aecdee51ecf077": "Nettoyer le tableau ({count})",
+  "5eb679d7ac5a58e3": "Le tableau est propre. Aucune suggestion de nettoyage pour le moment."
 }

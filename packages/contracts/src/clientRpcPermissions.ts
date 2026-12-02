@@ -133,6 +133,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubBoardCompleteTask]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubBoardFailTask]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubBoardReleaseLease]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardGroomPreview]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubBoardGroomApply]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubTimerCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubTimerCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubTimerResume]: AuthOrchestrationOperateScope,

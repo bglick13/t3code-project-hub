@@ -14591,5 +14591,36 @@
   "33edc76d6c33d209": "Load latest",
   "5d13bfceb6f86341": "Showing {shown} of {total}",
   "4379f16e1785edab": "Loading older…",
-  "8904f17cba147580": "Load older"
+  "8904f17cba147580": "Load older",
+  "a064a52454c76103": "Stale parent tasks",
+  "0613ce0516de1dcb": "Duplicate or typo labels",
+  "2c76bbc9e42abbf8": "Stale waiting tasks",
+  "4487c3b3438ae971": "Stale high-priority tasks",
+  "9636a12d71e4c85d": "{count, plural, one {Applied {count} Board cleanup} other {Applied {count} Board cleanups}}",
+  "b7bbafaffb15f168": "Applied {applied}, skipped {skipped} that changed concurrently",
+  "d1c4c7f643d77d77": "{skipped, plural, one {Skipped {skipped} cleanup that changed concurrently} other {Skipped {skipped} cleanups that changed concurrently}}",
+  "efd2046edcf8b2eb": "Board grooming failed",
+  "7f86a90d5f8ebc17": "({count, plural, one {{count} task} other {{count} tasks}})",
+  "3ecf1fa560f2fc36": "Merge label {from} to {to}",
+  "a855772a91d9c468": "Select task #{seq}",
+  "bd6f6ad30343a414": "Applying…",
+  "c682efc9fc3bde8b": "Apply selected ({count})",
+  "4605bff835c35907": "Groom Board",
+  "b9e69fead08a5152": "Review suggested cleanups before applying. Nothing changes until you confirm the selected items.",
+  "d449343aa5478934": "Scanning Board for cleanup suggestions…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " selected"
+  ],
+  "5eb679d7ac5a58e3": "Board looks clean. No grooming suggestions right now."
 }

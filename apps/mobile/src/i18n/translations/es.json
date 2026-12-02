@@ -6440,5 +6440,37 @@
   "cff4b0db70ddc09e": "Trabajador",
   "5d13bfceb6f86341": "Mostrando {shown} de {total}",
   "05f0a0ab5686097d": "Cargando anteriores…",
-  "7b688b42f301c7b1": "Cargar anteriores"
+  "7b688b42f301c7b1": "Cargar anteriores",
+  "a064a52454c76103": "Tareas padre obsoletas",
+  "0613ce0516de1dcb": "Etiquetas duplicadas o con erratas",
+  "2c76bbc9e42abbf8": "Tareas en espera obsoletas",
+  "4487c3b3438ae971": "Tareas de alta prioridad obsoletas",
+  "2faf1653152449ff": "Limpieza del tablero completada",
+  "9569397139e80c30": "Se aplicaron {applied}, se omitieron {skipped} que cambiaron simultáneamente.",
+  "efd2046edcf8b2eb": "Error al limpiar el tablero",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} tarea} other {{count} tareas}})",
+  "c3b7202f30462d85": "Cerrar",
+  "3ecf1fa560f2fc36": "Combinar etiqueta {from} en {to}",
+  "a855772a91d9c468": "Seleccionar tarea #{seq}",
+  "bd6f6ad30343a414": "Aplicando…",
+  "c682efc9fc3bde8b": "Aplicar seleccionadas ({count})",
+  "4605bff835c35907": "Limpiar tablero",
+  "57d5ef602fdab942": "Revisa las limpiezas sugeridas antes de aplicarlas.",
+  "d449343aa5478934": "Buscando sugerencias de limpieza en el tablero…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " seleccionadas"
+  ],
+  "25aecdee51ecf077": "Limpiar tablero ({count})",
+  "5eb679d7ac5a58e3": "El tablero está limpio. No hay sugerencias por ahora."
 }

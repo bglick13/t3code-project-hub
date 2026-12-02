@@ -6453,5 +6453,37 @@
   "cff4b0db70ddc09e": "Worker",
   "5d13bfceb6f86341": "Showing {shown} of {total}",
   "05f0a0ab5686097d": "Loading older…",
-  "7b688b42f301c7b1": "Load older"
+  "7b688b42f301c7b1": "Load older",
+  "a064a52454c76103": "Stale parent tasks",
+  "0613ce0516de1dcb": "Duplicate or typo labels",
+  "2c76bbc9e42abbf8": "Stale waiting tasks",
+  "4487c3b3438ae971": "Stale high-priority tasks",
+  "2faf1653152449ff": "Board grooming completed",
+  "9569397139e80c30": "Applied {applied}, skipped {skipped} that changed concurrently.",
+  "efd2046edcf8b2eb": "Board grooming failed",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} task} other {{count} tasks}})",
+  "c3b7202f30462d85": "Close",
+  "3ecf1fa560f2fc36": "Merge label {from} to {to}",
+  "a855772a91d9c468": "Select task #{seq}",
+  "bd6f6ad30343a414": "Applying…",
+  "c682efc9fc3bde8b": "Apply selected ({count})",
+  "4605bff835c35907": "Groom Board",
+  "57d5ef602fdab942": "Review suggested cleanups before applying.",
+  "d449343aa5478934": "Scanning Board for cleanup suggestions…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " selected"
+  ],
+  "25aecdee51ecf077": "Groom Board ({count})",
+  "5eb679d7ac5a58e3": "Board looks clean. No grooming suggestions right now."
 }

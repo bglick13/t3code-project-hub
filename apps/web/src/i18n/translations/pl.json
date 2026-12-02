@@ -14584,5 +14584,36 @@
   "33edc76d6c33d209": "Załaduj najnowszą",
   "5d13bfceb6f86341": "Wyświetlono {shown} z {total}",
   "4379f16e1785edab": "Ładowanie starszych…",
-  "8904f17cba147580": "Załaduj starsze"
+  "8904f17cba147580": "Załaduj starsze",
+  "a064a52454c76103": "Nieaktualne zadania nadrzędne",
+  "0613ce0516de1dcb": "Zduplikowane lub błędne etykiety",
+  "2c76bbc9e42abbf8": "Nieaktualne oczekujące zadania",
+  "4487c3b3438ae971": "Nieaktualne zadania o wysokim priorytecie",
+  "9636a12d71e4c85d": "{count, plural, one {Zastosowano {count} porządkowanie tablicy} few {Zastosowano {count} porządkowania tablicy} many {Zastosowano {count} porządkowań tablicy} other {Zastosowano {count} porządkowań tablicy}}",
+  "b7bbafaffb15f168": "Zastosowano {applied}, pominięto {skipped} zmienione równolegle",
+  "d1c4c7f643d77d77": "{skipped, plural, one {Pominięto {skipped} porządkowanie zmienione równolegle} few {Pominięto {skipped} porządkowania zmienione równolegle} many {Pominięto {skipped} porządkowań zmienionych równolegle} other {Pominięto {skipped} porządkowań zmienionych równolegle}}",
+  "efd2046edcf8b2eb": "Porządkowanie tablicy nie powiodło się",
+  "7f86a90d5f8ebc17": "({count, plural, one {{count} zadanie} few {{count} zadania} many {{count} zadań} other {{count} zadań}})",
+  "3ecf1fa560f2fc36": "Scal etykietę {from} z {to}",
+  "a855772a91d9c468": "Wybierz zadanie #{seq}",
+  "bd6f6ad30343a414": "Stosowanie…",
+  "c682efc9fc3bde8b": "Zastosuj zaznaczone ({count})",
+  "4605bff835c35907": "Uporządkuj tablicę",
+  "b9e69fead08a5152": "Przejrzyj sugerowane porządki przed zastosowaniem. Nic nie ulegnie zmianie, dopóki nie potwierdzisz wybranych elementów.",
+  "d449343aa5478934": "Skanowanie tablicy pod kątem sugestii porządkowania…",
+  "a87500c0eb61300c": [
+    "Zaznaczono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "5eb679d7ac5a58e3": "Tablica jest uporządkowana. Brak sugestii w tej chwili."
 }

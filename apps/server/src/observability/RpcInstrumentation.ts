@@ -312,6 +312,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubBoardCompleteTask]: "projectHub",
   [WS_METHODS.projectHubBoardFailTask]: "projectHub",
   [WS_METHODS.projectHubBoardReleaseLease]: "projectHub",
+  [WS_METHODS.projectHubBoardGroomPreview]: "projectHub",
+  [WS_METHODS.projectHubBoardGroomApply]: "projectHub",
   [WS_METHODS.projectHubTimerCreate]: "projectHub",
   [WS_METHODS.projectHubTimerCancel]: "projectHub",
   [WS_METHODS.projectHubTimerResume]: "projectHub",

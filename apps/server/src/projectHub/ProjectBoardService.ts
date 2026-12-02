@@ -5,12 +5,16 @@ import {
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
   type ProjectBoardClaimResult,
+  type ProjectBoardGroomingAction,
+  type ProjectBoardGroomingReport,
+  type ProjectBoardGroomingSkippedItem,
   type ProjectBoardLandIntent,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
   type ProjectBoardTaskReview,
   type ProjectBoardTaskStatus,
+  type ProjectHubBoardGroomApplyResult,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -22,6 +26,7 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { detectBoardGrooming } from "./ProjectBoardGrooming.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
@@ -513,6 +518,16 @@ export class ProjectBoardService extends Context.Service<
     readonly sweepExpiredLeases: (
       nowIso?: string | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
+    readonly previewGrooming: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectBoardGroomingReport, ProjectHubStorageError>;
+    readonly applyGrooming: (input: {
+      readonly projectId: ProjectId;
+      readonly actions: ReadonlyArray<ProjectBoardGroomingAction>;
+    }) => Effect.Effect<
+      ProjectHubBoardGroomApplyResult,
+      ProjectHubValidationError | ProjectHubStorageError
+    >;
   }
 >()("t3/projectHub/ProjectBoardService") {}
 
@@ -2523,6 +2538,419 @@ const make = Effect.gen(function* () {
     return recovered;
   });
 
+  const previewGrooming: ProjectBoardService["Service"]["previewGrooming"] = Effect.fn(
+    "ProjectBoardService.previewGrooming",
+  )(function* (projectId) {
+    const tasks = yield* listTasks(projectId);
+    const nowMs = yield* nowEpochMs;
+    return detectBoardGrooming({ projectId, tasks, nowMs });
+  });
+
+  const GROOMING_ACTION_ORDER: Record<ProjectBoardGroomingAction["category"], number> = {
+    merge_duplicate_label: 0,
+    reprioritize_stale: 1,
+    archive_stale_waiting: 2,
+    close_stale_parent: 3,
+  };
+
+  const OPEN_GROOMING_STATUSES: ReadonlySet<ProjectBoardTaskStatus> = new Set([
+    "waiting",
+    "ready",
+    "claimed",
+    "blocked",
+  ]);
+
+  const CLOSEABLE_GROOMING_STATUSES: ReadonlySet<ProjectBoardTaskStatus> = new Set([
+    "waiting",
+    "ready",
+    "blocked",
+  ]);
+
+  const applyGrooming: ProjectBoardService["Service"]["applyGrooming"] = Effect.fn(
+    "ProjectBoardService.applyGrooming",
+  )(function* (input) {
+    if (input.actions.length > 100) {
+      return yield* new ProjectHubValidationError({
+        field: "actions",
+        reason: "cannot apply more than 100 grooming actions in one batch",
+      });
+    }
+    if (input.actions.length === 0) {
+      return {
+        appliedCount: 0,
+        skippedCount: 0,
+        appliedSuggestionIds: [],
+        skipped: [],
+        updatedTaskIds: [],
+      };
+    }
+
+    const orderedActions = input.actions
+      .map((action, index) => ({ action, index }))
+      .sort((a, b) => {
+        const orderDiff =
+          GROOMING_ACTION_ORDER[a.action.category] - GROOMING_ACTION_ORDER[b.action.category];
+        return orderDiff !== 0 ? orderDiff : a.index - b.index;
+      });
+
+    const outcome = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const nowMs = yield* nowEpochMs;
+          const currentIso = isoFromEpochMs(nowMs);
+          const allRows = yield* db.sql<TaskRow>`
+            SELECT * FROM hub_tasks
+            WHERE project_id = ${input.projectId}
+          `;
+          const initialRows = new Map<string, TaskRow>();
+          const currentRows = new Map<string, TaskRow>();
+          for (const row of allRows) {
+            initialRows.set(row.id, row);
+            currentRows.set(row.id, row);
+          }
+
+          const seenSuggestionIds = new Set<string>();
+          const appliedSuggestionIds: Array<string> = [];
+          const skipped: Array<ProjectBoardGroomingSkippedItem> = [];
+          const updatedTaskIds = new Set<string>();
+          const completedResults: Array<{
+            readonly task: ProjectBoardTask;
+            readonly unblockedTasks: ReadonlyArray<ProjectBoardTask>;
+          }> = [];
+          const promotedReadyTasks: Array<ProjectBoardTask> = [];
+
+          for (const { action } of orderedActions) {
+            if (seenSuggestionIds.has(action.suggestionId)) {
+              skipped.push({
+                suggestionId: action.suggestionId,
+                reason: "duplicate suggestion in batch",
+              });
+              continue;
+            }
+            seenSuggestionIds.add(action.suggestionId);
+
+            if (action.category === "merge_duplicate_label") {
+              const fromLabel = action.fromLabel.trim();
+              const toLabel = action.toLabel.trim();
+              if (
+                fromLabel.length === 0 ||
+                toLabel.length === 0 ||
+                fromLabel === toLabel ||
+                action.tasks.length === 0
+              ) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: "invalid label merge parameters",
+                });
+                continue;
+              }
+
+              let staleReason: string | null = null;
+              for (const ref of action.tasks) {
+                const initial = initialRows.get(ref.taskId);
+                const current = currentRows.get(ref.taskId);
+                if (initial === undefined || current === undefined) {
+                  staleReason = `task ${ref.taskId} no longer exists`;
+                  break;
+                }
+                if (initial.updated_at !== ref.expectedUpdatedAt) {
+                  staleReason = `task #${initial.seq} changed concurrently`;
+                  break;
+                }
+                if (!OPEN_GROOMING_STATUSES.has(initial.status)) {
+                  staleReason = `task #${initial.seq} is no longer open`;
+                  break;
+                }
+                const currentLabels = decodeJson<ReadonlyArray<string>>(current.labels_json);
+                if (!currentLabels.includes(fromLabel)) {
+                  staleReason = `task #${initial.seq} no longer has label "${fromLabel}"`;
+                  break;
+                }
+              }
+              if (staleReason !== null) {
+                skipped.push({ suggestionId: action.suggestionId, reason: staleReason });
+                continue;
+              }
+
+              for (const ref of action.tasks) {
+                const current = currentRows.get(ref.taskId)!;
+                const currentLabels = decodeJson<ReadonlyArray<string>>(current.labels_json);
+                const nextLabels = Array.from(
+                  new Set(
+                    currentLabels
+                      .map((label) => (label === fromLabel ? toLabel : label))
+                      .map((label) => label.trim())
+                      .filter(Boolean),
+                  ),
+                );
+                const updatedRows = yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    labels_json = ${encodeJson(nextLabels)},
+                    updated_at = ${currentIso}
+                  WHERE project_id = ${input.projectId} AND id = ${ref.taskId}
+                  RETURNING *
+                `;
+                const updatedRow = updatedRows[0];
+                if (updatedRow !== undefined) {
+                  currentRows.set(ref.taskId, updatedRow);
+                  updatedTaskIds.add(ref.taskId);
+                }
+              }
+              appliedSuggestionIds.push(action.suggestionId);
+              continue;
+            }
+
+            if (action.category === "reprioritize_stale") {
+              const initial = initialRows.get(action.taskId);
+              const current = currentRows.get(action.taskId);
+              if (initial === undefined || current === undefined) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: "task no longer exists",
+                });
+                continue;
+              }
+              if (
+                initial.updated_at !== action.expectedUpdatedAt ||
+                initial.status !== action.expectedStatus ||
+                current.status !== action.expectedStatus ||
+                Number(initial.priority) !== action.expectedPriority ||
+                current.status === "claimed" ||
+                decodeReview(current) !== null
+              ) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: `task #${initial.seq} changed concurrently`,
+                });
+                continue;
+              }
+
+              const updatedRows = yield* db.sql<TaskRow>`
+                UPDATE hub_tasks SET
+                  priority = ${action.toPriority},
+                  updated_at = ${currentIso}
+                WHERE project_id = ${input.projectId} AND id = ${action.taskId}
+                RETURNING *
+              `;
+              const updatedRow = updatedRows[0];
+              if (updatedRow !== undefined) {
+                currentRows.set(action.taskId, updatedRow);
+                updatedTaskIds.add(action.taskId);
+                appliedSuggestionIds.push(action.suggestionId);
+              }
+              continue;
+            }
+
+            if (action.category === "archive_stale_waiting") {
+              const initial = initialRows.get(action.taskId);
+              const current = currentRows.get(action.taskId);
+              if (initial === undefined || current === undefined) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: "task no longer exists",
+                });
+                continue;
+              }
+              if (
+                initial.updated_at !== action.expectedUpdatedAt ||
+                initial.status !== "waiting" ||
+                current.status !== "waiting" ||
+                decodeReview(current) !== null
+              ) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: `task #${initial.seq} changed concurrently`,
+                });
+                continue;
+              }
+
+              const updatedRows = yield* db.sql<TaskRow>`
+                UPDATE hub_tasks SET
+                  status = ${action.targetStatus},
+                  claimed_by_thread_id = NULL,
+                  lease_token = NULL,
+                  lease_expires_at = NULL,
+                  review_json = NULL,
+                  updated_at = ${currentIso}
+                WHERE project_id = ${input.projectId} AND id = ${action.taskId}
+                RETURNING *
+              `;
+              const updatedRow = updatedRows[0];
+              if (updatedRow !== undefined) {
+                currentRows.set(action.taskId, updatedRow);
+                updatedTaskIds.add(action.taskId);
+                appliedSuggestionIds.push(action.suggestionId);
+                if (action.targetStatus === "ready") {
+                  promotedReadyTasks.push(yield* hydrateTaskRow(updatedRow));
+                }
+              }
+              continue;
+            }
+
+            // close_stale_parent
+            const initial = initialRows.get(action.taskId);
+            const current = currentRows.get(action.taskId);
+            if (initial === undefined || current === undefined) {
+              skipped.push({
+                suggestionId: action.suggestionId,
+                reason: "task no longer exists",
+              });
+              continue;
+            }
+            if (
+              initial.updated_at !== action.expectedUpdatedAt ||
+              initial.status !== action.expectedStatus ||
+              current.status !== action.expectedStatus ||
+              !CLOSEABLE_GROOMING_STATUSES.has(current.status) ||
+              decodeReview(current) !== null
+            ) {
+              skipped.push({
+                suggestionId: action.suggestionId,
+                reason: `task #${initial.seq} changed concurrently`,
+              });
+              continue;
+            }
+            if (action.expectedCompletedTaskIds.length === 0) {
+              skipped.push({
+                suggestionId: action.suggestionId,
+                reason: "no completed child tasks specified",
+              });
+              continue;
+            }
+            const missingOrIncompleteChild = action.expectedCompletedTaskIds.some((childId) => {
+              const childRow = currentRows.get(childId);
+              return childRow === undefined || childRow.status !== "completed";
+            });
+            if (missingOrIncompleteChild) {
+              skipped.push({
+                suggestionId: action.suggestionId,
+                reason: `child tasks of #${initial.seq} are no longer all completed`,
+              });
+              continue;
+            }
+            const incompleteDeps = yield* db.sql<{ readonly count: number }>`
+              SELECT COUNT(*) AS count
+              FROM hub_task_deps d
+              INNER JOIN hub_tasks dep ON dep.id = d.depends_on_task_id
+              WHERE d.task_id = ${action.taskId} AND dep.status != 'completed'
+            `;
+            if (Number(incompleteDeps[0]?.count ?? 0) > 0) {
+              skipped.push({
+                suggestionId: action.suggestionId,
+                reason: `task #${initial.seq} still has incomplete dependencies`,
+              });
+              continue;
+            }
+
+            const updatedRows = yield* db.sql<TaskRow>`
+              UPDATE hub_tasks SET
+                status = 'completed',
+                claimed_by_thread_id = NULL,
+                lease_token = NULL,
+                lease_expires_at = NULL,
+                review_json = NULL,
+                completed_at = ${currentIso},
+                updated_at = ${currentIso}
+              WHERE project_id = ${input.projectId} AND id = ${action.taskId}
+              RETURNING *
+            `;
+            const updatedRow = updatedRows[0];
+            if (updatedRow === undefined) {
+              skipped.push({
+                suggestionId: action.suggestionId,
+                reason: `task #${initial.seq} could not be updated`,
+              });
+              continue;
+            }
+            currentRows.set(action.taskId, updatedRow);
+            updatedTaskIds.add(action.taskId);
+
+            const dependentRows = yield* db.sql<{ readonly task_id: string }>`
+              SELECT d.task_id
+              FROM hub_task_deps d
+              INNER JOIN hub_tasks t ON t.id = d.task_id
+              WHERE d.depends_on_task_id = ${action.taskId} AND t.status = 'waiting'
+            `;
+            const unblockedTasks: Array<ProjectBoardTask> = [];
+            for (const dep of dependentRows) {
+              const remaining = yield* db.sql<{ readonly count: number }>`
+                SELECT COUNT(*) AS count
+                FROM hub_task_deps d
+                INNER JOIN hub_tasks parent ON parent.id = d.depends_on_task_id
+                WHERE d.task_id = ${dep.task_id} AND parent.status != 'completed'
+              `;
+              if (Number(remaining[0]?.count ?? 0) === 0) {
+                const promotedRows = yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET status = 'ready', updated_at = ${currentIso}
+                  WHERE id = ${dep.task_id} AND status = 'waiting'
+                  RETURNING *
+                `;
+                const promotedRow = promotedRows[0];
+                if (promotedRow !== undefined) {
+                  currentRows.set(dep.task_id, promotedRow);
+                  updatedTaskIds.add(dep.task_id);
+                  unblockedTasks.push(yield* hydrateTaskRow(promotedRow));
+                }
+              }
+            }
+
+            completedResults.push({
+              task: yield* hydrateTaskRow(updatedRow),
+              unblockedTasks,
+            });
+            appliedSuggestionIds.push(action.suggestionId);
+          }
+
+          return {
+            appliedSuggestionIds,
+            skipped,
+            updatedTaskIds: Array.from(updatedTaskIds),
+            completedResults,
+            promotedReadyTasks,
+          };
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.applyGroomingTx", cause }),
+        ),
+      );
+
+    if (outcome.appliedSuggestionIds.length > 0) {
+      for (const completed of outcome.completedResults) {
+        yield* emitEvent({
+          type: "task_completed",
+          projectId: input.projectId,
+          task: completed.task,
+          unblockedTasks: completed.unblockedTasks,
+        });
+        for (const unblocked of completed.unblockedTasks) {
+          yield* emitEvent({
+            type: "task_ready",
+            projectId: input.projectId,
+            task: unblocked,
+          });
+        }
+      }
+      for (const promoted of outcome.promotedReadyTasks) {
+        yield* emitEvent({
+          type: "task_ready",
+          projectId: input.projectId,
+          task: promoted,
+        });
+      }
+      yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    }
+
+    return {
+      appliedCount: outcome.appliedSuggestionIds.length,
+      skippedCount: outcome.skipped.length,
+      appliedSuggestionIds: outcome.appliedSuggestionIds,
+      skipped: outcome.skipped,
+      updatedTaskIds: outcome.updatedTaskIds,
+    };
+  });
+
   const notifyPostCreated: ProjectBoardService["Service"]["notifyPostCreated"] = (post) =>
     emitEvent({ type: "post_created", projectId: post.projectId, post }).pipe(
       Effect.andThen(configService.notifyChange({ projectId: post.projectId, area: "board" })),
@@ -2551,6 +2979,8 @@ const make = Effect.gen(function* () {
     listLeasesExpiringBefore,
     heartbeatLease,
     sweepExpiredLeases,
+    previewGrooming,
+    applyGrooming,
   });
 });
 
