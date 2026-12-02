@@ -2424,6 +2424,30 @@ printf '{"credential":"ADOPTED-CRED"}\\n'
         assert.deepEqual(brokenInterpreter.invocations, [
           `newer:auth pairing create --base-dir ${brokenInterpreter.home}/.t3 --json`,
         ]);
+
+        // An executable candidate reporting a different CLI version must be rejected so fallback runs.
+        const mismatchedVersion = yield* runPairingFixture({
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+          adoptedBinaryScript: `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 't3 v0.0.22\\n'
+  exit 0
+fi
+printf 'wrong-version\\n' >&2
+exit 7
+`,
+        });
+        assert.equal(mismatchedVersion.exitCode, 0, mismatchedVersion.stderr);
+        assert.deepEqual(JSON.parse(mismatchedVersion.stdout.trim()), { credential: "NEWER-CRED" });
+        assert.deepEqual(mismatchedVersion.invocations, [
+          `newer:auth pairing create --base-dir ${mismatchedVersion.home}/.t3 --json`,
+        ]);
       }),
   );
 
@@ -2644,10 +2668,114 @@ exit 7
           assert.include(genericExit.failure.message, UPGRADE_COMMAND);
         }
 
+        // Real CLI prints ServerOwnsDatabaseError to stdout with empty stderr; wrapper marks it on stderr.
+        const stdoutFailureRun = yield* runPairingFixture({
+          installAdoptedBinary: false,
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+          newerBinaryBody:
+            'printf "ServerOwnsDatabaseError: Another T3 Code process, usually a running server, owns /home/user/.t3/userdata, and this CLI would change its database schema.\\n"\nexit 1',
+        });
+        assert.equal(stdoutFailureRun.exitCode, 1);
+        assert.include(stdoutFailureRun.stderr, "T3_PAIRING_DATABASE_OWNED=1");
+        assert.include(stdoutFailureRun.stderr, `T3_ADOPTED_SERVER_VERSION=${ADOPTED_VERSION}`);
+
+        const stdoutFailureSpawner = ChildProcessSpawner.make(() =>
+          Effect.succeed({
+            ...makeSuccessfulProcess(stdoutFailureRun.stdout),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+            stderr: Stream.make(new TextEncoder().encode(stdoutFailureRun.stderr)),
+          }),
+        );
+        const stdoutFailureExit = yield* Effect.result(
+          SshTunnel.issueRemotePairingToken(target, undefined, {
+            archiveVersion: NEWER_VERSION,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, stdoutFailureSpawner),
+              ),
+            ),
+          ),
+        );
+        assert.isTrue(Result.isFailure(stdoutFailureExit));
+        if (Result.isFailure(stdoutFailureExit)) {
+          assert.equal(stdoutFailureExit.failure._tag, "SshPairingError");
+          assert.include(stdoutFailureExit.failure.message, `t3 ${ADOPTED_VERSION}`);
+          assert.include(stdoutFailureExit.failure.message, UPGRADE_COMMAND);
+        }
+
+        // Non-ownership stdout failures must not get masked by version markers on stderr.
+        const nonOwnershipStdoutFailure = yield* runPairingFixture({
+          installAdoptedBinary: false,
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+          newerBinaryBody: 'printf "Unexpected stdout failure\\n"\nexit 1',
+        });
+        assert.equal(nonOwnershipStdoutFailure.exitCode, 1);
+        assert.equal(nonOwnershipStdoutFailure.stderr.trim(), "");
+        assert.include(nonOwnershipStdoutFailure.stdout, "Unexpected stdout failure");
+
+        // Dev mode keeps the source runner while resolving the live version via Node for diagnostics.
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const devHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ssh-pair-dev-" });
+        yield* fs.makeDirectory(path.join(devHome, ".t3", "userdata"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(devHome, ".t3", "userdata", "server-runtime.json"),
+          JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+        );
+        const fakeServerScript = path.join(devHome, "fake-server.mjs");
+        yield* fs.writeFileString(
+          fakeServerScript,
+          'console.log("ServerOwnsDatabaseError: Another T3 Code process owns /home/user/.t3/userdata, and this CLI would change its database schema."); process.exit(7);\n',
+        );
         const devScript = SshTunnel.buildRemotePairingScript("dev-key", {
-          nodeScriptPath: "/fake/server.ts",
+          nodeScriptPath: fakeServerScript,
         });
         assert.include(devScript, "T3_ARCHIVE_MODE=0");
-      }),
+        const devChild = yield* realSpawner.spawn(
+          ChildProcess.make("/bin/sh", ["-s"], {
+            env: {
+              PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+              HOME: devHome,
+            },
+            extendEnv: false,
+            stdin: {
+              stream: Stream.make(new TextEncoder().encode(devScript)),
+              endOnDone: true,
+            },
+          }),
+        );
+        const [devStdout, devStderr, devExitCode] = yield* Effect.all(
+          [
+            devChild.stdout.pipe(Stream.decodeText(), Stream.mkString),
+            devChild.stderr.pipe(Stream.decodeText(), Stream.mkString),
+            devChild.exitCode.pipe(Effect.map(Number)),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.equal(devExitCode, 7);
+        assert.include(devStdout, "ServerOwnsDatabaseError");
+        assert.include(devStderr, "T3_PAIRING_DATABASE_OWNED=1");
+        assert.include(devStderr, `T3_ADOPTED_SERVER_VERSION=${ADOPTED_VERSION}`);
+        assert.notInclude(devStderr, "T3_ADOPTED_BINARY_USED=1");
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

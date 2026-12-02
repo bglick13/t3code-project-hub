@@ -1085,6 +1085,7 @@ STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
 DEFAULT_SERVER_HOME="$HOME/.t3"
 DEFAULT_RUNTIME_FILE="$DEFAULT_SERVER_HOME/userdata/server-runtime.json"
 RUNNER_FILE="$STATE_DIR/run-t3.sh"
+@@T3_NODE_ENV_SCRIPT@@
 @@T3_ENSURE_T3_HOME_SCRIPT@@
 mkdir -p "$STATE_DIR"
 cat >"$RUNNER_FILE" <<'SH'
@@ -1093,31 +1094,82 @@ SH
 chmod 700 "$RUNNER_FILE"
 T3_ARCHIVE_MODE=@@T3_ARCHIVE_MODE@@
 PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
+resolve_default_runtime_version() {
+  if [ "$T3_ARCHIVE_MODE" = "1" ]; then
+    "$RUNNER_FILE" __ssh-helper runtime-version "$DEFAULT_RUNTIME_FILE" 2>/dev/null
+    return
+  fi
+  ensure_remote_node_path || true
+  if ! command -v node >/dev/null 2>&1; then
+    return 1
+  fi
+  node - "$DEFAULT_RUNTIME_FILE" <<'NODE'
+const childProcess = require("node:child_process");
+const fs = require("node:fs");
+const runtimeFile = process.argv[2];
+try {
+  const runtime = JSON.parse(fs.readFileSync(runtimeFile, "utf8"));
+  const pid = Number(runtime.pid);
+  if (!Number.isInteger(pid) || pid <= 0) process.exit(1);
+  if (process.platform === "linux") {
+    const stat = fs.readFileSync(\`/proc/\${pid}/stat\`, "utf8");
+    const closeParen = stat.lastIndexOf(")");
+    const state = closeParen >= 0 ? stat.slice(closeParen + 1).trim()[0] : undefined;
+    if (state === "Z") process.exit(1);
+  } else {
+    const ps = childProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+      encoding: "utf8",
+    });
+    if (ps.status === 0 && ps.stdout.trim().startsWith("Z")) process.exit(1);
+  }
+  process.kill(pid, 0);
+  const version = typeof runtime.serverVersion === "string" ? runtime.serverVersion.trim() : "";
+  if (
+    !version ||
+    version === "." ||
+    version === ".." ||
+    version.includes("..") ||
+    !/^[0-9A-Za-z][0-9A-Za-z._+-]*$/.test(version)
+  ) {
+    process.exit(1);
+  }
+  process.stdout.write(version);
+} catch {
+  process.exit(1);
+}
+NODE
+}
 ADOPTED_VERSION=""
 PAIRING_BIN="$RUNNER_FILE"
 ADOPTED_BIN_SELECTED=0
-if [ "$T3_ARCHIVE_MODE" = "1" ]; then
-  if ADOPTED_RAW="$("$RUNNER_FILE" __ssh-helper runtime-version "$DEFAULT_RUNTIME_FILE" 2>/dev/null)"; then
-    ADOPTED_VERSION="$ADOPTED_RAW"
-  fi
-  case "$ADOPTED_VERSION" in
-    "" | "." | ".." | */* | *..* | *[[:space:]]* | *[!0-9A-Za-z._+-]*) ADOPTED_VERSION="" ;;
-  esac
-  if [ -n "$ADOPTED_VERSION" ]; then
-    ADOPTED_BIN="$DEFAULT_SERVER_HOME/runtime/versions/$ADOPTED_VERSION/t3"
-    if [ -f "$ADOPTED_BIN" ] && [ -x "$ADOPTED_BIN" ] && "$ADOPTED_BIN" --version >/dev/null 2>&1; then
-      PAIRING_BIN="$ADOPTED_BIN"
-      ADOPTED_BIN_SELECTED=1
-    fi
+if ADOPTED_RAW="$(resolve_default_runtime_version 2>/dev/null)"; then
+  ADOPTED_VERSION="$ADOPTED_RAW"
+fi
+case "$ADOPTED_VERSION" in
+  "" | "." | ".." | */* | *..* | *[[:space:]]* | *[!0-9A-Za-z._+-]*) ADOPTED_VERSION="" ;;
+esac
+if [ "$T3_ARCHIVE_MODE" = "1" ] && [ -n "$ADOPTED_VERSION" ]; then
+  ADOPTED_BIN="$DEFAULT_SERVER_HOME/runtime/versions/$ADOPTED_VERSION/t3"
+  if [ -f "$ADOPTED_BIN" ] && [ -x "$ADOPTED_BIN" ] && ADOPTED_BIN_VERSION="$("$ADOPTED_BIN" --version 2>/dev/null)" && [ "$ADOPTED_BIN_VERSION" = "t3 v$ADOPTED_VERSION" ]; then
+    PAIRING_BIN="$ADOPTED_BIN"
+    ADOPTED_BIN_SELECTED=1
   fi
 fi
+PAIRING_OUT="$STATE_DIR/pair-out.$$"
+PAIRING_ERR="$STATE_DIR/pair-err.$$"
+trap 'rm -f "$PAIRING_OUT" "$PAIRING_ERR"' EXIT
 PAIRING_STATUS=0
-"$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json || PAIRING_STATUS=$?
+"$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json >"$PAIRING_OUT" 2>"$PAIRING_ERR" || PAIRING_STATUS=$?
+cat "$PAIRING_OUT"
+cat "$PAIRING_ERR" >&2
 if [ "$PAIRING_STATUS" -ne 0 ]; then
-  if [ -n "$ADOPTED_VERSION" ]; then
-    printf 'T3_ADOPTED_SERVER_VERSION=%s\\n' "$ADOPTED_VERSION" >&2
-    if [ "$ADOPTED_BIN_SELECTED" = "1" ]; then
-      printf 'T3_ADOPTED_BINARY_USED=1\\n' >&2
+  if grep -Fq 'ServerOwnsDatabaseError' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null || grep -Fq 'this CLI would change its database schema' "$PAIRING_OUT" "$PAIRING_ERR" 2>/dev/null; then
+    printf 'T3_PAIRING_DATABASE_OWNED=1\\n' >&2
+    if [ -n "$ADOPTED_VERSION" ]; then
+      printf 'T3_ADOPTED_SERVER_VERSION=%s\\n' "$ADOPTED_VERSION" >&2
+      if [ "$ADOPTED_BIN_SELECTED" = "1" ]; then
+        printf 'T3_ADOPTED_BINARY_USED=1\\n' >&2
+      fi
     fi
   fi
   exit "$PAIRING_STATUS"
@@ -1251,6 +1303,7 @@ export function buildRemotePairingScript(stateKey: string, input?: RemoteT3Runne
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
     T3_STATE_KEY: stateKey,
     T3_ARCHIVE_MODE: isNodeScriptRunner(input) ? "0" : "1",
+    T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),
     T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
   });
@@ -1356,6 +1409,7 @@ function formatServerOwnsDatabasePairingError(error: SshCommandError): SshPairin
     return null;
   }
   if (
+    !/^T3_PAIRING_DATABASE_OWNED=1$/mu.test(error.stderr) &&
     !error.stderr.includes("ServerOwnsDatabaseError") &&
     !error.stderr.includes("this CLI would change its database schema")
   ) {

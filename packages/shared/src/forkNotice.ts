@@ -4,7 +4,11 @@ import type { ExecutionEnvironmentDescriptor, ServerAuthDescriptor } from "@t3to
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-import { CLI_RELEASE_REPOSITORY, CLI_RELEASES_ON_NPM } from "./cliRelease.ts";
+import {
+  CLI_RELEASE_REPOSITORY,
+  CLI_RELEASES_ON_NPM,
+  cliArchivePlatformKey,
+} from "./cliRelease.ts";
 import { isT3RelayUrl } from "./relayUrl.ts";
 
 /** The fork's name and notice live only here; the brand overlay (brand/brand.json) reads them. */
@@ -81,7 +85,10 @@ export function shouldShowHubServerSwitchNotice(
 ): boolean {
   if (serverConfig == null) return false;
   const { environment } = serverConfig;
-  if (environment.platform.os !== "linux" && environment.platform.os !== "darwin") {
+  if (
+    (environment.platform.os !== "linux" && environment.platform.os !== "darwin") ||
+    cliArchivePlatformKey(environment.platform.os, environment.platform.arch) === undefined
+  ) {
     return false;
   }
   if (isForkServerDescriptor(environment)) {

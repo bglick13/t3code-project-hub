@@ -164,5 +164,23 @@ describe("shouldShowHubServerSwitchNotice", () => {
         },
       }),
     ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          platform: { os: "darwin", arch: "x64" },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          platform: { os: "linux", arch: "other" },
+        },
+      }),
+    ).toBe(false);
   });
 });

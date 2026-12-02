@@ -1339,8 +1339,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             accessEnvironment?.connection.phase === "connected" &&
             shouldShowHubServerSwitchNotice(accessServerConfig, {
               isLocalDesktopBackend:
-                Boolean(desktopBridge) &&
-                (isPrimaryAccess || isDesktopLocalConnectionTarget(accessEnvironment.entry.target)),
+                isDesktopLocalConnectionTarget(accessEnvironment.entry.target) ||
+                (isPrimaryAccess &&
+                  (Boolean(desktopBridge) ||
+                    accessServerConfig.auth.policy === "loopback-browser" ||
+                    currentAuthPolicy === "loopback-browser")),
             }) ? (
               <div className="px-3 pb-2 sm:px-4">
                 <UpstreamServerUpgradeNotice
