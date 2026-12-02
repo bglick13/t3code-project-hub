@@ -226,9 +226,6 @@ esac
 if [ "${platform}-${arch}" = darwin-x64 ]; then
   fail "there is no t3 CLI for Intel Macs, and prebuilt macOS desktop builds are Apple Silicon (arm64) only. Run a server from source (https://github.com/${repo}/blob/main/docs/user/install.md#intel-macs) or see https://b3hub.dev/start"
 fi
-if [ "${platform}-${arch}" = darwin-arm64 ] && [ -z "${T3CODE_RELEASE_BASE_URL:-}" ]; then
-  fail "B3 Project Hub releases currently publish Linux x64/arm64 CLI archives only. On Apple Silicon Macs, install the desktop .dmg from https://github.com/${repo}/releases, or set T3CODE_RELEASE_BASE_URL to use a custom release mirror."
-fi
 command -v tar >/dev/null 2>&1 || fail "tar is required"
 if command -v sha256sum >/dev/null 2>&1; then
   checksum() { sha256sum < "$1" | cut -d' ' -f1; }

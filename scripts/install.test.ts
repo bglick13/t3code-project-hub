@@ -423,7 +423,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       }
     });
 
-    it("fails early on macOS with default Hub releases while still honoring T3CODE_RELEASE_BASE_URL", async () => {
+    it("installs darwin-arm64 from Hub releases and mirrors while rejecting Intel Macs", async () => {
       const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-darwin-"));
       const version = "0.1.13-hub.1";
       const stem = `t3-${version}-darwin-arm64`;
@@ -450,10 +450,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
         server.on("request", (request, response) => {
           requestedUrls.push(request.url ?? "");
-          if (request.url === `/v${version}/SHA256SUMS`) {
+          if (request.url?.endsWith(`/v${version}/SHA256SUMS`)) {
             return response.end(`${digest}  ${archiveName}\n`);
           }
-          if (request.url === `/v${version}/${archiveName}`) {
+          if (request.url?.endsWith(`/v${version}/${archiveName}`)) {
             return response.end(archive);
           }
           response.writeHead(404).end();
@@ -462,21 +462,26 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const address = server.address();
         if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
         const origin = `http://127.0.0.1:${address.port}`;
+        const source = await NodeFSP.readFile(
+          NodePath.resolve(import.meta.dirname, "install.sh"),
+          "utf8",
+        );
+        const installer = NodePath.join(root, "install.sh");
+        await NodeFSP.writeFile(
+          installer,
+          source.replace(/https:\/\/(api\.)?github\.com/g, origin),
+        );
 
         const runDarwin = (env: NodeJS.ProcessEnv) =>
           new Promise<{ code: number | null; output: string }>((resolve, reject) => {
-            const child = NodeChildProcess.spawn(
-              "sh",
-              [NodePath.resolve(import.meta.dirname, "install.sh")],
-              {
-                env: {
-                  ...process.env,
-                  PATH: `${fakeBin}:${process.env.PATH}`,
-                  ...env,
-                },
-                stdio: ["ignore", "pipe", "pipe"],
+            const child = NodeChildProcess.spawn("sh", [installer], {
+              env: {
+                ...process.env,
+                PATH: `${fakeBin}:${process.env.PATH}`,
+                ...env,
               },
-            );
+              stdio: ["ignore", "pipe", "pipe"],
+            });
             let output = "";
             child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
             child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
@@ -484,6 +489,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
             child.on("close", (code) => resolve({ code, output }));
           });
 
+        // Default release base URL (T3CODE_RELEASE_BASE_URL unset) installs darwin-arm64 from Hub releases.
         const defaultHome = NodePath.join(root, "home-default");
         const defaultRun = await runDarwin({
           T3CODE_CHANNEL: "",
@@ -492,15 +498,15 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           T3CODE_HOME: defaultHome,
           T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-default"),
         });
-        expect(defaultRun.code, defaultRun.output).not.toBe(0);
-        expect(defaultRun.output).toContain("Linux x64/arm64 CLI archives only");
-        expect(defaultRun.output).toContain("On Apple Silicon Macs, install the desktop .dmg");
-        expect(defaultRun.output).toContain(`https://github.com/${RELEASE_REPO}/releases`);
-        expect(defaultRun.output).toContain("T3CODE_RELEASE_BASE_URL");
-        expect(requestedUrls).toEqual([]);
-        await expect(NodeFSP.access(defaultHome)).rejects.toThrow();
+        expect(defaultRun.code, defaultRun.output).toBe(0);
+        expect(defaultRun.output).toContain(`Installed T3 Code ${version}`);
+        expect(requestedUrls).toEqual([
+          `/${RELEASE_REPO}/releases/download/v${version}/SHA256SUMS`,
+          `/${RELEASE_REPO}/releases/download/v${version}/${archiveName}`,
+        ]);
 
-        // Intel Macs still hit the Intel-specific message (not the Apple Silicon DMG message).
+        // Intel Macs still fail fast before any network or filesystem work.
+        requestedUrls.length = 0;
         const intelFakeBin = NodePath.join(root, "fake-bin-intel");
         await NodeFSP.mkdir(intelFakeBin, { recursive: true });
         await NodeFSP.writeFile(
@@ -508,12 +514,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
           '#!/bin/sh\nif [ "$1" = "-s" ]; then echo Darwin; else echo x86_64; fi\n',
           { mode: 0o755 },
         );
+        const intelHome = NodePath.join(root, "home-intel");
         const intelRun = await runDarwin({
           PATH: `${intelFakeBin}:${process.env.PATH}`,
           T3CODE_CHANNEL: "",
           T3CODE_VERSION: version,
           T3CODE_RELEASE_BASE_URL: "",
-          T3CODE_HOME: NodePath.join(root, "home-intel"),
+          T3CODE_HOME: intelHome,
           T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-intel"),
         });
         expect(intelRun.code, intelRun.output).not.toBe(0);
@@ -521,17 +528,21 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         expect(intelRun.output).toContain("Apple Silicon (arm64) only");
         expect(intelRun.output).toContain("https://b3hub.dev/start");
         expect(intelRun.output).not.toContain("/releases");
-        expect(intelRun.output).not.toContain("On Apple Silicon Macs");
+        expect(requestedUrls).toEqual([]);
+        await expect(NodeFSP.access(intelHome)).rejects.toThrow();
 
         const mirrorRun = await runDarwin({
           T3CODE_CHANNEL: "",
           T3CODE_VERSION: version,
-          T3CODE_RELEASE_BASE_URL: origin,
+          T3CODE_RELEASE_BASE_URL: `${origin}/mirror`,
           T3CODE_HOME: NodePath.join(root, "home-mirror"),
           T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-mirror"),
         });
         expect(mirrorRun.code, mirrorRun.output).toBe(0);
-        expect(requestedUrls).toEqual([`/v${version}/SHA256SUMS`, `/v${version}/${archiveName}`]);
+        expect(requestedUrls).toEqual([
+          `/mirror/v${version}/SHA256SUMS`,
+          `/mirror/v${version}/${archiveName}`,
+        ]);
       } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -591,7 +602,9 @@ describe("install.ps1 release defaults parity", () => {
       source,
     );
     expect(guardMatch).not.toBeNull();
-    expect(guardMatch![1]).toContain("Linux x64/arm64 CLI archives only");
+    expect(guardMatch![1]).toContain(
+      "Linux x64/arm64 and macOS Apple Silicon (darwin-arm64) CLI archives only",
+    );
     expect(guardMatch![1]).toContain("https://app.b3hub.dev");
     expect(guardMatch![1]).toContain("T3CODE_RELEASE_BASE_URL");
 
