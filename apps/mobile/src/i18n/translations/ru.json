@@ -6525,5 +6525,37 @@
   "96f7e33c47803d3d": "Подходящих путей файлов нет.",
   "10866e81386a753f": "{count, plural, one {{count} агент работает} few {{count} агента работают} many {{count} агентов работают} other {{count} агента работает}}",
   "7c95637a043e32eb": "{count, plural, one {{count} агент ожидает} few {{count} агента ожидают} many {{count} агентов ожидают} other {{count} агента ожидает}}",
-  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} агент} few {{activeCount} агента} many {{activeCount} агентов} other {{activeCount} агента}} · {waitingCount, plural, one {{waitingCount} ожидает} few {{waitingCount} ожидают} many {{waitingCount} ожидают} other {{waitingCount} ожидает}}"
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} агент} few {{activeCount} агента} many {{activeCount} агентов} other {{activeCount} агента}} · {waitingCount, plural, one {{waitingCount} ожидает} few {{waitingCount} ожидают} many {{waitingCount} ожидают} other {{waitingCount} ожидает}}",
+  "a064a52454c76103": "Устаревшие родительские задачи",
+  "0613ce0516de1dcb": "Дублирующиеся метки и опечатки",
+  "2c76bbc9e42abbf8": "Устаревшие ожидающие задачи",
+  "4487c3b3438ae971": "Устаревшие задачи с высоким приоритетом",
+  "2faf1653152449ff": "Очистка доски завершена",
+  "9569397139e80c30": "Применено: {applied}, пропущено из-за параллельных изменений: {skipped}.",
+  "efd2046edcf8b2eb": "Не удалось очистить доску",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} задача} few {{count} задачи} many {{count} задач} other {{count} задач}})",
+  "c3b7202f30462d85": "Закрыть",
+  "3ecf1fa560f2fc36": "Объединить метку {from} с {to}",
+  "a855772a91d9c468": "Выбрать задачу #{seq}",
+  "bd6f6ad30343a414": "Применение…",
+  "c682efc9fc3bde8b": "Применить выбранные ({count})",
+  "4605bff835c35907": "Очистить доску",
+  "57d5ef602fdab942": "Проверьте предложенные изменения перед применением.",
+  "d449343aa5478934": "Поиск предложений по очистке доски…",
+  "a87500c0eb61300c": [
+    "Выбрано ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " из ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "25aecdee51ecf077": "Очистить доску ({count})",
+  "5eb679d7ac5a58e3": "На доске порядок. Сейчас предложений по очистке нет."
 }

@@ -938,6 +938,199 @@ export const ProjectBoardPeer = Schema.Struct({
 });
 export type ProjectBoardPeer = typeof ProjectBoardPeer.Type;
 
+export const ProjectBoardGroomingCategory = Schema.Literals([
+  "close_stale_parent",
+  "merge_duplicate_label",
+  "archive_stale_waiting",
+  "reprioritize_stale",
+]);
+export type ProjectBoardGroomingCategory = typeof ProjectBoardGroomingCategory.Type;
+
+export const ProjectBoardGroomingSummary = Schema.Struct({
+  suggestionCount: NonNegativeInt,
+  detectedAt: IsoDateTime,
+});
+export type ProjectBoardGroomingSummary = typeof ProjectBoardGroomingSummary.Type;
+
+export const ProjectBoardGroomingTaskRef = Schema.Struct({
+  taskId: TrimmedNonEmptyString,
+  seq: PositiveInt,
+  title: TrimmedNonEmptyString,
+  expectedUpdatedAt: IsoDateTime,
+});
+export type ProjectBoardGroomingTaskRef = typeof ProjectBoardGroomingTaskRef.Type;
+
+export const ProjectBoardGroomingSuggestion = Schema.Union([
+  Schema.Struct({
+    id: TrimmedNonEmptyString,
+    category: Schema.Literal("close_stale_parent"),
+    taskId: TrimmedNonEmptyString,
+    taskSeq: PositiveInt,
+    taskTitle: TrimmedNonEmptyString,
+    currentStatus: ProjectBoardTaskStatus,
+    targetStatus: Schema.Literal("completed"),
+    completedChildSeqs: Schema.Array(PositiveInt),
+    expectedCompletedTaskIds: Schema.Array(TrimmedNonEmptyString),
+    expectedUpdatedAt: IsoDateTime,
+    reason: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    id: TrimmedNonEmptyString,
+    category: Schema.Literal("merge_duplicate_label"),
+    fromLabel: TrimmedNonEmptyString,
+    toLabel: TrimmedNonEmptyString,
+    tasks: Schema.Array(ProjectBoardGroomingTaskRef),
+    canonicalUsageCount: PositiveInt,
+    reason: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    id: TrimmedNonEmptyString,
+    category: Schema.Literal("archive_stale_waiting"),
+    taskId: TrimmedNonEmptyString,
+    taskSeq: PositiveInt,
+    taskTitle: TrimmedNonEmptyString,
+    currentStatus: Schema.Literal("waiting"),
+    targetStatus: Schema.Literals(["canceled", "ready"]),
+    staleDays: NonNegativeInt,
+    isDreamProposed: Schema.Boolean,
+    expectedUpdatedAt: IsoDateTime,
+    reason: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    id: TrimmedNonEmptyString,
+    category: Schema.Literal("reprioritize_stale"),
+    taskId: TrimmedNonEmptyString,
+    taskSeq: PositiveInt,
+    taskTitle: TrimmedNonEmptyString,
+    currentStatus: ProjectBoardTaskStatus,
+    fromPriority: NonNegativeInt,
+    toPriority: NonNegativeInt,
+    staleDays: NonNegativeInt,
+    expectedUpdatedAt: IsoDateTime,
+    reason: TrimmedNonEmptyString,
+  }),
+]);
+export type ProjectBoardGroomingSuggestion = typeof ProjectBoardGroomingSuggestion.Type;
+
+export const ProjectBoardGroomingReport = Schema.Struct({
+  projectId: ProjectId,
+  detectedAt: IsoDateTime,
+  suggestionCount: NonNegativeInt,
+  suggestions: Schema.Array(ProjectBoardGroomingSuggestion),
+});
+export type ProjectBoardGroomingReport = typeof ProjectBoardGroomingReport.Type;
+
+export const ProjectBoardGroomingAction = Schema.Union([
+  Schema.Struct({
+    suggestionId: TrimmedNonEmptyString,
+    category: Schema.Literal("close_stale_parent"),
+    taskId: TrimmedNonEmptyString,
+    expectedStatus: ProjectBoardTaskStatus,
+    expectedUpdatedAt: IsoDateTime,
+    expectedCompletedTaskIds: Schema.Array(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    suggestionId: TrimmedNonEmptyString,
+    category: Schema.Literal("merge_duplicate_label"),
+    fromLabel: TrimmedNonEmptyString,
+    toLabel: TrimmedNonEmptyString,
+    tasks: Schema.Array(
+      Schema.Struct({
+        taskId: TrimmedNonEmptyString,
+        expectedUpdatedAt: IsoDateTime,
+      }),
+    ),
+  }),
+  Schema.Struct({
+    suggestionId: TrimmedNonEmptyString,
+    category: Schema.Literal("archive_stale_waiting"),
+    taskId: TrimmedNonEmptyString,
+    targetStatus: Schema.Literals(["canceled", "ready"]),
+    expectedUpdatedAt: IsoDateTime,
+  }),
+  Schema.Struct({
+    suggestionId: TrimmedNonEmptyString,
+    category: Schema.Literal("reprioritize_stale"),
+    taskId: TrimmedNonEmptyString,
+    expectedStatus: ProjectBoardTaskStatus,
+    expectedPriority: NonNegativeInt,
+    toPriority: NonNegativeInt,
+    expectedUpdatedAt: IsoDateTime,
+  }),
+]);
+export type ProjectBoardGroomingAction = typeof ProjectBoardGroomingAction.Type;
+
+export const ProjectHubBoardGroomPreviewInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubBoardGroomPreviewInput = typeof ProjectHubBoardGroomPreviewInput.Type;
+
+export const ProjectHubBoardGroomApplyInput = Schema.Struct({
+  projectId: ProjectId,
+  actions: Schema.Array(ProjectBoardGroomingAction),
+});
+export type ProjectHubBoardGroomApplyInput = typeof ProjectHubBoardGroomApplyInput.Type;
+
+export const ProjectBoardGroomingSkippedItem = Schema.Struct({
+  suggestionId: TrimmedNonEmptyString,
+  reason: TrimmedNonEmptyString,
+});
+export type ProjectBoardGroomingSkippedItem = typeof ProjectBoardGroomingSkippedItem.Type;
+
+export const ProjectHubBoardGroomApplyResult = Schema.Struct({
+  appliedCount: NonNegativeInt,
+  skippedCount: NonNegativeInt,
+  appliedSuggestionIds: Schema.Array(TrimmedNonEmptyString),
+  skipped: Schema.Array(ProjectBoardGroomingSkippedItem),
+  updatedTaskIds: Schema.Array(TrimmedNonEmptyString),
+});
+export type ProjectHubBoardGroomApplyResult = typeof ProjectHubBoardGroomApplyResult.Type;
+
+export function boardGroomingSuggestionToAction(
+  suggestion: ProjectBoardGroomingSuggestion,
+): ProjectBoardGroomingAction {
+  switch (suggestion.category) {
+    case "close_stale_parent":
+      return {
+        suggestionId: suggestion.id,
+        category: "close_stale_parent",
+        taskId: suggestion.taskId,
+        expectedStatus: suggestion.currentStatus,
+        expectedUpdatedAt: suggestion.expectedUpdatedAt,
+        expectedCompletedTaskIds: suggestion.expectedCompletedTaskIds,
+      };
+    case "merge_duplicate_label":
+      return {
+        suggestionId: suggestion.id,
+        category: "merge_duplicate_label",
+        fromLabel: suggestion.fromLabel,
+        toLabel: suggestion.toLabel,
+        tasks: suggestion.tasks.map((task) => ({
+          taskId: task.taskId,
+          expectedUpdatedAt: task.expectedUpdatedAt,
+        })),
+      };
+    case "archive_stale_waiting":
+      return {
+        suggestionId: suggestion.id,
+        category: "archive_stale_waiting",
+        taskId: suggestion.taskId,
+        targetStatus: suggestion.targetStatus,
+        expectedUpdatedAt: suggestion.expectedUpdatedAt,
+      };
+    case "reprioritize_stale":
+      return {
+        suggestionId: suggestion.id,
+        category: "reprioritize_stale",
+        taskId: suggestion.taskId,
+        expectedStatus: suggestion.currentStatus,
+        expectedPriority: suggestion.fromPriority,
+        toPriority: suggestion.toPriority,
+        expectedUpdatedAt: suggestion.expectedUpdatedAt,
+      };
+  }
+}
+
 export const ProjectInboxEventKind = Schema.Literals([
   "user_message",
   "thread_completed",
@@ -1186,6 +1379,9 @@ export const ProjectDreamRunDiagnostics = Schema.Struct({
   staleRequestIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   // Set when MEMORY.md ended the run over its index budget.
   memoryIndexBytes: Schema.optional(NonNegativeInt),
+  // Passive read-only Board rot count observed during the dream run; absent on older servers.
+  boardRotCount: Schema.optional(NonNegativeInt),
+  boardGroomingSummary: Schema.optional(ProjectBoardGroomingSummary),
 });
 export type ProjectDreamRunDiagnostics = typeof ProjectDreamRunDiagnostics.Type;
 
@@ -1323,6 +1519,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   guardsOutboxAnswerRevision: Schema.optional(Schema.Boolean),
   // True when outbox answers accept free-form "Other" customText replies; older hosts reject them.
   supportsOutboxCustomAnswer: Schema.optional(Schema.Boolean),
+  // Passive read-only Board grooming suggestion count; absent on older servers.
+  boardGroomingSummary: Schema.optional(ProjectBoardGroomingSummary),
   revision: NonNegativeInt,
 });
 export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;

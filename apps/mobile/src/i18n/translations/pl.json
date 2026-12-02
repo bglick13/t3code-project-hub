@@ -6449,5 +6449,37 @@
   "96f7e33c47803d3d": "Brak pasujących ścieżek plików.",
   "10866e81386a753f": "{count, plural, one {{count} agent pracuje} few {{count} agenty pracują} many {{count} agentów pracuje} other {{count} agentów pracuje}}",
   "7c95637a043e32eb": "{count, plural, one {{count} agent czeka} few {{count} agenty czekają} many {{count} agentów czeka} other {{count} agentów czeka}}",
-  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agent} few {{activeCount} agenty} many {{activeCount} agentów} other {{activeCount} agentów}} · {waitingCount, plural, one {{waitingCount} czeka} few {{waitingCount} czekają} many {{waitingCount} czeka} other {{waitingCount} czeka}}"
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agent} few {{activeCount} agenty} many {{activeCount} agentów} other {{activeCount} agentów}} · {waitingCount, plural, one {{waitingCount} czeka} few {{waitingCount} czekają} many {{waitingCount} czeka} other {{waitingCount} czeka}}",
+  "a064a52454c76103": "Nieaktualne zadania nadrzędne",
+  "0613ce0516de1dcb": "Zduplikowane lub błędne etykiety",
+  "2c76bbc9e42abbf8": "Nieaktualne oczekujące zadania",
+  "4487c3b3438ae971": "Nieaktualne zadania o wysokim priorytecie",
+  "2faf1653152449ff": "Ukończono porządkowanie tablicy",
+  "9569397139e80c30": "Zastosowano {applied}, pominięto {skipped} zmienione równolegle.",
+  "efd2046edcf8b2eb": "Porządkowanie tablicy nie powiodło się",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} zadanie} few {{count} zadania} many {{count} zadań} other {{count} zadań}})",
+  "c3b7202f30462d85": "Zamknij",
+  "3ecf1fa560f2fc36": "Scal etykietę {from} z {to}",
+  "a855772a91d9c468": "Wybierz zadanie #{seq}",
+  "bd6f6ad30343a414": "Stosowanie…",
+  "c682efc9fc3bde8b": "Zastosuj zaznaczone ({count})",
+  "4605bff835c35907": "Uporządkuj tablicę",
+  "57d5ef602fdab942": "Przejrzyj sugerowane porządki przed zastosowaniem.",
+  "d449343aa5478934": "Skanowanie tablicy pod kątem sugestii porządkowania…",
+  "a87500c0eb61300c": [
+    "Zaznaczono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "25aecdee51ecf077": "Uporządkuj tablicę ({count})",
+  "5eb679d7ac5a58e3": "Tablica jest uporządkowana. Brak sugestii w tej chwili."
 }

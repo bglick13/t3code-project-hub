@@ -6429,5 +6429,37 @@
   "96f7e33c47803d3d": "일치하는 파일 경로가 없습니다.",
   "10866e81386a753f": "{count, plural, other {에이전트 {count}개 작업 중}}",
   "7c95637a043e32eb": "{count, plural, other {에이전트 {count}개 대기 중}}",
-  "1aab2a87e7a2807e": "{activeCount, plural, other {에이전트 {activeCount}개}} · {waitingCount, plural, other {{waitingCount}개 대기 중}}"
+  "1aab2a87e7a2807e": "{activeCount, plural, other {에이전트 {activeCount}개}} · {waitingCount, plural, other {{waitingCount}개 대기 중}}",
+  "a064a52454c76103": "오래된 상위 작업",
+  "0613ce0516de1dcb": "중복 또는 오타 라벨",
+  "2c76bbc9e42abbf8": "오래된 대기 작업",
+  "4487c3b3438ae971": "오래된 높은 우선순위 작업",
+  "2faf1653152449ff": "보드 정리 완료",
+  "9569397139e80c30": "{applied}건 적용, 동시 변경된 {skipped}건을 건너뛰었습니다.",
+  "efd2046edcf8b2eb": "보드 정리에 실패했습니다",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, other {작업 {count}개}})",
+  "c3b7202f30462d85": "닫기",
+  "3ecf1fa560f2fc36": "라벨 {from}을(를) {to}(으)로 병합",
+  "a855772a91d9c468": "작업 #{seq} 선택",
+  "bd6f6ad30343a414": "적용 중…",
+  "c682efc9fc3bde8b": "선택 항목 적용 ({count})",
+  "4605bff835c35907": "보드 정리",
+  "57d5ef602fdab942": "적용 전에 제안된 정리 항목을 검토하세요.",
+  "d449343aa5478934": "보드에서 정리 제안을 검색하는 중…",
+  "a87500c0eb61300c": [
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "개 중 ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "개 선택됨"
+  ],
+  "25aecdee51ecf077": "보드 정리 ({count})",
+  "5eb679d7ac5a58e3": "보드가 깔끔합니다. 지금 제안할 정리 항목이 없습니다."
 }

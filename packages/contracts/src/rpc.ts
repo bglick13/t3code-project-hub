@@ -10,6 +10,7 @@ import {
   ProjectArtifactContent,
   ProjectArtifactMeta,
   ProjectBoardChannel,
+  ProjectBoardGroomingReport,
   ProjectBoardPost,
   ProjectBoardTask,
   ProjectDreamRun,
@@ -28,6 +29,9 @@ import {
   ProjectHubArtifactResolveCommentInput,
   ProjectHubBoardCreateChannelInput,
   ProjectHubBoardCreateTaskInput,
+  ProjectHubBoardGroomApplyInput,
+  ProjectHubBoardGroomApplyResult,
+  ProjectHubBoardGroomPreviewInput,
   ProjectHubBoardListPostsInput,
   ProjectHubBoardListPostsResult,
   ProjectHubBoardPostInput,
@@ -776,6 +780,8 @@ export const WS_METHODS = {
   projectHubBoardCompleteTask: "projectHub.boardCompleteTask",
   projectHubBoardFailTask: "projectHub.boardFailTask",
   projectHubBoardReleaseLease: "projectHub.boardReleaseLease",
+  projectHubBoardGroomPreview: "projectHub.boardGroomPreview",
+  projectHubBoardGroomApply: "projectHub.boardGroomApply",
   projectHubTimerCreate: "projectHub.timerCreate",
   projectHubTimerCancel: "projectHub.timerCancel",
   projectHubTimerResume: "projectHub.timerResume",
@@ -2786,6 +2792,18 @@ const WsProjectHubBoardReleaseLeaseRpc = Rpc.make(WS_METHODS.projectHubBoardRele
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubBoardGroomPreviewRpc = Rpc.make(WS_METHODS.projectHubBoardGroomPreview, {
+  payload: ProjectHubBoardGroomPreviewInput,
+  success: ProjectBoardGroomingReport,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardGroomApplyRpc = Rpc.make(WS_METHODS.projectHubBoardGroomApply, {
+  payload: ProjectHubBoardGroomApplyInput,
+  success: ProjectHubBoardGroomApplyResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubTimerCreateRpc = Rpc.make(WS_METHODS.projectHubTimerCreate, {
   payload: ProjectHubTimerCreateInput,
   success: ProjectHubTimer,
@@ -3266,6 +3284,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubBoardCompleteTaskRpc,
   WsProjectHubBoardFailTaskRpc,
   WsProjectHubBoardReleaseLeaseRpc,
+  WsProjectHubBoardGroomPreviewRpc,
+  WsProjectHubBoardGroomApplyRpc,
   WsProjectHubTimerCreateRpc,
   WsProjectHubTimerCancelRpc,
   WsProjectHubTimerResumeRpc,

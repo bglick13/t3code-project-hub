@@ -6454,5 +6454,37 @@
   "96f7e33c47803d3d": "Keine passenden Dateipfade.",
   "10866e81386a753f": "{count, plural, one {{count} Agent arbeitet} other {{count} Agenten arbeiten}}",
   "7c95637a043e32eb": "{count, plural, one {{count} Agent wartet} other {{count} Agenten warten}}",
-  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} Agent} other {{activeCount} Agenten}} · {waitingCount, plural, one {{waitingCount} wartet} other {{waitingCount} warten}}"
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} Agent} other {{activeCount} Agenten}} · {waitingCount, plural, one {{waitingCount} wartet} other {{waitingCount} warten}}",
+  "a064a52454c76103": "Veraltete übergeordnete Aufgaben",
+  "0613ce0516de1dcb": "Doppelte oder fehlerhafte Labels",
+  "2c76bbc9e42abbf8": "Veraltete wartende Aufgaben",
+  "4487c3b3438ae971": "Veraltete Aufgaben mit hoher Priorität",
+  "2faf1653152449ff": "Board-Bereinigung abgeschlossen",
+  "9569397139e80c30": "{applied} angewendet, {skipped} aufgrund gleichzeitiger Änderung übersprungen.",
+  "efd2046edcf8b2eb": "Board-Bereinigung fehlgeschlagen",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} Aufgabe} other {{count} Aufgaben}})",
+  "c3b7202f30462d85": "Schließen",
+  "3ecf1fa560f2fc36": "Label {from} mit {to} zusammenführen",
+  "a855772a91d9c468": "Aufgabe #{seq} auswählen",
+  "bd6f6ad30343a414": "Wird angewendet…",
+  "c682efc9fc3bde8b": "Ausgewählte anwenden ({count})",
+  "4605bff835c35907": "Board bereinigen",
+  "57d5ef602fdab942": "Vorgeschlagene Bereinigungen vor dem Anwenden prüfen.",
+  "d449343aa5478934": "Board wird nach Bereinigungsvorschlägen durchsucht…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ausgewählt"
+  ],
+  "25aecdee51ecf077": "Board bereinigen ({count})",
+  "5eb679d7ac5a58e3": "Das Board sieht sauber aus. Aktuell keine Bereinigungsvorschläge."
 }

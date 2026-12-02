@@ -14567,5 +14567,36 @@
   "5d13bfceb6f86341": "Mostrando {shown} de {total}",
   "4379f16e1785edab": "Cargando anteriores…",
   "8904f17cba147580": "Cargar anteriores",
-  "83eba2bd70284146": "No hay rutas de archivo coincidentes. Pulsa Intro para buscar en el contenido de los archivos."
+  "83eba2bd70284146": "No hay rutas de archivo coincidentes. Pulsa Intro para buscar en el contenido de los archivos.",
+  "a064a52454c76103": "Tareas padre obsoletas",
+  "0613ce0516de1dcb": "Etiquetas duplicadas o con erratas",
+  "2c76bbc9e42abbf8": "Tareas en espera obsoletas",
+  "4487c3b3438ae971": "Tareas de alta prioridad obsoletas",
+  "9636a12d71e4c85d": "{count, plural, one {Se aplicó {count} limpieza del tablero} other {Se aplicaron {count} limpiezas del tablero}}",
+  "b7bbafaffb15f168": "Se aplicaron {applied}, se omitieron {skipped} que cambiaron simultáneamente",
+  "d1c4c7f643d77d77": "{skipped, plural, one {Se omitió {skipped} limpieza que cambió simultáneamente} other {Se omitieron {skipped} limpiezas que cambiaron simultáneamente}}",
+  "efd2046edcf8b2eb": "Error al limpiar el tablero",
+  "7f86a90d5f8ebc17": "({count, plural, one {{count} tarea} other {{count} tareas}})",
+  "3ecf1fa560f2fc36": "Combinar etiqueta {from} en {to}",
+  "a855772a91d9c468": "Seleccionar tarea #{seq}",
+  "bd6f6ad30343a414": "Aplicando…",
+  "c682efc9fc3bde8b": "Aplicar seleccionadas ({count})",
+  "4605bff835c35907": "Limpiar tablero",
+  "b9e69fead08a5152": "Revisa las limpiezas sugeridas antes de aplicarlas. Nada cambia hasta que confirmes los elementos seleccionados.",
+  "d449343aa5478934": "Buscando sugerencias de limpieza en el tablero…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " seleccionadas"
+  ],
+  "5eb679d7ac5a58e3": "El tablero está limpio. No hay sugerencias por ahora."
 }

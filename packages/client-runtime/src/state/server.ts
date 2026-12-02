@@ -2324,6 +2324,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:board-release-lease",
       tag: WS_METHODS.projectHubBoardReleaseLease,
     }),
+    projectHubBoardGroomPreview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-groom-preview",
+      tag: WS_METHODS.projectHubBoardGroomPreview,
+    }),
+    projectHubBoardGroomApply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-groom-apply",
+      tag: WS_METHODS.projectHubBoardGroomApply,
+    }),
     projectHubTimerCreate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:timer-create",
       tag: WS_METHODS.projectHubTimerCreate,

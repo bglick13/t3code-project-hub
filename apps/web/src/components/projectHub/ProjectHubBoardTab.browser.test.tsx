@@ -1,4 +1,11 @@
-import { EnvironmentId, ProjectId, ThreadId, type ProjectHubSnapshot } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type ProjectBoardGroomingReport,
+  type ProjectHubBoardGroomApplyResult,
+  type ProjectHubSnapshot,
+} from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -43,6 +50,46 @@ const mockPostCommand = vi.fn<(input: Record<string, unknown>) => Promise<unknow
   value: { id: "post-created" },
 }));
 
+const mockGroomPreview = vi.fn<
+  (
+    input: Record<string, unknown>,
+  ) => Promise<
+    | { readonly _tag: "Success"; readonly value: ProjectBoardGroomingReport }
+    | { readonly _tag: "Failure"; readonly cause: unknown }
+  >
+>(async () => ({
+  _tag: "Success",
+  value: {
+    projectId: PROJECT_ID,
+    detectedAt: "2026-11-27T20:00:00.000Z",
+    suggestionCount: 0,
+    suggestions: [],
+  },
+}));
+
+const mockGroomApply = vi.fn<
+  (
+    input: Record<string, unknown>,
+  ) => Promise<
+    | { readonly _tag: "Success"; readonly value: ProjectHubBoardGroomApplyResult }
+    | { readonly _tag: "Failure"; readonly cause: unknown }
+  >
+>(async () => ({
+  _tag: "Success",
+  value: {
+    appliedCount: 0,
+    skippedCount: 0,
+    appliedSuggestionIds: [],
+    skipped: [],
+    updatedTaskIds: [],
+  },
+}));
+
+const mockGroomCommands = vi.hoisted(() => ({
+  preview: null as unknown,
+  apply: null as unknown,
+}));
+
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
   return {
@@ -57,6 +104,12 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
         payload !== null && typeof payload === "object" && "input" in payload
           ? (payload as { input: Record<string, unknown> }).input
           : null;
+      if (command === mockGroomCommands.preview && input !== null) {
+        return await mockGroomPreview(input);
+      }
+      if (command === mockGroomCommands.apply && input !== null) {
+        return await mockGroomApply(input);
+      }
       if (input !== null && ("land" in input || "status" in input)) {
         return await mockTaskCommand(input);
       }
@@ -94,6 +147,10 @@ vi.mock(import("../../state/server"), async (original) => {
   const denied = Atom.make(false);
   const permissionAtom = () => (boardPermissions.allowed ? allowed : denied);
   const env = actual.serverEnvironment;
+  const projectHubBoardGroomPreview = { ...env.projectHubBoardGroomPreview, permissionAtom };
+  const projectHubBoardGroomApply = { ...env.projectHubBoardGroomApply, permissionAtom };
+  mockGroomCommands.preview = projectHubBoardGroomPreview;
+  mockGroomCommands.apply = projectHubBoardGroomApply;
   return {
     ...actual,
     serverEnvironment: {
@@ -102,6 +159,8 @@ vi.mock(import("../../state/server"), async (original) => {
       projectHubBoardCompleteTask: { ...env.projectHubBoardCompleteTask, permissionAtom },
       projectHubBoardUpdateTask: { ...env.projectHubBoardUpdateTask, permissionAtom },
       projectHubBoardPost: { ...env.projectHubBoardPost, permissionAtom },
+      projectHubBoardGroomPreview,
+      projectHubBoardGroomApply,
     },
   };
 });
@@ -1647,4 +1706,151 @@ it("shows partial count indicators and paginates older posts in task detail, cha
     expect(screen.container.querySelector('[data-board-post-id="all-post-old"]')).not.toBeNull();
   });
   expect(screen.container.textContent).not.toContain("Load older");
+});
+
+it("gates the Groom Board badge by suggestion count and permission, and previews checkboxes before applying only checked actions", async () => {
+  const now = "2026-11-27T20:00:00.000Z";
+  mockGroomPreview.mockReset();
+  mockGroomApply.mockReset();
+  boardPermissions.allowed = true;
+
+  const baseSnapshot = makeSnapshot();
+
+  // 1. Quiet when suggestionCount === 0: no badge rendered and no eager preview RPC fired.
+  {
+    const container = document.createElement("div");
+    container.className = "flex h-[720px] w-[1080px] flex-col";
+    await using screen = await render(
+      <ProjectHubBoardTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/project"
+        snapshot={{
+          ...baseSnapshot,
+          boardGroomingSummary: { suggestionCount: 0, detectedAt: now },
+        }}
+      />,
+      { container },
+    );
+    expect(screen.container.querySelector("[data-board-groom-trigger]")).toBeNull();
+    expect(mockGroomPreview).not.toHaveBeenCalled();
+  }
+
+  // 2. Hidden when operate permission is denied even when suggestions exist.
+  boardPermissions.allowed = false;
+  {
+    const container = document.createElement("div");
+    container.className = "flex h-[720px] w-[1080px] flex-col";
+    await using screen = await render(
+      <ProjectHubBoardTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/project"
+        snapshot={{
+          ...baseSnapshot,
+          boardGroomingSummary: { suggestionCount: 2, detectedAt: now },
+        }}
+      />,
+      { container },
+    );
+    expect(screen.container.querySelector("[data-board-groom-trigger]")).toBeNull();
+  }
+
+  // 3. Visible when permitted and suggestionCount > 0; preview -> toggle checkbox -> apply only checked.
+  boardPermissions.allowed = true;
+  const previewReport: ProjectBoardGroomingReport = {
+    projectId: PROJECT_ID,
+    detectedAt: now,
+    suggestionCount: 2,
+    suggestions: [
+      {
+        id: "close_stale_parent:task-52",
+        category: "close_stale_parent",
+        taskId: "task-52",
+        taskSeq: 52,
+        taskTitle: "Epic: Board hygiene",
+        currentStatus: "ready",
+        targetStatus: "completed",
+        completedChildSeqs: [53, 54],
+        expectedCompletedTaskIds: ["task-53", "task-54"],
+        expectedUpdatedAt: now,
+        reason: "All 2 child task(s) (#53, #54) are completed.",
+      },
+      {
+        id: "merge_duplicate_label:Bug=>bug",
+        category: "merge_duplicate_label",
+        fromLabel: "Bug",
+        toLabel: "bug",
+        tasks: [
+          { taskId: "task-1", seq: 1, title: "Fix crash", expectedUpdatedAt: now },
+          { taskId: "task-2", seq: 2, title: "Fix scroll", expectedUpdatedAt: now },
+        ],
+        canonicalUsageCount: 4,
+        reason: 'Case variant of "bug" (4 open task(s)).',
+      },
+    ],
+  };
+  mockGroomPreview.mockResolvedValue({ _tag: "Success", value: previewReport });
+  mockGroomApply.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      appliedCount: 1,
+      skippedCount: 0,
+      appliedSuggestionIds: ["close_stale_parent:task-52"],
+      skipped: [],
+      updatedTaskIds: ["task-52"],
+    },
+  });
+
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={{
+        ...baseSnapshot,
+        boardGroomingSummary: { suggestionCount: 2, detectedAt: now },
+      }}
+    />,
+    { container },
+  );
+
+  const trigger = screen.container.querySelector("[data-board-groom-trigger]");
+  expect(trigger).not.toBeNull();
+  expect(trigger?.textContent).toContain("Groom Board");
+  expect(trigger?.textContent).toContain("2");
+
+  await userEvent.click(screen.getByRole("button", { name: /Groom Board/ }));
+  await vi.waitFor(() => {
+    expect(mockGroomPreview).toHaveBeenCalledWith({ projectId: PROJECT_ID });
+    expect(document.body.textContent).toContain("Epic: Board hygiene");
+    expect(document.body.textContent).toContain("Apply selected (2)");
+  });
+
+  // Uncheck the label merge suggestion so only the stale parent close is applied.
+  await userEvent.click(page.getByRole("checkbox", { name: "Merge label Bug to bug" }));
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("Apply selected (1)");
+  });
+
+  expect(mockGroomApply).not.toHaveBeenCalled();
+  await userEvent.click(page.getByRole("button", { name: "Apply selected (1)" }));
+  await vi.waitFor(() => {
+    expect(mockGroomApply).toHaveBeenCalledTimes(1);
+  });
+  expect(mockGroomApply).toHaveBeenCalledWith({
+    projectId: PROJECT_ID,
+    actions: [
+      {
+        suggestionId: "close_stale_parent:task-52",
+        category: "close_stale_parent",
+        taskId: "task-52",
+        expectedStatus: "ready",
+        expectedUpdatedAt: now,
+        expectedCompletedTaskIds: ["task-53", "task-54"],
+      },
+    ],
+  });
 });

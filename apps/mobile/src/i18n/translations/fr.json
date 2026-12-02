@@ -6445,5 +6445,37 @@
   "96f7e33c47803d3d": "Aucun chemin de fichier correspondant.",
   "10866e81386a753f": "{count, plural, one {{count} agent en cours} other {{count} agents en cours}}",
   "7c95637a043e32eb": "{count, plural, one {{count} agent en attente} other {{count} agents en attente}}",
-  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agent} other {{activeCount} agents}} · {waitingCount, plural, one {{waitingCount} en attente} other {{waitingCount} en attente}}"
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agent} other {{activeCount} agents}} · {waitingCount, plural, one {{waitingCount} en attente} other {{waitingCount} en attente}}",
+  "a064a52454c76103": "Tâches parentes obsolètes",
+  "0613ce0516de1dcb": "Étiquettes en double ou avec fautes",
+  "2c76bbc9e42abbf8": "Tâches en attente obsolètes",
+  "4487c3b3438ae971": "Tâches haute priorité obsolètes",
+  "2faf1653152449ff": "Nettoyage du tableau terminé",
+  "9569397139e80c30": "{applied} appliqué(s), {skipped} ignoré(s) car modifié(s) entre-temps.",
+  "efd2046edcf8b2eb": "Échec du nettoyage du tableau",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} tâche} other {{count} tâches}})",
+  "c3b7202f30462d85": "Fermer",
+  "3ecf1fa560f2fc36": "Fusionner l'étiquette {from} vers {to}",
+  "a855772a91d9c468": "Sélectionner la tâche #{seq}",
+  "bd6f6ad30343a414": "Application…",
+  "c682efc9fc3bde8b": "Appliquer la sélection ({count})",
+  "4605bff835c35907": "Nettoyer le tableau",
+  "57d5ef602fdab942": "Vérifiez les nettoyages suggérés avant de les appliquer.",
+  "d449343aa5478934": "Analyse du tableau pour des suggestions de nettoyage…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " sélectionnés"
+  ],
+  "25aecdee51ecf077": "Nettoyer le tableau ({count})",
+  "5eb679d7ac5a58e3": "Le tableau est propre. Aucune suggestion de nettoyage pour le moment."
 }

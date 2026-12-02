@@ -6445,5 +6445,37 @@
   "96f7e33c47803d3d": "Nenhum caminho de arquivo correspondente.",
   "10866e81386a753f": "{count, plural, one {{count} agente trabalhando} other {{count} agentes trabalhando}}",
   "7c95637a043e32eb": "{count, plural, one {{count} agente aguardando} other {{count} agentes aguardando}}",
-  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agente} other {{activeCount} agentes}} · {waitingCount, plural, one {{waitingCount} aguardando} other {{waitingCount} aguardando}}"
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agente} other {{activeCount} agentes}} · {waitingCount, plural, one {{waitingCount} aguardando} other {{waitingCount} aguardando}}",
+  "a064a52454c76103": "Tarefas pai obsoletas",
+  "0613ce0516de1dcb": "Rótulos duplicados ou com erro de digitação",
+  "2c76bbc9e42abbf8": "Tarefas em espera obsoletas",
+  "4487c3b3438ae971": "Tarefas de alta prioridade obsoletas",
+  "2faf1653152449ff": "Organização do quadro concluída",
+  "9569397139e80c30": "{applied} aplicada(s), {skipped} ignorada(s) por alteração simultânea.",
+  "efd2046edcf8b2eb": "Falha ao organizar o quadro",
+  "0be1d1160f189877": "\"{from}\" → \"{to}\" ({count, plural, one {{count} tarefa} other {{count} tarefas}})",
+  "c3b7202f30462d85": "Fechar",
+  "3ecf1fa560f2fc36": "Mesclar rótulo {from} em {to}",
+  "a855772a91d9c468": "Selecionar tarefa #{seq}",
+  "bd6f6ad30343a414": "Aplicando…",
+  "c682efc9fc3bde8b": "Aplicar selecionados ({count})",
+  "4605bff835c35907": "Organizar quadro",
+  "57d5ef602fdab942": "Revise as limpezas sugeridas antes de aplicar.",
+  "d449343aa5478934": "Analisando o quadro em busca de sugestões de limpeza…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " selecionados"
+  ],
+  "25aecdee51ecf077": "Organizar quadro ({count})",
+  "5eb679d7ac5a58e3": "O quadro está limpo. Nenhuma sugestão no momento."
 }

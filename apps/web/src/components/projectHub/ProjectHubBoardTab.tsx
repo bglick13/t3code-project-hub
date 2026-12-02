@@ -1,5 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { resolveBoardGroomingBadgeCount } from "@t3tools/client-runtime/project-hub-board-grooming";
 import {
   clearSubmittedBoardComposerDraft,
   countLinkedBoardPostsByTaskId,
@@ -20,6 +21,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   boardTaskDisplayStatus,
   type EnvironmentId,
+  type ProjectBoardGroomingReport,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
@@ -36,6 +38,7 @@ import {
   CheckIcon,
   ExternalLinkIcon,
   HashIcon,
+  ListChecksIcon,
   MessageSquareIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -67,6 +70,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { ProjectHubBoardGroomingDialog } from "./ProjectHubBoardGroomingDialog";
 import {
   extractMentions,
   formatHubTimestamp,
@@ -248,6 +252,12 @@ export function ProjectHubBoardTab({
   const [composerDrafts, setComposerDrafts] = useState<ProjectBoardComposerDraftMap>({});
   const [postingDraftKeys, setPostingDraftKeys] = useState<ReadonlyArray<string>>([]);
 
+  const [groomDialogOpen, setGroomDialogOpen] = useState(false);
+  const [groomReport, setGroomReport] = useState<ProjectBoardGroomingReport | null>(null);
+  const [groomLoading, setGroomLoading] = useState(false);
+  const [groomError, setGroomError] = useState<string | null>(null);
+  const groomPreviewSeqRef = useRef(0);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const workerThreadTitles = useThreadTitlesForProjectRefs([
@@ -261,6 +271,9 @@ export function ProjectHubBoardTab({
   const releaseLease = useAtomCommand(serverEnvironment.projectHubBoardReleaseLease);
   const updateTask = useAtomCommand(serverEnvironment.projectHubBoardUpdateTask);
   const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost);
+  const previewGrooming = useAtomCommand(serverEnvironment.projectHubBoardGroomPreview, {
+    reportFailure: false,
+  });
   const canOperateTasks = useAtomValue(
     serverEnvironment.projectHubBoardCompleteTask.permissionAtom(environmentId),
   );
@@ -268,6 +281,41 @@ export function ProjectHubBoardTab({
     serverEnvironment.projectHubBoardUpdateTask.permissionAtom(environmentId),
   );
   const canPost = useAtomValue(serverEnvironment.projectHubBoardPost.permissionAtom(environmentId));
+  const canGroomBoard = useAtomValue(
+    serverEnvironment.projectHubBoardGroomApply.permissionAtom(environmentId),
+  );
+  const groomSuggestionCount = resolveBoardGroomingBadgeCount(snapshot);
+
+  const loadGroomPreview = async () => {
+    const seq = ++groomPreviewSeqRef.current;
+    setGroomLoading(true);
+    setGroomError(null);
+    const result = await previewGrooming({
+      environmentId,
+      input: { projectId },
+    });
+    if (groomPreviewSeqRef.current !== seq) return;
+    setGroomLoading(false);
+    if (result._tag === "Success") {
+      setGroomReport(result.value);
+    } else {
+      setGroomReport(null);
+      setGroomError(formatEnvironmentQueryError(result.cause, resolveMessage));
+    }
+  };
+
+  const handleOpenGroomDialog = () => {
+    setGroomDialogOpen(true);
+    void loadGroomPreview();
+  };
+
+  const handleGroomDialogOpenChange = (nextOpen: boolean) => {
+    setGroomDialogOpen(nextOpen);
+    if (!nextOpen) {
+      groomPreviewSeqRef.current += 1;
+      setGroomLoading(false);
+    }
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to global window keydown events for the '/' Board search focus shortcut.
   useEffect(() => {
@@ -1281,14 +1329,30 @@ export function ProjectHubBoardTab({
           </div>
         </div>
 
-        <Button
-          size="sm"
-          variant={showTaskForm ? "secondary" : "default"}
-          onClick={() => setShowTaskForm((prev) => !prev)}
-        >
-          <PlusIcon />
-          <T>New Task</T>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {canGroomBoard && groomSuggestionCount > 0 ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={handleOpenGroomDialog}
+              data-board-groom-trigger=""
+            >
+              <ListChecksIcon />
+              <T>Groom Board</T>
+              <Badge variant="secondary" size="sm">
+                {groomSuggestionCount}
+              </Badge>
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant={showTaskForm ? "secondary" : "default"}
+            onClick={() => setShowTaskForm((prev) => !prev)}
+          >
+            <PlusIcon />
+            <T>New Task</T>
+          </Button>
+        </div>
       </div>
 
       <div
@@ -2217,6 +2281,17 @@ export function ProjectHubBoardTab({
           {renderPostComposer(null)}
         </div>
       )}
+
+      <ProjectHubBoardGroomingDialog
+        environmentId={environmentId}
+        projectId={projectId}
+        open={groomDialogOpen}
+        onOpenChange={handleGroomDialogOpenChange}
+        report={groomReport}
+        loading={groomLoading}
+        error={groomError}
+        onRetryPreview={() => void loadGroomPreview()}
+      />
     </div>
   );
 }

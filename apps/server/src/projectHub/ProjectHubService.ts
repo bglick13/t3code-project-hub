@@ -99,6 +99,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
+import { detectBoardGrooming, summarizeBoardGrooming } from "./ProjectBoardGrooming.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
@@ -597,6 +598,8 @@ export class ProjectHubService extends Context.Service<
       readonly taskId: string;
       readonly force?: boolean | undefined;
     }) => Effect.Effect<ProjectBoardTask, ProjectHubDomainError>;
+    readonly previewBoardGrooming: ProjectBoardService.ProjectBoardService["Service"]["previewGrooming"];
+    readonly applyBoardGrooming: ProjectBoardService.ProjectBoardService["Service"]["applyGrooming"];
     readonly createTimer: (input: {
       readonly projectId: ProjectId;
       readonly kind: ProjectHubTimerKind;
@@ -3191,6 +3194,11 @@ const make = Effect.gen(function* () {
       coordinatorSessionState: configService.getCoordinatorSessionState(projectId),
     });
 
+    const nowMs = yield* nowEpochMs;
+    const boardGroomingSummary = summarizeBoardGrooming(
+      detectBoardGrooming({ projectId, tasks, nowMs }),
+    );
+
     return {
       projectId,
       config,
@@ -3218,6 +3226,7 @@ const make = Effect.gen(function* () {
       ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
       guardsOutboxAnswerRevision: true,
       supportsOutboxCustomAnswer: true,
+      boardGroomingSummary,
       revision,
     };
   });
@@ -3533,6 +3542,8 @@ const make = Effect.gen(function* () {
     releaseLease: Effect.fn("ProjectHubService.releaseLease")(function* (input) {
       return yield* board.releaseLease({ ...input, force: input.force ?? true });
     }),
+    previewBoardGrooming: board.previewGrooming,
+    applyBoardGrooming: board.applyGrooming,
     createTimer: timers.create,
     updateTimer: timers.update,
     cancelTimer: timers.cancel,
@@ -3705,6 +3716,8 @@ export const layerDisabled = Layer.succeed(
     completeTask: disabledFail,
     failTask: disabledFail,
     releaseLease: disabledFail,
+    previewBoardGrooming: disabledFail,
+    applyBoardGrooming: disabledFail,
     createTimer: disabledFail,
     updateTimer: disabledFail,
     cancelTimer: Effect.fn("ProjectHubService.disabled.cancelTimer")(function* () {

@@ -37,6 +37,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
+import { summarizeBoardGrooming } from "./ProjectBoardGrooming.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectDreamCodeDrift from "./ProjectDreamCodeDrift.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -463,6 +464,7 @@ const formatDreamBriefOutbox = (input: {
   readonly proposedTasks: ReadonlyArray<ProjectBoardTask>;
   readonly staleRequestIds: ReadonlyArray<string>;
   readonly remainingInputCount: number;
+  readonly boardRotCount?: number | undefined;
 }): { readonly title: string; readonly body: string } => {
   const title = input.trigger === "scheduled" ? "Nightly Dream Brief" : "Dream Brief";
   const lines: Array<string> = [input.summary.trim()];
@@ -492,6 +494,11 @@ const formatDreamBriefOutbox = (input: {
   if (input.proposedTasks.length > 0) {
     const shown = input.proposedTasks.map((task) => `#${task.seq} ${task.title}`).join("; ");
     lines.push(`Proposed follow-up tasks (waiting): ${shown}`);
+  }
+  if (input.boardRotCount !== undefined && input.boardRotCount > 0) {
+    lines.push(
+      `Board grooming: ${input.boardRotCount} cleanup suggestion(s) ready to review on the Board.`,
+    );
   }
   const rawBody = lines.filter((line) => line.length > 0).join("\n");
   const body =
@@ -2443,6 +2450,11 @@ const make = Effect.gen(function* () {
     const remainingInputCount = (yield* uncoveredInputs(projectId).pipe(
       Effect.orElseSucceed(() => []),
     )).length;
+    // Strictly read-only passive Board hygiene scan; never mutates Board tasks during Dreaming.
+    const boardGroomingSummary = yield* boardService.previewGrooming(projectId).pipe(
+      Effect.map(summarizeBoardGrooming),
+      Effect.orElseSucceed(() => undefined),
+    );
 
     const summaryParts = [initialSummary].filter((part) => part.length > 0);
     if (memoryIndexBytes > MEMORY_INDEX_BUDGET_BYTES) {
@@ -2490,6 +2502,7 @@ const make = Effect.gen(function* () {
         proposedTasks: created,
         staleRequestIds,
         remainingInputCount,
+        boardRotCount: boardGroomingSummary?.suggestionCount,
       });
       const published = yield* outboxServiceOpt.value
         .publish({
@@ -2529,6 +2542,12 @@ const make = Effect.gen(function* () {
       remainingInputCount,
       staleRequestIds,
       ...(memoryIndexBytes > MEMORY_INDEX_BUDGET_BYTES ? { memoryIndexBytes } : {}),
+      ...(boardGroomingSummary === undefined
+        ? {}
+        : {
+            boardRotCount: boardGroomingSummary.suggestionCount,
+            boardGroomingSummary,
+          }),
     } satisfies ProjectDreamRunDiagnostics;
     // An audit record only: it never wakes the Coordinator, so dreams can't loop.
     yield* inboxService.recordAuditEvent({

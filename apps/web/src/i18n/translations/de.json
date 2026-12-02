@@ -14575,5 +14575,36 @@
   "5d13bfceb6f86341": "{shown} von {total} angezeigt",
   "4379f16e1785edab": "Ältere werden geladen…",
   "8904f17cba147580": "Ältere laden",
-  "83eba2bd70284146": "Keine passenden Dateipfade. Drücke die Eingabetaste, um Dateiinhalte zu durchsuchen."
+  "83eba2bd70284146": "Keine passenden Dateipfade. Drücke die Eingabetaste, um Dateiinhalte zu durchsuchen.",
+  "a064a52454c76103": "Veraltete übergeordnete Aufgaben",
+  "0613ce0516de1dcb": "Doppelte oder fehlerhafte Labels",
+  "2c76bbc9e42abbf8": "Veraltete wartende Aufgaben",
+  "4487c3b3438ae971": "Veraltete Aufgaben mit hoher Priorität",
+  "9636a12d71e4c85d": "{count, plural, one {{count} Board-Bereinigung angewendet} other {{count} Board-Bereinigungen angewendet}}",
+  "b7bbafaffb15f168": "{applied} angewendet, {skipped} aufgrund gleichzeitiger Änderung übersprungen",
+  "d1c4c7f643d77d77": "{skipped, plural, one {{skipped} Bereinigung aufgrund gleichzeitiger Änderung übersprungen} other {{skipped} Bereinigungen aufgrund gleichzeitiger Änderung übersprungen}}",
+  "efd2046edcf8b2eb": "Board-Bereinigung fehlgeschlagen",
+  "7f86a90d5f8ebc17": "({count, plural, one {{count} Aufgabe} other {{count} Aufgaben}})",
+  "3ecf1fa560f2fc36": "Label {from} mit {to} zusammenführen",
+  "a855772a91d9c468": "Aufgabe #{seq} auswählen",
+  "bd6f6ad30343a414": "Wird angewendet…",
+  "c682efc9fc3bde8b": "Ausgewählte anwenden ({count})",
+  "4605bff835c35907": "Board bereinigen",
+  "b9e69fead08a5152": "Prüfe vorgeschlagene Bereinigungen vor dem Anwenden. Nichts wird geändert, bis du die ausgewählten Einträge bestätigst.",
+  "d449343aa5478934": "Board wird nach Bereinigungsvorschlägen durchsucht…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ausgewählt"
+  ],
+  "5eb679d7ac5a58e3": "Das Board sieht sauber aus. Aktuell keine Bereinigungsvorschläge."
 }

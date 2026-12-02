@@ -14572,5 +14572,36 @@
   "5d13bfceb6f86341": "Affichage de {shown} sur {total}",
   "4379f16e1785edab": "Chargement des plus anciens…",
   "8904f17cba147580": "Charger les plus anciens",
-  "83eba2bd70284146": "Aucun chemin de fichier correspondant. Appuyez sur Entrée pour rechercher dans le contenu des fichiers."
+  "83eba2bd70284146": "Aucun chemin de fichier correspondant. Appuyez sur Entrée pour rechercher dans le contenu des fichiers.",
+  "a064a52454c76103": "Tâches parentes obsolètes",
+  "0613ce0516de1dcb": "Étiquettes en double ou avec fautes",
+  "2c76bbc9e42abbf8": "Tâches en attente obsolètes",
+  "4487c3b3438ae971": "Tâches haute priorité obsolètes",
+  "9636a12d71e4c85d": "{count, plural, one {{count} nettoyage du tableau appliqué} other {{count} nettoyages du tableau appliqués}}",
+  "b7bbafaffb15f168": "{applied} appliqué(s), {skipped} ignoré(s) car modifié(s) entre-temps",
+  "d1c4c7f643d77d77": "{skipped, plural, one {{skipped} nettoyage ignoré car modifié entre-temps} other {{skipped} nettoyages ignorés car modifiés entre-temps}}",
+  "efd2046edcf8b2eb": "Échec du nettoyage du tableau",
+  "7f86a90d5f8ebc17": "({count, plural, one {{count} tâche} other {{count} tâches}})",
+  "3ecf1fa560f2fc36": "Fusionner l'étiquette {from} vers {to}",
+  "a855772a91d9c468": "Sélectionner la tâche #{seq}",
+  "bd6f6ad30343a414": "Application…",
+  "c682efc9fc3bde8b": "Appliquer la sélection ({count})",
+  "4605bff835c35907": "Nettoyer le tableau",
+  "b9e69fead08a5152": "Vérifiez les nettoyages suggérés avant de les appliquer. Rien ne change tant que vous ne confirmez pas les éléments sélectionnés.",
+  "d449343aa5478934": "Analyse du tableau pour des suggestions de nettoyage…",
+  "a87500c0eb61300c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " sélectionnés"
+  ],
+  "5eb679d7ac5a58e3": "Le tableau est propre. Aucune suggestion de nettoyage pour le moment."
 }
