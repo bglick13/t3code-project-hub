@@ -38,10 +38,14 @@ import {
   authScopeResponse,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
+  AuthAccessWriteScope,
+  AuthEnvironmentMaintainScope,
   AuthOrchestrationOperateScope,
+  AuthRelayConfigureScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
+  type ProjectOutboxAnswerActor,
   ProviderDriverKind,
   type ScheduledTaskListResult,
   WorkflowRequestError,
@@ -1829,6 +1833,35 @@ export const layerWsRpc = (
           ? effect
           : Effect.fail(rpcAuthorizationError(requiredScope));
 
+      const OWNER_SESSION_SUBJECTS = new Set([
+        "desktop-bootstrap",
+        "browser",
+        "administrative-bootstrap",
+        "reusable-dev-token",
+        "cli-issued-session",
+      ]);
+      const deriveOutboxAnswerActor = (
+        session: EnvironmentAuth.AuthenticatedSession,
+      ): ProjectOutboxAnswerActor => {
+        const hasMaintainerScopes =
+          session.subject !== "mcp-client" &&
+          session.scopes.includes(AuthOrchestrationOperateScope) &&
+          session.scopes.includes(AuthEnvironmentMaintainScope) &&
+          session.scopes.includes(AuthAccessWriteScope);
+        const role: ProjectOutboxAnswerActor["role"] = !hasMaintainerScopes
+          ? "operator"
+          : OWNER_SESSION_SUBJECTS.has(session.subject) ||
+              session.scopes.includes(AuthRelayConfigureScope)
+            ? "owner"
+            : "maintainer";
+        return {
+          sessionId: session.sessionId,
+          subject: session.subject,
+          method: session.method,
+          role,
+        };
+      };
+
       const listAcpRegistrySessions = Effect.fn("ws.acpRegistry.listSessions")(function* (
         input: AcpRegistryListSessionsInput,
       ) {
@@ -2829,7 +2862,9 @@ export const layerWsRpc = (
             .dismissOutbox(input.projectId, input.messageId)
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubOutboxAnswer]: (input) =>
-          projectHub.answerOutbox(input).pipe(Effect.mapError(toProjectHubRequestError)),
+          projectHub
+            .answerOutbox({ ...input, actor: deriveOutboxAnswerActor(currentSession) })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubDreamTrigger]: (input) =>
           projectHub.triggerDream(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubDreamList]: (input) =>

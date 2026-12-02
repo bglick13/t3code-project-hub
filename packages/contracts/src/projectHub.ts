@@ -1084,11 +1084,71 @@ export const ProjectOutboxOption = Schema.Struct({
 });
 export type ProjectOutboxOption = typeof ProjectOutboxOption.Type;
 
+export const ProjectOutboxAnswerActorRole = Schema.Literals(["owner", "maintainer", "operator"]);
+export type ProjectOutboxAnswerActorRole = typeof ProjectOutboxAnswerActorRole.Type;
+
+export const ProjectOutboxAnswerActor = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+  subject: TrimmedNonEmptyString,
+  method: TrimmedNonEmptyString,
+  role: ProjectOutboxAnswerActorRole,
+});
+export type ProjectOutboxAnswerActor = typeof ProjectOutboxAnswerActor.Type;
+
+export const PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER = "devops-loops" as const;
+export const PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID = "approve_maintainer_review" as const;
+export const PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID = "reject_maintainer_review" as const;
+
+export function isProjectHubMaintainerReviewOutboxMessageId(messageId: string): boolean {
+  return messageId.startsWith(`system:${PROJECT_HUB_DEVOPS_OUTBOX_PRODUCER}:`);
+}
+
+export function isProjectHubMaintainerReviewOutboxMessage(message: {
+  readonly id: string;
+  readonly dedupeKey?: string | null | undefined;
+  readonly options?: ReadonlyArray<{ readonly id: string }> | undefined;
+}): boolean {
+  if (isProjectHubMaintainerReviewOutboxMessageId(message.id)) {
+    if (message.dedupeKey?.includes(":maintainer-review:")) return true;
+    if (
+      message.options?.some(
+        (option) =>
+          option.id === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
+          option.id === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
+      )
+    ) {
+      return true;
+    }
+    return message.id.includes(":maintainer-review:");
+  }
+  return (
+    message.options?.some(
+      (option) =>
+        option.id === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
+        option.id === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
+    ) === true
+  );
+}
+
+export function isAuthorizedProjectHubMaintainerActor(
+  actor: ProjectOutboxAnswerActor | null | undefined,
+): actor is ProjectOutboxAnswerActor {
+  if (actor === null || actor === undefined) return false;
+  if (actor.role !== "owner" && actor.role !== "maintainer") return false;
+  if (actor.subject === "mcp-client") return false;
+  return (
+    actor.sessionId.trim().length > 0 &&
+    actor.subject.trim().length > 0 &&
+    actor.method.trim().length > 0
+  );
+}
+
 export const ProjectOutboxAnswer = Schema.Struct({
   optionId: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   answeredAt: IsoDateTime,
   isCustom: Schema.optional(Schema.Boolean),
+  answeredBy: Schema.optional(ProjectOutboxAnswerActor),
 });
 export type ProjectOutboxAnswer = typeof ProjectOutboxAnswer.Type;
 
@@ -2031,9 +2091,16 @@ export const PROTECTED_UPSTREAM_EXACT_PATHS = [
   "apps/server/src/orchestration-v2/Orchestrator.ts",
   "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
   "apps/mobile/eas.json",
+  "apps/mobile/plugins/withoutIosPersonalTeamCapabilities.cjs",
+  "scripts/apply-web-brand-assets.ts",
+  "scripts/build-cli-archive.ts",
+  "scripts/merge-update-manifests.ts",
+  "scripts/sign-macos.ts",
+  "scripts/update-release-package-versions.ts",
 ] as const;
 
 export const PROTECTED_UPSTREAM_PREFIX_PATHS = [
+  ".github/actions/",
   ".github/workflows/",
   "apps/mobile/assets/",
 ] as const;
@@ -2044,8 +2111,11 @@ export const SENSITIVE_FORK_RELEASE_EXACT_PATHS = [
   "apps/desktop/src/app/DesktopPersonalOverlay.ts",
   "apps/desktop/src/updates/ReleaseFeedProvider.ts",
   "apps/server/resources/cli-entitlements.plist",
+  "apps/server/src/projectHub/ProjectHubDevOpsLoops.ts",
+  "packages/contracts/src/projectHub.ts",
   "packages/shared/src/cliRelease.ts",
   "packages/shared/src/forkNotice.ts",
+  "scripts/build-desktop-artifact.ts",
   "scripts/install.ps1",
   "scripts/install.sh",
   "scripts/projectHub/brand-overlay.ts",
@@ -2055,6 +2125,7 @@ export const SENSITIVE_FORK_RELEASE_EXACT_PATHS = [
   "scripts/projectHub/desktop-packaging-overlay.ts",
   "scripts/projectHub/devbox-release.sh",
   "scripts/projectHub/fork-safety.ts",
+  "scripts/projectHub/merge-train.ts",
   "scripts/projectHub/mobile-ios-overlay.ts",
   "scripts/projectHub/relay-build-config.ts",
   "scripts/projectHub/update-feed-check.ts",
@@ -2160,9 +2231,8 @@ export function findProtectedUpstreamPaths(paths: ReadonlyArray<string>): Readon
   for (const raw of paths) {
     const normalized = normalizeProjectHubRepoPath(raw);
     if (normalized.length === 0 || !isProtectedUpstreamPath(normalized)) continue;
-    const key = normalized.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
     matched.push(normalized);
   }
   return matched;
@@ -2174,9 +2244,8 @@ export function findSensitiveForkReleasePaths(paths: ReadonlyArray<string>): Rea
   for (const raw of paths) {
     const normalized = normalizeProjectHubRepoPath(raw);
     if (normalized.length === 0 || !isSensitiveForkReleasePath(normalized)) continue;
-    const key = normalized.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
     matched.push(normalized);
   }
   return matched;
@@ -2194,15 +2263,13 @@ export function classifyProjectHubRepoPaths(
     if (normalized.length === 0) continue;
     const kind = classifyProjectHubRepoPath(normalized);
     if (kind === "protected_upstream") {
-      const key = normalized.toLowerCase();
-      if (!seenProtected.has(key)) {
-        seenProtected.add(key);
+      if (!seenProtected.has(normalized)) {
+        seenProtected.add(normalized);
         protectedUpstreamPaths.push(normalized);
       }
     } else if (kind === "sensitive_fork_release") {
-      const key = normalized.toLowerCase();
-      if (!seenSensitive.has(key)) {
-        seenSensitive.add(key);
+      if (!seenSensitive.has(normalized)) {
+        seenSensitive.add(normalized);
         sensitiveForkReleasePaths.push(normalized);
       }
     }

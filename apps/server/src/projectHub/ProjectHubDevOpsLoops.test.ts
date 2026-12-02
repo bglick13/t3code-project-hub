@@ -3097,6 +3097,13 @@ it("separates protected upstream paths from sensitive fork-owned release/deploy/
     "apps/server/src/orchestration-v2/Orchestrator.ts",
     "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
     "apps/mobile/eas.json",
+    "apps/mobile/plugins/withoutIosPersonalTeamCapabilities.cjs",
+    "scripts/apply-web-brand-assets.ts",
+    "scripts/build-cli-archive.ts",
+    "scripts/merge-update-manifests.ts",
+    "scripts/sign-macos.ts",
+    "scripts/update-release-package-versions.ts",
+    ".github/actions/setup-ci-deps/action.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/release.yml",
     ".github/workflows/deploy-relay.yml",
@@ -3104,6 +3111,7 @@ it("separates protected upstream paths from sensitive fork-owned release/deploy/
     "apps/mobile/assets/icon.png",
     "apps/mobile/assets/custom.entitlements",
     // Normalization & case-insensitivity bypass attempts
+    "./.GitHub/Actions/Setup-CI-Deps/Action.yml",
     "./.GitHub/Workflows/CI.YML",
     ".GITHUB\\Workflows\\Release.yml",
     "foo/../.github/workflows/ci.yml",
@@ -3130,12 +3138,16 @@ it("separates protected upstream paths from sensitive fork-owned release/deploy/
     "brand/files/apps/web/src/components/T3Wordmark.tsx",
     "infra/relay/src/worker.ts",
     "infra/hub-web/alchemy.run.ts",
+    "scripts/build-desktop-artifact.ts",
     "scripts/projectHub/brand-overlay.ts",
+    "scripts/projectHub/merge-train.ts",
     "scripts/projectHub/relay-build-config.ts",
     "scripts/projectHub/build-ios-testflight.ts",
     "scripts/projectHub/desktop-packaging-overlay.ts",
     "scripts/projectHub/mobile-ios-overlay.ts",
     "scripts/projectHub/workflow-lockdown.ts",
+    "apps/server/src/projectHub/ProjectHubDevOpsLoops.ts",
+    "packages/contracts/src/projectHub.ts",
     "apps/server/resources/cli-entitlements.plist",
     "apps/desktop/resources/app.entitlements",
     "apps/desktop/resources/linux/com.bglick13.projecthub.metainfo.xml",
@@ -3164,7 +3176,6 @@ it("separates protected upstream paths from sensitive fork-owned release/deploy/
   const standardCases = [
     "apps/server/src/projectHub/safe.ts",
     "apps/web/src/components/ChatView.tsx",
-    "scripts/projectHub/merge-train.ts",
     "brand/../apps/server/src/projectHub/safe.ts",
   ];
   for (const candidate of standardCases) {
@@ -3177,10 +3188,14 @@ it("separates protected upstream paths from sensitive fork-owned release/deploy/
     assert.isFalse(ProjectHubDevOpsLoops.isSensitiveForkReleasePath(candidate));
   }
 
+  // Case-sensitive Git paths are preserved distinctly (never folded away by toLowerCase).
   const mixed = ProjectHubDevOpsLoops.classifyProjectHubRepoPaths([
     "apps/server/src/projectHub/safe.ts",
     "./.GitHub/Workflows/Hub-Release.yml",
     ".github/workflows/hub-release.yml",
+    "brand/asset.png",
+    "brand/Asset.png",
+    "./brand/asset.png",
     "foo/../.github/workflows/ci.yml",
     "brand\\brand.json",
     "apps/server/src/persistence/Migrations.ts",
@@ -3191,6 +3206,9 @@ it("separates protected upstream paths from sensitive fork-owned release/deploy/
   ]);
   assert.deepStrictEqual(mixed.sensitiveForkReleasePaths, [
     ".GitHub/Workflows/Hub-Release.yml",
+    ".github/workflows/hub-release.yml",
+    "brand/asset.png",
+    "brand/Asset.png",
     "brand/brand.json",
   ]);
 });
@@ -3311,6 +3329,7 @@ it.effect(
         assert.deepStrictEqual(unapprovedForkCheck.failureReasons, []);
 
         // Mixed diff fails closed on upstream protection even if maintainerApproval is provided.
+        // requiresMaintainerReview MUST be false because protected upstream paths are a hard failure.
         const mixedCheck = yield* verifier.verifyCandidateFix({
           projectId,
           repoRoot: repoDir,
@@ -3327,7 +3346,7 @@ it.effect(
           },
         });
         assert.isFalse(mixedCheck.verified);
-        assert.isTrue(mixedCheck.requiresMaintainerReview);
+        assert.isFalse(mixedCheck.requiresMaintainerReview);
         assert.isFalse(mixedCheck.maintainerApprovalGranted);
         assert.deepStrictEqual(mixedCheck.protectedPathsModified, [".github/workflows/ci.yml"]);
         assert.deepStrictEqual(mixedCheck.sensitiveForkReleasePathsModified, [
@@ -3433,20 +3452,70 @@ it.effect(
         assert.equal(pendingStatus?.state, "pending");
         assert.isNull(pendingStatus?.approval);
 
-        // Maintainer approves through the Outbox card -> status & remediation poll sync automatically!
-        yield* outbox.answer({
+        // Non-maintainer / unauthenticated sessions are REJECTED when answering a maintainer-review card.
+        const missingActorExit = yield* Effect.exit(
+          outbox.answer({
+            projectId,
+            messageId: outboxMessageId!,
+            optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(missingActorExit));
+        const operatorActor = {
+          sessionId: "sess-operator-1",
+          subject: "one-time-token",
+          method: "dpop-access-token",
+          role: "operator" as const,
+        };
+        const operatorExit = yield* Effect.exit(
+          outbox.answer({
+            projectId,
+            messageId: outboxMessageId!,
+            optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+            actor: operatorActor,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(operatorExit));
+        const mcpClientExit = yield* Effect.exit(
+          outbox.answer({
+            projectId,
+            messageId: outboxMessageId!,
+            optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+            actor: {
+              sessionId: "sess-mcp-1",
+              subject: "mcp-client",
+              method: "bearer-access-token",
+              role: "maintainer" as const,
+            },
+          }),
+        );
+        assert.isTrue(Exit.isFailure(mcpClientExit));
+
+        // Authenticated owner approves through the Outbox card -> status & remediation poll sync and record identity!
+        const ownerActor = {
+          sessionId: "sess-owner-local",
+          subject: "desktop-bootstrap",
+          method: "browser-session-cookie",
+          role: "owner" as const,
+        };
+        const answeredCard = yield* outbox.answer({
           projectId,
           messageId: outboxMessageId!,
           optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+          actor: ownerActor,
         });
+        assert.deepStrictEqual(answeredCard.answer?.answeredBy, ownerActor);
+
         const approvedStatus = yield* devOps.getMaintainerReviewStatus({
           projectId,
           loopKey: forkResult.loopKey,
         });
         assert.equal(approvedStatus?.state, "approved");
+        assert.deepStrictEqual(approvedStatus?.decidedBy, ownerActor);
         assert.deepStrictEqual(approvedStatus?.approval, {
           approvedHeadSha: forkReleaseSha,
           approvedPaths: expectedSensitivePaths,
+          approvedBy: ownerActor,
         });
 
         const polledApproved = yield* devOps.getRemediationStatus(forkResult.executionId!);
@@ -3454,6 +3523,7 @@ it.effect(
         if (polledApproved.status === "completed") {
           assert.equal(polledApproved.result.outcome, "maintainer_review_approved");
           assert.equal(polledApproved.result.maintainerReviewDecision, "approved");
+          assert.deepStrictEqual(polledApproved.result.maintainerReviewActor, ownerActor);
         }
 
         // Re-running CandidateFixVerifier with the maintainer approval bound to commit + exact paths now passes!
@@ -3492,15 +3562,27 @@ it.effect(
         assert.isFalse(partialApprovalVerify.verified);
         assert.isFalse(partialApprovalVerify.maintainerApprovalGranted);
 
-        // Reverse state: maintainer rejects/revokes prior approval -> approval becomes null again.
+        // Reverse state: non-maintainer resolve is rejected; authenticated maintainer rejects/revokes prior approval.
+        const unauthResolveExit = yield* Effect.exit(
+          devOps.resolveMaintainerReview({
+            projectId,
+            loopKey: forkResult.loopKey,
+            decision: "rejected",
+            actor: operatorActor,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(unauthResolveExit));
+
         const rejectedStatus = yield* devOps.resolveMaintainerReview({
           projectId,
           loopKey: forkResult.loopKey,
           decision: "rejected",
+          actor: ownerActor,
           note: "Hold release change until next train",
         });
         assert.equal(rejectedStatus.state, "rejected");
         assert.isNull(rejectedStatus.approval);
+        assert.deepStrictEqual(rejectedStatus.decidedBy, ownerActor);
         assert.equal(rejectedStatus.note, "Hold release change until next train");
 
         // Mixed diff in Stage 3 fails closed to manual review and reports BOTH path groups.
@@ -3546,10 +3628,35 @@ it.effect(
         const mixedResult = yield* Fiber.join(mixedFiber);
         assert.equal(mixedResult.result?.outcome, "verification_failed_manual_review");
         assert.equal(mixedResult.result?.outboxLevel, "attention");
+        assert.isFalse(mixedResult.result?.requiresMaintainerReview);
         expect(mixedResult.result?.reason ?? "").toContain(".github/workflows/ci.yml");
         assert.deepStrictEqual(mixedResult.result?.sensitiveForkReleasePaths, [
           ".github/workflows/hub-release.yml",
         ]);
+
+        // Finding 4 regression: mixed diff is NEVER resolvable via maintainer review; hard failure is preserved.
+        assert.isNull(
+          yield* devOps.getMaintainerReviewStatus({
+            projectId,
+            loopKey: mixedResult.loopKey,
+          }),
+        );
+        const mixedResolveExit = yield* Effect.exit(
+          devOps.resolveMaintainerReview({
+            projectId,
+            loopKey: mixedResult.loopKey,
+            decision: "approved",
+            actor: ownerActor,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(mixedResolveExit));
+        const mixedPolledAfter = yield* devOps.getRemediationStatus(mixedResult.executionId!);
+        assert.equal(mixedPolledAfter.status, "completed");
+        if (mixedPolledAfter.status === "completed") {
+          assert.equal(mixedPolledAfter.result.outcome, "verification_failed_manual_review");
+          expect(mixedPolledAfter.result.reason ?? "").toContain(".github/workflows/ci.yml");
+        }
+
         const mixedOutbox = (yield* outbox.listPage(projectId, {
           messageId: mixedResult.result!.outboxMessageId!,
           limit: 1,
@@ -3781,5 +3888,499 @@ it.effect(
         assert.include(mixedDriftArtifact.artifact.tags, "protected-path");
         assert.include(mixedDriftArtifact.artifact.tags, "fork-release-review");
       }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "Task #96 R1: Stage 1 Outbox approval immediately launches idempotent Stage 2 continuation, while rejection stops remediation and forged unauthenticated DB answers fail closed",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-r1-stage1-" });
+      const projectId = ProjectId.make("proj-devops-t96-r1-stage1");
+
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "brand/asset.png": "v1\n",
+        "brand/Asset.png": "V1\n",
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+
+      // Candidate branch touching BOTH case-distinct brand assets (`brand/asset.png` and `brand/Asset.png`).
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/fix-case-assets"]);
+      yield* fs.writeFileString(path.join(repoDir, "brand/asset.png"), "v2\n");
+      yield* fs.writeFileString(path.join(repoDir, "brand/Asset.png"), "V2\n");
+      yield* runGitOrFail(repoDir, ["commit", "-am", "chore: update both case-distinct assets"]);
+      const caseAssetsSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        liveClockCandidateFixVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, repoDir)));
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
+
+        yield* config.upsert({
+          projectId,
+          enabled: true,
+          goal: "Task #96 R1 Stage 1 continuation",
+        });
+        yield* devOps.setPolicy({
+          projectId,
+          policy: { enabled: true, maxConcurrentLoops: 5 },
+        });
+        const waiters = yield* watchWaiters();
+
+        // Trigger loop 1: Stage 1 diagnosis targets brand/asset.png and brand/Asset.png -> pauses for review
+        const stage1Fiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            branch: "main",
+            commitSha: baseSha,
+            failureName: "brand-case-assets-check",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const diagWaiter = yield* Queue.take(waiters);
+        const diagArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-case-assets",
+          title: "Case Assets Diagnosis",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Refresh both case-distinct brand assets",
+            affectedFiles: ["brand/asset.png", "brand/Asset.png"],
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: diagWaiter.taskId,
+          force: true,
+          resultArtifactIds: [diagArt.artifact.id],
+        });
+
+        const stage1Result = yield* Fiber.join(stage1Fiber);
+        assert.equal(stage1Result.result?.outcome, "maintainer_review_required");
+        assert.equal(stage1Result.result?.maintainerReviewStage, "diagnose");
+        assert.deepStrictEqual(stage1Result.result?.sensitiveForkReleasePaths, [
+          "brand/asset.png",
+          "brand/Asset.png",
+        ]);
+        assert.equal((yield* board.listTasks(projectId)).length, 1);
+
+        // Forged unauthenticated DB answer (missing actor row) is IGNORED by syncMaintainerReviewFromOutbox!
+        yield* db.sql`
+          UPDATE hub_outbox_messages
+          SET answer_option_id = ${ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID},
+              answered_at = '2026-12-02T01:00:00.000Z',
+              answer_revision = 1
+          WHERE project_id = ${projectId}
+            AND id = ${stage1Result.result!.outboxMessageId!}
+        `;
+        const forgedStatus = yield* devOps.getMaintainerReviewStatus({
+          projectId,
+          loopKey: stage1Result.loopKey,
+        });
+        assert.equal(forgedStatus?.state, "pending");
+        assert.isNull(forgedStatus?.decidedBy);
+        assert.isNull(forgedStatus?.continuationExecutionId);
+        assert.equal((yield* board.listTasks(projectId)).length, 1);
+        const forgedResolveExit = yield* Effect.exit(
+          devOps.resolveMaintainerReview({
+            projectId,
+            loopKey: stage1Result.loopKey,
+          }),
+        );
+        assert.isTrue(Exit.isFailure(forgedResolveExit));
+
+        // Reset the forged DB answer and approve properly via ProjectHubService.answerOutbox with owner actor!
+        yield* db.sql`
+          UPDATE hub_outbox_messages
+          SET answer_option_id = NULL, answered_at = NULL, answer_revision = 0
+          WHERE project_id = ${projectId}
+            AND id = ${stage1Result.result!.outboxMessageId!}
+        `;
+        const ownerActor = {
+          sessionId: "sess-owner-stage1",
+          subject: "desktop-bootstrap",
+          method: "browser-session-cookie",
+          role: "owner" as const,
+        };
+        const answeredStage1 = yield* hub.answerOutbox({
+          projectId,
+          messageId: stage1Result.result!.outboxMessageId!,
+          optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+          actor: ownerActor,
+        });
+        assert.deepStrictEqual(answeredStage1.answer?.answeredBy, ownerActor);
+
+        // Stage 2 continuation launches IMMEDIATELY and creates the Stage 2 fix task!
+        const stage2Waiter = yield* Queue.take(waiters);
+        const tasksAfterApproval = yield* board.listTasks(projectId);
+        assert.equal(tasksAfterApproval.length, 2);
+
+        // Re-syncing / re-answering is strictly idempotent: no duplicate Stage 2 task is created!
+        yield* devOps.onMaintainerReviewOutboxAnswered({
+          projectId,
+          messageId: stage1Result.result!.outboxMessageId!,
+        });
+        assert.equal((yield* board.listTasks(projectId)).length, 2);
+
+        // Subscribe to outbox change signals before completing Stage 2 so we wait event-driven for Stage 3.
+        const outboxSignals = yield* Queue.unbounded<void>();
+        yield* config.changes.pipe(
+          Stream.filter((signal) => signal.projectId === projectId && signal.area === "outbox"),
+          Stream.runForEach(() => Queue.offer(outboxSignals, undefined)),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        // Complete Stage 2 with branch modifying BOTH `brand/asset.png` and `brand/Asset.png`
+        yield* board.completeTask({
+          projectId,
+          taskId: stage2Waiter.taskId,
+          force: true,
+          linkedBranch: "t3/fix-case-assets",
+          resultSummary: `COMMIT: ${caseAssetsSha}\nPASS: vp test run`,
+        });
+
+        // Wait until Stage 3 publishes the Stage 3 commit-bound Outbox review card (status is persisted before publish).
+        yield* Queue.take(outboxSignals);
+        const stage3Status = yield* devOps.getMaintainerReviewStatus({
+          projectId,
+          loopKey: stage1Result.loopKey,
+        });
+        assert.equal(stage3Status?.stage, "verify");
+        assert.equal(stage3Status?.state, "pending");
+        assert.equal(stage3Status?.candidateHeadSha, caseAssetsSha);
+        assert.deepStrictEqual(stage3Status?.sensitiveForkReleasePaths, [
+          "brand/Asset.png",
+          "brand/asset.png",
+        ]);
+
+        // Stage 3 Outbox review card displays BOTH case-distinct Git paths!
+        const stage3Card = (yield* outbox.listPage(projectId, {
+          messageId: stage3Status!.outboxMessageId!,
+          limit: 1,
+        })).messages[0]!;
+        assert.include(stage3Card.body, "`brand/Asset.png`");
+        assert.include(stage3Card.body, "`brand/asset.png`");
+
+        // Finding 6: approving ONLY `brand/asset.png` fails closed when `brand/Asset.png` is also changed!
+        const partialCaseVerify = yield* verifier.verifyCandidateFix({
+          projectId,
+          repoRoot: repoDir,
+          baseCommitSha: baseSha,
+          fixTask: {
+            linkedBranch: "t3/fix-case-assets",
+            resultSummary: `COMMIT: ${caseAssetsSha}\nPASS: vp test run`,
+            resultArtifactIds: [],
+          } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+          verificationArtifacts: [],
+          maintainerApproval: {
+            approvedHeadSha: caseAssetsSha,
+            approvedPaths: ["brand/asset.png"],
+          },
+        });
+        assert.isFalse(partialCaseVerify.verified);
+        assert.isFalse(partialCaseVerify.maintainerApprovalGranted);
+
+        // Approving BOTH exact case-sensitive paths passes!
+        const fullCaseVerify = yield* verifier.verifyCandidateFix({
+          projectId,
+          repoRoot: repoDir,
+          baseCommitSha: baseSha,
+          fixTask: {
+            linkedBranch: "t3/fix-case-assets",
+            resultSummary: `COMMIT: ${caseAssetsSha}\nPASS: vp test run`,
+            resultArtifactIds: [],
+          } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+          verificationArtifacts: [],
+          maintainerApproval: {
+            approvedHeadSha: caseAssetsSha,
+            approvedPaths: ["brand/asset.png", "brand/Asset.png"],
+          },
+        });
+        assert.isTrue(fullCaseVerify.verified);
+        assert.isTrue(fullCaseVerify.maintainerApprovalGranted);
+
+        // Loop 2: rejecting Stage 1 leaves remediation stopped (NO Stage 2 task created!)
+        const rejectFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            branch: "main",
+            commitSha: baseSha,
+            failureName: "reject-stage1-release-check",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+        const rejectDiagWaiter = yield* Queue.take(waiters);
+        const rejectDiagArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-reject-stage1",
+          title: "Reject Stage 1",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Edit brand asset",
+            affectedFiles: ["brand/asset.png"],
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: rejectDiagWaiter.taskId,
+          force: true,
+          resultArtifactIds: [rejectDiagArt.artifact.id],
+        });
+        const rejectStage1 = yield* Fiber.join(rejectFiber);
+        assert.equal((yield* board.listTasks(projectId)).length, 3);
+        yield* hub.answerOutbox({
+          projectId,
+          messageId: rejectStage1.result!.outboxMessageId!,
+          optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_REJECT_OPTION_ID,
+          actor: ownerActor,
+        });
+        const rejectedStage1Status = yield* devOps.getMaintainerReviewStatus({
+          projectId,
+          loopKey: rejectStage1.loopKey,
+        });
+        assert.equal(rejectedStage1Status?.state, "rejected");
+        assert.isNull(rejectedStage1Status?.continuationExecutionId);
+        assert.equal((yield* board.listTasks(projectId)).length, 3);
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "Task #96 R1: pre-gate verification verdicts lacking classification fields are never reused as passing (both legacy verifier shape and pre-gate persisted workflow activity)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-r1-replay-" });
+      const projectId = ProjectId.make("proj-devops-t96-r1-replay");
+      const sha = "d".repeat(40);
+
+      // 1. Legacy verifier shape omitting sensitiveForkReleasePathsModified / requiresMaintainerReview
+      const legacySensitiveVerifier = Layer.succeed(ProjectHubDevOpsLoops.CandidateFixVerifier, {
+        resolveTrustedBase: () => Effect.succeed(PINNED_TEST_BASE),
+        verifyCandidateFix: () =>
+          Effect.succeed({
+            verified: true,
+            branch: "t3/legacy-brand-fix",
+            branchHeadSha: sha,
+            baseRef: PINNED_TEST_BASE,
+            changedFiles: ["brand/brand.json"],
+            protectedPathsModified: [],
+            verificationChecks: ["vp test run"],
+            failureReasons: [],
+          }),
+      });
+
+      const legacyLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        legacySensitiveVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, tmpDir)));
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+          yield* config.upsert({ projectId, enabled: true, goal: "Legacy verdict replay gate" });
+          const waiters = yield* watchWaiters();
+
+          const fiber = yield* devOps
+            .triggerFailureRemediation({
+              projectId,
+              source: "manual",
+              failureName: "legacy-verdict-brand-fix",
+              awaitCompletion: true,
+            })
+            .pipe(Effect.forkScoped);
+
+          const diagWaiter = yield* Queue.take(waiters);
+          const diagArt = yield* artifacts.publish({
+            projectId,
+            slug: "diag-legacy-verdict",
+            title: "Diag",
+            kind: "json",
+            content: JSON.stringify({
+              classification: "code_fixable",
+              summary: "Fix issue",
+              affectedFiles: ["apps/server/src/projectHub/safe.ts"],
+            }),
+          });
+          yield* board.completeTask({
+            projectId,
+            taskId: diagWaiter.taskId,
+            force: true,
+            resultArtifactIds: [diagArt.artifact.id],
+          });
+
+          const fixWaiter = yield* Queue.take(waiters);
+          yield* board.completeTask({
+            projectId,
+            taskId: fixWaiter.taskId,
+            force: true,
+            linkedBranch: "t3/legacy-brand-fix",
+            resultSummary: `COMMIT: ${sha}\nPASS: vp test run`,
+          });
+
+          const result = yield* Fiber.join(fiber);
+          // Must NOT pass as approval_requested_urgent — must enforce fork-release classification!
+          assert.equal(result.result?.outcome, "maintainer_review_required");
+          assert.isTrue(result.result?.requiresMaintainerReview);
+          assert.deepStrictEqual(result.result?.sensitiveForkReleasePaths, ["brand/brand.json"]);
+        }).pipe(Effect.provide(legacyLayer)),
+      );
+
+      // 2. Persistent SQLite workflow replay: verify activity is versioned beyond legacy name so a cached pre-#96 verdict is never reused.
+      assert.notEqual(
+        ProjectHubDevOpsLoops.VERIFY_CANDIDATE_FIX_ACTIVITY_NAME,
+        "project-hub/devops-verify-candidate-fix",
+      );
+
+      const replayRoot = path.join(tmpDir, "persistent-replay");
+      yield* fs.makeDirectory(replayRoot, { recursive: true });
+      const workflowDbPath = path.join(replayRoot, "devops-workflows.sqlite");
+      const { repoDir, baseSha } = yield* initRepoWithBase(replayRoot, {
+        "brand/brand.json": '{"shortName":"B3"}\n',
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/replay-brand"]);
+      yield* fs.writeFileString(path.join(repoDir, "brand/brand.json"), '{"shortName":"B3 v2"}\n');
+      yield* runGitOrFail(repoDir, ["commit", "-am", "chore: brand update"]);
+      const replayHeadSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      let verifierCalls = 0;
+      const countingVerifier = Layer.effect(
+        ProjectHubDevOpsLoops.CandidateFixVerifier,
+        Effect.gen(function* () {
+          const baseVerifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
+          return ProjectHubDevOpsLoops.CandidateFixVerifier.of({
+            resolveTrustedBase: (input) =>
+              TestClock.withLive(baseVerifier.resolveTrustedBase(input)),
+            verifyCandidateFix: (input) =>
+              Effect.sync(() => {
+                verifierCalls += 1;
+              }).pipe(Effect.andThen(TestClock.withLive(baseVerifier.verifyCandidateFix(input)))),
+          });
+        }),
+      ).pipe(Layer.provide(ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier));
+
+      const persistentLayer = makePersistentDevOpsLayer(replayRoot, workflowDbPath, {
+        projectServiceLayer: makeMockProjectService(projectId, repoDir),
+        candidateFixVerifierLayer: countingVerifier,
+      });
+
+      yield* runWithClock(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+            const board = yield* ProjectBoardService.ProjectBoardService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+            const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+            const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+            yield* config.upsert({
+              projectId,
+              enabled: true,
+              goal: "Persistent pre-gate replay test",
+            });
+
+            const waiterQueue =
+              yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
+            const waiterFiber = yield* bridge.waiterRegistered.pipe(
+              Stream.runForEach((signal) => Queue.offer(waiterQueue, signal)),
+              Effect.forkScoped,
+            );
+            yield* Effect.yieldNow;
+
+            const started = yield* devOps.triggerFailureRemediation({
+              projectId,
+              source: "manual",
+              dedupeKey: "manual:persistent-pre-gate-replay:1",
+              branch: "main",
+              commitSha: baseSha,
+              failureName: "persistent-pre-gate-replay",
+            });
+            assert.isTrue(started.accepted);
+
+            const diagWaiter = yield* Queue.take(waiterQueue);
+            const diagArt = yield* artifacts.publish({
+              projectId,
+              slug: "diag-persistent-replay",
+              title: "Diag",
+              kind: "json",
+              content: JSON.stringify({
+                classification: "code_fixable",
+                summary: "Fix issue",
+                affectedFiles: ["apps/server/src/projectHub/safe.ts"],
+              }),
+            });
+            yield* board.completeTask({
+              projectId,
+              taskId: diagWaiter.taskId,
+              force: true,
+              resultArtifactIds: [diagArt.artifact.id],
+            });
+
+            const fixWaiter = yield* Queue.take(waiterQueue);
+            yield* Fiber.interrupt(waiterFiber);
+
+            yield* board.completeTask({
+              projectId,
+              taskId: fixWaiter.taskId,
+              force: true,
+              linkedBranch: "t3/replay-brand",
+              resultSummary: `COMMIT: ${replayHeadSha}\nPASS: vp test run`,
+            });
+
+            const done = yield* ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.execute({
+              projectId,
+              dedupeKey: "manual:persistent-pre-gate-replay:1",
+              source: "manual",
+              repository: null,
+              branch: "main",
+              commitSha: baseSha,
+              prNumber: null,
+              jobId: null,
+              failureName: "persistent-pre-gate-replay",
+              summary: "Failure reported for 'persistent-pre-gate-replay' via manual.",
+              url: null,
+            }).pipe(Effect.provideService(SqlClient.SafeIntegers, true));
+            assert.equal(verifierCalls, 1);
+            assert.equal(done.outcome, "maintainer_review_required");
+            assert.deepStrictEqual(done.sensitiveForkReleasePaths, ["brand/brand.json"]);
+          }).pipe(Effect.provide(persistentLayer)),
+        ),
+      );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

@@ -1,10 +1,13 @@
 import {
   computeQuietHoursEndIso,
   evaluateAttentionSuppression,
+  isAuthorizedProjectHubMaintainerActor,
+  isProjectHubMaintainerReviewOutboxMessage,
   isWithinQuietHours,
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   type ProjectId,
+  ProjectOutboxAnswerActor,
   type ProjectOutboxAnswerChannel,
   type ProjectOutboxLevel,
   MAX_PROJECT_OUTBOX_OPTIONS,
@@ -200,6 +203,7 @@ const OutboxAnswerPayload = Schema.Struct({
   optionId: Schema.String,
   label: Schema.String,
   isCustom: Schema.optional(Schema.Boolean),
+  answeredBy: Schema.optional(ProjectOutboxAnswerActor),
   previousOptionId: Schema.optional(Schema.String),
   previousLabel: Schema.optional(Schema.String),
   previousIsCustom: Schema.optional(Schema.Boolean),
@@ -411,6 +415,8 @@ export class ProjectOutboxService extends Context.Service<
       readonly customText?: string | undefined;
       readonly expectedRevision?: number | undefined;
       readonly answerChannel?: ProjectOutboxAnswerChannel | undefined;
+      /** Authenticated session actor derived server-side; required for maintainer-review cards. */
+      readonly actor?: ProjectOutboxAnswerActor | undefined;
     }) => Effect.Effect<
       ProjectOutboxMessage,
       | ProjectHubNotFoundError
@@ -433,6 +439,17 @@ export class ProjectOutboxService extends Context.Service<
   }
 >()("t3/projectHub/ProjectOutboxService") {}
 
+const decodeAnswerActorRole = Schema.decodeUnknownOption(ProjectOutboxAnswerActor.fields.role);
+
+interface OutboxAnswerActorRow {
+  readonly message_id: string;
+  readonly answer_revision: number;
+  readonly session_id: string;
+  readonly subject: string;
+  readonly method: string;
+  readonly role: string;
+}
+
 const make = Effect.gen(function* () {
   const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const db = yield* ProjectHubDb.ProjectHubDb;
@@ -440,6 +457,70 @@ const make = Effect.gen(function* () {
   const inbox = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
   const writeMutex = Semaphore.makeUnsafe(1);
+
+  yield* db.sql`
+    CREATE TABLE IF NOT EXISTS project_hub_outbox_answer_actors (
+      project_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      answer_revision INTEGER NOT NULL,
+      session_id TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      method TEXT NOT NULL,
+      role TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, message_id)
+    )
+  `.pipe(
+    Effect.mapError(
+      (cause) => new ProjectHubStorageError({ operation: "outbox.initAnswerActors", cause }),
+    ),
+  );
+
+  const attachAnswerActors = Effect.fn("ProjectOutboxService.attachAnswerActors")(function* (
+    projectId: ProjectId,
+    messages: ReadonlyArray<ProjectOutboxMessage>,
+  ) {
+    const answeredIds = messages
+      .filter((message) => message.answer !== null && message.answer !== undefined)
+      .map((message) => message.id);
+    if (answeredIds.length === 0) return messages;
+    const actorRows = yield* db.sql<OutboxAnswerActorRow>`
+      SELECT message_id, answer_revision, session_id, subject, method, role
+      FROM project_hub_outbox_answer_actors
+      WHERE project_id = ${projectId}
+        AND ${db.sql.in("message_id", answeredIds)}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "outbox.readAnswerActors", cause }),
+      ),
+    );
+    if (actorRows.length === 0) return messages;
+    const byMessageId = new Map<string, OutboxAnswerActorRow>();
+    for (const actorRow of actorRows) {
+      byMessageId.set(actorRow.message_id, actorRow);
+    }
+    return messages.map((message) => {
+      if (message.answer === null || message.answer === undefined) return message;
+      const actorRow = byMessageId.get(message.id);
+      if (actorRow === undefined || actorRow.answer_revision !== (message.answerRevision ?? 0)) {
+        return message;
+      }
+      const parsedRole = decodeAnswerActorRole(actorRow.role);
+      if (Option.isNone(parsedRole)) return message;
+      return {
+        ...message,
+        answer: {
+          ...message.answer,
+          answeredBy: {
+            sessionId: actorRow.session_id,
+            subject: actorRow.subject,
+            method: actorRow.method,
+            role: parsedRole.value,
+          },
+        },
+      };
+    });
+  });
 
   const recordOutboxAnalytics = (event: string, properties: Readonly<Record<string, unknown>>) =>
     Option.isSome(analyticsOpt)
@@ -995,7 +1076,7 @@ const make = Effect.gen(function* () {
           (cause) => new ProjectHubStorageError({ operation: "outbox.listPage.message", cause }),
         ),
       );
-      const messages = rows.map(decodeRow);
+      const messages = yield* attachAnswerActors(projectId, rows.map(decodeRow));
       return {
         messages,
         nextCursor: null,
@@ -1052,8 +1133,9 @@ const make = Effect.gen(function* () {
     const hasMore = rows.length > safeLimit;
     const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
     const oldestRow = pageRows[pageRows.length - 1];
+    const messages = yield* attachAnswerActors(projectId, pageRows.map(decodeRow));
     return {
-      messages: pageRows.map(decodeRow),
+      messages,
       nextCursor:
         hasMore && oldestRow !== undefined
           ? encodeOutboxCursor(oldestRow.created_at, oldestRow.id, cursorScope)
@@ -1076,7 +1158,7 @@ const make = Effect.gen(function* () {
       `.pipe(
         Effect.mapError((cause) => new ProjectHubStorageError({ operation: "outbox.list", cause })),
       );
-      return rows.map(decodeRow);
+      return yield* attachAnswerActors(projectId, rows.map(decodeRow));
     },
   );
 
@@ -1151,7 +1233,7 @@ const make = Effect.gen(function* () {
         (cause) => new ProjectHubStorageError({ operation: "outbox.listForSnapshot", cause }),
       ),
     );
-    return rows.map(decodeRow);
+    return yield* attachAnswerActors(projectId, rows.map(decodeRow));
   });
 
   const markRead: ProjectOutboxService["Service"]["markRead"] = Effect.fn(
@@ -1240,6 +1322,18 @@ const make = Effect.gen(function* () {
             reason: "this message has no options to choose from",
           });
         }
+        const requiresMaintainer = isProjectHubMaintainerReviewOutboxMessage({
+          id: row.id,
+          dedupeKey: row.dedupe_key,
+          options,
+        });
+        if (requiresMaintainer && !isAuthorizedProjectHubMaintainerActor(input.actor)) {
+          return yield* new ProjectHubValidationError({
+            field: "actor",
+            reason:
+              "answering a maintainer-review Outbox request requires an authenticated owner or maintainer session",
+          });
+        }
         let chosen: { readonly id: string; readonly label: string; readonly isCustom: boolean };
         let storedAnswerOptionId: string;
         const matchedOption =
@@ -1304,6 +1398,7 @@ const make = Effect.gen(function* () {
           optionId: chosen.id,
           label: chosen.label,
           isCustom: chosen.isCustom,
+          ...(input.actor === undefined ? {} : { answeredBy: input.actor }),
           ...(previous === undefined
             ? {}
             : {
@@ -1352,7 +1447,42 @@ const make = Effect.gen(function* () {
                     )
                   : Effect.sync(() => {
                       updated = updatedRows[0];
-                    }),
+                    }).pipe(
+                      Effect.andThen(
+                        input.actor === undefined
+                          ? Effect.void
+                          : db.sql`
+                              INSERT OR REPLACE INTO project_hub_outbox_answer_actors (
+                                project_id,
+                                message_id,
+                                answer_revision,
+                                session_id,
+                                subject,
+                                method,
+                                role,
+                                recorded_at
+                              ) VALUES (
+                                ${input.projectId},
+                                ${row.id},
+                                ${revision},
+                                ${input.actor.sessionId},
+                                ${input.actor.subject},
+                                ${input.actor.method},
+                                ${input.actor.role},
+                                ${now}
+                              )
+                            `.pipe(
+                              Effect.mapError(
+                                (cause) =>
+                                  new ProjectHubStorageError({
+                                    operation: "outbox.answer.actor",
+                                    cause,
+                                  }),
+                              ),
+                              Effect.asVoid,
+                            ),
+                      ),
+                    ),
               ),
             ),
         });
@@ -1370,17 +1500,18 @@ const make = Effect.gen(function* () {
         };
       }),
     );
-    const decoded = decodeRow(result.row);
+    const [decoded] = yield* attachAnswerActors(input.projectId, [decodeRow(result.row)]);
+    const hydrated = decoded ?? decodeRow(result.row);
     if (result.answered) {
       yield* recordOutboxAnalytics("project_hub.outbox.answered", {
-        level: decoded.level,
+        level: hydrated.level,
         answerChannel: input.answerChannel ?? "in_app",
         isCustom: result.isCustom,
         isRevision: result.isRevision,
       });
     }
     // The inbox enqueue already signalled this commit, so subscribers get one snapshot per answer.
-    return decoded;
+    return hydrated;
   });
 
   const unreadCount: ProjectOutboxService["Service"]["unreadCount"] = Effect.fn(

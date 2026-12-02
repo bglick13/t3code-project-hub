@@ -2390,12 +2390,24 @@ describe("merge-train git integration", () => {
   );
 
   it.effect(
-    "separates fork-owned sensitive release paths from protected upstream paths and gates them behind --maintainer-approved",
+    "separates fork-owned sensitive release paths from protected upstream paths and enforces commit-and-path-bound maintainer approval",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           expect(isProtectedPath(".github/workflows/hub-release.yml")).toBe(false);
+          expect(isProtectedPath(".github/actions/setup-ci-deps/action.yml")).toBe(true);
+          expect(isProtectedPath("scripts/build-cli-archive.ts")).toBe(true);
+          expect(isProtectedPath("scripts/update-release-package-versions.ts")).toBe(true);
+          expect(isProtectedPath("scripts/apply-web-brand-assets.ts")).toBe(true);
+          expect(
+            isProtectedPath("apps/mobile/plugins/withoutIosPersonalTeamCapabilities.cjs"),
+          ).toBe(true);
           expect(isSensitiveForkReleasePath(".github/workflows/hub-release.yml")).toBe(true);
+          expect(isSensitiveForkReleasePath("scripts/build-desktop-artifact.ts")).toBe(true);
+          expect(isSensitiveForkReleasePath("scripts/projectHub/merge-train.ts")).toBe(true);
+          expect(
+            isSensitiveForkReleasePath("apps/server/src/projectHub/ProjectHubDevOpsLoops.ts"),
+          ).toBe(true);
           expect(isSensitiveForkReleasePath("./.GitHub\\Workflows\\Hub-Web-Deploy.yml")).toBe(true);
           expect(isSensitiveForkReleasePath("foo/../brand/brand.json")).toBe(true);
           expect(isSensitiveForkReleasePath("../../infra/relay/src/worker.ts")).toBe(true);
@@ -2404,30 +2416,52 @@ describe("merge-train git integration", () => {
             findSensitiveForkReleasePaths([
               ".github/workflows/ci.yml",
               ".github/workflows/hub-release.yml",
-              "brand/brand.json",
+              "brand/asset.png",
+              "brand/Asset.png",
               "scripts/projectHub/relay-build-config.ts",
             ]),
           ).toEqual([
             ".github/workflows/hub-release.yml",
-            "brand/brand.json",
+            "brand/asset.png",
+            "brand/Asset.png",
             "scripts/projectHub/relay-build-config.ts",
           ]);
 
-          const parsedFlag = parseMergeTrainArgs([
+          // Bare --maintainer-approved without commit-and-path binding fails closed in CLI parsing.
+          const bareFlag = parseMergeTrainArgs([
             "--branch",
             "t3/fork-release",
             "--maintainer-approved",
           ]);
-          expect(parsedFlag.kind).toBe("options");
-          if (parsedFlag.kind === "options") {
-            expect(parsedFlag.options.maintainerApproved).toBe(true);
+          expect(bareFlag.kind).toBe("error");
+
+          const sampleSha = "a".repeat(40);
+          const parsedBound = parseMergeTrainArgs([
+            "--branch",
+            "t3/fork-release",
+            "--maintainer-approved",
+            "--maintainer-approved-sha",
+            sampleSha,
+            "--maintainer-approved-path",
+            "brand/asset.png",
+            "--maintainer-approved-path",
+            "brand/Asset.png",
+          ]);
+          expect(parsedBound.kind).toBe("options");
+          if (parsedBound.kind === "options") {
+            expect(parsedBound.options.maintainerApproved).toBe(true);
+            expect(parsedBound.options.maintainerApprovedSha).toBe(sampleSha);
+            expect(parsedBound.options.maintainerApprovedPaths).toEqual([
+              "brand/asset.png",
+              "brand/Asset.png",
+            ]);
           }
 
           const fs = yield* FileSystem.FileSystem;
           const path = yield* Path.Path;
-          const { repoDir, targetBranch } = yield* createTestGitFixture();
+          const { repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
 
-          // Branch touching ONLY fork-owned sensitive release files
+          // Branch touching ONLY fork-owned sensitive release files (including case-distinct paths)
           yield* runGitOk(repoDir, ["checkout", "-b", "t3/fork-release-edit"]);
           yield* fs.makeDirectory(path.join(repoDir, ".github/workflows"), { recursive: true });
           yield* fs.makeDirectory(path.join(repoDir, "brand"), { recursive: true });
@@ -2435,12 +2469,14 @@ describe("merge-train git integration", () => {
             path.join(repoDir, ".github/workflows/hub-release.yml"),
             "name: Hub Release\n",
           );
-          yield* fs.writeFileString(path.join(repoDir, "brand/brand.json"), '{"shortName":"B3"}\n');
+          yield* fs.writeFileString(path.join(repoDir, "brand/asset.png"), "lower\n");
+          yield* fs.writeFileString(path.join(repoDir, "brand/Asset.png"), "upper\n");
           yield* runGitOk(repoDir, ["add", "."]);
           yield* runGitOk(repoDir, ["commit", "-m", "chore: update fork release"]);
+          const reviewedSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
           yield* runGitOk(repoDir, ["checkout", targetBranch]);
 
-          // Refused without --maintainer-approved, with empty touchedProtectedPaths
+          // 1. Refused without approval, with empty touchedProtectedPaths
           const blocked = yield* runMergeTrain({
             branch: "t3/fork-release-edit",
             target: targetBranch,
@@ -2456,12 +2492,12 @@ describe("merge-train git integration", () => {
           expect(blocked.touchedProtectedPaths).toEqual([]);
           expect(blocked.touchedSensitiveForkReleasePaths).toEqual([
             ".github/workflows/hub-release.yml",
-            "brand/brand.json",
+            "brand/Asset.png",
+            "brand/asset.png",
           ]);
-          expect(blocked.errors.join(" ")).toContain("--maintainer-approved");
 
-          // Allowed in dry-run when --maintainer-approved is explicitly set
-          const approved = yield* runMergeTrain({
+          // 2. Bare boolean maintainerApproved: true without SHA+paths binding fails closed!
+          const bareBlocked = yield* runMergeTrain({
             branch: "t3/fork-release-edit",
             target: targetBranch,
             remote: "fork",
@@ -2473,14 +2509,141 @@ describe("merge-train git integration", () => {
             maintainerApproved: true,
             keepWorktree: false,
           });
+          expect(bareBlocked.ok).toBe(false);
+          expect(bareBlocked.errors.join(" ")).toContain("commit-and-path binding");
+
+          // 3. Case-distinct partial path approval fails closed (brand/asset.png does NOT cover brand/Asset.png)
+          const partialPathBlocked = yield* runMergeTrain({
+            branch: "t3/fork-release-edit",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            maintainerApproved: true,
+            maintainerApprovedSha: reviewedSha,
+            maintainerApprovedPaths: [".github/workflows/hub-release.yml", "brand/asset.png"],
+            keepWorktree: false,
+          });
+          expect(partialPathBlocked.ok).toBe(false);
+          expect(partialPathBlocked.errors.join(" ")).toContain("brand/Asset.png");
+
+          // 4. Rejected approval receipt fails closed!
+          const receiptDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-merge-train-receipt-",
+          });
+          const rejectedReceiptPath = path.join(receiptDir, "rejected.json");
+          yield* fs.writeFileString(
+            rejectedReceiptPath,
+            JSON.stringify({
+              state: "rejected",
+              candidateHeadSha: reviewedSha,
+              sensitiveForkReleasePaths: [
+                ".github/workflows/hub-release.yml",
+                "brand/Asset.png",
+                "brand/asset.png",
+              ],
+            }),
+          );
+          const rejectedBlocked = yield* runMergeTrain({
+            branch: "t3/fork-release-edit",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            maintainerApprovalFile: rejectedReceiptPath,
+            keepWorktree: false,
+          });
+          expect(rejectedBlocked.ok).toBe(false);
+          expect(rejectedBlocked.errors.join(" ")).toContain("rejected");
+
+          // 5. Valid commit-and-path-bound approval receipt succeeds!
+          const approvedReceiptPath = path.join(receiptDir, "approved.json");
+          yield* fs.writeFileString(
+            approvedReceiptPath,
+            JSON.stringify({
+              state: "approved",
+              approval: {
+                approvedHeadSha: reviewedSha,
+                approvedPaths: [
+                  ".github/workflows/hub-release.yml",
+                  "brand/Asset.png",
+                  "brand/asset.png",
+                ],
+              },
+            }),
+          );
+          const approved = yield* runMergeTrain({
+            branch: "t3/fork-release-edit",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            maintainerApprovalFile: approvedReceiptPath,
+            keepWorktree: false,
+          });
           expect(approved.ok).toBe(true);
           expect(approved.touchedProtectedPaths).toEqual([]);
           expect(approved.touchedSensitiveForkReleasePaths).toEqual([
             ".github/workflows/hub-release.yml",
-            "brand/brand.json",
+            "brand/Asset.png",
+            "brand/asset.png",
           ]);
 
-          // Mixed branch touching protected upstream ci.yml STILL fails even with --maintainer-approved
+          // 6. Moving the branch after review invalidates the old commit-bound approval!
+          yield* runGitOk(repoDir, ["checkout", "t3/fork-release-edit"]);
+          yield* fs.writeFileString(path.join(repoDir, "brand/brand.json"), '{"shortName":"B3"}\n');
+          yield* runGitOk(repoDir, ["add", "."]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: unreviewed follow-up commit"]);
+          const movedSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          const movedBranchBlocked = yield* runMergeTrain({
+            branch: "t3/fork-release-edit",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            maintainerApprovalFile: approvedReceiptPath,
+            keepWorktree: false,
+          });
+          expect(movedBranchBlocked.ok).toBe(false);
+          expect(movedBranchBlocked.errors.join(" ")).toContain("branch moved after review");
+
+          // Even updating SHA without including newly added sensitive path brand/brand.json fails closed!
+          const addedSensitiveBlocked = yield* runMergeTrain({
+            branch: "t3/fork-release-edit",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            maintainerApproved: true,
+            maintainerApprovedSha: movedSha,
+            maintainerApprovedPaths: [
+              ".github/workflows/hub-release.yml",
+              "brand/Asset.png",
+              "brand/asset.png",
+            ],
+            keepWorktree: false,
+          });
+          expect(addedSensitiveBlocked.ok).toBe(false);
+          expect(addedSensitiveBlocked.errors.join(" ")).toContain("brand/brand.json");
+
+          // 7. Mixed branch touching protected upstream ci.yml STILL fails even with matching SHA + paths
           yield* runGitOk(repoDir, ["checkout", "-b", "t3/mixed-fork-and-upstream"]);
           yield* fs.makeDirectory(path.join(repoDir, ".github/workflows"), { recursive: true });
           yield* fs.writeFileString(path.join(repoDir, ".github/workflows/ci.yml"), "name: CI\n");
@@ -2490,6 +2653,7 @@ describe("merge-train git integration", () => {
           );
           yield* runGitOk(repoDir, ["add", "."]);
           yield* runGitOk(repoDir, ["commit", "-m", "bad: touches ci and hub-release"]);
+          const mixedSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
           yield* runGitOk(repoDir, ["checkout", targetBranch]);
 
           const mixedBlocked = yield* runMergeTrain({
@@ -2502,6 +2666,8 @@ describe("merge-train git integration", () => {
             dryRun: true,
             allowDirtyTarget: false,
             maintainerApproved: true,
+            maintainerApprovedSha: mixedSha,
+            maintainerApprovedPaths: [".github/workflows/hub-release.yml"],
             keepWorktree: false,
           });
           expect(mixedBlocked.ok).toBe(false);
@@ -2509,6 +2675,45 @@ describe("merge-train git integration", () => {
           expect(mixedBlocked.touchedSensitiveForkReleasePaths).toEqual([
             ".github/workflows/hub-release.yml",
           ]);
+
+          // 8. Candidate maintainer approval does NOT waive unrelated local-only sensitive commits already on target
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+          yield* fs.makeDirectory(path.join(repoDir, "brand"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(repoDir, "brand/local-unreviewed.png"),
+            "unreviewed\n",
+          );
+          yield* runGitOk(repoDir, ["add", "brand/local-unreviewed.png"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: unreviewed local target commit"]);
+          const recordedVpLocal: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const localOutgoingBlocked = yield* runMergeTrain(
+            {
+              commit: reviewedSha,
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              maintainerApprovalFile: approvedReceiptPath,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVpLocal) },
+          );
+          expect(localOutgoingBlocked.ok).toBe(false);
+          expect(localOutgoingBlocked.touchedSensitiveForkReleasePaths).toEqual([
+            "brand/local-unreviewed.png",
+          ]);
+          expect(recordedVpLocal).toEqual([]);
+          // Remote target was never touched
+          expect(
+            yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`]),
+          ).not.toBe(reviewedSha);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
