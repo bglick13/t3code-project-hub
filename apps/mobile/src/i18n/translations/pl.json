@@ -6444,5 +6444,7 @@
   "cff4b0db70ddc09e": "Worker",
   "5d13bfceb6f86341": "Wyświetlono {shown} z {total}",
   "05f0a0ab5686097d": "Ładowanie starszych…",
-  "7b688b42f301c7b1": "Załaduj starsze"
+  "7b688b42f301c7b1": "Załaduj starsze",
+  "7cbc78d3ead3223b": "Przełącz folder {path}",
+  "96f7e33c47803d3d": "Brak pasujących ścieżek plików."
 }

@@ -6440,5 +6440,7 @@
   "cff4b0db70ddc09e": "Trabajador",
   "5d13bfceb6f86341": "Mostrando {shown} de {total}",
   "05f0a0ab5686097d": "Cargando anteriores…",
-  "7b688b42f301c7b1": "Cargar anteriores"
+  "7b688b42f301c7b1": "Cargar anteriores",
+  "7cbc78d3ead3223b": "Alternar carpeta {path}",
+  "96f7e33c47803d3d": "No hay rutas de archivo coincidentes."
 }

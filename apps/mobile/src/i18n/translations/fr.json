@@ -6440,5 +6440,7 @@
   "cff4b0db70ddc09e": "Worker",
   "5d13bfceb6f86341": "Affichage de {shown} sur {total}",
   "05f0a0ab5686097d": "Chargement des plus anciens…",
-  "7b688b42f301c7b1": "Charger les plus anciens"
+  "7b688b42f301c7b1": "Charger les plus anciens",
+  "7cbc78d3ead3223b": "Basculer le dossier {path}",
+  "96f7e33c47803d3d": "Aucun chemin de fichier correspondant."
 }

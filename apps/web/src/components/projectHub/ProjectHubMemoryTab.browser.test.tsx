@@ -1143,3 +1143,114 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     expect(page.getByRole("button", { name: "Edit", exact: true }).query()).toBeNull();
   }
 });
+
+it("renders a collapsible directory tree with root files first, clean basenames, smart defaults, auto-expand on select, and search filtering", async () => {
+  resetMocks();
+  mockState.files = new Map([
+    [
+      "INSTRUCTIONS.md",
+      "# Laws\n\n- Check [episodic log](episodic/2026-11-28.md) for recent context.",
+    ],
+    ["MEMORY.md", "# Project Memory"],
+    ["decisions/001-v0-architecture.md", "# Architecture Decision"],
+    ["topics/coordinator-and-workers.md", "# Coordinator"],
+    ["topics/nested/sync-v2.md", "# Sync V2"],
+    ["facts/2026-12-01.md", "# Dated Fact"],
+    ["episodic/2026-11-28.md", "# Episodic Entry"],
+    ["episodic/2026-11-29.md", "# Episodic Entry 2"],
+  ]);
+
+  const files = [
+    { ...memoryFile("INSTRUCTIONS.md", ""), pinned: true },
+    { ...memoryFile("MEMORY.md", ""), pinned: true },
+    { ...memoryFile("decisions/001-v0-architecture.md", ""), summary: "Core v0 architecture" },
+    { ...memoryFile("topics/coordinator-and-workers.md", ""), summary: "Worker orchestration" },
+    { ...memoryFile("topics/nested/sync-v2.md", ""), summary: "Nested sync protocol" },
+    { ...memoryFile("facts/2026-12-01.md", ""), summary: "Observed facts" },
+    { ...memoryFile("episodic/2026-11-28.md", ""), summary: "Deploy log entry" },
+    { ...memoryFile("episodic/2026-11-29.md", ""), summary: "Follow-up log" },
+  ];
+
+  const initialSnapshot = makeSnapshot({ memoryFiles: files, provisionalHabits: [] });
+  await using screen = await renderTab(initialSnapshot);
+  const sidebar = page.getByRole("complementary", { name: "Memory files" });
+
+  // Root files are rendered at top level above folders; active folders are expanded and episodic is collapsed.
+  await expect.element(sidebar.getByRole("button", { name: /^INSTRUCTIONS\.md/ })).toBeVisible();
+  await expect.element(sidebar.getByRole("button", { name: /^MEMORY\.md/ })).toBeVisible();
+
+  const decisionsFolder = sidebar.getByRole("button", { name: /^decisions\b/ });
+  const topicsFolder = sidebar.getByRole("button", { name: /^topics\b/ });
+  const episodicFolder = sidebar.getByRole("button", { name: /^episodic\b/ });
+  await expect.element(decisionsFolder).toHaveAttribute("aria-expanded", "true");
+  await expect.element(topicsFolder).toHaveAttribute("aria-expanded", "true");
+  await expect.element(episodicFolder).toHaveAttribute("aria-expanded", "false");
+  await expect.element(episodicFolder.getByText("2", { exact: true })).toBeVisible();
+  await expect.element(topicsFolder.getByText("2", { exact: true })).toBeVisible();
+
+  // Nested files show clean basenames without repeated directory prefixes.
+  const archFileButton = sidebar.getByRole("button", { name: /^001-v0-architecture\.md/ });
+  await expect.element(archFileButton).toBeVisible();
+  expect(archFileButton.element().textContent).not.toContain("decisions/001-v0-architecture.md");
+  await expect.element(sidebar.getByRole("button", { name: /^sync-v2\.md/ })).toBeVisible();
+
+  // Collapsed episodic folder hides its children by default.
+  expect(sidebar.getByRole("button", { name: /^2026-11-28\.md/ }).query()).toBeNull();
+
+  // Manual collapse of decisions/ and expand of episodic/ persists across snapshot refreshes.
+  await userEvent.click(decisionsFolder);
+  await expect.element(decisionsFolder).toHaveAttribute("aria-expanded", "false");
+  expect(sidebar.getByRole("button", { name: /^001-v0-architecture\.md/ }).query()).toBeNull();
+
+  await userEvent.click(episodicFolder);
+  await expect.element(episodicFolder).toHaveAttribute("aria-expanded", "true");
+  await expect.element(sidebar.getByRole("button", { name: /^2026-11-28\.md/ })).toBeVisible();
+
+  // Keyboard ArrowLeft collapses and ArrowRight expands a focused folder row.
+  await userEvent.keyboard("{ArrowLeft}");
+  await expect.element(episodicFolder).toHaveAttribute("aria-expanded", "false");
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(episodicFolder).toHaveAttribute("aria-expanded", "true");
+
+  const refreshedSnapshot = {
+    ...makeSnapshot({
+      memoryFiles: [...files, memoryFile("episodic/2026-11-30.md", "")],
+      provisionalHabits: [],
+    }),
+    revision: 2,
+  };
+  await screen.rerender(
+    <ProjectHubMemoryTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={refreshedSnapshot}
+    />,
+  );
+  await expect.element(decisionsFolder).toHaveAttribute("aria-expanded", "false");
+  await expect.element(episodicFolder).toHaveAttribute("aria-expanded", "true");
+  await expect.element(episodicFolder.getByText("3", { exact: true })).toBeVisible();
+
+  // Collapse episodic/ again, then follow a markdown link into episodic/2026-11-28.md:
+  // selecting that file auto-expands its ancestor folder.
+  await userEvent.click(episodicFolder);
+  await expect.element(episodicFolder).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(page.getByRole("link", { name: "episodic log" }));
+  await expect.element(page.getByRole("heading", { name: "Episodic Entry" })).toBeVisible();
+  await expect.element(episodicFolder).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(sidebar.getByRole("button", { name: /^2026-11-28\.md/ }))
+    .toHaveAttribute("aria-current", "page");
+
+  // Live filter auto-expands matching collapsed folders (decisions/), and clearing restores prior overrides.
+  const searchInput = page.getByLabelText("Search memory files");
+  await userEvent.fill(searchInput, "v0-architecture");
+  await expect.element(decisionsFolder).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(sidebar.getByRole("button", { name: /^001-v0-architecture\.md/ }))
+    .toBeVisible();
+  expect(sidebar.getByRole("button", { name: /^MEMORY\.md/ }).query()).toBeNull();
+
+  await userEvent.click(page.getByRole("button", { name: "Clear search" }));
+  await expect.element(decisionsFolder).toHaveAttribute("aria-expanded", "false");
+  await expect.element(sidebar.getByRole("button", { name: /^MEMORY\.md/ })).toBeVisible();
+});

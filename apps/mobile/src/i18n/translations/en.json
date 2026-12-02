@@ -6453,5 +6453,7 @@
   "cff4b0db70ddc09e": "Worker",
   "5d13bfceb6f86341": "Showing {shown} of {total}",
   "05f0a0ab5686097d": "Loading older…",
-  "7b688b42f301c7b1": "Load older"
+  "7b688b42f301c7b1": "Load older",
+  "7cbc78d3ead3223b": "Toggle folder {path}",
+  "96f7e33c47803d3d": "No matching file paths."
 }

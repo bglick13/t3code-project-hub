@@ -6446,5 +6446,7 @@
   "cff4b0db70ddc09e": "Arbetare",
   "5d13bfceb6f86341": "Visar {shown} av {total}",
   "05f0a0ab5686097d": "Läser in äldre…",
-  "7b688b42f301c7b1": "Läs in äldre"
+  "7b688b42f301c7b1": "Läs in äldre",
+  "7cbc78d3ead3223b": "Växla mappen {path}",
+  "96f7e33c47803d3d": "Inga matchande filsökvägar."
 }

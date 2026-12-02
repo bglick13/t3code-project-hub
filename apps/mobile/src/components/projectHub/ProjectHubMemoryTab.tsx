@@ -1,4 +1,14 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import {
+  buildMemoryFileTree,
+  expandMemoryAncestorFolders,
+  filterMemoryFiles,
+  flattenVisibleMemoryTree,
+  sortMemoryFiles,
+  toggleMemoryFolderExpanded,
+  type MemoryFolderExpandedOverrides,
+  type MemoryTreeFolderNode,
+} from "@t3tools/client-runtime/project-hub-memory-tree";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   classifyMemoryFileTier,
@@ -46,12 +56,13 @@ export function ProjectHubMemoryTab(props: {
   const registry = useContext(RegistryContext);
   const { environmentId, projectId, snapshot } = props;
 
-  const sortedFiles = [...snapshot.memoryFiles].sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    return a.relPath.localeCompare(b.relPath);
-  });
+  const sortedFiles = sortMemoryFiles(snapshot.memoryFiles);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [folderOverrides, setFolderOverrides] = useState<MemoryFolderExpandedOverrides>({});
+  const [searchFolderOverrides, setSearchFolderOverrides] = useState<MemoryFolderExpandedOverrides>(
+    {},
+  );
   const [fileRequestNonce, setFileRequestNonce] = useState(0);
   const [resolvedFileNonce, setResolvedFileNonce] = useState(-1);
   const [loadedFile, setLoadedFile] = useState<ProjectMemoryFile | null>(null);
@@ -144,12 +155,14 @@ export function ProjectHubMemoryTab(props: {
   const handleSelectFile = (relPath: string) => {
     setLoadError(null);
     setSelectedPath(relPath);
+    setFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
     setFileRequestNonce((prev) => prev + 1);
   };
 
   const handleClearSearch = () => {
     searchTrackerRef.current.invalidate();
     setSearchQuery("");
+    setSearchFolderOverrides({});
     setSearchState(reduceMemorySearchClear());
   };
 
@@ -269,15 +282,21 @@ export function ProjectHubMemoryTab(props: {
     }
   };
 
-  const normalizedFilter = searchQuery.trim().toLowerCase();
-  const visibleFiles =
-    normalizedFilter.length === 0
-      ? sortedFiles
-      : sortedFiles.filter(
-          (file) =>
-            file.relPath.toLowerCase().includes(normalizedFilter) ||
-            file.summary.toLowerCase().includes(normalizedFilter),
-        );
+  const hasFilterQuery = searchQuery.trim().length > 0;
+  const visibleFiles = hasFilterQuery ? filterMemoryFiles(sortedFiles, searchQuery) : sortedFiles;
+  const memoryTree = buildMemoryFileTree(visibleFiles);
+  const visibleTreeRows = flattenVisibleMemoryTree(memoryTree, {
+    overrides: hasFilterQuery ? searchFolderOverrides : folderOverrides,
+    forceExpandAll: hasFilterQuery,
+  });
+
+  const handleToggleFolder = (folder: MemoryTreeFolderNode) => {
+    if (hasFilterQuery) {
+      setSearchFolderOverrides((prev) => toggleMemoryFolderExpanded(prev, folder, true));
+      return;
+    }
+    setFolderOverrides((prev) => toggleMemoryFolderExpanded(prev, folder, false));
+  };
 
   if (selectedPath !== null) {
     const selectedMeta = sortedFiles.find((file) => file.relPath === selectedPath) ?? null;
@@ -406,6 +425,7 @@ export function ProjectHubMemoryTab(props: {
           value={searchQuery}
           onChangeText={(value) => {
             setSearchQuery(value);
+            setSearchFolderOverrides({});
             if (value.trim().length === 0) {
               searchTrackerRef.current.invalidate();
               setSearchState(reduceMemorySearchClear());
@@ -676,21 +696,74 @@ export function ProjectHubMemoryTab(props: {
         <Text textRole="label" className="font-t3-semibold text-foreground">
           {gt("Memory files ({count})", { count: visibleFiles.length })}
         </Text>
-        {visibleFiles.length === 0 ? (
+        {sortedFiles.length === 0 ? (
           <View className="rounded-2xl border border-border-subtle bg-card p-4">
             <Text textRole="footnote" className="text-foreground-muted">
               <T>No memory files yet.</T>
             </Text>
           </View>
+        ) : visibleTreeRows.length === 0 ? (
+          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              <T>No matching file paths.</T>
+            </Text>
+          </View>
         ) : (
-          visibleFiles.map((file) => {
-            const tier = classifyMemoryFileTier(file.relPath);
+          visibleTreeRows.map((row) => {
+            if (row.kind === "folder") {
+              const folder = row.node;
+              const clampedDepth = Math.min(folder.depth, 4);
+              const indentStyle = clampedDepth > 0 ? { marginLeft: clampedDepth * 14 } : undefined;
+              return (
+                <Pressable
+                  key={`folder:${folder.id}`}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: row.expanded }}
+                  accessibilityLabel={gt("Toggle folder {path}", { path: folder.path })}
+                  onPress={() => handleToggleFolder(folder)}
+                  style={indentStyle}
+                  className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle/60 px-3 py-2.5 active:opacity-75"
+                >
+                  <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                    <SymbolView
+                      name={row.expanded ? "chevron.down" : "chevron.right"}
+                      size={13}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                    <SymbolView
+                      name={
+                        row.expanded ? { ios: "folder.fill", android: "folder_open" } : "folder"
+                      }
+                      size={15}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                    <Text
+                      textRole="footnote"
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 font-t3-semibold text-foreground"
+                    >
+                      {folder.name}
+                    </Text>
+                  </View>
+                  <View className="rounded-full bg-card px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                      {folder.fileCount}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            }
+
+            const { file, name, depth, tier } = row.node;
+            const clampedDepth = Math.min(depth, 4);
+            const indentStyle = clampedDepth > 0 ? { marginLeft: clampedDepth * 14 } : undefined;
             return (
               <Pressable
                 key={file.relPath}
                 accessibilityRole="button"
                 accessibilityLabel={gt("Open memory file {path}", { path: file.relPath })}
                 onPress={() => handleSelectFile(file.relPath)}
+                style={indentStyle}
                 className="gap-1.5 rounded-2xl border border-border-subtle bg-card p-3.5 active:opacity-75"
               >
                 <View className="flex-row items-center justify-between gap-2">
@@ -707,7 +780,7 @@ export function ProjectHubMemoryTab(props: {
                       numberOfLines={1}
                       className="min-w-0 flex-1 font-t3-semibold text-foreground"
                     >
-                      {file.relPath}
+                      {name}
                     </Text>
                   </View>
                   <View className="flex-row items-center gap-1.5">
@@ -744,10 +817,10 @@ export function ProjectHubMemoryTab(props: {
                   </Text>
                 ) : null}
                 <Text textRole="caption" className="text-foreground-muted">
-                  {gt("{size} · {when}", {
+                  {`${file.updatedByActor} · ${gt("{size} · {when}", {
                     size: formatByteSize(file.byteSize),
                     when: formatHubTimestamp(file.updatedAt, resolveMessage),
-                  })}
+                  })}`}
                 </Text>
               </Pressable>
             );

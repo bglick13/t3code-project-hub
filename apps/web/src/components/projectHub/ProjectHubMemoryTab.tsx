@@ -1,4 +1,15 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import {
+  buildMemoryFileTree,
+  expandMemoryAncestorFolders,
+  filterMemoryFiles,
+  flattenVisibleMemoryTree,
+  setMemoryFolderExpanded,
+  sortMemoryFiles,
+  toggleMemoryFolderExpanded,
+  type MemoryFolderExpandedOverrides,
+  type MemoryTreeFolderNode,
+} from "@t3tools/client-runtime/project-hub-memory-tree";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   classifyMemoryFileTier,
@@ -23,6 +34,8 @@ import {
   ChevronRightIcon,
   ClockIcon,
   FileTextIcon,
+  FolderIcon,
+  FolderOpenIcon,
   HistoryIcon,
   PencilIcon,
   PinIcon,
@@ -87,13 +100,16 @@ export function ProjectHubMemoryTab({
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
 
-  const sortedFiles = [...snapshot.memoryFiles].sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-    return a.relPath.localeCompare(b.relPath);
-  });
+  const sortedFiles = sortMemoryFiles(snapshot.memoryFiles);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(
     () => sortedFiles[0]?.relPath ?? null,
+  );
+  const [folderOverrides, setFolderOverrides] = useState<MemoryFolderExpandedOverrides>(() =>
+    expandMemoryAncestorFolders({}, sortedFiles[0]?.relPath ?? null),
+  );
+  const [searchFolderOverrides, setSearchFolderOverrides] = useState<MemoryFolderExpandedOverrides>(
+    {},
   );
   // Every async response is applied only if it is the latest request of its kind and its file is
   // still selected, so a slow response can never overwrite newer state.
@@ -107,6 +123,9 @@ export function ProjectHubMemoryTab({
   const selectPath = (relPath: string | null) => {
     selectedPathRef.current = relPath;
     setSelectedPath(relPath);
+    if (relPath !== null) {
+      setFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
+    }
   };
   const [reloadToken, setReloadToken] = useState(0);
   const [isNewFileMode, setIsNewFileMode] = useState(false);
@@ -310,6 +329,7 @@ export function ProjectHubMemoryTab({
     startRequest("history");
     setLoadingFile(true);
     setLoadError(null);
+    setFolderOverrides((prev) => expandMemoryAncestorFolders(prev, relPath));
     if (relPath === selectedPath) {
       setReloadToken((token) => token + 1);
       return;
@@ -695,6 +715,31 @@ export function ProjectHubMemoryTab({
   };
 
   const selectedTier = selectedPath !== null ? classifyMemoryFileTier(selectedPath) : null;
+  const hasFilterQuery = searchQuery.trim().length > 0;
+  const filteredFiles = hasFilterQuery
+    ? filterMemoryFiles(snapshot.memoryFiles, searchQuery)
+    : snapshot.memoryFiles;
+  const memoryTree = buildMemoryFileTree(filteredFiles);
+  const visibleTreeRows = flattenVisibleMemoryTree(memoryTree, {
+    overrides: hasFilterQuery ? searchFolderOverrides : folderOverrides,
+    forceExpandAll: hasFilterQuery,
+  });
+
+  const handleToggleFolder = (folder: MemoryTreeFolderNode) => {
+    if (hasFilterQuery) {
+      setSearchFolderOverrides((prev) => toggleMemoryFolderExpanded(prev, folder, true));
+      return;
+    }
+    setFolderOverrides((prev) => toggleMemoryFolderExpanded(prev, folder, false));
+  };
+
+  const handleSetFolderExpanded = (folderId: string, expanded: boolean) => {
+    if (hasFilterQuery) {
+      setSearchFolderOverrides((prev) => setMemoryFolderExpanded(prev, folderId, expanded));
+      return;
+    }
+    setFolderOverrides((prev) => setMemoryFolderExpanded(prev, folderId, expanded));
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -932,6 +977,7 @@ export function ProjectHubMemoryTab({
                   onChange={(event) => {
                     const val = event.target.value;
                     setSearchQuery(val);
+                    setSearchFolderOverrides({});
                     if (!val.trim()) {
                       startRequest("search");
                       setSearching(false);
@@ -954,7 +1000,7 @@ export function ProjectHubMemoryTab({
               >
                 <SearchIcon />
               </Button>
-              {searchHits !== null ? (
+              {searchHits !== null || searchQuery.length > 0 ? (
                 <Button
                   size="icon-sm"
                   variant="ghost"
@@ -964,6 +1010,7 @@ export function ProjectHubMemoryTab({
                     setSearching(false);
                     setSearchQuery("");
                     setSearchHits(null);
+                    setSearchFolderOverrides({});
                   }}
                 >
                   <XIcon />
@@ -1042,14 +1089,75 @@ export function ProjectHubMemoryTab({
                 <p className="px-2 py-6 text-center text-xs text-muted-foreground">
                   <T>No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.</T>
                 </p>
+              ) : visibleTreeRows.length === 0 ? (
+                <p className="px-2 py-6 text-center text-xs text-muted-foreground">
+                  <T>No matching file paths. Press Enter to search file contents.</T>
+                </p>
               ) : (
-                sortedFiles.map((file) => {
+                visibleTreeRows.map((row, index) => {
+                  if (row.kind === "folder") {
+                    const folder = row.node;
+                    const clampedDepth = Math.min(folder.depth, 5);
+                    const indentPx = clampedDepth > 0 ? clampedDepth * 14 + 8 : undefined;
+                    const prevRow = index > 0 ? visibleTreeRows[index - 1] : undefined;
+                    const isFirstTopFolderAfterRootFiles =
+                      folder.depth === 0 &&
+                      prevRow !== undefined &&
+                      prevRow.kind === "file" &&
+                      prevRow.node.depth === 0;
+                    return (
+                      <button
+                        key={`folder:${folder.id}`}
+                        type="button"
+                        aria-expanded={row.expanded}
+                        style={
+                          indentPx !== undefined ? { paddingLeft: `${indentPx}px` } : undefined
+                        }
+                        onClick={() => handleToggleFolder(folder)}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowRight" && !row.expanded) {
+                            event.preventDefault();
+                            handleSetFolderExpanded(folder.id, true);
+                          } else if (event.key === "ArrowLeft" && row.expanded) {
+                            event.preventDefault();
+                            handleSetFolderExpanded(folder.id, false);
+                          }
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60",
+                          isFirstTopFolderAfterRootFiles && "mt-1.5",
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-medium text-foreground">
+                          {row.expanded ? (
+                            <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                          {row.expanded ? (
+                            <FolderOpenIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          ) : (
+                            <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          )}
+                          <span className="truncate">{folder.name}</span>
+                        </span>
+                        <Badge variant="secondary" size="sm">
+                          {folder.fileCount}
+                        </Badge>
+                      </button>
+                    );
+                  }
+
+                  const { file, name, depth, tier } = row.node;
                   const isSelected = selectedPath === file.relPath && !isNewFileMode;
-                  const tier = classifyMemoryFileTier(file.relPath);
+                  const clampedDepth = Math.min(depth, 5);
+                  const indentPx = clampedDepth > 0 ? clampedDepth * 14 + 14 : undefined;
                   return (
                     <button
                       key={file.relPath}
                       type="button"
+                      aria-current={isSelected ? "page" : undefined}
+                      style={indentPx !== undefined ? { paddingLeft: `${indentPx}px` } : undefined}
                       onClick={() => void handleSelectFile(file.relPath)}
                       className={
                         isSelected
@@ -1060,7 +1168,7 @@ export function ProjectHubMemoryTab({
                       <div className="flex items-center justify-between gap-1.5">
                         <span className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-medium text-foreground">
                           <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                          <span className="truncate">{file.relPath}</span>
+                          <span className="truncate">{name}</span>
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
                           {file.pinned ? (

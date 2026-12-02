@@ -41,13 +41,21 @@ vi.mock("react-native", () => {
     onPress,
     disabled,
     accessibilityLabel,
+    accessibilityState,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     disabled?: boolean;
     accessibilityLabel?: string;
+    accessibilityState?: { readonly expanded?: boolean };
   }) => (
-    <button type="button" disabled={disabled} aria-label={accessibilityLabel} onClick={onPress}>
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={accessibilityLabel}
+      aria-expanded={accessibilityState?.expanded}
+      onClick={onPress}
+    >
       {children}
     </button>
   );
@@ -58,7 +66,21 @@ vi.mock("../ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null 
 vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  AppTextInput: () => null,
+  AppTextInput: ({
+    value,
+    onChangeText,
+    accessibilityLabel,
+  }: {
+    value?: string;
+    onChangeText?: (value: string) => void;
+    accessibilityLabel?: string;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value ?? ""}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
+  ),
 }));
 vi.mock("../ui/Button", () => ({
   Button: ({
@@ -345,5 +367,152 @@ it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only w
     expect(readOnlyView.container.textContent).not.toContain("Keep");
   } finally {
     readOnlyView.unmount();
+  }
+});
+
+it("renders a collapsible folder tree with clean basenames, smart defaults, and search auto-expansion on mobile", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+  const baseSnapshot = makeSnapshot([]);
+  const treeSnapshot: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    memoryFiles: [
+      ...baseSnapshot.memoryFiles,
+      {
+        projectId: PROJECT_ID,
+        relPath: "decisions/001-v0-architecture.md",
+        revision: 2,
+        sha256: "sha3",
+        byteSize: 180,
+        summary: "Architecture baseline",
+        pinned: false,
+        updatedByThreadId: null,
+        updatedByActor: "coordinator",
+        updatedAt: NOW,
+      },
+      {
+        projectId: PROJECT_ID,
+        relPath: "episodic/2026-11-28.md",
+        revision: 1,
+        sha256: "sha4",
+        byteSize: 95,
+        summary: "Daily dream log",
+        pinned: false,
+        updatedByThreadId: null,
+        updatedByActor: "dream",
+        updatedAt: NOW,
+      },
+    ],
+  };
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <ProjectHubMemoryTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={treeSnapshot}
+        onOpenThread={() => {}}
+      />,
+    );
+  });
+
+  try {
+    const decisionsToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle folder decisions"]',
+    );
+    const episodicToggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Toggle folder episodic"]',
+    );
+    expect(decisionsToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(episodicToggle?.getAttribute("aria-expanded")).toBe("false");
+
+    // Clean basename inside decisions/, while episodic/ is collapsed by default.
+    const decisionButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open memory file decisions/001-v0-architecture.md"]',
+    );
+    expect(decisionButton).not.toBeNull();
+    expect(decisionButton?.textContent).toContain("001-v0-architecture.md");
+    expect(decisionButton?.textContent).not.toContain("decisions/001-v0-architecture.md");
+    expect(
+      container.querySelector('button[aria-label="Open memory file episodic/2026-11-28.md"]'),
+    ).toBeNull();
+
+    // Expand episodic/ and collapse decisions/, then confirm toggles persist across snapshot updates.
+    act(() => {
+      episodicToggle?.click();
+      decisionsToggle?.click();
+    });
+    expect(episodicToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(decisionsToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      container.querySelector('button[aria-label="Open memory file episodic/2026-11-28.md"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        'button[aria-label="Open memory file decisions/001-v0-architecture.md"]',
+      ),
+    ).toBeNull();
+
+    act(() => {
+      root.render(
+        <ProjectHubMemoryTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={{ ...treeSnapshot, revision: 2 }}
+          onOpenThread={() => {}}
+        />,
+      );
+    });
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder episodic"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder decisions"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    // Search query auto-expands collapsed decisions/ to show matches, then clearing restores overrides.
+    const searchInput = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Search project memory"]',
+    )!;
+    const setInputValue = (value: string) => {
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      valueSetter?.call(searchInput, value);
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    act(() => {
+      setInputValue("v0-architecture");
+    });
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder decisions"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      container.querySelector(
+        'button[aria-label="Open memory file decisions/001-v0-architecture.md"]',
+      ),
+    ).not.toBeNull();
+
+    act(() => {
+      setInputValue("");
+    });
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle folder decisions"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+  } finally {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
   }
 });

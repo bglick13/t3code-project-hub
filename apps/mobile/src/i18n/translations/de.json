@@ -6449,5 +6449,7 @@
   "cff4b0db70ddc09e": "Worker",
   "5d13bfceb6f86341": "{shown} von {total} angezeigt",
   "05f0a0ab5686097d": "Ältere werden geladen…",
-  "7b688b42f301c7b1": "Ältere laden"
+  "7b688b42f301c7b1": "Ältere laden",
+  "7cbc78d3ead3223b": "Ordner {path} umschalten",
+  "96f7e33c47803d3d": "Keine passenden Dateipfade."
 }

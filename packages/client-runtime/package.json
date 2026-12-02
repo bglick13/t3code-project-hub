@@ -694,6 +694,10 @@
     "./project-hub-board-search": {
       "types": "./src/projectHubBoardSearch.ts",
       "default": "./src/projectHubBoardSearch.ts"
+    },
+    "./project-hub-memory-tree": {
+      "types": "./src/projectHubMemoryTree.ts",
+      "default": "./src/projectHubMemoryTree.ts"
     }
   },
   "scripts": {
