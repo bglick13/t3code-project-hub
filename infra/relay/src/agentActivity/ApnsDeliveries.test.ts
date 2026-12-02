@@ -190,6 +190,8 @@ function layerFor(input: {
                       current.environmentId === environmentId && current.threadId === threadId,
                   ) ?? null,
                 ),
+          getQueuedAttentionAlerts: () => Effect.succeed({}),
+          recordQueuedAttentionAlerts: () => Effect.void,
         } satisfies AgentActivityRows.AgentActivityRows["Service"]),
         Layer.succeed(ApnsDeliveryQueue.ApnsDeliveryQueueSender, {
           send: (body) =>
@@ -1647,6 +1649,225 @@ describe("Outbox choice pushes", () => {
           titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
           waitingCount: 0,
         });
+      }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+    },
+  );
+
+  it.effect(
+    "delivers mixed-version APNs jobs in both producer-consumer directions through freshness checks while rejecting stale new-producer jobs",
+    () => {
+      const envACoord: RelayAgentActivityState = {
+        ...state,
+        environmentId: EnvironmentId.make("env-a"),
+        threadId: ThreadId.make("coord-a"),
+        threadTitle: "Coordinator · A",
+        children: {
+          activeCount: 2,
+          titles: ["Worker 1", "Worker 2"],
+          waitingCount: 0,
+        },
+      };
+      const envBThread: RelayAgentActivityState = {
+        ...state,
+        environmentId: EnvironmentId.make("env-b"),
+        threadId: ThreadId.make("thread-b"),
+        threadTitle: "Feature B",
+      };
+      const mixedAggregateWithChildren: RelayAgentActivityAggregateState = {
+        title: "T3 Code",
+        subtitle: "Agent work in progress",
+        activeCount: 2,
+        updatedAt: state.updatedAt,
+        activities: [
+          {
+            environmentId: envACoord.environmentId,
+            threadId: envACoord.threadId,
+            projectTitle: envACoord.projectTitle,
+            threadTitle: envACoord.threadTitle,
+            modelTitle: envACoord.modelTitle,
+            phase: envACoord.phase,
+            status: "Working",
+            updatedAt: envACoord.updatedAt,
+            deepLink: envACoord.deepLink,
+            children: envACoord.children,
+          },
+          {
+            environmentId: envBThread.environmentId,
+            threadId: envBThread.threadId,
+            projectTitle: envBThread.projectTitle,
+            threadTitle: envBThread.threadTitle,
+            modelTitle: envBThread.modelTitle,
+            phase: envBThread.phase,
+            status: "Working",
+            updatedAt: envBThread.updatedAt,
+            deepLink: envBThread.deepLink,
+          },
+        ],
+      };
+      const strippedAggregate: RelayAgentActivityAggregateState = {
+        ...mixedAggregateWithChildren,
+        activities: mixedAggregateWithChildren.activities.map(
+          ({ children: _children, ...row }) => row,
+        ),
+      };
+
+      return Effect.gen(function* () {
+        // Direction 1: Legacy producer (omits children and childrenSignature) -> New consumer (storage has children on env-a).
+        const legacyProducerPayload = makeApnsDeliveryJobPayload({
+          kind: "live_activity_update",
+          userId: target.user_id,
+          deviceId: target.device_id,
+          token: target.activity_push_token!,
+          aggregate: strippedAggregate,
+          createdAt: "1970-01-01T00:00:00.000Z",
+          expiresAt: "1970-01-01T00:10:00.000Z",
+          jobId: "job-legacy-producer-mixed",
+        });
+        const signedLegacyBasis = yield* signApnsDeliveryJob({
+          secret: signingConfig.apnsDeliveryJobSigningSecret,
+          payload: legacyProducerPayload,
+        });
+        const { childrenSignature: _omittedByLegacyProducer, ...legacyProducerJob } =
+          signedLegacyBasis;
+
+        let legacyToNewRequests = 0;
+        const legacyToNewResult = yield* Effect.flatMap(
+          ApnsDeliveries.ApnsDeliveries,
+          (deliveries) => deliveries.processSignedJob(legacyProducerJob),
+        ).pipe(
+          Effect.provide(
+            layerFor({
+              attempts: [],
+              config: signingConfig,
+              activityStates: [envACoord, envBThread],
+              execute: (request) =>
+                Effect.sync(() => {
+                  legacyToNewRequests += 1;
+                  return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+                }),
+            }),
+          ),
+        );
+        expect(legacyToNewResult.ok).toBe(true);
+        expect(legacyToNewRequests).toBe(1);
+
+        // Direction 2: New producer (includes children + childrenSignature) -> Legacy consumer (strips children + childrenSignature before verifying & checking baseline freshness).
+        const newProducerPayload = makeApnsDeliveryJobPayload({
+          kind: "live_activity_update",
+          userId: target.user_id,
+          deviceId: target.device_id,
+          token: target.activity_push_token!,
+          aggregate: mixedAggregateWithChildren,
+          createdAt: "1970-01-01T00:00:00.000Z",
+          expiresAt: "1970-01-01T00:10:00.000Z",
+          jobId: "job-new-producer-mixed",
+        });
+        const newProducerJob = yield* signApnsDeliveryJob({
+          secret: signingConfig.apnsDeliveryJobSigningSecret,
+          payload: newProducerPayload,
+        });
+        expect(newProducerJob.childrenSignature).toBeDefined();
+        const legacyConsumerDecodedJob = {
+          algorithm: newProducerJob.algorithm,
+          payload: {
+            ...newProducerJob.payload,
+            aggregate: strippedAggregate,
+          },
+          signature: newProducerJob.signature,
+        };
+        let newToLegacyRequests = 0;
+        const newToLegacyResult = yield* Effect.flatMap(
+          ApnsDeliveries.ApnsDeliveries,
+          (deliveries) => deliveries.processSignedJob(legacyConsumerDecodedJob),
+        ).pipe(
+          Effect.provide(
+            layerFor({
+              attempts: [],
+              config: signingConfig,
+              activityStates: [envACoord, envBThread],
+              execute: (request) =>
+                Effect.sync(() => {
+                  newToLegacyRequests += 1;
+                  return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+                }),
+            }),
+          ),
+        );
+        expect(newToLegacyResult.ok).toBe(true);
+        expect(newToLegacyRequests).toBe(1);
+
+        // Control: New producer with childrenSignature IS still rejected when storage's children diverged.
+        let staleNewProducerRequests = 0;
+        const staleNewResult = yield* Effect.flatMap(ApnsDeliveries.ApnsDeliveries, (deliveries) =>
+          deliveries.processSignedJob(signedLegacyBasis),
+        ).pipe(
+          Effect.provide(
+            layerFor({
+              attempts: [],
+              config: signingConfig,
+              activityStates: [envACoord, envBThread],
+              execute: (request) =>
+                Effect.sync(() => {
+                  staleNewProducerRequests += 1;
+                  return HttpClientResponse.fromWeb(request, new Response("", { status: 200 }));
+                }),
+            }),
+          ),
+        );
+        expect(staleNewResult.apnsReason).toBe("Stale APNs delivery job skipped.");
+        expect(staleNewProducerRequests).toBe(0);
+      }).pipe(Effect.provide(NodeCryptoLayer.layerMac));
+    },
+  );
+
+  it.effect(
+    "attaches a Live Activity alert when a worker newly enters a wait under an already-waiting coordinator",
+    () => {
+      const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+      const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+      const prevWaiting: RelayAgentActivityAggregateState = {
+        ...aggregate,
+        activities: [
+          {
+            ...aggregate.activities[0]!,
+            phase: "waiting_for_input",
+            status: "Input",
+            children: { activeCount: 2, titles: ["Worker 1", "Worker 2"], waitingCount: 0 },
+          },
+        ],
+      };
+      const nextChildWaiting: RelayAgentActivityAggregateState = {
+        ...prevWaiting,
+        activities: [
+          {
+            ...prevWaiting.activities[0]!,
+            children: {
+              activeCount: 2,
+              titles: ["Worker 1", "Worker 2"],
+              waitingCount: 1,
+              waitingRequestIds: ["req-worker-1"],
+            },
+          },
+        ],
+      };
+      return Effect.gen(function* () {
+        const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+        yield* deliveries.sendForTarget({
+          target: {
+            ...target,
+            last_aggregate_json: JSON.stringify(prevWaiting),
+            last_live_activity_delivery_at: "1970-01-01T00:00:00.000Z",
+          },
+          aggregate: nextChildWaiting,
+          state: {
+            ...state,
+            phase: "waiting_for_input",
+            children: nextChildWaiting.activities[0]!.children,
+          },
+          nowMs: 2_000,
+        });
+        expect(queuedJobs).toHaveLength(1);
+        expect(queuedJobs[0]?.payload.alert).toEqual({ title: "Thread", body: "Input: Project" });
       }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
     },
   );

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <plurals name="agent_activity_children_working">
+    <item quantity="other">エージェント %d 個が作業中</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting">
+    <item quantity="other">エージェント %d 個が待機中</item>
+  </plurals>
+  <plurals name="agent_activity_children_active_part">
+    <item quantity="other">エージェント %d 個</item>
+  </plurals>
+  <plurals name="agent_activity_children_waiting_part">
+    <item quantity="other">%d 個待機中</item>
+  </plurals>
+</resources>

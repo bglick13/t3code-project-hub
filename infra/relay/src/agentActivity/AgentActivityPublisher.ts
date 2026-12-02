@@ -68,6 +68,55 @@ export class AgentActivityPublisher extends Context.Service<
   }
 >()("t3code-relay/agentActivity/AgentActivityPublisher") {}
 
+const MAX_RECORDED_WAITING_IDS = 32;
+
+function isAttentionPhase(phase: RelayAgentActivityState["phase"]): boolean {
+  return phase === "waiting_for_approval" || phase === "waiting_for_input";
+}
+
+function attentionEpisodeKey(state: RelayAgentActivityState): string {
+  return JSON.stringify([state.phase, state.updatedAt, state.headline]);
+}
+
+function waitingChildKeys(state: RelayAgentActivityState): ReadonlyArray<string> {
+  const children = state.children;
+  if (children === undefined || children.waitingCount < 1) {
+    return [];
+  }
+  if (children.waitingRequestIds && children.waitingRequestIds.length > 0) {
+    return children.waitingRequestIds;
+  }
+  return [`waiting:${children.waitingCount}`];
+}
+
+function attentionRecipientKey(userId: string, deviceId: string): string {
+  return `${userId}\u0000${deviceId}`;
+}
+
+function shouldNotifyAttentionTarget(
+  recorded: AgentActivityRows.QueuedAttentionAlert | undefined,
+  state: RelayAgentActivityState,
+): boolean {
+  const episodeKey = attentionEpisodeKey(state);
+  if (recorded === undefined || recorded.episodeKey !== episodeKey) {
+    return true;
+  }
+  const seen = new Set(recorded.waitingRequestIds);
+  return waitingChildKeys(state).some((key) => !seen.has(key));
+}
+
+function mergedQueuedAttentionAlert(
+  recorded: AgentActivityRows.QueuedAttentionAlert | undefined,
+  state: RelayAgentActivityState,
+): AgentActivityRows.QueuedAttentionAlert {
+  const episodeKey = attentionEpisodeKey(state);
+  const previousIds = recorded?.episodeKey === episodeKey ? recorded.waitingRequestIds : [];
+  const merged = [...new Set([...previousIds, ...waitingChildKeys(state)])].slice(
+    -MAX_RECORDED_WAITING_IDS,
+  );
+  return { episodeKey, waitingRequestIds: merged };
+}
+
 const make = Effect.gen(function* () {
   const rows = yield* AgentActivityRows.AgentActivityRows;
   const links = yield* EnvironmentLinks.EnvironmentLinks;
@@ -79,7 +128,8 @@ const make = Effect.gen(function* () {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
     readonly environmentId: string;
     readonly state: RelayAgentActivityState | null;
-    readonly notificationState: RelayAgentActivityState | null;
+    readonly queuedAttentionAlerts: AgentActivityRows.QueuedAttentionAlertsByRecipient;
+    readonly newlyQueuedAttentionAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert>;
     readonly nowMs: number;
   }) {
     const targets = yield* liveActivities.listTargets({ userId: input.deliveryUser.userId });
@@ -94,19 +144,37 @@ const make = Effect.gen(function* () {
             nowMs: input.nowMs,
           })
         : null;
+    const isAttentionState = input.state !== null && isAttentionPhase(input.state.phase);
     return yield* Effect.forEach(
       targets,
       Effect.fnUntraced(function* (target) {
         if (target.platform === "android") {
           return yield* fcmDeliveries.enqueue({ target, state: input.state });
         }
-        return yield* apnsDeliveries.sendForTarget({
+        const recipientKey = attentionRecipientKey(input.deliveryUser.userId, target.device_id);
+        const allowNotification =
+          input.deliveryUser.notificationsEnabled &&
+          (!isAttentionState ||
+            shouldNotifyAttentionTarget(input.queuedAttentionAlerts[recipientKey], input.state!));
+        const delivery = yield* apnsDeliveries.sendForTarget({
           target,
           aggregate: liveActivityAggregate,
-          state: input.deliveryUser.notificationsEnabled ? input.notificationState : null,
+          state: allowNotification ? input.state : null,
           sourceEnvironmentId: input.environmentId,
           nowMs: input.nowMs,
         });
+        if (
+          isAttentionState &&
+          delivery?.kind === "push_notification" &&
+          delivery.ok &&
+          delivery.queued === true
+        ) {
+          input.newlyQueuedAttentionAlerts[recipientKey] = mergedQueuedAttentionAlert(
+            input.queuedAttentionAlerts[recipientKey],
+            input.state!,
+          );
+        }
+        return delivery;
       }),
       { concurrency: 4 },
     );
@@ -220,27 +288,6 @@ const make = Effect.gen(function* () {
           environmentId: input.environmentId,
         });
       }
-      // Republishing an unchanged attention episode (e.g. a child worker starting or finishing)
-      // refreshes Live Activities without ringing notification-only devices again.
-      const previousAttentionState =
-        input.state !== null &&
-        (input.state.phase === "waiting_for_approval" ||
-          input.state.phase === "waiting_for_input") &&
-        deliveryUsers.length > 0
-          ? yield* rows.getForUserThread({
-              userId: deliveryUsers[0]!.userId,
-              environmentId: input.environmentId,
-              threadId: input.threadId,
-            })
-          : null;
-      const notificationState =
-        input.state !== null &&
-        previousAttentionState !== null &&
-        previousAttentionState.phase === input.state.phase &&
-        previousAttentionState.updatedAt === input.state.updatedAt &&
-        previousAttentionState.headline === input.state.headline
-          ? null
-          : input.state;
       if (input.state) {
         // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
         yield* rows.upsert({
@@ -255,6 +302,38 @@ const make = Effect.gen(function* () {
         });
       }
 
+      // Deduplicate notification-only attention pushes against alerts that were actually queued,
+      // so transient queue failures retry cleanly while unchanged child refreshes stay silent.
+      const queuedAttentionAlerts =
+        input.state !== null && isAttentionPhase(input.state.phase) && deliveryUsers.length > 0
+          ? yield* rows.getQueuedAttentionAlerts({
+              environmentId: input.environmentId,
+              environmentPublicKey: input.environmentPublicKey,
+              threadId: input.threadId,
+            })
+          : {};
+      const newlyQueuedAttentionAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert> = {};
+      const persistQueuedAlerts = Effect.suspend(() =>
+        Object.keys(newlyQueuedAttentionAlerts).length === 0
+          ? Effect.void
+          : rows
+              .recordQueuedAttentionAlerts({
+                environmentId: input.environmentId,
+                environmentPublicKey: input.environmentPublicKey,
+                threadId: input.threadId,
+                alerts: newlyQueuedAttentionAlerts,
+              })
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("Failed to record queued attention alerts", {
+                    environmentId: input.environmentId,
+                    threadId: input.threadId,
+                    error,
+                  }),
+                ),
+              ),
+      );
+
       const now = yield* DateTime.now;
       const deliveriesByUser = yield* Effect.forEach(
         deliveryUsers,
@@ -263,11 +342,12 @@ const make = Effect.gen(function* () {
             deliveryUser,
             environmentId: input.environmentId,
             state: input.state,
-            notificationState,
+            queuedAttentionAlerts,
+            newlyQueuedAttentionAlerts,
             nowMs: now.epochMilliseconds,
           }),
         { concurrency: 4 },
-      );
+      ).pipe(Effect.ensuring(persistQueuedAlerts));
       const deliveries = deliveriesByUser.flat();
       return {
         ok: true,

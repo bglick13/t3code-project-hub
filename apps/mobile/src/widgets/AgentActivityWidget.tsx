@@ -133,17 +133,50 @@ export function AgentActivityWidget(
     </HStack>
   );
 
+  const pluralCategory = (count: number, loc: string | undefined): string => {
+    if (typeof Intl !== "undefined" && typeof Intl.PluralRules === "function") {
+      try {
+        return new Intl.PluralRules(loc || "en").select(count);
+      } catch {
+        // Fall through to simple singular/plural fallback.
+      }
+    }
+    return count === 1 ? "one" : "other";
+  };
+
   const formatChildrenPrefix = (children: AgentActivityChildrenProps): string => {
     const key = `${children.activeCount}:${children.waitingCount}`;
+    const exact = text?.childrenLabels?.[key];
+    if (exact) return exact;
+    const templates = text?.childrenTemplates;
+    if (templates) {
+      const activeCat = pluralCategory(children.activeCount, templates.locale);
+      if (children.waitingCount === 0) {
+        const pattern = templates.working[activeCat] ?? templates.working.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else if (children.waitingCount >= children.activeCount) {
+        const pattern = templates.waiting[activeCat] ?? templates.waiting.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else {
+        const waitingCat = pluralCategory(children.waitingCount, templates.locale);
+        const pattern =
+          templates.mixed[`${activeCat}:${waitingCat}`] ??
+          templates.mixed[`${activeCat}:other`] ??
+          templates.mixed[`other:${waitingCat}`] ??
+          templates.mixed["other:other"];
+        if (pattern) {
+          return pattern
+            .replace("{activeCount}", String(children.activeCount))
+            .replace("{waitingCount}", String(children.waitingCount));
+        }
+      }
+    }
     const childWord = children.activeCount === 1 ? "agent" : "agents";
-    return (
-      text?.childrenLabels?.[key] ??
-      (children.waitingCount === 0
-        ? `${children.activeCount} ${childWord} working`
-        : children.waitingCount >= children.activeCount
-          ? `${children.activeCount} ${childWord} waiting`
-          : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`)
-    );
+    return children.waitingCount === 0
+      ? `${children.activeCount} ${childWord} working`
+      : children.waitingCount >= children.activeCount
+        ? `${children.activeCount} ${childWord} waiting`
+        : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`;
   };
 
   const formatChildrenSummary = (children: AgentActivityChildrenProps): string => {

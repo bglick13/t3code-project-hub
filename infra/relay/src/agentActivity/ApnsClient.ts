@@ -87,10 +87,26 @@ const decodeApnsErrorResponseJson = Schema.decodeUnknownOption(
     }),
   ),
 );
+function stripInternalChildrenFields(
+  state: RelayAgentActivityAggregateState,
+): RelayAgentActivityAggregateState {
+  if (!state.activities.some((row) => row.children?.waitingRequestIds !== undefined)) {
+    return state;
+  }
+  return {
+    ...state,
+    activities: state.activities.map((row) => {
+      if (row.children?.waitingRequestIds === undefined) return row;
+      const { waitingRequestIds: _waitingRequestIds, ...displayChildren } = row.children;
+      return { ...row, children: displayChildren };
+    }),
+  };
+}
+
 function contentState(state: RelayAgentActivityAggregateState) {
   return {
     name: LIVE_ACTIVITY_NAME,
-    props: JSON.stringify(state),
+    props: JSON.stringify(stripInternalChildrenFields(state)),
   };
 }
 

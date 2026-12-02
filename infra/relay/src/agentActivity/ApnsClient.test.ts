@@ -548,6 +548,7 @@ describe("ApnsClient", () => {
             activeCount: 4,
             titles: ["🚀".repeat(24), "界".repeat(48), "✨".repeat(24)],
             waitingCount: 1,
+            waitingRequestIds: ["req-internal-1"],
           },
         })),
       };
@@ -560,6 +561,7 @@ describe("ApnsClient", () => {
       });
       const encoded = JSON.stringify(request.payload);
       expect(new TextEncoder().encode(encoded).byteLength).toBeLessThanOrEqual(4096);
+      expect(encoded).not.toContain("req-internal-1");
     }).pipe(Effect.provide(layerTest)),
   );
 });

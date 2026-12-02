@@ -62,6 +62,33 @@ export class AgentActivityRowListPersistenceError extends Schema.TaggedError<Age
   }
 }
 
+export interface QueuedAttentionAlert {
+  readonly episodeKey: string;
+  readonly waitingRequestIds: ReadonlyArray<string>;
+}
+
+export type QueuedAttentionAlertsByRecipient = Readonly<Record<string, QueuedAttentionAlert>>;
+
+const QueuedAttentionAlertSchema = Schema.Struct({
+  episodeKey: Schema.String,
+  waitingRequestIds: Schema.Array(Schema.String),
+});
+
+const QueuedAttentionAlertsByRecipientSchema = Schema.Record(
+  Schema.String,
+  QueuedAttentionAlertSchema,
+);
+
+const decodeQueuedAttentionAlerts = Schema.decodeUnknownOption(
+  QueuedAttentionAlertsByRecipientSchema,
+);
+
+const encodeQueuedAttentionAlertsJson = Schema.encodeEffect(
+  Schema.fromJsonString(QueuedAttentionAlertsByRecipientSchema),
+);
+
+const QUEUED_ATTENTION_ALERTS_JSON_KEY = "_queuedAttentionAlerts";
+
 export class AgentActivityRows extends Context.Service<
   AgentActivityRows,
   {
@@ -88,6 +115,17 @@ export class AgentActivityRows extends Context.Service<
       readonly environmentId: string;
       readonly threadId: string;
     }) => Effect.Effect<RelayAgentActivityState | null, AgentActivityRowListPersistenceError>;
+    readonly getQueuedAttentionAlerts: (input: {
+      readonly environmentId: string;
+      readonly environmentPublicKey: string;
+      readonly threadId: string;
+    }) => Effect.Effect<QueuedAttentionAlertsByRecipient, AgentActivityRowListPersistenceError>;
+    readonly recordQueuedAttentionAlerts: (input: {
+      readonly environmentId: string;
+      readonly environmentPublicKey: string;
+      readonly threadId: string;
+      readonly alerts: QueuedAttentionAlertsByRecipient;
+    }) => Effect.Effect<void, AgentActivityRowUpsertPersistenceError>;
   }
 >()("t3code-relay/agentActivity/AgentActivityRows") {}
 
@@ -109,8 +147,19 @@ const make = Effect.gen(function* () {
         "relay.thread_id": input.state.threadId,
       });
       const now = yield* DateTime.now;
-      const stateJson = yield* encodeRelayAgentActivityStateJson(input.state).pipe(
-        Effect.flatMap(decodeJsonString),
+      const isAttention =
+        input.state.phase === "waiting_for_approval" || input.state.phase === "waiting_for_input";
+      const serializedStateJson = yield* encodeRelayAgentActivityStateJson(input.state).pipe(
+        Effect.mapError(
+          (cause) =>
+            new AgentActivityRowUpsertPersistenceError({
+              environmentId: input.state.environmentId,
+              threadId: input.state.threadId,
+              cause,
+            }),
+        ),
+      );
+      const stateJson = yield* decodeJsonString(serializedStateJson).pipe(
         Effect.map(Function.cast<unknown, RelayAgentActivityState>),
         Effect.mapError(
           (cause) =>
@@ -138,7 +187,17 @@ const make = Effect.gen(function* () {
             relayAgentActivityRows.threadId,
           ],
           set: {
-            stateJson,
+            // Preserve per-recipient queued alert dedupe across attention-episode refreshes; clear it on phase exit.
+            stateJson: isAttention
+              ? sql`CASE
+                  WHEN ${relayAgentActivityRows.stateJson} ? ${QUEUED_ATTENTION_ALERTS_JSON_KEY}
+                  THEN ${serializedStateJson}::jsonb || jsonb_build_object(
+                    ${QUEUED_ATTENTION_ALERTS_JSON_KEY},
+                    ${relayAgentActivityRows.stateJson} -> ${QUEUED_ATTENTION_ALERTS_JSON_KEY}
+                  )
+                  ELSE ${serializedStateJson}::jsonb
+                END`
+              : stateJson,
             updatedAt: input.state.updatedAt,
           },
         })
@@ -276,6 +335,84 @@ const make = Effect.gen(function* () {
             (cause) =>
               new AgentActivityRowListPersistenceError({
                 userId: input.userId,
+                cause,
+              }),
+          ),
+        );
+    }),
+
+    getQueuedAttentionAlerts: Effect.fn("relay.agent_activity_rows.get_queued_attention_alerts")(
+      function* (input) {
+        return yield* db
+          .select({
+            alerts: sql<unknown>`${relayAgentActivityRows.stateJson} -> ${QUEUED_ATTENTION_ALERTS_JSON_KEY}`,
+          })
+          .from(relayAgentActivityRows)
+          .where(
+            and(
+              eq(relayAgentActivityRows.environmentId, input.environmentId),
+              eq(relayAgentActivityRows.environmentPublicKey, input.environmentPublicKey),
+              eq(relayAgentActivityRows.threadId, input.threadId),
+            ),
+          )
+          .limit(1)
+          .pipe(
+            Effect.map((rows) => {
+              const raw = rows[0]?.alerts;
+              if (raw == null) return {} as QueuedAttentionAlertsByRecipient;
+              return Option.getOrElse(
+                decodeQueuedAttentionAlerts(raw),
+                (): QueuedAttentionAlertsByRecipient => ({}),
+              );
+            }),
+            Effect.mapError(
+              (cause) =>
+                new AgentActivityRowListPersistenceError({
+                  userId: `${input.environmentId}:${input.threadId}`,
+                  cause,
+                }),
+            ),
+          );
+      },
+    ),
+
+    recordQueuedAttentionAlerts: Effect.fn(
+      "relay.agent_activity_rows.record_queued_attention_alerts",
+    )(function* (input) {
+      if (Object.keys(input.alerts).length === 0) return;
+      const alertsJson = yield* encodeQueuedAttentionAlertsJson(input.alerts).pipe(
+        Effect.mapError(
+          (cause) =>
+            new AgentActivityRowUpsertPersistenceError({
+              environmentId: input.environmentId,
+              threadId: input.threadId,
+              cause,
+            }),
+        ),
+      );
+      yield* db
+        .update(relayAgentActivityRows)
+        .set({
+          stateJson: sql`jsonb_set(
+            ${relayAgentActivityRows.stateJson},
+            ARRAY[${QUEUED_ATTENTION_ALERTS_JSON_KEY}],
+            COALESCE(${relayAgentActivityRows.stateJson} -> ${QUEUED_ATTENTION_ALERTS_JSON_KEY}, '{}'::jsonb) || ${alertsJson}::jsonb,
+            true
+          )`,
+        })
+        .where(
+          and(
+            eq(relayAgentActivityRows.environmentId, input.environmentId),
+            eq(relayAgentActivityRows.environmentPublicKey, input.environmentPublicKey),
+            eq(relayAgentActivityRows.threadId, input.threadId),
+          ),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new AgentActivityRowUpsertPersistenceError({
+                environmentId: input.environmentId,
+                threadId: input.threadId,
                 cause,
               }),
           ),

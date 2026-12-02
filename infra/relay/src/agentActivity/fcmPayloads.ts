@@ -1,7 +1,4 @@
-import {
-  formatRelayChildrenSummary,
-  type RelayAgentActivityAggregateState,
-} from "@t3tools/contracts/relay";
+import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import {
@@ -37,11 +34,19 @@ export function androidActivityData(aggregate: RelayAgentActivityAggregateState 
   const lines = rows.map((row) =>
     [row.status, clean(row.threadTitle), clean(row.projectTitle)].join("\t"),
   );
-  const childLines = rows.flatMap((row, index) =>
-    row.children === undefined
-      ? []
-      : [[`activity_children_${index}`, clean(formatRelayChildrenSummary(row.children))] as const],
-  );
+  // Structured fields let Android format localized pluralized copy from native resources.
+  const childEntries = rows.flatMap((row, index) => {
+    if (row.children === undefined) return [];
+    const entries: Array<readonly [string, string]> = [
+      [`activity_children_active_${index}`, String(row.children.activeCount)],
+      [`activity_children_waiting_${index}`, String(row.children.waitingCount)],
+    ];
+    const titles = row.children.titles.map(clean).filter((title) => title.length > 0);
+    if (titles.length > 0) {
+      entries.push([`activity_children_titles_${index}`, titles.join("\t")]);
+    }
+    return entries;
+  });
   const hero = rows[0];
   const title =
     activeCount > 0
@@ -68,7 +73,7 @@ export function androidActivityData(aggregate: RelayAgentActivityAggregateState 
       ? `${hero.status}: ${clean(hero.threadTitle)} · ${clean(hero.projectTitle)}`
       : "",
     ...Object.fromEntries(lines.map((line, index) => [`activity_line_${index}`, line])),
-    ...Object.fromEntries(childLines),
+    ...Object.fromEntries(childEntries),
     activity_path: rows[0]?.deepLink ?? "/",
     activity_expires_at: String(expiresAt),
   };
@@ -83,7 +88,8 @@ export function fitFcmData(input: Readonly<Record<string, string>>): Record<stri
       key.endsWith("_body") ||
       key.endsWith("_title") ||
       key.startsWith("activity_line_") ||
-      key.startsWith("activity_children_"),
+      key.startsWith("activity_children_titles_") ||
+      /^activity_children_\d+$/.test(key),
   );
   while (encoder.encode(JSON.stringify(data)).length > 3800) {
     const key = textKeys.sort(
@@ -94,8 +100,20 @@ export function fitFcmData(input: Readonly<Record<string, string>>): Record<stri
       textKeys.splice(textKeys.indexOf(key), 1);
       continue;
     }
-    const parts = key.startsWith("activity_line_") ? data[key]!.split("\t") : [data[key]!];
-    const part = parts.length === 3 ? (parts[1]!.length > parts[2]!.length ? 1 : 2) : 0;
+    const isLine = key.startsWith("activity_line_");
+    const isTitles = key.startsWith("activity_children_titles_");
+    const parts = isLine || isTitles ? data[key]!.split("\t") : [data[key]!];
+    const part =
+      isLine && parts.length === 3
+        ? parts[1]!.length > parts[2]!.length
+          ? 1
+          : 2
+        : isTitles
+          ? parts.reduce(
+              (longest, value, index) => (value.length > parts[longest]!.length ? index : longest),
+              0,
+            )
+          : 0;
     const characters = Array.from(parts[part]!);
     // Five characters would become four plus the ellipsis and never shrink.
     if (characters.length <= 5) {

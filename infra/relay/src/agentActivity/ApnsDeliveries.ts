@@ -437,6 +437,8 @@ interface SendLiveActivityDeliveryInputBase {
   readonly target: LiveActivityDeliveryTarget;
   readonly token: string;
   readonly sourceJobId: string;
+  /** False for legacy queue jobs without childrenSignature so rolling deploys don't reject them. */
+  readonly compareChildrenFreshness?: boolean;
 }
 
 export type SendLiveActivityDeliveryInput =
@@ -582,6 +584,7 @@ const make = Effect.gen(function* () {
   const aggregateRowsAreCurrent = Effect.fnUntraced(function* (input: {
     readonly userId: string;
     readonly aggregate: RelayAgentActivityAggregateState;
+    readonly compareChildrenFreshness: boolean;
   }) {
     return yield* activityRows.listForUser({ userId: input.userId }).pipe(
       Effect.map((currentStates) => {
@@ -597,8 +600,9 @@ const make = Effect.gen(function* () {
             current !== undefined &&
             current.phase === row.phase &&
             current.updatedAt === row.updatedAt &&
-            JSON.stringify(sanitizeRelayChildrenSummary(current.children) ?? null) ===
-              JSON.stringify(sanitizeRelayChildrenSummary(row.children) ?? null)
+            (!input.compareChildrenFreshness ||
+              JSON.stringify(sanitizeRelayChildrenSummary(current.children) ?? null) ===
+                JSON.stringify(sanitizeRelayChildrenSummary(row.children) ?? null))
           );
         });
       }),
@@ -727,6 +731,7 @@ const make = Effect.gen(function* () {
       !(yield* aggregateRowsAreCurrent({
         userId: input.target.user_id,
         aggregate,
+        compareChildrenFreshness: input.compareChildrenFreshness ?? true,
       }))
     ) {
       yield* attempts.completeSourceJob({
@@ -983,6 +988,7 @@ const make = Effect.gen(function* () {
             },
             token: payload.target.token,
             sourceJobId: payload.jobId,
+            compareChildrenFreshness: signedJob.childrenSignature !== undefined,
             kind: payload.kind,
             aggregate: payload.aggregate,
             alert: payload.alert ?? null,
@@ -997,6 +1003,7 @@ const make = Effect.gen(function* () {
             },
             token: payload.target.token,
             sourceJobId: payload.jobId,
+            compareChildrenFreshness: signedJob.childrenSignature !== undefined,
             kind: payload.kind,
             aggregate: payload.aggregate,
             alert: payload.alert ?? null,

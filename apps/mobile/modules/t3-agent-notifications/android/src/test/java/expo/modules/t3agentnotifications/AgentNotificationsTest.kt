@@ -523,7 +523,9 @@ class AgentNotificationsTest : AgentNotificationsFixture() {
       context,
       update("coord", true) + mapOf(
         "activity_line_0" to "Working\tCoordinator · Project\tProject",
-        "activity_children_0" to summary,
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "0",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
         "activity_phase" to "running",
         "activity_active_count" to "1",
       )
@@ -542,16 +544,41 @@ class AgentNotificationsTest : AgentNotificationsFixture() {
       context,
       update("coord-multi", true) + mapOf(
         "activity_line_0" to "Working\tCoordinator · Project\tProject",
-        "activity_children_0" to summary,
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "1",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
         "activity_line_1" to "Working\tOther thread\tProject",
         "activity_phase" to "running",
         "activity_active_count" to "2",
       )
     )
     val multiCard = manager.activeNotifications.single().notification
+    val mixedSummary = "3 agents · 1 waiting · #72 (desktop self-update), #65 (i18n regen)…"
     assertEquals(
-      "Working Coordinator · Project\n$summary\nWorking Other thread",
+      "Working Coordinator · Project\n$mixedSummary\nWorking Other thread",
       multiCard.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+  }
+
+  @Test
+  @Config(qualifiers = "de")
+  fun childrenSummaryFormatsLocalizedGermanResources() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    AgentNotifications.receive(
+      context,
+      update("coord-de", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_active_0" to "3",
+        "activity_children_waiting_0" to "1",
+        "activity_children_titles_0" to "#72 (desktop self-update)\t#65 (i18n regen)",
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val card = manager.activeNotifications.single().notification
+    assertEquals(
+      "Working Project\n3 Agenten · 1 wartet · #72 (desktop self-update), #65 (i18n regen)…",
+      card.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
     )
   }
 

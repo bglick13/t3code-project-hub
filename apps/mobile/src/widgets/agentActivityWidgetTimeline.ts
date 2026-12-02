@@ -1,9 +1,14 @@
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import { msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import { getActiveLocale, m, type MessageResolver } from "../i18n/messages";
 
-import type { AgentActivityProps, AgentActivityRowProps, AgentActivityText } from "./AgentActivity";
+import type {
+  AgentActivityChildrenTemplates,
+  AgentActivityProps,
+  AgentActivityRowProps,
+  AgentActivityText,
+} from "./AgentActivity";
 import { DEFAULT_WIDGET_APP_IDENTITY, type WidgetAppIdentity } from "./widgetAppIdentity";
 
 // The widget only refreshes while the app is open, so after this long it stops
@@ -59,13 +64,88 @@ function childrenLabelTable(
   return entries.length === 0 ? undefined : Object.fromEntries(entries);
 }
 
+const PLURAL_PROBES = [1, 2, 5, 10] as const;
+
+function pluralProbesForLocale(locale: string): ReadonlyMap<string, number> {
+  const probes = new Map<string, number>();
+  let rules: Intl.PluralRules | null = null;
+  try {
+    rules = new Intl.PluralRules(locale);
+  } catch {
+    rules = null;
+  }
+  for (const count of PLURAL_PROBES) {
+    const category = rules ? rules.select(count) : count === 1 ? "one" : "other";
+    if (!probes.has(category)) {
+      probes.set(category, count);
+    }
+  }
+  if (!probes.has("other")) {
+    probes.set("other", probes.get("many") ?? probes.get("few") ?? 10);
+  }
+  return probes;
+}
+
+function replaceFirst(text: string, search: string, replacement: string): string {
+  const index = text.indexOf(search);
+  return index === -1
+    ? text
+    : `${text.slice(0, index)}${replacement}${text.slice(index + search.length)}`;
+}
+
+function childrenTemplatesForLocale(
+  resolve: MessageResolver,
+  locale: string,
+): AgentActivityChildrenTemplates {
+  const probes = pluralProbesForLocale(locale);
+  const working: Record<string, string> = {};
+  const waiting: Record<string, string> = {};
+  const mixed: Record<string, string> = {};
+  for (const [category, count] of probes) {
+    working[category] = replaceFirst(
+      resolve(
+        msg("{count, plural, one {{count} agent working} other {{count} agents working}}", {
+          count,
+        }),
+      ),
+      String(count),
+      "{count}",
+    );
+    waiting[category] = replaceFirst(
+      resolve(
+        msg("{count, plural, one {{count} agent waiting} other {{count} agents waiting}}", {
+          count,
+        }),
+      ),
+      String(count),
+      "{count}",
+    );
+    for (const [waitingCategory, waitingCount] of probes) {
+      const resolved = resolve(
+        msg(
+          "{activeCount, plural, one {{activeCount} agent} other {{activeCount} agents}} · {waitingCount, plural, one {{waitingCount} waiting} other {{waitingCount} waiting}}",
+          { activeCount: count, waitingCount },
+        ),
+      );
+      mixed[`${category}:${waitingCategory}`] = replaceFirst(
+        replaceFirst(resolved, String(count), "{activeCount}"),
+        String(waitingCount),
+        "{waitingCount}",
+      );
+    }
+  }
+  return { locale, working, waiting, mixed };
+}
+
 /** Translated widget copy, with count tables for counts up to `maxCount`. */
 export function agentActivityText(
   maxCount: number,
   resolve: MessageResolver = m,
   activities?: ReadonlyArray<Pick<AgentActivityRowProps, "children">>,
+  locale: string = getActiveLocale(),
 ): AgentActivityText {
   const childrenLabels = childrenLabelTable(activities, resolve);
+  const childrenTemplates = childrenTemplatesForLocale(resolve, locale);
   return {
     outOfDate: resolve(msg("Out of date")),
     failed: resolve(msg("Failed", { $context: "agent work status" })),
@@ -102,6 +182,7 @@ export function agentActivityText(
       resolve(msg("{count, plural, one {{count} needs you} other {{count} need you}}", { count })),
     ),
     ...(childrenLabels === undefined ? {} : { childrenLabels }),
+    childrenTemplates,
   };
 }
 

@@ -152,6 +152,8 @@ function harness() {
               ) ?? null)
             : null,
         ),
+      getQueuedAttentionAlerts: () => Effect.succeed({}),
+      recordQueuedAttentionAlerts: () => Effect.void,
     }),
     Layer.succeed(EnvironmentLinks.EnvironmentLinks, {
       upsert: () => Effect.void,
@@ -639,26 +641,71 @@ it("stops reducing five-character row fields and fits the remaining alert", () =
   expect(new TextEncoder().encode(encodeJson(data)).length).toBeLessThanOrEqual(3800);
 });
 
-it("emits formatted activity_children lines and shrinks them within the FCM 3800-byte budget", () => {
+it("emits structured activity_children fields and shrinks titles within the FCM 3800-byte budget without corrupting counts", () => {
   const withChildren: RelayAgentActivityState = {
     ...state,
     threadTitle: "Coordinator · Project",
     children: {
       activeCount: 3,
       titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
-      waitingCount: 0,
+      waitingCount: 1,
+      waitingRequestIds: ["req-1"],
     },
   };
   const payload = androidActivityData(aggregateFor([withChildren]));
   expect(payload).toMatchObject({
-    activity_children_0: "3 agents working · #72 (desktop self-update), #65 (i18n regen)…",
+    activity_children_active_0: "3",
+    activity_children_waiting_0: "1",
+    activity_children_titles_0: "#72 (desktop self-update)\t#65 (i18n regen)",
   });
+  expect(payload).not.toHaveProperty("activity_children_0");
   const fitted = fitFcmData({
     ...payload,
     device_id: "x".repeat(3300),
-    activity_children_0: "🚀".repeat(200),
+    activity_children_titles_0: `${"🚀".repeat(120)}\t${"界".repeat(120)}`,
   });
   expect(new TextEncoder().encode(encodeJson(fitted)).length).toBeLessThanOrEqual(3800);
+  expect(fitted.activity_children_active_0).toBe("3");
+  expect(fitted.activity_children_waiting_0).toBe("1");
+  expect(fitted.activity_children_titles_0?.split("\t")).toHaveLength(2);
+});
+
+it("alerts Android when a newly waiting child appears under an already-waiting coordinator", () => {
+  const coordinatorWaiting: RelayAgentActivityState = {
+    ...state,
+    phase: "waiting_for_input",
+    threadTitle: "Coordinator · Project",
+    children: {
+      activeCount: 2,
+      titles: ["Worker A", "Worker B"],
+      waitingCount: 0,
+    },
+  };
+  const childWaiting: RelayAgentActivityState = {
+    ...coordinatorWaiting,
+    children: {
+      activeCount: 2,
+      titles: ["Worker A", "Worker B"],
+      waitingCount: 1,
+      waitingRequestIds: ["req-worker-a"],
+    },
+  };
+  const alert = FcmDeliveries.androidAlertForAggregate({
+    previousAggregate: aggregateFor([coordinatorWaiting]),
+    nextAggregate: aggregateFor([childWaiting]),
+    preferences,
+    nowMs: 0,
+  });
+  expect(alert).not.toBeNull();
+  expect(alert?.alert_id).toContain("req-worker-a");
+  expect(
+    FcmDeliveries.androidAlertForAggregate({
+      previousAggregate: aggregateFor([childWaiting]),
+      nextAggregate: aggregateFor([childWaiting]),
+      preferences,
+      nowMs: 0,
+    }),
+  ).toBeNull();
 });
 
 describe("FCM queue message isolation", () => {

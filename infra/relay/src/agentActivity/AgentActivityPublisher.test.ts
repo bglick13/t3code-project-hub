@@ -86,6 +86,8 @@ function makeAgentActivityRows(
     pruneTerminal: () => Effect.void,
     listForUser: () => Effect.succeed([state]),
     getForUserThread: () => Effect.succeed(state),
+    getQueuedAttentionAlerts: () => Effect.succeed({}),
+    recordQueuedAttentionAlerts: () => Effect.void,
     ...overrides,
   };
 }
@@ -724,6 +726,8 @@ describe("makeAggregateState", () => {
         ...waiting,
         children: { activeCount: 1, titles: ["#72 (desktop self-update)"], waitingCount: 0 },
       };
+      let storedRow: RelayAgentActivityState = waiting;
+      let storedQueuedAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert> = {};
       const receivedStates: Array<RelayAgentActivityState | null | undefined> = [];
       const receivedChildren: Array<RelayAgentActivityState["children"]> = [];
       return Effect.gen(function* () {
@@ -732,10 +736,16 @@ describe("makeAggregateState", () => {
           environmentId: waiting.environmentId,
           environmentPublicKey: "env-public-key",
           threadId: waiting.threadId,
+          state: waiting,
+        });
+        yield* publisher.publish({
+          environmentId: waiting.environmentId,
+          environmentPublicKey: "env-public-key",
+          threadId: waiting.threadId,
           state: updatedWaiting,
         });
-        expect(receivedStates).toEqual([null]);
-        expect(receivedChildren).toEqual([updatedWaiting.children]);
+        expect(receivedStates).toEqual([waiting, null]);
+        expect(receivedChildren).toEqual([undefined, updatedWaiting.children]);
       }).pipe(
         Effect.provide(
           layerPublisher.pipe(
@@ -744,8 +754,17 @@ describe("makeAggregateState", () => {
                 Layer.succeed(
                   AgentActivityRows.AgentActivityRows,
                   makeAgentActivityRows({
-                    getForUserThread: () => Effect.succeed(waiting),
-                    listForUser: () => Effect.succeed([updatedWaiting]),
+                    upsert: ({ state: next }) =>
+                      Effect.sync(() => {
+                        storedRow = next;
+                      }),
+                    getForUserThread: () => Effect.sync(() => storedRow),
+                    listForUser: () => Effect.sync(() => [storedRow]),
+                    getQueuedAttentionAlerts: () => Effect.sync(() => ({ ...storedQueuedAlerts })),
+                    recordQueuedAttentionAlerts: ({ alerts }) =>
+                      Effect.sync(() => {
+                        storedQueuedAlerts = { ...storedQueuedAlerts, ...alerts };
+                      }),
                   }),
                 ),
                 Layer.succeed(EnvironmentLinks.EnvironmentLinks, makeEnvironmentLinks()),
@@ -768,7 +787,322 @@ describe("makeAggregateState", () => {
                     sendForTarget: (input) => {
                       receivedStates.push(input.state);
                       receivedChildren.push(input.aggregate?.activities[0]?.children);
-                      return Effect.succeed(null);
+                      return Effect.succeed(
+                        input.state === null
+                          ? null
+                          : {
+                              deviceId: input.target.device_id,
+                              kind: "push_notification",
+                              ok: true,
+                              queued: true,
+                              apnsStatus: null,
+                              apnsReason: null,
+                              apnsId: null,
+                            },
+                      );
+                    },
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "retries a waiting attention push cleanly after a transient APNs queue failure without losing the first alert",
+    () => {
+      const waiting: RelayAgentActivityState = {
+        ...state,
+        phase: "waiting_for_input",
+        headline: "Approve deploy?",
+      };
+      let storedRow: RelayAgentActivityState | null = null;
+      let storedQueuedAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert> = {};
+      let failNextQueueSend = true;
+      const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+
+      const dependencies = Layer.mergeAll(
+        Layer.succeed(
+          AgentActivityRows.AgentActivityRows,
+          makeAgentActivityRows({
+            upsert: ({ state: next }) =>
+              Effect.sync(() => {
+                storedRow = next;
+                if (next.phase !== "waiting_for_approval" && next.phase !== "waiting_for_input") {
+                  storedQueuedAlerts = {};
+                }
+              }),
+            getForUserThread: () => Effect.sync(() => storedRow),
+            listForUser: () => Effect.sync(() => (storedRow ? [storedRow] : [])),
+            getQueuedAttentionAlerts: () => Effect.sync(() => ({ ...storedQueuedAlerts })),
+            recordQueuedAttentionAlerts: ({ alerts }) =>
+              Effect.sync(() => {
+                storedQueuedAlerts = { ...storedQueuedAlerts, ...alerts };
+              }),
+          }),
+        ),
+        Layer.succeed(
+          EnvironmentLinks.EnvironmentLinks,
+          makeEnvironmentLinks({
+            listDeliveryUsersForEnvironment: () =>
+              Effect.succeed([
+                { userId: "dev:julius", notificationsEnabled: true, liveActivitiesEnabled: false },
+              ]),
+          }),
+        ),
+        Layer.succeed(
+          LiveActivities.LiveActivities,
+          makeLiveActivities({
+            listTargets: () =>
+              Effect.succeed([
+                {
+                  ...target("device-1"),
+                  push_token: "apns-device-token",
+                  preferences_json: JSON.stringify({
+                    liveActivitiesEnabled: false,
+                    notificationsEnabled: true,
+                    notifyOnApproval: true,
+                    notifyOnInput: true,
+                    notifyOnCompletion: true,
+                    notifyOnFailure: true,
+                  }),
+                },
+              ]),
+          }),
+        ),
+        Layer.succeed(ApnsDeliveryQueue.ApnsDeliveryQueueSender, {
+          send: (job) =>
+            Effect.suspend(() => {
+              if (failNextQueueSend) {
+                failNextQueueSend = false;
+                return Effect.fail({
+                  _tag: "SendError",
+                  message: "transient queue outage",
+                } as never);
+              }
+              queuedJobs.push(job);
+              return Effect.void;
+            }),
+        }),
+        Layer.succeed(DeliveryAttempts.DeliveryAttempts, {
+          pruneExpired: Effect.succeed(0),
+          claimSourceJob: () => Effect.succeed("claimed" as const),
+          completeSourceJob: () => Effect.void,
+        }),
+        RelayConfiguration.layer({
+          relayIssuer: "https://relay.example.test",
+          apns: {
+            environment: "sandbox",
+            teamId: "team-id",
+            keyId: "key-id",
+            privateKey: Redacted.make("unused-key"),
+            bundleId: "com.t3tools.t3code.dev",
+          },
+          apnsDeliveryJobSigningSecret: Redacted.make("job-signing-secret"),
+          clerkSecretKey: Redacted.make("clerk-secret"),
+          clerkPublishableKey: "pk_test_test",
+          clerkJwtAudience: "t3-code-relay",
+          cloudMintPrivateKey: Redacted.make("cloud-private-key"),
+          cloudMintPublicKey: "cloud-public-key",
+          managedEndpointBaseDomain: undefined,
+          managedEndpointNamespace: undefined,
+        }),
+      );
+      const deliveriesLayer = ApnsDeliveries.layer.pipe(
+        Layer.provide(NodeCryptoLayer.layerMac),
+        Layer.provide(
+          ApnsClient.layer.pipe(
+            Layer.provide(ApnsProviderTokens.layer),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+        Layer.provide(ApnsDeliveryQueue.layer.pipe(Layer.provide(NodeCryptoLayer.layer))),
+      );
+
+      return Effect.gen(function* () {
+        const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
+        const firstAttempt = yield* publisher
+          .publish({
+            environmentId: waiting.environmentId,
+            environmentPublicKey: "env-public-key",
+            threadId: waiting.threadId,
+            state: waiting,
+          })
+          .pipe(Effect.result);
+        expect(firstAttempt._tag).toBe("Failure");
+        expect(storedRow).toEqual(waiting);
+        expect(queuedJobs).toHaveLength(0);
+
+        // Server retries with the exact same waiting state: first attention push must NOT be lost.
+        const retryAttempt = yield* publisher.publish({
+          environmentId: waiting.environmentId,
+          environmentPublicKey: "env-public-key",
+          threadId: waiting.threadId,
+          state: waiting,
+        });
+        expect(retryAttempt.deliveries).toMatchObject([
+          { deviceId: "device-1", kind: "push_notification", ok: true, queued: true },
+        ]);
+        expect(queuedJobs).toHaveLength(1);
+
+        // Subsequent non-wait child summary refresh after the alert succeeded stays silent.
+        const childRefresh = yield* publisher.publish({
+          environmentId: waiting.environmentId,
+          environmentPublicKey: "env-public-key",
+          threadId: waiting.threadId,
+          state: {
+            ...waiting,
+            children: { activeCount: 1, titles: ["Worker 1"], waitingCount: 0 },
+          },
+        });
+        expect(childRefresh.deliveries).toEqual([]);
+        expect(queuedJobs).toHaveLength(1);
+      }).pipe(
+        Effect.provide(
+          layerPublisher.pipe(Layer.provide(deliveriesLayer), Layer.provide(dependencies)),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "alerts notification-only devices when a worker newly enters a wait under an already-waiting coordinator while staying silent on non-wait refreshes and wait clearances",
+    () => {
+      const coordinatorWaiting: RelayAgentActivityState = {
+        ...state,
+        threadTitle: "Coordinator · Project",
+        phase: "waiting_for_input",
+        headline: "Ship it?",
+      };
+      let storedRow: RelayAgentActivityState | null = null;
+      let storedQueuedAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert> = {};
+      const sentNotifications: Array<RelayAgentActivityState> = [];
+
+      const publishState = (next: RelayAgentActivityState) =>
+        Effect.flatMap(AgentActivityPublisher.AgentActivityPublisher, (publisher) =>
+          publisher.publish({
+            environmentId: next.environmentId,
+            environmentPublicKey: "env-public-key",
+            threadId: next.threadId,
+            state: next,
+          }),
+        );
+
+      return Effect.gen(function* () {
+        // 1. Coordinator enters wait -> alerts.
+        yield* publishState(coordinatorWaiting);
+        expect(sentNotifications).toHaveLength(1);
+
+        // 2. Worker 1 starts running (not waiting) -> silent.
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: { activeCount: 1, titles: ["Worker 1"], waitingCount: 0 },
+        });
+        expect(sentNotifications).toHaveLength(1);
+
+        // 3. Worker 1 newly enters wait req-1 -> alerts!
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: {
+            activeCount: 1,
+            titles: ["Worker 1"],
+            waitingCount: 1,
+            waitingRequestIds: ["req-1"],
+          },
+        });
+        expect(sentNotifications).toHaveLength(2);
+
+        // 4. Worker 2 starts running while Worker 1 still waits on req-1 -> silent.
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: {
+            activeCount: 2,
+            titles: ["Worker 1", "Worker 2"],
+            waitingCount: 1,
+            waitingRequestIds: ["req-1"],
+          },
+        });
+        expect(sentNotifications).toHaveLength(2);
+
+        // 5. Worker 1's wait clears while Coordinator is still waiting on its own question -> silent.
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: { activeCount: 2, titles: ["Worker 1", "Worker 2"], waitingCount: 0 },
+        });
+        expect(sentNotifications).toHaveLength(2);
+
+        // 6. Worker 2 newly enters wait req-2 -> alerts!
+        yield* publishState({
+          ...coordinatorWaiting,
+          children: {
+            activeCount: 2,
+            titles: ["Worker 2", "Worker 1"],
+            waitingCount: 1,
+            waitingRequestIds: ["req-2"],
+          },
+        });
+        expect(sentNotifications).toHaveLength(3);
+      }).pipe(
+        Effect.provide(
+          layerPublisher.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(
+                  AgentActivityRows.AgentActivityRows,
+                  makeAgentActivityRows({
+                    upsert: ({ state: next }) =>
+                      Effect.sync(() => {
+                        storedRow = next;
+                        if (
+                          next.phase !== "waiting_for_approval" &&
+                          next.phase !== "waiting_for_input"
+                        ) {
+                          storedQueuedAlerts = {};
+                        }
+                      }),
+                    getForUserThread: () => Effect.sync(() => storedRow),
+                    listForUser: () => Effect.sync(() => (storedRow ? [storedRow] : [])),
+                    getQueuedAttentionAlerts: () => Effect.sync(() => ({ ...storedQueuedAlerts })),
+                    recordQueuedAttentionAlerts: ({ alerts }) =>
+                      Effect.sync(() => {
+                        storedQueuedAlerts = { ...storedQueuedAlerts, ...alerts };
+                      }),
+                  }),
+                ),
+                Layer.succeed(EnvironmentLinks.EnvironmentLinks, makeEnvironmentLinks()),
+                Layer.succeed(
+                  LiveActivities.LiveActivities,
+                  makeLiveActivities({
+                    listTargets: () =>
+                      Effect.succeed([
+                        {
+                          ...target("device-1"),
+                          push_token: "push-token",
+                          activity_push_token: null,
+                        },
+                      ]),
+                  }),
+                ),
+                Layer.succeed(
+                  ApnsDeliveries.ApnsDeliveries,
+                  makeApnsDeliveries({
+                    sendForTarget: (input) => {
+                      if (input.state === null || input.state === undefined) {
+                        return Effect.succeed(null);
+                      }
+                      sentNotifications.push(input.state);
+                      return Effect.succeed({
+                        deviceId: input.target.device_id,
+                        kind: "push_notification",
+                        ok: true,
+                        queued: true,
+                        apnsStatus: null,
+                        apnsReason: null,
+                        apnsId: null,
+                      });
                     },
                   }),
                 ),

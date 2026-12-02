@@ -76,18 +76,37 @@ function alertAllowedForPhase(
   }
 }
 
+function hasNewWaitingChild(
+  previousRow: RelayAgentActivityAggregateRow | undefined,
+  nextRow: RelayAgentActivityAggregateRow,
+): boolean {
+  const nextChildren = nextRow.children;
+  if (!nextChildren || nextChildren.waitingCount < 1) return false;
+  const previousChildren = previousRow?.children;
+  if (nextChildren.waitingRequestIds && nextChildren.waitingRequestIds.length > 0) {
+    const previousIds = new Set(previousChildren?.waitingRequestIds ?? []);
+    return nextChildren.waitingRequestIds.some((id) => !previousIds.has(id));
+  }
+  return nextChildren.waitingCount > (previousChildren?.waitingCount ?? 0);
+}
+
 // A missing baseline is a replay, not a transition that should buzz the phone.
 export function attentionTransitionRows(input: TransitionInput) {
   if (input.previousAggregate === null) return [];
-  const previouslyAttention = new Set(
-    input.previousAggregate.activities.filter((row) => isAttentionPhase(row.phase)).map(rowKey),
+  const previousByKey = new Map(
+    input.previousAggregate.activities.map((row) => [rowKey(row), row]),
   );
-  return input.nextAggregate.activities.filter(
-    (row) =>
-      isAttentionPhase(row.phase) &&
-      !previouslyAttention.has(rowKey(row)) &&
-      alertAllowedForPhase(input.preferences, row.phase),
-  );
+  return input.nextAggregate.activities.filter((row) => {
+    if (!isAttentionPhase(row.phase) || !alertAllowedForPhase(input.preferences, row.phase)) {
+      return false;
+    }
+    const previous = previousByKey.get(rowKey(row));
+    return (
+      previous === undefined ||
+      !isAttentionPhase(previous.phase) ||
+      hasNewWaitingChild(previous, row)
+    );
+  });
 }
 
 function newlyTerminalRows(

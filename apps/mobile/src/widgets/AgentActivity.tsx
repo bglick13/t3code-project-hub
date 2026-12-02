@@ -53,9 +53,17 @@ export interface AgentActivityRowProps {
   readonly children?: AgentActivityChildrenProps;
 }
 
+export interface AgentActivityChildrenTemplates {
+  readonly locale?: string;
+  readonly working: Readonly<Record<string, string>>;
+  readonly waiting: Readonly<Record<string, string>>;
+  readonly mixed: Readonly<Record<string, string>>;
+}
+
 /**
- * Copy for the widget extension, which runs without the app's catalogs. Count-keyed tables hold
- * one string per count. Live Activities updated by push have none and fall back to English.
+ * Copy for the widget extension, which runs without the app's catalogs. Count-keyed tables and
+ * plural-category templates are also baked into the registered Live Activity layout so remote
+ * APNs updates render in the user's active UI language.
  */
 export interface AgentActivityText {
   readonly outOfDate: string;
@@ -72,6 +80,7 @@ export interface AgentActivityText {
   readonly needAttention: Readonly<Record<string, string>>;
   readonly needYou: Readonly<Record<string, string>>;
   readonly childrenLabels?: Readonly<Record<string, string>>;
+  readonly childrenTemplates?: AgentActivityChildrenTemplates;
 }
 
 export interface AgentActivityProps {
@@ -235,16 +244,54 @@ function AgentActivity(
     </HStack>
   );
 
-  const formatChildrenSummary = (children: AgentActivityChildrenProps): string => {
+  const pluralCategory = (count: number, loc: string | undefined): string => {
+    if (typeof Intl !== "undefined" && typeof Intl.PluralRules === "function") {
+      try {
+        return new Intl.PluralRules(loc || "en").select(count);
+      } catch {
+        // Fall through to simple singular/plural fallback.
+      }
+    }
+    return count === 1 ? "one" : "other";
+  };
+
+  const formatChildrenPrefix = (children: AgentActivityChildrenProps): string => {
     const key = `${children.activeCount}:${children.waitingCount}`;
+    const exact = text?.childrenLabels?.[key];
+    if (exact) return exact;
+    const templates = text?.childrenTemplates;
+    if (templates) {
+      const activeCat = pluralCategory(children.activeCount, templates.locale);
+      if (children.waitingCount === 0) {
+        const pattern = templates.working[activeCat] ?? templates.working.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else if (children.waitingCount >= children.activeCount) {
+        const pattern = templates.waiting[activeCat] ?? templates.waiting.other;
+        if (pattern) return pattern.replace("{count}", String(children.activeCount));
+      } else {
+        const waitingCat = pluralCategory(children.waitingCount, templates.locale);
+        const pattern =
+          templates.mixed[`${activeCat}:${waitingCat}`] ??
+          templates.mixed[`${activeCat}:other`] ??
+          templates.mixed[`other:${waitingCat}`] ??
+          templates.mixed["other:other"];
+        if (pattern) {
+          return pattern
+            .replace("{activeCount}", String(children.activeCount))
+            .replace("{waitingCount}", String(children.waitingCount));
+        }
+      }
+    }
     const childWord = children.activeCount === 1 ? "agent" : "agents";
-    const prefix =
-      text?.childrenLabels?.[key] ??
-      (children.waitingCount === 0
-        ? `${children.activeCount} ${childWord} working`
-        : children.waitingCount >= children.activeCount
-          ? `${children.activeCount} ${childWord} waiting`
-          : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`);
+    return children.waitingCount === 0
+      ? `${children.activeCount} ${childWord} working`
+      : children.waitingCount >= children.activeCount
+        ? `${children.activeCount} ${childWord} waiting`
+        : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`;
+  };
+
+  const formatChildrenSummary = (children: AgentActivityChildrenProps): string => {
+    const prefix = formatChildrenPrefix(children);
     if (children.titles.length === 0) return prefix;
     const suffix = children.activeCount > children.titles.length ? "…" : "";
     return `${prefix} · ${children.titles.join(", ")}${suffix}`;
@@ -521,7 +568,10 @@ const defaultWidgetIdentity = resolveWidgetAppIdentity(Constants?.expoConfig, {
     runtimeEnv?.T3CODE_MOBILE_ALLOW_OFFICIAL_SCHEME ?? runtimeEnv?.T3_MOBILE_ALLOW_OFFICIAL_SCHEME,
 });
 
-export { AgentActivity as AgentActivityLayout };
+export {
+  AgentActivity as AgentActivityLayout,
+  defaultWidgetIdentity as defaultAgentActivityWidgetIdentity,
+};
 
 export default createLiveActivity<AgentActivityProps>(
   "AgentActivity",

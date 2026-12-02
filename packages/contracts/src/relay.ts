@@ -123,6 +123,8 @@ const MAX_RELAY_AGENT_ACTIVITY_ACTIONS = 4;
 
 export const MAX_RELAY_CHILD_TITLES = 3;
 export const MAX_RELAY_CHILD_TITLE_LENGTH = 48;
+export const MAX_RELAY_CHILD_WAITING_IDS = 10;
+const MAX_RELAY_CHILD_WAITING_ID_LENGTH = 64;
 
 export const RelayAgentActivityChildrenSummary = Schema.Struct({
   activeCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
@@ -130,7 +132,21 @@ export const RelayAgentActivityChildrenSummary = Schema.Struct({
     TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_RELAY_CHILD_TITLE_LENGTH)),
   ).check(Schema.isMaxLength(MAX_RELAY_CHILD_TITLES)),
   waitingCount: NonNegativeInt,
-}).check(Schema.makeFilter((summary) => summary.waitingCount <= summary.activeCount));
+  /** Sorted ids of currently waiting child requests so a new child wait can alert. */
+  waitingRequestIds: Schema.optional(
+    Schema.Array(
+      TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_RELAY_CHILD_WAITING_ID_LENGTH)),
+    ).check(Schema.isMaxLength(MAX_RELAY_CHILD_WAITING_IDS)),
+  ),
+}).check(
+  Schema.makeFilter(
+    (summary) =>
+      summary.waitingCount <= summary.activeCount &&
+      summary.titles.length <= summary.activeCount &&
+      (summary.waitingRequestIds === undefined ||
+        summary.waitingRequestIds.length <= summary.waitingCount),
+  ),
+);
 export type RelayAgentActivityChildrenSummary = typeof RelayAgentActivityChildrenSummary.Type;
 
 export const RelayAgentActivityAction = Schema.Struct({
@@ -243,8 +259,25 @@ export function sanitizeRelayChildrenSummary(
   const titles = children.titles
     .map((title) => truncateRelayText(title.replace(/\s+/g, " "), titleCap))
     .filter((title) => title.length > 0)
-    .slice(0, MAX_RELAY_CHILD_TITLES);
-  return { activeCount, titles, waitingCount };
+    .slice(0, Math.min(MAX_RELAY_CHILD_TITLES, activeCount));
+  const waitingRequestIds =
+    waitingCount === 0 || children.waitingRequestIds === undefined
+      ? undefined
+      : [
+          ...new Set(
+            children.waitingRequestIds
+              .map((id) => id.trim())
+              .filter((id) => id.length > 0 && id.length <= MAX_RELAY_CHILD_WAITING_ID_LENGTH),
+          ),
+        ]
+          .sort()
+          .slice(0, Math.min(MAX_RELAY_CHILD_WAITING_IDS, waitingCount));
+  return {
+    activeCount,
+    titles,
+    waitingCount,
+    ...(waitingRequestIds && waitingRequestIds.length > 0 ? { waitingRequestIds } : {}),
+  };
 }
 
 export function formatRelayChildrenSummary(children: RelayAgentActivityChildrenSummary): string {

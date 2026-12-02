@@ -87,6 +87,20 @@ describe("agentActivityWidgetTimeline", () => {
     expect(timeline[0]?.props.text?.childrenLabels).toEqual({
       "3:1": "3 agents · 1 waiting",
     });
+    expect(timeline[0]?.props.text?.childrenTemplates).toMatchObject({
+      locale: "en",
+      working: {
+        one: "{count} agent working",
+        other: "{count} agents working",
+      },
+      waiting: {
+        one: "{count} agent waiting",
+        other: "{count} agents waiting",
+      },
+      mixed: {
+        "other:one": "{activeCount} agents · {waitingCount} waiting",
+      },
+    });
     expect(timeline[0]?.props.activities[0]?.children).toEqual(withChildren.children);
     expect(timeline[1]?.props.activities[0]?.children).toBeUndefined();
   });
