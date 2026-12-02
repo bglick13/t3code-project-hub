@@ -153,7 +153,7 @@ $arch = switch ($rawArch) {
   default { Fail "unsupported architecture $rawArch" }
 }
 if (-not $env:T3CODE_RELEASE_BASE_URL) {
-  Fail "B3 Project Hub releases currently publish Linux x64/arm64 CLI archives only. On Windows, use https://app.b3hub.dev, or set T3CODE_RELEASE_BASE_URL to use a custom release mirror."
+  Fail "B3 Project Hub releases currently publish Linux x64/arm64 and macOS Apple Silicon (darwin-arm64) CLI archives only. On Windows, use https://app.b3hub.dev, or set T3CODE_RELEASE_BASE_URL to use a custom release mirror."
 }
 
 $channel = if ($env:T3CODE_CHANNEL) { $env:T3CODE_CHANNEL } else { "stable" }
