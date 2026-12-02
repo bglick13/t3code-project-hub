@@ -2710,7 +2710,8 @@ it.effect(
       });
       expect(initial.status).toBe("pending");
 
-      // While pending, replacePending=true updates title/body in place with the same ID.
+      // While pending, replacePending=true updates title/body in place with the same ID and preserves createdAt
+      // so the digest delivery clock is not reset.
       const replaced = yield* outbox.publish({
         projectId,
         level: "digest",
@@ -2718,14 +2719,15 @@ it.effect(
         body: "Completed summary with proposed follow-ups.",
         dedupeKey: "dream:brief:run-1",
         permanentDedupe: { producer: "dream-brief", replacePending: true },
-        nowIso: "2026-11-30T16:05:00.000Z",
+        nowIso: "2026-11-30T16:59:00.000Z",
       });
       expect(replaced.id).toBe(initial.id);
       expect(replaced.status).toBe("pending");
+      expect(replaced.createdAt).toBe("2026-11-30T16:00:00.000Z");
       expect(replaced.body).toBe("Completed summary with proposed follow-ups.");
 
-      // Flush to delivered; subsequent replacePending publish leaves the delivered row unchanged.
-      const flushed = yield* outbox.flushPendingDigests("2026-11-30T17:10:00.000Z", projectId);
+      // Flush at 17:00 (60m after original 16:00 queue time, NOT delayed to 17:59); subsequent replacePending leaves delivered row unchanged.
+      const flushed = yield* outbox.flushPendingDigests("2026-11-30T17:00:00.000Z", projectId);
       expect(flushed.deliveredMessages).toHaveLength(1);
       expect(flushed.deliveredMessages[0]?.body).toBe(
         "Completed summary with proposed follow-ups.",

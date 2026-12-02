@@ -3268,3 +3268,108 @@ it.effect(
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );
+
+it.effect(
+  "T118-R2-P2-1: oversized artifact summary metadata is bounded so the first page stays within DREAM_INPUT_PAGE_MAX_BYTES",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, dreams } = yield* setup();
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      yield* artifacts.publish({
+        projectId,
+        slug: "huge-summary",
+        title: "Huge Summary Artifact",
+        kind: "markdown",
+        summary: "S".repeat(49_000),
+        content: "X",
+      });
+
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id });
+      expect(page.inputs).toHaveLength(1);
+      const rendered = page.inputs[0]!.content;
+      expect(Buffer.byteLength(rendered, "utf8")).toBeLessThanOrEqual(
+        ProjectDreamService.DREAM_INPUT_PAGE_MAX_BYTES,
+      );
+      expect(rendered).toContain("...[header clipped]");
+      expect(rendered.endsWith("X")).toBe(true);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T118-R2-P2-2: unowned running run from a failed startup settlement cannot allocate a fresh paging budget",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, db, memory, dreams } = yield* setup();
+      yield* memory.write({
+        projectId,
+        relPath: "episodic/2026-12-02.md",
+        content: "# Unread\n",
+        actorKind: "worker",
+      });
+
+      // Seed a running dream row not owned by this service instance (simulating failed startup recovery).
+      yield* db.sql`
+        INSERT INTO hub_dream_runs (id, project_id, trigger, status, started_at, thread_id)
+        VALUES ('unowned-restart-run', ${projectId}, 'manual', 'running', ${isoAt(NOW)}, 'thread:dream:old')
+      `;
+
+      const exit = yield* Effect.exit(
+        dreams.dreamInputs({ projectId, dreamRunId: "unowned-restart-run" }),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+
+      // Retried settlement marked the stranded unowned run failed so it cannot serve a fresh budget.
+      const runs = yield* dreams.listRuns(projectId);
+      const settled = runs.find((entry) => entry.id === "unowned-restart-run");
+      expect(settled?.status).toBe("failed");
+      expect(settled?.errorMessage).toBe("Interrupted by server restart");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T118-R2-P2-3: task dedupe preserves distinct dotted versions and directional migration roles",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, board, dreams } = yield* setup();
+      yield* board.createTask({
+        projectId,
+        title: "Fix release deployment for v1.2",
+        initialStatus: "waiting",
+      });
+      yield* board.createTask({
+        projectId,
+        title: "Migrate signing keys from production to staging",
+        initialStatus: "waiting",
+      });
+
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run.id,
+        summary:
+          "Propose distinct minor version, reversed migration, and same-direction paraphrase.",
+        proposedTasks: [
+          { title: "Fix release deployment for v1.3" },
+          { title: "Migrate signing keys from staging to production" },
+          { title: "Migrate all signing keys from production to staging" },
+        ],
+      });
+
+      const proposedTitles = (yield* board.listTasks(projectId))
+        .filter((task) => task.labels.includes(ProjectDreamService.DREAM_PROPOSED_TASK_LABEL))
+        .map((task) => task.title);
+
+      expect(proposedTitles).toEqual([
+        "Fix release deployment for v1.3",
+        "Migrate signing keys from staging to production",
+      ]);
+      expect(proposedTitles).not.toContain("Migrate all signing keys from production to staging");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);

@@ -522,8 +522,7 @@ const make = Effect.gen(function* () {
                         body = ${input.body},
                         source_run_id = COALESCE(${sourceRunId}, source_run_id),
                         related_task_id = COALESCE(${relatedTaskId}, related_task_id),
-                        related_artifact_id = COALESCE(${relatedArtifactId}, related_artifact_id),
-                        created_at = ${now}
+                        related_artifact_id = COALESCE(${relatedArtifactId}, related_artifact_id)
                       WHERE id = ${systemId} AND status = 'pending'
                       RETURNING *
                     `;

@@ -658,6 +658,7 @@ interface ProposedTaskSignature {
   readonly hashRefs: ReadonlySet<string>;
   readonly requestRefs: ReadonlySet<string>;
   readonly versionRefs: ReadonlySet<string>;
+  readonly directions: ReadonlySet<string>;
 }
 
 const normalizeProposedTaskToken = (raw: string): string => {
@@ -675,6 +676,31 @@ const normalizeProposedTaskToken = (raw: string): string => {
   return raw;
 };
 
+const canonicalizeDirectionEndpoint = (phrase: string): string => {
+  const parts: Array<string> = [];
+  for (const raw of phrase.split(/[^a-z0-9.]+/)) {
+    const clean = raw.replace(/^\.+|\.+$/g, "");
+    if (clean.length === 0) continue;
+    const normalized = normalizeProposedTaskToken(clean);
+    if (
+      normalized === "the" ||
+      normalized === "a" ||
+      normalized === "an" ||
+      PROPOSED_TASK_STOPWORDS.has(normalized)
+    ) {
+      continue;
+    }
+    const canonical =
+      ENVIRONMENT_DISCRIMINATORS[normalized] ??
+      SURFACE_DISCRIMINATORS[normalized] ??
+      TEST_TIER_DISCRIMINATORS[normalized] ??
+      ORDINAL_DISCRIMINATORS[normalized] ??
+      normalized;
+    parts.push(canonical);
+  }
+  return parts.join(" ");
+};
+
 const extractProposedTaskSignature = (title: string): ProposedTaskSignature => {
   const lowered = title
     .trim()
@@ -689,8 +715,29 @@ const extractProposedTaskSignature = (title: string): ProposedTaskSignature => {
     requestRefs.add(match[1]!);
   }
   const versionRefs = new Set<string>();
-  for (const match of lowered.matchAll(/\bv(\d+)\b/g)) {
+  for (const match of lowered.matchAll(/\bv(\d+(?:\.\d+)*(?:-[a-z0-9.]+)?)\b/g)) {
     versionRefs.add(match[1]!);
+  }
+  for (const match of lowered.matchAll(/\b(\d+\.\d+(?:\.\d+)*(?:-[a-z0-9.]+)?)\b/g)) {
+    versionRefs.add(match[1]!);
+  }
+
+  const directions = new Set<string>();
+  for (const match of lowered.matchAll(
+    /\bfrom\s+([a-z0-9._-]+(?:\s+[a-z0-9._-]+){0,2}?)\s+to\s+([a-z0-9._-]+(?:\s+[a-z0-9._-]+){0,2}?)(?=$|\s+(?:for|in|on|with|and|or|when|after|before|by|via)\b|[.,;:)\]])/g,
+  )) {
+    const src = canonicalizeDirectionEndpoint(match[1]!);
+    const dst = canonicalizeDirectionEndpoint(match[2]!);
+    if (src.length > 0 && dst.length > 0 && src !== dst) {
+      directions.add(`${src}=>${dst}`);
+    }
+  }
+  for (const match of lowered.matchAll(/\b([a-z0-9._-]+)\s*(?:->|→)\s*([a-z0-9._-]+)\b/g)) {
+    const src = canonicalizeDirectionEndpoint(match[1]!);
+    const dst = canonicalizeDirectionEndpoint(match[2]!);
+    if (src.length > 0 && dst.length > 0 && src !== dst) {
+      directions.add(`${src}=>${dst}`);
+    }
   }
 
   const leadingVerbGroups = new Set<string>();
@@ -742,6 +789,7 @@ const extractProposedTaskSignature = (title: string): ProposedTaskSignature => {
     hashRefs,
     requestRefs,
     versionRefs,
+    directions,
   };
 };
 
@@ -781,7 +829,8 @@ const areProposedTaskSignaturesSimilar = (
     hasConflictingDiscriminatorSet(a.ordinals, b.ordinals) ||
     hasConflictingDiscriminatorSet(a.hashRefs, b.hashRefs) ||
     hasConflictingDiscriminatorSet(a.requestRefs, b.requestRefs) ||
-    hasConflictingDiscriminatorSet(a.versionRefs, b.versionRefs)
+    hasConflictingDiscriminatorSet(a.versionRefs, b.versionRefs) ||
+    hasConflictingDiscriminatorSet(a.directions, b.directions)
   ) {
     return false;
   }
@@ -2301,6 +2350,22 @@ const make = Effect.gen(function* () {
         reason: `this dream run is ${row.status}; call dream_finish`,
       });
     }
+    if (!ownedRunningRunIds.has(input.dreamRunId)) {
+      // Do not allocate a fresh paging budget for an unowned run left behind by a restart.
+      yield* recoverStuckRunning().pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectDreamService retry settlement during dreamInputs failed", {
+            projectId: input.projectId,
+            dreamRunId: input.dreamRunId,
+            error: error.message,
+          }),
+        ),
+      );
+      return yield* new ProjectHubValidationError({
+        field: "dreamRunId",
+        reason: "this dream run was interrupted by a server restart; start a new dream",
+      });
+    }
     const runState = getRunInputState(input.dreamRunId);
     if (runState.pendingPage !== null) {
       if (input.offset !== undefined && input.offset === runState.pendingPage.offset) {
@@ -2436,11 +2501,22 @@ const make = Effect.gen(function* () {
         continue;
       }
       const actualVersion = String(artifact.artifact.currentVersion);
-      const introHeader = `${[
+      const rawIntroHeader = `${[
         `Artifact ${artifact.artifact.slug} v${artifact.artifact.currentVersion} (${artifact.artifact.kind}): ${artifact.artifact.title}`,
         artifact.artifact.summary ? `Summary: ${artifact.artifact.summary}` : "",
         "",
       ].join("\n")}\n`;
+      // Bound metadata to leave guaranteed room for the body chunk and paging marker within the
+      // 48 KB response page limit, including when this artifact is the first item on the page.
+      const maxIntroHeaderBytes = Math.max(
+        256,
+        Math.min(4_096, DREAM_INPUT_PAGE_MAX_BYTES - DREAM_ARTIFACT_CHUNK_BYTES - 1_024),
+      );
+      const rawIntroBuf = Buffer.from(rawIntroHeader, "utf8");
+      const introHeader =
+        rawIntroBuf.byteLength <= maxIntroHeaderBytes
+          ? rawIntroHeader
+          : `${sliceUtf8ByByteRange(rawIntroBuf, 0, Math.max(1, maxIntroHeaderBytes - 24)).slice}...[header clipped]\n\n`;
       const bodyBuf = Buffer.from(artifact.content, "utf8");
       const totalBodyBytes = bodyBuf.byteLength;
       const prevCursor = stagedArtifactCursors.get(item.id);
@@ -3338,8 +3414,13 @@ const make = Effect.gen(function* () {
       if (activeProjects.has(projectId)) continue;
       const elapsedMs = nowMs - (parseIsoEpochMs(row.started_at) ?? nowMs);
       let errorMessage: string | null = null;
-      let hitTimeCap = false;
-      if (row.thread_id === null) {
+      let shouldStopUnsettled = false;
+      if (!ownedRunningRunIds.has(row.id)) {
+        errorMessage = row.error_message ?? "Interrupted by server restart";
+        if (row.thread_id !== null && !(yield* executor.isSettled(ThreadId.make(row.thread_id)))) {
+          shouldStopUnsettled = true;
+        }
+      } else if (row.thread_id === null) {
         if (elapsedMs > UNLAUNCHED_RUN_GRACE_MS)
           errorMessage = "Dream interrupted before its worker started.";
       } else {
@@ -3347,7 +3428,7 @@ const make = Effect.gen(function* () {
         if (yield* executor.isSettled(threadId)) {
           errorMessage = STOPPED_BEFORE_FINISH;
         } else if (elapsedMs > DREAM_WALL_CLOCK_MS) {
-          hitTimeCap = true;
+          shouldStopUnsettled = true;
           errorMessage = STOPPED_AT_TIME_CAP;
         }
       }
@@ -3358,7 +3439,7 @@ const make = Effect.gen(function* () {
         summary: "",
         errorMessage,
         nowIso: overrideNowIso,
-        deferArchiveUntilSettled: hitTimeCap,
+        deferArchiveUntilSettled: shouldStopUnsettled,
       }).pipe(
         Effect.asSome,
         Effect.catch((error) =>
@@ -3372,7 +3453,7 @@ const make = Effect.gen(function* () {
       if (Option.isSome(run)) {
         // Interrupt only after closeRun wins the running -> failed/partial transition so a
         // concurrent finishDream keeps its settle grace window intact.
-        if (hitTimeCap && row.thread_id !== null) {
+        if (shouldStopUnsettled && row.thread_id !== null) {
           const threadId = ThreadId.make(row.thread_id);
           const stillPending = yield* db.sql<{ readonly id: string }>`
             SELECT id FROM hub_dream_runs WHERE id = ${row.id} AND archive_pending_since IS NOT NULL
@@ -3403,6 +3484,7 @@ const make = Effect.gen(function* () {
       SELECT * FROM hub_dream_runs WHERE status = 'running'
     `.pipe(Effect.mapError(storageError("dream.recoverStuckRunning.list")));
     let recovered = 0;
+    const failures: Array<ProjectHubStorageError> = [];
     for (const row of rows) {
       const projectId = row.project_id as ProjectId;
       if (activeProjects.has(projectId) || ownedRunningRunIds.has(row.id)) continue;
@@ -3416,7 +3498,27 @@ const make = Effect.gen(function* () {
         deferArchiveUntilSettled: threadId !== null && !threadSettled,
       }).pipe(
         Effect.as(true),
-        Effect.orElseSucceed(() => false),
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectDreamService failed to settle running dream on recovery", {
+            projectId,
+            dreamRunId: row.id,
+            error: error.message,
+          }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                failures.push(
+                  error._tag === "ProjectHubStorageError"
+                    ? error
+                    : new ProjectHubStorageError({
+                        operation: "dream.recoverStuckRunning.closeRun",
+                        cause: error,
+                      }),
+                );
+              }),
+            ),
+            Effect.as(false),
+          ),
+        ),
       );
       if (closed) {
         if (threadId !== null && !threadSettled) {
@@ -3431,6 +3533,10 @@ const make = Effect.gen(function* () {
         }
         recovered += 1;
       }
+    }
+    const firstFailure = failures[0];
+    if (firstFailure !== undefined) {
+      return yield* firstFailure;
     }
     return recovered;
   });
