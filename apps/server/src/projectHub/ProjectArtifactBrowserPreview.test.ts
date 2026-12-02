@@ -104,23 +104,15 @@ function extractStudioIframeFromViewer(viewerHtml: string): {
 function extractPlainViewerFromHtml(viewerHtml: string): {
   readonly sandbox: string;
   readonly html: string;
-  readonly bootstrapSrcdoc: string;
 } {
   const iframeMatch =
-    /<iframe\s+id="t3-artifact-frame"\s+sandbox="([^"]+)"\s+referrerpolicy="no-referrer"\s+title="[^"]*"\s+srcdoc="([^"]+)"\s*><\/iframe>/.exec(
+    /<iframe\s+id="t3-artifact-frame"\s+sandbox="([^"]+)"\s+referrerpolicy="no-referrer"\s+title="[^"]*"\s+src="data:text\/html;charset=utf-8,([^"]+)"\s*><\/iframe>/.exec(
       viewerHtml,
     );
   expect(iframeMatch).not.toBeNull();
-  const bootstrapSrcdoc = decodeHtmlEntities(iframeMatch![2]!);
-  const dataMatch =
-    /<script type="application\/json" id="t3-artifact-html">([\s\S]*?)<\/script>/.exec(
-      bootstrapSrcdoc,
-    );
-  expect(dataMatch).not.toBeNull();
   return {
     sandbox: decodeHtmlEntities(iframeMatch![1]!),
-    html: JSON.parse(dataMatch![1]!) as string,
-    bootstrapSrcdoc,
+    html: decodeURIComponent(iframeMatch![2]!),
   };
 }
 
@@ -270,9 +262,8 @@ describe("ProjectArtifactBrowserPreview", () => {
           );
           expect(viewerHtml).toContain("<title>Metrics &quot;Dashboard&quot; &lt;v1&gt;</title>");
           const plain = extractPlainViewerFromHtml(viewerHtml);
-          // Outer viewer must never call URL.createObjectURL on the server's origin.
-          expect(viewerHtml.replace(/srcdoc="[^"]*"/, "")).not.toContain("createObjectURL");
-          expect(plain.bootstrapSrcdoc).toContain("URL.createObjectURL(new Blob(");
+          // Outer viewer must never create a same-origin Blob URL.
+          expect(viewerHtml).not.toContain("createObjectURL");
           expect(plain.sandbox).toBe("allow-scripts allow-forms allow-popups allow-downloads");
           expect(plain.sandbox).not.toContain("allow-same-origin");
           expect(plain.html).toBe(SAMPLE_HTML_V1);

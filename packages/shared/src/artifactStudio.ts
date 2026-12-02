@@ -907,8 +907,8 @@ function escapeHtmlAttribute(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-// Plain HTML creates its blob:null/ URL inside an opaque srcdoc iframe so top-level navigation
-// never runs under the server origin while #anchor links and <base> tags keep working.
+// Plain HTML renders in an opaque data: iframe (never server origin) so #anchor links and <base>
+// tags work while top-level navigation stays isolated from the server origin.
 export function buildArtifactBrowserPreviewViewerHtml(input: {
   readonly title: string;
   readonly html: string;
@@ -939,19 +939,15 @@ export function buildArtifactBrowserPreviewViewerHtml(input: {
     ].join("");
   }
 
-  const escapedHtmlJson = escapeJsonForInlineScript(input.html);
-  const bootstrapSrcdoc = [
-    "<!doctype html>",
-    '<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head><body>',
-    `<script type="application/json" id="t3-artifact-html">${escapedHtmlJson}</script>`,
-    '<script>(function(){var d=document.getElementById("t3-artifact-html");if(!d)return;var html=JSON.parse(d.textContent||"\\"\\"");d.remove();var u=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));location.replace(u);})();</script>',
-    "</body></html>",
-  ].join("");
-  const escapedBootstrapSrcdoc = escapeHtmlAttribute(bootstrapSrcdoc);
+  const safeHtml = input.html.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    "\uFFFD",
+  );
+  const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(safeHtml)}`;
   return [
     ...head,
     "<body>",
-    `<iframe id="t3-artifact-frame" sandbox="${PLAIN_HTML_PREVIEW_IFRAME_SANDBOX}" referrerpolicy="no-referrer" title="${escapedTitle}" srcdoc="${escapedBootstrapSrcdoc}"></iframe>`,
+    `<iframe id="t3-artifact-frame" sandbox="${PLAIN_HTML_PREVIEW_IFRAME_SANDBOX}" referrerpolicy="no-referrer" title="${escapedTitle}" src="${dataUrl}"></iframe>`,
     "</body>",
     "</html>",
   ].join("");
