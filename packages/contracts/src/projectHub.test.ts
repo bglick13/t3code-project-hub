@@ -2,6 +2,8 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  classifyProjectHubRepoPath,
+  classifyProjectHubRepoPaths,
   computeDndPauseUntilIso,
   computeNextAttentionTransitionMs,
   DEFAULT_PROJECT_BOARD_LEASE_MS,
@@ -10,7 +12,9 @@ import {
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   evaluateAttentionSuppression,
+  isProtectedUpstreamPath,
   isRecurringProjectHubTimer,
+  isSensitiveForkReleasePath,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ProjectBoardTask,
@@ -944,5 +948,40 @@ describe("ProjectHubConfig wire compatibility", () => {
       dismissed: 10,
       suppressed: 3,
     });
+  });
+});
+
+describe("ProjectHub repo path classification (sensitive fork release gate)", () => {
+  it("classifies direct release pipeline inputs and review gate enforcers as sensitive_fork_release", () => {
+    const sensitiveInputs = [
+      "package.json",
+      "./PACKAGE.JSON",
+      "foo/../package.json",
+      "apps/server/scripts/cli.ts",
+      "./Apps\\Server\\Scripts\\CLI.ts",
+      "apps/server/src/projectHub/ProjectOutboxService.ts",
+      "apps/server/src/projectHub/sub/../ProjectOutboxService.ts",
+      "packages/contracts/src/clientRpcPermissions.ts",
+    ];
+    for (const candidate of sensitiveInputs) {
+      expect(classifyProjectHubRepoPath(candidate)).toBe("sensitive_fork_release");
+      expect(isSensitiveForkReleasePath(candidate)).toBe(true);
+      expect(isProtectedUpstreamPath(candidate)).toBe(false);
+    }
+
+    const classified = classifyProjectHubRepoPaths([
+      "package.json",
+      "apps/server/scripts/cli.ts",
+      "apps/server/src/projectHub/ProjectOutboxService.ts",
+      "packages/contracts/src/clientRpcPermissions.ts",
+      "apps/web/src/components/ChatView.tsx",
+    ]);
+    expect(classified.protectedUpstreamPaths).toEqual([]);
+    expect(classified.sensitiveForkReleasePaths).toEqual([
+      "package.json",
+      "apps/server/scripts/cli.ts",
+      "apps/server/src/projectHub/ProjectOutboxService.ts",
+      "packages/contracts/src/clientRpcPermissions.ts",
+    ]);
   });
 });

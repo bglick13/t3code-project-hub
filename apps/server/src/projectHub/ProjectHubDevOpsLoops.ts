@@ -201,6 +201,9 @@ export const DevOpsRemediationResult = Schema.Struct({
   diagnoseTaskId: Schema.String,
   fixTaskId: Schema.NullOr(Schema.String),
   diagnosticArtifactId: Schema.NullOr(Schema.String),
+  diagnosticArtifactVersion: Schema.optional(Schema.NullOr(Schema.Number)),
+  diagnosticArtifactSha256: Schema.optional(Schema.NullOr(Schema.String)),
+  reviewedDiagnosticReport: Schema.optional(Schema.NullOr(DevOpsDiagnosticReport)),
   candidateBranch: Schema.NullOr(Schema.String),
   candidateHeadSha: Schema.optional(Schema.NullOr(Schema.String)),
   candidatePrUrl: Schema.NullOr(Schema.String),
@@ -1743,6 +1746,7 @@ const continuationRetryUnseen = Effect.fn("ProjectHubDevOpsLoops.continuationRet
 
 const decodeDevOpsFailureTrigger = Schema.decodeUnknownOption(DevOpsFailureTrigger);
 const decodeDevOpsRemediationResult = Schema.decodeUnknownOption(DevOpsRemediationResult);
+const decodeOutboxAnswerActor = Schema.decodeUnknownOption(ProjectOutboxAnswerActor);
 
 const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatchStage")(function* (
   input: DevOpsStageDispatchInput,
@@ -2676,6 +2680,8 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
       });
       const reviewDedupeKey = `devops-loop:${loopKey}:urgent:maintainer-review:diagnose`;
       const reviewOutboxMessageId = `system:${DEVOPS_OUTBOX_PRODUCER}:${payload.projectId}:${reviewDedupeKey}`;
+      const diagnosticArtifactSha256 =
+        diagnosticArtifact === null ? null : yield* sha256(diagnosticArtifact.content);
       const result: DevOpsRemediationResult = {
         outcome: "maintainer_review_required",
         dedupeKey: payload.dedupeKey,
@@ -2684,6 +2690,9 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
         diagnoseTaskId: diagnoseOutcome.task.id,
         fixTaskId: null,
         diagnosticArtifactId,
+        diagnosticArtifactVersion: diagnosticArtifact?.version.version ?? null,
+        diagnosticArtifactSha256,
+        reviewedDiagnosticReport: report,
         candidateBranch: null,
         candidateHeadSha: null,
         candidatePrUrl: null,
@@ -3011,6 +3020,8 @@ const make = Effect.gen(function* () {
   const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const effectOutboxOpt = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
+  const candidateFixVerifierOpt = yield* Effect.serviceOption(CandidateFixVerifier);
+  const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const sha256 = yield* makeSha256Hasher;
   const nextUuid = yield* makeUuidGenerator;
 
@@ -3467,10 +3478,22 @@ const make = Effect.gen(function* () {
 
       const admission = yield* getMutex(projectAdmissionMutexes, input.projectId).withPermits(1)(
         Effect.gen(function* () {
+          type AdmissionExecutionRow = DevOpsExecutionRow & {
+            readonly continuation_id: string | null;
+            readonly continuation_json: string | null;
+          };
           const rows = yield* withHubSql(
-            db.sql<DevOpsExecutionRow>`
-              SELECT * FROM project_hub_devops_executions
-              WHERE project_id = ${input.projectId}
+            db.sql<AdmissionExecutionRow>`
+              SELECT
+                e.*,
+                c.entity_id AS continuation_id,
+                c.metadata_json AS continuation_json
+              FROM project_hub_devops_executions e
+              LEFT JOIN project_hub_workflow_idempotency c
+                ON c.project_id = e.project_id
+                AND c.operation = ${DEVOPS_STAGE2_CONTINUATION_OPERATION}
+                AND c.idempotency_key = e.loop_key
+              WHERE e.project_id = ${input.projectId}
             `,
           ).pipe(
             Effect.mapError(
@@ -3479,15 +3502,58 @@ const make = Effect.gen(function* () {
             ),
           );
 
-          let existing: { readonly stillActive: boolean } | null = null;
+          let existing: {
+            readonly stillActive: boolean;
+            readonly activeExecutionId: string | null;
+            readonly continuation: DevOpsStage2ContinuationPayload | null;
+          } | null = null;
           let activeLoops = 0;
 
           for (const row of rows) {
-            if (row.loop_key === loopKey) existing = { stillActive: row.status === "active" };
+            const parsedCont =
+              row.continuation_json === null
+                ? null
+                : parseJsonObjectCandidate(row.continuation_json);
+            const decodedCont =
+              parsedCont === null
+                ? Option.none()
+                : decodeDevOpsStage2ContinuationPayload(parsedCont);
+            const activeContinuation = Option.isSome(decodedCont) ? decodedCont.value : null;
+
+            if (row.loop_key === loopKey) {
+              existing = {
+                stillActive: row.status === "active",
+                activeExecutionId: row.continuation_id ?? row.execution_id,
+                continuation: activeContinuation,
+              };
+            }
             if (row.status !== "active") continue;
 
             // Reconcile rows that reached workflow completion before updating our durable table.
-            if (row.execution_id !== null) {
+            // When a Stage 2 continuation exists, poll the continuation workflow — never the completed Stage 1 workflow.
+            if (row.continuation_id !== null) {
+              const polledCont = yield* withWorkflowEngine(
+                engine,
+                DevOpsStage2ContinuationWorkflow.poll(row.continuation_id),
+              ).pipe(Effect.orElseSucceed(() => Option.none()));
+              if (Option.isSome(polledCont) && polledCont.value._tag === "Complete") {
+                const terminalStatus =
+                  polledCont.value.exit._tag === "Success" ? "completed" : "failed";
+                yield* markExecutionTerminal(
+                  db,
+                  input.projectId,
+                  row.loop_key,
+                  terminalStatus,
+                  polledCont.value.exit._tag === "Success"
+                    ? polledCont.value.exit.value
+                    : undefined,
+                ).pipe(Effect.ignore);
+                if (row.loop_key === loopKey) {
+                  existing = { stillActive: false, activeExecutionId: null, continuation: null };
+                }
+                continue;
+              }
+            } else if (row.execution_id !== null) {
               const polled = yield* withWorkflowEngine(
                 engine,
                 DevOpsFailureRemediationWorkflow.poll(row.execution_id),
@@ -3501,7 +3567,9 @@ const make = Effect.gen(function* () {
                   row.loop_key,
                   terminalStatus,
                 ).pipe(Effect.ignore);
-                if (row.loop_key === loopKey) existing = { stillActive: false };
+                if (row.loop_key === loopKey) {
+                  existing = { stillActive: false, activeExecutionId: null, continuation: null };
+                }
                 continue;
               }
             }
@@ -3514,6 +3582,8 @@ const make = Effect.gen(function* () {
               reason: "deduplicated" as const,
               activeLoops,
               resume: existing.stillActive,
+              activeExecutionId: existing.activeExecutionId,
+              continuation: existing.continuation,
             };
           }
           if (activeLoops >= policy.maxConcurrentLoops) {
@@ -3522,6 +3592,8 @@ const make = Effect.gen(function* () {
               reason: "concurrency_limit_reached" as const,
               activeLoops,
               resume: false,
+              activeExecutionId: null,
+              continuation: null,
             };
           }
 
@@ -3579,23 +3651,29 @@ const make = Effect.gen(function* () {
       if (!admission.admitted) {
         // A reservation without a running workflow (crash after insert) is resumed, not skipped:
         // starting the same execution id is idempotent for one that is already running.
-        if (admission.resume && !(yield* startExecution(trigger))) {
-          return {
-            accepted: false,
-            reason: "workflow_engine_unavailable",
-            dedupeKey: trigger.dedupeKey,
-            loopKey,
-            executionId: null,
-            activeLoops: admission.activeLoops,
-            maxConcurrentLoops: policy.maxConcurrentLoops,
-          } satisfies TriggerDevOpsRemediationResult;
+        if (admission.resume) {
+          const resumed =
+            admission.continuation !== null
+              ? yield* startStage2Continuation(admission.continuation)
+              : yield* startExecution(trigger);
+          if (!resumed) {
+            return {
+              accepted: false,
+              reason: "workflow_engine_unavailable",
+              dedupeKey: trigger.dedupeKey,
+              loopKey,
+              executionId: null,
+              activeLoops: admission.activeLoops,
+              maxConcurrentLoops: policy.maxConcurrentLoops,
+            } satisfies TriggerDevOpsRemediationResult;
+          }
         }
         return {
           accepted: false,
           reason: admission.reason,
           dedupeKey: trigger.dedupeKey,
           loopKey,
-          executionId: admission.resume ? executionId : null,
+          executionId: admission.resume ? (admission.activeExecutionId ?? executionId) : null,
           activeLoops: admission.activeLoops,
           maxConcurrentLoops: policy.maxConcurrentLoops,
         } satisfies TriggerDevOpsRemediationResult;
@@ -3793,9 +3871,134 @@ const make = Effect.gen(function* () {
     return page?.messages[0] ?? null;
   });
 
+  const readExecutionRowByLoopKey = Effect.fn("ProjectHubDevOpsLoops.readExecutionRowByLoopKey")(
+    function* (projectId: ProjectId, loopKey: string) {
+      const rows = yield* withHubSql(
+        db.sql<{
+          readonly status: string;
+          readonly result_json: string | null;
+        }>`
+          SELECT status, result_json FROM project_hub_devops_executions
+          WHERE project_id = ${projectId} AND loop_key = ${loopKey}
+          LIMIT 1
+        `,
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "devopsLoops.readExecutionRowByLoopKey",
+              cause,
+            }),
+        ),
+      );
+      const row = rows[0];
+      if (row === undefined) return null;
+      if (row.result_json === null) {
+        return { status: row.status, rawResultJson: null, result: null };
+      }
+      const parsed = parseJsonObjectCandidate(row.result_json);
+      const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
+      return {
+        status: row.status,
+        rawResultJson: row.result_json,
+        result: Option.isSome(decoded) ? decoded.value : null,
+      };
+    },
+  );
+
+  const loadPinnedDiagnosticReportForStage2 = Effect.fn(
+    "ProjectHubDevOpsLoops.loadPinnedDiagnosticReportForStage2",
+  )(function* (
+    projectId: ProjectId,
+    result: DevOpsRemediationResult,
+    diagnoseTaskSummary: string | null,
+  ) {
+    const reviewedReport = result.reviewedDiagnosticReport ?? null;
+    if (reviewedReport !== null) {
+      const reclassifiedReviewed = classifyProjectHubRepoPaths(reviewedReport.affectedFiles);
+      if (
+        reviewedReport.classification !== "code_fixable" ||
+        reviewedReport.protectedPathsTouched.length > 0 ||
+        reclassifiedReviewed.protectedUpstreamPaths.length > 0
+      ) {
+        return null;
+      }
+      if (result.diagnosticArtifactId !== null) {
+        const pinnedVersion = result.diagnosticArtifactVersion;
+        if (pinnedVersion === undefined || pinnedVersion === null) {
+          return null;
+        }
+        const pinnedArtifact = yield* withHubSql(
+          artifacts.read(projectId, result.diagnosticArtifactId, pinnedVersion).pipe(
+            Effect.catchTags({
+              ProjectHubNotFoundError: () => Effect.succeed(null),
+              ProjectHubValidationError: () => Effect.succeed(null),
+            }),
+          ),
+        );
+        if (pinnedArtifact === null) {
+          return null;
+        }
+        if (result.diagnosticArtifactSha256 != null) {
+          const actualSha = yield* sha256(pinnedArtifact.content);
+          if (actualSha !== result.diagnosticArtifactSha256) {
+            return null;
+          }
+        }
+        const pinnedParsed = parseDiagnosticReport(pinnedArtifact.content, diagnoseTaskSummary);
+        if (
+          pinnedParsed.classification !== "code_fixable" ||
+          pinnedParsed.protectedPathsTouched.length > 0
+        ) {
+          return null;
+        }
+        return {
+          diagnosticArtifactId: pinnedArtifact.artifact.id,
+          report: reviewedReport,
+        };
+      }
+      return {
+        diagnosticArtifactId: null,
+        report: reviewedReport,
+      };
+    }
+
+    // Legacy Stage 1 review rows without a persisted reviewed snapshot: still pin by version if
+    // recorded and fail closed if the diagnosis now touches protected or unreviewed sensitive paths.
+    const expectedDiagnosticSlug = `devops-diagnose-${result.loopKey}`;
+    const pinnedVersion = result.diagnosticArtifactVersion ?? undefined;
+    const diagnosticArtifact = yield* withHubSql(
+      artifacts
+        .read(projectId, result.diagnosticArtifactId ?? expectedDiagnosticSlug, pinnedVersion)
+        .pipe(
+          Effect.catchTags({
+            ProjectHubNotFoundError: () => Effect.succeed(null),
+            ProjectHubValidationError: () => Effect.succeed(null),
+          }),
+        ),
+    );
+    const report = parseDiagnosticReport(diagnosticArtifact?.content ?? null, diagnoseTaskSummary);
+    if (report.classification !== "code_fixable" || report.protectedPathsTouched.length > 0) {
+      return null;
+    }
+    const reviewedSensitive = new Set(result.sensitiveForkReleasePaths ?? []);
+    const reportSensitive = report.sensitiveForkReleasePathsTouched ?? [];
+    if (reportSensitive.some((entry) => !reviewedSensitive.has(entry))) {
+      return null;
+    }
+    return {
+      diagnosticArtifactId: diagnosticArtifact?.artifact.id ?? result.diagnosticArtifactId,
+      report,
+    };
+  });
+
   const launchStage2ContinuationUnlocked = Effect.fn(
     "ProjectHubDevOpsLoops.launchStage2Continuation",
-  )(function* (projectId: ProjectId, result: DevOpsRemediationResult) {
+  )(function* (
+    projectId: ProjectId,
+    result: DevOpsRemediationResult,
+    expectedRawResultJson: string,
+  ) {
     if (Option.isNone(workflowEngineOpt)) return result;
 
     const existingRows = yield* withHubSql(
@@ -3821,6 +4024,14 @@ const make = Effect.gen(function* () {
     );
     const existing = existingRows[0];
     if (existing !== undefined) {
+      const freshRow = yield* readExecutionRowByLoopKey(projectId, result.loopKey);
+      if (
+        freshRow?.result !== null &&
+        freshRow?.result !== undefined &&
+        freshRow.rawResultJson !== expectedRawResultJson
+      ) {
+        return freshRow.result;
+      }
       const parsedCont = parseJsonObjectCandidate(existing.metadata_json);
       const decodedCont =
         parsedCont === null ? Option.none() : decodeDevOpsStage2ContinuationPayload(parsedCont);
@@ -3868,16 +4079,14 @@ const make = Effect.gen(function* () {
       return result;
     }
 
-    const expectedDiagnosticSlug = `devops-diagnose-${result.loopKey}`;
-    const diagnosticArtifact = yield* withHubSql(
-      artifacts
-        .read(projectId, result.diagnosticArtifactId ?? expectedDiagnosticSlug)
-        .pipe(Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed(null) })),
-    );
-    const report = parseDiagnosticReport(
-      diagnosticArtifact?.content ?? null,
+    const pinnedDiagnosis = yield* loadPinnedDiagnosticReportForStage2(
+      projectId,
+      result,
       diagnoseTask.resultSummary,
     );
+    if (pinnedDiagnosis === null) {
+      return result;
+    }
 
     const continuationPayload: DevOpsStage2ContinuationPayload = {
       projectId,
@@ -3885,8 +4094,8 @@ const make = Effect.gen(function* () {
       trigger: decodedTrigger.value,
       diagnoseTaskId: diagnoseTask.id,
       diagnoseTaskSeq: diagnoseTask.seq,
-      diagnosticArtifactId: diagnosticArtifact?.artifact.id ?? result.diagnosticArtifactId,
-      report,
+      diagnosticArtifactId: pinnedDiagnosis.diagnosticArtifactId,
+      report: pinnedDiagnosis.report,
     };
     const continuationExecutionId =
       yield* DevOpsStage2ContinuationWorkflow.executionId(continuationPayload);
@@ -3895,31 +4104,40 @@ const make = Effect.gen(function* () {
       ...result,
       continuationExecutionId,
     };
+    const encodedUpdatedResult = encodeJson(updatedResult);
 
-    yield* withHubSql(
+    // CAS update on result_json + update execution_id to the active Stage 2 workflow ID so
+    // admission polling and active-work recovery track Stage 2 and stale writes never clobber it.
+    const casApplied = yield* withHubSql(
       db.sql.withTransaction(
-        db.sql`
-          INSERT OR IGNORE INTO project_hub_workflow_idempotency (
-            project_id, operation, idempotency_key, entity_id, metadata_json, created_at
-          ) VALUES (
-            ${projectId},
-            ${DEVOPS_STAGE2_CONTINUATION_OPERATION},
-            ${result.loopKey},
-            ${continuationExecutionId},
-            ${encodeJson(continuationPayload)},
-            ${now}
-          )
+        db.sql<{ readonly result_json: string }>`
+          UPDATE project_hub_devops_executions
+          SET
+            execution_id = ${continuationExecutionId},
+            status = 'active',
+            result_json = ${encodedUpdatedResult},
+            updated_at = ${now},
+            completed_at = NULL
+          WHERE project_id = ${projectId}
+            AND loop_key = ${result.loopKey}
+            AND result_json = ${expectedRawResultJson}
+          RETURNING result_json
         `.pipe(
-          Effect.andThen(
-            db.sql`
-              UPDATE project_hub_devops_executions
-              SET
-                status = 'active',
-                result_json = ${encodeJson(updatedResult)},
-                updated_at = ${now},
-                completed_at = NULL
-              WHERE project_id = ${projectId} AND loop_key = ${result.loopKey}
-            `,
+          Effect.flatMap((updatedRows) =>
+            updatedRows.length === 0
+              ? Effect.succeed(false)
+              : db.sql`
+                  INSERT OR IGNORE INTO project_hub_workflow_idempotency (
+                    project_id, operation, idempotency_key, entity_id, metadata_json, created_at
+                  ) VALUES (
+                    ${projectId},
+                    ${DEVOPS_STAGE2_CONTINUATION_OPERATION},
+                    ${result.loopKey},
+                    ${continuationExecutionId},
+                    ${encodeJson(continuationPayload)},
+                    ${now}
+                  )
+                `.pipe(Effect.as(true)),
           ),
         ),
       ),
@@ -3933,6 +4151,11 @@ const make = Effect.gen(function* () {
       ),
     );
 
+    if (!casApplied) {
+      const freshRow = yield* readExecutionRowByLoopKey(projectId, result.loopKey);
+      return freshRow?.result ?? result;
+    }
+
     yield* startStage2Continuation(continuationPayload);
     return updatedResult;
   });
@@ -3942,6 +4165,7 @@ const make = Effect.gen(function* () {
   )(function* (input: {
     readonly projectId: ProjectId;
     readonly result: DevOpsRemediationResult;
+    readonly expectedRawResultJson: string;
     readonly decision: DevOpsMaintainerReviewDecision;
     readonly decidedAt: string;
     readonly actor: ProjectOutboxAnswerActor;
@@ -3969,6 +4193,7 @@ const make = Effect.gen(function* () {
           ? `Maintainer approved sensitive fork-owned release/deploy/signing/brand path(s): ${sensitiveForkReleasePaths.join(", ")}.`
           : `Maintainer rejected sensitive fork-owned release/deploy/signing/brand path(s): ${sensitiveForkReleasePaths.join(", ")}.`,
     };
+    const encodedUpdatedResult = encodeJson(updatedResult);
 
     const reviewRecord = {
       loopKey: input.result.loopKey,
@@ -3984,28 +4209,33 @@ const make = Effect.gen(function* () {
       answerRevision: input.answerRevision ?? null,
     };
 
-    yield* withHubSql(
+    const casApplied = yield* withHubSql(
       db.sql.withTransaction(
-        db.sql`
-          INSERT OR REPLACE INTO project_hub_workflow_idempotency (
-            project_id, operation, idempotency_key, entity_id, metadata_json, created_at
-          ) VALUES (
-            ${input.projectId},
-            ${DEVOPS_MAINTAINER_REVIEW_OPERATION},
-            ${input.result.loopKey},
-            ${input.result.outboxMessageId ?? input.result.loopKey},
-            ${encodeJson(reviewRecord)},
-            ${input.decidedAt}
-          )
+        db.sql<{ readonly result_json: string }>`
+          UPDATE project_hub_devops_executions
+          SET
+            result_json = ${encodedUpdatedResult},
+            updated_at = ${input.decidedAt}
+          WHERE project_id = ${input.projectId}
+            AND loop_key = ${input.result.loopKey}
+            AND result_json = ${input.expectedRawResultJson}
+          RETURNING result_json
         `.pipe(
-          Effect.andThen(
-            db.sql`
-              UPDATE project_hub_devops_executions
-              SET
-                result_json = ${encodeJson(updatedResult)},
-                updated_at = ${input.decidedAt}
-              WHERE project_id = ${input.projectId} AND loop_key = ${input.result.loopKey}
-            `,
+          Effect.flatMap((updatedRows) =>
+            updatedRows.length === 0
+              ? Effect.succeed(false)
+              : db.sql`
+                  INSERT OR REPLACE INTO project_hub_workflow_idempotency (
+                    project_id, operation, idempotency_key, entity_id, metadata_json, created_at
+                  ) VALUES (
+                    ${input.projectId},
+                    ${DEVOPS_MAINTAINER_REVIEW_OPERATION},
+                    ${input.result.loopKey},
+                    ${input.result.outboxMessageId ?? input.result.loopKey},
+                    ${encodeJson(reviewRecord)},
+                    ${input.decidedAt}
+                  )
+                `.pipe(Effect.as(true)),
           ),
         ),
       ),
@@ -4018,6 +4248,11 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+
+    if (!casApplied) {
+      const freshRow = yield* readExecutionRowByLoopKey(input.projectId, input.result.loopKey);
+      return freshRow?.result ?? input.result;
+    }
 
     const episodeSig = (yield* sha256(
       `${input.result.loopKey}:${input.decision}:${input.decidedAt}:${input.answerRevision ?? 0}:${input.actor.sessionId}`,
@@ -4044,7 +4279,11 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore);
 
     if (stage === "diagnose" && input.decision === "approved") {
-      return yield* launchStage2ContinuationUnlocked(input.projectId, updatedResult);
+      return yield* launchStage2ContinuationUnlocked(
+        input.projectId,
+        updatedResult,
+        encodedUpdatedResult,
+      );
     }
 
     return updatedResult;
@@ -4052,7 +4291,11 @@ const make = Effect.gen(function* () {
 
   const syncMaintainerReviewFromOutboxUnlocked = Effect.fn(
     "ProjectHubDevOpsLoops.syncMaintainerReviewFromOutbox",
-  )(function* (projectId: ProjectId, result: DevOpsRemediationResult) {
+  )(function* (
+    projectId: ProjectId,
+    result: DevOpsRemediationResult,
+    expectedRawResultJson: string,
+  ) {
     if (!isMaintainerReviewResult(result) || result.outboxMessageId === null) {
       return result;
     }
@@ -4079,13 +4322,14 @@ const make = Effect.gen(function* () {
         outboxDecision === "approved" &&
         (result.continuationExecutionId === null || result.continuationExecutionId === undefined)
       ) {
-        return yield* launchStage2ContinuationUnlocked(projectId, result);
+        return yield* launchStage2ContinuationUnlocked(projectId, result, expectedRawResultJson);
       }
       return result;
     }
     return yield* persistMaintainerReviewDecisionUnlocked({
       projectId,
       result,
+      expectedRawResultJson,
       decision: outboxDecision,
       decidedAt: answer.answeredAt,
       actor: answer.answeredBy,
@@ -4094,15 +4338,41 @@ const make = Effect.gen(function* () {
     });
   });
 
+  // Always re-read inside the review mutex so a pre-mutex Stage 1 snapshot can never overwrite Stage 2.
+  const syncMaintainerReviewFromOutboxByLoopKeyUnlocked = Effect.fn(
+    "ProjectHubDevOpsLoops.syncMaintainerReviewFromOutboxByLoopKey",
+  )(function* (projectId: ProjectId, loopKey: string) {
+    const fresh = yield* readExecutionRowByLoopKey(projectId, loopKey);
+    if (fresh === null) return null;
+    if (fresh.result === null || fresh.rawResultJson === null) {
+      return { status: fresh.status, result: fresh.result };
+    }
+    if (!isMaintainerReviewResult(fresh.result)) {
+      return { status: fresh.status, result: fresh.result };
+    }
+    const synced = yield* syncMaintainerReviewFromOutboxUnlocked(
+      projectId,
+      fresh.result,
+      fresh.rawResultJson,
+    );
+    const refreshedStatus =
+      synced.continuationExecutionId !== null &&
+      synced.continuationExecutionId !== undefined &&
+      synced.maintainerReviewStage === "diagnose" &&
+      synced.outcome === "maintainer_review_approved"
+        ? "active"
+        : fresh.status;
+    return { status: refreshedStatus, result: synced };
+  });
+
   const reconcileMaintainerReviews = Effect.fn("ProjectHubDevOpsLoops.reconcileMaintainerReviews")(
     function* (projectId: ProjectId | undefined) {
       const rows = yield* withHubSql(
         db.sql<{
           readonly project_id: string;
           readonly loop_key: string;
-          readonly result_json: string | null;
         }>`
-          SELECT e.project_id, e.loop_key, e.result_json
+          SELECT e.project_id, e.loop_key
           FROM project_hub_devops_executions e
           WHERE e.result_json IS NOT NULL
             AND json_extract(e.result_json, '$.outcome') IN (
@@ -4118,13 +4388,9 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.orElseSucceed(() => []));
 
       for (const row of rows) {
-        if (row.result_json === null) continue;
-        const parsed = parseJsonObjectCandidate(row.result_json);
-        const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
-        if (Option.isNone(decoded) || !isMaintainerReviewResult(decoded.value)) continue;
         const pid = ProjectId.make(row.project_id);
         yield* getMutex(projectReviewMutexes, pid)
-          .withPermits(1)(syncMaintainerReviewFromOutboxUnlocked(pid, decoded.value))
+          .withPermits(1)(syncMaintainerReviewFromOutboxByLoopKeyUnlocked(pid, row.loop_key))
           .pipe(Effect.ignore);
       }
     },
@@ -4161,6 +4427,7 @@ const make = Effect.gen(function* () {
           const synced = yield* syncMaintainerReviewFromOutboxUnlocked(
             input.projectId,
             decoded.value,
+            rawJson,
           );
           return toMaintainerReviewStatus(input.projectId, synced);
         }),
@@ -4213,12 +4480,21 @@ const make = Effect.gen(function* () {
     const tracked = yield* withHubSql(
       db.sql<{
         readonly project_id: string;
+        readonly loop_key: string;
         readonly status: string;
         readonly result_json: string | null;
       }>`
-        SELECT project_id, status, result_json FROM project_hub_devops_executions
-        WHERE execution_id = ${executionId}
-          OR json_extract(result_json, '$.continuationExecutionId') = ${executionId}
+        SELECT e.project_id, e.loop_key, e.status, e.result_json
+        FROM project_hub_devops_executions e
+        WHERE e.execution_id = ${executionId}
+          OR json_extract(e.result_json, '$.continuationExecutionId') = ${executionId}
+          OR EXISTS (
+            SELECT 1 FROM project_hub_workflow_idempotency i
+            WHERE i.project_id = e.project_id
+              AND i.operation IN (${DEVOPS_TRIGGER_OPERATION}, ${DEVOPS_STAGE2_CONTINUATION_OPERATION})
+              AND i.idempotency_key = e.loop_key
+              AND i.entity_id = ${executionId}
+          )
         LIMIT 1
       `,
     ).pipe(
@@ -4226,6 +4502,7 @@ const make = Effect.gen(function* () {
         () =>
           [] as ReadonlyArray<{
             readonly project_id: string;
+            readonly loop_key: string;
             readonly status: string;
             readonly result_json: string | null;
           }>,
@@ -4233,28 +4510,327 @@ const make = Effect.gen(function* () {
     );
     const row = tracked[0];
     if (row === undefined) return null;
+    const pid = ProjectId.make(row.project_id);
     if (row.result_json === null) {
-      return { projectId: ProjectId.make(row.project_id), status: row.status, result: null };
+      return { projectId: pid, status: row.status, result: null };
     }
     const parsed = parseJsonObjectCandidate(row.result_json);
     const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
     if (Option.isNone(decoded)) {
-      return { projectId: ProjectId.make(row.project_id), status: row.status, result: null };
+      return { projectId: pid, status: row.status, result: null };
     }
-    const pid = ProjectId.make(row.project_id);
-    const synced = isMaintainerReviewResult(decoded.value)
-      ? yield* getMutex(projectReviewMutexes, pid)
-          .withPermits(1)(syncMaintainerReviewFromOutboxUnlocked(pid, decoded.value))
-          .pipe(Effect.orElseSucceed(() => decoded.value))
-      : decoded.value;
-    const refreshedStatus =
-      synced.continuationExecutionId !== null &&
-      synced.continuationExecutionId !== undefined &&
-      synced.maintainerReviewStage === "diagnose" &&
-      synced.outcome === "maintainer_review_approved"
-        ? "active"
-        : row.status;
-    return { projectId: pid, status: refreshedStatus, result: synced };
+    if (!isMaintainerReviewResult(decoded.value)) {
+      return { projectId: pid, status: row.status, result: decoded.value };
+    }
+    // Re-read inside the mutex so a stale pre-mutex Stage 1 snapshot never overwrites a Stage 2 result.
+    const syncedRow = yield* getMutex(projectReviewMutexes, pid)
+      .withPermits(1)(syncMaintainerReviewFromOutboxByLoopKeyUnlocked(pid, row.loop_key))
+      .pipe(
+        Effect.orElseSucceed(() => ({
+          status: row.status,
+          result: decoded.value,
+        })),
+      );
+    if (syncedRow === null) {
+      return { projectId: pid, status: row.status, result: decoded.value };
+    }
+    return { projectId: pid, status: syncedRow.status, result: syncedRow.result };
+  });
+
+  const hasVerifiedMaintainerApprovalRecord = Effect.fn(
+    "ProjectHubDevOpsLoops.hasVerifiedMaintainerApprovalRecord",
+  )(function* (
+    projectId: ProjectId,
+    loopKey: string,
+    candidateHeadSha: string | null,
+    sensitivePaths: ReadonlyArray<string>,
+  ) {
+    const rows = yield* withHubSql(
+      db.sql<{ readonly metadata_json: string }>`
+        SELECT metadata_json FROM project_hub_workflow_idempotency
+        WHERE project_id = ${projectId}
+          AND operation = ${DEVOPS_MAINTAINER_REVIEW_OPERATION}
+          AND idempotency_key = ${loopKey}
+        LIMIT 1
+      `,
+    ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly metadata_json: string }>));
+    const parsed = rows[0] === undefined ? null : parseJsonObjectCandidate(rows[0].metadata_json);
+    if (parsed === null || parsed.decision !== "approved") return false;
+    const actorParsed = decodeOutboxAnswerActor(parsed.actor);
+    if (Option.isNone(actorParsed) || !isAuthorizedProjectHubMaintainerActor(actorParsed.value)) {
+      return false;
+    }
+    const approvedSha =
+      typeof parsed.candidateHeadSha === "string" ? parsed.candidateHeadSha.trim() : null;
+    if (
+      candidateHeadSha !== null &&
+      candidateHeadSha.trim().length > 0 &&
+      approvedSha !== null &&
+      approvedSha.toLowerCase() !== candidateHeadSha.trim().toLowerCase()
+    ) {
+      return false;
+    }
+    const rawApprovedPaths = Array.isArray(parsed.sensitiveForkReleasePaths)
+      ? parsed.sensitiveForkReleasePaths.filter(
+          (entry): entry is string => typeof entry === "string",
+        )
+      : [];
+    const approvedSet = new Set(rawApprovedPaths.map((entry) => normalizeRepoRelPath(entry)));
+    return sensitivePaths.every((entry) => approvedSet.has(normalizeRepoRelPath(entry)));
+  });
+
+  const collectLegacyResultTouchedPaths = Effect.fn(
+    "ProjectHubDevOpsLoops.collectLegacyResultTouchedPaths",
+  )(function* (projectId: ProjectId, result: DevOpsRemediationResult) {
+    const collected: Array<string> = [...(result.sensitiveForkReleasePaths ?? [])];
+
+    const expectedDiagnosticSlug = `devops-diagnose-${result.loopKey}`;
+    const diagnosticArtifact = yield* withHubSql(
+      artifacts.read(projectId, result.diagnosticArtifactId ?? expectedDiagnosticSlug).pipe(
+        Effect.catchTags({
+          ProjectHubNotFoundError: () => Effect.succeed(null),
+          ProjectHubValidationError: () => Effect.succeed(null),
+        }),
+      ),
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (diagnosticArtifact !== null) {
+      const diagReport = parseDiagnosticReport(diagnosticArtifact.content, null);
+      collected.push(
+        ...diagReport.affectedFiles,
+        ...diagReport.protectedPathsTouched,
+        ...(diagReport.sensitiveForkReleasePathsTouched ?? []),
+      );
+    }
+
+    let gitCollectedCount = 0;
+    const candidateRefInput =
+      result.candidateHeadSha && isFullCommitSha(result.candidateHeadSha.trim())
+        ? result.candidateHeadSha.trim()
+        : result.candidateBranch?.trim() || null;
+
+    if (
+      candidateRefInput !== null &&
+      Option.isSome(spawnerOpt) &&
+      Option.isSome(projectServiceOpt)
+    ) {
+      const repoRoot = yield* resolveWorkspaceRoot(projectServiceOpt, projectId);
+      if (repoRoot !== null) {
+        const runGit = (args: ReadonlyArray<string>) =>
+          UpstreamSyncDryRun.runHardenedGit({
+            cwd: repoRoot,
+            args,
+            timeoutMs: CANDIDATE_VERIFY_GIT_TIMEOUT_MS,
+          }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerOpt.value));
+
+        let headRes = yield* runGit([
+          "rev-parse",
+          "--verify",
+          isFullCommitSha(candidateRefInput)
+            ? `${candidateRefInput}^{commit}`
+            : `refs/heads/${candidateRefInput}^{commit}`,
+        ]);
+        if (headRes.exitCode !== 0 && !isFullCommitSha(candidateRefInput)) {
+          headRes = yield* runGit(["rev-parse", "--verify", `${candidateRefInput}^{commit}`]);
+        }
+        const headSha = !headRes.timedOut && headRes.exitCode === 0 ? headRes.stdout.trim() : null;
+        if (headSha !== null && isFullCommitSha(headSha)) {
+          const triggerRows = yield* withHubSql(
+            db.sql<{ readonly metadata_json: string }>`
+              SELECT metadata_json FROM project_hub_workflow_idempotency
+              WHERE project_id = ${projectId}
+                AND operation = ${DEVOPS_TRIGGER_OPERATION}
+                AND idempotency_key = ${result.loopKey}
+              LIMIT 1
+            `,
+          ).pipe(
+            Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly metadata_json: string }>),
+          );
+          const triggerParsed =
+            triggerRows[0] === undefined
+              ? null
+              : parseJsonObjectCandidate(triggerRows[0].metadata_json);
+          const decodedTrigger =
+            triggerParsed === null ? Option.none() : decodeDevOpsFailureTrigger(triggerParsed);
+          const triggerCommitSha = Option.isSome(decodedTrigger)
+            ? decodedTrigger.value.commitSha?.trim() || null
+            : null;
+
+          let baseSha: string | null = null;
+          if (triggerCommitSha !== null && isFullCommitSha(triggerCommitSha)) {
+            const checkTriggerBase = yield* runGit([
+              "rev-parse",
+              "--verify",
+              `${triggerCommitSha}^{commit}`,
+            ]);
+            if (!checkTriggerBase.timedOut && checkTriggerBase.exitCode === 0) {
+              baseSha = checkTriggerBase.stdout.trim();
+            }
+          }
+          if (baseSha === null) {
+            const headBaseRes = yield* runGit(["rev-parse", "--verify", "HEAD^{commit}"]);
+            if (
+              !headBaseRes.timedOut &&
+              headBaseRes.exitCode === 0 &&
+              headBaseRes.stdout.trim() !== headSha
+            ) {
+              baseSha = headBaseRes.stdout.trim();
+            }
+          }
+
+          let diffPaths: Array<string> = [];
+          if (baseSha !== null && baseSha !== headSha) {
+            let diffRes = yield* runGit([
+              "diff",
+              "--no-renames",
+              "--no-ext-diff",
+              "--name-only",
+              "-z",
+              `${baseSha}...${headSha}`,
+            ]);
+            if (diffRes.exitCode !== 0 && !diffRes.timedOut) {
+              diffRes = yield* runGit([
+                "diff",
+                "--no-renames",
+                "--no-ext-diff",
+                "--name-only",
+                "-z",
+                `${baseSha}..${headSha}`,
+              ]);
+            }
+            if (!diffRes.timedOut && diffRes.exitCode === 0) {
+              diffPaths = UpstreamSyncDryRun.splitNulDelimitedPaths(diffRes.stdout, false)
+                .map((entry) => normalizeRepoRelPath(entry))
+                .filter((entry) => entry.length > 0);
+            }
+          }
+          if (diffPaths.length === 0) {
+            const treeRes = yield* runGit([
+              "diff-tree",
+              "--no-commit-id",
+              "--name-only",
+              "-r",
+              "-z",
+              "--no-renames",
+              "--root",
+              headSha,
+            ]);
+            if (!treeRes.timedOut && treeRes.exitCode === 0) {
+              diffPaths = UpstreamSyncDryRun.splitNulDelimitedPaths(treeRes.stdout, false)
+                .map((entry) => normalizeRepoRelPath(entry))
+                .filter((entry) => entry.length > 0);
+            }
+          }
+          gitCollectedCount = diffPaths.length;
+          collected.push(...diffPaths);
+        }
+      }
+    }
+
+    if (
+      gitCollectedCount === 0 &&
+      result.requiresMaintainerReview === undefined &&
+      result.fixTaskId !== null &&
+      Option.isSome(candidateFixVerifierOpt)
+    ) {
+      const fixTask = yield* withHubSql(board.getTask(projectId, result.fixTaskId)).pipe(
+        Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed(null) }),
+        Effect.orElseSucceed(() => null),
+      );
+      if (fixTask !== null) {
+        const repoRoot = yield* resolveWorkspaceRoot(projectServiceOpt, projectId);
+        const baseCommitSha = yield* candidateFixVerifierOpt.value
+          .resolveTrustedBase({ repoRoot })
+          .pipe(Effect.orElseSucceed(() => null));
+        const verification = yield* candidateFixVerifierOpt.value
+          .verifyCandidateFix({
+            projectId,
+            repoRoot,
+            baseCommitSha,
+            fixTask,
+            verificationArtifacts: [],
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (verification !== null) {
+          collected.push(
+            ...verification.changedFiles,
+            ...verification.protectedPathsModified,
+            ...(verification.sensitiveForkReleasePathsModified ?? []),
+          );
+        }
+      }
+    }
+
+    return collected;
+  });
+
+  // Never let a completed pre-gate workflow report a passing `approval_requested_urgent` result
+  // when its touched paths include protected upstream paths or unapproved sensitive release paths.
+  const reclassifyLegacyPassingResult = Effect.fn(
+    "ProjectHubDevOpsLoops.reclassifyLegacyPassingResult",
+  )(function* (projectId: ProjectId | null, result: DevOpsRemediationResult) {
+    if (result.outcome !== "approval_requested_urgent") {
+      return result;
+    }
+
+    let resolvedProjectId = projectId;
+    if (resolvedProjectId === null) {
+      const rows = yield* withHubSql(
+        db.sql<{ readonly project_id: string }>`
+          SELECT project_id FROM project_hub_devops_executions
+          WHERE loop_key = ${result.loopKey}
+          LIMIT 1
+        `,
+      ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly project_id: string }>));
+      if (rows[0] !== undefined) {
+        resolvedProjectId = ProjectId.make(rows[0].project_id);
+      }
+    }
+
+    const touchedPaths =
+      resolvedProjectId !== null
+        ? yield* collectLegacyResultTouchedPaths(resolvedProjectId, result)
+        : [...(result.sensitiveForkReleasePaths ?? [])];
+    const classified = classifyProjectHubRepoPaths(touchedPaths);
+
+    if (classified.protectedUpstreamPaths.length > 0) {
+      return {
+        ...result,
+        outcome: "verification_failed_manual_review" as const,
+        requiresMaintainerReview: false,
+        ...(classified.sensitiveForkReleasePaths.length > 0
+          ? { sensitiveForkReleasePaths: [...classified.sensitiveForkReleasePaths] }
+          : {}),
+        reason: `Reclassified legacy pre-gate result: touches protected upstream path(s): ${classified.protectedUpstreamPaths.join(", ")}.`,
+      } satisfies DevOpsRemediationResult;
+    }
+
+    if (classified.sensitiveForkReleasePaths.length > 0) {
+      const approved =
+        resolvedProjectId !== null &&
+        (yield* hasVerifiedMaintainerApprovalRecord(
+          resolvedProjectId,
+          result.loopKey,
+          result.candidateHeadSha ?? null,
+          classified.sensitiveForkReleasePaths,
+        ));
+      if (!approved) {
+        return {
+          ...result,
+          outcome: "maintainer_review_required" as const,
+          requiresMaintainerReview: true,
+          sensitiveForkReleasePaths: [...classified.sensitiveForkReleasePaths],
+          maintainerReviewStage:
+            result.fixTaskId !== null ? ("verify" as const) : ("diagnose" as const),
+          maintainerReviewDecision: null,
+          maintainerReviewDecidedAt: null,
+          maintainerReviewNote: null,
+          maintainerReviewActor: null,
+          reason: `Maintainer review required (reclassified legacy pre-gate result): sensitive fork-owned release/deploy/signing/brand path(s) touched without recorded maintainer approval: ${classified.sensitiveForkReleasePaths.join(", ")}.`,
+        } satisfies DevOpsRemediationResult;
+      }
+    }
+
+    return result;
   });
 
   const getRemediationStatus: ProjectHubDevOpsLoops["Service"]["getRemediationStatus"] = Effect.fn(
@@ -4287,10 +4863,13 @@ const make = Effect.gen(function* () {
         const exit = polledContinuation.value.exit;
         if (exit._tag === "Success") {
           const tracked = yield* readTrackedExecutionByExecutionId(executionId);
-          if (tracked?.result !== null && tracked?.result !== undefined) {
-            return { status: "completed" as const, result: tracked.result };
-          }
-          return { status: "completed" as const, result: exit.value };
+          const candidateResult =
+            tracked?.result !== null && tracked?.result !== undefined ? tracked.result : exit.value;
+          const verifiedResult = yield* reclassifyLegacyPassingResult(
+            tracked?.projectId ?? null,
+            candidateResult,
+          );
+          return { status: "completed" as const, result: verifiedResult };
         }
         return { status: "failed" as const, error: Cause.pretty(exit.cause) };
       }
@@ -4300,7 +4879,11 @@ const make = Effect.gen(function* () {
           return { status: "running" as const };
         }
         if (tracked.result !== null) {
-          return { status: "completed" as const, result: tracked.result };
+          const verifiedResult = yield* reclassifyLegacyPassingResult(
+            tracked.projectId,
+            tracked.result,
+          );
+          return { status: "completed" as const, result: verifiedResult };
         }
       }
       return { status: "not_found" as const };
@@ -4310,18 +4893,26 @@ const make = Effect.gen(function* () {
     }
     const exit = polled.value.exit;
     if (exit._tag === "Success") {
-      if (isMaintainerReviewResult(exit.value)) {
+      if (
+        isMaintainerReviewResult(exit.value) ||
+        exit.value.outcome === "approval_requested_urgent"
+      ) {
         const tracked = yield* readTrackedExecutionByExecutionId(executionId);
         if (tracked !== null) {
           if (tracked.status === "active") {
             return { status: "running" as const };
           }
           if (tracked.result !== null) {
-            return { status: "completed" as const, result: tracked.result };
+            const verifiedResult = yield* reclassifyLegacyPassingResult(
+              tracked.projectId,
+              tracked.result,
+            );
+            return { status: "completed" as const, result: verifiedResult };
           }
         }
       }
-      return { status: "completed" as const, result: exit.value };
+      const verifiedResult = yield* reclassifyLegacyPassingResult(null, exit.value);
+      return { status: "completed" as const, result: verifiedResult };
     }
     return { status: "failed" as const, error: Cause.pretty(exit.cause) };
   });
@@ -4354,6 +4945,7 @@ const make = Effect.gen(function* () {
           const synced = yield* syncMaintainerReviewFromOutboxUnlocked(
             input.projectId,
             decoded.value,
+            rawJson,
           );
           return toMaintainerReviewStatus(input.projectId, synced);
         }),
@@ -4425,7 +5017,8 @@ const make = Effect.gen(function* () {
             const targetOptionId = outboxOptionFromDecision(decision);
             if (
               (outboxMessage.options?.length ?? 0) > 0 &&
-              outboxMessage.answer?.optionId !== targetOptionId
+              (outboxMessage.answer?.optionId !== targetOptionId ||
+                !isAuthorizedProjectHubMaintainerActor(outboxMessage.answer?.answeredBy))
             ) {
               const answered = yield* withHubSql(
                 outbox.answer({
@@ -4479,6 +5072,7 @@ const make = Effect.gen(function* () {
           const updated = yield* persistMaintainerReviewDecisionUnlocked({
             projectId: input.projectId,
             result: current,
+            expectedRawResultJson: rawJson,
             decision,
             decidedAt,
             actor,

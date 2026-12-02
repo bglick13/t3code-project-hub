@@ -30,6 +30,7 @@ import {
   ProjectInboxEventKind,
   ProjectInboxEventSourceType,
   ProjectInboxEventStatus,
+  ProjectOutboxAnswerActor,
   ProjectOutboxLevel,
   ProjectOutboxOption,
   ProjectOutboxStatus,
@@ -289,11 +290,16 @@ const ProjectHubBundleOutboxMessage = Schema.Struct({
   answerOptionId: Schema.optional(Schema.NullOr(Schema.String)),
   answeredAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   answerRevision: Schema.optional(Schema.NullOr(PositiveInt)),
+  answeredBy: Schema.optional(Schema.NullOr(ProjectOutboxAnswerActor)),
   createdAt: IsoDateTime,
   deliveredAt: Schema.NullOr(IsoDateTime),
   readAt: Schema.NullOr(IsoDateTime),
 });
 type ProjectHubBundleOutboxMessage = typeof ProjectHubBundleOutboxMessage.Type;
+
+const decodeOutboxAnswerActorRole = Schema.decodeUnknownOption(
+  ProjectOutboxAnswerActor.fields.role,
+);
 
 const ProjectHubBundleInboxEvent = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -706,6 +712,7 @@ interface HubSchemaCapabilities {
   readonly outboxHasDeliverAfter: boolean;
   readonly outboxHasDigestBatchId: boolean;
   readonly outboxHasOptions: boolean;
+  readonly hasOutboxAnswerActorsTable: boolean;
   readonly hasDreamRunsTable: boolean;
   readonly memoryRevisionHasDreamRunId: boolean;
   readonly dreamRunHasThreadId: boolean;
@@ -1543,6 +1550,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     outboxHasDeliverAfter: outboxCols.has("deliver_after"),
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
     outboxHasOptions: outboxCols.has("options_json") && outboxCols.has("answer_revision"),
+    hasOutboxAnswerActorsTable: tableSet.has("project_hub_outbox_answer_actors"),
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
     memoryRevisionHasDreamRunId: memoryRevCols.has("dream_run_id"),
     dreamRunHasThreadId: dreamRunCols.has("thread_id"),
@@ -2049,6 +2057,18 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
         return yield* new ProjectHubValidationError({
           field: `outboxMessages[${msg.id}].options`,
           reason: problem,
+        });
+      }
+      if (
+        msg.answeredBy !== undefined &&
+        msg.answeredBy !== null &&
+        (msg.options === undefined ||
+          msg.answerOptionId === undefined ||
+          msg.answerOptionId === null)
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: `outboxMessages[${msg.id}].answeredBy`,
+          reason: "answeredBy requires an answered outbox question",
         });
       }
     }
@@ -2649,6 +2669,21 @@ const make = Effect.gen(function* () {
               WHERE project_id = ${projectId}
               ORDER BY created_at ASC, id ASC
             `;
+            const outboxAnswerActorRows = schema.hasOutboxAnswerActorsTable
+              ? yield* db.sql<{
+                  readonly message_id: string;
+                  readonly answer_revision: number;
+                  readonly session_id: string;
+                  readonly subject: string;
+                  readonly method: string;
+                  readonly role: string;
+                }>`
+                  SELECT message_id, answer_revision, session_id, subject, method, role
+                  FROM project_hub_outbox_answer_actors
+                  WHERE project_id = ${projectId}
+                  ORDER BY message_id ASC
+                `
+              : [];
             const rawInboxRows = yield* db.sql<InboxRow>`
               SELECT *
               FROM hub_inbox_events
@@ -2744,6 +2779,7 @@ const make = Effect.gen(function* () {
               postRows,
               timerRows,
               outboxRows,
+              outboxAnswerActorRows,
               inboxRows,
               dreamRunRows,
               dreamCoverageRows,
@@ -2775,6 +2811,7 @@ const make = Effect.gen(function* () {
         postRows,
         timerRows,
         outboxRows,
+        outboxAnswerActorRows,
         inboxRows,
         dreamRunRows,
         dreamCoverageRows,
@@ -3113,30 +3150,59 @@ const make = Effect.gen(function* () {
         nightlyDreamTimerId === ProjectTimerService.nightlyDreamSystemTimerId(projectId)
           ? {}
           : { nightlyDreamTimerId }),
-        outboxMessages: outboxRows.map((row) => ({
-          id: row.id,
-          level: row.level,
-          title: row.title,
-          body: row.body,
-          dedupeKey: row.dedupe_key,
-          sourceRunId: row.source_run_id as RunId | null,
-          relatedTaskId: row.related_task_id,
-          relatedArtifactId: row.related_artifact_id,
-          status: row.status,
-          ...(schema.outboxHasDeliverAfter ? { deliverAfter: row.deliver_after ?? null } : {}),
-          ...(schema.outboxHasDigestBatchId ? { digestBatchId: row.digest_batch_id ?? null } : {}),
-          ...(omitV13OutboxQuestions || row.options_json == null
-            ? {}
-            : {
-                options: decodeOutboxOptions(row.options_json),
-                answerOptionId: row.answer_option_id ?? null,
-                answeredAt: row.answered_at ?? null,
-                answerRevision: row.answer_revision ?? null,
-              }),
-          createdAt: row.created_at,
-          deliveredAt: row.delivered_at,
-          readAt: row.read_at,
-        })),
+        outboxMessages: outboxRows.map((row) => {
+          const matchingActor =
+            !omitV13OutboxQuestions &&
+            targetSchemaVersion === undefined &&
+            row.options_json != null &&
+            row.answer_option_id != null
+              ? outboxAnswerActorRows.find(
+                  (actorRow) =>
+                    actorRow.message_id === row.id &&
+                    actorRow.answer_revision === (row.answer_revision ?? 0),
+                )
+              : undefined;
+          const parsedActorRole =
+            matchingActor === undefined
+              ? Option.none()
+              : decodeOutboxAnswerActorRole(matchingActor.role);
+          return {
+            id: row.id,
+            level: row.level,
+            title: row.title,
+            body: row.body,
+            dedupeKey: row.dedupe_key,
+            sourceRunId: row.source_run_id as RunId | null,
+            relatedTaskId: row.related_task_id,
+            relatedArtifactId: row.related_artifact_id,
+            status: row.status,
+            ...(schema.outboxHasDeliverAfter ? { deliverAfter: row.deliver_after ?? null } : {}),
+            ...(schema.outboxHasDigestBatchId
+              ? { digestBatchId: row.digest_batch_id ?? null }
+              : {}),
+            ...(omitV13OutboxQuestions || row.options_json == null
+              ? {}
+              : {
+                  options: decodeOutboxOptions(row.options_json),
+                  answerOptionId: row.answer_option_id ?? null,
+                  answeredAt: row.answered_at ?? null,
+                  answerRevision: row.answer_revision ?? null,
+                  ...(matchingActor !== undefined && Option.isSome(parsedActorRole)
+                    ? {
+                        answeredBy: {
+                          sessionId: matchingActor.session_id,
+                          subject: matchingActor.subject,
+                          method: matchingActor.method,
+                          role: parsedActorRole.value,
+                        },
+                      }
+                    : {}),
+                }),
+            createdAt: row.created_at,
+            deliveredAt: row.delivered_at,
+            readAt: row.read_at,
+          };
+        }),
         inboxEvents: inboxRows.map((row) => ({
           id: row.id,
           kind: row.kind,
@@ -3668,6 +3734,12 @@ const make = Effect.gen(function* () {
                       )
                     `;
                   }
+                  if (destSchema.hasOutboxAnswerActorsTable) {
+                    yield* db.sql`
+                      DELETE FROM project_hub_outbox_answer_actors
+                      WHERE project_id = ${targetProjectId}
+                    `;
+                  }
                   yield* db.sql`
                     DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
                   `;
@@ -3675,6 +3747,12 @@ const make = Effect.gen(function* () {
                     DELETE FROM hub_projects WHERE project_id = ${targetProjectId}
                   `;
                 } else {
+                  if (destSchema.hasOutboxAnswerActorsTable) {
+                    yield* db.sql`
+                      DELETE FROM project_hub_outbox_answer_actors
+                      WHERE project_id = ${targetProjectId}
+                    `;
+                  }
                   yield* db.sql`
                     DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
                   `;
@@ -4046,6 +4124,29 @@ const make = Effect.gen(function* () {
                   `;
                 }
 
+                const hasImportedOutboxActors = outboxMessages.some(
+                  (msg) =>
+                    msg.answeredBy !== undefined &&
+                    msg.answeredBy !== null &&
+                    msg.answerOptionId !== undefined &&
+                    msg.answerOptionId !== null,
+                );
+                if (hasImportedOutboxActors && !destSchema.hasOutboxAnswerActorsTable) {
+                  yield* db.sql`
+                    CREATE TABLE IF NOT EXISTS project_hub_outbox_answer_actors (
+                      project_id TEXT NOT NULL,
+                      message_id TEXT NOT NULL,
+                      answer_revision INTEGER NOT NULL,
+                      session_id TEXT NOT NULL,
+                      subject TEXT NOT NULL,
+                      method TEXT NOT NULL,
+                      role TEXT NOT NULL,
+                      recorded_at TEXT NOT NULL,
+                      PRIMARY KEY (project_id, message_id)
+                    )
+                  `;
+                }
+
                 for (const msg of outboxMessages) {
                   const outboxColumns: Array<readonly [string, string | number | null]> = [
                     ["id", msg.id],
@@ -4077,6 +4178,34 @@ const make = Effect.gen(function* () {
                     );
                   }
                   yield* insertDynamicRow(db.sql, "hub_outbox_messages", outboxColumns);
+                  if (
+                    msg.answeredBy !== undefined &&
+                    msg.answeredBy !== null &&
+                    msg.answerOptionId !== undefined &&
+                    msg.answerOptionId !== null
+                  ) {
+                    yield* db.sql`
+                      INSERT OR REPLACE INTO project_hub_outbox_answer_actors (
+                        project_id,
+                        message_id,
+                        answer_revision,
+                        session_id,
+                        subject,
+                        method,
+                        role,
+                        recorded_at
+                      ) VALUES (
+                        ${targetProjectId},
+                        ${msg.id},
+                        ${msg.answerRevision ?? 0},
+                        ${msg.answeredBy.sessionId},
+                        ${msg.answeredBy.subject},
+                        ${msg.answeredBy.method},
+                        ${msg.answeredBy.role},
+                        ${msg.answeredAt ?? msg.createdAt}
+                      )
+                    `;
+                  }
                 }
 
                 resetProcessingInboxEvents = 0;

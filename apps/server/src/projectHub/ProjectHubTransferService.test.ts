@@ -3640,3 +3640,115 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "Task #96 R2 P2-7: bundle transfer preserves outbox answer actors and overwrite import clears stale destination actors",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-outbox-actor-" });
+        const srcRoot = path.join(sandbox, "src");
+        const srcActorlessRoot = path.join(sandbox, "src-actorless");
+        const destRoot = path.join(sandbox, "dest");
+        const srcProjectId = ProjectId.make("proj-actor-src");
+        const destProjectId = ProjectId.make("proj-actor-dest");
+
+        const ownerActor = {
+          sessionId: "sess-owner-transfer",
+          subject: "desktop-bootstrap",
+          method: "desktop-bootstrap",
+          role: "owner" as const,
+        };
+
+        // 1. Export a hub with an answered maintainer-review Outbox card carrying an actor.
+        const { bundleWithActor, messageId } = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({ projectId: srcProjectId, createCoordinatorThread: false });
+          const card = yield* hub.outbox.publish({
+            projectId: srcProjectId,
+            level: "urgent",
+            title: "Maintainer review card",
+            body: "Approve release change?",
+            dedupeKey: "devops-loop:transfer-loop:urgent:maintainer-review:verify",
+            permanentDedupe: { producer: "devops-loops" },
+            options: [
+              { id: "approve_maintainer_review", label: "Approve sensitive fork change" },
+              { id: "reject_maintainer_review", label: "Reject / keep blocked" },
+            ],
+          });
+          yield* hub.outbox.answer({
+            projectId: srcProjectId,
+            messageId: card.id,
+            optionId: "approve_maintainer_review",
+            actor: ownerActor,
+          });
+          return {
+            bundleWithActor: yield* hub.exportBundle(srcProjectId),
+            messageId: card.id,
+          };
+        }).pipe(Effect.provide(makeIsolatedEnv(srcRoot)));
+
+        expect(
+          bundleWithActor.payload.outboxMessages?.find((m) => m.id === messageId)?.answeredBy,
+        ).toEqual(ownerActor);
+
+        // 2. Import into destination and verify the actor round-trips intact.
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.importBundle(destProjectId, bundleWithActor);
+          const imported = yield* hub.outbox.list(destProjectId, 10);
+          const msg = imported.find((m) => m.id === messageId);
+          expect(msg?.answer?.optionId).toBe("approve_maintainer_review");
+          expect(msg?.answer?.answeredBy).toEqual(ownerActor);
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
+
+        // 3. Export a replacement bundle with the SAME (messageId, answerRevision=1) but NO actor row.
+        const actorlessBundle = yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({ projectId: srcProjectId, createCoordinatorThread: false });
+          yield* hub.outbox.publish({
+            projectId: srcProjectId,
+            level: "urgent",
+            title: "Maintainer review card",
+            body: "Replacement actorless answer",
+            dedupeKey: "devops-loop:transfer-loop:urgent:maintainer-review:verify",
+            permanentDedupe: { producer: "devops-loops" },
+            options: [
+              { id: "approve_maintainer_review", label: "Approve sensitive fork change" },
+              { id: "reject_maintainer_review", label: "Reject / keep blocked" },
+            ],
+          });
+          yield* db.sql`
+            UPDATE hub_outbox_messages
+            SET
+              answer_option_id = 'approve_maintainer_review',
+              answered_at = '2026-12-01T12:00:00.000Z',
+              answer_revision = 1,
+              status = 'read',
+              read_at = '2026-12-01T12:00:00.000Z'
+            WHERE project_id = ${srcProjectId} AND id = ${messageId}
+          `;
+          return yield* hub.exportBundle(srcProjectId);
+        }).pipe(Effect.provide(makeIsolatedEnv(srcActorlessRoot)));
+
+        expect(
+          actorlessBundle.payload.outboxMessages?.find((m) => m.id === messageId)?.answeredBy,
+        ).toBeUndefined();
+
+        // 4. Overwrite-import the actorless bundle onto destination; the previous ownerActor MUST be
+        //    cleared and NEVER attach to the replacement answer!
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.importBundle(destProjectId, actorlessBundle, { overwrite: true });
+          const afterOverwrite = yield* hub.outbox.list(destProjectId, 10);
+          const msg = afterOverwrite.find((m) => m.id === messageId);
+          expect(msg?.answer?.optionId).toBe("approve_maintainer_review");
+          expect(msg?.answerRevision).toBe(1);
+          expect(msg?.answer?.answeredBy).toBeUndefined();
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

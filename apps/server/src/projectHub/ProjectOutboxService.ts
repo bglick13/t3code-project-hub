@@ -1420,7 +1420,59 @@ const make = Effect.gen(function* () {
           previous.id === chosen.id &&
           previous.label === chosen.label
         ) {
-          return { row, answered: false as const };
+          if (input.actor !== undefined) {
+            const currentRevision = row.answer_revision ?? 0;
+            const existingActorRows = yield* db.sql<{
+              readonly answer_revision: number;
+              readonly role: string;
+            }>`
+              SELECT answer_revision, role
+              FROM project_hub_outbox_answer_actors
+              WHERE project_id = ${input.projectId} AND message_id = ${row.id}
+              LIMIT 1
+            `.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({ operation: "outbox.answer.readActor", cause }),
+              ),
+            );
+            const existingActor = existingActorRows[0];
+            const hasValidActor =
+              existingActor !== undefined &&
+              existingActor.answer_revision === currentRevision &&
+              Option.isSome(decodeAnswerActorRole(existingActor.role));
+            if (!hasValidActor) {
+              const now = yield* nowIso;
+              yield* db.sql`
+                INSERT OR REPLACE INTO project_hub_outbox_answer_actors (
+                  project_id,
+                  message_id,
+                  answer_revision,
+                  session_id,
+                  subject,
+                  method,
+                  role,
+                  recorded_at
+                ) VALUES (
+                  ${input.projectId},
+                  ${row.id},
+                  ${currentRevision},
+                  ${input.actor.sessionId},
+                  ${input.actor.subject},
+                  ${input.actor.method},
+                  ${input.actor.role},
+                  ${now}
+                )
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "outbox.answer.repairActor", cause }),
+                ),
+              );
+              return { row, answered: false as const, actorRecorded: true as const };
+            }
+          }
+          return { row, answered: false as const, actorRecorded: false as const };
         }
         const previousRevision = row.answer_revision ?? 0;
         if (input.expectedRevision !== undefined && input.expectedRevision !== previousRevision) {
@@ -1537,6 +1589,7 @@ const make = Effect.gen(function* () {
         return {
           row: updated,
           answered: true as const,
+          actorRecorded: false as const,
           isCustom: chosen.isCustom,
           isRevision: previous !== undefined,
         };
@@ -1551,6 +1604,8 @@ const make = Effect.gen(function* () {
         isCustom: result.isCustom,
         isRevision: result.isRevision,
       });
+    } else if (result.actorRecorded) {
+      yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
     }
     // The inbox enqueue already signalled this commit, so subscribers get one snapshot per answer.
     return hydrated;

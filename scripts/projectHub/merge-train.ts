@@ -1075,6 +1075,53 @@ const isCommitAncestor = Effect.fn("projectHub.mergeTrain.isCommitAncestor")(fun
   return checkResult.exitCode === 0;
 });
 
+function parseAllRemoteBranchHeads(
+  lsRemoteStdout: string,
+): ReadonlyArray<{ readonly ref: string; readonly oid: string }> {
+  const heads: Array<{ readonly ref: string; readonly oid: string }> = [];
+  for (const rawLine of lsRemoteStdout.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const [oid, ref] = line.split(/\s+/u);
+    if (oid && ref && ref.startsWith("refs/heads/") && FULL_COMMIT_SHA_PATTERN.test(oid)) {
+      heads.push({ ref, oid });
+    }
+  }
+  return heads;
+}
+
+const inspectRemoteBranchHeads = Effect.fn("projectHub.mergeTrain.inspectRemoteBranchHeads")(
+  function* (
+    repoRoot: string,
+    remote: string,
+    verifiedPushUrl: string,
+    overrides?: RunMergeTrainOverrides,
+  ) {
+    const lsRemoteResult = yield* runPinnedRemoteGit({
+      cwd: repoRoot,
+      verifiedPushUrl,
+      operation: "ls-remote",
+      buildSubcommandArgs: (destinationToken) => [
+        "--no-optional-locks",
+        "ls-remote",
+        "--heads",
+        destinationToken,
+      ],
+      overrides,
+    });
+    if (lsRemoteResult.exitCode !== 0) {
+      return {
+        ok: false as const,
+        error: `Failed to inspect remote heads on "${remote}" (${verifiedPushUrl}): ${lsRemoteResult.stderr.trim() || lsRemoteResult.stdout.trim() || `git ls-remote exited ${lsRemoteResult.exitCode}`}`,
+      };
+    }
+    return {
+      ok: true as const,
+      heads: parseAllRemoteBranchHeads(lsRemoteResult.stdout),
+    };
+  },
+);
+
 const resolveCreateRemoteBranchBaseline = Effect.fn(
   "projectHub.mergeTrain.resolveCreateRemoteBranchBaseline",
 )(function* (input: {
@@ -1082,8 +1129,63 @@ const resolveCreateRemoteBranchBaseline = Effect.fn(
   readonly remote: string;
   readonly targetBranch: string;
   readonly initialTargetOid: string;
+  readonly verifiedPushUrl: string;
   readonly explicitBase?: string | undefined;
+  readonly overrides?: RunMergeTrainOverrides | undefined;
 }) {
+  const remoteHeadsResult = yield* inspectRemoteBranchHeads(
+    input.repoRoot,
+    input.remote,
+    input.verifiedPushUrl,
+    input.overrides,
+  );
+  if (!remoteHeadsResult.ok) {
+    return {
+      ok: false as const,
+      error: remoteHeadsResult.error,
+    };
+  }
+
+  // Only commits verified present on the live remote can act as already-published audit baselines.
+  const localLiveRemoteHeads: Array<{ readonly ref: string; readonly oid: string }> = [];
+  for (const head of remoteHeadsResult.heads) {
+    const verifiedLocal = yield* runGitCapture(input.repoRoot, [
+      "--no-optional-locks",
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${head.oid}^{commit}`,
+    ]);
+    if (verifiedLocal.exitCode === 0 && verifiedLocal.stdout.trim().length > 0) {
+      localLiveRemoteHeads.push({ ref: head.ref, oid: verifiedLocal.stdout.trim() });
+    }
+  }
+
+  let verifiedRemoteAuditBase: string | undefined;
+  const preferredHeads = [
+    ...localLiveRemoteHeads.filter((head) => head.ref === "refs/heads/main"),
+    ...localLiveRemoteHeads.filter((head) => head.ref !== "refs/heads/main"),
+  ];
+  for (const head of preferredHeads) {
+    const mergeBaseResult = yield* runGitCapture(input.repoRoot, [
+      "--no-optional-locks",
+      "merge-base",
+      head.oid,
+      input.initialTargetOid,
+    ]);
+    if (mergeBaseResult.exitCode === 0 && mergeBaseResult.stdout.trim().length > 0) {
+      const candidateBase = mergeBaseResult.stdout.trim();
+      if (verifiedRemoteAuditBase === undefined) {
+        verifiedRemoteAuditBase = candidateBase;
+      } else if (
+        candidateBase !== verifiedRemoteAuditBase &&
+        (yield* isCommitAncestor(input.repoRoot, verifiedRemoteAuditBase, candidateBase))
+      ) {
+        verifiedRemoteAuditBase = candidateBase;
+      }
+    }
+  }
+
   if (input.explicitBase !== undefined) {
     const explicitResult = yield* runGitCapture(input.repoRoot, [
       "--no-optional-locks",
@@ -1105,44 +1207,32 @@ const resolveCreateRemoteBranchBaseline = Effect.fn(
         error: `Baseline ref "${input.explicitBase}" (${baseOid.slice(0, 12)}) is not an ancestor of "${input.targetBranch}" (${input.initialTargetOid.slice(0, 12)}). Pass an ancestor commit via --base.`,
       };
     }
+    // Never let an unpushed local --base (such as the local target tip) hide unpushed target commits from audit.
+    let explicitBaseIsOnRemote = false;
+    for (const head of localLiveRemoteHeads) {
+      if (yield* isCommitAncestor(input.repoRoot, baseOid, head.oid)) {
+        explicitBaseIsOnRemote = true;
+        break;
+      }
+    }
+    const auditBaseOid = explicitBaseIsOnRemote
+      ? baseOid
+      : (verifiedRemoteAuditBase ?? EMPTY_TREE_OID);
     return {
       ok: true as const,
-      auditBaseOid: baseOid,
+      auditBaseOid,
       checkChangedBaseOid: baseOid,
       verifiedBaseOid: baseOid,
     };
   }
 
-  const candidateRefs = [
-    `refs/heads/${input.targetBranch}@{upstream}`,
-    `refs/remotes/${input.remote}/main`,
-    "refs/remotes/origin/main",
-    ...(input.targetBranch !== "main" ? ["refs/heads/main"] : []),
-  ];
-  for (const candidateRef of candidateRefs) {
-    const resolvedRef = yield* runGitCapture(input.repoRoot, [
-      "--no-optional-locks",
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      `${candidateRef}^{commit}`,
-    ]);
-    if (resolvedRef.exitCode !== 0 || resolvedRef.stdout.trim().length === 0) continue;
-    const mergeBaseResult = yield* runGitCapture(input.repoRoot, [
-      "--no-optional-locks",
-      "merge-base",
-      resolvedRef.stdout.trim(),
-      input.initialTargetOid,
-    ]);
-    if (mergeBaseResult.exitCode === 0 && mergeBaseResult.stdout.trim().length > 0) {
-      const mergeBaseOid = mergeBaseResult.stdout.trim();
-      return {
-        ok: true as const,
-        auditBaseOid: mergeBaseOid,
-        checkChangedBaseOid: mergeBaseOid,
-        verifiedBaseOid: mergeBaseOid,
-      };
-    }
+  if (verifiedRemoteAuditBase !== undefined) {
+    return {
+      ok: true as const,
+      auditBaseOid: verifiedRemoteAuditBase,
+      checkChangedBaseOid: verifiedRemoteAuditBase,
+      verifiedBaseOid: verifiedRemoteAuditBase,
+    };
   }
 
   const rootListResult = yield* runGitCapture(input.repoRoot, [
@@ -2034,6 +2124,275 @@ const resolveMergeTrainMaintainerApproval = Effect.fn(
   };
 });
 
+interface GitTreeEntrySnapshot {
+  readonly exists: boolean;
+  readonly mode: string;
+  readonly type: string;
+  readonly oid: string;
+}
+
+const inspectGitTreeEntry = Effect.fn("projectHub.mergeTrain.inspectGitTreeEntry")(function* (
+  cwd: string,
+  rev: string,
+  repoPath: string,
+) {
+  const result = yield* runGitCapture(cwd, [
+    "--no-optional-locks",
+    "ls-tree",
+    "-z",
+    "--full-tree",
+    rev,
+    "--",
+    repoPath,
+  ]);
+  if (result.exitCode !== 0) {
+    return {
+      ok: false as const,
+      error: `Failed to inspect git tree entry for "${repoPath}" at ${rev.slice(0, 12)}: ${result.stderr.trim() || `git ls-tree exited ${result.exitCode}`}`,
+    };
+  }
+  const rawRecord = result.stdout.split("\0").find((entry) => entry.length > 0);
+  if (rawRecord === undefined) {
+    return {
+      ok: true as const,
+      entry: { exists: false, mode: "", type: "", oid: "" } satisfies GitTreeEntrySnapshot,
+    };
+  }
+  const tabIndex = rawRecord.indexOf("\t");
+  const header = tabIndex === -1 ? rawRecord : rawRecord.slice(0, tabIndex);
+  const [mode = "", type = "", oid = ""] = header.trim().split(/\s+/u);
+  if (mode.length === 0 || type.length === 0 || !FULL_COMMIT_SHA_PATTERN.test(oid)) {
+    return {
+      ok: false as const,
+      error: `Unexpected git ls-tree output for "${repoPath}" at ${rev.slice(0, 12)}: "${rawRecord}"`,
+    };
+  }
+  return {
+    ok: true as const,
+    entry: { exists: true, mode, type, oid } satisfies GitTreeEntrySnapshot,
+  };
+});
+
+function sameGitTreeEntry(a: GitTreeEntrySnapshot, b: GitTreeEntrySnapshot): boolean {
+  return a.exists === b.exists && a.mode === b.mode && a.type === b.type && a.oid === b.oid;
+}
+
+const verifyApprovedSensitivePathsMatchCandidate = Effect.fn(
+  "projectHub.mergeTrain.verifyApprovedSensitivePathsMatchCandidate",
+)(function* (input: {
+  readonly cwd: string;
+  readonly candidateOid: string;
+  readonly rebasedHeadRef: string;
+  readonly initialTargetOid: string;
+  readonly targetBranch: string;
+  readonly sensitivePaths: ReadonlyArray<string>;
+}) {
+  const uniquePaths = Array.from(new Set(input.sensitivePaths));
+  if (uniquePaths.length === 0) {
+    return { ok: true as const };
+  }
+
+  const driftedPaths: Array<string> = [];
+  for (const repoPath of uniquePaths) {
+    const [candidateTree, rebasedTree] = yield* Effect.all([
+      inspectGitTreeEntry(input.cwd, input.candidateOid, repoPath),
+      inspectGitTreeEntry(input.cwd, input.rebasedHeadRef, repoPath),
+    ]);
+    if (!candidateTree.ok) {
+      return { ok: false as const, driftedPaths: [repoPath], error: candidateTree.error };
+    }
+    if (!rebasedTree.ok) {
+      return { ok: false as const, driftedPaths: [repoPath], error: rebasedTree.error };
+    }
+    if (!sameGitTreeEntry(candidateTree.entry, rebasedTree.entry)) {
+      driftedPaths.push(repoPath);
+    }
+  }
+
+  if (driftedPaths.length > 0) {
+    return {
+      ok: false as const,
+      driftedPaths,
+      error: `Refusing to merge: sensitive fork-owned release path(s) changed during rebase onto "${input.targetBranch}" (${input.initialTargetOid.slice(0, 12)}) and no longer match maintainer-approved commit ${input.candidateOid.slice(0, 12)}: ${driftedPaths.join(", ")}. Rebase onto "${input.targetBranch}" and obtain fresh maintainer approval for the updated commit.`,
+    };
+  }
+
+  // If the candidate has multiple commits, also ensure target did not alter any approved sensitive
+  // path after the merge-base (which could alter intermediate rebased commits even if HEAD matched).
+  const rebasedCountResult = yield* runGitCapture(input.cwd, [
+    "--no-optional-locks",
+    "rev-list",
+    "--count",
+    `${input.initialTargetOid}..${input.rebasedHeadRef}`,
+  ]);
+  const rebasedCount = Number.parseInt(rebasedCountResult.stdout.trim(), 10);
+  if (Number.isFinite(rebasedCount) && rebasedCount > 1) {
+    const mergeBaseResult = yield* runGitCapture(input.cwd, [
+      "--no-optional-locks",
+      "merge-base",
+      input.initialTargetOid,
+      input.candidateOid,
+    ]);
+    const mergeBaseOid = mergeBaseResult.stdout.trim();
+    if (mergeBaseResult.exitCode === 0 && FULL_COMMIT_SHA_PATTERN.test(mergeBaseOid)) {
+      const targetDrifted: Array<string> = [];
+      for (const repoPath of uniquePaths) {
+        const [baseTree, targetTree] = yield* Effect.all([
+          inspectGitTreeEntry(input.cwd, mergeBaseOid, repoPath),
+          inspectGitTreeEntry(input.cwd, input.initialTargetOid, repoPath),
+        ]);
+        if (!baseTree.ok) {
+          return { ok: false as const, driftedPaths: [repoPath], error: baseTree.error };
+        }
+        if (!targetTree.ok) {
+          return { ok: false as const, driftedPaths: [repoPath], error: targetTree.error };
+        }
+        if (!sameGitTreeEntry(baseTree.entry, targetTree.entry)) {
+          targetDrifted.push(repoPath);
+        }
+      }
+      if (targetDrifted.length > 0) {
+        return {
+          ok: false as const,
+          driftedPaths: targetDrifted,
+          error: `Refusing to merge: target "${input.targetBranch}" (${input.initialTargetOid.slice(0, 12)}) modified approved sensitive fork-owned release path(s) since merge-base: ${targetDrifted.join(", ")}. Rebase onto "${input.targetBranch}" and obtain fresh maintainer approval.`,
+        };
+      }
+    }
+  }
+
+  return { ok: true as const };
+});
+
+function parseDiffRevRange(revRange: string): {
+  readonly baseOid: string;
+  readonly headRef: string;
+} | null {
+  const threeDotIdx = revRange.indexOf("...");
+  if (threeDotIdx !== -1) {
+    const baseOid = revRange.slice(0, threeDotIdx);
+    const headRef = revRange.slice(threeDotIdx + 3);
+    return baseOid.length > 0 && headRef.length > 0 ? { baseOid, headRef } : null;
+  }
+  const twoDotIdx = revRange.indexOf("..");
+  if (twoDotIdx !== -1) {
+    const baseOid = revRange.slice(0, twoDotIdx);
+    const headRef = revRange.slice(twoDotIdx + 2);
+    return baseOid.length > 0 && headRef.length > 0 ? { baseOid, headRef } : null;
+  }
+  return null;
+}
+
+const collectCommitRangeChangedPaths = Effect.fn(
+  "projectHub.mergeTrain.collectCommitRangeChangedPaths",
+)(function* (cwd: string, revRange: string) {
+  const parsedRange = parseDiffRevRange(revRange);
+  if (parsedRange === null) {
+    return {
+      ok: false as const,
+      paths: [] as ReadonlyArray<string>,
+      error: `Invalid revision range "${revRange}" for per-commit audit.`,
+    };
+  }
+  const { baseOid, headRef } = parsedRange;
+  const commitRange = baseOid === EMPTY_TREE_OID ? headRef : `${baseOid}..${headRef}`;
+  const collected: Array<string> = [];
+
+  // Inspect every non-merge commit (including root commits) so edit+revert pairs cannot cancel out.
+  const logResult = yield* runGitCapture(cwd, [
+    "--no-optional-locks",
+    "log",
+    "--no-merges",
+    "--format=",
+    "--name-only",
+    "-z",
+    "--no-renames",
+    "--root",
+    commitRange,
+  ]);
+  if (logResult.exitCode !== 0) {
+    return {
+      ok: false as const,
+      paths: [] as ReadonlyArray<string>,
+      error: `Failed to inspect per-commit paths for ${commitRange}: ${logResult.stderr.trim() || `git log exited ${logResult.exitCode}`}`,
+    };
+  }
+  for (const entry of parseNulSeparatedPaths(logResult.stdout)) {
+    collected.push(entry);
+  }
+
+  // Also inspect every merge commit so evil merges and merge-reverts cannot hide sensitive edits.
+  const mergesResult = yield* runGitCapture(cwd, [
+    "--no-optional-locks",
+    "rev-list",
+    "--merges",
+    "--parents",
+    commitRange,
+  ]);
+  if (mergesResult.exitCode !== 0) {
+    return {
+      ok: false as const,
+      paths: [] as ReadonlyArray<string>,
+      error: `Failed to inspect merge commits for ${commitRange}: ${mergesResult.stderr.trim() || `git rev-list exited ${mergesResult.exitCode}`}`,
+    };
+  }
+  for (const line of parseNonEmptyLines(mergesResult)) {
+    const parts = line.split(/\s+/u).filter((part) => part.length > 0);
+    const mergeOid = parts[0];
+    const parentOids = parts.slice(1);
+    if (!mergeOid) continue;
+
+    const combinedResult = yield* runGitCapture(cwd, [
+      "--no-optional-locks",
+      "diff-tree",
+      "--no-commit-id",
+      "--name-only",
+      "-r",
+      "-z",
+      "--no-renames",
+      "-c",
+      mergeOid,
+    ]);
+    if (combinedResult.exitCode !== 0) {
+      return {
+        ok: false as const,
+        paths: [] as ReadonlyArray<string>,
+        error: `Failed to inspect merge commit ${mergeOid.slice(0, 12)}: ${combinedResult.stderr.trim() || `git diff-tree exited ${combinedResult.exitCode}`}`,
+      };
+    }
+    for (const entry of parseNulSeparatedPaths(combinedResult.stdout)) {
+      collected.push(entry);
+    }
+
+    for (const parentOid of parentOids) {
+      const parentOnBaseLineage =
+        baseOid === EMPTY_TREE_OID || (yield* isCommitAncestor(cwd, baseOid, parentOid));
+      if (!parentOnBaseLineage) continue;
+      const parentDiff = yield* runGitCapture(cwd, [
+        "--no-optional-locks",
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        parentOid,
+        mergeOid,
+      ]);
+      if (parentDiff.exitCode !== 0) {
+        return {
+          ok: false as const,
+          paths: [] as ReadonlyArray<string>,
+          error: `Failed to inspect merge parent diff ${parentOid.slice(0, 12)}..${mergeOid.slice(0, 12)}: ${parentDiff.stderr.trim() || `git diff exited ${parentDiff.exitCode}`}`,
+        };
+      }
+      for (const entry of parseNulSeparatedPaths(parentDiff.stdout)) {
+        collected.push(entry);
+      }
+    }
+  }
+
+  return { ok: true as const, paths: collected };
+});
+
 const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtectedPaths")(
   function* (
     cwd: string,
@@ -2056,7 +2415,16 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
         error: `Failed to inspect changed paths for ${revRange}: ${diffResult.stderr.trim() || `git diff exited ${diffResult.exitCode}`}`,
       };
     }
-    const changedPaths = parseNulSeparatedPaths(diffResult.stdout);
+    const perCommitResult = yield* collectCommitRangeChangedPaths(cwd, revRange);
+    if (!perCommitResult.ok) {
+      return {
+        ok: false as const,
+        touched: [] as ReadonlyArray<string>,
+        touchedSensitiveForkRelease: [] as ReadonlyArray<string>,
+        error: perCommitResult.error,
+      };
+    }
+    const changedPaths = [...parseNulSeparatedPaths(diffResult.stdout), ...perCommitResult.paths];
     const classified = classifyProjectHubRepoPaths(changedPaths);
     const touched = classified.protectedUpstreamPaths;
     const touchedSensitiveForkRelease = classified.sensitiveForkReleasePaths;
@@ -2445,7 +2813,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         remote: options.remote,
         targetBranch: options.target,
         initialTargetOid,
+        verifiedPushUrl: reVerifiedPush.verifiedPushUrl,
         explicitBase: options.base,
+        overrides,
       });
       if (!baseline.ok) {
         return yield* fail([baseline.error], {
@@ -2750,7 +3120,9 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         remote: options.remote,
         targetBranch: options.target,
         initialTargetOid,
+        verifiedPushUrl: verifiedPushUrl!,
         explicitBase: options.base,
+        overrides,
       });
       if (!baseline.ok) {
         return yield* fail([baseline.error], { repoRoot, initialTargetOid, candidateOid });
@@ -2925,6 +3297,33 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
           ? { touchedSensitiveForkReleasePaths: postRebaseProtected.touchedSensitiveForkRelease }
           : {}),
       });
+    }
+
+    const allTouchedSensitiveForkRelease = Array.from(
+      new Set([
+        ...preflightProtected.touchedSensitiveForkRelease,
+        ...postRebaseProtected.touchedSensitiveForkRelease,
+      ]),
+    );
+    if (allTouchedSensitiveForkRelease.length > 0) {
+      const contentMatch = yield* verifyApprovedSensitivePathsMatchCandidate({
+        cwd: worktreePath,
+        candidateOid,
+        rebasedHeadRef: "HEAD",
+        initialTargetOid,
+        targetBranch: options.target,
+        sensitivePaths: allTouchedSensitiveForkRelease,
+      });
+      if (!contentMatch.ok) {
+        return yield* fail([contentMatch.error], {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+          touchedSensitiveForkReleasePaths: contentMatch.driftedPaths,
+        });
+      }
     }
 
     // 10. Run git diff --check across the full outgoing range inside isolated worktree.

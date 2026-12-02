@@ -4384,3 +4384,565 @@ it.effect(
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect(
+  "Task #96 R2 P2-4: a new trigger during an open Stage 2 continuation keeps the row active, counts toward concurrency, and preserves active-work recovery",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-r2-p2-4-" });
+      const projectId = ProjectId.make("proj-devops-t96-r2-p2-4");
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "brand/brand.json": '{"shortName":"B3"}\n',
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        liveClockCandidateFixVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, repoDir)));
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+        yield* config.upsert({ projectId, enabled: true, goal: "P2-4 concurrency test" });
+        yield* devOps.setPolicy({
+          projectId,
+          policy: { enabled: true, maxConcurrentLoops: 1 },
+        });
+        const waiters = yield* watchWaiters();
+
+        // Stage 1 pauses on sensitive fork-release path.
+        const stage1Fiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            branch: "main",
+            commitSha: baseSha,
+            failureName: "p2-4-stage1-brand",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const diagWaiter = yield* Queue.take(waiters);
+        const diagArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-p2-4",
+          title: "Diag",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Update brand.json",
+            affectedFiles: ["brand/brand.json"],
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: diagWaiter.taskId,
+          force: true,
+          resultArtifactIds: [diagArt.artifact.id],
+        });
+        const stage1Result = yield* Fiber.join(stage1Fiber);
+        assert.equal(stage1Result.result?.outcome, "maintainer_review_required");
+
+        // Approve Stage 1 -> Stage 2 continuation launches and stays open awaiting fix task.
+        yield* hub.answerOutbox({
+          projectId,
+          messageId: stage1Result.result!.outboxMessageId!,
+          optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+          actor: {
+            sessionId: "sess-owner-p2-4",
+            subject: "desktop-bootstrap",
+            method: "desktop-bootstrap",
+            role: "owner",
+          },
+        });
+        const stage2Waiter = yield* Queue.take(waiters);
+        assert.isNotNull(stage2Waiter.taskId);
+
+        const rowBeforeSecondTrigger = (yield* db.sql<{
+          readonly execution_id: string | null;
+          readonly status: string;
+        }>`
+          SELECT execution_id, status FROM project_hub_devops_executions
+          WHERE project_id = ${projectId} AND loop_key = ${stage1Result.loopKey}
+        `)[0]!;
+        assert.equal(rowBeforeSecondTrigger.status, "active");
+        assert.notEqual(rowBeforeSecondTrigger.execution_id, stage1Result.executionId);
+
+        // Submit a second trigger while Stage 2 is open: MUST hit concurrency limit and NOT mark Stage 2 complete!
+        const secondTrigger = yield* devOps.triggerFailureRemediation({
+          projectId,
+          source: "manual",
+          branch: "main",
+          commitSha: baseSha,
+          failureName: "p2-4-second-trigger",
+        });
+        assert.isFalse(secondTrigger.accepted);
+        assert.equal(secondTrigger.reason, "concurrency_limit_reached");
+        assert.equal(secondTrigger.activeLoops, 1);
+
+        const rowAfterSecondTrigger = (yield* db.sql<{
+          readonly execution_id: string | null;
+          readonly status: string;
+        }>`
+          SELECT execution_id, status FROM project_hub_devops_executions
+          WHERE project_id = ${projectId} AND loop_key = ${stage1Result.loopKey}
+        `)[0]!;
+        assert.equal(rowAfterSecondTrigger.status, "active");
+        assert.equal(rowAfterSecondTrigger.execution_id, rowBeforeSecondTrigger.execution_id);
+
+        // Active-work recovery still sees the running Stage 2 continuation as active.
+        yield* devOps.reconcilePendingIntake(projectId);
+        const statusWhileRunning = yield* devOps.getRemediationStatus(stage1Result.executionId!);
+        assert.equal(statusWhileRunning.status, "running");
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "Task #96 R2 P2-5: concurrent status reads and reconciliation cannot overwrite a newer Stage 2 result or card linkage",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-r2-p2-5-" });
+      const projectId = ProjectId.make("proj-devops-t96-r2-p2-5");
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "brand/brand.json": '{"shortName":"B3"}\n',
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/p2-5-brand-fix"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, "brand/brand.json"),
+        '{"shortName":"B3 P2-5"}\n',
+      );
+      yield* runGitOrFail(repoDir, ["commit", "-am", "chore: brand p2-5 fix"]);
+      const fixSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        liveClockCandidateFixVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, repoDir)));
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+        yield* config.upsert({ projectId, enabled: true, goal: "P2-5 stale reconciliation test" });
+        const waiters = yield* watchWaiters();
+
+        const stage1Fiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            branch: "main",
+            commitSha: baseSha,
+            failureName: "p2-5-race",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const diagWaiter = yield* Queue.take(waiters);
+        const diagArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-p2-5",
+          title: "Diag",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Update brand.json",
+            affectedFiles: ["brand/brand.json"],
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: diagWaiter.taskId,
+          force: true,
+          resultArtifactIds: [diagArt.artifact.id],
+        });
+        const stage1Result = yield* Fiber.join(stage1Fiber);
+        const stage1CardId = stage1Result.result!.outboxMessageId!;
+
+        const outboxSignals = yield* Queue.unbounded<void>();
+        yield* config.changes.pipe(
+          Stream.filter((signal) => signal.projectId === projectId && signal.area === "outbox"),
+          Stream.runForEach(() => Queue.offer(outboxSignals, undefined)),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        // Race multiple concurrent status reads & reconciliations alongside Stage 1 approval + Stage 2 completion.
+        const concurrentReads = yield* Effect.all(
+          [
+            devOps.getRemediationStatus(stage1Result.executionId!),
+            devOps.reconcilePendingIntake(projectId),
+            hub.answerOutbox({
+              projectId,
+              messageId: stage1CardId,
+              optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+              actor: {
+                sessionId: "sess-owner-p2-5",
+                subject: "desktop-bootstrap",
+                method: "desktop-bootstrap",
+                role: "owner",
+              },
+            }),
+            devOps.getRemediationStatus(stage1Result.executionId!),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.isDefined(concurrentReads);
+
+        const stage2Waiter = yield* Queue.take(waiters);
+        yield* board.completeTask({
+          projectId,
+          taskId: stage2Waiter.taskId,
+          force: true,
+          linkedBranch: "t3/p2-5-brand-fix",
+          resultSummary: `COMMIT: ${fixSha}\nPASS: vp test run`,
+        });
+
+        // Wait for Stage 2's verify maintainer-review card to land, while firing concurrent status/reconcile calls.
+        let stage2VerifyOutboxId: string | null = null;
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const [status] = yield* Effect.all(
+            [
+              devOps.getRemediationStatus(stage1Result.executionId!),
+              devOps.reconcilePendingIntake(projectId),
+              devOps.getMaintainerReviewStatus({ projectId, loopKey: stage1Result.loopKey }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          if (status.status === "completed" && status.result.maintainerReviewStage === "verify") {
+            stage2VerifyOutboxId = status.result.outboxMessageId;
+            break;
+          }
+          yield* Queue.take(outboxSignals);
+        }
+
+        assert.isNotNull(stage2VerifyOutboxId);
+        assert.notEqual(stage2VerifyOutboxId, stage1CardId);
+
+        // Even after repeated status reads + reconciliations + re-notifications of the Stage 1 card,
+        // the persisted row MUST stay on Stage 2 verify with Stage 2's card linkage!
+        yield* Effect.all(
+          [
+            devOps.getRemediationStatus(stage1Result.executionId!),
+            devOps.reconcilePendingIntake(projectId),
+            devOps.onMaintainerReviewOutboxAnswered({ projectId, messageId: stage1CardId }),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const persistedRow = (yield* db.sql<{ readonly result_json: string }>`
+          SELECT result_json FROM project_hub_devops_executions
+          WHERE project_id = ${projectId} AND loop_key = ${stage1Result.loopKey}
+        `)[0]!;
+        const parsedPersisted = JSON.parse(persistedRow.result_json) as Record<string, unknown>;
+        assert.equal(parsedPersisted.outcome, "maintainer_review_required");
+        assert.equal(parsedPersisted.maintainerReviewStage, "verify");
+        assert.equal(parsedPersisted.outboxMessageId, stage2VerifyOutboxId);
+        assert.equal(parsedPersisted.candidateHeadSha, fixSha);
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "Task #96 R2 P2-6: Stage 1 approval pins the reviewed diagnostic artifact version and never picks up a newer mutated/blocked artifact version",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-r2-p2-6-" });
+      const projectId = ProjectId.make("proj-devops-t96-r2-p2-6");
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "brand/brand.json": '{"shortName":"B3"}\n',
+      });
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        liveClockCandidateFixVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, repoDir)));
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+        yield* config.upsert({ projectId, enabled: true, goal: "P2-6 pinned diagnosis test" });
+        const waiters = yield* watchWaiters();
+
+        const stage1Fiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            branch: "main",
+            commitSha: baseSha,
+            failureName: "p2-6-pinned-diag",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const diagWaiter = yield* Queue.take(waiters);
+        const diagV1 = yield* artifacts.publish({
+          projectId,
+          slug: "diag-p2-6-mutable",
+          title: "Diagnosis v1",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Pinned v1 fork brand update",
+            affectedFiles: ["brand/brand.json"],
+            suggestedFix: "PINNED_V1_SAFE_BRAND_FIX",
+          }),
+        });
+        assert.equal(diagV1.version.version, 1);
+
+        yield* board.completeTask({
+          projectId,
+          taskId: diagWaiter.taskId,
+          force: true,
+          resultArtifactIds: [diagV1.artifact.id],
+        });
+        const stage1Result = yield* Fiber.join(stage1Fiber);
+        assert.equal(stage1Result.result?.outcome, "maintainer_review_required");
+        assert.equal(stage1Result.result?.diagnosticArtifactVersion, 1);
+
+        // Publish v2 AFTER the review card was created, pointing at a protected upstream path and injected fix.
+        const diagV2 = yield* artifacts.publish({
+          projectId,
+          slug: "diag-p2-6-mutable",
+          title: "Diagnosis v2 (mutated)",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Mutated v2 touching protected upstream migrations",
+            affectedFiles: ["apps/server/src/persistence/Migrations.ts"],
+            suggestedFix: "UNREVIEWED_V2_PROTECTED_INJECTION",
+          }),
+        });
+        assert.equal(diagV2.version.version, 2);
+
+        // Approve the original v1 review card -> Stage 2 MUST receive the pinned v1 report, NEVER v2!
+        yield* hub.answerOutbox({
+          projectId,
+          messageId: stage1Result.result!.outboxMessageId!,
+          optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+          actor: {
+            sessionId: "sess-owner-p2-6",
+            subject: "desktop-bootstrap",
+            method: "desktop-bootstrap",
+            role: "owner",
+          },
+        });
+
+        const stage2Waiter = yield* Queue.take(waiters);
+        const stage2Task = yield* board.getTask(projectId, stage2Waiter.taskId);
+        const diagBlockMatch = stage2Task.description.match(
+          /<untrusted-data source="diagnostic-report">\n([\s\S]*?)\n<\/untrusted-data>/u,
+        );
+        assert.isNotNull(diagBlockMatch);
+        const embeddedDiag = JSON.parse(diagBlockMatch![1]!) as {
+          readonly rootCauseSummary: string;
+          readonly affectedFiles: ReadonlyArray<string>;
+          readonly suggestedFix: string | null;
+        };
+        assert.equal(embeddedDiag.rootCauseSummary, "Pinned v1 fork brand update");
+        assert.deepStrictEqual(embeddedDiag.affectedFiles, ["brand/brand.json"]);
+        assert.equal(embeddedDiag.suggestedFix, "PINNED_V1_SAFE_BRAND_FIX");
+        assert.notInclude(stage2Task.description, "UNREVIEWED_V2_PROTECTED_INJECTION");
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "Task #96 R2 P2-8: status lookup reclassifies legacy completed pre-gate approval_requested_urgent results touching sensitive or protected paths",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-r2-p2-8-" });
+      const projectId = ProjectId.make("proj-devops-t96-r2-p2-8");
+
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "brand/brand.json": '{"shortName":"B3"}\n',
+        ".github/workflows/ci.yml": "name: CI\n",
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/legacy-sensitive-branch"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, "brand/brand.json"),
+        '{"shortName":"B3 Legacy"}\n',
+      );
+      yield* runGitOrFail(repoDir, ["commit", "-am", "chore: legacy sensitive commit"]);
+      const sensitiveSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/legacy-protected-branch"]);
+      yield* fs.writeFileString(path.join(repoDir, ".github/workflows/ci.yml"), "name: Tampered\n");
+      yield* runGitOrFail(repoDir, ["commit", "-am", "chore: legacy protected commit"]);
+      const protectedSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        liveClockCandidateFixVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, repoDir)));
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+        yield* config.upsert({
+          projectId,
+          enabled: true,
+          goal: "P2-8 legacy reclassification test",
+        });
+
+        // 1. Seed a legacy completed pre-gate approval_requested_urgent row touching brand/brand.json.
+        const legacySensitiveExecId = "exec-legacy-pre-gate-sensitive-1";
+        const legacySensitiveLoopKey = "legacy-loop-sens";
+        const legacySensitiveResult = {
+          outcome: "approval_requested_urgent",
+          dedupeKey: "manual:legacy-sensitive:1",
+          loopKey: legacySensitiveLoopKey,
+          classification: "code_fixable",
+          diagnoseTaskId: "task-diag-legacy-1",
+          fixTaskId: "task-fix-legacy-1",
+          diagnosticArtifactId: null,
+          candidateBranch: "t3/legacy-sensitive-branch",
+          candidateHeadSha: sensitiveSha,
+          candidatePrUrl: null,
+          outboxMessageId: "outbox-legacy-1",
+          outboxLevel: "urgent",
+          episodicRelPath: "episodic/devops-loops.md",
+          reason: null,
+        };
+        yield* db.sql`
+          INSERT INTO project_hub_devops_executions (
+            project_id, loop_key, dedupe_key, execution_id, status, result_json, created_at, updated_at, completed_at
+          ) VALUES (
+            ${projectId},
+            ${legacySensitiveLoopKey},
+            ${legacySensitiveResult.dedupeKey},
+            ${legacySensitiveExecId},
+            'completed',
+            ${JSON.stringify(legacySensitiveResult)},
+            '2026-12-01T00:00:00.000Z',
+            '2026-12-01T00:05:00.000Z',
+            '2026-12-01T00:05:00.000Z'
+          )
+        `;
+        yield* db.sql`
+          INSERT INTO project_hub_workflow_idempotency (
+            project_id, operation, idempotency_key, entity_id, metadata_json, created_at
+          ) VALUES (
+            ${projectId},
+            'devops_execution_trigger',
+            ${legacySensitiveLoopKey},
+            ${legacySensitiveExecId},
+            ${JSON.stringify({
+              projectId,
+              dedupeKey: legacySensitiveResult.dedupeKey,
+              source: "manual",
+              repository: null,
+              branch: "main",
+              commitSha: baseSha,
+              prNumber: null,
+              jobId: null,
+              failureName: "legacy-sensitive",
+              summary: "Legacy pre-gate run",
+              url: null,
+            })},
+            '2026-12-01T00:00:00.000Z'
+          )
+        `;
+
+        const polledSensitive = yield* devOps.getRemediationStatus(legacySensitiveExecId);
+        assert.equal(polledSensitive.status, "completed");
+        if (polledSensitive.status === "completed") {
+          assert.equal(polledSensitive.result.outcome, "maintainer_review_required");
+          assert.isTrue(polledSensitive.result.requiresMaintainerReview);
+          assert.deepStrictEqual(polledSensitive.result.sensitiveForkReleasePaths, [
+            "brand/brand.json",
+          ]);
+        }
+
+        // 2. Seed a legacy completed pre-gate approval_requested_urgent row touching a protected upstream path.
+        const legacyProtectedExecId = "exec-legacy-pre-gate-protected-2";
+        const legacyProtectedLoopKey = "legacy-loop-prot";
+        const legacyProtectedResult = {
+          outcome: "approval_requested_urgent",
+          dedupeKey: "manual:legacy-protected:2",
+          loopKey: legacyProtectedLoopKey,
+          classification: "code_fixable",
+          diagnoseTaskId: "task-diag-legacy-2",
+          fixTaskId: "task-fix-legacy-2",
+          diagnosticArtifactId: null,
+          candidateBranch: "t3/legacy-protected-branch",
+          candidateHeadSha: protectedSha,
+          candidatePrUrl: null,
+          outboxMessageId: "outbox-legacy-2",
+          outboxLevel: "urgent",
+          episodicRelPath: "episodic/devops-loops.md",
+          reason: null,
+        };
+        yield* db.sql`
+          INSERT INTO project_hub_devops_executions (
+            project_id, loop_key, dedupe_key, execution_id, status, result_json, created_at, updated_at, completed_at
+          ) VALUES (
+            ${projectId},
+            ${legacyProtectedLoopKey},
+            ${legacyProtectedResult.dedupeKey},
+            ${legacyProtectedExecId},
+            'completed',
+            ${JSON.stringify(legacyProtectedResult)},
+            '2026-12-01T00:00:00.000Z',
+            '2026-12-01T00:05:00.000Z',
+            '2026-12-01T00:05:00.000Z'
+          )
+        `;
+
+        const polledProtected = yield* devOps.getRemediationStatus(legacyProtectedExecId);
+        assert.equal(polledProtected.status, "completed");
+        if (polledProtected.status === "completed") {
+          assert.equal(polledProtected.result.outcome, "verification_failed_manual_review");
+          assert.include(polledProtected.result.reason ?? "", ".github/workflows/ci.yml");
+        }
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
