@@ -5,6 +5,10 @@ import {
   AuthOrchestrationReadScope,
   boardGroomingSuggestionToAction,
   CLIENT_GUARDED_RPC_SCOPES,
+  PROJECT_BOARD_GROOMING_MAX_ACTIONS,
+  PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH,
+  PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS,
+  ProjectHubBoardGroomApplyInput,
   ProjectId,
   ThreadId,
   WS_METHODS,
@@ -16,6 +20,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeOS from "node:os";
@@ -24,6 +29,7 @@ import { requiredScopeForRpcMethod } from "../auth/RpcAuthorization.ts";
 import {
   BOARD_GROOMING_DEFAULT_REPRIORITIZE_PRIORITY,
   BOARD_GROOMING_DREAM_PROPOSED_LABEL,
+  BOARD_GROOMING_MAX_FUZZY_DISTINCT_LABELS,
   detectBoardGrooming,
 } from "./ProjectBoardGrooming.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
@@ -78,7 +84,7 @@ const makeTestEnv = (suffix: string) =>
   ).pipe(Layer.provideMerge(NodeServices.layer));
 
 describe("detectBoardGrooming (pure read-only rot detection)", () => {
-  it("detects stale parent tasks via dependsOn or referenced children while avoiding false positives", () => {
+  it("detects stale parent tasks via dependsOn or referenced children while blocking branch-linked, in-review, claimed, and open-child parents", () => {
     const childDone1 = makeTask({
       id: "t-c1",
       seq: 10,
@@ -97,6 +103,12 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
       id: "t-c3",
       seq: 12,
       status: "ready",
+    });
+    const childClaimed = makeTask({
+      id: "t-c4",
+      seq: 13,
+      status: "claimed",
+      claimedByThreadId: ThreadId.make("thread-worker-child"),
     });
 
     const parentByDepsAndCue = makeTask({
@@ -128,12 +140,52 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
       description: "Subtasks: #10, #12",
       status: "ready",
     });
+    // Regression for P1 #2: completed formal dependsOn (#10) PLUS description reference to claimed #13.
+    const parentWithCompletedDepAndClaimedRefChild = makeTask({
+      id: "t-parent-mixed-open-ref",
+      seq: 58,
+      title: "Epic: Mixed children",
+      description: "Subtasks: #10, #13",
+      status: "ready",
+      dependsOn: [childDone1.id],
+    });
+    // Both formal dependsOn (#10) and description ref (#11) completed -> BOTH included in preconditions.
+    const parentWithCombinedCompletedChildren = makeTask({
+      id: "t-parent-combined-done",
+      seq: 59,
+      title: "Epic: Combined completed",
+      description: "Subtasks: #10, #11",
+      status: "ready",
+      dependsOn: [childDone1.id],
+    });
     const claimedParent = makeTask({
       id: "t-parent-claimed",
       seq: 56,
       title: "Epic: Actively worked",
       status: "claimed",
       claimedByThreadId: ThreadId.make("thread-worker"),
+      dependsOn: [childDone1.id, childDone2.id],
+    });
+    // Regression for P1 #1: linkedBranch parent must NEVER close directly via grooming.
+    const branchLinkedParent = makeTask({
+      id: "t-parent-branch",
+      seq: 60,
+      title: "Epic: Has branch delivery",
+      status: "ready",
+      linkedBranch: "t3/feat-epic-branch",
+      dependsOn: [childDone1.id, childDone2.id],
+    });
+    const inReviewParent = makeTask({
+      id: "t-parent-review",
+      seq: 61,
+      title: "Epic: Under review",
+      status: "ready",
+      review: {
+        deliveryId: "deliv-1",
+        branch: "t3/feat-review",
+        headSha: "abc1234",
+        deliveredAt: isoFromEpochMs(NOW_MS - DAY_MS),
+      },
       dependsOn: [childDone1.id, childDone2.id],
     });
     const freshDownstream = makeTask({
@@ -149,11 +201,16 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
       childDone1,
       childDone2,
       childOpen,
+      childClaimed,
       parentByDepsAndCue,
       parentByChecklist,
       parentImplicitMultiDepStale,
       parentWithOpenChild,
+      parentWithCompletedDepAndClaimedRefChild,
+      parentWithCombinedCompletedChildren,
       claimedParent,
+      branchLinkedParent,
+      inReviewParent,
       freshDownstream,
     ];
     const snapshotBefore = JSON.stringify(tasks);
@@ -161,21 +218,86 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
 
     expect(JSON.stringify(tasks)).toBe(snapshotBefore);
     const closeParents = report.suggestions.filter((s) => s.category === "close_stale_parent");
-    expect(closeParents.map((s) => s.taskSeq)).toEqual([52, 53, 54]);
+    expect(closeParents.map((s) => s.taskSeq)).toEqual([52, 53, 54, 59]);
     expect(closeParents[0]?.completedChildSeqs).toEqual([10, 11]);
     expect(closeParents[1]?.completedChildSeqs).toEqual([10, 11]);
     expect(closeParents[2]?.expectedCompletedTaskIds).toEqual(["t-c1", "t-c2"]);
+    expect(closeParents[3]?.completedChildSeqs).toEqual([10, 11]);
+    expect(closeParents[3]?.expectedCompletedTaskIds).toEqual(["t-c1", "t-c2"]);
   });
 
-  it("detects case-variant and single-edit typo labels without false merges", () => {
+  it("detects exact case/separator variants and bounded fuzzy typos while excluding claimed/in-review tasks and distinct short scoped labels", () => {
     const tasks = [
-      makeTask({ id: "t-1", seq: 1, labels: ["bug", "area=web", "dreaming", "ui", "phase-1"] }),
-      makeTask({ id: "t-2", seq: 2, labels: ["bug", "area=web", "dreaming", "ux", "phase-2"] }),
-      makeTask({ id: "t-3", seq: 3, labels: ["bug", "area=web", "dreaming", "p1"] }),
-      makeTask({ id: "t-4", seq: 4, labels: ["Bug", "area=Web", "dreamign", "p2"] }),
-      makeTask({ id: "t-5", seq: 5, labels: ["Bug", "area=wbe"] }),
+      makeTask({
+        id: "t-1",
+        seq: 1,
+        labels: [
+          "bug",
+          "area=web",
+          "area=api",
+          "area=frontend",
+          "front-end",
+          "dreaming",
+          "ui",
+          "phase-1",
+        ],
+      }),
+      makeTask({
+        id: "t-2",
+        seq: 2,
+        labels: [
+          "bug",
+          "area=web",
+          "area=api",
+          "area=frontend",
+          "front-end",
+          "dreaming",
+          "ux",
+          "phase-2",
+        ],
+      }),
+      makeTask({
+        id: "t-3",
+        seq: 3,
+        labels: ["bug", "area=web", "area=api", "area=frontend", "dreaming", "p=1"],
+      }),
+      makeTask({
+        id: "t-9",
+        seq: 9,
+        labels: ["bug", "dreaming"],
+      }),
+      makeTask({
+        id: "t-4",
+        seq: 4,
+        labels: ["Bug", "Area=Web", "area=app", "area=ios", "front_end", "dreamign", "p=2"],
+      }),
+      makeTask({
+        id: "t-5",
+        seq: 5,
+        labels: ["Bug", "area=frontned", "area=frontnd", "area=frontends", "area=frontemd"],
+      }),
+      // Claimed & in-review tasks must NEVER be targeted for label merge mutations.
+      makeTask({
+        id: "t-claimed",
+        seq: 6,
+        status: "claimed",
+        claimedByThreadId: ThreadId.make("thread-worker"),
+        labels: ["Bug", "dreamign"],
+      }),
+      makeTask({
+        id: "t-in-review",
+        seq: 7,
+        status: "ready",
+        review: {
+          deliveryId: "deliv-2",
+          branch: "t3/review-labels",
+          headSha: "1234567",
+          deliveredAt: isoFromEpochMs(NOW_MS - DAY_MS),
+        },
+        labels: ["Bug"],
+      }),
       // Completed tasks should not be targeted for label merge mutations.
-      makeTask({ id: "t-6", seq: 6, status: "completed", labels: ["LEGACY"] }),
+      makeTask({ id: "t-8", seq: 8, status: "completed", labels: ["LEGACY"] }),
     ];
 
     const report = detectBoardGrooming({ projectId: PROJECT_ID, tasks, nowMs: NOW_MS });
@@ -184,18 +306,50 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
       merges.map((m) => ({
         from: m.fromLabel,
         to: m.toLabel,
+        matchKind: m.matchKind,
         seqs: m.tasks.map((t) => t.seq),
       })),
     ).toEqual([
-      { from: "area=wbe", to: "area=web", seqs: [5] },
-      { from: "area=Web", to: "area=web", seqs: [4] },
-      { from: "Bug", to: "bug", seqs: [4, 5] },
-      { from: "dreamign", to: "dreaming", seqs: [4] },
+      { from: "area=frontemd", to: "area=frontend", matchKind: "fuzzy", seqs: [5] },
+      { from: "area=frontends", to: "area=frontend", matchKind: "fuzzy", seqs: [5] },
+      { from: "area=frontnd", to: "area=frontend", matchKind: "fuzzy", seqs: [5] },
+      { from: "area=frontned", to: "area=frontend", matchKind: "fuzzy", seqs: [5] },
+      { from: "Area=Web", to: "area=web", matchKind: "exact", seqs: [4] },
+      { from: "Bug", to: "bug", matchKind: "exact", seqs: [4, 5] },
+      { from: "dreamign", to: "dreaming", matchKind: "fuzzy", seqs: [4] },
+      { from: "front_end", to: "front-end", matchKind: "exact", seqs: [4] },
     ]);
   });
 
-  it("detects stale waiting tasks and stale high-priority anomalies with zero false positives", () => {
-    const blocker = makeTask({ id: "t-blocker", seq: 1, status: "ready" });
+  it("keeps exact duplicate detection O(L) and skips fuzzy typo scanning past the distinct-label cap", () => {
+    const tasks: Array<ProjectBoardTask> = [];
+    for (let i = 1; i <= BOARD_GROOMING_MAX_FUZZY_DISTINCT_LABELS + 20; i += 1) {
+      tasks.push(
+        makeTask({
+          id: `t-lbl-${i}`,
+          seq: i,
+          labels: [`distinct-label-${String(i).padStart(4, "0")}`],
+        }),
+      );
+    }
+    tasks.push(
+      makeTask({ id: "t-exact-1", seq: 500, labels: ["feature-alpha", "observability"] }),
+      makeTask({ id: "t-exact-2", seq: 501, labels: ["feature-alpha", "observability"] }),
+      makeTask({ id: "t-exact-3", seq: 502, labels: ["Feature_Alpha", "observabilty"] }),
+    );
+
+    const report = detectBoardGrooming({ projectId: PROJECT_ID, tasks, nowMs: NOW_MS });
+    const merges = report.suggestions.filter((s) => s.category === "merge_duplicate_label");
+    expect(
+      merges.map((m) => ({ from: m.fromLabel, to: m.toLabel, matchKind: m.matchKind })),
+    ).toEqual([{ from: "Feature_Alpha", to: "feature-alpha", matchKind: "exact" }]);
+  });
+
+  it("detects stale waiting and stale high-priority anomalies while respecting readiness and blocked/dependency semantics", () => {
+    const blockerOpen = makeTask({ id: "t-blocker", seq: 1, status: "ready" });
+    const blockerCanceled = makeTask({ id: "t-blocker-canceled", seq: 10, status: "canceled" });
+    const blockerFailed = makeTask({ id: "t-blocker-failed", seq: 11, status: "failed" });
+    const blockerCompleted = makeTask({ id: "t-blocker-done", seq: 12, status: "completed" });
     const staleDreamWaiting = makeTask({
       id: "t-dream-stale",
       seq: 2,
@@ -216,13 +370,28 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
       id: "t-waiting-blocked",
       seq: 4,
       status: "waiting",
-      dependsOn: [blocker.id],
+      dependsOn: [blockerOpen.id],
+      updatedAt: isoFromEpochMs(NOW_MS - 20 * DAY_MS),
+    });
+    const canceledDepWaitingOld = makeTask({
+      id: "t-waiting-canceled-dep",
+      seq: 13,
+      status: "waiting",
+      dependsOn: [blockerCanceled.id],
+      updatedAt: isoFromEpochMs(NOW_MS - 20 * DAY_MS),
+    });
+    const failedDepWaitingOld = makeTask({
+      id: "t-waiting-failed-dep",
+      seq: 14,
+      status: "waiting",
+      dependsOn: [blockerFailed.id],
       updatedAt: isoFromEpochMs(NOW_MS - 20 * DAY_MS),
     });
     const staleUnblockedWaiting = makeTask({
       id: "t-waiting-stale",
       seq: 5,
       status: "waiting",
+      dependsOn: [blockerCompleted.id],
       updatedAt: isoFromEpochMs(NOW_MS - 16 * DAY_MS),
     });
     const staleUrgent = makeTask({
@@ -231,6 +400,21 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
       status: "ready",
       priority: 2,
       updatedAt: isoFromEpochMs(NOW_MS - 18 * DAY_MS),
+    });
+    const staleBlockedUrgent = makeTask({
+      id: "t-urgent-blocked",
+      seq: 15,
+      status: "blocked",
+      priority: 1,
+      updatedAt: isoFromEpochMs(NOW_MS - 20 * DAY_MS),
+    });
+    const staleUrgentWithOpenDep = makeTask({
+      id: "t-urgent-open-dep",
+      seq: 16,
+      status: "ready",
+      priority: 1,
+      dependsOn: [blockerOpen.id],
+      updatedAt: isoFromEpochMs(NOW_MS - 20 * DAY_MS),
     });
     const recentUrgent = makeTask({
       id: "t-urgent-fresh",
@@ -258,12 +442,19 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
     const report = detectBoardGrooming({
       projectId: PROJECT_ID,
       tasks: [
-        blocker,
+        blockerOpen,
+        blockerCanceled,
+        blockerFailed,
+        blockerCompleted,
         staleDreamWaiting,
         freshDreamWaiting,
         blockedWaitingOld,
+        canceledDepWaitingOld,
+        failedDepWaitingOld,
         staleUnblockedWaiting,
         staleUrgent,
+        staleBlockedUrgent,
+        staleUrgentWithOpenDep,
         recentUrgent,
         staleNormal,
         staleClaimedUrgent,
@@ -281,6 +472,90 @@ describe("detectBoardGrooming (pure read-only rot detection)", () => {
     expect(reprio.map((s) => ({ seq: s.taskSeq, from: s.fromPriority, to: s.toPriority }))).toEqual(
       [{ seq: 6, from: 2, to: BOARD_GROOMING_DEFAULT_REPRIORITIZE_PRIORITY }],
     );
+  });
+
+  it("enforces bounded wire schema limits on ProjectHubBoardGroomApplyInput", () => {
+    const decode = Schema.decodeUnknownSync(ProjectHubBoardGroomApplyInput);
+    const nowIso = isoFromEpochMs(NOW_MS);
+
+    expect(() =>
+      decode({
+        projectId: PROJECT_ID,
+        actions: Array.from({ length: PROJECT_BOARD_GROOMING_MAX_ACTIONS + 1 }, (_, i) => ({
+          suggestionId: `archive_stale_waiting:t-${i}`,
+          category: "archive_stale_waiting",
+          taskId: `t-${i}`,
+          targetStatus: "canceled",
+          expectedUpdatedAt: nowIso,
+        })),
+      }),
+    ).toThrow();
+
+    expect(() =>
+      decode({
+        projectId: PROJECT_ID,
+        actions: [
+          {
+            suggestionId: "close_stale_parent:t-1",
+            category: "close_stale_parent",
+            taskId: "t-1",
+            expectedStatus: "ready",
+            expectedUpdatedAt: nowIso,
+            expectedCompletedTaskIds: Array.from(
+              { length: PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS + 1 },
+              (_, i) => `child-${i}`,
+            ),
+          },
+        ],
+      }),
+    ).toThrow();
+
+    expect(() =>
+      decode({
+        projectId: PROJECT_ID,
+        actions: [
+          {
+            suggestionId: "merge_duplicate_label:long",
+            category: "merge_duplicate_label",
+            fromLabel: "a".repeat(PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH + 1),
+            toLabel: "bug",
+            tasks: [{ taskId: "t-1", expectedUpdatedAt: nowIso }],
+          },
+        ],
+      }),
+    ).toThrow();
+
+    expect(() =>
+      decode({
+        projectId: PROJECT_ID,
+        actions: [
+          {
+            suggestionId: "reprioritize_stale:t-1",
+            category: "reprioritize_stale",
+            taskId: "t-1",
+            expectedStatus: "ready",
+            expectedPriority: 1,
+            toPriority: 1001,
+            expectedUpdatedAt: nowIso,
+          },
+        ],
+      }),
+    ).toThrow();
+
+    expect(() =>
+      decode({
+        projectId: PROJECT_ID,
+        actions: [
+          {
+            suggestionId: "archive_stale_waiting:t-1",
+            category: "archive_stale_waiting",
+            taskId: "t-1",
+            targetStatus: "ready",
+            expectedUpdatedAt: nowIso,
+          },
+        ],
+      }),
+    ).toThrow();
   });
 });
 
@@ -469,6 +744,241 @@ describe("ProjectBoardGrooming service integration", () => {
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(makeTestEnv("integration"))),
+  );
+
+  it.effect(
+    "enforces branch-review, open-child, claimed/in-review, dependency, staleness, and live in-tx invariants on direct applyGrooming",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fs = yield* FileSystem.FileSystem;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+
+        const projectId = ProjectId.make("proj-groom-guards");
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+        // 1. P1 #1: Parent with linkedBranch + completed child + waiting dependent.
+        const childDone = yield* board.createTask({ projectId, title: "Done child #1" });
+        yield* board.completeTask({ projectId, taskId: childDone.id, force: true });
+
+        const branchParent = yield* board.createTask({
+          projectId,
+          title: "Epic: Branch linked parent",
+          dependsOn: [childDone.id],
+        });
+        const branchParentUpdated = yield* board.updateTask({
+          projectId,
+          taskId: branchParent.id,
+          linkedBranch: "t3/epic-review-required",
+          force: true,
+        });
+        const branchDependent = yield* board.createTask({
+          projectId,
+          title: "Waiting on branch parent",
+          dependsOn: [branchParent.id],
+        });
+
+        // 2. P1 #2: Parent with completed formal dep (#1) + claimed description-referenced child (#4).
+        const claimedChild = yield* board.createTask({
+          projectId,
+          title: "Claimed subtask",
+          labels: ["Bug"],
+        });
+        const claimedRes = yield* board.claimTask({
+          projectId,
+          taskId: claimedChild.id,
+          claimedByThreadId: ThreadId.make("thread-worker-guard"),
+        });
+        expect(claimedRes).not.toBeNull();
+        const claimedTask = claimedRes!.task;
+
+        const mixedParent = yield* board.createTask({
+          projectId,
+          title: "Epic: Mixed children",
+          description: `Subtasks: #${childDone.seq}, #${claimedChild.seq}`,
+          dependsOn: [childDone.id],
+        });
+
+        // 3. P2 #3 & #5: Duplicate reprioritize_stale on same task + fresh urgent task + waiting task whose dep reopens.
+        const staleUrgent = yield* board.createTask({
+          projectId,
+          title: "Stale urgent task",
+          priority: 1,
+        });
+        const freshUrgent = yield* board.createTask({
+          projectId,
+          title: "Fresh urgent task",
+          priority: 1,
+        });
+        const prereq = yield* board.createTask({ projectId, title: "Prereq for waiting" });
+        yield* board.completeTask({ projectId, taskId: prereq.id, force: true });
+        const staleWaitingWithDep = yield* board.createTask({
+          projectId,
+          title: "Stale waiting with dep",
+          initialStatus: "waiting",
+          dependsOn: [prereq.id],
+        });
+        const canonicalLabelTask = yield* board.createTask({
+          projectId,
+          title: "Canonical label holder",
+          labels: ["bug", "area=api"],
+        });
+        const distinctScopedTask = yield* board.createTask({
+          projectId,
+          title: "Distinct short scoped label",
+          labels: ["area=app"],
+        });
+
+        const oldIso = isoFromEpochMs(NOW_MS - 18 * DAY_MS);
+        yield* db.sql`
+          UPDATE hub_tasks SET updated_at = ${oldIso}
+          WHERE project_id = ${projectId} AND id IN (${staleUrgent.id}, ${staleWaitingWithDep.id})
+        `;
+
+        // Preview must NOT include branchParent, mixedParent, claimedTask label merge, or area=app->area=api.
+        const preview = yield* hub.previewBoardGrooming(projectId);
+        expect(
+          preview.suggestions.some(
+            (s) => s.category === "close_stale_parent" && s.taskId === branchParent.id,
+          ),
+        ).toBe(false);
+        expect(
+          preview.suggestions.some(
+            (s) => s.category === "close_stale_parent" && s.taskId === mixedParent.id,
+          ),
+        ).toBe(false);
+        expect(preview.suggestions.some((s) => s.category === "merge_duplicate_label")).toBe(false);
+        const staleWaitingSuggestion = preview.suggestions.find(
+          (s) => s.category === "archive_stale_waiting" && s.taskId === staleWaitingWithDep.id,
+        )!;
+        expect(staleWaitingSuggestion).toBeDefined();
+
+        // Reopen prereq AFTER preview, before apply!
+        yield* board.updateTask({
+          projectId,
+          taskId: prereq.id,
+          status: "ready",
+          force: true,
+        });
+
+        const result = yield* hub.applyBoardGrooming({
+          projectId,
+          actions: [
+            // Direct apply against branch-linked parent -> must skip!
+            {
+              suggestionId: "direct-branch-parent",
+              category: "close_stale_parent",
+              taskId: branchParent.id,
+              expectedStatus: "ready",
+              expectedUpdatedAt: branchParentUpdated.updatedAt,
+              expectedCompletedTaskIds: [childDone.id],
+            },
+            // Direct apply against mixed parent omitting claimed referenced child -> must skip!
+            {
+              suggestionId: "direct-mixed-parent",
+              category: "close_stale_parent",
+              taskId: mixedParent.id,
+              expectedStatus: "ready",
+              expectedUpdatedAt: mixedParent.updatedAt,
+              expectedCompletedTaskIds: [childDone.id],
+            },
+            // Direct apply against non-parent task with unrelated completed child -> must skip!
+            {
+              suggestionId: "direct-non-parent",
+              category: "close_stale_parent",
+              taskId: canonicalLabelTask.id,
+              expectedStatus: "ready",
+              expectedUpdatedAt: canonicalLabelTask.updatedAt,
+              expectedCompletedTaskIds: [childDone.id],
+            },
+            // Direct apply label merge against claimed task -> must skip!
+            {
+              suggestionId: "direct-claimed-label",
+              category: "merge_duplicate_label",
+              fromLabel: "Bug",
+              toLabel: "bug",
+              tasks: [{ taskId: claimedTask.id, expectedUpdatedAt: claimedTask.updatedAt }],
+            },
+            // Direct apply distinct short scoped label merge (area=app -> area=api) -> must skip!
+            {
+              suggestionId: "direct-distinct-scoped",
+              category: "merge_duplicate_label",
+              fromLabel: "area=app",
+              toLabel: "area=api",
+              tasks: [
+                {
+                  taskId: distinctScopedTask.id,
+                  expectedUpdatedAt: distinctScopedTask.updatedAt,
+                },
+              ],
+            },
+            // Direct apply archive_stale_waiting after prereq was reopened -> must skip!
+            boardGroomingSuggestionToAction(staleWaitingSuggestion),
+            // Direct apply reprioritize_stale on fresh urgent task -> must skip!
+            {
+              suggestionId: "direct-fresh-urgent",
+              category: "reprioritize_stale",
+              taskId: freshUrgent.id,
+              expectedStatus: "ready",
+              expectedPriority: 1,
+              toPriority: 50,
+              expectedUpdatedAt: freshUrgent.updatedAt,
+            },
+            // Two reprioritize_stale actions targeting the SAME stale task:
+            // first applies (1 -> 50), second MUST skip (live in-tx priority is 50 !== 1)!
+            {
+              suggestionId: "reprio-first",
+              category: "reprioritize_stale",
+              taskId: staleUrgent.id,
+              expectedStatus: "ready",
+              expectedPriority: 1,
+              toPriority: 50,
+              expectedUpdatedAt: oldIso,
+            },
+            {
+              suggestionId: "reprio-second",
+              category: "reprioritize_stale",
+              taskId: staleUrgent.id,
+              expectedStatus: "ready",
+              expectedPriority: 1,
+              toPriority: 60,
+              expectedUpdatedAt: oldIso,
+            },
+          ],
+        });
+
+        expect(result.appliedSuggestionIds).toEqual(["reprio-first"]);
+        expect(result.appliedCount).toBe(1);
+        expect(result.skippedCount).toBe(8);
+        expect(result.skipped.map((item) => item.suggestionId)).toEqual(
+          expect.arrayContaining([
+            "direct-branch-parent",
+            "direct-mixed-parent",
+            "direct-non-parent",
+            "direct-claimed-label",
+            "direct-distinct-scoped",
+            staleWaitingSuggestion.id,
+            "direct-fresh-urgent",
+            "reprio-second",
+          ]),
+        );
+
+        const afterTasks = yield* board.listTasks(projectId);
+        expect(afterTasks.find((t) => t.id === branchParent.id)?.status).toBe("ready");
+        expect(afterTasks.find((t) => t.id === branchDependent.id)?.status).toBe("waiting");
+        expect(afterTasks.find((t) => t.id === mixedParent.id)?.status).toBe("ready");
+        expect(afterTasks.find((t) => t.id === claimedTask.id)?.labels).toEqual(["Bug"]);
+        expect(afterTasks.find((t) => t.id === distinctScopedTask.id)?.labels).toEqual([
+          "area=app",
+        ]);
+        expect(afterTasks.find((t) => t.id === staleWaitingWithDep.id)?.status).toBe("waiting");
+        expect(afterTasks.find((t) => t.id === freshUrgent.id)?.priority).toBe(1);
+        expect(afterTasks.find((t) => t.id === staleUrgent.id)?.priority).toBe(50);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("guards"))),
   );
 
   it.effect("applies only checked suggestions and leaves unchecked ones untouched", () =>

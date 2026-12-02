@@ -1,6 +1,9 @@
 import {
   bucketAnalyticsReviewRound,
   DEFAULT_PROJECT_BOARD_LEASE_MS,
+  PROJECT_BOARD_GROOMING_MAX_ACTIONS,
+  PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH,
+  PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS,
   type EnvironmentId,
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
@@ -26,7 +29,15 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
-import { detectBoardGrooming } from "./ProjectBoardGrooming.ts";
+import {
+  classifyGroomingLabelMerge,
+  detectBoardGrooming,
+  evaluateArchiveStaleWaitingCandidate,
+  evaluateCloseStaleParentCandidate,
+  evaluateReprioritizeStaleCandidate,
+  isTaskMutableByGrooming,
+  isValidGroomingDemotePriority,
+} from "./ProjectBoardGrooming.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
@@ -2553,26 +2564,20 @@ const make = Effect.gen(function* () {
     close_stale_parent: 3,
   };
 
-  const OPEN_GROOMING_STATUSES: ReadonlySet<ProjectBoardTaskStatus> = new Set([
+  const OPEN_LABEL_USAGE_STATUSES: ReadonlySet<ProjectBoardTaskStatus> = new Set([
     "waiting",
     "ready",
     "claimed",
     "blocked",
   ]);
 
-  const CLOSEABLE_GROOMING_STATUSES: ReadonlySet<ProjectBoardTaskStatus> = new Set([
-    "waiting",
-    "ready",
-    "blocked",
-  ]);
-
   const applyGrooming: ProjectBoardService["Service"]["applyGrooming"] = Effect.fn(
     "ProjectBoardService.applyGrooming",
   )(function* (input) {
-    if (input.actions.length > 100) {
+    if (input.actions.length > PROJECT_BOARD_GROOMING_MAX_ACTIONS) {
       return yield* new ProjectHubValidationError({
         field: "actions",
-        reason: "cannot apply more than 100 grooming actions in one batch",
+        reason: `cannot apply more than ${PROJECT_BOARD_GROOMING_MAX_ACTIONS} grooming actions in one batch`,
       });
     }
     if (input.actions.length === 0) {
@@ -2602,12 +2607,41 @@ const make = Effect.gen(function* () {
             SELECT * FROM hub_tasks
             WHERE project_id = ${input.projectId}
           `;
-          const initialRows = new Map<string, TaskRow>();
-          const currentRows = new Map<string, TaskRow>();
-          for (const row of allRows) {
-            initialRows.set(row.id, row);
-            currentRows.set(row.id, row);
+          const allDeps = yield* db.sql<{
+            readonly task_id: string;
+            readonly depends_on_task_id: string;
+          }>`
+            SELECT d.task_id, d.depends_on_task_id
+            FROM hub_task_deps d
+            INNER JOIN hub_tasks t ON t.id = d.task_id
+            WHERE t.project_id = ${input.projectId}
+          `;
+          const depsByTaskId = new Map<string, Array<string>>();
+          for (const dep of allDeps) {
+            const list = depsByTaskId.get(dep.task_id);
+            if (list !== undefined) {
+              list.push(dep.depends_on_task_id);
+            } else {
+              depsByTaskId.set(dep.task_id, [dep.depends_on_task_id]);
+            }
           }
+
+          const initialTasks = new Map<string, ProjectBoardTask>();
+          const currentTasks = new Map<string, ProjectBoardTask>();
+          const currentTasksBySeq = new Map<number, ProjectBoardTask>();
+          for (const row of allRows) {
+            const task = decodeTask(row, depsByTaskId.get(row.id) ?? []);
+            initialTasks.set(task.id, task);
+            currentTasks.set(task.id, task);
+            currentTasksBySeq.set(task.seq, task);
+          }
+
+          const recordUpdatedTask = (row: TaskRow): ProjectBoardTask => {
+            const hydrated = decodeTask(row, depsByTaskId.get(row.id) ?? []);
+            currentTasks.set(hydrated.id, hydrated);
+            currentTasksBySeq.set(hydrated.seq, hydrated);
+            return hydrated;
+          };
 
           const seenSuggestionIds = new Set<string>();
           const appliedSuggestionIds: Array<string> = [];
@@ -2617,7 +2651,6 @@ const make = Effect.gen(function* () {
             readonly task: ProjectBoardTask;
             readonly unblockedTasks: ReadonlyArray<ProjectBoardTask>;
           }> = [];
-          const promotedReadyTasks: Array<ProjectBoardTask> = [];
 
           for (const { action } of orderedActions) {
             if (seenSuggestionIds.has(action.suggestionId)) {
@@ -2632,11 +2665,13 @@ const make = Effect.gen(function* () {
             if (action.category === "merge_duplicate_label") {
               const fromLabel = action.fromLabel.trim();
               const toLabel = action.toLabel.trim();
+              const matchKind = classifyGroomingLabelMerge(fromLabel, toLabel);
               if (
-                fromLabel.length === 0 ||
-                toLabel.length === 0 ||
-                fromLabel === toLabel ||
-                action.tasks.length === 0
+                matchKind === null ||
+                fromLabel.length > PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH ||
+                toLabel.length > PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH ||
+                action.tasks.length === 0 ||
+                action.tasks.length > PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS
               ) {
                 skipped.push({
                   suggestionId: action.suggestionId,
@@ -2645,24 +2680,47 @@ const make = Effect.gen(function* () {
                 continue;
               }
 
+              let fromOpenCount = 0;
+              let toOpenCount = 0;
+              for (const task of currentTasks.values()) {
+                if (!OPEN_LABEL_USAGE_STATUSES.has(task.status)) continue;
+                if (task.labels.includes(fromLabel)) fromOpenCount += 1;
+                if (task.labels.includes(toLabel)) toOpenCount += 1;
+              }
+              if (
+                toOpenCount === 0 ||
+                (matchKind === "fuzzy" && toOpenCount < Math.max(2, fromOpenCount * 2))
+              ) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: `label "${toLabel}" is no longer eligible as a merge target`,
+                });
+                continue;
+              }
+
               let staleReason: string | null = null;
+              const seenTaskIds = new Set<string>();
               for (const ref of action.tasks) {
-                const initial = initialRows.get(ref.taskId);
-                const current = currentRows.get(ref.taskId);
+                if (seenTaskIds.has(ref.taskId)) {
+                  staleReason = `duplicate task ${ref.taskId} in label merge`;
+                  break;
+                }
+                seenTaskIds.add(ref.taskId);
+                const initial = initialTasks.get(ref.taskId);
+                const current = currentTasks.get(ref.taskId);
                 if (initial === undefined || current === undefined) {
                   staleReason = `task ${ref.taskId} no longer exists`;
                   break;
                 }
-                if (initial.updated_at !== ref.expectedUpdatedAt) {
+                if (initial.updatedAt !== ref.expectedUpdatedAt) {
                   staleReason = `task #${initial.seq} changed concurrently`;
                   break;
                 }
-                if (!OPEN_GROOMING_STATUSES.has(initial.status)) {
-                  staleReason = `task #${initial.seq} is no longer open`;
+                if (!isTaskMutableByGrooming(current)) {
+                  staleReason = `task #${initial.seq} is not eligible for label grooming`;
                   break;
                 }
-                const currentLabels = decodeJson<ReadonlyArray<string>>(current.labels_json);
-                if (!currentLabels.includes(fromLabel)) {
+                if (!current.labels.includes(fromLabel)) {
                   staleReason = `task #${initial.seq} no longer has label "${fromLabel}"`;
                   break;
                 }
@@ -2673,11 +2731,10 @@ const make = Effect.gen(function* () {
               }
 
               for (const ref of action.tasks) {
-                const current = currentRows.get(ref.taskId)!;
-                const currentLabels = decodeJson<ReadonlyArray<string>>(current.labels_json);
+                const current = currentTasks.get(ref.taskId)!;
                 const nextLabels = Array.from(
                   new Set(
-                    currentLabels
+                    current.labels
                       .map((label) => (label === fromLabel ? toLabel : label))
                       .map((label) => label.trim())
                       .filter(Boolean),
@@ -2692,7 +2749,7 @@ const make = Effect.gen(function* () {
                 `;
                 const updatedRow = updatedRows[0];
                 if (updatedRow !== undefined) {
-                  currentRows.set(ref.taskId, updatedRow);
+                  recordUpdatedTask(updatedRow);
                   updatedTaskIds.add(ref.taskId);
                 }
               }
@@ -2701,8 +2758,8 @@ const make = Effect.gen(function* () {
             }
 
             if (action.category === "reprioritize_stale") {
-              const initial = initialRows.get(action.taskId);
-              const current = currentRows.get(action.taskId);
+              const initial = initialTasks.get(action.taskId);
+              const current = currentTasks.get(action.taskId);
               if (initial === undefined || current === undefined) {
                 skipped.push({
                   suggestionId: action.suggestionId,
@@ -2711,16 +2768,37 @@ const make = Effect.gen(function* () {
                 continue;
               }
               if (
-                initial.updated_at !== action.expectedUpdatedAt ||
+                initial.updatedAt !== action.expectedUpdatedAt ||
                 initial.status !== action.expectedStatus ||
                 current.status !== action.expectedStatus ||
-                Number(initial.priority) !== action.expectedPriority ||
-                current.status === "claimed" ||
-                decodeReview(current) !== null
+                current.priority !== action.expectedPriority
               ) {
                 skipped.push({
                   suggestionId: action.suggestionId,
                   reason: `task #${initial.seq} changed concurrently`,
+                });
+                continue;
+              }
+              if (
+                !isValidGroomingDemotePriority(action.toPriority) ||
+                action.toPriority === current.priority
+              ) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: `invalid reprioritize target priority P${action.toPriority}`,
+                });
+                continue;
+              }
+              const eligible = evaluateReprioritizeStaleCandidate({
+                task: current,
+                taskById: currentTasks,
+                nowMs,
+                stalenessUpdatedAt: initial.updatedAt,
+              });
+              if (eligible === null) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: `task #${initial.seq} is no longer eligible for stale reprioritization`,
                 });
                 continue;
               }
@@ -2734,7 +2812,7 @@ const make = Effect.gen(function* () {
               `;
               const updatedRow = updatedRows[0];
               if (updatedRow !== undefined) {
-                currentRows.set(action.taskId, updatedRow);
+                recordUpdatedTask(updatedRow);
                 updatedTaskIds.add(action.taskId);
                 appliedSuggestionIds.push(action.suggestionId);
               }
@@ -2742,8 +2820,15 @@ const make = Effect.gen(function* () {
             }
 
             if (action.category === "archive_stale_waiting") {
-              const initial = initialRows.get(action.taskId);
-              const current = currentRows.get(action.taskId);
+              if (action.targetStatus !== "canceled") {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: "archive_stale_waiting only supports canceling stale waiting tasks",
+                });
+                continue;
+              }
+              const initial = initialTasks.get(action.taskId);
+              const current = currentTasks.get(action.taskId);
               if (initial === undefined || current === undefined) {
                 skipped.push({
                   suggestionId: action.suggestionId,
@@ -2752,10 +2837,9 @@ const make = Effect.gen(function* () {
                 continue;
               }
               if (
-                initial.updated_at !== action.expectedUpdatedAt ||
+                initial.updatedAt !== action.expectedUpdatedAt ||
                 initial.status !== "waiting" ||
-                current.status !== "waiting" ||
-                decodeReview(current) !== null
+                current.status !== "waiting"
               ) {
                 skipped.push({
                   suggestionId: action.suggestionId,
@@ -2763,10 +2847,23 @@ const make = Effect.gen(function* () {
                 });
                 continue;
               }
+              const eligible = evaluateArchiveStaleWaitingCandidate({
+                task: current,
+                taskById: currentTasks,
+                nowMs,
+                stalenessUpdatedAt: initial.updatedAt,
+              });
+              if (eligible === null) {
+                skipped.push({
+                  suggestionId: action.suggestionId,
+                  reason: `task #${initial.seq} is no longer eligible to archive as stale waiting`,
+                });
+                continue;
+              }
 
               const updatedRows = yield* db.sql<TaskRow>`
                 UPDATE hub_tasks SET
-                  status = ${action.targetStatus},
+                  status = 'canceled',
                   claimed_by_thread_id = NULL,
                   lease_token = NULL,
                   lease_expires_at = NULL,
@@ -2777,19 +2874,16 @@ const make = Effect.gen(function* () {
               `;
               const updatedRow = updatedRows[0];
               if (updatedRow !== undefined) {
-                currentRows.set(action.taskId, updatedRow);
+                recordUpdatedTask(updatedRow);
                 updatedTaskIds.add(action.taskId);
                 appliedSuggestionIds.push(action.suggestionId);
-                if (action.targetStatus === "ready") {
-                  promotedReadyTasks.push(yield* hydrateTaskRow(updatedRow));
-                }
               }
               continue;
             }
 
             // close_stale_parent
-            const initial = initialRows.get(action.taskId);
-            const current = currentRows.get(action.taskId);
+            const initial = initialTasks.get(action.taskId);
+            const current = currentTasks.get(action.taskId);
             if (initial === undefined || current === undefined) {
               skipped.push({
                 suggestionId: action.suggestionId,
@@ -2798,11 +2892,9 @@ const make = Effect.gen(function* () {
               continue;
             }
             if (
-              initial.updated_at !== action.expectedUpdatedAt ||
+              initial.updatedAt !== action.expectedUpdatedAt ||
               initial.status !== action.expectedStatus ||
-              current.status !== action.expectedStatus ||
-              !CLOSEABLE_GROOMING_STATUSES.has(current.status) ||
-              decodeReview(current) !== null
+              current.status !== action.expectedStatus
             ) {
               skipped.push({
                 suggestionId: action.suggestionId,
@@ -2810,34 +2902,41 @@ const make = Effect.gen(function* () {
               });
               continue;
             }
-            if (action.expectedCompletedTaskIds.length === 0) {
+            if (
+              action.expectedCompletedTaskIds.length === 0 ||
+              action.expectedCompletedTaskIds.length > PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS
+            ) {
               skipped.push({
                 suggestionId: action.suggestionId,
                 reason: "no completed child tasks specified",
               });
               continue;
             }
-            const missingOrIncompleteChild = action.expectedCompletedTaskIds.some((childId) => {
-              const childRow = currentRows.get(childId);
-              return childRow === undefined || childRow.status !== "completed";
+            const evaluatedParent = evaluateCloseStaleParentCandidate({
+              task: current,
+              taskById: currentTasks,
+              taskBySeq: currentTasksBySeq,
+              nowMs,
+              stalenessUpdatedAt: initial.updatedAt,
             });
-            if (missingOrIncompleteChild) {
+            if (evaluatedParent === null) {
               skipped.push({
                 suggestionId: action.suggestionId,
-                reason: `child tasks of #${initial.seq} are no longer all completed`,
+                reason: `task #${initial.seq} is not eligible to close as a stale parent`,
               });
               continue;
             }
-            const incompleteDeps = yield* db.sql<{ readonly count: number }>`
-              SELECT COUNT(*) AS count
-              FROM hub_task_deps d
-              INNER JOIN hub_tasks dep ON dep.id = d.depends_on_task_id
-              WHERE d.task_id = ${action.taskId} AND dep.status != 'completed'
-            `;
-            if (Number(incompleteDeps[0]?.count ?? 0) > 0) {
+            const requiredChildIds = new Set(
+              evaluatedParent.completedChildren.map((child) => child.id),
+            );
+            const suppliedChildIds = new Set(action.expectedCompletedTaskIds);
+            const childrenMatch =
+              requiredChildIds.size === suppliedChildIds.size &&
+              Array.from(requiredChildIds).every((childId) => suppliedChildIds.has(childId));
+            if (!childrenMatch) {
               skipped.push({
                 suggestionId: action.suggestionId,
-                reason: `task #${initial.seq} still has incomplete dependencies`,
+                reason: `child tasks of #${initial.seq} no longer match preview preconditions`,
               });
               continue;
             }
@@ -2862,7 +2961,7 @@ const make = Effect.gen(function* () {
               });
               continue;
             }
-            currentRows.set(action.taskId, updatedRow);
+            const completedTask = recordUpdatedTask(updatedRow);
             updatedTaskIds.add(action.taskId);
 
             const dependentRows = yield* db.sql<{ readonly task_id: string }>`
@@ -2887,15 +2986,14 @@ const make = Effect.gen(function* () {
                 `;
                 const promotedRow = promotedRows[0];
                 if (promotedRow !== undefined) {
-                  currentRows.set(dep.task_id, promotedRow);
                   updatedTaskIds.add(dep.task_id);
-                  unblockedTasks.push(yield* hydrateTaskRow(promotedRow));
+                  unblockedTasks.push(recordUpdatedTask(promotedRow));
                 }
               }
             }
 
             completedResults.push({
-              task: yield* hydrateTaskRow(updatedRow),
+              task: completedTask,
               unblockedTasks,
             });
             appliedSuggestionIds.push(action.suggestionId);
@@ -2906,7 +3004,6 @@ const make = Effect.gen(function* () {
             skipped,
             updatedTaskIds: Array.from(updatedTaskIds),
             completedResults,
-            promotedReadyTasks,
           };
         }),
       )
@@ -2931,13 +3028,6 @@ const make = Effect.gen(function* () {
             task: unblocked,
           });
         }
-      }
-      for (const promoted of outcome.promotedReadyTasks) {
-        yield* emitEvent({
-          type: "task_ready",
-          projectId: input.projectId,
-          task: promoted,
-        });
       }
       yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
     }

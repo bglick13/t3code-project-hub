@@ -12,6 +12,7 @@ import { vi } from "vite-plus/test";
 const ENV_ID = EnvironmentId.make("env-mobile-groom");
 const PROJECT_ID = ProjectId.make("proj-mobile-groom");
 const NOW = "2026-12-01T12:00:00.000Z";
+const LATER = "2026-12-01T12:05:00.000Z";
 
 const mockState = vi.hoisted(() => ({
   apply: vi.fn<
@@ -123,7 +124,7 @@ import { ProjectHubBoardGroomingSheet } from "./ProjectHubBoardGroomingSheet";
 const REPORT: ProjectBoardGroomingReport = {
   projectId: PROJECT_ID,
   detectedAt: NOW,
-  suggestionCount: 2,
+  suggestionCount: 3,
   suggestions: [
     {
       id: "close_stale_parent:task-52",
@@ -136,19 +137,30 @@ const REPORT: ProjectBoardGroomingReport = {
       completedChildSeqs: [53, 54],
       expectedCompletedTaskIds: ["task-53", "task-54"],
       expectedUpdatedAt: NOW,
-      reason: "All 2 child task(s) (#53, #54) are completed.",
+      reason: "raw server reason should not be displayed",
     },
     {
       id: "merge_duplicate_label:Bug=>bug",
       category: "merge_duplicate_label",
       fromLabel: "Bug",
       toLabel: "bug",
+      matchKind: "exact",
       tasks: [
         { taskId: "task-1", seq: 1, title: "Fix crash", expectedUpdatedAt: NOW },
         { taskId: "task-2", seq: 2, title: "Fix scroll", expectedUpdatedAt: NOW },
       ],
       canonicalUsageCount: 4,
-      reason: 'Case variant of "bug" (4 open task(s)).',
+      reason: "raw server exact reason",
+    },
+    {
+      id: "merge_duplicate_label:dreamign=>dreaming",
+      category: "merge_duplicate_label",
+      fromLabel: "dreamign",
+      toLabel: "dreaming",
+      matchKind: "fuzzy",
+      tasks: [{ taskId: "task-3", seq: 3, title: "Dream typo", expectedUpdatedAt: NOW }],
+      canonicalUsageCount: 5,
+      reason: "raw server fuzzy reason",
     },
   ],
 };
@@ -158,28 +170,34 @@ function renderSheet(props: {
   readonly report: ProjectBoardGroomingReport | null;
   readonly loading?: boolean;
   readonly error?: string | null;
+  readonly isStale?: boolean;
   readonly onClose?: () => void;
   readonly onRetryPreview?: () => void;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(
-      <ProjectHubBoardGroomingSheet
-        environmentId={ENV_ID}
-        projectId={PROJECT_ID}
-        visible={props.visible}
-        onClose={props.onClose ?? vi.fn()}
-        report={props.report}
-        loading={props.loading ?? false}
-        error={props.error ?? null}
-        onRetryPreview={props.onRetryPreview ?? vi.fn()}
-      />,
-    );
-  });
+  const renderWithProps = (nextProps: typeof props) => {
+    act(() => {
+      root.render(
+        <ProjectHubBoardGroomingSheet
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          visible={nextProps.visible}
+          onClose={nextProps.onClose ?? vi.fn()}
+          report={nextProps.report}
+          loading={nextProps.loading ?? false}
+          error={nextProps.error ?? null}
+          isStale={nextProps.isStale ?? false}
+          onRetryPreview={nextProps.onRetryPreview ?? vi.fn()}
+        />,
+      );
+    });
+  };
+  renderWithProps(props);
   return {
     container,
+    rerender: renderWithProps,
     unmount: () => {
       act(() => {
         root.unmount();
@@ -189,7 +207,7 @@ function renderSheet(props: {
   };
 }
 
-it("previews grouped Board grooming suggestions, toggles checkboxes, and applies only checked actions", async () => {
+it("previews grouped Board grooming suggestions with fuzzy matches unchecked by default, preserves selection on stale refresh, and applies only checked actions", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockState.apply.mockReset();
   mockState.alert.mockReset();
@@ -205,12 +223,19 @@ it("previews grouped Board grooming suggestions, toggles checkboxes, and applies
   });
 
   const onClose = vi.fn();
-  const view = renderSheet({ visible: true, report: REPORT, onClose });
+  const onRetryPreview = vi.fn();
+  const view = renderSheet({ visible: true, report: REPORT, onClose, onRetryPreview });
   try {
     expect(view.container.textContent).toContain("Groom Board");
     expect(view.container.textContent).toContain("Stale parent tasks");
     expect(view.container.textContent).toContain("Duplicate or typo labels");
     expect(view.container.textContent).toContain("#52 Epic: Board hygiene");
+    // Localized statuses & client-formatted diff summaries (NOT raw server reason).
+    expect(view.container.textContent).toContain("Ready → Completed");
+    expect(view.container.textContent).toContain("All 2 child tasks (#53, #54) are completed.");
+    expect(view.container.textContent).toContain("Fuzzy match");
+    expect(view.container.textContent).not.toContain("raw server reason");
+    // Exact + close parent selected by default (2 of 3); fuzzy merge unchecked by default.
     expect(view.container.textContent).toContain("Apply selected (2)");
 
     const findButton = (text: string) =>
@@ -218,15 +243,52 @@ it("previews grouped Board grooming suggestions, toggles checkboxes, and applies
         btn.textContent?.includes(text),
       );
 
-    // Uncheck the label merge item.
-    const mergeCheckbox = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Merge label Bug to bug"]',
+    const parentCheckbox = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select #52: Close stale parent"]',
     );
-    expect(mergeCheckbox).not.toBeNull();
+    const mergeCheckbox = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select: Merge label Bug to bug"]',
+    );
+    const fuzzyCheckbox = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Select: Merge label dreamign to dreaming"]',
+    );
+    expect(parentCheckbox?.getAttribute("aria-checked")).toBe("true");
+    expect(mergeCheckbox?.getAttribute("aria-checked")).toBe("true");
+    expect(fuzzyCheckbox?.getAttribute("aria-checked")).toBe("false");
+
+    // Uncheck the exact label merge item.
     await act(async () => {
       mergeCheckbox?.click();
     });
     expect(view.container.textContent).toContain("Apply selected (1)");
+
+    // Mark preview stale -> banner + Refresh preview button appear; refreshing preserves the user's unchecked choice.
+    view.rerender({ visible: true, report: REPORT, isStale: true, onClose, onRetryPreview });
+    expect(view.container.textContent).toContain(
+      "The Board changed since this preview was generated.",
+    );
+    await act(async () => {
+      findButton("Refresh preview")?.click();
+    });
+    expect(onRetryPreview).toHaveBeenCalledTimes(1);
+
+    const refreshedReport: ProjectBoardGroomingReport = {
+      ...REPORT,
+      detectedAt: LATER,
+    };
+    view.rerender({
+      visible: true,
+      report: refreshedReport,
+      isStale: false,
+      onClose,
+      onRetryPreview,
+    });
+    expect(view.container.textContent).toContain("Apply selected (1)");
+    expect(
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Select: Merge label Bug to bug"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("false");
 
     // Select none disables Apply button.
     await act(async () => {
@@ -234,12 +296,20 @@ it("previews grouped Board grooming suggestions, toggles checkboxes, and applies
     });
     expect(findButton("Apply selected (0)")?.disabled).toBe(true);
 
-    // Select all re-enables, then uncheck merge again and apply.
+    // Select all re-enables all 3, then uncheck both merges and apply only close_stale_parent.
     await act(async () => {
       findButton("Select all")?.click();
     });
+    expect(view.container.textContent).toContain("Apply selected (3)");
     await act(async () => {
-      mergeCheckbox?.click();
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Select: Merge label Bug to bug"]')
+        ?.click();
+      view.container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Select: Merge label dreamign to dreaming"]',
+        )
+        ?.click();
     });
     await act(async () => {
       findButton("Apply selected (1)")?.click();

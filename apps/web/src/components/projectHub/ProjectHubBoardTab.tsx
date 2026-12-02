@@ -1,6 +1,9 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { resolveBoardGroomingBadgeCount } from "@t3tools/client-runtime/project-hub-board-grooming";
+import {
+  computeBoardGroomingTasksFingerprint,
+  resolveBoardGroomingBadgeCount,
+} from "@t3tools/client-runtime/project-hub-board-grooming";
 import {
   clearSubmittedBoardComposerDraft,
   countLinkedBoardPostsByTaskId,
@@ -254,6 +257,7 @@ export function ProjectHubBoardTab({
 
   const [groomDialogOpen, setGroomDialogOpen] = useState(false);
   const [groomReport, setGroomReport] = useState<ProjectBoardGroomingReport | null>(null);
+  const [groomReportFingerprint, setGroomReportFingerprint] = useState<string | null>(null);
   const [groomLoading, setGroomLoading] = useState(false);
   const [groomError, setGroomError] = useState<string | null>(null);
   const groomPreviewSeqRef = useRef(0);
@@ -285,9 +289,16 @@ export function ProjectHubBoardTab({
     serverEnvironment.projectHubBoardGroomApply.permissionAtom(environmentId),
   );
   const groomSuggestionCount = resolveBoardGroomingBadgeCount(snapshot);
+  const boardTasksFingerprint = computeBoardGroomingTasksFingerprint(snapshot.tasks);
+  const groomPreviewStale =
+    groomDialogOpen &&
+    groomReport !== null &&
+    groomReportFingerprint !== null &&
+    boardTasksFingerprint !== groomReportFingerprint;
 
   const loadGroomPreview = async () => {
     const seq = ++groomPreviewSeqRef.current;
+    const fingerprintAtFetchStart = boardTasksFingerprint;
     setGroomLoading(true);
     setGroomError(null);
     const result = await previewGrooming({
@@ -298,8 +309,10 @@ export function ProjectHubBoardTab({
     setGroomLoading(false);
     if (result._tag === "Success") {
       setGroomReport(result.value);
+      setGroomReportFingerprint(fingerprintAtFetchStart);
     } else {
       setGroomReport(null);
+      setGroomReportFingerprint(null);
       setGroomError(formatEnvironmentQueryError(result.cause, resolveMessage));
     }
   };
@@ -314,6 +327,9 @@ export function ProjectHubBoardTab({
     if (!nextOpen) {
       groomPreviewSeqRef.current += 1;
       setGroomLoading(false);
+      setGroomReport(null);
+      setGroomReportFingerprint(null);
+      setGroomError(null);
     }
   };
 
@@ -2290,6 +2306,7 @@ export function ProjectHubBoardTab({
         report={groomReport}
         loading={groomLoading}
         error={groomError}
+        isStale={groomPreviewStale}
         onRetryPreview={() => void loadGroomPreview()}
       />
     </div>
