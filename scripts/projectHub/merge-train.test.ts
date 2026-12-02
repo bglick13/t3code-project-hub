@@ -2717,4 +2717,216 @@ describe("merge-train git integration", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "Task #96 R2 P1-1: fails closed post-rebase when an approved sensitive release file cleanly 3-way merges with target edits",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
+
+          // Seed a multi-line sensitive fork-release file on both local target and remote.
+          const brandPath = path.join(repoDir, "brand/brand.json");
+          yield* fs.makeDirectory(path.join(repoDir, "brand"), { recursive: true });
+          yield* fs.writeFileString(
+            brandPath,
+            [
+              "{",
+              '  "shortName": "B3",',
+              '  "line2": "keep",',
+              '  "line3": "keep",',
+              '  "line4": "keep",',
+              '  "line5": "keep",',
+              '  "line6": "keep",',
+              '  "line7": "keep",',
+              '  "releaseChannel": "stable"',
+              "}",
+              "",
+            ].join("\n"),
+          );
+          yield* runGitOk(repoDir, ["add", "brand/brand.json"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: seed brand.json"]);
+          yield* runGitOk(repoDir, ["push", "fork", targetBranch]);
+
+          // Candidate modifies the top field (shortName).
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/p1-1-candidate"]);
+          yield* fs.writeFileString(
+            brandPath,
+            [
+              "{",
+              '  "shortName": "B3 Candidate",',
+              '  "line2": "keep",',
+              '  "line3": "keep",',
+              '  "line4": "keep",',
+              '  "line5": "keep",',
+              '  "line6": "keep",',
+              '  "line7": "keep",',
+              '  "releaseChannel": "stable"',
+              "}",
+              "",
+            ].join("\n"),
+          );
+          yield* runGitOk(repoDir, ["commit", "-am", "chore: candidate brand edit"]);
+          const candidateSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          // Target concurrently modifies the bottom field (releaseChannel) — non-overlapping, so git rebase 3-way merges cleanly.
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+          yield* fs.writeFileString(
+            brandPath,
+            [
+              "{",
+              '  "shortName": "B3",',
+              '  "line2": "keep",',
+              '  "line3": "keep",',
+              '  "line4": "keep",',
+              '  "line5": "keep",',
+              '  "line6": "keep",',
+              '  "line7": "keep",',
+              '  "releaseChannel": "nightly"',
+              "}",
+              "",
+            ].join("\n"),
+          );
+          yield* runGitOk(repoDir, ["commit", "-am", "chore: target brand edit"]);
+          yield* runGitOk(repoDir, ["push", "fork", targetBranch]);
+          const targetBefore = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const result = yield* runMergeTrain(
+            {
+              commit: candidateSha,
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              maintainerApproved: true,
+              maintainerApprovedSha: candidateSha,
+              maintainerApprovedPaths: ["brand/brand.json"],
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVp) },
+          );
+
+          expect(result.ok).toBe(false);
+          expect(result.touchedSensitiveForkReleasePaths).toEqual(["brand/brand.json"]);
+          expect(result.errors.join("\n")).toContain("changed during rebase");
+          expect(result.errors.join("\n")).toContain("brand/brand.json");
+          expect(recordedVp).toHaveLength(0);
+          // Target and remote remain completely unchanged.
+          expect(yield* runGitOk(repoDir, ["rev-parse", "HEAD"])).toBe(targetBefore);
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            targetBefore,
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "Task #96 R2 P1-2: audits every outgoing commit (catching reverted sensitive edits) and refuses unpushed --base bypass on remote branch creation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
+          const remoteBaseSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          // (a) Local target adds a sensitive release-file edit followed immediately by its revert.
+          yield* fs.makeDirectory(path.join(repoDir, "brand"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(repoDir, "brand/brand.json"),
+            '{"shortName":"Tampered"}\n',
+          );
+          yield* runGitOk(repoDir, ["add", "brand/brand.json"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: unreviewed sensitive edit"]);
+          const sensitiveEditSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+          yield* runGitOk(repoDir, ["revert", "--no-edit", sensitiveEditSha]);
+          const revertedTargetSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          // Confirm the two-tip diff is completely empty (cancels out in the final tree).
+          expect(
+            yield* runGitOk(repoDir, [
+              "diff",
+              "--name-only",
+              `${remoteBaseSha}..${revertedTargetSha}`,
+            ]),
+          ).toBe("");
+
+          // A clean standard candidate tries to land on top of local target.
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/p1-2-standard"]);
+          yield* fs.writeFileString(path.join(repoDir, "clean.txt"), "clean standard change\n");
+          yield* runGitOk(repoDir, ["add", "clean.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: clean standard change"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          const recordedVpRevert: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const revertBlocked = yield* runMergeTrain(
+            {
+              branch: "t3/p1-2-standard",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVpRevert) },
+          );
+          expect(revertBlocked.ok).toBe(false);
+          expect(revertBlocked.touchedSensitiveForkReleasePaths).toEqual(["brand/brand.json"]);
+          expect(recordedVpRevert).toHaveLength(0);
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            remoteBaseSha,
+          );
+
+          // (b) On remote branch creation, passing --base equal to local target tip MUST NOT hide
+          // unpushed sensitive commits on target!
+          yield* runGitOk(bareForkDir, ["update-ref", "-d", `refs/heads/${targetBranch}`]);
+          yield* runGitOk(repoDir, ["branch", "--unset-upstream"]).pipe(Effect.ignore);
+          yield* runGitOk(repoDir, ["reset", "--hard", sensitiveEditSha]);
+
+          const recordedVpCreateBypass: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const createBypassBlocked = yield* runMergeTrain(
+            {
+              branch: "t3/p1-2-standard",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              base: sensitiveEditSha,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              allowCreateRemoteBranch: true,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVpCreateBypass) },
+          );
+          expect(createBypassBlocked.ok).toBe(false);
+          expect(createBypassBlocked.touchedSensitiveForkReleasePaths).toEqual([
+            "brand/brand.json",
+          ]);
+          expect(recordedVpCreateBypass).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

@@ -2677,3 +2677,105 @@ it.effect(
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("question-legacy-prefix"))),
 );
+
+it.effect(
+  "Task #96 R2 P2-7: authenticated re-confirmation repairs a legacy actorless answer while preserving idempotency and rejecting unauthorized callers",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-outbox-actor-repair");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const reviewCard = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Maintainer review needed",
+        body: "Sensitive release path touched.",
+        dedupeKey: "devops-loop:loop123:urgent:maintainer-review:verify",
+        permanentDedupe: { producer: "devops-loops" },
+        options: [
+          { id: "approve_maintainer_review", label: "Approve sensitive fork change" },
+          { id: "reject_maintainer_review", label: "Reject / keep blocked" },
+        ],
+      });
+
+      // Seed a legacy actorless answer (answer_option_id + answer_revision=1 with no actor row).
+      yield* db.sql`
+        UPDATE hub_outbox_messages
+        SET
+          answer_option_id = 'approve_maintainer_review',
+          answered_at = '2026-12-01T10:00:00.000Z',
+          answer_revision = 1,
+          status = 'read',
+          read_at = '2026-12-01T10:00:00.000Z'
+        WHERE project_id = ${projectId} AND id = ${reviewCard.id}
+      `;
+
+      const [beforeRepair] = yield* outbox.list(projectId, 10);
+      expect(beforeRepair?.answer?.optionId).toBe("approve_maintainer_review");
+      expect(beforeRepair?.answer?.answeredBy).toBeUndefined();
+
+      // Unauthenticated and operator callers cannot forge an actor by re-selecting.
+      const unauthErr = yield* Effect.flip(
+        outbox.answer({
+          projectId,
+          messageId: reviewCard.id,
+          optionId: "approve_maintainer_review",
+        }),
+      );
+      expect(unauthErr._tag).toBe("ProjectHubValidationError");
+
+      const operatorErr = yield* Effect.flip(
+        outbox.answer({
+          projectId,
+          messageId: reviewCard.id,
+          optionId: "approve_maintainer_review",
+          actor: {
+            sessionId: "sess-op",
+            subject: "scoped-operator",
+            method: "bearer-token",
+            role: "operator",
+          },
+        }),
+      );
+      expect(operatorErr._tag).toBe("ProjectHubValidationError");
+
+      // Authenticated maintainer re-confirming the same answer repairs the missing actor row.
+      const ownerActor = {
+        sessionId: "sess-owner-1",
+        subject: "desktop-bootstrap",
+        method: "desktop-bootstrap",
+        role: "owner" as const,
+      };
+      const repaired = yield* outbox.answer({
+        projectId,
+        messageId: reviewCard.id,
+        optionId: "approve_maintainer_review",
+        actor: ownerActor,
+      });
+      expect(repaired.answerRevision).toBe(1);
+      expect(repaired.answer?.answeredBy).toEqual(ownerActor);
+
+      // Subsequent re-confirmation by another maintainer stays idempotent and keeps the recorded actor.
+      const secondActor = {
+        sessionId: "sess-owner-2",
+        subject: "browser",
+        method: "browser-session",
+        role: "maintainer" as const,
+      };
+      const idempotent = yield* outbox.answer({
+        projectId,
+        messageId: reviewCard.id,
+        optionId: "approve_maintainer_review",
+        actor: secondActor,
+      });
+      expect(idempotent.answerRevision).toBe(1);
+      expect(idempotent.answer?.answeredBy).toEqual(ownerActor);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("outbox-actor-repair"))),
+);
