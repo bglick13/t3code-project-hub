@@ -459,18 +459,37 @@ const PersistedServerSettings = Schema.Struct({
 const decodeSettingsFileJsonExit = Schema.decodeUnknownExit(fromLenientJson(Schema.Unknown));
 const decodePersistedServerSettingsExit = Schema.decodeUnknownExit(PersistedServerSettings);
 
+// The file may hold choices we can no longer read, so opt-in behaviour stays off.
+const unreadableSettingsFallback = (
+  managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
+): ServerSettings => ({
+  ...managed.defaults,
+  agentFeedback: { mode: "off" },
+  continueThreadsAfterServerUpdate: false,
+  usageHistoryRetentionDays: "unlimited",
+  requireConnectDeviceApproval: true,
+  enablePreviewTunnel: false,
+  enableAgentBrowserAccess: false,
+  defaultRuntimeMode: "approval-required",
+  sidebarAutoSettleAfterDays: null,
+  sidebarAutoSettleOnMerge: false,
+});
+
 /**
  * The settings on disk with the managed policy laid over them, read without the service: no
- * database, no write, no legacy migration. A missing or unreadable file reads as the defaults.
+ * database, no write, no legacy migration. A missing file reads as the defaults; an unreadable or
+ * rejected file falls back safely with opt-in behaviour off.
  */
 export const readServerSettingsFromDisk = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
-  return managed.applyLocks(
-    Option.isNone(raw) ? managed.defaults : decodeSettingsFile(raw.value, managed).settings,
+  const settings = yield* fs.readFileString(settingsPath).pipe(
+    Effect.map((raw) => decodeSettingsFile(raw, managed).settings),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(managed.defaults)),
+    Effect.orElseSucceed(() => unreadableSettingsFallback(managed)),
   );
+  return managed.applyLocks(settings);
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 const LegacyProviderSettingsJson = fromLenientJson(
   Schema.Struct({
@@ -587,19 +606,7 @@ function decodeSettingsFile(
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
       ? decoded.value
-      : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
-        {
-          ...managed.defaults,
-          agentFeedback: { mode: "off" },
-          continueThreadsAfterServerUpdate: false,
-          usageHistoryRetentionDays: "unlimited",
-          requireConnectDeviceApproval: true,
-          enablePreviewTunnel: false,
-          enableAgentBrowserAccess: false,
-          defaultRuntimeMode: "approval-required",
-          sidebarAutoSettleAfterDays: null,
-          sidebarAutoSettleOnMerge: false,
-        };
+      : unreadableSettingsFallback(managed);
   return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
 }
 

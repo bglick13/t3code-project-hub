@@ -1898,3 +1898,93 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     });
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
+
+it("readThread uses B3 Project Hub copy and normalizes legacy feedback_request titles", async () => {
+  const feedbackItemId = TurnItemId.make("item-feedback-request");
+  const projection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "Parent",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
+    visibleTurnItems: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+  const rows = [
+    {
+      position: 0,
+      visibility: "activity",
+      sourceThreadId: parentThreadId,
+      sourceItemId: feedbackItemId,
+      item: {
+        id: feedbackItemId,
+        type: "feedback_request",
+        runId: activeRunId,
+        status: "waiting",
+        title: "Feedback for the T3 team",
+        requestId: "fb-req-1",
+        feedbackStatus: "pending",
+        preview: {
+          kind: "bug",
+          subject: "t3_thread_read",
+          expected: "Works",
+          actual: "Fails",
+          workaround: "",
+        },
+        updatedAt: now,
+      },
+    },
+  ];
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getTimelinePage: () =>
+            Effect.succeed({
+              items: rows as unknown as OrchestrationV2ThreadProjection["visibleTurnItems"],
+              totalItems: rows.length,
+              hasMore: false,
+              hasEarlier: false,
+            }),
+          getThreadRecords: () => Effect.succeed(projection),
+          getProjectThreadRecords: () => Effect.succeed(projection),
+          getRunCount: () => Effect.succeed(projection.runs.length),
+          getThreadShell: () =>
+            Effect.succeed(projection.thread as unknown as OrchestrationV2ThreadShell),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+          list: () => Effect.succeed({ tasks: [] }),
+        } satisfies Partial<ScheduledTaskService.ScheduledTaskService["Service"]>),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+    const result = yield* service.readThread(makeScope(), {
+      threadId: parentThreadId,
+      view: "activity",
+      itemId: feedbackItemId,
+    });
+    expect(result.items[0]?.title).toBe("Feedback for B3 Project Hub");
+    expect(result.items[0]?.text).toBe(
+      "Asked the user to approve a bug report about t3_thread_read for B3 Project Hub: pending.",
+    );
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});

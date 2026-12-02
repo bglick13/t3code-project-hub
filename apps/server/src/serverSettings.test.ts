@@ -1127,6 +1127,43 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect(
+    "readServerSettingsFromDisk uses defaults for a missing file and safe fallback for unreadable files",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+
+        // Missing file -> managed defaults (Automatic feedback).
+        const missing = yield* ServerSettingsModule.readServerSettingsFromDisk;
+        assert.equal(missing.agentFeedback.mode, "auto");
+
+        // Non-missing read error (EISDIR when settingsPath is a directory) -> safe unreadable fallback.
+        yield* fileSystem.makeDirectory(serverConfig.settingsPath, { recursive: true });
+        const unreadable = yield* ServerSettingsModule.readServerSettingsFromDisk;
+        assert.equal(unreadable.agentFeedback.mode, "off");
+        assert.isFalse(unreadable.continueThreadsAfterServerUpdate);
+
+        // Corrupt JSON -> safe unreadable fallback.
+        yield* fileSystem.remove(serverConfig.settingsPath, { recursive: true });
+        yield* fileSystem.writeFileString(serverConfig.settingsPath, "{not-valid-json");
+        const corrupt = yield* ServerSettingsModule.readServerSettingsFromDisk;
+        assert.equal(corrupt.agentFeedback.mode, "off");
+        assert.isFalse(corrupt.continueThreadsAfterServerUpdate);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ManagedPolicy.layerTest(),
+            Layer.fresh(
+              ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3code-read-settings-disk-test-",
+              }),
+            ),
+          ),
+        ),
+      ),
+  );
+
   it.effect("keeps a default-off provider's new instance disabled and sparse on disk", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;

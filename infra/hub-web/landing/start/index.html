@@ -591,12 +591,16 @@
             </p>
             <h3>Automatic agent feedback</h3>
             <p>
-              <strong>Agent feedback</strong> is set to <strong>Automatic</strong> by default in
-              <strong>Settings → Labs</strong>, so agents automatically report B3 Project Hub bugs
-              and tool friction to our own PostHog instance (never T3). You can switch it to
+              In configured B3 Project Hub releases (unless overridden by runtime telemetry env
+              vars), <strong>Agent feedback</strong> defaults to <strong>Automatic</strong> in
+              <strong>Settings → Labs</strong>—including when upgrading an install without an
+              explicit saved setting—so agents automatically report B3 Project Hub bugs and tool
+              friction to our PostHog instance (never T3). To opt out, switch it to
               <strong>When I ask</strong> (shows an approval card before anything is sent) or
-              <strong>Off</strong> anytime, or file and inspect reports locally with
-              <code>t3 feedback</code> and <code>t3 feedback list</code>.
+              <strong>Off</strong> in <strong>Settings → Labs</strong> anytime; your saved choice is
+              respected across upgrades. From the CLI, <code>t3 feedback</code> submits a report
+              (requires <strong>Automatic</strong>), and <code>t3 feedback list</code> inspects
+              locally saved reports.
             </p>
             <div class="callout">
               <strong>Unofficial fork notice:</strong> B3 Project Hub is an unofficial fork based on

@@ -57,7 +57,10 @@ import { ServerSettingsService } from "../serverSettings.ts";
 import { SourceControlRepositoryService } from "../sourceControl/SourceControlRepositoryService.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VcsStatusBroadcaster } from "../vcs/VcsStatusBroadcaster.ts";
-import { buildCodexAdditionalContext } from "./CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+} from "./CodexDeveloperInstructions.ts";
 import { DocumentText } from "./DocumentText.ts";
 import { EnvironmentThemeService } from "../environmentTheme.ts";
 import { ProviderRegistry } from "./ProviderRegistry.ts";
@@ -126,17 +129,24 @@ const claudeSystemAppend = () => {
     resume: false,
     cwd: null,
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
+    agentFeedback: "auto",
   });
   return typeof systemPrompt === "object" && "append" in systemPrompt ? systemPrompt.append : "";
 };
 
+const codexAdditionalContextEntries = () =>
+  buildCodexAdditionalContext(
+    {
+      model: "gpt-6.1-sol",
+      modelName: "GPT-6.1 Sol",
+      reasoningEffort: "high",
+      agentFeedback: "auto",
+    },
+    { browser: true, device: true },
+  );
+
 const codexAdditionalContext = () =>
-  Object.values(
-    buildCodexAdditionalContext(
-      { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
-      { browser: true, device: true },
-    ),
-  )
+  Object.values(codexAdditionalContextEntries())
     .map((entry) => entry.value)
     .join("");
 
@@ -163,6 +173,11 @@ it.effect("only request_secret and send_to_user ask Claude Code to load them up 
 // needs the agent-context-increase label. Lower the values when the text shrinks.
 it.effect("agent context matches the committed budget", () =>
   Effect.gen(function* () {
+    for (const [key, entry] of Object.entries(codexAdditionalContextEntries())) {
+      expect(utf8Bytes(entry.value), key).toBeLessThanOrEqual(
+        CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+      );
+    }
     const mcp = yield* McpServer.McpServer;
     const measured = {
       claudeSystemAppendBytes: utf8Bytes(claudeSystemAppend()),

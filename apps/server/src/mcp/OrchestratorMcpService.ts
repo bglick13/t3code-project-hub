@@ -1268,7 +1268,7 @@ function turnItemText(item: OrchestrationV2TurnItem): string | null {
     case "secret_request":
       return `Asked the user for ${item.label}: ${item.secretStatus}.`;
     case "feedback_request":
-      return `Asked the user to approve a ${item.preview.kind} report about ${item.preview.subject} for the T3 team: ${item.feedbackStatus}.`;
+      return `Asked the user to approve a ${item.preview.kind} report about ${item.preview.subject} for B3 Project Hub: ${item.feedbackStatus}.`;
     case "handoff_request":
       return `Asked the user to move this thread${item.label === undefined ? "" : ` to ${item.label}`}: ${item.handoffStatus}.`;
     case "link_request":
@@ -1300,6 +1300,12 @@ function textPageStart(text: string | null, offset: number): number {
   const code = text.charCodeAt(offset);
   const prev = text.charCodeAt(offset - 1);
   return code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff ? offset - 1 : offset;
+}
+
+function timelineItemTitle(item: OrchestrationV2TurnItem): string | null {
+  return item.type === "feedback_request" && item.title === "Feedback for the T3 team"
+    ? "Feedback for B3 Project Hub"
+    : item.title;
 }
 
 function timelineItem(input: {
@@ -1337,7 +1343,7 @@ function timelineItem(input: {
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
     type: input.row.item.type,
     status: input.row.item.status,
-    title: input.row.item.title,
+    title: timelineItemTitle(input.row.item),
     text: text === null ? null : text.slice(offset, end),
     textTruncated,
     nextTextOffset: textTruncated ? end : null,
@@ -1372,7 +1378,7 @@ function timelineItemWithin(
     const chars = longestFitting(2, input.maxChars - 1, (n) => jsonBytes(withText(n)) <= maxBytes);
     return withText(Math.max(chars, 1));
   };
-  const item = longestText(input.row.item.title);
+  const item = longestText(timelineItemTitle(input.row.item));
   const title = item.title;
   if (title === null || jsonBytes(item) <= maxBytes) return item;
   // Half the budget for the title keeps `textOffset` pages of the text useful.

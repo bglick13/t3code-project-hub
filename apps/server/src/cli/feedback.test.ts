@@ -188,7 +188,7 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
     // Without a settings file, default mode is Automatic (`auto`), so listing works immediately.
     expect(yield* listJson(baseDir)).toEqual([]);
 
-    // A file the server rejects reads as the defaults, so Off, as the server would read it.
+    // A file the server rejects reads as the safe fallback, so Off, as the server would read it.
     const rejected = yield* fs.makeTempDirectoryScoped({ prefix: "t3-feedback-cli-" });
     yield* fs.makeDirectory(path.join(rejected, "userdata"), { recursive: true });
     yield* fs.writeFileString(
@@ -196,6 +196,13 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       '{"agentFeedback":{"mode":"auto"},"providers":1}',
     );
     yield* expectOneLine(["list"], rejected, FEEDBACK_OFF_MESSAGE);
+
+    // An unreadable settings path (e.g. EISDIR) also falls back safely to Off rather than defaults.
+    const unreadable = yield* fs.makeTempDirectoryScoped({ prefix: "t3-feedback-cli-" });
+    yield* fs.makeDirectory(path.join(unreadable, "userdata", "settings.json"), {
+      recursive: true,
+    });
+    yield* expectOneLine(["list"], unreadable, FEEDBACK_OFF_MESSAGE);
 
     // On, a damaged database is one line too.
     const damaged = yield* fs.makeTempDirectoryScoped({ prefix: "t3-feedback-cli-" });

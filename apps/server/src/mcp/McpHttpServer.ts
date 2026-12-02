@@ -480,10 +480,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
+  const feedbackHasDestination = yield* AnalyticsService.telemetryDestinationConfigured;
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
       linkedEnvironments: settings.linkedEnvironmentsEnabled,
-      agentFeedback: settings.agentFeedback.mode,
+      agentFeedback: feedbackHasDestination ? settings.agentFeedback.mode : ("off" as const),
       workflows: settings.workflowsEnabled,
     })),
     Effect.orElseSucceed(() => ({

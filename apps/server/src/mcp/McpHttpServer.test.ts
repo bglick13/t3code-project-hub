@@ -18,6 +18,7 @@ import {
   RuntimeMode,
   ThreadId,
 } from "@t3tools/contracts";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -2068,7 +2069,148 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
         expect(yield* listed(token)).toEqual(["t3_feedback"]);
       }
     }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        NodeHttpServer.layerTest,
+        ConfigProvider.layer(
+          ConfigProvider.fromEnv({
+            env: {
+              T3CODE_TELEMETRY_HOST: "https://ingest.example.test",
+              T3CODE_TELEMETRY_KEY: "phc_test_key",
+            },
+          }),
+        ),
+      ),
+    ),
+  ),
+);
+
+it.effect(
+  "hides agent feedback tools when no telemetry destination is configured, even under auto",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const agentScope: McpInvocationContext.McpThreadInvocationScope = {
+          environmentId,
+          requestNamespace: "agentToken",
+          thread: {
+            threadId: ThreadId.make("thread-feedback-no-dest"),
+            providerSessionId: "agentToken",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const cliScope: McpInvocationContext.McpInvocationScope = {
+          environmentId,
+          requestNamespace: "cliToken",
+          thread: undefined,
+          client: { sessionId: "cli", label: FEEDBACK_CLI_CLIENT_LABEL, access: "full-access" },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const settingsContext = yield* Layer.build(
+          ServerSettings.layerTest({ agentFeedback: { mode: "auto" } }),
+        );
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer),
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(Layer.succeedContext(settingsContext)),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(Layer.mock(Feedback.FeedbackService)({})),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (token) => Effect.succeed(token === "agentToken" ? agentScope : undefined),
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(McpHttpServer.McpClientAuthenticator)({
+              authenticate: (request) =>
+                Effect.succeed(
+                  request.headers.authorization === "Bearer cliToken" ? cliScope : undefined,
+                ),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const rpc = (token: string, method: string, params: object) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const response = yield* httpClient.post("/mcp", {
+              headers: {
+                ...headers,
+                "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                "mcp-protocol-version": "2025-06-18",
+              },
+              body: HttpBody.text(
+                JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                "application/json",
+              ),
+            });
+            const text = yield* response.text;
+            const messages = text.startsWith("data:")
+              ? text
+                  .split("\n")
+                  .filter((line) => line.startsWith("data:"))
+                  .map((line) => JSON.parse(line.slice(5)) as { readonly id?: number })
+              : [JSON.parse(text) as { readonly id?: number }];
+            return messages.find((message) => message.id === 2) as {
+              readonly result?: {
+                readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                readonly structuredContent?: { readonly tools?: ReadonlyArray<{ name: string }> };
+              };
+              readonly error?: unknown;
+            };
+          });
+
+        const found = yield* rpc("agentToken", "tools/call", {
+          name: "tool_search",
+          arguments: { query: "t3_feedback feedback report" },
+        }).pipe(
+          Effect.map((body) => body.result?.structuredContent?.tools?.map((tool) => tool.name)),
+        );
+        expect(found).toEqual([]);
+        for (const token of ["agentToken", "cliToken"]) {
+          const listed = yield* rpc(token, "tools/list", {}).pipe(
+            Effect.map((body) => body.result?.tools?.map((tool) => tool.name)),
+          );
+          expect(listed).toEqual([]);
+          expect(
+            yield* rpc(token, "tools/call", {
+              name: "t3_feedback",
+              arguments: { kind: "bug", subject: "", expected: "a", actual: "b", workaround: "" },
+            }),
+          ).toMatchObject({
+            error: { code: -32602, message: "Tool 't3_feedback' not found" },
+          });
+        }
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+        ),
+      ),
+    ),
 );
 
 it.effect(
