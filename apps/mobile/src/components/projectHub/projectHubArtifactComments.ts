@@ -6,22 +6,32 @@ import {
 } from "@t3tools/contracts";
 import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText";
 
-export function resolveMobileArtifactCommentAnchor(
+function resolveMobileAnchorWithProjectedText(
+  projectedText: string,
   markdown: string,
   artifactVersion: number,
   anchor: ProjectArtifactCommentAnchor,
 ): ResolvedArtifactCommentAnchor {
   const options = { onRecordedVersion: anchor.artifactVersion === artifactVersion };
-  const projectedMatch = reanchorArtifactComment(
-    projectMarkdownToAnchorText(markdown),
-    anchor,
-    options,
-  );
+  const projectedMatch = reanchorArtifactComment(projectedText, anchor, options);
   if (projectedMatch.status === "anchored" || projectedMatch.detachedReason === "ambiguous") {
     return projectedMatch;
   }
   // Raw Markdown offsets never line up with the recorded rendered-text offsets.
   return reanchorArtifactComment(markdown, anchor, { onRecordedVersion: false });
+}
+
+export function resolveMobileArtifactCommentAnchor(
+  markdown: string,
+  artifactVersion: number,
+  anchor: ProjectArtifactCommentAnchor,
+): ResolvedArtifactCommentAnchor {
+  return resolveMobileAnchorWithProjectedText(
+    projectMarkdownToAnchorText(markdown),
+    markdown,
+    artifactVersion,
+    anchor,
+  );
 }
 
 export interface MobileArtifactCommentEntry {
@@ -43,6 +53,7 @@ export function partitionAndSortMobileArtifactComments(
   let openCount = 0;
   let resolvedCount = 0;
   const entries: Array<MobileArtifactCommentEntry> = [];
+  let projectedText: string | null = null;
 
   for (const thread of threads) {
     const isResolved = thread.anchor.resolvedAt !== null;
@@ -54,9 +65,15 @@ export function partitionAndSortMobileArtifactComments(
     if (isResolved && !showResolved) {
       continue;
     }
+    projectedText ??= projectMarkdownToAnchorText(markdown);
     entries.push({
       thread,
-      resolvedAnchor: resolveMobileArtifactCommentAnchor(markdown, artifactVersion, thread.anchor),
+      resolvedAnchor: resolveMobileAnchorWithProjectedText(
+        projectedText,
+        markdown,
+        artifactVersion,
+        thread.anchor,
+      ),
       isResolved,
     });
   }

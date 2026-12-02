@@ -2,9 +2,16 @@ import {
   type ArtifactCommentAnchorSelector,
   extractArtifactCommentAnchorSelector,
 } from "@t3tools/contracts";
+import {
+  type AnchorTextTreeAdapter,
+  isAnchorIgnoredTagName,
+  projectTreeToAnchorText,
+} from "@t3tools/shared/artifactCommentText";
 
 export interface AnnotatableTextSegment {
   readonly node: Text;
+  readonly nodeStart: number;
+  readonly nodeEnd: number;
   readonly start: number;
   readonly end: number;
 }
@@ -50,18 +57,19 @@ const HIGHLIGHT_KIND_PRIORITY: Record<ArtifactHighlightKind, number> = {
   resolved: 1,
 };
 
+function isIgnoredDomElement(element: Element): boolean {
+  return (
+    isAnchorIgnoredTagName(element.tagName) ||
+    element.hasAttribute("data-artifact-comment-ignore") ||
+    element.hasAttribute("data-thread-find-ignore") ||
+    (typeof element.getAttribute === "function" && element.getAttribute("role") === "toolbar")
+  );
+}
+
 function isIgnoredElement(element: Element | null): boolean {
   let cursor: Element | null = element;
   while (cursor !== null) {
-    const tag = cursor.tagName;
-    if (
-      tag === "BUTTON" ||
-      tag === "SCRIPT" ||
-      tag === "STYLE" ||
-      tag === "TEXTAREA" ||
-      tag === "INPUT" ||
-      cursor.hasAttribute("data-artifact-comment-ignore")
-    ) {
+    if (isIgnoredDomElement(cursor)) {
       return true;
     }
     cursor = cursor.parentElement;
@@ -69,32 +77,34 @@ function isIgnoredElement(element: Element | null): boolean {
   return false;
 }
 
+const EMPTY_DOM_CHILDREN: ReadonlyArray<Node> = [];
+
+const DOM_ANCHOR_TEXT_ADAPTER: AnchorTextTreeAdapter<Node> = {
+  getText: (node) => (node.nodeType === 3 ? (node.nodeValue ?? "") : null),
+  getTagName: (node) => (node.nodeType === 1 ? (node as Element).tagName : null),
+  isIgnoredElement: (node) => node.nodeType === 1 && isIgnoredDomElement(node as Element),
+  getChildren: (node) => (node.childNodes ? Array.from(node.childNodes) : EMPTY_DOM_CHILDREN),
+};
+
 export function collectAnnotatableTextNodes(root: HTMLElement): AnnotatableTextMap {
-  const segments: Array<AnnotatableTextSegment> = [];
-  const chunks: Array<string> = [];
-  let offset = 0;
-
-  const doc = root.ownerDocument;
-  const showTextFilter = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;
-  const walker = doc.createTreeWalker(root, showTextFilter);
-  let current = walker.nextNode();
-  while (current !== null) {
-    const textNode = current as Text;
-    const value = textNode.nodeValue ?? "";
-    if (value.length > 0 && !isIgnoredElement(textNode.parentElement)) {
-      const start = offset;
-      const end = start + value.length;
-      segments.push({ node: textNode, start, end });
-      chunks.push(value);
-      offset = end;
-    }
-    current = walker.nextNode();
-  }
-
+  const projected = projectTreeToAnchorText<Node>(root, DOM_ANCHOR_TEXT_ADAPTER);
   return {
-    plainText: chunks.join(""),
-    segments,
+    plainText: projected.plainText,
+    segments: projected.segments as ReadonlyArray<AnnotatableTextSegment>,
   };
+}
+
+function resolveBoundaryToOffset(
+  segments: ReadonlyArray<AnnotatableTextSegment>,
+  boundaryRange: Range,
+): number {
+  for (const entry of segments) {
+    if (boundaryRange.comparePoint(entry.node, entry.nodeStart) >= 0) {
+      return entry.start;
+    }
+  }
+  const last = segments[segments.length - 1];
+  return last !== undefined ? last.end : 0;
 }
 
 function resolveDomPointToOffset(
@@ -108,33 +118,29 @@ function resolveDomPointToOffset(
   }
   if (container.nodeType === Node.TEXT_NODE) {
     const seg = segments.find((entry) => entry.node === container);
-    if (seg === undefined) {
-      return null;
+    if (seg !== undefined) {
+      return seg.start + Math.max(0, Math.min(seg.end - seg.start, nodeOffset - seg.nodeStart));
     }
-    return seg.start + Math.max(0, Math.min(seg.end - seg.start, nodeOffset));
+    // Skipped structural whitespace text nodes still map to their collapsed document boundary.
+    const boundaryRange = root.ownerDocument.createRange();
+    const length = (container.nodeValue ?? "").length;
+    boundaryRange.setStart(container, Math.max(0, Math.min(length, nodeOffset)));
+    boundaryRange.collapse(true);
+    return resolveBoundaryToOffset(segments, boundaryRange);
   }
 
-  // Element node: map boundary (container, nodeOffset) to the first text segment at or after it.
+  // Element node: map collapsed boundary (container, nodeOffset) to the first segment at or after it.
   const childCount = container.childNodes.length;
   const clampedOffset = Math.max(0, Math.min(childCount, nodeOffset));
   const referenceNode = clampedOffset < childCount ? container.childNodes[clampedOffset]! : null;
-  const doc = root.ownerDocument;
-  const boundaryRange = doc.createRange();
-  boundaryRange.setStart(root, 0);
+  const boundaryRange = root.ownerDocument.createRange();
   if (referenceNode !== null) {
-    boundaryRange.setEndBefore(referenceNode);
+    boundaryRange.setStartBefore(referenceNode);
   } else {
-    boundaryRange.setEnd(container, childCount);
+    boundaryRange.setStart(container, childCount);
   }
-
-  for (const seg of segments) {
-    const cmp = boundaryRange.comparePoint(seg.node, 0);
-    if (cmp >= 0) {
-      return seg.start;
-    }
-  }
-  const last = segments[segments.length - 1];
-  return last !== undefined ? last.end : 0;
+  boundaryRange.collapse(true);
+  return resolveBoundaryToOffset(segments, boundaryRange);
 }
 
 export function selectionRangeToAnchorSelector(
@@ -380,8 +386,8 @@ export function computeHighlightOverlayRects(
       if (sliceEnd <= sliceStart) continue;
 
       const range = doc.createRange();
-      range.setStart(segment.node, sliceStart);
-      range.setEnd(segment.node, sliceEnd);
+      range.setStart(segment.node, segment.nodeStart + sliceStart);
+      range.setEnd(segment.node, segment.nodeStart + sliceEnd);
 
       const clientRects = range.getClientRects();
       for (let i = 0; i < clientRects.length; i += 1) {
