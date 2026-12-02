@@ -284,6 +284,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
         server.on("request", (request, response) => {
           requestedUrls.push(request.url ?? "");
+          if (request.url === `/${RELEASE_REPO}/releases/latest`) {
+            response.setHeader("content-type", "application/json");
+            return response.end(JSON.stringify({ tag_name: `v${version}` }));
+          }
           if (request.url?.endsWith(`/v${version}/SHA256SUMS`)) {
             return response.end(`${digest}  ${archiveName}\n`);
           }
@@ -450,6 +454,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const digest = NodeCrypto.createHash("sha256").update(archive).digest("hex");
         server.on("request", (request, response) => {
           requestedUrls.push(request.url ?? "");
+          if (request.url === `/${RELEASE_REPO}/releases/latest`) {
+            response.setHeader("content-type", "application/json");
+            return response.end(JSON.stringify({ tag_name: `v${version}` }));
+          }
           if (request.url?.endsWith(`/v${version}/SHA256SUMS`)) {
             return response.end(`${digest}  ${archiveName}\n`);
           }
@@ -489,11 +497,65 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
             child.on("close", (code) => resolve({ code, output }));
           });
 
-        // Default release base URL (T3CODE_RELEASE_BASE_URL unset) installs darwin-arm64 from Hub releases.
+        // Default release base URL (T3CODE_RELEASE_BASE_URL & T3CODE_VERSION unset) discovers
+        // the latest Hub stable release and verifies checksums via macOS's `shasum` fallback
+        // (with `sha256sum` absent from PATH).
+        const macShasumBin = NodePath.join(root, "fake-bin-mac-shasum");
+        await NodeFSP.mkdir(macShasumBin);
+        await NodeFSP.copyFile(
+          NodePath.join(fakeBin, "uname"),
+          NodePath.join(macShasumBin, "uname"),
+        );
+        await NodeFSP.chmod(NodePath.join(macShasumBin, "uname"), 0o755);
+        for (const tool of [
+          "sh",
+          "tar",
+          "curl",
+          "wget",
+          "mktemp",
+          "sed",
+          "head",
+          "tr",
+          "wc",
+          "cat",
+          "rm",
+          "mv",
+          "mkdir",
+          "chmod",
+          "ln",
+          "dirname",
+          "basename",
+          "env",
+          "pwd",
+          "grep",
+          "cut",
+          "awk",
+          "printf",
+          "sleep",
+          "gzip",
+        ]) {
+          for (const dir of (process.env.PATH ?? "").split(":")) {
+            const candidate = NodePath.join(dir, tool);
+            try {
+              await NodeFSP.access(candidate);
+              await NodeFSP.symlink(candidate, NodePath.join(macShasumBin, tool));
+              break;
+            } catch {
+              // continue searching PATH
+            }
+          }
+        }
+        await NodeFSP.writeFile(
+          NodePath.join(macShasumBin, "shasum"),
+          `#!/bin/sh\nexec "${process.execPath}" -e 'const c=require("node:crypto"),fs=require("node:fs");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(0)).digest("hex")+"  -\\n")'\n`,
+          { mode: 0o755 },
+        );
+
         const defaultHome = NodePath.join(root, "home-default");
         const defaultRun = await runDarwin({
+          PATH: macShasumBin,
           T3CODE_CHANNEL: "",
-          T3CODE_VERSION: version,
+          T3CODE_VERSION: "",
           T3CODE_RELEASE_BASE_URL: "",
           T3CODE_HOME: defaultHome,
           T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-default"),
@@ -501,6 +563,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         expect(defaultRun.code, defaultRun.output).toBe(0);
         expect(defaultRun.output).toContain(`Installed T3 Code ${version}`);
         expect(requestedUrls).toEqual([
+          `/${RELEASE_REPO}/releases/latest`,
           `/${RELEASE_REPO}/releases/download/v${version}/SHA256SUMS`,
           `/${RELEASE_REPO}/releases/download/v${version}/${archiveName}`,
         ]);

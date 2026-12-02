@@ -99,6 +99,10 @@ it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
           stub,
         );
         assert.equal(yield* fs.readFileString(content.submissionFile), "new-id");
+        const dittoCall = stub.calls.find((argv) => argv[0] === "ditto");
+        assert.isDefined(dittoCall);
+        assert.equal(dittoCall?.[4], content.contentDir);
+        assert.isFalse(dittoCall?.[5]?.startsWith(`${content.contentDir}/`) ?? true);
         const [submit] = notarySubcommands(stub.calls);
         assert.equal(submit?.[0], "submit");
         assert.isFalse(submit?.includes("--wait"));
