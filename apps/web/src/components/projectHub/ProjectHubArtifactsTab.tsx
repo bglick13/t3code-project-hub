@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   ArtifactCommentAnchorSelector,
@@ -16,10 +17,16 @@ import type {
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
   CodeIcon,
+  ExternalLinkIcon,
   EyeIcon,
   FileCodeIcon,
+  Maximize2Icon,
   MessageSquareIcon,
+  Minimize2Icon,
+  PanelRightIcon,
   PinIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -27,7 +34,10 @@ import {
 import { useContext, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
+import { readLocalApi } from "../../localApi";
+import { useEnvironmentHttpBaseUrl } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -122,6 +132,11 @@ export function ProjectHubArtifactsTab({
   workspaceRoot,
   snapshot,
   requestedArtifactId,
+  expanded,
+  onExpandedChange,
+  showCoordinatorInExpanded = false,
+  onToggleCoordinatorInExpanded,
+  canToggleCoordinatorInExpanded = false,
   onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
@@ -129,14 +144,30 @@ export function ProjectHubArtifactsTab({
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
   readonly requestedArtifactId?: string | null;
+  readonly expanded?: boolean | undefined;
+  readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
+  readonly showCoordinatorInExpanded?: boolean | undefined;
+  readonly onToggleCoordinatorInExpanded?: (() => void) | undefined;
+  readonly canToggleCoordinatorInExpanded?: boolean | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
+  const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
     HUB_LIST_MIN_WIDTH + HUB_DETAIL_MIN_WIDTH,
   );
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const isExpanded = expanded ?? localExpanded;
+  const setExpanded = (next: boolean) => {
+    if (onExpandedChange) {
+      onExpandedChange(next);
+    } else {
+      setLocalExpanded(next);
+    }
+  };
+  const exitExpanded = useStableCallback(() => setExpanded(false));
 
   const activeArtifacts = sortArtifacts(snapshot.artifacts.filter((a) => a.archivedAt === null));
   const snapshotArchivedArtifacts = sortArtifacts(
@@ -164,6 +195,7 @@ export function ProjectHubArtifactsTab({
   const [loadingContent, setLoadingContent] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
+  const [openingInBrowser, setOpeningInBrowser] = useState(false);
 
   const [showPublishForm, setShowPublishForm] = useState(false);
   const [pubTitle, setPubTitle] = useState("");
@@ -224,6 +256,9 @@ export function ProjectHubArtifactsTab({
   const canArchive = useAtomValue(
     serverEnvironment.projectHubArtifactArchive.permissionAtom(environmentId),
   );
+  const canOpenInBrowser = useAtomValue(
+    serverEnvironment.projectHubArtifactBrowserPreviewUrl.permissionAtom(environmentId),
+  );
   const publishArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPublish, {
     reportFailure: false,
   });
@@ -233,6 +268,12 @@ export function ProjectHubArtifactsTab({
   const archiveArtifact = useAtomCommand(serverEnvironment.projectHubArtifactArchive, {
     reportFailure: false,
   });
+  const createBrowserPreviewUrl = useAtomCommand(
+    serverEnvironment.projectHubArtifactBrowserPreviewUrl,
+    {
+      reportFailure: false,
+    },
+  );
   const createArtifactComment = useAtomCommand(serverEnvironment.projectHubArtifactCreateComment, {
     reportFailure: false,
   });
@@ -741,9 +782,121 @@ export function ProjectHubArtifactsTab({
     (selectedMeta === null || loaded.artifact.updatedAt >= selectedMeta.updatedAt)
       ? loaded.artifact
       : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Exits expanded artifact view on Escape when focus is outside editable inputs and open dialogs or popups.
+  useEffect(() => {
+    if (!isExpanded) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      if (
+        target !== null &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]',
+        ) !== null
+      ) {
+        return;
+      }
+      event.preventDefault();
+      exitExpanded();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isExpanded, exitExpanded]);
+
+  const handleOpenInBrowser = async () => {
+    const targetArtifact = fresherLoadedMeta ?? selectedMeta ?? loaded?.artifact ?? null;
+    if (
+      targetArtifact === null ||
+      targetArtifact.kind !== "html" ||
+      openingInBrowser ||
+      !canOpenInBrowser
+    ) {
+      return;
+    }
+    if (httpBaseUrl === null) {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to open artifact in browser`,
+        description: gt`The environment HTTP endpoint is unavailable.`,
+      });
+      return;
+    }
+    setOpeningInBrowser(true);
+    const version =
+      selectedVersion ??
+      (loaded !== null && loaded.artifact.id === targetArtifact.id
+        ? loaded.version.version
+        : targetArtifact.currentVersion);
+    const result = await createBrowserPreviewUrl({
+      environmentId,
+      input: {
+        projectId,
+        artifactId: targetArtifact.id,
+        version,
+      },
+    });
+    setOpeningInBrowser(false);
+    if (result._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to open artifact in browser`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+      return;
+    }
+    const resolvedUrl = resolveAssetUrl(httpBaseUrl, result.value.path);
+    if (resolvedUrl === null) {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to open artifact in browser`,
+        description: gt`Could not resolve the preview URL for this environment.`,
+      });
+      return;
+    }
+    const localApi = readLocalApi();
+    if (localApi !== undefined) {
+      const openResult = await localApi.shell.openExternal(resolvedUrl).then(
+        () => ({ ok: true as const }),
+        () => ({ ok: false as const }),
+      );
+      if (!openResult.ok) {
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to open artifact in browser`,
+        });
+      }
+      return;
+    }
+    window.open(resolvedUrl, "_blank", "noopener,noreferrer");
+  };
+
   const displayArtifact = fresherLoadedMeta ?? selectedMeta ?? loaded?.artifact ?? null;
+  const navigableArtifacts =
+    displayArtifact !== null && filteredArtifacts.some((a) => a.id === displayArtifact.id)
+      ? filteredArtifacts
+      : collectionArtifacts;
+  const currentArtifactIndex =
+    displayArtifact === null
+      ? -1
+      : navigableArtifacts.findIndex((a) => a.id === displayArtifact.id);
+  const prevArtifact =
+    currentArtifactIndex > 0 ? (navigableArtifacts[currentArtifactIndex - 1] ?? null) : null;
+  const nextArtifact =
+    currentArtifactIndex >= 0 && currentArtifactIndex < navigableArtifacts.length - 1
+      ? (navigableArtifacts[currentArtifactIndex + 1] ?? null)
+      : null;
   const openCommentCount = commentThreads.filter((t) => t.anchor.resolvedAt === null).length;
   const isMarkdownPreview = loaded !== null && loaded.artifact.kind === "markdown" && !rawView;
+  const isHtmlPreview = loaded !== null && loaded.artifact.kind === "html" && !rawView;
   const showCommentsPane =
     commentsPaneChoice !== null && commentsPaneChoice.artifactId === selectedArtifactId
       ? commentsPaneChoice.open
@@ -768,88 +921,93 @@ export function ProjectHubArtifactsTab({
       : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-6 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="w-56">
-            <Input
-              size="sm"
-              type="search"
-              value={filterText}
-              onChange={(event) => setFilterText(event.target.value)}
-              placeholder={gt`Filter artifacts by title, tag...`}
-              aria-label={gt`Filter artifacts`}
-            />
-          </div>
-          <div className="w-36">
-            <Select
-              value={kindFilter}
-              onValueChange={(value) => {
-                if (value !== null) setKindFilter(value as ArtifactKindFilter);
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Filter by kind`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="all">
-                  <T>All kinds</T>
-                </SelectItem>
-                {ARTIFACT_KINDS.map((kind) => (
-                  <SelectItem key={kind.value} value={kind.value}>
-                    {resolveMessage(kind.label)}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          </div>
-          <div
-            className="flex items-center gap-1"
-            role="group"
-            aria-label={gt`Artifact collection`}
-          >
-            {ARTIFACT_COLLECTIONS.map((entry) => (
-              <Button
-                key={entry.value}
-                size="xs"
-                variant={collection === entry.value ? "secondary" : "ghost"}
-                aria-pressed={collection === entry.value}
-                onClick={() => handleSelectCollection(entry.value)}
-              >
-                {resolveMessage(entry.label)}
-              </Button>
-            ))}
-          </div>
-        </div>
-
-        {canPublish ? (
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      data-artifact-expanded={isExpanded ? "true" : "false"}
+    >
+      {!isExpanded ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-6 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <ArtifactStudioTemplatePicker
-              environmentId={environmentId}
-              projectId={projectId}
-              existingArtifacts={snapshot.artifacts}
-              onPublished={(published) => {
-                setLoaded(published);
-                setLoadError(null);
-                setLoadingContent(false);
-                setSelectedArtifactId(published.artifact.id);
-                setSelectedVersion(null);
-                setRawView(false);
-              }}
-            />
-            <Button
-              size="sm"
-              variant={showPublishForm ? "secondary" : "default"}
-              onClick={() => setShowPublishForm((prev) => !prev)}
+            <div className="w-56">
+              <Input
+                size="sm"
+                type="search"
+                value={filterText}
+                onChange={(event) => setFilterText(event.target.value)}
+                placeholder={gt`Filter artifacts by title, tag...`}
+                aria-label={gt`Filter artifacts`}
+              />
+            </div>
+            <div className="w-36">
+              <Select
+                value={kindFilter}
+                onValueChange={(value) => {
+                  if (value !== null) setKindFilter(value as ArtifactKindFilter);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Filter by kind`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="all">
+                    <T>All kinds</T>
+                  </SelectItem>
+                  {ARTIFACT_KINDS.map((kind) => (
+                    <SelectItem key={kind.value} value={kind.value}>
+                      {resolveMessage(kind.label)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+            <div
+              className="flex items-center gap-1"
+              role="group"
+              aria-label={gt`Artifact collection`}
             >
-              <PlusIcon />
-              <T>Publish Artifact</T>
-            </Button>
+              {ARTIFACT_COLLECTIONS.map((entry) => (
+                <Button
+                  key={entry.value}
+                  size="xs"
+                  variant={collection === entry.value ? "secondary" : "ghost"}
+                  aria-pressed={collection === entry.value}
+                  onClick={() => handleSelectCollection(entry.value)}
+                >
+                  {resolveMessage(entry.label)}
+                </Button>
+              ))}
+            </div>
           </div>
-        ) : null}
-      </div>
 
-      {canPublish && showPublishForm ? (
+          {canPublish ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <ArtifactStudioTemplatePicker
+                environmentId={environmentId}
+                projectId={projectId}
+                existingArtifacts={snapshot.artifacts}
+                onPublished={(published) => {
+                  setLoaded(published);
+                  setLoadError(null);
+                  setLoadingContent(false);
+                  setSelectedArtifactId(published.artifact.id);
+                  setSelectedVersion(null);
+                  setRawView(false);
+                }}
+              />
+              <Button
+                size="sm"
+                variant={showPublishForm ? "secondary" : "default"}
+                onClick={() => setShowPublishForm((prev) => !prev)}
+              >
+                <PlusIcon />
+                <T>Publish Artifact</T>
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {!isExpanded && canPublish && showPublishForm ? (
         <div className="border-b border-border bg-card/60 px-6 py-4">
           <div className="mx-auto flex max-w-4xl flex-col gap-2.5">
             <div className="flex items-center justify-between">
@@ -948,156 +1106,187 @@ export function ProjectHubArtifactsTab({
         ref={observeSplitRow}
         className={cn(
           "flex min-h-0 flex-1 divide-border",
-          splitFits ? "flex-row divide-x" : "flex-col divide-y",
+          isExpanded ? "flex-col" : splitFits ? "flex-row divide-x" : "flex-col divide-y",
         )}
       >
-        <ResizablePane
-          as="aside"
-          aria-label={gt`Artifacts`}
-          resizable={splitFits}
-          storageKey="t3code.projectHub.artifactListWidth"
-          edge="right"
-          defaultWidth={HUB_LIST_DEFAULT_WIDTH}
-          defaultWidthFraction={HUB_LIST_DEFAULT_FRACTION}
-          minWidth={HUB_LIST_MIN_WIDTH}
-          maxWidth={HUB_LIST_MAX_WIDTH}
-          contentMinWidth={HUB_DETAIL_MIN_WIDTH}
-          resizeLabel={gt`Resize artifact list`}
-          className="flex flex-col"
-        >
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col gap-1 p-2">
-              {collection === "archived" && archivedError !== null ? (
-                <div
-                  role="alert"
-                  className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground"
-                >
-                  <span>{archivedError}</span>
-                  <div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={loadingArchived}
-                      onClick={handleRetryArchived}
-                    >
-                      <T>Retry</T>
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-              {collection === "archived" && loadingArchived && filteredArtifacts.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 px-2 py-8 text-xs text-muted-foreground">
-                  <Spinner size="sm" />
-                  <T>Loading archived artifacts...</T>
-                </div>
-              ) : filteredArtifacts.length === 0 ? (
-                collection === "archived" && archivedError !== null ? null : (
-                  <p className="px-2 py-8 text-center text-xs text-muted-foreground">
-                    {collection === "archived" && !normalizedFilter && kindFilter === "all" ? (
-                      <T>No archived artifacts.</T>
-                    ) : (
-                      <T>No artifacts match your filter.</T>
-                    )}
-                  </p>
-                )
-              ) : (
-                filteredArtifacts.map((artifact) => {
-                  const isSelected = selectedArtifactId === artifact.id;
-                  const isArchived = artifact.archivedAt !== null;
-                  return (
-                    <div
-                      key={artifact.id}
-                      data-artifact-id={artifact.id}
-                      className={
-                        isSelected
-                          ? "flex w-full items-start gap-1.5 rounded-md bg-accent px-2.5 py-2.5"
-                          : "flex w-full items-start gap-1.5 rounded-md px-2.5 py-2.5 transition-colors hover:bg-accent/60"
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleSelectArtifact(artifact.id)}
-                        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 text-left"
+        {!isExpanded ? (
+          <ResizablePane
+            as="aside"
+            aria-label={gt`Artifacts`}
+            resizable={splitFits}
+            storageKey="t3code.projectHub.artifactListWidth"
+            edge="right"
+            defaultWidth={HUB_LIST_DEFAULT_WIDTH}
+            defaultWidthFraction={HUB_LIST_DEFAULT_FRACTION}
+            minWidth={HUB_LIST_MIN_WIDTH}
+            maxWidth={HUB_LIST_MAX_WIDTH}
+            contentMinWidth={HUB_DETAIL_MIN_WIDTH}
+            resizeLabel={gt`Resize artifact list`}
+            className="flex flex-col"
+          >
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="flex flex-col gap-1 p-2">
+                {collection === "archived" && archivedError !== null ? (
+                  <div
+                    role="alert"
+                    className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground"
+                  >
+                    <span>{archivedError}</span>
+                    <div>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={loadingArchived}
+                        onClick={handleRetryArchived}
                       >
-                        <div className="flex items-start justify-between gap-1.5">
-                          <span className="line-clamp-1 text-sm font-medium text-foreground">
-                            {artifact.title}
-                          </span>
-                          {artifact.pinned ? (
-                            <PinIcon className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
-                          ) : null}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {isArchived ? (
-                            <Badge variant="outline" size="sm">
-                              <T>Archived</T>
-                            </Badge>
-                          ) : null}
-                          <Badge variant="secondary" size="sm">
-                            {artifactKindLabel(artifact.kind, resolveMessage)}
-                          </Badge>
-                          <Badge variant="outline" size="sm">
-                            {`v${artifact.currentVersion}`}
-                          </Badge>
-                          {artifact.tags.slice(0, 3).map((tag) => (
-                            <Badge key={tag} variant="outline" size="sm">
-                              {tag}
-                            </Badge>
-                          ))}
-                        </div>
-                        {artifact.summary ? (
-                          <p className="line-clamp-2 text-xs text-muted-foreground">
-                            {artifact.summary}
-                          </p>
-                        ) : null}
-                      </button>
-                      {canArchive ? (
-                        isArchived ? (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            aria-label={gt`Restore artifact ${{ title: artifact.title }}`}
-                            disabled={archivingArtifactId === artifact.id}
-                            onClick={() => void handleSetArchived(artifact.id, false)}
-                          >
-                            <RotateCcwIcon />
-                            <T>Restore</T>
-                          </Button>
-                        ) : (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            aria-label={gt`Archive artifact ${{ title: artifact.title }}`}
-                            disabled={archivingArtifactId === artifact.id}
-                            onClick={() => void handleSetArchived(artifact.id, true)}
-                          >
-                            <ArchiveIcon />
-                            <T>Archive</T>
-                          </Button>
-                        )
-                      ) : null}
+                        <T>Retry</T>
+                      </Button>
                     </div>
-                  );
-                })
-              )}
-            </div>
-          </ScrollArea>
-        </ResizablePane>
+                  </div>
+                ) : null}
+                {collection === "archived" && loadingArchived && filteredArtifacts.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 px-2 py-8 text-xs text-muted-foreground">
+                    <Spinner size="sm" />
+                    <T>Loading archived artifacts...</T>
+                  </div>
+                ) : filteredArtifacts.length === 0 ? (
+                  collection === "archived" && archivedError !== null ? null : (
+                    <p className="px-2 py-8 text-center text-xs text-muted-foreground">
+                      {collection === "archived" && !normalizedFilter && kindFilter === "all" ? (
+                        <T>No archived artifacts.</T>
+                      ) : (
+                        <T>No artifacts match your filter.</T>
+                      )}
+                    </p>
+                  )
+                ) : (
+                  filteredArtifacts.map((artifact) => {
+                    const isSelected = selectedArtifactId === artifact.id;
+                    const isArchived = artifact.archivedAt !== null;
+                    return (
+                      <div
+                        key={artifact.id}
+                        data-artifact-id={artifact.id}
+                        className={
+                          isSelected
+                            ? "flex w-full items-start gap-1.5 rounded-md bg-accent px-2.5 py-2.5"
+                            : "flex w-full items-start gap-1.5 rounded-md px-2.5 py-2.5 transition-colors hover:bg-accent/60"
+                        }
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSelectArtifact(artifact.id)}
+                          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 text-left"
+                        >
+                          <div className="flex items-start justify-between gap-1.5">
+                            <span className="line-clamp-1 text-sm font-medium text-foreground">
+                              {artifact.title}
+                            </span>
+                            {artifact.pinned ? (
+                              <PinIcon className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                            ) : null}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {isArchived ? (
+                              <Badge variant="outline" size="sm">
+                                <T>Archived</T>
+                              </Badge>
+                            ) : null}
+                            <Badge variant="secondary" size="sm">
+                              {artifactKindLabel(artifact.kind, resolveMessage)}
+                            </Badge>
+                            <Badge variant="outline" size="sm">
+                              {`v${artifact.currentVersion}`}
+                            </Badge>
+                            {artifact.tags.slice(0, 3).map((tag) => (
+                              <Badge key={tag} variant="outline" size="sm">
+                                {tag}
+                              </Badge>
+                            ))}
+                          </div>
+                          {artifact.summary ? (
+                            <p className="line-clamp-2 text-xs text-muted-foreground">
+                              {artifact.summary}
+                            </p>
+                          ) : null}
+                        </button>
+                        {canArchive ? (
+                          isArchived ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              aria-label={gt`Restore artifact ${{ title: artifact.title }}`}
+                              disabled={archivingArtifactId === artifact.id}
+                              onClick={() => void handleSetArchived(artifact.id, false)}
+                            >
+                              <RotateCcwIcon />
+                              <T>Restore</T>
+                            </Button>
+                          ) : (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              aria-label={gt`Archive artifact ${{ title: artifact.title }}`}
+                              disabled={archivingArtifactId === artifact.id}
+                              onClick={() => void handleSetArchived(artifact.id, true)}
+                            >
+                              <ArchiveIcon />
+                              <T>Archive</T>
+                            </Button>
+                          )
+                        ) : null}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </ScrollArea>
+          </ResizablePane>
+        ) : null}
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {displayArtifact === null ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
-              <FileCodeIcon className="size-6 opacity-50" />
-              <span>
-                <T>Select an artifact to preview its contents.</T>
-              </span>
+            <div className="flex min-h-0 flex-1 flex-col">
+              {isExpanded ? (
+                <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setExpanded(false)}
+                    aria-label={gt`Exit expanded view`}
+                    title={gt`Exit expanded view (Esc)`}
+                  >
+                    <Minimize2Icon />
+                    <T>Collapse</T>
+                  </Button>
+                </div>
+              ) : null}
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
+                <FileCodeIcon className="size-6 opacity-50" />
+                <span>
+                  <T>Select an artifact to preview its contents.</T>
+                </span>
+              </div>
             </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate text-sm font-semibold text-foreground">
+              {isExpanded ? (
+                <div
+                  data-expanded-artifact-bar="true"
+                  className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-3"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setExpanded(false)}
+                      aria-label={gt`Exit expanded view`}
+                      title={gt`Exit expanded view (Esc)`}
+                    >
+                      <Minimize2Icon />
+                      <T>Collapse</T>
+                    </Button>
+                    <h2 className="truncate text-xs font-semibold text-foreground">
                       {displayArtifact.title}
                     </h2>
                     {displayArtifact.archivedAt !== null ? (
@@ -1108,94 +1297,253 @@ export function ProjectHubArtifactsTab({
                     <Badge variant="secondary" size="sm">
                       {artifactKindLabel(displayArtifact.kind, resolveMessage)}
                     </Badge>
-                    <span className="font-mono text-xs text-muted-foreground">
-                      {displayArtifact.slug}
-                    </span>
+                    {versions.length > 0 ? (
+                      <div className="w-28 shrink-0">
+                        <Select
+                          value={String(loaded?.version.version ?? displayArtifact.currentVersion)}
+                          onValueChange={handleVersionChange}
+                        >
+                          <SelectTrigger size="xs" aria-label={gt`Artifact version`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {versions.map((ver) => (
+                              <SelectItem key={ver.id} value={String(ver.version)}>
+                                {`v${ver.version} (${formatHubTimestamp(ver.createdAt, resolveMessage)})`}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    ) : null}
+                    {navigableArtifacts.length > 1 && currentArtifactIndex >= 0 ? (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={prevArtifact === null}
+                          onClick={() => {
+                            if (prevArtifact !== null) handleSelectArtifact(prevArtifact.id);
+                          }}
+                          aria-label={gt`Previous artifact`}
+                          title={gt`Previous artifact`}
+                        >
+                          <ChevronLeftIcon />
+                        </Button>
+                        <span className="px-1 text-xs tabular-nums text-muted-foreground">
+                          {gt`${{ current: currentArtifactIndex + 1 }} of ${{ total: navigableArtifacts.length }}`}
+                        </span>
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          disabled={nextArtifact === null}
+                          onClick={() => {
+                            if (nextArtifact !== null) handleSelectArtifact(nextArtifact.id);
+                          }}
+                          aria-label={gt`Next artifact`}
+                          title={gt`Next artifact`}
+                        >
+                          <ChevronRightIcon />
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
-                  {displayArtifact.summary ? (
-                    <p className="text-xs text-muted-foreground">{displayArtifact.summary}</p>
-                  ) : null}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {displayArtifact.kind === "markdown" && !rawView ? (
-                    <Button
-                      size="xs"
-                      variant={showCommentsPane ? "secondary" : "outline"}
-                      aria-pressed={showCommentsPane}
-                      onClick={toggleCommentsPane}
-                    >
-                      <MessageSquareIcon />
-                      <T>
-                        Comments (<Var>{openCommentCount}</Var>)
-                      </T>
-                    </Button>
-                  ) : null}
-
-                  {displayArtifact.kind === "markdown" || displayArtifact.kind === "html" ? (
-                    <Button size="xs" variant="outline" onClick={() => setRawView((prev) => !prev)}>
-                      {rawView ? <EyeIcon /> : <CodeIcon />}
-                      {rawView ? <T>Preview</T> : <T>Raw</T>}
-                    </Button>
-                  ) : null}
-
-                  {versions.length > 0 ? (
-                    <div className="w-36">
-                      <Select
-                        value={String(loaded?.version.version ?? displayArtifact.currentVersion)}
-                        onValueChange={handleVersionChange}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {displayArtifact.kind === "markdown" && !rawView ? (
+                      <Button
+                        size="xs"
+                        variant={showCommentsPane ? "secondary" : "ghost"}
+                        aria-pressed={showCommentsPane}
+                        onClick={toggleCommentsPane}
                       >
-                        <SelectTrigger size="xs" aria-label={gt`Artifact version`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {versions.map((ver) => (
-                            <SelectItem key={ver.id} value={String(ver.version)}>
-                              {`v${ver.version} (${formatHubTimestamp(ver.createdAt, resolveMessage)})`}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
+                        <MessageSquareIcon />
+                        <T>
+                          Comments (<Var>{openCommentCount}</Var>)
+                        </T>
+                      </Button>
+                    ) : null}
+
+                    {displayArtifact.kind === "markdown" || displayArtifact.kind === "html" ? (
+                      <Button size="xs" variant="ghost" onClick={() => setRawView((prev) => !prev)}>
+                        {rawView ? <EyeIcon /> : <CodeIcon />}
+                        {rawView ? <T>Preview</T> : <T>Raw</T>}
+                      </Button>
+                    ) : null}
+
+                    {displayArtifact.kind === "html" && canOpenInBrowser ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={openingInBrowser}
+                        onClick={() => void handleOpenInBrowser()}
+                      >
+                        <ExternalLinkIcon />
+                        {openingInBrowser ? <T>Opening...</T> : <T>Open in browser</T>}
+                      </Button>
+                    ) : null}
+
+                    {canPin ? (
+                      <Button
+                        size="xs"
+                        variant={displayArtifact.pinned ? "secondary" : "ghost"}
+                        disabled={pinning}
+                        onClick={() => void handleTogglePin()}
+                      >
+                        <PinIcon />
+                        {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
+                      </Button>
+                    ) : null}
+
+                    {canToggleCoordinatorInExpanded && onToggleCoordinatorInExpanded ? (
+                      <Button
+                        size="xs"
+                        variant={showCoordinatorInExpanded ? "secondary" : "ghost"}
+                        aria-pressed={showCoordinatorInExpanded}
+                        aria-label={
+                          showCoordinatorInExpanded ? gt`Hide Coordinator` : gt`Show Coordinator`
+                        }
+                        title={
+                          showCoordinatorInExpanded ? gt`Hide Coordinator` : gt`Show Coordinator`
+                        }
+                        onClick={onToggleCoordinatorInExpanded}
+                      >
+                        <PanelRightIcon />
+                        <T>Coordinator</T>
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate text-sm font-semibold text-foreground">
+                        {displayArtifact.title}
+                      </h2>
+                      {displayArtifact.archivedAt !== null ? (
+                        <Badge variant="outline" size="sm">
+                          <T>Archived</T>
+                        </Badge>
+                      ) : null}
+                      <Badge variant="secondary" size="sm">
+                        {artifactKindLabel(displayArtifact.kind, resolveMessage)}
+                      </Badge>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {displayArtifact.slug}
+                      </span>
                     </div>
-                  ) : null}
+                    {displayArtifact.summary ? (
+                      <p className="text-xs text-muted-foreground">{displayArtifact.summary}</p>
+                    ) : null}
+                  </div>
 
-                  {canPin ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {displayArtifact.kind === "markdown" && !rawView ? (
+                      <Button
+                        size="xs"
+                        variant={showCommentsPane ? "secondary" : "outline"}
+                        aria-pressed={showCommentsPane}
+                        onClick={toggleCommentsPane}
+                      >
+                        <MessageSquareIcon />
+                        <T>
+                          Comments (<Var>{openCommentCount}</Var>)
+                        </T>
+                      </Button>
+                    ) : null}
+
+                    {displayArtifact.kind === "markdown" || displayArtifact.kind === "html" ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => setRawView((prev) => !prev)}
+                      >
+                        {rawView ? <EyeIcon /> : <CodeIcon />}
+                        {rawView ? <T>Preview</T> : <T>Raw</T>}
+                      </Button>
+                    ) : null}
+
+                    {displayArtifact.kind === "html" && canOpenInBrowser ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={openingInBrowser}
+                        onClick={() => void handleOpenInBrowser()}
+                      >
+                        <ExternalLinkIcon />
+                        {openingInBrowser ? <T>Opening...</T> : <T>Open in browser</T>}
+                      </Button>
+                    ) : null}
+
+                    {versions.length > 0 ? (
+                      <div className="w-36">
+                        <Select
+                          value={String(loaded?.version.version ?? displayArtifact.currentVersion)}
+                          onValueChange={handleVersionChange}
+                        >
+                          <SelectTrigger size="xs" aria-label={gt`Artifact version`}>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {versions.map((ver) => (
+                              <SelectItem key={ver.id} value={String(ver.version)}>
+                                {`v${ver.version} (${formatHubTimestamp(ver.createdAt, resolveMessage)})`}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    ) : null}
+
+                    {canPin ? (
+                      <Button
+                        size="xs"
+                        variant={displayArtifact.pinned ? "secondary" : "outline"}
+                        disabled={pinning}
+                        onClick={() => void handleTogglePin()}
+                      >
+                        <PinIcon />
+                        {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
+                      </Button>
+                    ) : null}
+
+                    {canArchive ? (
+                      displayArtifact.archivedAt !== null ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={archivingArtifactId === displayArtifact.id}
+                          onClick={() => void handleSetArchived(displayArtifact.id, false)}
+                        >
+                          <RotateCcwIcon />
+                          <T>Restore</T>
+                        </Button>
+                      ) : (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={archivingArtifactId === displayArtifact.id}
+                          onClick={() => void handleSetArchived(displayArtifact.id, true)}
+                        >
+                          <ArchiveIcon />
+                          <T>Archive</T>
+                        </Button>
+                      )
+                    ) : null}
+
                     <Button
-                      size="xs"
-                      variant={displayArtifact.pinned ? "secondary" : "outline"}
-                      disabled={pinning}
-                      onClick={() => void handleTogglePin()}
+                      size="icon-xs"
+                      variant="outline"
+                      onClick={() => setExpanded(true)}
+                      aria-label={gt`Expand artifact`}
+                      title={gt`Expand artifact`}
                     >
-                      <PinIcon />
-                      {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
+                      <Maximize2Icon />
                     </Button>
-                  ) : null}
-
-                  {canArchive ? (
-                    displayArtifact.archivedAt !== null ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={archivingArtifactId === displayArtifact.id}
-                        onClick={() => void handleSetArchived(displayArtifact.id, false)}
-                      >
-                        <RotateCcwIcon />
-                        <T>Restore</T>
-                      </Button>
-                    ) : (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={archivingArtifactId === displayArtifact.id}
-                        onClick={() => void handleSetArchived(displayArtifact.id, true)}
-                      >
-                        <ArchiveIcon />
-                        <T>Archive</T>
-                      </Button>
-                    )
-                  ) : null}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {isMarkdownPreview ? (
                 <div className="flex min-h-0 flex-1 flex-col">
@@ -1231,7 +1579,12 @@ export function ProjectHubArtifactsTab({
                       }
                     >
                       <ScrollArea className="min-h-0 flex-1">
-                        <div className="flex flex-col gap-3 p-4">
+                        <div
+                          className={cn(
+                            "flex flex-col gap-3",
+                            isExpanded ? "mx-auto w-full max-w-4xl px-6 py-5" : "p-4",
+                          )}
+                        >
                           {loadingContent ? (
                             <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
                               <Spinner size="sm" />
@@ -1243,27 +1596,29 @@ export function ProjectHubArtifactsTab({
                             </div>
                           ) : (
                             <>
-                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                <span>
-                                  <T>
-                                    Version v<Var>{loaded.version.version}</Var>
-                                  </T>
-                                </span>
-                                <span>{formatByteSize(loaded.version.byteSize)}</span>
-                                <span>
-                                  {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
-                                </span>
-                                {loaded.version.changeNote ? (
+                              {!isExpanded ? (
+                                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                                   <span>
                                     <T>
-                                      Note: <Var>{loaded.version.changeNote}</Var>
+                                      Version v<Var>{loaded.version.version}</Var>
                                     </T>
                                   </span>
-                                ) : null}
-                                {loaded.artifact.sourcePath ? (
-                                  <span className="font-mono">{loaded.artifact.sourcePath}</span>
-                                ) : null}
-                              </div>
+                                  <span>{formatByteSize(loaded.version.byteSize)}</span>
+                                  <span>
+                                    {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
+                                  </span>
+                                  {loaded.version.changeNote ? (
+                                    <span>
+                                      <T>
+                                        Note: <Var>{loaded.version.changeNote}</Var>
+                                      </T>
+                                    </span>
+                                  ) : null}
+                                  {loaded.artifact.sourcePath ? (
+                                    <span className="font-mono">{loaded.artifact.sourcePath}</span>
+                                  ) : null}
+                                </div>
+                              ) : null}
 
                               <ArtifactMarkdownAnnotator
                                 artifactKey={`${loaded.artifact.id}:${loaded.version.version}`}
@@ -1358,21 +1713,23 @@ export function ProjectHubArtifactsTab({
                     )}
                   </div>
                 </div>
-              ) : (
-                <ScrollArea className="min-h-0 flex-1">
-                  <div className="flex flex-col gap-3 p-4">
-                    {loadingContent ? (
-                      <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
-                        <Spinner size="sm" />
-                        <T>Loading artifact...</T>
-                      </div>
-                    ) : loadError ? (
-                      <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
-                        {loadError}
-                      </div>
-                    ) : loaded ? (
-                      <>
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              ) : isHtmlPreview ? (
+                <div
+                  className={cn("flex min-h-0 flex-1 flex-col", isExpanded ? "p-0" : "gap-2 p-4")}
+                >
+                  {loadingContent ? (
+                    <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
+                      <Spinner size="sm" />
+                      <T>Loading artifact...</T>
+                    </div>
+                  ) : loadError ? (
+                    <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                      {loadError}
+                    </div>
+                  ) : (
+                    <>
+                      {!isExpanded ? (
+                        <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <span>
                             <T>
                               Version v<Var>{loaded.version.version}</Var>
@@ -1393,46 +1750,85 @@ export function ProjectHubArtifactsTab({
                             <span className="font-mono">{loaded.artifact.sourcePath}</span>
                           ) : null}
                         </div>
+                      ) : null}
+                      <ArtifactStudioFrame
+                        environmentId={environmentId}
+                        projectId={projectId}
+                        snapshot={snapshot}
+                        loaded={loaded}
+                        expanded={isExpanded}
+                        onOpenThread={onOpenThread}
+                      />
+                    </>
+                  )}
+                </div>
+              ) : (
+                <ScrollArea className="min-h-0 flex-1">
+                  <div className={cn("flex flex-col gap-3", isExpanded ? "min-h-full p-4" : "p-4")}>
+                    {loadingContent ? (
+                      <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
+                        <Spinner size="sm" />
+                        <T>Loading artifact...</T>
+                      </div>
+                    ) : loadError ? (
+                      <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                        {loadError}
+                      </div>
+                    ) : loaded ? (
+                      <>
+                        {!isExpanded ? (
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                            <span>
+                              <T>
+                                Version v<Var>{loaded.version.version}</Var>
+                              </T>
+                            </span>
+                            <span>{formatByteSize(loaded.version.byteSize)}</span>
+                            <span>
+                              {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
+                            </span>
+                            {loaded.version.changeNote ? (
+                              <span>
+                                <T>
+                                  Note: <Var>{loaded.version.changeNote}</Var>
+                                </T>
+                              </span>
+                            ) : null}
+                            {loaded.artifact.sourcePath ? (
+                              <span className="font-mono">{loaded.artifact.sourcePath}</span>
+                            ) : null}
+                          </div>
+                        ) : null}
 
-                        {loaded.artifact.kind === "html" && !rawView ? (
-                          <ArtifactStudioFrame
-                            environmentId={environmentId}
-                            projectId={projectId}
-                            snapshot={snapshot}
-                            loaded={loaded}
-                            onOpenThread={onOpenThread}
-                          />
-                        ) : loaded.artifact.kind === "markdown" && !rawView ? (
-                          <ArtifactMarkdownAnnotator
-                            artifactKey={`${loaded.artifact.id}:${loaded.version.version}`}
-                            artifactVersion={loaded.version.version}
-                            markdown={loaded.content}
-                            cwd={workspaceRoot}
-                            environmentId={environmentId}
-                            threads={commentThreads}
-                            showResolved={showResolvedComments}
-                            activeThreadId={activeCommentId}
-                            scrollTarget={scrollTarget}
-                            pendingDraftAnchor={activePendingDraftAnchor}
-                            canComment={canCreateComment}
-                            onStartComment={handleStartComment}
-                            onSelectThread={handleSelectHighlight}
-                            onAnchorsResolved={handleAnchorsResolved}
-                          />
-                        ) : loaded.artifact.kind === "image" &&
-                          !rawView &&
-                          (loaded.content.startsWith("data:image/") ||
-                            loaded.content.startsWith("https://") ||
-                            loaded.content.startsWith("http://")) ? (
-                          <div className="flex justify-center rounded-md border border-border bg-card p-4">
+                        {loaded.artifact.kind === "image" &&
+                        !rawView &&
+                        (loaded.content.startsWith("data:image/") ||
+                          loaded.content.startsWith("https://") ||
+                          loaded.content.startsWith("http://")) ? (
+                          <div
+                            className={cn(
+                              "flex justify-center",
+                              isExpanded
+                                ? "flex-1 items-center p-2"
+                                : "rounded-md border border-border bg-card p-4",
+                            )}
+                          >
                             <img
                               src={loaded.content}
                               alt={loaded.artifact.title}
-                              className="max-h-[520px] max-w-full rounded object-contain"
+                              className={cn(
+                                "max-w-full rounded object-contain",
+                                isExpanded ? "max-h-[calc(100dvh-6rem)]" : "max-h-[520px]",
+                              )}
                             />
                           </div>
                         ) : (
-                          <pre className="overflow-x-auto whitespace-pre-wrap rounded-md border border-border bg-card p-4 font-mono text-xs text-foreground">
+                          <pre
+                            className={cn(
+                              "overflow-x-auto whitespace-pre-wrap font-mono text-xs text-foreground",
+                              isExpanded ? "p-2" : "rounded-md border border-border bg-card p-4",
+                            )}
+                          >
                             <code>
                               {loaded.artifact.kind === "json"
                                 ? formatJsonContent(loaded.content)

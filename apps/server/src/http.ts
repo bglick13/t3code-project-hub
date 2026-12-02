@@ -54,6 +54,10 @@ import {
   storeAttachmentUpload,
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
+import {
+  handleProjectHubArtifactPreviewRequest,
+  PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX,
+} from "./projectHub/ProjectArtifactBrowserPreview.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
@@ -613,6 +617,15 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
     return stored.ok
       ? HttpServerResponse.empty({ status: 204 })
       : HttpServerResponse.text(stored.detail, { status: stored.status });
+  }),
+  SIGNED_URL_ROUTE_OPTIONS,
+);
+
+export const layerProjectHubArtifactPreviewRoute = HttpRouter.add(
+  "GET",
+  `${PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX}/*`,
+  handleProjectHubArtifactPreviewRequest({
+    contentSecurityPolicy: HTML_CONTENT_SECURITY_POLICY,
   }),
   SIGNED_URL_ROUTE_OPTIONS,
 );

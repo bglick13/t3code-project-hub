@@ -2304,6 +2304,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:artifact-read",
       tag: WS_METHODS.projectHubArtifactRead,
     }),
+    projectHubArtifactBrowserPreviewUrl: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-browser-preview-url",
+      tag: WS_METHODS.projectHubArtifactBrowserPreviewUrl,
+    }),
     projectHubArtifactPublish: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:artifact-publish",
       tag: WS_METHODS.projectHubArtifactPublish,

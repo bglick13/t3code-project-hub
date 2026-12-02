@@ -1063,3 +1063,79 @@ it("scopes the Hub Project settings link to the active environment and checkout"
     });
   }
 });
+
+it("lifts expanded artifacts into the clean stage in ProjectHubSplitWorkspace and toggles the right-docked Coordinator", async () => {
+  await page.viewport(1440, 900);
+  resetCatchUpTestState();
+  const baseSnapshot = makeSnapshot(LOCAL_PROJECT_ID, true);
+  const htmlArtifact = {
+    id: "art-stage-html",
+    projectId: LOCAL_PROJECT_ID,
+    slug: "stage-chart",
+    title: "Stage Chart",
+    kind: "html" as const,
+    mimeType: "text/html",
+    summary: "Expanded stage test",
+    tags: [],
+    pinned: false,
+    currentVersion: 1,
+    sourceThreadId: null,
+    sourceRunId: null,
+    sourcePath: null,
+    createdAt: "2026-11-28T15:00:00.000Z",
+    updatedAt: "2026-11-28T15:00:00.000Z",
+    archivedAt: null,
+  };
+  const snapshot: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    artifacts: [htmlArtifact],
+  };
+
+  await using screen = await render(
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubSplitWorkspace
+        environmentId={LOCAL_ENV_ID}
+        projectId={LOCAL_PROJECT_ID}
+        projectName="t3code"
+        workspaceRoot="/workspace/t3code"
+        snapshot={snapshot}
+        requestedTab="artifacts"
+        navigationKey="expanded-stage-test"
+        focusRequest={null}
+        environmentOptions={[]}
+        onSelectEnvironment={vi.fn()}
+      />
+    </div>,
+  );
+
+  // Normal split view shows the Hub section tab strip and Coordinator on the left.
+  await expect.element(screen.getByRole("group", { name: "Project Hub sections" })).toBeVisible();
+  const coordinatorPane = screen.container.querySelector(
+    'section[aria-label="Project Coordinator"]',
+  );
+  expect(coordinatorPane?.className).toContain("order-1");
+
+  // Click Expand -> enters Expanded Artifact Stage, hides Hub tab strip, docks Coordinator on the right.
+  await userEvent.click(screen.getByRole("button", { name: "Expand artifact" }));
+  await expect.element(screen.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
+  expect(screen.container.querySelector('[data-expanded-artifact-stage="true"]')).not.toBeNull();
+  expect(screen.container.querySelector('[aria-label="Project Hub sections"]')).toBeNull();
+  expect(coordinatorPane?.className).toContain("order-2");
+  expect(coordinatorPane?.className).not.toContain("hidden");
+
+  // Toggle Coordinator off -> full-width 100% artifact canvas.
+  await userEvent.click(screen.getByRole("button", { name: "Hide Coordinator" }));
+  await expect.element(screen.getByRole("button", { name: "Show Coordinator" })).toBeVisible();
+  expect(coordinatorPane?.className).toContain("hidden");
+
+  // Toggle Coordinator back on -> docked on the right again.
+  await userEvent.click(screen.getByRole("button", { name: "Show Coordinator" }));
+  await expect.element(screen.getByRole("button", { name: "Hide Coordinator" })).toBeVisible();
+  expect(coordinatorPane?.className).not.toContain("hidden");
+
+  // Escape exits expanded stage and restores the normal Hub split view.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(screen.getByRole("group", { name: "Project Hub sections" })).toBeVisible();
+  expect(screen.container.querySelector('[data-expanded-artifact-stage="false"]')).not.toBeNull();
+  expect(coordinatorPane?.className).toContain("order-1");
+});

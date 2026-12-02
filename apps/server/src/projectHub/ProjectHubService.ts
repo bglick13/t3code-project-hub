@@ -436,6 +436,14 @@ export class ProjectHubService extends Context.Service<
         readonly maxBytes?: number | undefined;
       },
     ) => Effect.Effect<ProjectArtifactContent, ProjectHubDomainError>;
+    readonly resolveArtifactVersion: (
+      projectId: ProjectId,
+      artifactIdOrSlug: string,
+      version?: number | undefined,
+    ) => Effect.Effect<
+      { readonly artifact: ProjectArtifactMeta; readonly version: ProjectArtifactVersion },
+      ProjectHubDomainError
+    >;
     readonly publishArtifact: (input: {
       readonly projectId: ProjectId;
       readonly slug: string;
@@ -3357,6 +3365,7 @@ const make = Effect.gen(function* () {
     restoreProvisionalHabit: memory.restoreProvisionalHabit,
     pruneStaleProvisionalHabits: memory.pruneStaleProvisionalHabits,
     readArtifact,
+    resolveArtifactVersion: artifacts.resolveArtifactAndVersion,
     listArtifacts: artifacts.list,
     publishArtifact: artifacts.publish,
     pinArtifact: artifacts.pin,
@@ -3703,6 +3712,7 @@ export const layerDisabled = Layer.succeed(
       return yield* Effect.succeed([]);
     }),
     readArtifact: disabledFail,
+    resolveArtifactVersion: disabledFail,
     publishArtifact: disabledFail,
     pinArtifact: disabledFail,
     archiveArtifact: disabledFail,

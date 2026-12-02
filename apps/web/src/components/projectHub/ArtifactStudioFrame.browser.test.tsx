@@ -1958,4 +1958,36 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
       hostPortPosts.mockRestore();
     }
   });
+
+  it("renders an edge-to-edge full-height iframe without the 560px cap or redundant Studio strip when expanded on plain HTML", async () => {
+    resetTestState();
+    liveDataState.enabled = false;
+    const htmlMeta = makeArtifactMeta({
+      id: "art-plain-expanded",
+      slug: "plain-expanded",
+      title: "Plain Expanded HTML",
+      kind: "html",
+    });
+    const plainHtml = "<!doctype html><html><body><h1>Plain Standalone Report</h1></body></html>";
+
+    await using screen = await render(
+      <div className="flex h-[800px] w-[1200px] flex-col">
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({ artifacts: [htmlMeta] })}
+          loaded={makeLoadedContent(htmlMeta, plainHtml, 1)}
+          expanded
+        />
+      </div>,
+    );
+
+    const iframe = screen.container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.className).not.toContain("h-[560px]");
+    expect(iframe?.className).toContain("h-full");
+    expect(iframe?.className).toContain("border-0");
+    expect(iframe?.className).toContain("rounded-none");
+    expect(screen.container.textContent).not.toContain("Artifact Studio");
+  });
 });

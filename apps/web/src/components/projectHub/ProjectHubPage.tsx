@@ -110,6 +110,7 @@ import {
 const WORKSPACE_MIN_WIDTH = 420;
 const WORKSPACE_MAX_WIDTH = 1600;
 const COORDINATOR_MIN_WIDTH = 360;
+const COORDINATOR_EXPANDED_MAX_WIDTH = 720;
 
 function ProjectHubOnboarding({
   environmentId,
@@ -498,10 +499,13 @@ export function ProjectHubSplitWorkspace({
     requestedTab ? "workspace" : "coordinator",
   );
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
+  const [artifactExpanded, setArtifactExpanded] = useState(false);
+  const [showExpandedCoordinator, setShowExpandedCoordinator] = useState(true);
   if (syncedTabNavigationKey !== tabNavigationKey) {
     setSyncedTabNavigationKey(tabNavigationKey);
     setActiveTab(resolvedTab);
     setInspectedThreadId(null);
+    setArtifactExpanded(false);
     if (requestedTab !== undefined) {
       setMobilePane("workspace");
     }
@@ -511,6 +515,7 @@ export function ProjectHubSplitWorkspace({
     if (focusRequest !== null) {
       setActiveTab(focusRequest.tab);
       setInspectedThreadId(null);
+      setArtifactExpanded(false);
       setMobilePane("workspace");
     }
   }
@@ -644,6 +649,9 @@ export function ProjectHubSplitWorkspace({
 
   const selectTab = (nextTab: ProjectHubTab) => {
     setActiveTab(nextTab);
+    if (nextTab !== "artifacts") {
+      setArtifactExpanded(false);
+    }
     void navigate({
       search: (previous) => ({ ...previous, tab: nextTab }),
       replace: true,
@@ -664,6 +672,7 @@ export function ProjectHubSplitWorkspace({
 
   const handleSelectThread = (threadId: ThreadId) => {
     if (!allowedProjectThreadIds.has(threadId)) return;
+    setArtifactExpanded(false);
     setInspectedThreadId(threadId);
     setMobilePane("workspace");
   };
@@ -672,15 +681,19 @@ export function ProjectHubSplitWorkspace({
     void handleNewThread(scopeProjectRef(environmentId, projectId));
   };
 
+  const isArtifactExpanded =
+    artifactExpanded && activeTab === "artifacts" && inspectedThreadId === null;
+
   return (
     <div
       ref={observeSplitRow}
+      data-expanded-artifact-stage={isArtifactExpanded ? "true" : "false"}
       className={cn("flex min-h-0 min-w-0 flex-1", splitFits ? "flex-row" : "flex-col")}
     >
       <div
         className={cn(
           "shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5",
-          splitFits ? "hidden" : "flex",
+          splitFits || isArtifactExpanded ? "hidden" : "flex",
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -723,11 +736,27 @@ export function ProjectHubSplitWorkspace({
         </ToggleGroup>
       </div>
 
-      <section
+      <ResizablePane
+        as="section"
         aria-label={gt`Project Coordinator`}
+        resizable={isArtifactExpanded && splitFits && showExpandedCoordinator}
+        storageKey="t3code.projectHub.expandedCoordinatorWidth"
+        edge="left"
+        defaultWidth={COORDINATOR_EXPANDED_MAX_WIDTH}
+        defaultWidthFraction={0.31}
+        minWidth={COORDINATOR_MIN_WIDTH}
+        maxWidth={COORDINATOR_EXPANDED_MAX_WIDTH}
+        contentMinWidth={WORKSPACE_MIN_WIDTH}
+        resizeLabel={gt`Resize Project Coordinator`}
         className={cn(
-          "min-h-0 min-w-0 flex-1 flex-col bg-background",
-          splitFits || mobilePane === "coordinator" ? "flex" : "hidden",
+          "flex-col bg-background",
+          isArtifactExpanded
+            ? splitFits && showExpandedCoordinator
+              ? "order-2 flex border-s"
+              : "hidden"
+            : splitFits || mobilePane === "coordinator"
+              ? "order-1 flex"
+              : "hidden",
         )}
       >
         <WorkspacePageHeader electron={isElectron} className="border-b">
@@ -846,12 +875,12 @@ export function ProjectHubSplitWorkspace({
             </Empty>
           </div>
         )}
-      </section>
+      </ResizablePane>
 
       <ResizablePane
         as="aside"
         aria-label={gt`Project Workspace`}
-        resizable={splitFits}
+        resizable={splitFits && !isArtifactExpanded}
         storageKey="t3code.projectHub.workspaceWidth"
         edge="left"
         defaultWidth={WORKSPACE_MAX_WIDTH}
@@ -862,7 +891,13 @@ export function ProjectHubSplitWorkspace({
         resizeLabel={gt`Resize Project Workspace`}
         className={cn(
           "flex-col bg-background",
-          splitFits ? "flex border-s" : mobilePane === "workspace" ? "flex" : "hidden",
+          isArtifactExpanded
+            ? "order-1 flex"
+            : splitFits
+              ? "order-2 flex border-s"
+              : mobilePane === "workspace"
+                ? "flex"
+                : "hidden",
         )}
       >
         {inspectedThreadId !== null ? (
@@ -880,70 +915,72 @@ export function ProjectHubSplitWorkspace({
           </>
         ) : (
           <>
-            <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b px-3">
-              <div className="min-w-0 flex-1 overflow-x-auto">
-                <ToggleGroup
-                  value={[activeTab]}
-                  onValueChange={(next) => {
-                    const picked = next[0];
-                    if (picked !== undefined) selectTab(picked as ProjectHubTab);
-                  }}
-                  aria-label={gt`Project Hub sections`}
-                >
-                  {PROJECT_HUB_TABS.map((tab) => (
-                    <Toggle key={tab.value} value={tab.value}>
-                      {resolveMessage(tab.label)}
-                      {tab.value === "threads" && activeWorkerThreadCount > 0 ? (
-                        <Badge variant="info" size="sm">
-                          {activeWorkerThreadCount}
-                        </Badge>
-                      ) : null}
-                      {tab.value === "board" && readyTaskCount > 0 ? (
-                        <Badge variant="info" size="sm">
-                          {readyTaskCount}
-                        </Badge>
-                      ) : null}
-                      {tab.value === "memory" && staleHabitCount > 0 ? (
-                        <Badge variant="warning" size="sm">
-                          {staleHabitCount}
-                        </Badge>
-                      ) : null}
-                      {tab.value === "automation" && circuitBreakerTripped ? (
-                        <Badge variant="destructive" size="sm">
-                          !
-                        </Badge>
-                      ) : tab.value === "automation" && pendingInboxCount > 0 ? (
-                        <Badge variant="warning" size="sm">
-                          {pendingInboxCount}
-                        </Badge>
-                      ) : null}
-                      {tab.value === "overview" && unreadOutboxCount > 0 ? (
-                        <Badge
-                          variant={urgentUnreadCount > 0 ? "destructive" : "warning"}
-                          size="sm"
-                        >
-                          {unreadOutboxCount}
-                        </Badge>
-                      ) : tab.value === "overview" && catchUpBrief !== null ? (
-                        <Badge variant="info" size="sm">
-                          <T>Brief</T>
-                        </Badge>
-                      ) : null}
-                    </Toggle>
-                  ))}
-                </ToggleGroup>
-              </div>
+            {!isArtifactExpanded ? (
+              <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b px-3">
+                <div className="min-w-0 flex-1 overflow-x-auto">
+                  <ToggleGroup
+                    value={[activeTab]}
+                    onValueChange={(next) => {
+                      const picked = next[0];
+                      if (picked !== undefined) selectTab(picked as ProjectHubTab);
+                    }}
+                    aria-label={gt`Project Hub sections`}
+                  >
+                    {PROJECT_HUB_TABS.map((tab) => (
+                      <Toggle key={tab.value} value={tab.value}>
+                        {resolveMessage(tab.label)}
+                        {tab.value === "threads" && activeWorkerThreadCount > 0 ? (
+                          <Badge variant="info" size="sm">
+                            {activeWorkerThreadCount}
+                          </Badge>
+                        ) : null}
+                        {tab.value === "board" && readyTaskCount > 0 ? (
+                          <Badge variant="info" size="sm">
+                            {readyTaskCount}
+                          </Badge>
+                        ) : null}
+                        {tab.value === "memory" && staleHabitCount > 0 ? (
+                          <Badge variant="warning" size="sm">
+                            {staleHabitCount}
+                          </Badge>
+                        ) : null}
+                        {tab.value === "automation" && circuitBreakerTripped ? (
+                          <Badge variant="destructive" size="sm">
+                            !
+                          </Badge>
+                        ) : tab.value === "automation" && pendingInboxCount > 0 ? (
+                          <Badge variant="warning" size="sm">
+                            {pendingInboxCount}
+                          </Badge>
+                        ) : null}
+                        {tab.value === "overview" && unreadOutboxCount > 0 ? (
+                          <Badge
+                            variant={urgentUnreadCount > 0 ? "destructive" : "warning"}
+                            size="sm"
+                          >
+                            {unreadOutboxCount}
+                          </Badge>
+                        ) : tab.value === "overview" && catchUpBrief !== null ? (
+                          <Badge variant="info" size="sm">
+                            <T>Brief</T>
+                          </Badge>
+                        ) : null}
+                      </Toggle>
+                    ))}
+                  </ToggleGroup>
+                </div>
 
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                onClick={handleCreateProjectThread}
-                aria-label={gt`New thread in ${{ project: projectName }}`}
-                title={gt`New thread in ${{ project: projectName }}`}
-              >
-                <PlusIcon className="size-4" />
-              </Button>
-            </div>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  onClick={handleCreateProjectThread}
+                  aria-label={gt`New thread in ${{ project: projectName }}`}
+                  title={gt`New thread in ${{ project: projectName }}`}
+                >
+                  <PlusIcon className="size-4" />
+                </Button>
+              </div>
+            ) : null}
 
             {activeTab === "threads" ? (
               <ProjectHubThreadsTab
@@ -975,6 +1012,11 @@ export function ProjectHubSplitWorkspace({
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
                 requestedArtifactId={requestedArtifactId}
+                expanded={isArtifactExpanded}
+                onExpandedChange={setArtifactExpanded}
+                showCoordinatorInExpanded={showExpandedCoordinator}
+                onToggleCoordinatorInExpanded={() => setShowExpandedCoordinator((prev) => !prev)}
+                canToggleCoordinatorInExpanded={splitFits}
                 onOpenThread={handleSelectThread}
               />
             ) : activeTab === "automation" ? (

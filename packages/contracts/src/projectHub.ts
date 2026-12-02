@@ -1861,6 +1861,21 @@ export const ProjectHubArtifactReadInput = Schema.Struct({
 });
 export type ProjectHubArtifactReadInput = typeof ProjectHubArtifactReadInput.Type;
 
+export const ProjectHubArtifactBrowserPreviewUrlInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  version: Schema.optional(PositiveInt),
+});
+export type ProjectHubArtifactBrowserPreviewUrlInput =
+  typeof ProjectHubArtifactBrowserPreviewUrlInput.Type;
+
+export const ProjectHubArtifactBrowserPreviewUrlResult = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  expiresAt: IsoDateTime,
+});
+export type ProjectHubArtifactBrowserPreviewUrlResult =
+  typeof ProjectHubArtifactBrowserPreviewUrlResult.Type;
+
 export const ProjectHubArtifactPublishInput = Schema.Struct({
   projectId: ProjectId,
   slug: TrimmedNonEmptyString,

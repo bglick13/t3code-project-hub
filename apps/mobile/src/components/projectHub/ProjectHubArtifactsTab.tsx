@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
@@ -18,10 +19,13 @@ import {
 } from "@t3tools/shared/artifactStudio";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useMemo, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Image, Modal, Pressable, ScrollView, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { AppActivityIndicator } from "../ui/AppActivityIndicator";
 import { SymbolView } from "../ui/AppSymbol";
@@ -70,7 +74,11 @@ export function ProjectHubArtifactsTab(props: {
   const gt = useGT();
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
+  const insets = useSafeAreaInsets();
   const { environmentId, projectId, snapshot } = props;
+  const preparedConnection = usePreparedConnection(environmentId);
+  const httpBaseUrl =
+    preparedConnection._tag === "Some" ? preparedConnection.value.httpBaseUrl : null;
 
   const activeArtifacts = sortArtifacts(
     snapshot.artifacts.filter((artifact) => artifact.archivedAt === null),
@@ -104,6 +112,8 @@ export function ProjectHubArtifactsTab(props: {
   const [resolvedNonce, setResolvedNonce] = useState(-1);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
+  const [openingInBrowser, setOpeningInBrowser] = useState(false);
+  const [expandedReaderOpen, setExpandedReaderOpen] = useState(false);
 
   const [commentThreads, setCommentThreads] = useState<ReadonlyArray<ProjectArtifactCommentThread>>(
     [],
@@ -120,6 +130,7 @@ export function ProjectHubArtifactsTab(props: {
       setSelectedArtifactId(nextRequestedArtifactId);
       setSelectedVersion(null);
       setRawView(false);
+      setExpandedReaderOpen(false);
       setLoadError(null);
       setCommentThreads([]);
       setRequestNonce((prev) => prev + 1);
@@ -131,6 +142,9 @@ export function ProjectHubArtifactsTab(props: {
   );
   const canArchive = useAtomValue(
     serverEnvironment.projectHubArtifactArchive.permissionAtom(environmentId),
+  );
+  const canOpenInBrowser = useAtomValue(
+    serverEnvironment.projectHubArtifactBrowserPreviewUrl.permissionAtom(environmentId),
   );
   const canReplyComment = useAtomValue(
     serverEnvironment.projectHubArtifactReplyComment.permissionAtom(environmentId),
@@ -144,6 +158,12 @@ export function ProjectHubArtifactsTab(props: {
   const archiveArtifact = useAtomCommand(serverEnvironment.projectHubArtifactArchive, {
     reportFailure: false,
   });
+  const createBrowserPreviewUrl = useAtomCommand(
+    serverEnvironment.projectHubArtifactBrowserPreviewUrl,
+    {
+      reportFailure: false,
+    },
+  );
   const replyArtifactComment = useAtomCommand(serverEnvironment.projectHubArtifactReplyComment, {
     reportFailure: false,
   });
@@ -312,9 +332,53 @@ export function ProjectHubArtifactsTab(props: {
     setSelectedArtifactId(artifactId);
     setSelectedVersion(null);
     setRawView(false);
+    setExpandedReaderOpen(false);
     setCommentThreads([]);
     setReplyDrafts({});
     setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleOpenInBrowser = async (artifactId: string, version?: number | null) => {
+    if (!canOpenInBrowser || openingInBrowser) return;
+    if (httpBaseUrl === null) {
+      Dialog.alert(
+        gt`Failed to open artifact in browser`,
+        gt`The environment HTTP endpoint is unavailable.`,
+      );
+      return;
+    }
+    setOpeningInBrowser(true);
+    const result = await createBrowserPreviewUrl({
+      environmentId,
+      input: {
+        projectId,
+        artifactId,
+        ...(version !== undefined && version !== null ? { version } : {}),
+      },
+    });
+    setOpeningInBrowser(false);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt`Failed to open artifact in browser`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+      return;
+    }
+    const resolvedUrl = resolveAssetUrl(httpBaseUrl, result.value.path);
+    if (resolvedUrl === null) {
+      Dialog.alert(
+        gt`Failed to open artifact in browser`,
+        gt`Could not resolve the preview URL for this environment.`,
+      );
+      return;
+    }
+    const opened = await tryOpenExternalUrl(resolvedUrl, "artifact-preview");
+    if (!opened) {
+      Dialog.alert(
+        gt`Failed to open artifact in browser`,
+        gt`Unable to open the link in your browser.`,
+      );
+    }
   };
 
   const handleSubmitReply = async (anchorId: string) => {
@@ -517,6 +581,14 @@ export function ProjectHubArtifactsTab(props: {
     const isMarkdown = (loaded?.artifact.kind ?? selectedMeta?.kind) === "markdown";
     const isHtml = (loaded?.artifact.kind ?? selectedMeta?.kind) === "html";
     const isJson = (loaded?.artifact.kind ?? selectedMeta?.kind) === "json";
+    const isImage = (loaded?.artifact.kind ?? selectedMeta?.kind) === "image";
+    const hasRenderableImage =
+      isImage &&
+      loaded !== null &&
+      !rawView &&
+      (loaded.content.startsWith("data:image/") ||
+        loaded.content.startsWith("https://") ||
+        loaded.content.startsWith("http://"));
     const activeVersion =
       selectedVersion ?? loaded?.version.version ?? selectedMeta?.currentVersion ?? null;
     const studioDeclaredSlugs =
@@ -534,6 +606,7 @@ export function ProjectHubArtifactsTab(props: {
             icon="chevron.left"
             size="small"
             onPress={() => {
+              setExpandedReaderOpen(false);
               setSelectedArtifactId(null);
               setSelectedVersion(null);
               setLoaded(null);
@@ -541,7 +614,15 @@ export function ProjectHubArtifactsTab(props: {
               setLoadError(null);
             }}
           />
-          <View className="flex-row items-center gap-1.5">
+          <View className="flex-row flex-wrap items-center justify-end gap-1.5">
+            {loaded ? (
+              <Chip
+                label={gt`Expand`}
+                icon="arrow.up.left.and.arrow.down.right"
+                size="small"
+                onPress={() => setExpandedReaderOpen(true)}
+              />
+            ) : null}
             {isMarkdown || isHtml ? (
               <Chip
                 label={rawView ? gt`Preview` : gt`Raw`}
@@ -700,6 +781,21 @@ export function ProjectHubArtifactsTab(props: {
                           {`r${snapshot.revision}`}
                         </Text>
                       </View>
+                    </View>
+
+                    <View className="flex-row flex-wrap items-center gap-2">
+                      {canOpenInBrowser ? (
+                        <Button
+                          label={openingInBrowser ? gt`Opening...` : gt`Open in browser`}
+                          icon="safari"
+                          tone="primary"
+                          size="compact"
+                          disabled={openingInBrowser}
+                          onPress={() =>
+                            void handleOpenInBrowser(loaded.artifact.id, loaded.version.version)
+                          }
+                        />
+                      ) : null}
                       <Chip
                         label={gt`View HTML source`}
                         icon="chevron.left.forwardslash.chevron.right"
@@ -710,8 +806,8 @@ export function ProjectHubArtifactsTab(props: {
 
                     <Text textRole="footnote" className="text-foreground-muted">
                       <T>
-                        Interactive HTML dashboards run in the sandboxed web and desktop Artifact
-                        Studio. Live Board metrics and bound JSON datasets are summarized below.
+                        Open this HTML artifact in your browser to interact with it full screen.
+                        Live Board metrics and bound JSON datasets are summarized below.
                       </T>
                     </Text>
 
@@ -776,6 +872,13 @@ export function ProjectHubArtifactsTab(props: {
                       ) : null}
                     </View>
                   </View>
+                ) : hasRenderableImage ? (
+                  <Image
+                    source={{ uri: loaded.content }}
+                    accessibilityLabel={loaded.artifact.title}
+                    resizeMode="contain"
+                    className="h-80 w-full rounded-xl"
+                  />
                 ) : (
                   <ScrollView horizontal showsHorizontalScrollIndicator>
                     <Text textRole="caption" selectable className="font-mono text-foreground">
@@ -981,6 +1084,131 @@ export function ProjectHubArtifactsTab(props: {
             </>
           ) : null}
         </ScrollView>
+
+        <Modal
+          visible={expandedReaderOpen && loaded !== null}
+          animationType="slide"
+          presentationStyle="fullScreen"
+          onRequestClose={() => setExpandedReaderOpen(false)}
+        >
+          <View
+            className="flex-1 bg-screen"
+            style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+          >
+            <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
+              <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                <Text
+                  textRole="label"
+                  numberOfLines={1}
+                  className="min-w-0 flex-1 font-t3-semibold text-foreground"
+                >
+                  {selectedMeta?.title ?? loaded?.artifact.title ?? ""}
+                </Text>
+                {loaded ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                      {gt`v${{ version: loaded.version.version }}`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <View className="flex-row items-center gap-1.5">
+                {isHtml && canOpenInBrowser && loaded ? (
+                  <Chip
+                    label={openingInBrowser ? gt`Opening...` : gt`Open in browser`}
+                    icon="safari"
+                    size="small"
+                    disabled={openingInBrowser}
+                    onPress={() =>
+                      void handleOpenInBrowser(loaded.artifact.id, loaded.version.version)
+                    }
+                  />
+                ) : null}
+                {isMarkdown || isHtml ? (
+                  <Chip
+                    label={rawView ? gt`Preview` : gt`Raw`}
+                    icon={rawView ? "eye" : "chevron.left.forwardslash.chevron.right"}
+                    size="small"
+                    onPress={() => setRawView((prev) => !prev)}
+                  />
+                ) : null}
+                <Chip
+                  label={gt`Close`}
+                  icon="xmark"
+                  size="small"
+                  onPress={() => setExpandedReaderOpen(false)}
+                />
+              </View>
+            </View>
+
+            {loaded ? (
+              <ScrollView className="flex-1" contentContainerClassName="gap-4 px-4 py-4 pb-10">
+                {isMarkdown && !rawView ? (
+                  <ProjectHubMarkdown
+                    environmentId={environmentId}
+                    markdown={loaded.content}
+                    onOpenThreadLink={(threadId) => {
+                      setExpandedReaderOpen(false);
+                      props.onOpenThread(threadId);
+                    }}
+                  />
+                ) : isHtml && !rawView ? (
+                  <View className="gap-4">
+                    <Text textRole="footnote" className="text-foreground-muted">
+                      <T>
+                        Open this HTML artifact in your browser for full interactive rendering, or
+                        switch to Raw to inspect the HTML source.
+                      </T>
+                    </Text>
+                    {canOpenInBrowser ? (
+                      <View className="flex-row">
+                        <Button
+                          label={openingInBrowser ? gt`Opening...` : gt`Open in browser`}
+                          icon="safari"
+                          tone="primary"
+                          size="compact"
+                          disabled={openingInBrowser}
+                          onPress={() =>
+                            void handleOpenInBrowser(loaded.artifact.id, loaded.version.version)
+                          }
+                        />
+                      </View>
+                    ) : null}
+                    {boardSummary ? (
+                      <View className="gap-1.5 rounded-xl border border-border-subtle bg-card p-3">
+                        <Text textRole="label" className="font-t3-semibold text-foreground">
+                          <T>Live Board State</T>
+                        </Text>
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>
+                            <Var>{boardSummary.total}</Var> total ·{" "}
+                            <Var>{boardSummary.completed}</Var> completed ·{" "}
+                            <Var>{boardSummary.claimed}</Var> active ·{" "}
+                            <Var>{boardSummary.ready}</Var> ready ·{" "}
+                            <Var>{boardSummary.blocked}</Var> blocked
+                          </T>
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                ) : hasRenderableImage ? (
+                  <Image
+                    source={{ uri: loaded.content }}
+                    accessibilityLabel={loaded.artifact.title}
+                    resizeMode="contain"
+                    className="h-[480px] w-full rounded-xl"
+                  />
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator>
+                    <Text textRole="caption" selectable className="font-mono text-foreground">
+                      {isJson ? formatJsonContent(loaded.content) : loaded.content}
+                    </Text>
+                  </ScrollView>
+                )}
+              </ScrollView>
+            ) : null}
+          </View>
+        </Modal>
       </View>
     );
   }

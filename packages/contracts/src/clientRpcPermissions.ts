@@ -133,6 +133,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubArtifactPublish]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactPin]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactArchive]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactBrowserPreviewUrl]: AuthOrchestrationReadScope,
   [WS_METHODS.projectHubArtifactCreateComment]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactReplyComment]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactResolveComment]: AuthOrchestrationOperateScope,

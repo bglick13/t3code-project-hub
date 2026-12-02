@@ -301,6 +301,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubHabitPruneStale]: "projectHub",
   [WS_METHODS.projectHubArtifactList]: "projectHub",
   [WS_METHODS.projectHubArtifactRead]: "projectHub",
+  [WS_METHODS.projectHubArtifactBrowserPreviewUrl]: "projectHub",
   [WS_METHODS.projectHubArtifactPublish]: "projectHub",
   [WS_METHODS.projectHubArtifactPin]: "projectHub",
   [WS_METHODS.projectHubArtifactArchive]: "projectHub",

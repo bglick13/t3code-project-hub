@@ -29,6 +29,7 @@ import {
 
 import { useHtmlRenderTheme } from "../../hooks/useHtmlRenderTheme";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { cn } from "../../lib/utils";
 import { useThreadShellsForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -290,12 +291,14 @@ export function ArtifactStudioFrame({
   projectId,
   snapshot,
   loaded,
+  expanded = false,
   onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
   readonly loaded: ProjectArtifactContent;
+  readonly expanded?: boolean | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const gt = useGT();
@@ -919,81 +922,94 @@ export function ArtifactStudioFrame({
   const jsonErrorCount = payload.sources.bound.filter(
     (entry) => entry.parseError !== null || entry.truncated,
   ).length;
+  const showStudioBar =
+    !expanded ||
+    liveDataEnabled ||
+    declaredSlugs.length > 0 ||
+    missingSlugs.length > 0 ||
+    jsonErrorCount > 0;
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-card/70 px-3 py-1.5 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="info" size="sm">
-            <LayoutDashboardIcon className="size-3" />
-            <T>Artifact Studio</T>
-          </Badge>
+    <div className={cn("flex min-h-0 flex-1 flex-col", expanded ? "gap-0" : "gap-2")}>
+      {showStudioBar ? (
+        <div
+          className={cn(
+            "flex shrink-0 flex-wrap items-center justify-between gap-2 border-border bg-card/70 px-3 text-xs",
+            expanded ? "border-b py-1" : "rounded-md border py-1.5",
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="info" size="sm">
+              <LayoutDashboardIcon className="size-3" />
+              <T>Artifact Studio</T>
+            </Badge>
+            {liveDataEnabled ? (
+              <>
+                <Badge variant="outline" size="sm">
+                  {`r${snapshot.revision}`}
+                </Badge>
+                <span className="inline-flex items-center gap-1 text-muted-foreground">
+                  <DatabaseIcon className="size-3" />
+                  {selectedJsonArtifacts.length > 0 ? (
+                    gt`${plural(
+                      { count: selectedJsonArtifacts.length },
+                      {
+                        one: part`${{ count: selectedJsonArtifacts.length }} JSON source`,
+                        other: part`${{ count: selectedJsonArtifacts.length }} JSON sources`,
+                      },
+                    )} · ${{ tasks: snapshot.tasks.length }} tasks`
+                  ) : (
+                    <T>
+                      Live Board (<Var>{snapshot.tasks.length}</Var> tasks)
+                    </T>
+                  )}
+                </span>
+                {missingSlugs.length > 0 ? (
+                  <Badge variant="warning" size="sm">
+                    <AlertTriangleIcon className="size-3" />
+                    {gt`Missing: ${{ slugs: missingSlugs.join(", ") }}`}
+                  </Badge>
+                ) : null}
+                {jsonErrorCount > 0 ? (
+                  <Badge variant="warning" size="sm">
+                    <AlertTriangleIcon className="size-3" />
+                    {gt`${plural(
+                      { count: jsonErrorCount },
+                      {
+                        one: part`${{ count: jsonErrorCount }} dataset warning`,
+                        other: part`${{ count: jsonErrorCount }} dataset warnings`,
+                      },
+                    )}`}
+                  </Badge>
+                ) : null}
+              </>
+            ) : declaredSlugs.length > 0 ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={<span className="inline-flex items-center gap-1 text-muted-foreground" />}
+                >
+                  <DatabaseIcon className="size-3" />
+                  <T>Live data is off</T>
+                </TooltipTrigger>
+                <TooltipPopup>{gt`Turn on Live data in artifacts in Settings > Labs.`}</TooltipPopup>
+              </Tooltip>
+            ) : null}
+          </div>
+
           {liveDataEnabled ? (
-            <>
-              <Badge variant="outline" size="sm">
-                {`r${snapshot.revision}`}
-              </Badge>
-              <span className="inline-flex items-center gap-1 text-muted-foreground">
-                <DatabaseIcon className="size-3" />
-                {selectedJsonArtifacts.length > 0 ? (
-                  gt`${plural(
-                    { count: selectedJsonArtifacts.length },
-                    {
-                      one: part`${{ count: selectedJsonArtifacts.length }} JSON source`,
-                      other: part`${{ count: selectedJsonArtifacts.length }} JSON sources`,
-                    },
-                  )} · ${{ tasks: snapshot.tasks.length }} tasks`
-                ) : (
-                  <T>
-                    Live Board (<Var>{snapshot.tasks.length}</Var> tasks)
-                  </T>
-                )}
-              </span>
-              {missingSlugs.length > 0 ? (
-                <Badge variant="warning" size="sm">
-                  <AlertTriangleIcon className="size-3" />
-                  {gt`Missing: ${{ slugs: missingSlugs.join(", ") }}`}
-                </Badge>
-              ) : null}
-              {jsonErrorCount > 0 ? (
-                <Badge variant="warning" size="sm">
-                  <AlertTriangleIcon className="size-3" />
-                  {gt`${plural(
-                    { count: jsonErrorCount },
-                    {
-                      one: part`${{ count: jsonErrorCount }} dataset warning`,
-                      other: part`${{ count: jsonErrorCount }} dataset warnings`,
-                    },
-                  )}`}
-                </Badge>
-              ) : null}
-            </>
-          ) : declaredSlugs.length > 0 ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={<span className="inline-flex items-center gap-1 text-muted-foreground" />}
-              >
-                <DatabaseIcon className="size-3" />
-                <T>Live data is off</T>
-              </TooltipTrigger>
-              <TooltipPopup>{gt`Turn on Live data in artifacts in Settings > Labs.`}</TooltipPopup>
-            </Tooltip>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={refreshingJson}
+              onClick={handleManualRefresh}
+              aria-label={gt`Refresh dashboard data`}
+            >
+              <RefreshCwIcon />
+              {refreshingJson ? <T>Refreshing...</T> : <T>Refresh Data</T>}
+            </Button>
           ) : null}
         </div>
-
-        {liveDataEnabled ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={refreshingJson}
-            onClick={handleManualRefresh}
-            aria-label={gt`Refresh dashboard data`}
-          >
-            <RefreshCwIcon />
-            {refreshingJson ? <T>Refreshing...</T> : <T>Refresh Data</T>}
-          </Button>
-        ) : null}
-      </div>
+      ) : null}
 
       <iframe
         key={compiledDoc.bridgeToken}
@@ -1003,7 +1019,12 @@ export function ArtifactStudioFrame({
         src={ARTIFACT_FRAME_PATH}
         title={loaded.artifact.title}
         onLoad={handleIframeLoad}
-        className="h-[560px] w-full rounded-md border border-border bg-background"
+        className={cn(
+          "w-full bg-background",
+          expanded
+            ? "h-full min-h-0 flex-1 rounded-none border-0"
+            : "min-h-[520px] flex-1 rounded-md border border-border",
+        )}
       />
 
       <AlertDialog

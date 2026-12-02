@@ -236,6 +236,10 @@ const mockListArtifacts = vi.fn();
 const mockReadArtifact = vi.fn();
 const mockArtifactHistory = vi.fn();
 const mockArchiveArtifact = vi.fn();
+const mockBrowserPreviewUrl = vi.fn();
+const mockOpenExternal = vi.fn(async (_url: string) => undefined);
+let mockEnvironmentHttpBaseUrl: string | null = "https://devbox.tailnet.ts.net:3773";
+let mockUseLocalApi = true;
 let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
 let mockListArtifactsError: Error | null = null;
 let mockPrimaryArtifactContentOverride: ProjectArtifactContent | null = null;
@@ -430,6 +434,16 @@ vi.mock(import("../../state/use-atom-command"), () => ({
         });
         return { _tag: "Success", value: updated };
       }
+      if (label.endsWith("artifact-browser-preview-url")) {
+        mockBrowserPreviewUrl(input);
+        return {
+          _tag: "Success",
+          value: {
+            path: `/api/project-hub/artifacts/preview/signed-${String(input.artifactId)}-v${String(input.version ?? 1)}.sig`,
+            expiresAt: "2026-11-28T23:30:00.000Z",
+          },
+        };
+      }
       if (label.endsWith("artifact-archive")) {
         mockArchiveArtifact(input);
         const artifactId = String(input.artifactId);
@@ -469,6 +483,10 @@ vi.mock(import("../../state/server"), async (original) => {
         ...actual.serverEnvironment.projectHubArtifactArchive,
         permissionAtom: (() => allow) as never,
       },
+      projectHubArtifactBrowserPreviewUrl: {
+        ...actual.serverEnvironment.projectHubArtifactBrowserPreviewUrl,
+        permissionAtom: (() => allow) as never,
+      },
       projectHubArtifactCreateComment: {
         ...actual.serverEnvironment.projectHubArtifactCreateComment,
         permissionAtom: (() => allow) as never,
@@ -482,6 +500,21 @@ vi.mock(import("../../state/server"), async (original) => {
         permissionAtom: (() => allow) as never,
       },
     },
+  };
+});
+
+vi.mock(import("../../localApi"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    readLocalApi: () =>
+      mockUseLocalApi
+        ? ({
+            shell: {
+              openExternal: mockOpenExternal,
+            },
+          } as never)
+        : undefined,
   };
 });
 
@@ -526,6 +559,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
   usePrimaryEnvironmentId: (() => ENV_ID) as never,
   useEnvironmentIdentities: () => [{ environmentId: ENV_ID, label: "Local" }],
   useConnectedEnvironmentIds: () => [ENV_ID] as never,
+  useEnvironmentHttpBaseUrl: () => mockEnvironmentHttpBaseUrl,
 }));
 
 vi.mock(import("../ThreadChipHoverCard"), () => ({
@@ -1262,6 +1296,118 @@ it("refreshes open artifact detail when archived externally and handles Archived
     mockArchivedArtifacts = [];
     mockListArtifactsError = null;
     mockPrimaryArtifactContentOverride = null;
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("expands HTML artifacts to full height, steps prev/next, exits via Esc/Collapse, and opens in browser", async () => {
+  await page.viewport(1440, 900);
+  mockBrowserPreviewUrl.mockReset();
+  mockOpenExternal.mockReset();
+  mockOpenExternal.mockResolvedValue(undefined);
+  mockEnvironmentHttpBaseUrl = "https://devbox.tailnet.ts.net:3773";
+  mockUseLocalApi = true;
+
+  const htmlArtifactId = "art-html-dashboard";
+  const htmlContent: ProjectArtifactContent = {
+    artifact: {
+      ...makeArtifactContent(1).artifact,
+      id: htmlArtifactId,
+      slug: "interactive-dashboard",
+      title: "Interactive Dashboard",
+      kind: "html",
+      mimeType: "text/html",
+      summary: "Interactive report",
+      pinned: true,
+      currentVersion: 1,
+    },
+    version: {
+      ...makeArtifactContent(1).version,
+      id: "ver-html-1",
+      artifactId: htmlArtifactId,
+      version: 1,
+      sha256: "sha-html-1",
+    },
+    content: "<!doctype html><html><body><h1>Interactive Chart</h1></body></html>",
+  };
+  mockPrimaryArtifactContentOverride = htmlContent;
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(),
+    artifacts: [htmlContent.artifact, makeRunbookContent().artifact],
+  };
+
+  using windowOpenSpy = vi.spyOn(window, "open").mockReturnValue(null);
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={snapshot}
+          requestedArtifactId={htmlArtifactId}
+        />
+      </div>,
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Open in browser" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await vi.waitFor(() => {
+      expect(mockBrowserPreviewUrl).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        artifactId: htmlArtifactId,
+        version: 1,
+      });
+      expect(mockOpenExternal).toHaveBeenCalledWith(
+        `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
+      );
+    });
+
+    // Without Electron localApi, falls back cleanly to window.open with noopener,noreferrer.
+    mockUseLocalApi = false;
+    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await vi.waitFor(() => {
+      expect(windowOpenSpy).toHaveBeenCalledWith(
+        `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+    });
+
+    // Expand hides filter toolbar + list sidebar and removes the hardcoded 560px iframe cap.
+    await userEvent.click(screen.getByRole("button", { name: "Expand artifact" }));
+    await expect.element(screen.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
+    expect(screen.container.querySelector('[data-artifact-expanded="true"]')).not.toBeNull();
+    expect(screen.container.querySelector('input[aria-label="Filter artifacts"]')).toBeNull();
+    expect(screen.container.querySelector('aside[aria-label="Artifacts"]')).toBeNull();
+    const iframe = screen.container.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.className).not.toContain("h-[560px]");
+    expect(iframe?.className).toContain("h-full");
+
+    // Step through listed artifacts without leaving expanded view.
+    await expect.element(screen.getByText("1 of 2")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Next artifact" }));
+    await expect.element(screen.getByText("2 of 2")).toBeVisible();
+    await expect
+      .element(screen.getByRole("heading", { level: 2, name: "Deploy Runbook" }))
+      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Previous artifact" }));
+    await expect.element(screen.getByText("1 of 2")).toBeVisible();
+
+    // Pressing Escape exits expanded view and restores the outer toolbar & list.
+    await userEvent.keyboard("{Escape}");
+    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toBeVisible();
+    expect(screen.container.querySelector('[data-artifact-expanded="false"]')).not.toBeNull();
+    expect(screen.container.querySelector('aside[aria-label="Artifacts"]')).not.toBeNull();
+
+    // Re-expanding and clicking Collapse also exits cleanly.
+    await userEvent.click(screen.getByRole("button", { name: "Expand artifact" }));
+    await userEvent.click(screen.getByRole("button", { name: "Exit expanded view" }));
+    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toBeVisible();
+  } finally {
+    mockPrimaryArtifactContentOverride = null;
+    mockUseLocalApi = true;
     for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
   }
 });

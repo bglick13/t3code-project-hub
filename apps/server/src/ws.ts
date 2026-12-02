@@ -152,6 +152,7 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
+import { createArtifactBrowserPreviewUrl } from "./projectHub/ProjectArtifactBrowserPreview.ts";
 import { type ProjectHubDomainError } from "./projectHub/ProjectHubErrors.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
@@ -2783,6 +2784,8 @@ export const layerWsRpc = (
               input.maxBytes === undefined ? undefined : { maxBytes: input.maxBytes },
             )
             .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactBrowserPreviewUrl]: (input) =>
+          createArtifactBrowserPreviewUrl(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactPublish]: (input) =>
           projectHub.publishArtifact(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactPin]: (input) =>
