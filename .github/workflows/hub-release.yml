@@ -919,9 +919,55 @@ jobs:
           fi
           eval "$(node scripts/projectHub/brand-overlay.ts env)"
           key_dir="$(mktemp -d "$RUNNER_TEMP/asc.XXXXXXXX")"
-          trap 'rm -rf "$key_dir"' EXIT
           key_path="$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
           (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
+          # xcodebuild archive -allowProvisioningUpdates creates an ephemeral
+          # "Created via API" Development cert on every fresh runner, eventually hitting
+          # Apple's account cert cap. Clean up API-created dev certs before & after archive
+          # while never touching human/Mac certificates.
+          cleanup_api_dev_certs() {
+            node - "$key_path" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER" <<'JS'
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const [keyPath, keyId, issuer] = process.argv.slice(2);
+          if (!fs.existsSync(keyPath)) process.exit(0);
+          const b64 = (value) => Buffer.from(value).toString("base64url");
+          const now = Math.floor(Date.now() / 1000);
+          const unsigned = `${b64(JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }))}.${b64(JSON.stringify({ iss: issuer, iat: now, exp: now + 600, aud: "appstoreconnect-v1" }))}`;
+          const signature = crypto.sign("sha256", Buffer.from(unsigned), { key: fs.readFileSync(keyPath), dsaEncoding: "ieee-p1363" });
+          const headers = { Authorization: `Bearer ${unsigned}.${signature.toString("base64url")}` };
+          (async () => {
+            const url = "https://api.appstoreconnect.apple.com/v1/certificates?filter[certificateType]=DEVELOPMENT,IOS_DEVELOPMENT&limit=200";
+            const res = await fetch(url, { headers });
+            if (!res.ok) throw new Error(`ASC list certificates HTTP ${res.status}`);
+            const certs = (await res.json()).data ?? [];
+            console.log(`ASC dev certificates found: ${certs.length}`);
+            let revoked = 0;
+            for (const cert of certs) {
+              const name = String(cert.attributes?.name ?? "");
+              const displayName = String(cert.attributes?.displayName ?? "");
+              const certType = String(cert.attributes?.certificateType ?? "");
+              const isApiCreated = /created via api/i.test(name) || /created via api/i.test(displayName);
+              console.log(`  - ${cert.id} [${certType}] name="${name}" displayName="${displayName}" apiCreated=${isApiCreated}`);
+              if (!isApiCreated) continue;
+              const del = await fetch(`https://api.appstoreconnect.apple.com/v1/certificates/${encodeURIComponent(cert.id)}`, {
+                method: "DELETE",
+                headers,
+              });
+              if (del.ok || del.status === 404) {
+                revoked += 1;
+              } else {
+                console.warn(`  ! Failed to revoke ${cert.id}: HTTP ${del.status}`);
+              }
+            }
+            console.log(`ASC API-created dev certificates revoked: ${revoked}`);
+          })().catch((error) => {
+            console.warn(`ASC dev cert cleanup warning: ${error.message}`);
+          });
+          JS
+          }
+          trap 'cleanup_api_dev_certs || true; rm -rf "$key_dir"' EXIT
+          cleanup_api_dev_certs || true
           marketing_version="$T3CODE_MOBILE_VERSION"
           build_number="$BUILD_NUMBER"
           echo "- iOS $marketing_version ($build_number)" >> "$GITHUB_STEP_SUMMARY"

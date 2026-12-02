@@ -248,20 +248,27 @@ export const layer = Api.make(
 
     const alchemyRuntimeContext: Alchemy.BaseRuntimeContext = yield* Cloudflare.Worker;
 
+    const accountEmailEnabled = yield* Config.Boolean("RELAY_ACCOUNT_EMAIL_ENABLED").pipe(
+      Config.withDefault(true),
+    );
     // Every stage sends from the production subdomain; only production owns it.
     const accountEmailSender = AccountEmails.accountEmailSender(relayApiZoneName);
-    if (stage === MANAGED_ENDPOINT_ZONE_OWNER_STAGE) {
-      yield* Cloudflare.Email.SendingSubdomain("AccountEmailDomain", {
-        zoneId: relayApiZone.zoneId,
-        name: accountEmailSender.domain,
-        previewEnabled: false,
-      });
-    }
-    const accountEmail = yield* Cloudflare.Email.Send(
-      yield* Cloudflare.Email.SendEmail("ACCOUNT_EMAIL", {
-        allowedSenderAddresses: [accountEmailSender.address],
-      }),
-    );
+    const accountEmail = accountEmailEnabled
+      ? yield* Effect.gen(function* () {
+          if (stage === MANAGED_ENDPOINT_ZONE_OWNER_STAGE) {
+            yield* Cloudflare.Email.SendingSubdomain("AccountEmailDomain", {
+              zoneId: relayApiZone.zoneId,
+              name: accountEmailSender.domain,
+              previewEnabled: false,
+            });
+          }
+          return yield* Cloudflare.Email.Send(
+            yield* Cloudflare.Email.SendEmail("ACCOUNT_EMAIL", {
+              allowedSenderAddresses: [accountEmailSender.address],
+            }),
+          );
+        })
+      : null;
 
     const loadSettings = Effect.gen(function* () {
       return RelayConfiguration.RelayConfiguration.of({
@@ -332,13 +339,19 @@ export const layer = Api.make(
           HeldHooks.layer,
           AccountDeletion.layer.pipe(
             Layer.provide(
-              AccountEmails.layer({
-                from: accountEmailSender.address,
-                send: (message) =>
-                  accountEmail
-                    .send(message)
-                    .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
-              }),
+              accountEmail !== null
+                ? AccountEmails.layer({
+                    from: accountEmailSender.address,
+                    send: (message) =>
+                      accountEmail
+                        .send(message)
+                        .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
+                  })
+                : Layer.succeed(AccountEmails.AccountEmails, {
+                    sendDeletionNotice: Effect.fn("relay.account_emails.send_deletion_notice_noop")(
+                      function* () {},
+                    ),
+                  }),
             ),
           ),
         ),

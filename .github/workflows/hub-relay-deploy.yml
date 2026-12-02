@@ -72,6 +72,9 @@ jobs:
       # relay rows need a deliberate data migration before that cutover.
       RELAY_DB_CLUSTER_SIZE: PS_5
       RELAY_DB_REPLICAS: "0"
+      # Upstream's Cloudflare Email Sending provisions a sending subdomain and sends
+      # T3-branded deletion notices; keep disabled on our relay until rebranded & scoped.
+      RELAY_ACCOUNT_EMAIL_ENABLED: "false"
       ALCHEMY_TELEMETRY_DISABLED: "1"
     steps:
       - name: Verify deployment target
