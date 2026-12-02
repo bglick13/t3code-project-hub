@@ -314,6 +314,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [
       msg("Pin"),
       msg("Pinned projects come first in project pickers."),
+      msg("Project Hub"),
       msg("name icon emoji image checkout remove delete"),
     ],
   },

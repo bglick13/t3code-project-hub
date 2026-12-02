@@ -129,7 +129,14 @@ const otherFullClient = clientScope("full-access", "full-access-other");
 const launched: Array<ProjectId> = [];
 const launchedCoordinator = ThreadId.make("thread:access-launched-coordinator");
 
-const makeEnv = (rootDir: string, options?: { readonly handlersFs?: FileSystem.FileSystem }) => {
+const makeEnv = (
+  rootDir: string,
+  options?: {
+    readonly handlersFs?: FileSystem.FileSystem;
+    readonly extraShells?: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly forwardingLayer?: Layer.Layer<PeerForwarding.PeerForwarding>;
+  },
+) => {
   const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
     getById: (id) =>
       Effect.succeed(
@@ -160,12 +167,18 @@ const makeEnv = (rootDir: string, options?: { readonly handlersFs?: FileSystem.F
       } as never);
     },
   });
-  const handlersLayer =
+  const shellLookup =
+    options?.extraShells === undefined ? shells : new Map([...shells, ...options.extraShells]);
+  const baseHandlersLayer =
     options?.handlersFs === undefined
       ? McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer)
       : McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
           Layer.provide(Layer.succeed(FileSystem.FileSystem, options.handlersFs)),
         );
+  const handlersLayer =
+    options?.forwardingLayer === undefined
+      ? baseHandlersLayer
+      : baseHandlersLayer.pipe(Layer.provide(options.forwardingLayer));
   return handlersLayer.pipe(
     Layer.provideMerge(
       ProjectHubLayer.layerTest(rootDir).pipe(
@@ -176,7 +189,7 @@ const makeEnv = (rootDir: string, options?: { readonly handlersFs?: FileSystem.F
       Layer.mergeAll(
         projectServiceMock,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+          getThreadShell: (id) => Effect.succeed(shellLookup.get(id) ?? null),
         }),
         ServerConfig.layerTest(rootDir, { prefix: "t3-hub-access-config-" }),
         NodeCrypto.layer,
@@ -1648,6 +1661,205 @@ it.effect(
           expect(coordDisabled.config.enabled).toBe(false);
           expect(coordDisabled.config.handoffTombstone).toBeNull();
           expect((yield* hub.getConfig(projA))?.enabled).toBe(false);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "a full-access/default thread on a non-Hub project may self-bootstrap only its own local project and fails closed on every other action or target",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-access-self-bootstrap-",
+        });
+        const noHubFull = ThreadId.make("thread:access-no-hub-full");
+        const noHubAuto = ThreadId.make("thread:access-no-hub-auto");
+        const noHubPlan = ThreadId.make("thread:access-no-hub-plan");
+        const remoteEnv = EnvironmentId.make("env-remote-peer");
+        let forwardedCalls = 0;
+
+        const localShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          ...shells,
+          [
+            noHubFull,
+            {
+              ...shell(noHubFull, { runtimeMode: "full-access", interactionMode: "default" }),
+              projectId: projNoHub,
+            },
+          ],
+          [
+            noHubAuto,
+            {
+              ...shell(noHubAuto, { runtimeMode: "auto", interactionMode: "default" }),
+              projectId: projNoHub,
+            },
+          ],
+          [
+            noHubPlan,
+            {
+              ...shell(noHubPlan, { runtimeMode: "full-access", interactionMode: "plan" }),
+              projectId: projNoHub,
+            },
+          ],
+        ]);
+
+        const forwardingMock = Layer.mock(PeerForwarding.PeerForwarding)({
+          call: () => {
+            forwardedCalls += 1;
+            return Effect.succeed({ hubs: [] } as never);
+          },
+          links: () => Effect.succeed({ links: [] } as never),
+        });
+        const env = makeEnv(rootDir, {
+          extraShells: localShells,
+          forwardingLayer: forwardingMock,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+          // Enable projA so workerA is a non-Coordinator worker on an enabled Hub.
+          yield* hub.enable({ projectId: projA, createCoordinatorThread: false, goal: "Alpha" });
+          yield* config.updateExisting({ projectId: projA, coordinatorThreadId: coordA });
+
+          const selfScope = (threadId: ThreadId) =>
+            threadScope(threadId, {
+              projectHubEnabled: false,
+              projectHubBootstrapOnly: threadId === noHubFull,
+            });
+
+          // Non-full-access and plan-mode threads on a non-Hub project cannot bootstrap.
+          denied(
+            yield* call(selfScope(noHubAuto), "project_hub", {
+              action: "bootstrap_project",
+              goal: "Denied auto",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+          denied(
+            yield* call(selfScope(noHubPlan), "project_hub", {
+              action: "bootstrap_project",
+              goal: "Denied plan",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+          // Managed runtimeModeCeiling below full-access also denies self-bootstrap.
+          denied(
+            yield* call(
+              threadScope(noHubFull, {
+                projectHubEnabled: false,
+                projectHubBootstrapOnly: false,
+                runtimeModeCeiling: "auto",
+              }),
+              "project_hub",
+              {
+                action: "bootstrap_project",
+                goal: "Denied by ceiling",
+                createCoordinatorThread: false,
+              },
+            ),
+            "capability_denied",
+          );
+
+          // A regular worker on an already-enabled Hub still cannot bootstrap another project.
+          denied(
+            yield* call(threadScope(workerA), "project_hub", {
+              action: "bootstrap_project",
+              projectId: projNoHub,
+              goal: "Worker cannot bootstrap",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+
+          // Non-bootstrap actions fail closed on non-Hub project even for full-access thread.
+          for (const actionInput of [
+            { action: "list_hubs" as const },
+            { action: "status" as const },
+            { action: "list_timers" as const },
+            { action: "list_outbox" as const },
+            { action: "list_dreams" as const },
+            { action: "update_config" as const, nightlyDreamTime: "04:00" },
+            { action: "notify_user" as const, title: "Hi", body: "Nope" },
+            { action: "message_project" as const, targetProjectId: projA, body: "Nope" },
+          ]) {
+            denied(
+              yield* call(selfScope(noHubFull), "project_hub", actionInput),
+              "capability_denied",
+            );
+          }
+
+          // Cross-project and remote-environment targets fail closed (with zero forwarding).
+          denied(
+            yield* call(selfScope(noHubFull), "project_hub", {
+              action: "bootstrap_project",
+              projectId: projB,
+              goal: "Other project via projectId",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+          denied(
+            yield* call(selfScope(noHubFull), "project_hub", {
+              action: "bootstrap_project",
+              projectId: projNoHub,
+              targetProjectId: projB,
+              goal: "Other project via mismatched targetProjectId",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+          denied(
+            yield* call(selfScope(noHubFull), "project_hub", {
+              action: "bootstrap_project",
+              targetEnvironmentId: remoteEnv,
+              goal: "Remote env via targetEnvironmentId",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+          denied(
+            yield* call(selfScope(noHubFull), "project_hub", {
+              environmentId: remoteEnv,
+              action: "list_hubs",
+            }),
+            "capability_denied",
+          );
+          denied(
+            yield* call(selfScope(noHubFull), "project_hub", {
+              environmentId: remoteEnv,
+              action: "bootstrap_project",
+              projectId: projNoHub,
+              goal: "Remote env via environmentId",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+          expect(forwardedCalls).toBe(0);
+
+          // Self-bootstrap with explicit matching projectId + allowCrossProjectMessages: false + handoffPrompt succeeds.
+          const booted = ok<{
+            readonly bootstrap: {
+              readonly config: { readonly projectId: ProjectId; readonly enabled: boolean };
+            };
+          }>(
+            yield* call(selfScope(noHubFull), "project_hub", {
+              action: "bootstrap_project",
+              projectId: projNoHub,
+              goal: "Own Hub goal",
+              allowCrossProjectMessages: false,
+              handoffPrompt: "Start working on own Hub",
+              createCoordinatorThread: false,
+            }),
+          );
+          expect(booted.bootstrap.config.projectId).toBe(projNoHub);
+          expect(booted.bootstrap.config.enabled).toBe(true);
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

@@ -535,15 +535,30 @@
               <h2>Start a Project Hub</h2>
             </div>
             <p>
-              Open any project in B3 Project Hub, switch to the <strong>Project Hub</strong> tab,
-              optionally add a project goal, and click <strong>Enable Project Hub</strong>.
+              Open any thread in your project and click <strong>Enable Project Hub</strong> in the
+              right-hand project panel (next to <strong>Open in</strong> and
+              <strong>Add project script</strong>). You can also reach it from
+              <strong>Project Settings</strong>, the Command Palette (<code>Cmd+K</code> →
+              <strong>Enable Project Hub</strong>), or the sidebar folder menu's orbit icon.
+              Optionally add a project goal, then click <strong>Enable Project Hub</strong>.
             </p>
             <p>
-              Already have project notes or a Claude Project? Ask Claude.ai (or any connected coding
-              agent) to bootstrap a Project Hub over MCP using <code>bootstrap_project</code>—it can
-              create your goal, operating instructions, durable memory, initial artifacts, and board
-              tasks in one turn.
+              Already have project notes or a Claude Project? You can bootstrap a Hub in one turn
+              with <code>project_hub</code> <code>bootstrap_project</code>—it creates your goal,
+              operating instructions, durable memory, initial artifacts, and board tasks together:
             </p>
+            <ul class="bullets">
+              <li>
+                <strong>From an in-app thread:</strong> Open a <strong>Full access</strong> thread
+                in that project and ask the agent to bootstrap its Project Hub (full-access threads
+                can bootstrap their own project's Hub directly).
+              </li>
+              <li>
+                <strong>From Claude.ai or another MCP client:</strong> Connect your machine with
+                <strong>Full access</strong> (Step 4) and ask Claude.ai to bootstrap the project's
+                Hub over MCP.
+              </li>
+            </ul>
             <div class="hub-grid">
               <div class="hub-card">
                 <h3>Coordinator</h3>

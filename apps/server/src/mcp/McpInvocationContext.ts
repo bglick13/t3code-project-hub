@@ -208,6 +208,8 @@ export interface McpInvocationScope {
   readonly projectHubEnabled?: boolean;
   /** True when Project Hub tools are exposed only for remote peer forwarding (local Hub disabled). */
   readonly projectHubRemoteOnly?: boolean;
+  /** True when a local full-access/default thread on a non-Hub project may only self-bootstrap its own Hub. */
+  readonly projectHubBootstrapOnly?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
   /** When set, this session may only list and invoke these exact T3 MCP tool names. */
@@ -322,6 +324,16 @@ export const hiddenUnlessProjectHub = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope !== undefined && scope.projectHubEnabled === true;
+};
+
+/** `McpSchema.EnabledWhen` for `project_hub`: also shown to local full-access/default threads on non-Hub projects for self-bootstrap. */
+export const hiddenUnlessProjectHubOrBootstrap = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope !== undefined &&
+    (scope.projectHubEnabled === true || scope.projectHubBootstrapOnly === true)
+  );
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

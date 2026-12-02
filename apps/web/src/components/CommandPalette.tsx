@@ -80,6 +80,7 @@ import {
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
+  OrbitIcon,
   PinIcon,
   PinOffIcon,
   PlugIcon,
@@ -304,7 +305,11 @@ import {
   isPickableProjectMember,
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
+import {
+  buildSidebarProjectPickerEntries,
+  resolveSidebarProjectHubTarget,
+} from "../sidebarProjectGrouping";
+import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "./projectHub/projectHubUtils";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
@@ -542,8 +547,16 @@ function OpenCommandPaletteDialog(props: {
         : null;
   const openPanelPullRequestUrl = useOpenPanelPullRequestUrl(referenceThreadRef);
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
-  const activeThreadServerConfig = useServerConfigs().get(
+  const serverConfigs = useServerConfigs();
+  const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
+  );
+  const projectHubEnvironmentIds = environments
+    .filter((environment) => environment.serverConfig?.environment.capabilities.projectHub === true)
+    .map((environment) => environment.environmentId)
+    .toSorted();
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
   );
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
@@ -1952,6 +1965,118 @@ function OpenCommandPaletteDialog(props: {
     });
   }
   const contextualProjectGroup = currentProjectGroup ?? projectGroups[0] ?? null;
+  const hasProjectHubCapability = (environmentId: EnvironmentId) =>
+    serverConfigs.get(environmentId)?.environment.capabilities.projectHub === true;
+  const hasEnabledProjectHub = (projectRef: ScopedProjectRef) =>
+    projectHubSummaries.get(projectHubSummaryKey(projectRef.environmentId, projectRef.projectId))
+      ?.enabled === true;
+  const contextualProjectHubTarget =
+    contextualProjectGroup !== null && !contextualProjectGroup.isScratch
+      ? (resolveSidebarProjectHubTarget({
+          group: contextualProjectGroup,
+          preferredProjectRef: contextualProjectRef,
+          hasProjectHubCapability,
+          hasEnabledProjectHub,
+        }) ??
+        (contextualProjectRef !== null &&
+        hasProjectHubCapability(contextualProjectRef.environmentId)
+          ? contextualProjectRef
+          : null))
+      : null;
+  if (contextualProjectHubTarget && contextualProjectGroup) {
+    const hubEnabled = hasEnabledProjectHub(contextualProjectHubTarget);
+    actionItems.push({
+      kind: "action",
+      value: "action:project-hub",
+      searchTerms: [
+        "project hub",
+        "hub",
+        "coordinator",
+        "board",
+        "memory",
+        "artifacts",
+        hubEnabled ? "open" : "enable",
+        "setup",
+        contextualProjectGroup.displayName,
+      ],
+      title: hubEnabled ? gt`Open Project Hub` : gt`Enable Project Hub`,
+      description: contextualProjectGroup.displayName,
+      icon: <OrbitIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({
+          to: "/project-hub/$environmentId/$projectId",
+          params: {
+            environmentId: contextualProjectHubTarget.environmentId,
+            projectId: contextualProjectHubTarget.projectId,
+          },
+        });
+      },
+    });
+  }
+  const enabledHubItems: CommandPaletteActionItem[] = [];
+  for (const group of projectGroups) {
+    if (group.isScratch) continue;
+    for (const member of group.memberProjects) {
+      if (!hasProjectHubCapability(member.environmentId)) continue;
+      if (!hasEnabledProjectHub(scopeProjectRef(member.environmentId, member.id))) continue;
+      const envLabel = environmentLabelById.get(member.environmentId);
+      enabledHubItems.push({
+        kind: "action",
+        value: `action:project-hub:${member.environmentId}:${member.id}`,
+        searchTerms: [
+          "project hub",
+          "hub",
+          group.displayName,
+          member.title,
+          member.workspaceRoot,
+          ...(envLabel ? [envLabel] : []),
+        ],
+        title: group.displayName,
+        description: environments.length > 1 && envLabel ? envLabel : member.workspaceRoot,
+        icon: <ProjectFavicon project={member} className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/project-hub/$environmentId/$projectId",
+            params: {
+              environmentId: member.environmentId,
+              projectId: member.id,
+            },
+          });
+        },
+      });
+    }
+  }
+  const hasOtherEnabledHub =
+    enabledHubItems.length > 1 ||
+    (enabledHubItems.length === 1 &&
+      (contextualProjectHubTarget === null ||
+        enabledHubItems[0]!.value !==
+          `action:project-hub:${contextualProjectHubTarget.environmentId}:${contextualProjectHubTarget.projectId}`));
+  if (hasOtherEnabledHub) {
+    actionItems.push({
+      kind: "submenu",
+      value: "submenu:project-hubs",
+      searchTerms: [
+        "project hub",
+        "project hubs",
+        "hub",
+        "switch",
+        "open",
+        "coordinator",
+        ...enabledHubItems.map((item) => (typeof item.title === "string" ? item.title : "")),
+      ],
+      title: gt`Switch Project Hub`,
+      icon: <OrbitIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <OrbitIcon className={ADDON_ICON_CLASS} />,
+      groups: [
+        {
+          value: "project-hubs",
+          label: gt`Project Hubs`,
+          items: enabledHubItems,
+        },
+      ],
+    });
+  }
   if (contextualProjectGroup) {
     actionItems.push({
       kind: "action",

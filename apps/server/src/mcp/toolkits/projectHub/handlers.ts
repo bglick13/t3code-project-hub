@@ -115,7 +115,7 @@ const assertPeerWriteCeiling = (caller: Caller) =>
     : Effect.void;
 
 const ENABLE_HUB_HINT =
-  "A person can turn it on from the project's Project Hub page, or a Coordinator or full-access MCP client can create it with `project_hub bootstrap_project`.";
+  "A person can turn it on from the right-hand project panel, Project Settings, or Command Palette, or a full-access thread (for its own project), Coordinator, or full-access MCP client can create it with `project_hub bootstrap_project`.";
 
 /** Why a project has no Hub to reach, and how to get one. */
 const hubNotEnabled = Effect.fn("ProjectHubMcp.hubNotEnabled")(function* (
@@ -413,17 +413,43 @@ const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProje
         caller.scope.client?.linked === true || caller.caller.linkOrigin !== undefined;
       const ownProjectId = caller.caller.projectId;
       const ownConfig = yield* hub.getConfig(ownProjectId).pipe(Effect.mapError(mapDomainError));
-      if (
-        caller.scope.projectHubRemoteOnly === true ||
-        isPeerLinked ||
-        ownConfig === null ||
-        !ownConfig.enabled ||
-        ownConfig.coordinatorThreadId !== caller.caller.id
-      ) {
+      const ownHubEnabled =
+        caller.scope.projectHubRemoteOnly !== true && ownConfig !== null && ownConfig.enabled;
+      const isOwnCoordinator =
+        ownHubEnabled && !isPeerLinked && ownConfig.coordinatorThreadId === caller.caller.id;
+      if (!isOwnCoordinator) {
+        // A local full-access/default thread on a non-Hub project may bootstrap strictly its own Hub.
+        if (
+          action === "bootstrap_project" &&
+          !isPeerLinked &&
+          caller.scope.projectHubRemoteOnly !== true &&
+          !ownHubEnabled
+        ) {
+          const runtimeMode = effectiveRuntimeMode(caller);
+          if (
+            runtimeMode !== "full-access" ||
+            caller.limits.runtimeMode !== "full-access" ||
+            caller.limits.interactionMode !== "default"
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this thread is limited to ${runtimeMode}/${caller.limits.interactionMode}.`,
+            });
+          }
+          return {
+            kind: "self-bootstrap" as const,
+            caller,
+            hub,
+            isPeerLinked: false as const,
+            sourceProjectId: ownProjectId,
+            sourceThreadId: caller.caller.id,
+            activeRunId: caller.caller.activeRunId,
+          };
+        }
         return yield* coordinatorOnly(
           action,
           action === "bootstrap_project"
-            ? " (or an MCP client at full access); this thread is not its project's local Coordinator"
+            ? " (or an MCP client at full access, or a full-access thread bootstrapping its own non-Hub project); this thread is not its project's local Coordinator"
             : "; this thread is not its project's local Coordinator",
         );
       }
@@ -1174,6 +1200,13 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
       );
     }
     const auth = yield* authorizeCrossProjectCaller(input.action);
+    if (auth.kind === "self-bootstrap") {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "A non-Coordinator thread may only bootstrap its own local project's Hub, not a remote environment.",
+      });
+    }
     if (auth.isPeerLinked) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
@@ -2301,6 +2334,21 @@ const makeHandlers = (
           if (input.action === "list_hubs") {
             const caller = yield* readCaller();
             const hub = yield* ProjectHubService.ProjectHubService;
+            if (caller.caller !== undefined) {
+              const ownConfig = yield* hub
+                .getConfig(caller.caller.projectId)
+                .pipe(Effect.mapError(mapDomainError));
+              const ownHubOn =
+                caller.scope.projectHubRemoteOnly !== true &&
+                ownConfig !== null &&
+                ownConfig.enabled;
+              if (!ownHubOn) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "capability_denied",
+                  message: `Project Hub is not enabled for this thread's project '${caller.caller.projectId}'. Only \`project_hub bootstrap_project\` for this project is allowed before its Hub is enabled.`,
+                });
+              }
+            }
             const localHubs = yield* hub
               .listHubs({ environmentId: caller.scope.environmentId })
               .pipe(Effect.mapError(mapDomainError));
@@ -2407,10 +2455,37 @@ const makeHandlers = (
           Effect.gen(function* () {
             if (input.action === "bootstrap_project") {
               const auth = yield* authorizeCrossProjectCaller("bootstrap_project");
-              const remoteEnvId = PeerForwarding.remoteTarget(
-                auth.caller.scope,
-                input.targetEnvironmentId,
-              );
+              if (auth.kind === "self-bootstrap") {
+                if (
+                  input.targetEnvironmentId !== undefined &&
+                  input.targetEnvironmentId !== auth.caller.scope.environmentId
+                ) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message:
+                      "A non-Coordinator thread may only bootstrap its own local project's Hub, not a remote environment.",
+                  });
+                }
+                if (
+                  input.targetProjectId !== undefined &&
+                  input.targetProjectId !== auth.sourceProjectId
+                ) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: `This thread may only bootstrap its own project's Hub ('${auth.sourceProjectId}'), not '${input.targetProjectId}'.`,
+                  });
+                }
+                if (input.projectId !== undefined && input.projectId !== auth.sourceProjectId) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: `This thread may only bootstrap its own project's Hub ('${auth.sourceProjectId}'), not '${input.projectId}'.`,
+                  });
+                }
+              }
+              const remoteEnvId =
+                auth.kind === "self-bootstrap"
+                  ? undefined
+                  : PeerForwarding.remoteTarget(auth.caller.scope, input.targetEnvironmentId);
               if (remoteEnvId !== undefined) {
                 return yield* Effect.acquireUseRelease(
                   prepareRemoteFederationCall(files, input, remoteEnvId),
@@ -2448,26 +2523,28 @@ const makeHandlers = (
                 );
               }
 
-              const targetProjectId = yield* required(
-                input.targetProjectId ?? input.projectId,
-                "projectId",
-              );
-              // An MCP client acts for the user: its handoff is the user's, not another project's.
+              const targetProjectId =
+                auth.kind === "self-bootstrap"
+                  ? auth.sourceProjectId
+                  : yield* required(input.targetProjectId ?? input.projectId, "projectId");
+              // An MCP client or self-bootstrapping thread is not a cross-project source Hub.
               const source =
                 auth.kind === "client"
                   ? {}
-                  : {
-                      sourceProjectId: auth.sourceProjectId,
-                      sourceProjectTitle:
-                        auth.kind === "peer"
-                          ? auth.federationSource.projectTitle
-                          : yield* resolveProjectTitle(auth.sourceProjectId),
-                      sourceEnvironmentId:
-                        auth.kind === "peer"
-                          ? auth.federationSource.environmentId
-                          : auth.caller.scope.environmentId,
-                      sourceThreadId: auth.sourceThreadId,
-                    };
+                  : auth.kind === "self-bootstrap"
+                    ? { sourceThreadId: auth.sourceThreadId }
+                    : {
+                        sourceProjectId: auth.sourceProjectId,
+                        sourceProjectTitle:
+                          auth.kind === "peer"
+                            ? auth.federationSource.projectTitle
+                            : yield* resolveProjectTitle(auth.sourceProjectId),
+                        sourceEnvironmentId:
+                          auth.kind === "peer"
+                            ? auth.federationSource.environmentId
+                            : auth.caller.scope.environmentId,
+                        sourceThreadId: auth.sourceThreadId,
+                      };
               const bootstrapKey =
                 input.dedupeKey !== undefined &&
                 input.dedupeKey !== null &&
@@ -2504,7 +2581,7 @@ const makeHandlers = (
               }
               const hasHandoffPrompt = (input.handoffPrompt?.trim().length ?? 0) > 0;
               const hopCount =
-                hasHandoffPrompt && auth.kind !== "client"
+                hasHandoffPrompt && auth.kind !== "client" && auth.kind !== "self-bootstrap"
                   ? yield* resolveCrossProjectHopCount({
                       auth,
                       requestedHopCount: input.hopCount,
@@ -2568,6 +2645,7 @@ const makeHandlers = (
 
             if (input.action === "message_project") {
               const auth = yield* authorizeCrossProjectCaller("message_project");
+              if (auth.kind === "self-bootstrap") return yield* coordinatorOnly("message_project");
               const remoteEnvId = PeerForwarding.remoteTarget(
                 auth.caller.scope,
                 input.targetEnvironmentId,
@@ -2819,6 +2897,24 @@ const makeHandlers = (
     ),
     (input, target) =>
       Effect.gen(function* () {
+        const caller = yield* readCaller();
+        if (
+          caller.caller !== undefined &&
+          caller.scope.projectHubRemoteOnly !== true &&
+          caller.caller.linkOrigin === undefined &&
+          caller.caller.delegatedFrom === undefined
+        ) {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const ownConfig = yield* hub
+            .getConfig(caller.caller.projectId)
+            .pipe(Effect.mapError(mapDomainError));
+          if (ownConfig === null || !ownConfig.enabled) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message: `Project Hub is not enabled for this thread's project '${caller.caller.projectId}'. Only local \`project_hub bootstrap_project\` for this project is allowed before its Hub is enabled.`,
+            });
+          }
+        }
         const prepared = yield* prepareRemoteFederationCall(files, input, target);
         if (prepared === undefined) return;
         return McpToolAccess.forwardWith({

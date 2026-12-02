@@ -329,7 +329,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub controls. Hub timers live only here via schedule_timer (not schedule_task/cron/OS). Access: reads like project_memory; list_hubs: anyone; mutations: Hub Coordinator or full-access Coordinator/MCP client; bootstrap_project: full-access Coordinator/MCP client; message_project: Coordinators. Actions: status, list_timers, list_outbox (cursor/limit/filters), list_dreams, list_hubs, schedule_timer, update_timer (edits in place), cancel_timer, resume_timer, notify_user (level: silent|digest|attention|urgent; options?: 2-6 {id,label,recommended?} for attention|urgent user decisions arriving as user_message with payload.outboxAnswer), trigger_dream, update_config (omitted fields stay unchanged; nightlyDreamTime HH:MM), start_coordinator, disable (keeps data), bootstrap_project (no-Hub projects only), message_project.",
+    "Project Hub controls. Hub timers live only here via schedule_timer (not schedule_task/cron/OS). Access: reads like project_memory; list_hubs: anyone; mutations: Hub Coordinator or full-access Coordinator/MCP client; bootstrap_project: full-access Coordinator/MCP client (or thread for own project); message_project: Coordinators. Actions: status, list_timers, list_outbox (cursor/limit/filters), list_dreams, list_hubs, schedule_timer, update_timer (edits in place), cancel_timer, resume_timer, notify_user (level: silent|digest|attention|urgent; options?: 2-6 {id,label,recommended?} for attention|urgent decisions (user_message payload.outboxAnswer)), trigger_dream, update_config (omitted fields unchanged; nightlyDreamTime HH:MM), start_coordinator, disable (keeps data), bootstrap_project (no-Hub only), message_project.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -416,7 +416,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
 })
   .annotate(Tool.Title, "Project hub controls")
   .annotate(Tool.Destructive, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHubOrBootstrap);
 
 export const ProjectHubToolkit = Toolkit.make(
   ProjectMemoryTool,

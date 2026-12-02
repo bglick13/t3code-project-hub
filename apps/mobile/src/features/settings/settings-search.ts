@@ -90,6 +90,7 @@ const SETTINGS_SEARCH_TERMS = {
   ],
   SettingsProjectOverview: [
     msg({ context: "settings search keyword" })`project`,
+    msg("Project Hub"),
     msg({ context: "settings search keyword" })`overview`,
     msg({ context: "settings search keyword" })`checkouts`,
     msg({ context: "settings search keyword" })`delete project`,

@@ -18,6 +18,8 @@ const entities = vi.hoisted(() => ({
   activeThread: undefined as Thread | undefined,
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
+  projectHubCapability: false,
+  enabledHubKeys: new Set<string>(),
 }));
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
@@ -44,12 +46,64 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
     }),
   };
 });
-vi.mock("../state/entities", async (original) => ({
-  ...(await original<typeof import("../state/entities")>()),
-  useProjects: () => entities.projects,
-  useVisibleThreadShells: () => entities.threads,
-  useDelegatedUnderParent: () => entities.delegatedUnderParent,
-}));
+vi.mock("./projectHub/projectHubUtils", async (original) => {
+  const actual = await original<typeof import("./projectHub/projectHubUtils")>();
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...actual,
+    projectHubSummariesAcrossAtom: ((key: string) => {
+      const envIds = new Set(JSON.parse(key) as string[]);
+      const map = new Map<string, { readonly enabled: boolean }>();
+      for (const hubKey of entities.enabledHubKeys) {
+        const [envId] = hubKey.split(":");
+        if (envId && envIds.has(envId)) {
+          map.set(hubKey, { enabled: true });
+        }
+      }
+      return Atom.make(map);
+    }) as never,
+  };
+});
+vi.mock("../state/environments", async (original) => {
+  const actual = await original<typeof import("../state/environments")>();
+  return {
+    ...actual,
+    useEnvironments: (() =>
+      entities.projectHubCapability
+        ? {
+            environments: [
+              {
+                environmentId: EnvironmentId.make("local"),
+                label: "Local",
+                entry: { target: { _tag: "PrimaryConnectionTarget" } },
+                connection: { phase: "connected" },
+                serverConfig: {
+                  environment: {
+                    platform: { machine: "server" },
+                    capabilities: { projectHub: true },
+                  },
+                },
+              },
+            ],
+          }
+        : actual.useEnvironments()) as never,
+  };
+});
+vi.mock("../state/entities", async (original) => {
+  const actual = await original<typeof import("../state/entities")>();
+  return {
+    ...actual,
+    useProjects: () => entities.projects,
+    useVisibleThreadShells: () => entities.threads,
+    useDelegatedUnderParent: () => entities.delegatedUnderParent,
+    useServerConfigs: (() =>
+      entities.projectHubCapability
+        ? new Map([
+            [EnvironmentId.make("local"), { environment: { capabilities: { projectHub: true } } }],
+          ])
+        : actual.useServerConfigs()) as never,
+  };
+});
 
 function setup(state: Partial<typeof entities> = {}) {
   // Earlier browser test files share this origin's localStorage; a remembered project
@@ -60,6 +114,8 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
+  entities.projectHubCapability = state.projectHubCapability ?? false;
+  entities.enabledHubKeys = state.enabledHubKeys ?? new Set();
   entities.handleNewThread.mockClear();
 }
 
@@ -383,5 +439,75 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Escape}");
     await expect.element(palette).not.toBeInTheDocument();
+  });
+
+  it("offers Enable Project Hub / Open Project Hub for the active project and Switch Project Hub for other enabled Hubs", async () => {
+    const alpha = makeProject("Alpha");
+    const beta = makeProject("Beta");
+
+    // Not offered when capabilities.projectHub is false.
+    {
+      setup({ projects: [alpha], projectHubCapability: false });
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({ query: "Project Hub" });
+      await expect
+        .element(page.getByRole("option", { name: /Project Hub/ }))
+        .not.toBeInTheDocument();
+    }
+
+    // Active project without Hub shows "Enable Project Hub", and another enabled Hub is reachable via "Switch Project Hub".
+    {
+      setup({
+        projects: [alpha, beta],
+        activeThread: makeThreadFixture({
+          environmentId: alpha.environmentId,
+          projectId: alpha.id,
+          id: ThreadId.make("t-alpha"),
+          title: "Alpha thread",
+        }),
+        projectHubCapability: true,
+        enabledHubKeys: new Set(["local:Beta"]),
+      });
+      await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({ query: "Enable Project Hub" });
+      const enableRow = page.getByRole("option", { name: /Enable Project Hub/ });
+      await expect.element(enableRow).toBeVisible();
+      await enableRow.click();
+      await vi.waitFor(() => {
+        expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Alpha");
+      });
+
+      // Searching for the other enabled Hub jumps straight to it via Switch Project Hub.
+      openCommandPalette({ query: "Switch Project Hub Beta" });
+      const switchBeta = page.getByRole("option", { name: /Switch Project Hub: Beta/ });
+      await expect.element(switchBeta).toBeVisible();
+      await switchBeta.click();
+      await vi.waitFor(() => {
+        expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
+      });
+    }
+
+    // Active project with Hub enabled shows "Open Project Hub".
+    {
+      setup({
+        projects: [alpha],
+        activeThread: makeThreadFixture({
+          environmentId: alpha.environmentId,
+          projectId: alpha.id,
+          id: ThreadId.make("t-alpha-enabled"),
+          title: "Alpha thread",
+        }),
+        projectHubCapability: true,
+        enabledHubKeys: new Set(["local:Alpha"]),
+      });
+      await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({ query: "Open Project Hub" });
+      const openRow = page.getByRole("option", { name: /Open Project Hub/ });
+      await expect.element(openRow).toBeVisible();
+      await openRow.click();
+      await vi.waitFor(() => {
+        expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Alpha");
+      });
+    }
   });
 });

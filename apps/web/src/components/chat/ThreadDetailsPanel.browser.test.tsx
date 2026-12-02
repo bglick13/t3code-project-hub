@@ -21,6 +21,8 @@ const state = vi.hoisted(() => ({
   folder: "",
   pullRequests: [] as unknown[],
   configLoaded: true,
+  projectHubCapability: false,
+  projectHubEnabled: false,
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -67,6 +69,21 @@ vi.mock(import("~/components/files/projectFilesQueryState"), async (importOrigin
   };
 });
 
+vi.mock(import("~/components/projectHub/projectHubUtils"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    projectHubSummariesAcrossAtom: ((key: string) => {
+      const envIds = JSON.parse(key) as string[];
+      const map = new Map<string, { readonly enabled: boolean }>();
+      if (state.projectHubEnabled && envIds.includes("environment")) {
+        map.set("environment:project", { enabled: true });
+      }
+      return Atom.make(map);
+    }) as never,
+  };
+});
+
 vi.mock(import("~/state/entities"), async (importOriginal) => {
   const threadShell = (ref: unknown) =>
     ref === null || !state.hasServerThread
@@ -103,7 +120,12 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
                 EnvironmentId.make("environment"),
                 {
                   scratchWorkspaceRoot: SCRATCH_ROOT,
-                  environment: { capabilities: { pullRequests: true } },
+                  environment: {
+                    capabilities: {
+                      pullRequests: true,
+                      ...(state.projectHubCapability ? { projectHub: true } : {}),
+                    },
+                  },
                 },
               ],
             ]
@@ -200,11 +222,15 @@ function setup(input: {
   folder: string;
   pullRequests?: ThreadPullRequestLink[];
   configLoaded?: boolean;
+  projectHubCapability?: boolean;
+  projectHubEnabled?: boolean;
   hasServerThread?: boolean;
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
   draftId?: DraftId;
 }) {
   state.configLoaded = input.configLoaded ?? true;
+  state.projectHubCapability = input.projectHubCapability ?? false;
+  state.projectHubEnabled = input.projectHubEnabled ?? false;
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
@@ -470,4 +496,53 @@ it("updates the draft base branch instead of checking out a previous worktree wh
     worktreePath: null,
     envMode: "worktree",
   });
+});
+
+it("shows Enable Project Hub / Open Project Hub in the workspace section when capabilities.projectHub is true and hides it otherwise or on No project", async () => {
+  // Hidden when capability is absent.
+  {
+    using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
+    await using _screen = await render(<Panel fixture={fixture} />);
+    await expect.element(page.getByRole("button", { name: /Project Hub/ })).not.toBeInTheDocument();
+  }
+
+  // Hidden on scratch ("No project") threads even when capability is present.
+  {
+    using fixture = setup({
+      workspaceRoot: SCRATCH_ROOT,
+      folder: `${SCRATCH_ROOT}/thread`,
+      projectHubCapability: true,
+    });
+    await using _screen = await render(<Panel fixture={fixture} />);
+    await expect.element(page.getByRole("button", { name: /Project Hub/ })).not.toBeInTheDocument();
+  }
+
+  // Shows "Enable Project Hub" when not yet enabled and navigates to the Project Hub route.
+  {
+    using fixture = setup({
+      workspaceRoot: "/work/plain",
+      folder: "/work/plain",
+      projectHubCapability: true,
+      projectHubEnabled: false,
+    });
+    await using screen = await render(<Panel fixture={fixture} />);
+    const enableButton = page.getByRole("button", { name: "Enable Project Hub" });
+    await expect.element(enableButton).toBeVisible();
+    await enableButton.click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/project-hub/environment/project");
+    });
+  }
+
+  // Shows "Open Project Hub" when Hub is already enabled.
+  {
+    using fixture = setup({
+      workspaceRoot: "/work/plain",
+      folder: "/work/plain",
+      projectHubCapability: true,
+      projectHubEnabled: true,
+    });
+    await using _screen = await render(<Panel fixture={fixture} />);
+    await expect.element(page.getByRole("button", { name: "Open Project Hub" })).toBeVisible();
+  }
 });

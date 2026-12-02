@@ -26,6 +26,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
@@ -3337,6 +3338,267 @@ it.effect(
         });
         const proxyText = yield* proxyRes.text;
         expect(proxyText).toContain("not permitted for this session");
+      }),
+    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+  },
+);
+
+it.effect(
+  "exposes project_hub (only) for self-project bootstrap_project on full-access/default threads of non-Hub projects and fails closed on everything else",
+  () => {
+    const authLayer = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+      Layer.provideMerge(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      ),
+      Layer.provideMerge(Sqlite.layerMemory),
+      Layer.provide(ServerSecretStore.layer),
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provideMerge(ServerEnvironment.layerIdentity),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-self-boot-auth-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const hubRootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-mcp-self-bootstrap-",
+        });
+        const projA = ProjectId.make("proj-self-boot-a");
+        const projB = ProjectId.make("proj-self-boot-b");
+        const projOther = ProjectId.make("proj-self-boot-other");
+        const known = new Set<string>([projA, projB, projOther]);
+
+        const fullThreadA = ThreadId.make("thread:self-boot-full-a");
+        const fullThreadB = ThreadId.make("thread:self-boot-full-b");
+        const autoThreadA = ThreadId.make("thread:self-boot-auto-a");
+        const autoAcceptThreadA = ThreadId.make("thread:self-boot-auto-accept-a");
+        const approvalThreadA = ThreadId.make("thread:self-boot-approval-a");
+        const planThreadA = ThreadId.make("thread:self-boot-plan-a");
+
+        const makeShell = (
+          id: ThreadId,
+          projectId: ProjectId,
+          runtimeMode: "full-access" | "auto" | "auto-accept-edits" | "approval-required",
+          interactionMode: "default" | "plan",
+        ) =>
+          ({
+            ...McpToolAccessTestkit.liveThreadShell(id, { runtimeMode, interactionMode }),
+            projectId,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+            title: id,
+          }) as never;
+
+        const shells = new Map<ThreadId, never>([
+          [fullThreadA, makeShell(fullThreadA, projA, "full-access", "default")],
+          [fullThreadB, makeShell(fullThreadB, projB, "full-access", "default")],
+          [autoThreadA, makeShell(autoThreadA, projA, "auto", "default")],
+          [autoAcceptThreadA, makeShell(autoAcceptThreadA, projA, "auto-accept-edits", "default")],
+          [approvalThreadA, makeShell(approvalThreadA, projA, "approval-required", "default")],
+          [planThreadA, makeShell(planThreadA, projA, "full-access", "plan")],
+        ]);
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              known.has(id)
+                ? Option.some({
+                    id,
+                    title: `Project ${id}`,
+                    workspaceRoot: `/repos/${id}`,
+                    deletedAt: null,
+                  } as never)
+                : Option.none(),
+            ),
+          listShells: () =>
+            Effect.succeed(
+              [...known].map((id) => ({
+                id,
+                title: `Project ${id}`,
+                workspaceRoot: `/repos/${id}`,
+              })) as never,
+            ),
+        });
+        const hubLayer = ProjectHubLayer.layerTest(hubRootDir).pipe(
+          Layer.provide(projectServiceMock),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const hubContext = yield* Layer.build(hubLayer);
+        const hub = Context.get(hubContext, ProjectHubService.ProjectHubService);
+
+        const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed((shells.get(id) ?? null) as never),
+        });
+        const projectionsLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: (id) => Effect.succeed((shells.get(id) ?? null) as never),
+        });
+        const toolkitLayer = McpHttpServer.layerProjectHubToolkit.pipe(
+          Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+          Layer.provide(projectServiceMock),
+          Layer.provide(threadsLayer),
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-self-boot-cfg-" })),
+        );
+        yield* HttpRouter.serve(
+          McpHttpServer.layerMcpTransport(toolkitLayer).pipe(
+            Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+            Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+            Layer.provide(projectionsLayer),
+            Layer.provide(ServerSettings.layerTest({})),
+          ),
+          { disableListenLog: true, disableLogger: true },
+        ).pipe(Layer.build);
+
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const httpClient = yield* HttpClient.HttpClient;
+
+        const openSession = (threadId: ThreadId) =>
+          Effect.gen(function* () {
+            const issued = yield* registry.issue({
+              threadId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              browserToolsAvailable: false,
+              capabilities: new Set(["orchestration"]),
+            });
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: issued.config.authorizationHeader,
+            };
+            const initRes = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"self-boot-test","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            expect(initRes.status).toBe(200);
+            const sessionId = initRes.headers["mcp-session-id"]!;
+            const listTools = () =>
+              httpClient
+                .post("/mcp", {
+                  headers: { ...headers, "mcp-session-id": sessionId },
+                  body: HttpBody.text(
+                    `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+                    "application/json",
+                  ),
+                })
+                .pipe(Effect.flatMap((res) => res.text));
+            const callTool = (name: string, args: Record<string, unknown>) =>
+              httpClient
+                .post("/mcp", {
+                  headers: { ...headers, "mcp-session-id": sessionId },
+                  body: HttpBody.text(
+                    JSON.stringify({
+                      jsonrpc: "2.0",
+                      id: 3,
+                      method: "tools/call",
+                      params: { name, arguments: args },
+                    }),
+                    "application/json",
+                  ),
+                })
+                .pipe(Effect.flatMap((res) => res.text));
+            return { listTools, callTool };
+          });
+
+        // Non-full-access and plan-mode threads on a non-Hub project must NOT see project_hub
+        // and must fail closed if calling bootstrap_project directly.
+        for (const deniedThread of [autoThreadA, autoAcceptThreadA, approvalThreadA, planThreadA]) {
+          const session = yield* openSession(deniedThread);
+          const listed = yield* session.listTools();
+          expect(listed).not.toContain('"name":"project_hub"');
+          expect(listed).not.toContain('"name":"project_memory"');
+          expect(listed).not.toContain('"name":"project_board"');
+          expect(listed).not.toContain('"name":"project_artifact"');
+
+          const directCall = yield* session.callTool("project_hub", {
+            action: "bootstrap_project",
+            goal: "Should be denied",
+            createCoordinatorThread: false,
+          });
+          expect(directCall).toContain("Tool 'project_hub' not found");
+        }
+        expect(yield* hub.isEnabled(projA)).toBe(false);
+
+        // Full-access/default thread on non-Hub projA sees ONLY project_hub.
+        const fullA = yield* openSession(fullThreadA);
+        const beforeList = yield* fullA.listTools();
+        expect(beforeList).toContain('"name":"project_hub"');
+        expect(beforeList).not.toContain('"name":"project_memory"');
+        expect(beforeList).not.toContain('"name":"project_board"');
+        expect(beforeList).not.toContain('"name":"project_artifact"');
+
+        // All non-bootstrap actions fail closed before the Hub is enabled.
+        for (const forbidden of [
+          { action: "status" },
+          { action: "list_hubs" },
+          { action: "notify_user", title: "Hi", body: "Nope" },
+          { action: "message_project", targetProjectId: projOther, body: "Nope" },
+          { action: "update_config", nightlyDreamTime: "04:00" },
+        ]) {
+          const res = yield* fullA.callTool("project_hub", forbidden);
+          expect(res).toContain("capability_denied");
+        }
+
+        // Cross-project and cross-environment bootstrap_project attempts fail closed.
+        expect(
+          yield* fullA.callTool("project_hub", {
+            action: "bootstrap_project",
+            projectId: projOther,
+            goal: "Cross-project denied",
+            createCoordinatorThread: false,
+          }),
+        ).toContain("capability_denied");
+        expect(
+          yield* fullA.callTool("project_hub", {
+            action: "bootstrap_project",
+            targetProjectId: projOther,
+            goal: "Cross-project targetProjectId denied",
+            createCoordinatorThread: false,
+          }),
+        ).toContain("capability_denied");
+        expect(
+          yield* fullA.callTool("project_hub", {
+            action: "bootstrap_project",
+            targetEnvironmentId: EnvironmentId.make("env-remote-other"),
+            goal: "Cross-env denied",
+            createCoordinatorThread: false,
+          }),
+        ).toContain("capability_denied");
+        expect(yield* hub.isEnabled(projOther)).toBe(false);
+        expect(yield* hub.isEnabled(projA)).toBe(false);
+
+        // Self-project bootstrap with omitted projectId succeeds for projA.
+        const bootA = yield* fullA.callTool("project_hub", {
+          action: "bootstrap_project",
+          goal: "Bootstrap own project A",
+          createCoordinatorThread: false,
+        });
+        expect(bootA).not.toContain('"isError":true');
+        expect(bootA).toContain(projA);
+        expect(yield* hub.isEnabled(projA)).toBe(true);
+
+        // Immediately after bootstrap, tools/list reflects the enabled Hub with no stale cache.
+        const afterList = yield* fullA.listTools();
+        expect(afterList).toContain('"name":"project_hub"');
+        expect(afterList).toContain('"name":"project_memory"');
+        expect(afterList).toContain('"name":"project_board"');
+        expect(afterList).toContain('"name":"project_artifact"');
+        const memList = yield* fullA.callTool("project_memory", { action: "list" });
+        expect(memList).not.toContain('"isError":true');
+        expect(memList).toContain("MEMORY.md");
+
+        // Explicit matching projectId also succeeds for projB.
+        const fullB = yield* openSession(fullThreadB);
+        const bootB = yield* fullB.callTool("project_hub", {
+          action: "bootstrap_project",
+          projectId: projB,
+          goal: "Bootstrap own project B",
+          createCoordinatorThread: false,
+        });
+        expect(bootB).not.toContain('"isError":true');
+        expect(bootB).toContain(projB);
+        expect(yield* hub.isEnabled(projB)).toBe(true);
       }),
     ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
   },

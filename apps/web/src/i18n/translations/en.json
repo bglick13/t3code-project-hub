@@ -23451,5 +23451,10 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "9a3e416177e859ca": "Enable Project Hub",
+  "a4d650a792ce99d5": "Switch Project Hub",
+  "b6ea502d2f50dcd5": "Open Project Hub",
+  "9232bd2523e8e923": "Open this project's Coordinator, Board, shared Memory, and Artifacts.",
+  "e3c01fd44834ba6b": "Enable a persistent Coordinator, Board, shared Memory, and Artifacts for this project."
 }

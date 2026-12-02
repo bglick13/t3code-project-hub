@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useComposerMenuState } from "../chat/useComposerMenuState";
 import { m as resolveMessage } from "../../i18n/messages";
@@ -18,8 +19,8 @@ import {
   useProjectGroupUpdate,
   type ProjectGroupUpdate,
 } from "../../hooks/useProjectGroupUpdate";
-import { Navigate, useLocation, useNavigate } from "@tanstack/react-router";
-import { InfoIcon, Trash2Icon } from "lucide-react";
+import { Link, Navigate, useLocation, useNavigate } from "@tanstack/react-router";
+import { InfoIcon, OrbitIcon, Trash2Icon } from "lucide-react";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, plural, part } from "gt-react";
 
@@ -38,6 +39,7 @@ import { useThreadShells, waitForProjectRemoval } from "../../state/entities";
 import { refreshProjectFaviconUrl } from "../../state/assets";
 import { projectEnvironment } from "../../state/projects";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "../projectHub/projectHubUtils";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -370,6 +372,41 @@ function ProjectDetail({
   };
 
   const hasMultipleCheckouts = group.memberProjects.length > 1;
+  const hubCapableMembers = group.memberProjects.filter(
+    (member) =>
+      !member.isScratch &&
+      environmentById.get(member.environmentId)?.serverConfig?.environment.capabilities
+        .projectHub === true,
+  );
+  const hubEnvironmentIds = [
+    ...new Set(hubCapableMembers.map((member) => member.environmentId)),
+  ].toSorted();
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(JSON.stringify(hubEnvironmentIds)),
+  );
+  const projectHubTarget =
+    hubCapableMembers.find(
+      (member) =>
+        member.environmentId === group.environmentId &&
+        member.id === group.id &&
+        projectHubSummaries.get(projectHubSummaryKey(member.environmentId, member.id))?.enabled ===
+          true,
+    ) ??
+    hubCapableMembers.find(
+      (member) =>
+        projectHubSummaries.get(projectHubSummaryKey(member.environmentId, member.id))?.enabled ===
+        true,
+    ) ??
+    hubCapableMembers.find(
+      (member) => member.environmentId === group.environmentId && member.id === group.id,
+    ) ??
+    hubCapableMembers[0] ??
+    null;
+  const projectHubEnabled =
+    projectHubTarget !== null &&
+    projectHubSummaries.get(
+      projectHubSummaryKey(projectHubTarget.environmentId, projectHubTarget.id),
+    )?.enabled === true;
   const canResetScratchTitle =
     group.memberProjects.every((member) => member.isScratch) &&
     group.memberProjects.some((member) => member.title !== SCRATCH_PROJECT_TITLE);
@@ -658,6 +695,34 @@ function ProjectDetail({
               </div>
             }
           />
+          {projectHubTarget ? (
+            <SettingsRow
+              title={gt`Project Hub`}
+              description={
+                projectHubEnabled
+                  ? gt`Open this project's Coordinator, Board, shared Memory, and Artifacts.`
+                  : gt`Enable a persistent Coordinator, Board, shared Memory, and Artifacts for this project.`
+              }
+              control={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  render={
+                    <Link
+                      to="/project-hub/$environmentId/$projectId"
+                      params={{
+                        environmentId: projectHubTarget.environmentId,
+                        projectId: projectHubTarget.id,
+                      }}
+                    />
+                  }
+                >
+                  <OrbitIcon />
+                  {projectHubEnabled ? <T>Open Project Hub</T> : <T>Enable Project Hub</T>}
+                </Button>
+              }
+            />
+          ) : null}
           {canOrganize ? (
             <>
               <SettingsRow

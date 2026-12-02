@@ -23755,5 +23755,10 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "9a3e416177e859ca": "Activar Project Hub",
+  "a4d650a792ce99d5": "Cambiar de Project Hub",
+  "b6ea502d2f50dcd5": "Abrir Project Hub",
+  "9232bd2523e8e923": "Abre el Coordinator, el tablero, la memoria compartida y los artefactos de este proyecto.",
+  "e3c01fd44834ba6b": "Activa un Coordinator persistente, tablero, memoria compartida y artefactos para este proyecto."
 }

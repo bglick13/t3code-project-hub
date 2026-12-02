@@ -23859,5 +23859,10 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
+  "9a3e416177e859ca": "Activer Project Hub",
+  "a4d650a792ce99d5": "Changer de Project Hub",
+  "b6ea502d2f50dcd5": "Ouvrir Project Hub",
+  "9232bd2523e8e923": "Ouvrez le Coordinator, le tableau, la mémoire partagée et les artefacts de ce projet.",
+  "e3c01fd44834ba6b": "Activez un Coordinator persistant, un tableau, une mémoire partagée et des artefacts pour ce projet."
 }

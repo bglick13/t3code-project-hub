@@ -97,6 +97,7 @@ import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import { runtimeModeRank } from "./delegatedTaskModes.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
@@ -537,32 +538,55 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           ),
   });
-  const projectHubOfThread = yield* Cache.make({
-    capacity: 1_000,
-    timeToLive: Duration.seconds(15),
-    lookup: (
-      threadId: ThreadId,
-    ): Effect.Effect<{
-      readonly localEnabled: boolean;
-      readonly remoteLinked: boolean;
-    }> =>
-      Option.isNone(projectHub) || Option.isNone(projections)
-        ? Effect.succeed({ localEnabled: false, remoteLinked: false })
-        : projections.value.getThreadShell(threadId).pipe(
-            Effect.flatMap((thread) =>
-              thread === null
-                ? Effect.succeed({ localEnabled: false, remoteLinked: false })
-                : projectHub.value.isEnabled(thread.projectId).pipe(
-                    Effect.map((localEnabled) => ({
+  // Read live thread/Hub state per request so bootstrap_project and mode switches take effect immediately.
+  const readThreadProjectHub = (
+    threadId: ThreadId,
+  ): Effect.Effect<{
+    readonly localEnabled: boolean;
+    readonly remoteLinked: boolean;
+    readonly selfBootstrapEligible: boolean;
+  }> =>
+    Option.isNone(projectHub) || Option.isNone(projections)
+      ? Effect.succeed({
+          localEnabled: false,
+          remoteLinked: false,
+          selfBootstrapEligible: false,
+        })
+      : projections.value.getThreadShell(threadId).pipe(
+          Effect.flatMap((thread) =>
+            thread === null || thread.deletedAt != null
+              ? Effect.succeed({
+                  localEnabled: false,
+                  remoteLinked: false,
+                  selfBootstrapEligible: false,
+                })
+              : projectHub.value.isEnabled(thread.projectId).pipe(
+                  Effect.map((localEnabled) => {
+                    const effectiveRuntime =
+                      runtimeModeCeiling !== undefined &&
+                      runtimeModeRank(runtimeModeCeiling) < runtimeModeRank(thread.runtimeMode)
+                        ? runtimeModeCeiling
+                        : thread.runtimeMode;
+                    const isPeerLinked = thread.linkOrigin !== undefined;
+                    return {
                       localEnabled,
                       remoteLinked:
                         thread.delegatedFrom !== undefined || thread.linkOrigin !== undefined,
-                    })),
-                  ),
-            ),
-            Effect.orElseSucceed(() => ({ localEnabled: false, remoteLinked: false })),
+                      selfBootstrapEligible:
+                        !localEnabled &&
+                        !isPeerLinked &&
+                        effectiveRuntime === "full-access" &&
+                        thread.interactionMode === "default",
+                    };
+                  }),
+                ),
           ),
-  });
+          Effect.orElseSucceed(() => ({
+            localEnabled: false,
+            remoteLinked: false,
+            selfBootstrapEligible: false,
+          })),
+        );
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -620,7 +644,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const threadProjectHub =
       limited.thread === undefined
         ? undefined
-        : yield* Cache.get(projectHubOfThread, limited.thread.threadId);
+        : yield* readThreadProjectHub(limited.thread.threadId);
     const projectHubEnabled =
       limited.thread === undefined
         ? Option.isSome(projectHub)
@@ -632,6 +656,11 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       !threadProjectHub.localEnabled &&
       linkedEnvironments &&
       threadProjectHub.remoteLinked;
+    const projectHubBootstrapOnly =
+      limited.thread !== undefined &&
+      threadProjectHub !== undefined &&
+      !projectHubEnabled &&
+      threadProjectHub.selfBootstrapEligible;
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -641,6 +670,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       origin,
       projectHubEnabled,
       ...(projectHubRemoteOnly ? { projectHubRemoteOnly } : {}),
+      ...(projectHubBootstrapOnly ? { projectHubBootstrapOnly } : {}),
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };

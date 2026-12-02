@@ -2018,13 +2018,14 @@ it.effect(
             ).result.tools.map((tool) => tool.name);
           });
 
-        // With linkedEnvironmentsEnabled=false, neither local nor remote worker sees Hub tools.
-        expect(yield* listTools("tok-local")).toEqual([]);
+        // With linkedEnvironmentsEnabled=false, a local full-access/default thread sees only
+        // project_hub (for self-project bootstrap_project), while the remote worker sees no Hub tools.
+        expect(yield* listTools("tok-local")).toEqual(["project_hub"]);
         expect(yield* listTools("tok-remote")).toEqual([]);
 
-        // Turning linkedEnvironmentsEnabled=true exposes Hub tools to remote-delegated workers only.
+        // Turning linkedEnvironmentsEnabled=true exposes all 4 Hub tools to remote-delegated workers only.
         yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
-        expect(yield* listTools("tok-local")).toEqual([]);
+        expect(yield* listTools("tok-local")).toEqual(["project_hub"]);
         expect((yield* listTools("tok-remote")).toSorted()).toEqual([
           "project_artifact",
           "project_board",

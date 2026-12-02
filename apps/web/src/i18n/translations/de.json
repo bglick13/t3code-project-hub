@@ -23820,5 +23820,10 @@
   "8a7fde7c3ead39fc": "Review-Leitfaden bereit",
   "6d7f7e9d1c304fbf": "Review-Leitfaden fehlgeschlagen",
   "3c0251c48f1b09b1": "Leitfaden öffnen",
-  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden"
+  "f105ebba00bd4f07": "Review-Leitfaden konnte nicht gestartet werden",
+  "9a3e416177e859ca": "Project Hub aktivieren",
+  "a4d650a792ce99d5": "Project Hub wechseln",
+  "b6ea502d2f50dcd5": "Project Hub öffnen",
+  "9232bd2523e8e923": "Öffne Coordinator, Board, geteilten Speicher und Artefakte dieses Projekts.",
+  "e3c01fd44834ba6b": "Aktiviere einen dauerhaften Coordinator sowie Board, geteilten Speicher und Artefakte für dieses Projekt."
 }

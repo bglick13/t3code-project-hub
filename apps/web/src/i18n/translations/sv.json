@@ -23605,5 +23605,10 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
+  "9a3e416177e859ca": "Aktivera Project Hub",
+  "a4d650a792ce99d5": "Byt Project Hub",
+  "b6ea502d2f50dcd5": "Öppna Project Hub",
+  "9232bd2523e8e923": "Öppna projektets Coordinator, tavla, delat minne och artefakter.",
+  "e3c01fd44834ba6b": "Aktivera en beständig Coordinator, tavla, delat minne och artefakter för det här projektet."
 }

@@ -7,8 +7,10 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
+import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { useNavigate } from "@tanstack/react-router";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
@@ -46,7 +48,8 @@ import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 import { cn } from "../../lib/utils";
-import { SlidersHorizontalIcon } from "lucide-react";
+import { OrbitIcon, SlidersHorizontalIcon } from "lucide-react";
+import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "../projectHub/projectHubUtils";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -101,6 +104,7 @@ interface ThreadDetailsPanelProps extends Pick<
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+  const navigate = useNavigate();
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
@@ -127,11 +131,21 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const folderIsRepo = props.isGitRepo && taskFolder?.projectIsWorktree !== false;
   // A No project thread's folder sits inside the shared scratch root, so it must never get git.
   // Until the config and project load, a No project thread looks like any other folder.
-  const offersGit =
-    props.gitCwd !== null &&
+  const isScratch =
     serverConfig !== undefined &&
     project !== null &&
-    !isScratchProject(project, serverConfig.scratchWorkspaceRoot);
+    isScratchProject(project, serverConfig.scratchWorkspaceRoot);
+  const offersGit =
+    props.gitCwd !== null && serverConfig !== undefined && project !== null && !isScratch;
+  const projectHubSupported =
+    serverConfig?.environment.capabilities.projectHub === true && !isScratch;
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(JSON.stringify(projectHubSupported ? [props.environmentId] : [])),
+  );
+  const projectHubEnabled =
+    projectHubSupported &&
+    projectHubSummaries.get(projectHubSummaryKey(props.environmentId, props.projectId))?.enabled ===
+      true;
   const branchToolbarProps = {
     showGitControls: folderIsRepo,
     environmentId: props.environmentId,
@@ -191,6 +205,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           environment: density === "full" && visible.environment,
           openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
           scripts: visible.scripts && props.activeProjectScripts !== undefined,
+          projectHub: visible.projectHub && projectHubSupported,
           branch: offersGit && folderIsRepo && visible.branch,
           // Without a branch selector, linked pull requests still need somewhere to show.
           pullRequests: !(offersGit && folderIsRepo) && visible.branch,
@@ -244,6 +259,28 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 onDeleteScript={props.onDeleteProjectScript}
               />
             ) : null,
+          projectHub: show.projectHub ? (
+            <ThreadDetailsControl
+              size="xs"
+              variant="ghost"
+              part="row"
+              panel
+              onClick={() =>
+                void navigate({
+                  to: "/project-hub/$environmentId/$projectId",
+                  params: {
+                    environmentId: props.environmentId,
+                    projectId: props.projectId,
+                  },
+                })
+              }
+            >
+              <OrbitIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
+              <span className={cn("ml-0.5 truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+                {projectHubEnabled ? <T>Open Project Hub</T> : <T>Enable Project Hub</T>}
+              </span>
+            </ThreadDetailsControl>
+          ) : null,
           branch:
             show.branch || show.pullRequests ? (
               <>

@@ -504,6 +504,11 @@ const THREAD_ONLY = new Set<unknown>([
   McpInvocationContext.hiddenWithoutBackgroundWait,
 ]);
 
+const PROJECT_HUB_TOOLS = new Set<unknown>([
+  McpInvocationContext.hiddenUnlessProjectHub,
+  McpInvocationContext.hiddenUnlessProjectHubOrBootstrap,
+]);
+
 /**
  * Every tool that takes a linked environment runs there the same way: its
  * declaration checks the caller here, and the same call goes to the other
@@ -547,8 +552,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (target === undefined) {
           if (
             scope.projectHubRemoteOnly === true &&
-            Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen) ===
-              McpInvocationContext.hiddenUnlessProjectHub
+            PROJECT_HUB_TOOLS.has(Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen))
           ) {
             return yield* new OrchestratorMcpFailure({
               code: "capability_denied",

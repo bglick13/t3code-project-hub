@@ -127,12 +127,21 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(mcpStep).toContain("Add custom connector");
 
     // 5. Project Hub enablement, MCP bootstrap, and core concepts
-    expect(text).toContain("Enable Project Hub");
-    expect(text).toContain("bootstrap_project");
-    expect(text).toContain("Coordinator");
-    expect(text).toContain("Memory");
-    expect(text).toContain("Artifacts");
-    expect(text).toContain("Board");
+    const hubStep = stepText("project-hub");
+    expect(hubStep).not.toMatch(/switch to the Project Hub tab/iu);
+    expect(hubStep).toContain("right-hand project panel");
+    expect(hubStep).toContain("Project Settings");
+    expect(hubStep).toContain("Cmd+K");
+    expect(hubStep).toContain("orbit icon");
+    expect(hubStep).toContain("Enable Project Hub");
+    expect(hubStep).toContain("bootstrap_project");
+    expect(hubStep).toContain("From an in-app thread");
+    expect(hubStep).toContain("Full access");
+    expect(hubStep).toContain("From Claude.ai or another MCP client");
+    expect(hubStep).toContain("Coordinator");
+    expect(hubStep).toContain("Memory");
+    expect(hubStep).toContain("Artifacts");
+    expect(hubStep).toContain("Board");
 
     // 6. Help, automatic agent feedback note, and fork attribution
     const helpStep = stepText("help");
