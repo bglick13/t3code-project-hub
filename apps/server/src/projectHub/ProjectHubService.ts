@@ -64,6 +64,7 @@ import {
   type ProjectMemorySearchHit,
   type AnalyticsProjectHubDisableSource,
   type AnalyticsProjectHubEnableSource,
+  type ProjectOutboxAnswerActor,
   type ProjectOutboxAnswerChannel,
   type ProjectProvisionalHabit,
   type ProjectProvisionalHabitSource,
@@ -75,6 +76,7 @@ import {
   type RuntimeMode,
   type ThreadId,
   artifactLiveDataMode,
+  isProjectHubMaintainerReviewOutboxMessage,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -641,6 +643,7 @@ export class ProjectHubService extends Context.Service<
       readonly customText?: string | undefined;
       readonly expectedRevision?: number | undefined;
       readonly answerChannel?: ProjectOutboxAnswerChannel | undefined;
+      readonly actor?: ProjectOutboxAnswerActor | undefined;
     }) => Effect.Effect<ProjectOutboxMessage, ProjectHubDomainError>;
     readonly triggerDream: (input: {
       readonly projectId: ProjectId;
@@ -3554,7 +3557,29 @@ const make = Effect.gen(function* () {
     dismissOutbox: outbox.dismiss,
     // Under the project lock, so a drain or rotation sees an answer entirely before or after it.
     answerOutbox: Effect.fn("ProjectHubService.answerOutbox")(function* (input) {
-      return yield* rotation.withProjectLock(input.projectId, outbox.answer(input));
+      const answered = yield* rotation.withProjectLock(input.projectId, outbox.answer(input));
+      if (Option.isSome(devOpsLoopsOpt) && isProjectHubMaintainerReviewOutboxMessage(answered)) {
+        yield* devOpsLoopsOpt.value
+          .onMaintainerReviewOutboxAnswered({
+            projectId: input.projectId,
+            messageId: answered.id,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning(
+                    "ProjectHubService failed to sync maintainer review Outbox answer",
+                    {
+                      projectId: input.projectId,
+                      messageId: answered.id,
+                      cause: Cause.pretty(cause),
+                    },
+                  ),
+            ),
+          );
+      }
+      return answered;
     }),
     triggerDream: Effect.fn("ProjectHubService.triggerDream")(function* (input) {
       return yield* dreams.triggerDream({

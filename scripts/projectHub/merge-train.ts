@@ -26,6 +26,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -63,6 +64,13 @@ const IN_PROGRESS_GIT_MARKERS = [
   "rebase-apply",
 ] as const;
 
+export interface MergeTrainMaintainerApproval {
+  readonly decision: "approved" | "rejected" | "pending";
+  readonly approvedHeadSha: string;
+  readonly approvedPaths: ReadonlyArray<string>;
+  readonly approvedBy?: string | undefined;
+}
+
 export interface MergeTrainOptions {
   readonly branch?: string | undefined;
   readonly commit?: string | undefined;
@@ -76,6 +84,10 @@ export interface MergeTrainOptions {
   readonly allowDirtyTarget: boolean;
   readonly allowCreateRemoteBranch?: boolean | undefined;
   readonly maintainerApproved?: boolean | undefined;
+  readonly maintainerApprovedSha?: string | undefined;
+  readonly maintainerApprovedPaths?: ReadonlyArray<string> | undefined;
+  readonly maintainerApprovalFile?: string | undefined;
+  readonly maintainerApproval?: MergeTrainMaintainerApproval | undefined;
   readonly keepWorktree: boolean;
 }
 
@@ -479,7 +491,10 @@ export function formatMergeTrainHelp(): string {
     "  --dry-run                    Validate args, target cleanliness, remote safety, and protected paths, then print the exact plan with zero mutations.",
     "  --allow-dirty-target         Allow running when the target checkout has uncommitted changes (default: false).",
     "  --allow-create-remote-branch Allow creating refs/heads/<target> on --remote when it does not exist yet (audits outgoing range first).",
-    "  --maintainer-approved        Acknowledge explicit maintainer review for sensitive fork-owned release/deploy/signing/brand paths (never bypasses protected upstream paths).",
+    "  --maintainer-approved        Require explicit commit-and-path-bound maintainer approval (must be paired with --maintainer-approval-file or --maintainer-approved-sha + --maintainer-approved-path).",
+    "  --maintainer-approval-file <file>  JSON receipt from maintainer review containing decision/state, approvedHeadSha, and approvedPaths.",
+    "  --maintainer-approved-sha <sha>    Exact full candidate commit SHA approved by the maintainer.",
+    "  --maintainer-approved-path <path>  Exact case-sensitive sensitive fork-owned release path approved by the maintainer (repeatable).",
     "  --keep-worktree              Keep the temporary sibling worktree after completion or failure.",
     "  -h, --help                   Show this help.",
   ].join("\n");
@@ -499,6 +514,8 @@ function readFlagValue(
   return { ok: true, value };
 }
 
+const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu;
+
 export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrainArgsResult {
   let branch: string | undefined;
   let commit: string | undefined;
@@ -512,6 +529,9 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
   let allowDirtyTarget = false;
   let allowCreateRemoteBranch = false;
   let maintainerApproved = false;
+  let maintainerApprovedSha: string | undefined;
+  const maintainerApprovedPaths: Array<string> = [];
+  let maintainerApprovalFile: string | undefined;
   let keepWorktree = false;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -553,7 +573,10 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
       arg === "--target" ||
       arg === "--remote" ||
       arg === "--repo" ||
-      arg === "--base"
+      arg === "--base" ||
+      arg === "--maintainer-approval-file" ||
+      arg === "--maintainer-approved-sha" ||
+      arg === "--maintainer-approved-path"
     ) {
       const next = readFlagValue(argv, index, arg);
       if (!next.ok) return { kind: "error", message: next.message };
@@ -563,7 +586,10 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
       else if (arg === "--target") target = next.value;
       else if (arg === "--remote") remote = next.value;
       else if (arg === "--repo") repo = next.value;
-      else base = next.value;
+      else if (arg === "--base") base = next.value;
+      else if (arg === "--maintainer-approval-file") maintainerApprovalFile = next.value;
+      else if (arg === "--maintainer-approved-sha") maintainerApprovedSha = next.value;
+      else maintainerApprovedPaths.push(next.value);
       continue;
     }
     return { kind: "error", message: `Unknown argument: ${arg}` };
@@ -584,6 +610,48 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
   if (base !== undefined && base.trim().length === 0) {
     return { kind: "error", message: "--base must be a non-empty ref." };
   }
+  if (
+    maintainerApprovalFile !== undefined &&
+    (maintainerApprovedSha !== undefined || maintainerApprovedPaths.length > 0)
+  ) {
+    return {
+      kind: "error",
+      message:
+        "Specify either --maintainer-approval-file or --maintainer-approved-sha/--maintainer-approved-path, not both.",
+    };
+  }
+  if (
+    maintainerApproved &&
+    maintainerApprovalFile === undefined &&
+    (maintainerApprovedSha === undefined || maintainerApprovedPaths.length === 0)
+  ) {
+    return {
+      kind: "error",
+      message:
+        "--maintainer-approved requires commit-and-path binding via --maintainer-approval-file <path> or --maintainer-approved-sha <sha> with --maintainer-approved-path <path>.",
+    };
+  }
+  if (
+    maintainerApprovedSha !== undefined &&
+    !FULL_COMMIT_SHA_PATTERN.test(maintainerApprovedSha.trim())
+  ) {
+    return {
+      kind: "error",
+      message: "--maintainer-approved-sha must be a full 40- or 64-character hex commit SHA.",
+    };
+  }
+  if (maintainerApprovedSha !== undefined && maintainerApprovedPaths.length === 0) {
+    return {
+      kind: "error",
+      message: "--maintainer-approved-sha requires at least one --maintainer-approved-path <path>.",
+    };
+  }
+  if (maintainerApprovedPaths.length > 0 && maintainerApprovedSha === undefined) {
+    return {
+      kind: "error",
+      message: "--maintainer-approved-path requires --maintainer-approved-sha <sha>.",
+    };
+  }
 
   return {
     kind: "options",
@@ -600,6 +668,13 @@ export function parseMergeTrainArgs(argv: ReadonlyArray<string>): ParseMergeTrai
       allowDirtyTarget,
       allowCreateRemoteBranch,
       ...(maintainerApproved ? { maintainerApproved: true } : {}),
+      ...(maintainerApprovedSha !== undefined
+        ? { maintainerApprovedSha: maintainerApprovedSha.trim() }
+        : {}),
+      ...(maintainerApprovedPaths.length > 0
+        ? { maintainerApprovedPaths: [...maintainerApprovedPaths] }
+        : {}),
+      ...(maintainerApprovalFile !== undefined ? { maintainerApprovalFile } : {}),
       keepWorktree,
     },
   };
@@ -1782,8 +1857,189 @@ const resolveCandidateOid = Effect.fn("projectHub.mergeTrain.resolveCandidateOid
   return { ok: true as const, oid: fallbackResult.stdout.trim() };
 });
 
+interface DiffSensitiveApprovalContext {
+  readonly approvedHeadSha: string;
+  readonly approvedPaths: ReadonlySet<string>;
+  readonly allowedPathsSubset?: ReadonlySet<string> | undefined;
+}
+
+const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+const resolveMergeTrainMaintainerApproval = Effect.fn(
+  "projectHub.mergeTrain.resolveMaintainerApproval",
+)(function* (options: MergeTrainOptions, candidateOid: string, workingDirectory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const hasFlagBinding =
+    options.maintainerApprovedSha !== undefined ||
+    (options.maintainerApprovedPaths !== undefined && options.maintainerApprovedPaths.length > 0);
+  const hasFileBinding = options.maintainerApprovalFile !== undefined;
+  const hasDirectBinding = options.maintainerApproval !== undefined;
+  const bindingCount =
+    (hasFlagBinding ? 1 : 0) + (hasFileBinding ? 1 : 0) + (hasDirectBinding ? 1 : 0);
+
+  if (bindingCount > 1) {
+    return {
+      ok: false as const,
+      error:
+        "Refusing to merge: specify only one maintainer approval source (receipt file, SHA+paths flags, or programmatic approval).",
+    };
+  }
+
+  if (bindingCount === 0) {
+    if (options.maintainerApproved) {
+      return {
+        ok: false as const,
+        error:
+          "Refusing to merge: --maintainer-approved requires commit-and-path binding via --maintainer-approval-file <path> or --maintainer-approved-sha <sha> with --maintainer-approved-path <path>.",
+      };
+    }
+    return { ok: true as const, context: null as DiffSensitiveApprovalContext | null };
+  }
+
+  let approval: MergeTrainMaintainerApproval;
+  if (options.maintainerApproval !== undefined) {
+    approval = options.maintainerApproval;
+  } else if (options.maintainerApprovalFile !== undefined) {
+    const resolvedFile = path.resolve(workingDirectory, options.maintainerApprovalFile);
+    const rawContent = yield* fs.readFileString(resolvedFile).pipe(
+      Effect.map((content) => ({ ok: true as const, content })),
+      Effect.catch((error) =>
+        Effect.succeed({
+          ok: false as const,
+          error: `Refusing to merge: failed to read maintainer approval file "${resolvedFile}": ${String(error)}`,
+        }),
+      ),
+    );
+    if (!rawContent.ok) {
+      return rawContent;
+    }
+    const decodedJson = decodeUnknownJson(rawContent.content);
+    if (Option.isNone(decodedJson)) {
+      return {
+        ok: false as const,
+        error: `Refusing to merge: invalid JSON in maintainer approval file "${resolvedFile}".`,
+      };
+    }
+    const parsed = decodedJson.value;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        ok: false as const,
+        error: `Refusing to merge: maintainer approval file "${resolvedFile}" must contain a JSON object.`,
+      };
+    }
+    const record = parsed as Record<string, unknown>;
+    const rawDecision =
+      typeof record.decision === "string"
+        ? record.decision
+        : typeof record.state === "string"
+          ? record.state
+          : "";
+    if (rawDecision !== "approved" && rawDecision !== "rejected" && rawDecision !== "pending") {
+      return {
+        ok: false as const,
+        error: `Refusing to merge: maintainer approval receipt has invalid decision/state "${rawDecision || "(missing)"}".`,
+      };
+    }
+    const nestedApproval =
+      record.approval !== null &&
+      typeof record.approval === "object" &&
+      !Array.isArray(record.approval)
+        ? (record.approval as Record<string, unknown>)
+        : null;
+    const rawSha =
+      typeof record.approvedHeadSha === "string"
+        ? record.approvedHeadSha
+        : typeof nestedApproval?.approvedHeadSha === "string"
+          ? nestedApproval.approvedHeadSha
+          : typeof record.candidateHeadSha === "string"
+            ? record.candidateHeadSha
+            : "";
+    const rawPaths = Array.isArray(record.approvedPaths)
+      ? record.approvedPaths
+      : Array.isArray(nestedApproval?.approvedPaths)
+        ? nestedApproval.approvedPaths
+        : Array.isArray(record.sensitiveForkReleasePaths)
+          ? record.sensitiveForkReleasePaths
+          : [];
+    const approvedPaths = rawPaths.filter((entry): entry is string => typeof entry === "string");
+    approval = {
+      decision: rawDecision,
+      approvedHeadSha: rawSha,
+      approvedPaths,
+    };
+  } else {
+    const sha = options.maintainerApprovedSha?.trim() ?? "";
+    const paths = options.maintainerApprovedPaths ?? [];
+    if (!FULL_COMMIT_SHA_PATTERN.test(sha) || paths.length === 0) {
+      return {
+        ok: false as const,
+        error:
+          "Refusing to merge: --maintainer-approved-sha must be a full commit SHA paired with at least one --maintainer-approved-path.",
+      };
+    }
+    approval = {
+      decision: "approved",
+      approvedHeadSha: sha,
+      approvedPaths: paths,
+    };
+  }
+
+  if (approval.decision === "rejected") {
+    return {
+      ok: false as const,
+      error: `Refusing to merge: maintainer review decision is "rejected" for commit ${approval.approvedHeadSha || candidateOid}.`,
+    };
+  }
+  if (approval.decision !== "approved") {
+    return {
+      ok: false as const,
+      error: `Refusing to merge: maintainer review decision is "${approval.decision}" (must be "approved").`,
+    };
+  }
+
+  const approvedHeadSha = approval.approvedHeadSha.trim();
+  if (!FULL_COMMIT_SHA_PATTERN.test(approvedHeadSha)) {
+    return {
+      ok: false as const,
+      error: `Refusing to merge: maintainer approval approvedHeadSha "${approvedHeadSha}" is not a full commit SHA.`,
+    };
+  }
+  if (approvedHeadSha.toLowerCase() !== candidateOid.toLowerCase()) {
+    return {
+      ok: false as const,
+      error: `Refusing to merge: candidate commit ${candidateOid} does not match maintainer-approved commit ${approvedHeadSha} (branch moved after review).`,
+    };
+  }
+
+  const approvedPaths = new Set(
+    approval.approvedPaths
+      .map((entry) => normalizeProjectHubRepoPath(entry))
+      .filter((entry) => entry.length > 0),
+  );
+  if (approvedPaths.size === 0) {
+    return {
+      ok: false as const,
+      error: `Refusing to merge: maintainer approval for commit ${approvedHeadSha} lists no approved sensitive paths.`,
+    };
+  }
+
+  return {
+    ok: true as const,
+    context: {
+      approvedHeadSha,
+      approvedPaths,
+    } satisfies DiffSensitiveApprovalContext,
+  };
+});
+
 const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtectedPaths")(
-  function* (cwd: string, revRange: string, maintainerApproved: boolean = false) {
+  function* (
+    cwd: string,
+    revRange: string,
+    approvalContext: DiffSensitiveApprovalContext | null = null,
+  ) {
     const diffResult = yield* runGitCapture(cwd, [
       "--no-optional-locks",
       "diff",
@@ -1816,13 +2072,29 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
         error: `Refusing to merge: protected upstream path(s) modified: ${touched.join(", ")}${forkNote}`,
       };
     }
-    if (touchedSensitiveForkRelease.length > 0 && !maintainerApproved) {
-      return {
-        ok: false as const,
-        touched: [] as ReadonlyArray<string>,
-        touchedSensitiveForkRelease,
-        error: `Refusing to merge without maintainer review: sensitive fork-owned release/deploy/signing/brand path(s) modified: ${touchedSensitiveForkRelease.join(", ")}. Re-run with --maintainer-approved after explicit maintainer review.`,
-      };
+    if (touchedSensitiveForkRelease.length > 0) {
+      if (approvalContext === null) {
+        return {
+          ok: false as const,
+          touched: [] as ReadonlyArray<string>,
+          touchedSensitiveForkRelease,
+          error: `Refusing to merge without commit-and-path-bound maintainer review: sensitive fork-owned release/deploy/signing/brand path(s) modified in ${revRange}: ${touchedSensitiveForkRelease.join(", ")}. Re-run with --maintainer-approval-file <receipt.json> or --maintainer-approved --maintainer-approved-sha <sha> --maintainer-approved-path <path> after explicit maintainer review.`,
+        };
+      }
+      const unapprovedPaths = touchedSensitiveForkRelease.filter(
+        (entry) =>
+          !approvalContext.approvedPaths.has(entry) ||
+          (approvalContext.allowedPathsSubset !== undefined &&
+            !approvalContext.allowedPathsSubset.has(entry)),
+      );
+      if (unapprovedPaths.length > 0) {
+        return {
+          ok: false as const,
+          touched: [] as ReadonlyArray<string>,
+          touchedSensitiveForkRelease,
+          error: `Refusing to merge: sensitive fork-owned release path(s) not covered by maintainer approval for commit ${approvalContext.approvedHeadSha}: ${unapprovedPaths.join(", ")}.`,
+        };
+      }
     }
     return {
       ok: true as const,
@@ -1973,13 +2245,21 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
   }
   const candidateOid = resolvedCandidate.oid;
 
-  const maintainerApproved = Boolean(options.maintainerApproved);
+  const resolvedApproval = yield* resolveMergeTrainMaintainerApproval(
+    options,
+    candidateOid,
+    workingDirectory,
+  );
+  if (!resolvedApproval.ok) {
+    return yield* fail([resolvedApproval.error], { repoRoot, initialTargetOid, candidateOid });
+  }
+  const candidateApprovalContext = resolvedApproval.context;
 
   // 5. Preflight protected-path audit on candidate diff relative to merge-base with target.
   const preflightProtected = yield* auditDiffProtectedPaths(
     repoRoot,
     `${initialTargetOid}...${candidateOid}`,
-    maintainerApproved,
+    candidateApprovalContext,
   );
   if (!preflightProtected.ok) {
     return yield* fail([preflightProtected.error], {
@@ -2204,10 +2484,15 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       retryExpectedRemoteExisted = true;
     }
 
+    const retryApprovalContext =
+      candidateApprovalContext !== null &&
+      initialTargetOid.toLowerCase() === candidateApprovalContext.approvedHeadSha.toLowerCase()
+        ? candidateApprovalContext
+        : null;
     const outgoingProtected = yield* auditDiffProtectedPaths(
       repoRoot,
       `${retryAuditBaseOid}..${initialTargetOid}`,
-      maintainerApproved,
+      retryApprovalContext,
     );
     if (!outgoingProtected.ok) {
       return yield* fail([outgoingProtected.error], {
@@ -2470,10 +2755,11 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       if (!baseline.ok) {
         return yield* fail([baseline.error], { repoRoot, initialTargetOid, candidateOid });
       }
+      // Candidate maintainer approval never waives unrelated local-only commits already on target.
       const localOnlyProtected = yield* auditDiffProtectedPaths(
         repoRoot,
         `${baseline.auditBaseOid}..${initialTargetOid}`,
-        maintainerApproved,
+        null,
       );
       if (!localOnlyProtected.ok) {
         return yield* fail([localOnlyProtected.error], {
@@ -2506,10 +2792,11 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
             { repoRoot, initialTargetOid, candidateOid },
           );
         }
+        // Candidate maintainer approval never waives unrelated local-only commits already on target.
         const localOnlyProtected = yield* auditDiffProtectedPaths(
           repoRoot,
           `${initialRemoteTargetOid}..${initialTargetOid}`,
-          maintainerApproved,
+          null,
         );
         if (!localOnlyProtected.ok) {
           return yield* fail([localOnlyProtected.error], {
@@ -2614,10 +2901,17 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     const verifiedSha = verifiedShaResult.stdout.trim();
 
     // 9. Audit protected paths across the full outgoing range (remoteTip/baseline..HEAD or target..HEAD).
+    const postRebaseApprovalContext: DiffSensitiveApprovalContext | null =
+      candidateApprovalContext === null
+        ? null
+        : {
+            ...candidateApprovalContext,
+            allowedPathsSubset: new Set(preflightProtected.touchedSensitiveForkRelease),
+          };
     const postRebaseProtected = yield* auditDiffProtectedPaths(
       worktreePath,
       `${auditBaseOid}..HEAD`,
-      maintainerApproved,
+      postRebaseApprovalContext,
     );
     if (!postRebaseProtected.ok) {
       return yield* fail([postRebaseProtected.error], {

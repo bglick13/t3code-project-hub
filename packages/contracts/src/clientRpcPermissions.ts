@@ -15,6 +15,12 @@ import {
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
+import {
+  isProjectHubMaintainerReviewOutboxMessageId,
+  PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+  PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
+  ProjectHubOutboxAnswerInput,
+} from "./projectHub.ts";
 import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
@@ -152,6 +158,7 @@ export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
+const decodeProjectHubOutboxAnswer = Schema.decodeUnknownSync(ProjectHubOutboxAnswerInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -169,6 +176,17 @@ export function clientRpcRequiredScopes(
       (payload.action === "create_pr" || payload.action === "commit_push_pr")
     )
       return [AuthSourceControlWriteScope, AuthOrchestrationReadScope];
+  }
+  // Maintainer-review Outbox cards gate sensitive fork release changes, so scoped operators cannot answer them.
+  if (method === WS_METHODS.projectHubOutboxAnswer && input !== undefined) {
+    const payload = decodeProjectHubOutboxAnswer(input);
+    if (
+      isProjectHubMaintainerReviewOutboxMessageId(payload.messageId) ||
+      payload.optionId === PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID ||
+      payload.optionId === PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID
+    ) {
+      return [AuthOrchestrationOperateScope, AuthEnvironmentMaintainScope, AuthAccessWriteScope];
+    }
   }
   // Handing out access takes holding it: the caller gets back a credential it can spend itself.
   if (method === WS_METHODS.peerLinksPairLink && input !== undefined) {
