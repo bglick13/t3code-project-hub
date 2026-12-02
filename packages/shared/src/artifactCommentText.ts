@@ -36,7 +36,6 @@ const IGNORED_TAGS = new Set([
   "audio",
   "button",
   "canvas",
-  "details",
   "embed",
   "iframe",
   "img",
@@ -47,6 +46,7 @@ const IGNORED_TAGS = new Set([
   "script",
   "source",
   "style",
+  "summary",
   "svg",
   "template",
   "textarea",
@@ -60,6 +60,7 @@ const BLOCK_TAGS = new Set([
   "blockquote",
   "caption",
   "dd",
+  "details",
   "dialog",
   "div",
   "dl",
@@ -86,7 +87,6 @@ const BLOCK_TAGS = new Set([
   "pre",
   "search",
   "section",
-  "summary",
   "table",
   "tbody",
   "tfoot",
@@ -211,26 +211,59 @@ export function projectTreeToAnchorText<TNode>(
       }
     }
 
-    const slice = nodeStart === 0 ? rawValue : rawValue.slice(nodeStart);
-
     if (pendingSeparator !== "") {
       pushSynthetic(pendingSeparator);
       pendingSeparator = "";
       inlineRunStart = chunks.length;
     } else if (pendingLineBreak) {
-      if (!slice.startsWith("\n") && !slice.startsWith("\r")) {
+      const firstChar = rawValue[nodeStart];
+      if (firstChar !== "\n" && firstChar !== "\r") {
         pushSynthetic("\n");
       }
       pendingLineBreak = false;
     }
 
-    const start = outputLength;
-    const end = start + slice.length;
-    const segIndex = segments.length;
-    segments.push({ node, nodeStart, nodeEnd, start, end });
-    chunks.push(slice);
-    chunkSegmentIndex.push(segIndex);
-    outputLength = end;
+    if (rawValue.indexOf("\r", nodeStart) === -1) {
+      const slice = nodeStart === 0 ? rawValue : rawValue.slice(nodeStart);
+      const start = outputLength;
+      const end = start + slice.length;
+      const segIndex = segments.length;
+      segments.push({ node, nodeStart, nodeEnd, start, end });
+      chunks.push(slice);
+      chunkSegmentIndex.push(segIndex);
+      outputLength = end;
+      atBlockStart = false;
+      return;
+    }
+
+    // Normalize decoded CR/CRLF inside text nodes while preserving exact source node slices.
+    let cursor = nodeStart;
+    while (cursor < nodeEnd) {
+      const crIndex = rawValue.indexOf("\r", cursor);
+      if (crIndex === -1) {
+        const slice = rawValue.slice(cursor, nodeEnd);
+        const start = outputLength;
+        const end = start + slice.length;
+        const segIndex = segments.length;
+        segments.push({ node, nodeStart: cursor, nodeEnd, start, end });
+        chunks.push(slice);
+        chunkSegmentIndex.push(segIndex);
+        outputLength = end;
+        break;
+      }
+      if (crIndex > cursor) {
+        const slice = rawValue.slice(cursor, crIndex);
+        const start = outputLength;
+        const end = start + slice.length;
+        const segIndex = segments.length;
+        segments.push({ node, nodeStart: cursor, nodeEnd: crIndex, start, end });
+        chunks.push(slice);
+        chunkSegmentIndex.push(segIndex);
+        outputLength = end;
+      }
+      pushSynthetic("\n");
+      cursor = rawValue[crIndex + 1] === "\n" ? crIndex + 2 : crIndex + 1;
+    }
     atBlockStart = false;
   };
 
@@ -356,22 +389,44 @@ export function projectTreeToAnchorText<TNode>(
 
 const EMPTY_HAST_CHILDREN: ReadonlyArray<AnchorHastNode> = [];
 
+function hasMermaidLanguageClass(node: AnchorHastNode): boolean {
+  const className = node.properties?.className;
+  if (Array.isArray(className)) {
+    return className.some((entry) => entry === "language-mermaid");
+  }
+  if (typeof className === "string") {
+    return /(?:^|\s)language-mermaid(?:\s|$)/.test(className);
+  }
+  return false;
+}
+
+function isMermaidCodePreElement(node: AnchorHastNode): boolean {
+  if (node.type !== "element" || node.tagName?.toLowerCase() !== "pre") {
+    return false;
+  }
+  const children = node.children;
+  if (children === undefined || children.length !== 1) {
+    return false;
+  }
+  const onlyChild = children[0]!;
+  return (
+    onlyChild.type === "element" &&
+    onlyChild.tagName?.toLowerCase() === "code" &&
+    hasMermaidLanguageClass(onlyChild)
+  );
+}
+
 const HAST_ANCHOR_TEXT_ADAPTER: AnchorTextTreeAdapter<AnchorHastNode> = {
-  getText: (node) =>
-    node.type === "text" && typeof node.value === "string"
-      ? node.value.includes("\r\n")
-        ? node.value.replace(/\r\n/g, "\n")
-        : node.value
-      : null,
+  getText: (node) => (node.type === "text" && typeof node.value === "string" ? node.value : null),
   getTagName: (node) =>
     node.type === "element" && typeof node.tagName === "string" ? node.tagName : null,
   isIgnoredElement: (node) => {
+    if (isMermaidCodePreElement(node)) return true;
     const props = node.properties;
     if (props === undefined) return false;
     return (
       props.dataArtifactCommentIgnore !== undefined ||
       props.dataThreadFindIgnore !== undefined ||
-      props.dataMarkdownDetails !== undefined ||
       props.role === "toolbar"
     );
   },
@@ -415,8 +470,6 @@ const anchorMarkdownProcessor = unified()
 const MAX_CACHE_ENTRIES = 16;
 const MAX_CACHE_TOTAL_CHARS = 256_000;
 const MAX_CACHE_ENTRY_CHARS = 128_000;
-// Beyond 1M chars, synchronous remark/rehype parsing would stall mobile renders for seconds.
-const MAX_FULL_PARSE_MARKDOWN_CHARS = 1_000_000;
 const projectedTextCache = new Map<string, string>();
 let projectedTextCacheChars = 0;
 let lastLargeDocument: { readonly markdown: string; readonly projected: string } | null = null;
@@ -457,15 +510,12 @@ export function projectMarkdownToAnchorText(markdown: string): string {
     return cached;
   }
   const normalized = markdown.includes("\r") ? markdown.replace(/\r\n?/g, "\n") : markdown;
-  const projected =
-    normalized.length > MAX_FULL_PARSE_MARKDOWN_CHARS
-      ? normalized.trim()
-      : projectHastToAnchorText(
-          anchorMarkdownProcessor.runSync(
-            anchorMarkdownProcessor.parse(normalized),
-            normalized,
-          ) as AnchorHastNode,
-        );
+  const projected = projectHastToAnchorText(
+    anchorMarkdownProcessor.runSync(
+      anchorMarkdownProcessor.parse(normalized),
+      normalized,
+    ) as AnchorHastNode,
+  );
   rememberProjectedText(markdown, projected);
   return projected;
 }

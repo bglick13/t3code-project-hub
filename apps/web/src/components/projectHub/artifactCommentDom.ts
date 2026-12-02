@@ -59,13 +59,39 @@ const HIGHLIGHT_KIND_PRIORITY: Record<ArtifactHighlightKind, number> = {
   resolved: 1,
 };
 
+function isMermaidPreDomElement(element: Element): boolean {
+  if (element.tagName.toLowerCase() !== "pre") {
+    return false;
+  }
+  const children = element.childNodes;
+  if (!children || children.length !== 1) {
+    return false;
+  }
+  const onlyChild = children[0];
+  if (!onlyChild || onlyChild.nodeType !== 1) {
+    return false;
+  }
+  const codeEl = onlyChild as Element;
+  if (codeEl.tagName.toLowerCase() !== "code") {
+    return false;
+  }
+  const className =
+    typeof codeEl.getAttribute === "function" ? (codeEl.getAttribute("class") ?? "") : "";
+  return /(?:^|\s)language-mermaid(?:\s|$)/.test(className);
+}
+
 function isIgnoredDomElement(element: Element): boolean {
+  const getAttribute =
+    typeof element.getAttribute === "function"
+      ? (name: string) => element.getAttribute(name)
+      : () => null;
   return (
     isAnchorIgnoredTagName(element.tagName) ||
     element.hasAttribute("data-artifact-comment-ignore") ||
     element.hasAttribute("data-thread-find-ignore") ||
-    element.hasAttribute("data-markdown-details") ||
-    (typeof element.getAttribute === "function" && element.getAttribute("role") === "toolbar")
+    getAttribute("role") === "toolbar" ||
+    getAttribute("data-language") === "mermaid" ||
+    isMermaidPreDomElement(element)
   );
 }
 
@@ -154,32 +180,71 @@ export function collectLegacyAnnotatableTextNodes(root: HTMLElement): Annotatabl
   };
 }
 
+function countNonWhitespaceChars(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (!/\s/.test(text[i]!)) count += 1;
+  }
+  return count;
+}
+
+function buildCanonicalSegmentsByNode(
+  segments: ReadonlyArray<AnnotatableTextSegment>,
+): Map<Text, Array<AnnotatableTextSegment>> {
+  const byNode = new Map<Text, Array<AnnotatableTextSegment>>();
+  for (const segment of segments) {
+    const list = byNode.get(segment.node);
+    if (list !== undefined) {
+      list.push(segment);
+    } else {
+      byNode.set(segment.node, [segment]);
+    }
+  }
+  return byNode;
+}
+
 function mapLegacyRangeToCanonicalOffsets(
   legacySegments: ReadonlyArray<AnnotatableTextSegment>,
-  canonicalSegmentByNode: ReadonlyMap<Text, AnnotatableTextSegment>,
+  canonicalSegmentsByNode: ReadonlyMap<Text, ReadonlyArray<AnnotatableTextSegment>>,
   legacyStart: number,
   legacyEnd: number,
-): { readonly startOffset: number; readonly endOffset: number } | null {
+): {
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly partial: boolean;
+  readonly coverageRatio: number;
+} | null {
   let mappedStart = Number.POSITIVE_INFINITY;
   let mappedEnd = Number.NEGATIVE_INFINITY;
+  let totalNonWs = 0;
+  let coveredNonWs = 0;
 
   for (const lseg of legacySegments) {
     if (legacyStart >= lseg.end || legacyEnd <= lseg.start) continue;
-    const cseg = canonicalSegmentByNode.get(lseg.node);
-    if (cseg === undefined) continue;
+    const nodeValue = lseg.node.nodeValue ?? "";
     const nodeSliceStart = lseg.nodeStart + Math.max(0, legacyStart - lseg.start);
     const nodeSliceEnd = lseg.nodeStart + Math.min(lseg.end - lseg.start, legacyEnd - lseg.start);
-    const overlapStart = Math.max(nodeSliceStart, cseg.nodeStart);
-    const overlapEnd = Math.min(nodeSliceEnd, cseg.nodeEnd);
-    if (overlapEnd <= overlapStart) continue;
-    mappedStart = Math.min(mappedStart, cseg.start + (overlapStart - cseg.nodeStart));
-    mappedEnd = Math.max(mappedEnd, cseg.start + (overlapEnd - cseg.nodeStart));
+    if (nodeSliceEnd <= nodeSliceStart) continue;
+    totalNonWs += countNonWhitespaceChars(nodeValue.slice(nodeSliceStart, nodeSliceEnd));
+
+    const csegs = canonicalSegmentsByNode.get(lseg.node);
+    if (csegs === undefined) continue;
+    for (const cseg of csegs) {
+      const overlapStart = Math.max(nodeSliceStart, cseg.nodeStart);
+      const overlapEnd = Math.min(nodeSliceEnd, cseg.nodeEnd);
+      if (overlapEnd <= overlapStart) continue;
+      coveredNonWs += countNonWhitespaceChars(nodeValue.slice(overlapStart, overlapEnd));
+      mappedStart = Math.min(mappedStart, cseg.start + (overlapStart - cseg.nodeStart));
+      mappedEnd = Math.max(mappedEnd, cseg.start + (overlapEnd - cseg.nodeStart));
+    }
   }
 
   if (!Number.isFinite(mappedStart) || !Number.isFinite(mappedEnd) || mappedEnd <= mappedStart) {
     return null;
   }
-  return { startOffset: mappedStart, endOffset: mappedEnd };
+  const partial = totalNonWs > 0 && coveredNonWs < totalNonWs;
+  const coverageRatio = totalNonWs > 0 ? coveredNonWs / totalNonWs : 1;
+  return { startOffset: mappedStart, endOffset: mappedEnd, partial, coverageRatio };
 }
 
 function isExactAnchorMatch(resolved: ResolvedArtifactCommentAnchor): boolean {
@@ -196,13 +261,20 @@ export function reanchorArtifactCommentInDom(
   options: {
     readonly onRecordedVersion: boolean;
     readonly getLegacyProjection: () => AnnotatableTextMap;
-    readonly getCanonicalSegmentByNode?: () => ReadonlyMap<Text, AnnotatableTextSegment>;
+    readonly getCanonicalSegmentsByNode?: () => ReadonlyMap<
+      Text,
+      ReadonlyArray<AnnotatableTextSegment>
+    >;
   },
 ): ResolvedArtifactCommentAnchor {
   const canonicalResolved = reanchorArtifactComment(canonical.plainText, anchor, {
     onRecordedVersion: options.onRecordedVersion,
   });
   if (isExactAnchorMatch(canonicalResolved)) {
+    return canonicalResolved;
+  }
+  // On edited versions, never let the legacy projection override a valid canonical match.
+  if (!options.onRecordedVersion && canonicalResolved.status === "anchored") {
     return canonicalResolved;
   }
 
@@ -214,34 +286,39 @@ export function reanchorArtifactCommentInDom(
   const legacyResolved = reanchorArtifactComment(legacy.plainText, anchor, {
     onRecordedVersion: options.onRecordedVersion,
   });
-  const preferLegacy =
-    isExactAnchorMatch(legacyResolved) ||
-    (canonicalResolved.status === "detached" &&
-      canonicalResolved.detachedReason !== "ambiguous" &&
-      legacyResolved.status === "anchored");
-  if (preferLegacy && legacyResolved.startOffset !== null && legacyResolved.endOffset !== null) {
-    let segmentByNode = options.getCanonicalSegmentByNode?.();
-    if (segmentByNode === undefined) {
-      const built = new Map<Text, AnnotatableTextSegment>();
-      for (const segment of canonical.segments) {
-        built.set(segment.node, segment);
-      }
-      segmentByNode = built;
-    }
+  const canRecoverDetached =
+    canonicalResolved.status === "detached" &&
+    canonicalResolved.detachedReason !== "ambiguous" &&
+    legacyResolved.status === "anchored";
+  const canOverrideOnRecordedVersion =
+    options.onRecordedVersion && isExactAnchorMatch(legacyResolved);
+
+  if (
+    (canOverrideOnRecordedVersion || canRecoverDetached) &&
+    legacyResolved.startOffset !== null &&
+    legacyResolved.endOffset !== null
+  ) {
+    const segmentsByNode =
+      options.getCanonicalSegmentsByNode?.() ?? buildCanonicalSegmentsByNode(canonical.segments);
     const mapped = mapLegacyRangeToCanonicalOffsets(
       legacy.segments,
-      segmentByNode,
+      segmentsByNode,
       legacyResolved.startOffset,
       legacyResolved.endOffset,
     );
     if (mapped !== null) {
+      if (mapped.partial && canonicalResolved.status === "anchored") {
+        return canonicalResolved;
+      }
       return {
         status: "anchored",
-        matchKind: legacyResolved.matchKind,
+        matchKind: mapped.partial ? "normalized_quote" : legacyResolved.matchKind,
         startOffset: mapped.startOffset,
         endOffset: mapped.endOffset,
         matchedText: canonical.plainText.slice(mapped.startOffset, mapped.endOffset),
-        score: legacyResolved.score,
+        score: mapped.partial
+          ? Math.min(0.95, Math.max(0.5, mapped.coverageRatio))
+          : legacyResolved.score,
       };
     }
   }
@@ -272,9 +349,17 @@ function resolveDomPointToOffset(
     return null;
   }
   if (container.nodeType === Node.TEXT_NODE) {
-    const seg = segments.find((entry) => entry.node === container);
-    if (seg !== undefined) {
-      return seg.start + Math.max(0, Math.min(seg.end - seg.start, nodeOffset - seg.nodeStart));
+    const matchingSegments = segments.filter((entry) => entry.node === container);
+    if (matchingSegments.length > 0) {
+      for (const seg of matchingSegments) {
+        if (nodeOffset < seg.nodeStart) {
+          return seg.start;
+        }
+        if (nodeOffset <= seg.nodeEnd) {
+          return seg.start + (nodeOffset - seg.nodeStart);
+        }
+      }
+      return matchingSegments[matchingSegments.length - 1]!.end;
     }
     // Skipped structural whitespace text nodes still map to their collapsed document boundary.
     const boundaryRange = root.ownerDocument.createRange();

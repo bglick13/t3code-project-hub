@@ -481,7 +481,7 @@ it("keeps a legacy comment on A<br>B anchored on the first paragraph instead of 
   }
 });
 
-it("keeps math and <details> anchor text aligned with shared projection even when math rendering is enabled and <details> is toggled", async () => {
+it("keeps math, <details> body selections, and mermaid blocks aligned with shared projection", async () => {
   await page.viewport(1280, 800);
   const previousSettings = getClientSettings();
   __setClientSettingsForTests({ ...previousSettings, mathRenderingEnabled: true });
@@ -490,15 +490,21 @@ it("keeps math and <details> anchor text aligned with shared projection even whe
     const markdown = [
       "before $x^2$ after",
       "",
-      "<details><summary>Summary</summary>Body</details>",
+      "<details><summary>Summary</summary>Body inside details.</details>",
+      "",
+      "```mermaid",
+      "graph TD",
+      "  A --> B",
+      "```",
       "",
       "After details quote.",
     ].join("\n");
     const sharedProjected = projectMarkdownToAnchorText(markdown);
-    expect(sharedProjected).toBe("before $x^2$ after\nAfter details quote.");
+    expect(sharedProjected).toBe("before $x^2$ after\nBody inside details.\nAfter details quote.");
 
     const quotes = [
       ["math-comment", "before $x^2$ after"],
+      ["details-body-comment", "Body inside details."],
       ["after-details", "After details quote."],
     ] as const;
     const threads: Array<ProjectArtifactCommentThread> = quotes.map(([id, quote]) => {
@@ -562,9 +568,8 @@ it("keeps math and <details> anchor text aligned with shared projection even whe
       />,
     );
 
-    for (const [id] of quotes) {
-      await expect.poll(() => overlayFor(id)).not.toBeNull();
-    }
+    await expect.poll(() => overlayFor("math-comment")).not.toBeNull();
+    await expect.poll(() => overlayFor("after-details")).not.toBeNull();
 
     const contentEl = screen.container.querySelector<HTMLElement>(
       '[data-artifact-key="art-math-details:1"]',
@@ -582,16 +587,44 @@ it("keeps math and <details> anchor text aligned with shared projection even whe
       });
     }
 
-    // Expand <details> and verify the mounted body does not shift anchor text or comment offsets.
+    // Expand <details> and verify the body can be selected, highlighted, and keeps offsets invariant.
     const summaryButton = contentEl.querySelector<HTMLButtonElement>(
       "[data-markdown-details-summary]",
     )!;
     expect(summaryButton).not.toBeNull();
     await userEvent.click(page.elementLocator(summaryButton));
-    await expect
-      .poll(() => contentEl.querySelector("[data-markdown-details-content]")?.textContent)
-      .toContain("Body");
+    await expect.poll(() => overlayFor("details-body-comment")).not.toBeNull();
 
+    expect(collectAnnotatableTextNodes(contentEl).plainText).toBe(sharedProjected);
+    const detailsContent = contentEl.querySelector<HTMLElement>("[data-markdown-details-content]")!;
+    const bodyTextNode = Array.from(detailsContent.childNodes).find(
+      (n): n is Text =>
+        n.nodeType === Node.TEXT_NODE && (n.nodeValue ?? "").includes("Body inside"),
+    )!;
+    expect(bodyTextNode).toBeDefined();
+    const detailsRange = document.createRange();
+    detailsRange.setStart(bodyTextNode, 0);
+    detailsRange.setEnd(bodyTextNode, bodyTextNode.nodeValue!.length);
+    const detailsSelector = selectionRangeToAnchorSelector(contentEl, detailsRange);
+    expect(detailsSelector).not.toBeNull();
+    expect(detailsSelector!.quote).toBe("Body inside details.");
+    expect(
+      reanchorArtifactComment(sharedProjected, detailsSelector!, { onRecordedVersion: true }),
+    ).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_offset",
+      matchedText: "Body inside details.",
+    });
+
+    // Toggle Mermaid diagram to "Show code" and verify offsets remain identical.
+    const showCodeButton = contentEl.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show code"]',
+    )!;
+    expect(showCodeButton).not.toBeNull();
+    await userEvent.click(page.elementLocator(showCodeButton));
+    await expect
+      .poll(() => contentEl.querySelector('button[aria-label="Show diagram"]'))
+      .not.toBeNull();
     expect(collectAnnotatableTextNodes(contentEl).plainText).toBe(sharedProjected);
     for (const [id, quote] of quotes) {
       const expectedStart = sharedProjected.indexOf(quote);

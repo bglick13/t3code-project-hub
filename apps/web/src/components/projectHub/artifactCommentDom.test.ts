@@ -318,28 +318,165 @@ describe("artifactCommentDom.computeHighlightOverlayRects", () => {
       matchedText: "A\nB",
     });
 
-    // Across an unrelated edit above (onRecordedVersion: false), exact legacy context still pins A<br>B.
+    // Across an unrelated edit above when no duplicate AB exists (onRecordedVersion: false),
+    // legacy context recovers A<br>B from a detached canonical result.
     const editedRoot = el("DIV", [
       el("P", [text("Intro")]),
       text("\n"),
       el("P", [textA, el("BR", []), textB]),
-      textBetween,
-      el("P", [textAB]),
     ]) as unknown as HTMLElement;
     const editedCanonical = collectAnnotatableTextNodes(editedRoot);
     const editedLegacy = collectLegacyAnnotatableTextNodes(editedRoot);
     expect(
-      reanchorArtifactCommentInDom(editedCanonical, legacySelector, {
-        onRecordedVersion: false,
-        getLegacyProjection: () => editedLegacy,
-      }),
+      reanchorArtifactCommentInDom(
+        editedCanonical,
+        { ...legacySelector, suffixContext: "" },
+        {
+          onRecordedVersion: false,
+          getLegacyProjection: () => editedLegacy,
+        },
+      ),
     ).toMatchObject({
       status: "anchored",
-      matchKind: "exact_context",
+      matchKind: "unique_quote",
       startOffset: 6,
       endOffset: 9,
       matchedText: "A\nB",
     });
+  });
+
+  it("does not let legacy matching override a genuinely moved quote on an edited version", () => {
+    const el = (
+      tagName: string,
+      children: Array<Node>,
+      attrs: Record<string, string> = {},
+    ): Element =>
+      ({
+        nodeType: 1,
+        tagName,
+        hasAttribute: (name: string) => name in attrs,
+        getAttribute: (name: string) => attrs[name] ?? null,
+        childNodes: children,
+      }) as unknown as Element;
+    const text = (nodeValue: string): Text =>
+      ({
+        nodeType: 3,
+        nodeValue,
+        childNodes: [],
+      }) as unknown as Text;
+
+    // Original v1: "Keep AB here." -> user selected "AB".
+    const v1Selector = extractArtifactCommentAnchorSelector("Keep AB here.", 5, 7)!;
+
+    // Edited v2: original passage changed to "Keep A<br>B here." and "Moved: AB." was added elsewhere.
+    const v2Root = el("DIV", [
+      el("P", [text("Keep A"), el("BR", []), text("B here.")]),
+      text("\n"),
+      el("P", [text("Moved: AB.")]),
+    ]) as unknown as HTMLElement;
+    const canonical = collectAnnotatableTextNodes(v2Root);
+    const legacy = collectLegacyAnnotatableTextNodes(v2Root);
+    expect(canonical.plainText).toBe("Keep A\nB here.\nMoved: AB.");
+    expect(legacy.plainText).toBe("Keep AB here.\nMoved: AB.");
+
+    const resolved = reanchorArtifactCommentInDom(canonical, v1Selector, {
+      onRecordedVersion: false,
+      getLegacyProjection: () => legacy,
+    });
+    expect(resolved).toMatchObject({
+      status: "anchored",
+      matchKind: "unique_quote",
+      startOffset: 22,
+      endOffset: 24,
+      matchedText: "AB",
+    });
+  });
+
+  it("downgrades partial legacy ranges that lose excluded chrome instead of reporting exact_offset score 1", () => {
+    const el = (
+      tagName: string,
+      children: Array<Node>,
+      attrs: Record<string, string> = {},
+    ): Element =>
+      ({
+        nodeType: 1,
+        tagName,
+        hasAttribute: (name: string) => name in attrs,
+        getAttribute: (name: string) => attrs[name] ?? null,
+        childNodes: children,
+      }) as unknown as Element;
+    const text = (nodeValue: string): Text =>
+      ({
+        nodeType: 3,
+        nodeValue,
+        childNodes: [],
+      }) as unknown as Text;
+
+    // Legacy projection included code-fence header title ("config.ts") which canonical ignores via data-thread-find-ignore.
+    const root = el("DIV", [
+      el("P", [text("Intro")]),
+      el("DIV", [
+        el("DIV", [text("config.ts")], { "data-thread-find-ignore": "" }),
+        el("PRE", [el("CODE", [text("const x = 1;\n")])]),
+      ]),
+    ]) as unknown as HTMLElement;
+
+    const canonical = collectAnnotatableTextNodes(root);
+    const legacy = collectLegacyAnnotatableTextNodes(root);
+    expect(canonical.plainText).toBe("Intro\nconst x = 1;");
+    expect(legacy.plainText).toBe("Introconfig.tsconst x = 1;\n");
+
+    const legacySelector = extractArtifactCommentAnchorSelector(
+      legacy.plainText,
+      0,
+      "Introconfig.tsconst x = 1;".length,
+    )!;
+    const resolved = reanchorArtifactCommentInDom(canonical, legacySelector, {
+      onRecordedVersion: true,
+      getLegacyProjection: () => legacy,
+    });
+    expect(resolved.status).toBe("anchored");
+    expect(resolved.matchKind).toBe("normalized_quote");
+    expect(resolved.score).toBeLessThan(1);
+    expect(resolved.matchedText).toBe("Intro\nconst x = 1;");
+  });
+
+  it("normalizes decoded CRLF in DOM text nodes and ignores mermaid blocks identically to HAST", () => {
+    const el = (
+      tagName: string,
+      children: Array<Node>,
+      attrs: Record<string, string> = {},
+    ): Element =>
+      ({
+        nodeType: 1,
+        tagName,
+        hasAttribute: (name: string) => name in attrs,
+        getAttribute: (name: string) => attrs[name] ?? null,
+        childNodes: children,
+      }) as unknown as Element;
+    const text = (nodeValue: string): Text =>
+      ({
+        nodeType: 3,
+        nodeValue,
+        childNodes: [],
+      }) as unknown as Text;
+
+    const root = el("DIV", [
+      el("P", [text("first\r\nsecond")]),
+      el("DIV", [el("PRE", [el("CODE", [text("graph TD\nA-->B\n")])])], {
+        "data-language": "mermaid",
+      }),
+      el("P", [text("after")]),
+    ]) as unknown as HTMLElement;
+
+    const collected = collectAnnotatableTextNodes(root);
+    expect(collected.plainText).toBe("first\nsecond\nafter");
+    expect(collected.segments).toHaveLength(3);
+    for (const seg of collected.segments) {
+      expect(collected.plainText.slice(seg.start, seg.end)).toBe(
+        (seg.node.nodeValue ?? "").slice(seg.nodeStart, seg.nodeEnd),
+      );
+    }
   });
 });
 
@@ -459,14 +596,24 @@ describe("wordsHast vs shared projectMarkdownToAnchorText parity", () => {
       "Target after CR.",
     ],
     [
+      "decoded numeric CRLF and CR references in prose",
+      "first&#13;&#10;second&#13;third\n\nTarget after decoded CRLF.",
+      "Target after decoded CRLF.",
+    ],
+    [
       "math delimiters kept literal in artifact mode",
       "before $x^2$ after and $$y^2$$ end.",
       "before $x^2$ after",
     ],
     [
-      "details block ignored identically between paragraphs",
-      "Before details.\n\n<details><summary>Summary</summary>Body</details>\n\nAfter details.",
-      "After details.",
+      "details body projected without summary between paragraphs",
+      "Before details.\n\n<details><summary>Summary</summary>Body inside details.</details>\n\nAfter details.",
+      "Body inside details.",
+    ],
+    [
+      "mermaid diagram ignored identically between paragraphs",
+      "Before diagram.\n\n```mermaid\ngraph TD\n  A --> B\n```\n\nAfter diagram.",
+      "After diagram.",
     ],
     [
       "GFM footnotes with repeated references",

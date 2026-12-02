@@ -11,6 +11,7 @@ import { memo, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } fr
 
 import { observeResize } from "../../lib/observeResize";
 import ChatMarkdown from "../ChatMarkdown";
+import { MarkdownAnnotationContext } from "../chat/markdownAnnotationContext";
 import { Button } from "../ui/button";
 import {
   areHighlightOverlayRectsEqual,
@@ -64,15 +65,20 @@ function resolveAnnotatorAnchors(
   let legacyProjection: AnnotatableTextMap | null = null;
   const getLegacyProjection = () =>
     (legacyProjection ??= collectLegacyAnnotatableTextNodes(contentEl));
-  let canonicalSegmentByNode: Map<Text, AnnotatableTextSegment> | null = null;
-  const getCanonicalSegmentByNode = () => {
-    if (canonicalSegmentByNode === null) {
-      canonicalSegmentByNode = new Map<Text, AnnotatableTextSegment>();
+  let canonicalSegmentsByNode: Map<Text, Array<AnnotatableTextSegment>> | null = null;
+  const getCanonicalSegmentsByNode = () => {
+    if (canonicalSegmentsByNode === null) {
+      canonicalSegmentsByNode = new Map<Text, Array<AnnotatableTextSegment>>();
       for (const segment of segments) {
-        canonicalSegmentByNode.set(segment.node, segment);
+        const list = canonicalSegmentsByNode.get(segment.node);
+        if (list !== undefined) {
+          list.push(segment);
+        } else {
+          canonicalSegmentsByNode.set(segment.node, [segment]);
+        }
       }
     }
-    return canonicalSegmentByNode;
+    return canonicalSegmentsByNode;
   };
 
   const resolvedMap = new Map<string, ResolvedArtifactCommentAnchor>();
@@ -82,7 +88,7 @@ function resolveAnnotatorAnchors(
     const resolved = reanchorArtifactCommentInDom(canonical, thread.anchor, {
       onRecordedVersion: thread.anchor.artifactVersion === params.artifactVersion,
       getLegacyProjection,
-      getCanonicalSegmentByNode,
+      getCanonicalSegmentsByNode,
     });
     resolvedMap.set(thread.anchor.id, resolved);
 
@@ -136,7 +142,11 @@ const MemoizedMarkdownBody = memo(function MemoizedMarkdownBody({
   readonly cwd: string | undefined;
   readonly environmentId: EnvironmentId;
 }) {
-  return <ChatMarkdown text={text} cwd={cwd} environmentId={environmentId} renderMath={false} />;
+  return (
+    <MarkdownAnnotationContext value={true}>
+      <ChatMarkdown text={text} cwd={cwd} environmentId={environmentId} renderMath={false} />
+    </MarkdownAnnotationContext>
+  );
 });
 
 export function ArtifactMarkdownAnnotator({

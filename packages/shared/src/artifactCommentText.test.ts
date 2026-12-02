@@ -154,18 +154,54 @@ describe("projectMarkdownToAnchorText", () => {
     expect(projectMarkdownToAnchorText("lone\rcr\rline")).toBe("lone\ncr\nline");
   });
 
-  it("ignores <details> blocks and preserves literal math syntax for web/mobile parity", () => {
+  it("projects <details> bodies without <summary>, ignores mermaid diagrams, and preserves literal math", () => {
     const md = [
       "before $x^2$ after",
       "",
       "<details><summary>Summary</summary>Body</details>",
       "",
+      "```mermaid",
+      "graph TD",
+      "  A --> B",
+      "```",
+      "",
       "After details.",
     ].join("\n");
-    expect(projectMarkdownToAnchorText(md)).toBe("before $x^2$ after\nAfter details.");
+    expect(projectMarkdownToAnchorText(md)).toBe("before $x^2$ after\nBody\nAfter details.");
   });
 
-  it("caches large documents (>256K chars) in the single-slot large cache and caps multi-MiB parses", () => {
+  it("normalizes decoded numeric CR/CRLF character references identically in HAST and DOM trees", () => {
+    const md = "first&#13;&#10;second&#13;third";
+    expect(projectMarkdownToAnchorText(md)).toBe("first\nsecond\nthird");
+
+    const tree: AnchorHastNode = {
+      type: "root",
+      children: [
+        {
+          type: "element",
+          tagName: "p",
+          children: [{ type: "text", value: "first\r\nsecond\rthird" }],
+        },
+      ],
+    };
+    const projected = projectTreeToAnchorText(tree, {
+      getText: (node) =>
+        node.type === "text" && typeof node.value === "string" ? node.value : null,
+      getTagName: (node) =>
+        node.type === "element" && typeof node.tagName === "string" ? node.tagName : null,
+      isIgnoredElement: () => false,
+      getChildren: (node) => node.children ?? [],
+    });
+    expect(projected.plainText).toBe("first\nsecond\nthird");
+    expect(projected.segments).toHaveLength(3);
+    for (const seg of projected.segments) {
+      expect(projected.plainText.slice(seg.start, seg.end)).toBe(
+        (seg.node.value ?? "").slice(seg.nodeStart, seg.nodeEnd),
+      );
+    }
+  });
+
+  it("caches large documents (>256K chars and >1M chars) without falling back to raw Markdown", () => {
     const largeChunk = "The **worker pool** handles `SQLite WAL` cleanly.\n\n";
     const largeMarkdown = largeChunk.repeat(6_000);
     expect(largeMarkdown.length).toBeGreaterThan(256_000);
@@ -181,10 +217,10 @@ describe("projectMarkdownToAnchorText", () => {
       expect(projectMarkdownToAnchorText(largeMarkdown)).toBe(first);
     }
 
-    // Multi-MiB documents take the linear fast path instead of stalling synchronous remark/rehype parsing.
-    const hugeMarkdown = `prefix **bold**\r\n${"a".repeat(1_050_000)}\r\nsuffix`;
+    // Documents >1M chars still project formatted Markdown cleanly and hit the single-slot cache.
+    const hugeMarkdown = `prefix **target** text\r\n\r\n${"a".repeat(1_050_000)}\r\n\r\nsuffix`;
     const hugeProjected = projectMarkdownToAnchorText(hugeMarkdown);
-    expect(hugeProjected.startsWith("prefix **bold**\n")).toBe(true);
+    expect(hugeProjected.startsWith("prefix target text\n")).toBe(true);
     expect(hugeProjected.endsWith("\nsuffix")).toBe(true);
     expect(hugeProjected.includes("\r")).toBe(false);
     expect(projectMarkdownToAnchorText(hugeMarkdown)).toBe(hugeProjected);
