@@ -1,4 +1,7 @@
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+import {
+  formatRelayChildrenSummary,
+  type RelayAgentActivityAggregateState,
+} from "@t3tools/contracts/relay";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { hashTelemetryId } from "@t3tools/shared/telemetryId";
 import {
@@ -34,6 +37,11 @@ export function androidActivityData(aggregate: RelayAgentActivityAggregateState 
   const lines = rows.map((row) =>
     [row.status, clean(row.threadTitle), clean(row.projectTitle)].join("\t"),
   );
+  const childLines = rows.flatMap((row, index) =>
+    row.children === undefined
+      ? []
+      : [[`activity_children_${index}`, clean(formatRelayChildrenSummary(row.children))] as const],
+  );
   const hero = rows[0];
   const title =
     activeCount > 0
@@ -60,6 +68,7 @@ export function androidActivityData(aggregate: RelayAgentActivityAggregateState 
       ? `${hero.status}: ${clean(hero.threadTitle)} · ${clean(hero.projectTitle)}`
       : "",
     ...Object.fromEntries(lines.map((line, index) => [`activity_line_${index}`, line])),
+    ...Object.fromEntries(childLines),
     activity_path: rows[0]?.deepLink ?? "/",
     activity_expires_at: String(expiresAt),
   };
@@ -70,7 +79,11 @@ export function fitFcmData(input: Readonly<Record<string, string>>): Record<stri
   const data = { ...input };
   const encoder = new TextEncoder();
   const textKeys = Object.keys(data).filter(
-    (key) => key.endsWith("_body") || key.endsWith("_title") || key.startsWith("activity_line_"),
+    (key) =>
+      key.endsWith("_body") ||
+      key.endsWith("_title") ||
+      key.startsWith("activity_line_") ||
+      key.startsWith("activity_children_"),
   );
   while (encoder.encode(JSON.stringify(data)).length > 3800) {
     const key = textKeys.sort(

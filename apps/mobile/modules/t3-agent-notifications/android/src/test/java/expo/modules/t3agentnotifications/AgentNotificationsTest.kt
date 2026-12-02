@@ -515,6 +515,46 @@ class AgentNotificationsTest : AgentNotificationsFixture() {
     assertEquals("Project · 2 threads", finished.extras.getString(Notification.EXTRA_SUB_TEXT))
   }
 
+  @Test
+  fun childrenSummaryAppearsUnderCoordinatorAndMultiRowCards() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    val summary = "3 agents working · #72 (desktop self-update), #65 (i18n regen)…"
+    AgentNotifications.receive(
+      context,
+      update("coord", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_0" to summary,
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val singleCard = manager.activeNotifications.single().notification
+    assertEquals(
+      "Coordinator · Project",
+      singleCard.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+    )
+    assertEquals(
+      "Working Project\n$summary",
+      singleCard.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+
+    AgentNotifications.receive(
+      context,
+      update("coord-multi", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_children_0" to summary,
+        "activity_line_1" to "Working\tOther thread\tProject",
+        "activity_phase" to "running",
+        "activity_active_count" to "2",
+      )
+    )
+    val multiCard = manager.activeNotifications.single().notification
+    assertEquals(
+      "Working Coordinator · Project\n$summary\nWorking Other thread",
+      multiCard.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+  }
+
   private fun assertTimeout(card: Notification, expected: LongRange) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       assertTrue(card.timeoutAfter in expected)

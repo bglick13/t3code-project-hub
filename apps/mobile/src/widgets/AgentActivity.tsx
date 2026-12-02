@@ -34,6 +34,12 @@ export type AgentActivityPhase =
   | "failed"
   | "stale";
 
+export interface AgentActivityChildrenProps {
+  readonly activeCount: number;
+  readonly titles: ReadonlyArray<string>;
+  readonly waitingCount: number;
+}
+
 export interface AgentActivityRowProps {
   readonly environmentId: string;
   readonly threadId: string;
@@ -44,6 +50,7 @@ export interface AgentActivityRowProps {
   readonly status: string;
   readonly updatedAt: string;
   readonly deepLink: string;
+  readonly children?: AgentActivityChildrenProps;
 }
 
 /**
@@ -64,6 +71,7 @@ export interface AgentActivityText {
   readonly active: Readonly<Record<string, string>>;
   readonly needAttention: Readonly<Record<string, string>>;
   readonly needYou: Readonly<Record<string, string>>;
+  readonly childrenLabels?: Readonly<Record<string, string>>;
 }
 
 export interface AgentActivityProps {
@@ -227,33 +235,80 @@ function AgentActivity(
     </HStack>
   );
 
-  const renderCompactRow = (row: AgentActivityRowProps) => (
-    <HStack spacing={7} alignment="center">
-      <Text
-        modifiers={[
-          font({ weight: "semibold", size: 13 }),
-          foregroundStyle(primaryForeground),
-          lineLimit(1),
-        ]}
-      >
-        {row.threadTitle}
-      </Text>
-      {/* Bare texts share shrinkage proportionally; project frames or layoutPriority would prevent balanced truncation. */}
-      <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
-        {row.projectTitle}
-      </Text>
-      <Spacer minLength={8} />
-      <Text
-        modifiers={[
-          font({ weight: "semibold", size: 11 }),
-          foregroundStyle(phaseTint(row.phase)),
-          layoutPriority(1),
-        ]}
-      >
-        {row.status}
-      </Text>
-    </HStack>
-  );
+  const formatChildrenSummary = (children: AgentActivityChildrenProps): string => {
+    const key = `${children.activeCount}:${children.waitingCount}`;
+    const childWord = children.activeCount === 1 ? "agent" : "agents";
+    const prefix =
+      text?.childrenLabels?.[key] ??
+      (children.waitingCount === 0
+        ? `${children.activeCount} ${childWord} working`
+        : children.waitingCount >= children.activeCount
+          ? `${children.activeCount} ${childWord} waiting`
+          : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`);
+    if (children.titles.length === 0) return prefix;
+    const suffix = children.activeCount > children.titles.length ? "…" : "";
+    return `${prefix} · ${children.titles.join(", ")}${suffix}`;
+  };
+
+  const activeChildrenOf = (row: AgentActivityRowProps): AgentActivityChildrenProps | null =>
+    !environment.isStale &&
+    row.phase !== "completed" &&
+    row.phase !== "failed" &&
+    row.children &&
+    row.children.activeCount > 0
+      ? row.children
+      : null;
+
+  const renderCompactRow = (row: AgentActivityRowProps) => {
+    const rowChildren = activeChildrenOf(row);
+    const header = (
+      <HStack spacing={7} alignment="center">
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 13 }),
+            foregroundStyle(primaryForeground),
+            lineLimit(1),
+          ]}
+        >
+          {row.threadTitle}
+        </Text>
+        {/* Bare texts share shrinkage proportionally; project frames or layoutPriority would prevent balanced truncation. */}
+        <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
+          {row.projectTitle}
+        </Text>
+        <Spacer minLength={8} />
+        <Text
+          modifiers={[
+            font({ weight: "semibold", size: 11 }),
+            foregroundStyle(phaseTint(row.phase)),
+            layoutPriority(1),
+          ]}
+        >
+          {row.status}
+        </Text>
+      </HStack>
+    );
+    if (!rowChildren) return header;
+    return (
+      <VStack alignment="leading" spacing={2}>
+        {header}
+        <Text
+          modifiers={[
+            font({
+              weight: rowChildren.waitingCount > 0 ? "medium" : "regular",
+              size: 11,
+            }),
+            foregroundStyle(
+              rowChildren.waitingCount > 0 ? phaseTint("waiting_for_input") : secondaryForeground,
+            ),
+            lineLimit(1),
+          ]}
+        >
+          {formatChildrenSummary(rowChildren)}
+        </Text>
+      </VStack>
+    );
+  };
 
   // Image views only honor `resizable` directly (frame/foregroundStyle are
   // dropped), so we size it via a container frame the resizable image fills and
@@ -343,21 +398,41 @@ function AgentActivity(
           <Spacer minLength={6} />
         </HStack>
         {row0 ? (
-          <HStack spacing={7} alignment="center">
-            <Text
-              modifiers={[
-                font({ weight: "semibold", size: 12 }),
-                foregroundStyle(primaryForeground),
-                lineLimit(1),
-              ]}
-            >
-              {row0.threadTitle}
-            </Text>
-            <Spacer minLength={6} />
-            <Text modifiers={[font({ size: 11 }), foregroundStyle(phaseTint(row0.phase))]}>
-              {row0.status}
-            </Text>
-          </HStack>
+          <VStack alignment="leading" spacing={2}>
+            <HStack spacing={7} alignment="center">
+              <Text
+                modifiers={[
+                  font({ weight: "semibold", size: 12 }),
+                  foregroundStyle(primaryForeground),
+                  lineLimit(1),
+                ]}
+              >
+                {row0.threadTitle}
+              </Text>
+              <Spacer minLength={6} />
+              <Text modifiers={[font({ size: 11 }), foregroundStyle(phaseTint(row0.phase))]}>
+                {row0.status}
+              </Text>
+            </HStack>
+            {activeChildrenOf(row0) ? (
+              <Text
+                modifiers={[
+                  font({
+                    weight: activeChildrenOf(row0)!.waitingCount > 0 ? "medium" : "regular",
+                    size: 10,
+                  }),
+                  foregroundStyle(
+                    activeChildrenOf(row0)!.waitingCount > 0
+                      ? phaseTint("waiting_for_input")
+                      : secondaryForeground,
+                  ),
+                  lineLimit(1),
+                ]}
+              >
+                {formatChildrenSummary(activeChildrenOf(row0)!)}
+              </Text>
+            ) : null}
+          </VStack>
         ) : null}
       </VStack>
     ),

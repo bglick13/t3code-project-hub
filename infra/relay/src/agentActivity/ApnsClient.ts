@@ -1,4 +1,7 @@
-import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
+import {
+  sanitizeRelayChildrenSummary,
+  type RelayAgentActivityAggregateState,
+} from "@t3tools/contracts/relay";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -120,27 +123,41 @@ function liveActivityAlertPayload(alert: ApnsLiveActivityAlert) {
   };
 }
 
-// Text caps count characters, so multibyte titles can overflow APNs' 4 KB
-// limit. Shorten titles and alert text until the encoded payload fits. Links
-// and ids can't shrink, so if the shortest text still overflows, drop the last
-// (lowest-priority) row and fit again.
+// Text caps count characters, so multibyte titles can overflow APNs' 4 KB limit.
+// Shorten titles and alert text first, then strip child titles and children before
+// dropping the last (lowest-priority) row and fitting again.
 function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveActivityRequest {
   let request = buildLiveActivityRequest(input);
   const state = input.state;
   if (state === null) {
     return request;
   }
-  const fit = (maxTextLength: number, rowCount: number) =>
+  type ChildrenFitMode = "full" | "counts-only" | "none";
+  const fit = (maxTextLength: number, rowCount: number, childrenMode: ChildrenFitMode) =>
     buildLiveActivityRequest({
       ...input,
       state: {
         ...state,
-        activities: state.activities.slice(0, rowCount).map((row) => ({
-          ...row,
-          projectTitle: truncateText(row.projectTitle, maxTextLength),
-          threadTitle: truncateText(row.threadTitle, maxTextLength),
-          modelTitle: truncateText(row.modelTitle, maxTextLength),
-        })),
+        activities: state.activities.slice(0, rowCount).map((row) => {
+          const { children: rawChildren, ...rest } = row;
+          const children =
+            rawChildren === undefined || childrenMode === "none"
+              ? undefined
+              : childrenMode === "counts-only"
+                ? {
+                    activeCount: rawChildren.activeCount,
+                    titles: [],
+                    waitingCount: rawChildren.waitingCount,
+                  }
+                : sanitizeRelayChildrenSummary(rawChildren, maxTextLength);
+          return {
+            ...rest,
+            projectTitle: truncateText(row.projectTitle, maxTextLength),
+            threadTitle: truncateText(row.threadTitle, maxTextLength),
+            modelTitle: truncateText(row.modelTitle, maxTextLength),
+            ...(children === undefined ? {} : { children }),
+          };
+        }),
       },
       alert: input.alert
         ? {
@@ -151,17 +168,31 @@ function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveA
     });
   let rowCount = state.activities.length;
   let maxTextLength = MAX_SUMMARY_TEXT_LENGTH;
+  let childrenMode: ChildrenFitMode = "full";
   while (
     !fitsLiveActivityLimit(request) &&
-    (rowCount > 0 || maxTextLength > MIN_FITTED_TEXT_LENGTH)
+    (rowCount > 0 || maxTextLength > MIN_FITTED_TEXT_LENGTH || childrenMode !== "none")
   ) {
     if (maxTextLength > MIN_FITTED_TEXT_LENGTH) {
       maxTextLength = Math.floor(maxTextLength * 0.8);
-    } else {
+    } else if (
+      childrenMode === "full" &&
+      state.activities.slice(0, rowCount).some((row) => (row.children?.titles.length ?? 0) > 0)
+    ) {
+      childrenMode = "counts-only";
+    } else if (
+      childrenMode !== "none" &&
+      state.activities.slice(0, rowCount).some((row) => row.children !== undefined)
+    ) {
+      childrenMode = "none";
+    } else if (rowCount > 0) {
       rowCount -= 1;
       maxTextLength = MAX_SUMMARY_TEXT_LENGTH;
+      childrenMode = "full";
+    } else {
+      break;
     }
-    request = fit(maxTextLength, rowCount);
+    request = fit(maxTextLength, rowCount, childrenMode);
   }
   return request;
 }

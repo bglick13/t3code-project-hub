@@ -297,4 +297,107 @@ describe("AgentActivity", () => {
       showBrandLogo: false,
     });
   });
+
+  it("renders running and waiting children summaries on Lock Screen banner, Dynamic Island expanded, and Home Screen widget, and hides them when stale", () => {
+    const coordinatorRow = row({
+      threadTitle: "Coordinator · t3code",
+      projectTitle: "t3code",
+      phase: "running",
+      status: "Working",
+      children: {
+        activeCount: 3,
+        titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
+        waitingCount: 0,
+      },
+    });
+    const waitingCoordinatorRow = row({
+      threadTitle: "Coordinator · t3code",
+      projectTitle: "t3code",
+      phase: "waiting_for_input",
+      status: "Input",
+      children: {
+        activeCount: 3,
+        titles: ["#65 (i18n regen)", "#72 (desktop self-update)", "#80 (branding)"],
+        waitingCount: 1,
+      },
+    });
+    const liveEnv = {
+      colorScheme: "dark",
+      isLuminanceReduced: false,
+      isLiquidGlassAvailable: false,
+      isStale: false,
+      widgetRenderingMode: "fullColor",
+    };
+
+    const workingLayout = render(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work in progress",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [coordinatorRow],
+      },
+      liveEnv,
+    );
+    const expectedWorking = "3 agents working · #72 (desktop self-update), #65 (i18n regen)…";
+    expect(JSON.stringify(workingLayout.banner)).toContain(expectedWorking);
+    expect(JSON.stringify(workingLayout.bannerSmall)).toContain(expectedWorking);
+    expect(JSON.stringify(workingLayout.expandedBottom)).toContain(expectedWorking);
+
+    const waitingLayout = render(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work in progress",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [waitingCoordinatorRow],
+      },
+      liveEnv,
+    );
+    const expectedWaiting =
+      "3 agents · 1 waiting · #65 (i18n regen), #72 (desktop self-update), #80 (branding)";
+    expect(JSON.stringify(waitingLayout.banner)).toContain(expectedWaiting);
+    expect(JSON.stringify(waitingLayout.expandedBottom)).toContain(expectedWaiting);
+
+    const staleLayout = render(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work in progress",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [coordinatorRow],
+      },
+      { ...liveEnv, isStale: true },
+    );
+    expect(JSON.stringify(staleLayout.banner)).not.toContain("agents working");
+    expect(JSON.stringify(staleLayout.expandedBottom)).not.toContain("agents working");
+
+    const mediumWidget = AgentActivityWidget(
+      {
+        activeCount: 1,
+        activities: [coordinatorRow],
+      },
+      {
+        colorScheme: "dark",
+        widgetFamily: "systemMedium",
+        widgetRenderingMode: "fullColor",
+        isLuminanceReduced: false,
+      } as Parameters<typeof AgentActivityWidget>[1],
+    );
+    expect(JSON.stringify(mediumWidget)).toContain(expectedWorking);
+
+    const smallWidget = AgentActivityWidget(
+      {
+        activeCount: 1,
+        activities: [coordinatorRow],
+      },
+      {
+        colorScheme: "dark",
+        widgetFamily: "systemSmall",
+        widgetRenderingMode: "fullColor",
+        isLuminanceReduced: false,
+      } as Parameters<typeof AgentActivityWidget>[1],
+    );
+    expect(JSON.stringify(smallWidget)).toContain("Working · 3 agents working");
+  });
 });

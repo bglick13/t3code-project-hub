@@ -79,6 +79,7 @@ const make = Effect.gen(function* () {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
     readonly environmentId: string;
     readonly state: RelayAgentActivityState | null;
+    readonly notificationState: RelayAgentActivityState | null;
     readonly nowMs: number;
   }) {
     const targets = yield* liveActivities.listTargets({ userId: input.deliveryUser.userId });
@@ -102,7 +103,7 @@ const make = Effect.gen(function* () {
         return yield* apnsDeliveries.sendForTarget({
           target,
           aggregate: liveActivityAggregate,
-          state: input.deliveryUser.notificationsEnabled ? input.state : null,
+          state: input.deliveryUser.notificationsEnabled ? input.notificationState : null,
           sourceEnvironmentId: input.environmentId,
           nowMs: input.nowMs,
         });
@@ -219,6 +220,27 @@ const make = Effect.gen(function* () {
           environmentId: input.environmentId,
         });
       }
+      // Republishing an unchanged attention episode (e.g. a child worker starting or finishing)
+      // refreshes Live Activities without ringing notification-only devices again.
+      const previousAttentionState =
+        input.state !== null &&
+        (input.state.phase === "waiting_for_approval" ||
+          input.state.phase === "waiting_for_input") &&
+        deliveryUsers.length > 0
+          ? yield* rows.getForUserThread({
+              userId: deliveryUsers[0]!.userId,
+              environmentId: input.environmentId,
+              threadId: input.threadId,
+            })
+          : null;
+      const notificationState =
+        input.state !== null &&
+        previousAttentionState !== null &&
+        previousAttentionState.phase === input.state.phase &&
+        previousAttentionState.updatedAt === input.state.updatedAt &&
+        previousAttentionState.headline === input.state.headline
+          ? null
+          : input.state;
       if (input.state) {
         // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
         yield* rows.upsert({
@@ -241,6 +263,7 @@ const make = Effect.gen(function* () {
             deliveryUser,
             environmentId: input.environmentId,
             state: input.state,
+            notificationState,
             nowMs: now.epochMilliseconds,
           }),
         { concurrency: 4 },

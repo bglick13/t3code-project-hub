@@ -121,6 +121,18 @@ export type RelayDeviceUnregistrationParams = typeof RelayDeviceUnregistrationPa
 const MIN_RELAY_AGENT_ACTIVITY_ACTIONS = 2;
 const MAX_RELAY_AGENT_ACTIVITY_ACTIONS = 4;
 
+export const MAX_RELAY_CHILD_TITLES = 3;
+export const MAX_RELAY_CHILD_TITLE_LENGTH = 48;
+
+export const RelayAgentActivityChildrenSummary = Schema.Struct({
+  activeCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  titles: Schema.Array(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_RELAY_CHILD_TITLE_LENGTH)),
+  ).check(Schema.isMaxLength(MAX_RELAY_CHILD_TITLES)),
+  waitingCount: NonNegativeInt,
+}).check(Schema.makeFilter((summary) => summary.waitingCount <= summary.activeCount));
+export type RelayAgentActivityChildrenSummary = typeof RelayAgentActivityChildrenSummary.Type;
+
 export const RelayAgentActivityAction = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
@@ -158,6 +170,8 @@ export const RelayAgentActivityState = Schema.Struct({
     ),
   ),
   actionTarget: Schema.optional(RelayAgentActivityActionTarget),
+  /** Compact summary of live subagent/delegated children folded into this top-level thread. */
+  children: Schema.optional(RelayAgentActivityChildrenSummary),
 });
 export type RelayAgentActivityState = typeof RelayAgentActivityState.Type;
 
@@ -216,6 +230,38 @@ export function relayChoiceNotificationBody(
   ].join("\n");
 }
 
+export function sanitizeRelayChildrenSummary(
+  children: RelayAgentActivityChildrenSummary | undefined,
+  maxTitleLength: number = MAX_RELAY_CHILD_TITLE_LENGTH,
+): RelayAgentActivityChildrenSummary | undefined {
+  if (children === undefined || children.activeCount < 1) {
+    return undefined;
+  }
+  const activeCount = Math.trunc(children.activeCount);
+  const waitingCount = Math.max(0, Math.min(Math.trunc(children.waitingCount), activeCount));
+  const titleCap = Math.max(4, Math.min(maxTitleLength, MAX_RELAY_CHILD_TITLE_LENGTH));
+  const titles = children.titles
+    .map((title) => truncateRelayText(title.replace(/\s+/g, " "), titleCap))
+    .filter((title) => title.length > 0)
+    .slice(0, MAX_RELAY_CHILD_TITLES);
+  return { activeCount, titles, waitingCount };
+}
+
+export function formatRelayChildrenSummary(children: RelayAgentActivityChildrenSummary): string {
+  const agentWord = children.activeCount === 1 ? "agent" : "agents";
+  const prefix =
+    children.waitingCount === 0
+      ? `${children.activeCount} ${agentWord} working`
+      : children.waitingCount >= children.activeCount
+        ? `${children.activeCount} ${agentWord} waiting`
+        : `${children.activeCount} ${agentWord} · ${children.waitingCount} waiting`;
+  if (children.titles.length === 0) {
+    return prefix;
+  }
+  const suffix = children.activeCount > children.titles.length ? "…" : "";
+  return `${prefix} · ${children.titles.join(", ")}${suffix}`;
+}
+
 export const RelayAgentActivityAggregateRow = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -226,6 +272,7 @@ export const RelayAgentActivityAggregateRow = Schema.Struct({
   status: TrimmedNonEmptyString,
   updatedAt: TrimmedNonEmptyString,
   deepLink: TrimmedNonEmptyString,
+  children: Schema.optional(RelayAgentActivityChildrenSummary),
 });
 export type RelayAgentActivityAggregateRow = typeof RelayAgentActivityAggregateRow.Type;
 

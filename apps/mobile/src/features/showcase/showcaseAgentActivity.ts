@@ -1,3 +1,4 @@
+import { formatRelayChildrenSummary } from "@t3tools/contracts/relay";
 import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
@@ -115,6 +116,13 @@ export function showcaseAndroidActivityData(
         `activity_line_${index}`,
         [row.status, row.threadTitle, row.projectTitle].join("\t"),
       ]),
+    ),
+    ...Object.fromEntries(
+      activity.activities.flatMap((row, index) =>
+        row.children === undefined
+          ? []
+          : [[`activity_children_${index}`, formatRelayChildrenSummary(row.children)] as const],
+      ),
     ),
     activity_path: hero?.deepLink ?? "/",
     activity_expires_at: String(now + 2 * 60 * 60_000),

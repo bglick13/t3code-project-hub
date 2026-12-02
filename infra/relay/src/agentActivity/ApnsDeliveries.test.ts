@@ -1608,4 +1608,46 @@ describe("Outbox choice pushes", () => {
       expect(queuedJobs[0]?.payload.alert).toEqual({ title: "Thread", body: "Input: Project" });
     }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
   });
+
+  it.effect(
+    "updates the Live Activity immediately when row children change within the throttle window",
+    () => {
+      const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+      const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+      const withChildren: RelayAgentActivityAggregateState = {
+        ...aggregate,
+        activities: [
+          {
+            ...aggregate.activities[0]!,
+            children: {
+              activeCount: 2,
+              titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
+              waitingCount: 0,
+            },
+          },
+        ],
+      };
+      return Effect.gen(function* () {
+        const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+        yield* deliveries.sendForTarget({
+          target: {
+            ...target,
+            last_aggregate_json: JSON.stringify(aggregate),
+            last_live_activity_delivery_at: "1970-01-01T00:00:00.000Z",
+          },
+          aggregate: withChildren,
+          state: { ...state, children: withChildren.activities[0]!.children },
+          nowMs: 2_000,
+        });
+
+        expect(queuedJobs).toHaveLength(1);
+        expect(queuedJobs[0]?.payload.kind).toBe("live_activity_update");
+        expect(queuedJobs[0]?.payload.aggregate?.activities[0]?.children).toEqual({
+          activeCount: 2,
+          titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
+          waitingCount: 0,
+        });
+      }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+    },
+  );
 });

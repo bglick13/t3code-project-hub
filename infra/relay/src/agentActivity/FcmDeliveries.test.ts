@@ -639,6 +639,28 @@ it("stops reducing five-character row fields and fits the remaining alert", () =
   expect(new TextEncoder().encode(encodeJson(data)).length).toBeLessThanOrEqual(3800);
 });
 
+it("emits formatted activity_children lines and shrinks them within the FCM 3800-byte budget", () => {
+  const withChildren: RelayAgentActivityState = {
+    ...state,
+    threadTitle: "Coordinator · Project",
+    children: {
+      activeCount: 3,
+      titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
+      waitingCount: 0,
+    },
+  };
+  const payload = androidActivityData(aggregateFor([withChildren]));
+  expect(payload).toMatchObject({
+    activity_children_0: "3 agents working · #72 (desktop self-update), #65 (i18n regen)…",
+  });
+  const fitted = fitFcmData({
+    ...payload,
+    device_id: "x".repeat(3300),
+    activity_children_0: "🚀".repeat(200),
+  });
+  expect(new TextEncoder().encode(encodeJson(fitted)).length).toBeLessThanOrEqual(3800);
+});
+
 describe("FCM queue message isolation", () => {
   it.effect.each(["invalid-job", "fcm-rejection"] as const)(
     "retries only the %s message and delivers the rest of its batch",

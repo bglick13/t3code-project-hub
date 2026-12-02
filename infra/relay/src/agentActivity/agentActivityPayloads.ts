@@ -1,6 +1,7 @@
 import {
   MAX_RELAY_SUMMARY_TEXT_LENGTH,
   relayChoiceNotificationBody,
+  sanitizeRelayChildrenSummary,
   truncateRelayText,
   type RelayAgentActivityAggregateRow,
   type RelayAgentActivityAggregateState,
@@ -63,13 +64,16 @@ function sanitizeDeepLink(value: string): string {
 function sanitizeAgentActivityAggregateRow(
   row: RelayAgentActivityAggregateRow,
 ): RelayAgentActivityAggregateRow {
+  const { children: rawChildren, ...rest } = row;
+  const children = sanitizeRelayChildrenSummary(rawChildren);
   return {
-    ...row,
+    ...rest,
     projectTitle: truncateText(row.projectTitle, MAX_SUMMARY_TEXT_LENGTH),
     threadTitle: truncateText(row.threadTitle, MAX_SUMMARY_TEXT_LENGTH),
     modelTitle: truncateText(row.modelTitle, MAX_SUMMARY_TEXT_LENGTH),
     status: truncateText(row.status, MAX_STATUS_TEXT_LENGTH),
     deepLink: sanitizeDeepLink(row.deepLink),
+    ...(children === undefined ? {} : { children }),
   };
 }
 

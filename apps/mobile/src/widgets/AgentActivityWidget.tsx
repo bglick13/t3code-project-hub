@@ -13,6 +13,7 @@ import {
 import { createWidget, type WidgetEnvironment } from "expo-widgets";
 
 import type {
+  AgentActivityChildrenProps,
   AgentActivityPhase,
   AgentActivityProps,
   AgentActivityRowProps,
@@ -132,30 +133,63 @@ export function AgentActivityWidget(
     </HStack>
   );
 
-  const renderRow = (row: AgentActivityRowProps, key: string) =>
-    small || accessory ? (
-      <VStack key={key} alignment="leading" spacing={1}>
-        <Text
-          modifiers={[
-            font({ weight: "semibold", size: accessory ? 13 : 12 }),
-            foregroundStyle(primaryForeground),
-            lineLimit(1),
-          ]}
-        >
-          {row.threadTitle}
-        </Text>
-        <Text
-          modifiers={[
-            font({ weight: "medium", size: 11 }),
-            foregroundStyle(phaseTint(row.phase)),
-            lineLimit(1),
-          ]}
-        >
-          {row.status}
-        </Text>
-      </VStack>
-    ) : (
-      <HStack key={key} spacing={7} alignment="center">
+  const formatChildrenPrefix = (children: AgentActivityChildrenProps): string => {
+    const key = `${children.activeCount}:${children.waitingCount}`;
+    const childWord = children.activeCount === 1 ? "agent" : "agents";
+    return (
+      text?.childrenLabels?.[key] ??
+      (children.waitingCount === 0
+        ? `${children.activeCount} ${childWord} working`
+        : children.waitingCount >= children.activeCount
+          ? `${children.activeCount} ${childWord} waiting`
+          : `${children.activeCount} ${childWord} · ${children.waitingCount} waiting`)
+    );
+  };
+
+  const formatChildrenSummary = (children: AgentActivityChildrenProps): string => {
+    const prefix = formatChildrenPrefix(children);
+    if (children.titles.length === 0) return prefix;
+    const suffix = children.activeCount > children.titles.length ? "…" : "";
+    return `${prefix} · ${children.titles.join(", ")}${suffix}`;
+  };
+
+  const activeChildrenOf = (row: AgentActivityRowProps): AgentActivityChildrenProps | null =>
+    row.phase !== "stale" &&
+    row.phase !== "completed" &&
+    row.phase !== "failed" &&
+    row.children &&
+    row.children.activeCount > 0
+      ? row.children
+      : null;
+
+  const renderRow = (row: AgentActivityRowProps, key: string) => {
+    const rowChildren = activeChildrenOf(row);
+    if (small || accessory) {
+      return (
+        <VStack key={key} alignment="leading" spacing={1}>
+          <Text
+            modifiers={[
+              font({ weight: "semibold", size: accessory ? 13 : 12 }),
+              foregroundStyle(primaryForeground),
+              lineLimit(1),
+            ]}
+          >
+            {row.threadTitle}
+          </Text>
+          <Text
+            modifiers={[
+              font({ weight: "medium", size: 11 }),
+              foregroundStyle(phaseTint(row.phase)),
+              lineLimit(1),
+            ]}
+          >
+            {rowChildren ? `${row.status} · ${formatChildrenPrefix(rowChildren)}` : row.status}
+          </Text>
+        </VStack>
+      );
+    }
+    const header = (
+      <HStack key={rowChildren ? undefined : key} spacing={7} alignment="center">
         <Text
           modifiers={[
             font({ weight: "semibold", size: 13 }),
@@ -180,6 +214,27 @@ export function AgentActivityWidget(
         </Text>
       </HStack>
     );
+    if (!rowChildren) return header;
+    return (
+      <VStack key={key} alignment="leading" spacing={2}>
+        {header}
+        <Text
+          modifiers={[
+            font({
+              weight: rowChildren.waitingCount > 0 ? "medium" : "regular",
+              size: 11,
+            }),
+            foregroundStyle(
+              rowChildren.waitingCount > 0 ? phaseTint("waiting_for_input") : secondaryForeground,
+            ),
+            lineLimit(1),
+          ]}
+        >
+          {formatChildrenSummary(rowChildren)}
+        </Text>
+      </VStack>
+    );
+  };
 
   return (
     <VStack alignment="leading" spacing={accessory ? 2 : 8} modifiers={rootModifiers}>

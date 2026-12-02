@@ -9,7 +9,12 @@ import android.text.style.StyleSpan
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 
-internal data class ActivityRow(val status: String, val title: String, val project: String)
+internal data class ActivityRow(
+  val status: String,
+  val title: String,
+  val project: String,
+  val children: String = ""
+)
 
 internal enum class ActivityPhase(
   val status: String,
@@ -70,7 +75,12 @@ internal fun activityRows(data: Map<String, String>) = (0..4).mapNotNull {
   if (parts.size != 3 || parts[1].isBlank()) {
     null
   } else {
-    ActivityRow(parts[0].take(40), parts[1].take(120), parts[2].take(120))
+    ActivityRow(
+      parts[0].take(40),
+      parts[1].take(120),
+      parts[2].take(120),
+      data["activity_children_$it"]?.trim()?.take(180).orEmpty()
+    )
   }
 }
 
@@ -151,14 +161,30 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
 
   private fun body(context: Context): CharSequence = when {
     hero == null -> legacyBody
-    rows.size == 1 -> statusLine(context, hero.copy(title = hero.project), "")
+    rows.size == 1 -> {
+      val line = statusLine(context, hero.copy(title = hero.project), "")
+      if (hero.children.isBlank()) {
+        line
+      } else {
+        SpannableStringBuilder(line)
+          .append("\n")
+          .append(childrenLine(context, hero.children))
+      }
+    }
     else -> SpannableStringBuilder().apply {
       rows.forEachIndexed { index, row ->
         if (index > 0) append("\n")
         append(statusLine(context, row, row.project.takeUnless { singleProject }.orEmpty()))
+        if (row.children.isNotBlank()) {
+          append("\n")
+          append(childrenLine(context, row.children))
+        }
       }
     }
   }
+
+  private fun childrenLine(context: Context, summary: String): CharSequence =
+    tinted(summary, ContextCompat.getColor(context, R.color.agent_activity_waiting))
 
   private fun statusLine(context: Context, row: ActivityRow, trailing: String): CharSequence =
     SpannableStringBuilder().apply {
