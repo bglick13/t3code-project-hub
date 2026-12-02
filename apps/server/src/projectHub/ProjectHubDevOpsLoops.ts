@@ -1,7 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  classifyProjectHubRepoPath,
+  classifyProjectHubRepoPaths,
   CommandId,
   EnvironmentId,
+  isProtectedUpstreamPath,
+  isSensitiveForkReleasePath,
+  normalizeProjectHubRepoPath,
+  PROTECTED_UPSTREAM_EXACT_PATHS,
   type ModelSelection,
   type OrchestrationV2Run,
   ProjectArtifactContent,
@@ -11,7 +17,9 @@ import {
   ProjectId,
   ProjectOutboxLevel,
   ProjectOutboxMessage,
+  type ProjectOutboxOption,
   type RunId,
+  SENSITIVE_FORK_RELEASE_PREFIX_PATHS,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -46,6 +54,7 @@ import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
   type ProjectHubDomainError,
   ProjectHubNotEnabledError,
+  ProjectHubNotFoundError,
   ProjectHubStorageError,
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
@@ -63,24 +72,25 @@ export {
   type UpstreamSyncDryRunInput,
 } from "./UpstreamSyncDryRun.ts";
 
-const PROTECTED_UPSTREAM_EXACT_PATHS = [
-  "apps/server/src/persistence/Migrations.ts",
-  "apps/server/src/orchestration/Orchestrator.ts",
-  "apps/server/src/orchestration-v2/Orchestrator.ts",
-  "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
-] as const;
+export {
+  classifyProjectHubRepoPath,
+  classifyProjectHubRepoPaths,
+  isProtectedUpstreamPath,
+  isSensitiveForkReleasePath,
+};
 
-const PROTECTED_UPSTREAM_PREFIX_PATHS = [".github/workflows/", "apps/mobile/assets/"] as const;
-
-const PROTECTED_EXACT_LOWER: ReadonlySet<string> = new Set(
-  PROTECTED_UPSTREAM_EXACT_PATHS.map((entry) => entry.toLowerCase()),
-);
-const PROTECTED_PREFIX_LOWER = PROTECTED_UPSTREAM_PREFIX_PATHS.map((entry) => entry.toLowerCase());
+export const MAINTAINER_REVIEW_APPROVE_OPTION_ID = "approve_maintainer_review";
+export const MAINTAINER_REVIEW_REJECT_OPTION_ID = "reject_maintainer_review";
+const MAINTAINER_REVIEW_OUTBOX_OPTIONS: ReadonlyArray<ProjectOutboxOption> = [
+  { id: MAINTAINER_REVIEW_APPROVE_OPTION_ID, label: "Approve sensitive fork change" },
+  { id: MAINTAINER_REVIEW_REJECT_OPTION_ID, label: "Reject / keep blocked" },
+];
 
 const DEVOPS_LOOP_LABEL = "devops-loop";
 export const DEVOPS_OUTBOX_PRODUCER = "devops-loops";
 // Rows in the bridge's project_hub_workflow_idempotency table, so the loops add no schema.
 const DEVOPS_TRIGGER_OPERATION = "devops_execution_trigger";
+const DEVOPS_MAINTAINER_REVIEW_OPERATION = "devops_maintainer_review";
 const WATCHDOG_OUTBOX_PRODUCER = "upstream-sync-watchdog";
 const MAX_WATCHDOG_RUN_ATTEMPTS = 3;
 const DEVOPS_POLICY_FILENAME = "devops-policy.json";
@@ -134,8 +144,16 @@ export const DevOpsDiagnosticReport = Schema.Struct({
   suggestedFix: Schema.NullOr(Schema.String),
   resolvedCleanly: Schema.Boolean,
   protectedPathsTouched: Schema.Array(Schema.String),
+  sensitiveForkReleasePathsTouched: Schema.optional(Schema.Array(Schema.String)),
+  requiresMaintainerReview: Schema.optional(Schema.Boolean),
 });
 export type DevOpsDiagnosticReport = typeof DevOpsDiagnosticReport.Type;
+
+export const DevOpsMaintainerReviewDecision = Schema.Literals(["approved", "rejected"]);
+export type DevOpsMaintainerReviewDecision = typeof DevOpsMaintainerReviewDecision.Type;
+
+export const DevOpsMaintainerReviewStage = Schema.Literals(["diagnose", "verify"]);
+export type DevOpsMaintainerReviewStage = typeof DevOpsMaintainerReviewStage.Type;
 
 export const DevOpsFailureTrigger = Schema.Struct({
   projectId: ProjectId,
@@ -156,6 +174,9 @@ export type DevOpsFailureTrigger = typeof DevOpsFailureTrigger.Type;
 
 export const DevOpsRemediationOutcome = Schema.Literals([
   "approval_requested_urgent",
+  "maintainer_review_required",
+  "maintainer_review_approved",
+  "maintainer_review_rejected",
   "verification_failed_manual_review",
   "transient_flake_silent",
   "infra_blocked_urgent",
@@ -173,11 +194,18 @@ export const DevOpsRemediationResult = Schema.Struct({
   fixTaskId: Schema.NullOr(Schema.String),
   diagnosticArtifactId: Schema.NullOr(Schema.String),
   candidateBranch: Schema.NullOr(Schema.String),
+  candidateHeadSha: Schema.optional(Schema.NullOr(Schema.String)),
   candidatePrUrl: Schema.NullOr(Schema.String),
   outboxMessageId: Schema.NullOr(Schema.String),
   outboxLevel: Schema.NullOr(ProjectOutboxLevel),
   episodicRelPath: Schema.NullOr(Schema.String),
   reason: Schema.NullOr(Schema.String),
+  requiresMaintainerReview: Schema.optional(Schema.Boolean),
+  sensitiveForkReleasePaths: Schema.optional(Schema.Array(Schema.String)),
+  maintainerReviewStage: Schema.optional(DevOpsMaintainerReviewStage),
+  maintainerReviewDecision: Schema.optional(Schema.NullOr(DevOpsMaintainerReviewDecision)),
+  maintainerReviewDecidedAt: Schema.optional(Schema.NullOr(Schema.String)),
+  maintainerReviewNote: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type DevOpsRemediationResult = typeof DevOpsRemediationResult.Type;
 
@@ -254,15 +282,23 @@ export class DevOpsStageDispatcher extends Context.Service<
 
 export const CandidateFixVerificationResult = Schema.Struct({
   verified: Schema.Boolean,
+  requiresMaintainerReview: Schema.optional(Schema.Boolean),
+  maintainerApprovalGranted: Schema.optional(Schema.Boolean),
   branch: Schema.NullOr(Schema.String),
   branchHeadSha: Schema.NullOr(Schema.String),
   baseRef: Schema.NullOr(Schema.String),
   changedFiles: Schema.Array(Schema.String),
   protectedPathsModified: Schema.Array(Schema.String),
+  sensitiveForkReleasePathsModified: Schema.optional(Schema.Array(Schema.String)),
   verificationChecks: Schema.Array(Schema.String),
   failureReasons: Schema.Array(Schema.String),
 });
 export type CandidateFixVerificationResult = typeof CandidateFixVerificationResult.Type;
+
+export interface CandidateFixMaintainerApproval {
+  readonly approvedHeadSha: string;
+  readonly approvedPaths: ReadonlyArray<string>;
+}
 
 export interface CandidateFixVerificationInput {
   readonly projectId: ProjectId;
@@ -270,6 +306,29 @@ export interface CandidateFixVerificationInput {
   readonly baseCommitSha: string | null;
   readonly fixTask: ProjectBoardTask;
   readonly verificationArtifacts: ReadonlyArray<ProjectArtifactContent>;
+  readonly maintainerApproval?: CandidateFixMaintainerApproval | null | undefined;
+}
+
+export interface ResolveMaintainerReviewInput {
+  readonly projectId: ProjectId;
+  readonly loopKey: string;
+  readonly decision?: DevOpsMaintainerReviewDecision | undefined;
+  readonly note?: string | null | undefined;
+  readonly nowIso?: string | undefined;
+}
+
+export interface MaintainerReviewStatus {
+  readonly projectId: ProjectId;
+  readonly loopKey: string;
+  readonly stage: DevOpsMaintainerReviewStage;
+  readonly state: "pending" | DevOpsMaintainerReviewDecision;
+  readonly sensitiveForkReleasePaths: ReadonlyArray<string>;
+  readonly candidateBranch: string | null;
+  readonly candidateHeadSha: string | null;
+  readonly outboxMessageId: string | null;
+  readonly decidedAt: string | null;
+  readonly note: string | null;
+  readonly approval: CandidateFixMaintainerApproval | null;
 }
 
 export class CandidateFixVerifier extends Context.Service<
@@ -354,6 +413,7 @@ export type UpstreamSyncWatchdogResult =
       readonly alertLevel: "silent";
       readonly report: UpstreamSyncDryRun.UpstreamSyncDryRunReport;
       readonly protectedCollisions: readonly [];
+      readonly sensitiveForkReleaseCollisions: readonly [];
       readonly artifactId: null;
       readonly outboxMessage: ProjectOutboxMessage;
       readonly episodicRelPath: string;
@@ -361,9 +421,11 @@ export type UpstreamSyncWatchdogResult =
   | {
       readonly status: "conflicts";
       readonly hasProtectedCollisions: boolean;
+      readonly hasSensitiveForkReleaseCollisions: boolean;
       readonly alertLevel: "attention" | "urgent";
       readonly report: UpstreamSyncDryRun.UpstreamSyncDryRunReport;
       readonly protectedCollisions: ReadonlyArray<string>;
+      readonly sensitiveForkReleaseCollisions: ReadonlyArray<string>;
       readonly artifactId: string;
       readonly outboxMessage: ProjectOutboxMessage;
       readonly episodicRelPath: string;
@@ -373,6 +435,7 @@ export type UpstreamSyncWatchdogResult =
       readonly alertLevel: "silent";
       readonly report: UpstreamSyncDryRun.UpstreamSyncDryRunReport;
       readonly protectedCollisions: readonly [];
+      readonly sensitiveForkReleaseCollisions: readonly [];
       readonly artifactId: null;
       readonly outboxMessage: ProjectOutboxMessage;
       readonly episodicRelPath: string;
@@ -413,34 +476,7 @@ interface QueuedWatchdogRunRow {
   readonly completed_at: string | null;
 }
 
-function normalizeRepoRelPath(rawPath: string): string {
-  return rawPath
-    .trim()
-    .replaceAll("\\", "/")
-    .replace(/^(?:\.\/)+/u, "")
-    .replace(/^\/+/u, "");
-}
-
-function isProtectedUpstreamPath(rawPath: string): boolean {
-  const normalized = normalizeRepoRelPath(rawPath).toLowerCase();
-  if (normalized.length === 0) return false;
-  if (PROTECTED_EXACT_LOWER.has(normalized)) return true;
-  return PROTECTED_PREFIX_LOWER.some((prefix) => normalized.startsWith(prefix));
-}
-
-function findProtectedUpstreamPaths(paths: ReadonlyArray<string>): ReadonlyArray<string> {
-  const seen = new Set<string>();
-  const matched: Array<string> = [];
-  for (const raw of paths) {
-    const normalized = normalizeRepoRelPath(raw);
-    if (normalized.length === 0 || !isProtectedUpstreamPath(normalized)) continue;
-    const key = normalized.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    matched.push(normalized);
-  }
-  return matched;
-}
+const normalizeRepoRelPath = normalizeProjectHubRepoPath;
 
 function truncate(value: string, maxChars: number): string {
   if (maxChars <= 3) return value.slice(0, Math.max(0, maxChars));
@@ -683,7 +719,9 @@ function parseDiagnosticReport(
     }
   }
 
-  const protectedPathsTouched = [...findProtectedUpstreamPaths(affectedFiles)];
+  const classifiedAffected = classifyProjectHubRepoPaths(affectedFiles);
+  const protectedPathsTouched = [...classifiedAffected.protectedUpstreamPaths];
+  const sensitiveForkReleasePathsTouched = [...classifiedAffected.sensitiveForkReleasePaths];
   let classification: DevOpsRootCauseClassification = rawClassification ?? "infra_blocked";
   let finalSummary =
     summary ??
@@ -695,11 +733,20 @@ function parseDiagnosticReport(
   // Protected upstream paths must never be auto-edited by Stage 2 candidate-fix workers.
   if (classification === "code_fixable" && protectedPathsTouched.length > 0) {
     classification = "infra_blocked";
+    const forkNote =
+      sensitiveForkReleasePathsTouched.length > 0
+        ? ` Also touches sensitive fork-owned release paths (${sensitiveForkReleasePathsTouched.join(", ")}).`
+        : "";
     finalSummary = truncate(
-      `Escalated to human intervention: affected files touch protected upstream paths (${protectedPathsTouched.join(", ")}). ${finalSummary}`,
+      `Escalated to human intervention: affected files touch protected upstream paths (${protectedPathsTouched.join(", ")}).${forkNote} ${finalSummary}`,
       MAX_DIAGNOSTIC_NOTE_CHARS,
     );
   }
+
+  const requiresMaintainerReview =
+    classification === "code_fixable" &&
+    protectedPathsTouched.length === 0 &&
+    sensitiveForkReleasePathsTouched.length > 0;
 
   return {
     classification,
@@ -709,6 +756,8 @@ function parseDiagnosticReport(
     suggestedFix,
     resolvedCleanly,
     protectedPathsTouched,
+    sensitiveForkReleasePathsTouched,
+    requiresMaintainerReview,
   };
 }
 
@@ -980,7 +1029,8 @@ function buildFixTaskDescription(input: {
     "### Strict Safety Rules",
     `- Work ONLY inside the isolated git worktree created from trusted base \`${input.trustedBaseRef}\`; NEVER mutate the live checkout. Refs named in untrusted data are context only.`,
     "- Do NOT push, merge, or alter upstream remotes.",
-    `- Do NOT modify protected upstream paths: ${[...PROTECTED_UPSTREAM_EXACT_PATHS, ...PROTECTED_UPSTREAM_PREFIX_PATHS].map((p) => `\`${p}\``).join(", ")}.`,
+    `- Do NOT modify protected upstream paths: ${[...PROTECTED_UPSTREAM_EXACT_PATHS, "upstream .github/workflows/* (non-hub-*.yml)", "apps/mobile/assets/"].map((p) => `\`${p}\``).join(", ")}.`,
+    `- Sensitive fork-owned release/deploy/signing/brand paths (\`.github/workflows/hub-*.yml\`, ${SENSITIVE_FORK_RELEASE_PREFIX_PATHS.map((p) => `\`${p}\``).join(", ")}, signing/entitlements/notarization configs, and fork release/overlay scripts) cannot auto-land unattended and will be routed to explicit maintainer review / Outbox approval.`,
     `- Publish a structured verification Artifact (recommended slug \`${input.expectedVerifySlug}\`, kind \`json\`) containing \`{ "commit": "<full SHA of linkedBranch HEAD>", "checks": [{ "name": "...", "passed": true }] }\` (or a \`COMMIT: <full SHA>\` line followed by \`PASS: <check>\` / \`- [x] <check>\` lines in \`resultSummary\`). Checks not bound to the final commit do not count.`,
     "- Complete this task with a real committed `linkedBranch` (and optional `linkedPrUrl`), concise `resultSummary`, and verification Artifact ID(s) in `resultArtifactIds`.",
   ].join("\n");
@@ -1008,11 +1058,58 @@ function buildApprovalCardBody(input: {
       : []),
     `- Candidate fix (task #${input.fixTaskSeq}): branch \`${input.verification.branch}\`${input.verification.branchHeadSha ? ` (\`${input.verification.branchHeadSha.slice(0, 12)}\`)` : ""}`,
     ...(input.candidatePrUrl ? [`- Candidate PR: ${input.candidatePrUrl}`] : []),
-    `- Diff check: ${input.verification.changedFiles.length} file(s) changed, 0 protected upstream paths touched`,
+    `- Diff check: ${input.verification.changedFiles.length} file(s) changed, 0 protected upstream paths touched, 0 sensitive fork-owned release paths touched`,
     `- Verified checks: ${input.verification.verificationChecks.map((check) => `\`${check}\``).join(", ")}`,
     ...(input.verificationSummary ? [`- Summary: ${input.verificationSummary}`] : []),
     "",
     "**Approve / Reject:** Review the candidate branch diff, then merge/push if approved or reject and close the candidate branch/task.",
+  ];
+  return lines.join("\n");
+}
+
+function buildMaintainerReviewCardBody(input: {
+  readonly stage: DevOpsMaintainerReviewStage;
+  readonly payload: DevOpsFailureTrigger;
+  readonly report: DevOpsDiagnosticReport;
+  readonly diagnoseTaskSeq: number;
+  readonly fixTaskSeq?: number | undefined;
+  readonly diagnosticArtifactId: string | null;
+  readonly sensitivePaths: ReadonlyArray<string>;
+  readonly verification?: CandidateFixVerificationResult | undefined;
+  readonly candidatePrUrl?: string | null | undefined;
+  readonly verificationSummary?: string | null | undefined;
+}): string {
+  const header =
+    input.stage === "diagnose"
+      ? `Maintainer review required before unattended execution for **${input.payload.failureName}**: Stage 1 diagnosis targets sensitive fork-owned release/deploy/signing/brand path(s) (0 protected upstream paths touched).`
+      : `Maintainer review required before landing candidate fix for **${input.payload.failureName}** (task #${input.fixTaskSeq}): candidate branch modifies sensitive fork-owned release/deploy/signing/brand path(s) (0 protected upstream paths touched).`;
+  const lines = [
+    header,
+    "",
+    `- Source: \`${input.payload.source}\`${input.payload.repository ? ` (${input.payload.repository})` : ""}`,
+    ...(input.payload.commitSha ? [`- Trigger commit: \`${input.payload.commitSha}\``] : []),
+    ...(input.payload.prNumber !== null ? [`- Trigger PR: #${input.payload.prNumber}`] : []),
+    `- Root cause (task #${input.diagnoseTaskSeq}): ${input.report.summary}`,
+    ...(input.diagnosticArtifactId
+      ? [`- Diagnostic artifact: \`${input.diagnosticArtifactId}\``]
+      : []),
+    ...(input.verification
+      ? [
+          `- Candidate fix (task #${input.fixTaskSeq}): branch \`${input.verification.branch}\`${input.verification.branchHeadSha ? ` (\`${input.verification.branchHeadSha.slice(0, 12)}\`)` : ""}`,
+          ...(input.candidatePrUrl ? [`- Candidate PR: ${input.candidatePrUrl}`] : []),
+          `- Diff check: ${input.verification.changedFiles.length} file(s) changed, 0 protected upstream paths touched, ${input.sensitivePaths.length} sensitive fork-owned release path(s) require maintainer review`,
+          `- Verified checks: ${input.verification.verificationChecks.map((check) => `\`${check}\``).join(", ")}`,
+          ...(input.verificationSummary ? [`- Summary: ${input.verificationSummary}`] : []),
+        ]
+      : [
+          ...(input.report.suggestedFix ? [`- Suggested fix: ${input.report.suggestedFix}`] : []),
+          "- Unattended Stage 2 execution was paused so fork-owned release/deploy/signing/brand files are never changed without maintainer sign-off.",
+        ]),
+    "",
+    "### Sensitive Fork-Owned Release/Deploy/Signing/Brand Paths",
+    ...input.sensitivePaths.map((p) => `- \`${p}\``),
+    "",
+    "**Maintainer action needed:** Choose **Approve sensitive fork change** after inspecting the paths/diff, or **Reject / keep blocked** to leave this change blocked.",
   ];
   return lines.join("\n");
 }
@@ -1024,6 +1121,7 @@ function buildManualReviewCardBody(input: {
   readonly diagnosticArtifactId: string | null;
   readonly verification: CandidateFixVerificationResult;
 }): string {
+  const sensitiveForkPaths = input.verification.sensitiveForkReleasePathsModified ?? [];
   const lines = [
     `Stage 2 candidate fix for **${input.payload.failureName}** (task #${input.fixTaskSeq}) failed automated verification gates and requires manual review.`,
     "",
@@ -1042,6 +1140,12 @@ function buildManualReviewCardBody(input: {
       ? [
           "",
           `Protected upstream paths touched: ${input.verification.protectedPathsModified.map((p) => `\`${p}\``).join(", ")}`,
+        ]
+      : []),
+    ...(sensitiveForkPaths.length > 0
+      ? [
+          "",
+          `Sensitive fork-owned release paths touched (maintainer review required): ${sensitiveForkPaths.map((p) => `\`${p}\``).join(", ")}`,
         ]
       : []),
     "",
@@ -1249,6 +1353,7 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
     let resolvedBaseRef: string | null = null;
     let changedFiles: Array<string> = [];
     let protectedPathsModified: Array<string> = [];
+    let sensitiveForkReleasePathsModified: Array<string> = [];
 
     if (branch === null || !UpstreamSyncDryRun.isSafeGitRefSegment(branch)) {
       failureReasons.push("Missing or invalid candidate linkedBranch on Stage 2 task.");
@@ -1313,7 +1418,9 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
             changedFiles = UpstreamSyncDryRun.splitNulDelimitedPaths(diffRes.stdout, false)
               .map((entry) => normalizeRepoRelPath(entry))
               .filter((entry) => entry.length > 0);
-            protectedPathsModified = [...findProtectedUpstreamPaths(changedFiles)];
+            const classifiedDiff = classifyProjectHubRepoPaths(changedFiles);
+            protectedPathsModified = [...classifiedDiff.protectedUpstreamPaths];
+            sensitiveForkReleasePathsModified = [...classifiedDiff.sensitiveForkReleasePaths];
             if (changedFiles.length === 0) {
               failureReasons.push(
                 `Candidate branch '${branch}' has no changes relative to the base commit.`,
@@ -1351,13 +1458,36 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
       );
     }
 
+    const requiresMaintainerReview = sensitiveForkReleasePathsModified.length > 0;
+    const approval = input.maintainerApproval ?? null;
+    const approvedPathSet =
+      approval === null
+        ? null
+        : new Set(
+            approval.approvedPaths
+              .map((entry) => normalizeRepoRelPath(entry).toLowerCase())
+              .filter((entry) => entry.length > 0),
+          );
+    const maintainerApprovalGranted =
+      requiresMaintainerReview &&
+      failureReasons.length === 0 &&
+      branchHeadSha !== null &&
+      approval !== null &&
+      approval.approvedHeadSha.trim().toLowerCase() === branchHeadSha.toLowerCase() &&
+      approvedPathSet !== null &&
+      sensitiveForkReleasePathsModified.every((entry) => approvedPathSet.has(entry.toLowerCase()));
+
     return {
-      verified: failureReasons.length === 0,
+      verified:
+        failureReasons.length === 0 && (!requiresMaintainerReview || maintainerApprovalGranted),
+      requiresMaintainerReview,
+      maintainerApprovalGranted,
       branch,
       branchHeadSha,
       baseRef: resolvedBaseRef,
       changedFiles,
       protectedPathsModified,
+      sensitiveForkReleasePathsModified,
       verificationChecks: [...evidence.passedChecks],
       failureReasons,
     } satisfies CandidateFixVerificationResult;
@@ -1431,6 +1561,7 @@ const publishOutboxActivity = Effect.fn("ProjectHubDevOpsLoops.activity.publishO
     readonly dedupeKey: string;
     readonly relatedTaskId?: string | null | undefined;
     readonly relatedArtifactId?: string | null | undefined;
+    readonly options?: ReadonlyArray<ProjectOutboxOption> | undefined;
   }) {
     const outbox = yield* ProjectOutboxService.ProjectOutboxService;
     const activityName = `project-hub/devops-publish-outbox/${input.name}`;
@@ -1450,6 +1581,7 @@ const publishOutboxActivity = Effect.fn("ProjectHubDevOpsLoops.activity.publishO
           permanentDedupe: { producer: DEVOPS_OUTBOX_PRODUCER },
           relatedTaskId: input.relatedTaskId ?? null,
           relatedArtifactId: input.relatedArtifactId ?? null,
+          ...(input.options === undefined ? {} : { options: input.options }),
         }),
       ),
     });
@@ -2008,6 +2140,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
     }
 
     if (report.classification === "infra_blocked") {
+      const sensitiveForkPaths = report.sensitiveForkReleasePathsTouched ?? [];
       const episode = yield* ProjectHubWorkflowBridge.appendEpisodicMemory({
         name: "record-infra-blocked",
         projectId: payload.projectId,
@@ -2031,6 +2164,11 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
                 `- Protected upstream paths: ${report.protectedPathsTouched.map((p) => `\`${p}\``).join(", ")}`,
               ]
             : []),
+          ...(sensitiveForkPaths.length > 0
+            ? [
+                `- Sensitive fork-owned release paths: ${sensitiveForkPaths.map((p) => `\`${p}\``).join(", ")}`,
+              ]
+            : []),
           ...(diagnosticArtifactId ? [`- Diagnostic artifact: \`${diagnosticArtifactId}\``] : []),
           ...(payload.url ? [`- Reference URL: ${payload.url}`] : []),
           "",
@@ -2051,6 +2189,78 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
         outboxLevel: outboxMessage.level,
         episodicRelPath: episode.file.relPath,
         reason: report.summary,
+        ...(sensitiveForkPaths.length > 0
+          ? { sensitiveForkReleasePaths: [...sensitiveForkPaths] }
+          : {}),
+      };
+      yield* markExecutionTerminalActivity({
+        projectId: payload.projectId,
+        loopKey,
+        status: "completed",
+        result,
+      });
+      return result;
+    }
+
+    const diagnosedSensitiveForkPaths = report.sensitiveForkReleasePathsTouched ?? [];
+    if (report.requiresMaintainerReview === true && diagnosedSensitiveForkPaths.length > 0) {
+      const reason = `Maintainer review required before unattended execution on sensitive fork-owned release/deploy/signing/brand path(s): ${diagnosedSensitiveForkPaths.join(", ")}.`;
+      const episode = yield* ProjectHubWorkflowBridge.appendEpisodicMemory({
+        name: "record-diagnose-maintainer-review",
+        projectId: payload.projectId,
+        relPath: DEVOPS_EPISODIC_REL_PATH,
+        text: [
+          `## DevOps Loop ${loopKey}: Maintainer Review Required (Stage 1 Sensitive Fork Release Paths)`,
+          `- Failure: ${payload.failureName}`,
+          `- Diagnose task #${diagnoseOutcome.task.seq}`,
+          `- Sensitive fork-owned paths: ${diagnosedSensitiveForkPaths.map((p) => `\`${p}\``).join(", ")}`,
+          `- Summary: ${report.summary}`,
+        ].join("\n"),
+        reason:
+          "Record DevOps Stage 1 pause pending maintainer review for sensitive fork release paths",
+      });
+      const outboxMessage = yield* publishOutboxActivity({
+        name: "notify-diagnose-maintainer-review",
+        projectId: payload.projectId,
+        level: "urgent",
+        dedupeKey: `devops-loop:${loopKey}:urgent:maintainer-review:diagnose`,
+        relatedTaskId: diagnoseOutcome.task.id,
+        relatedArtifactId: diagnosticArtifactId,
+        title: truncate(
+          `Maintainer review needed (fork release paths): ${payload.failureName}`,
+          120,
+        ),
+        body: buildMaintainerReviewCardBody({
+          stage: "diagnose",
+          payload,
+          report,
+          diagnoseTaskSeq: diagnoseOutcome.task.seq,
+          diagnosticArtifactId,
+          sensitivePaths: diagnosedSensitiveForkPaths,
+        }),
+        options: MAINTAINER_REVIEW_OUTBOX_OPTIONS,
+      });
+      const result: DevOpsRemediationResult = {
+        outcome: "maintainer_review_required",
+        dedupeKey: payload.dedupeKey,
+        loopKey,
+        classification: "code_fixable",
+        diagnoseTaskId: diagnoseOutcome.task.id,
+        fixTaskId: null,
+        diagnosticArtifactId,
+        candidateBranch: null,
+        candidateHeadSha: null,
+        candidatePrUrl: null,
+        outboxMessageId: outboxMessage.id,
+        outboxLevel: outboxMessage.level,
+        episodicRelPath: episode.file.relPath,
+        reason,
+        requiresMaintainerReview: true,
+        sensitiveForkReleasePaths: [...diagnosedSensitiveForkPaths],
+        maintainerReviewStage: "diagnose",
+        maintainerReviewDecision: null,
+        maintainerReviewDecidedAt: null,
+        maintainerReviewNote: null,
       };
       yield* markExecutionTerminalActivity({
         projectId: payload.projectId,
@@ -2158,8 +2368,15 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
     });
 
     const approvalArtifactId = diagnosticArtifactId ?? fixOutcome.task.resultArtifactIds[0] ?? null;
+    const verifiedSensitiveForkPaths = verification.sensitiveForkReleasePathsModified ?? [];
+    const needsMaintainerReview =
+      verification.requiresMaintainerReview === true &&
+      verification.maintainerApprovalGranted !== true;
 
-    if (!verification.verified) {
+    if (
+      verification.failureReasons.length > 0 ||
+      (!verification.verified && !needsMaintainerReview)
+    ) {
       const failureSummary = verification.failureReasons.join(" | ");
       const episode = yield* ProjectHubWorkflowBridge.appendEpisodicMemory({
         name: "record-verification-failed",
@@ -2170,6 +2387,11 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
           `- Failure: ${payload.failureName}`,
           `- Fix task #${fixOutcome.task.seq} (branch: ${verification.branch ?? "none"})`,
           ...verification.failureReasons.map((reason) => `- Gate failure: ${reason}`),
+          ...(verifiedSensitiveForkPaths.length > 0
+            ? [
+                `- Sensitive fork-owned release paths: ${verifiedSensitiveForkPaths.map((p) => `\`${p}\``).join(", ")}`,
+              ]
+            : []),
         ].join("\n"),
         reason: "Record DevOps Stage 3 candidate verification gate failure",
       });
@@ -2198,16 +2420,98 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
         fixTaskId: fixOutcome.task.id,
         diagnosticArtifactId: approvalArtifactId,
         candidateBranch: fixOutcome.task.linkedBranch,
+        candidateHeadSha: verification.branchHeadSha,
         candidatePrUrl: fixOutcome.task.linkedPrUrl,
         outboxMessageId: outboxMessage.id,
         outboxLevel: outboxMessage.level,
         episodicRelPath: episode.file.relPath,
         reason: failureSummary,
+        ...(verifiedSensitiveForkPaths.length > 0
+          ? {
+              requiresMaintainerReview: true,
+              sensitiveForkReleasePaths: [...verifiedSensitiveForkPaths],
+            }
+          : {}),
       };
       yield* markExecutionTerminalActivity({
         projectId: payload.projectId,
         loopKey,
         status: "failed",
+        result,
+      });
+      return result;
+    }
+
+    if (needsMaintainerReview) {
+      const reason = `Maintainer review required before landing changes to sensitive fork-owned release/deploy/signing/brand path(s): ${verifiedSensitiveForkPaths.join(", ")}.`;
+      const episode = yield* ProjectHubWorkflowBridge.appendEpisodicMemory({
+        name: "record-maintainer-review-required",
+        projectId: payload.projectId,
+        relPath: DEVOPS_EPISODIC_REL_PATH,
+        text: [
+          `## DevOps Loop ${loopKey}: Maintainer Review Required (Sensitive Fork Release Paths)`,
+          `- Failure: ${payload.failureName}`,
+          `- Diagnose task #${diagnoseOutcome.task.seq} -> Fix task #${fixOutcome.task.seq}`,
+          `- Candidate branch: ${verification.branch} (${verification.branchHeadSha ?? "verified"})`,
+          `- Sensitive fork-owned paths: ${verifiedSensitiveForkPaths.map((p) => `\`${p}\``).join(", ")}`,
+          `- Checks passed: ${verification.verificationChecks.join(", ")}`,
+        ].join("\n"),
+        reason:
+          "Record DevOps candidate fix gated on maintainer review for sensitive fork release paths",
+      });
+
+      const outboxMessage = yield* publishOutboxActivity({
+        name: "notify-maintainer-review",
+        projectId: payload.projectId,
+        level: "urgent",
+        dedupeKey: `devops-loop:${loopKey}:urgent:maintainer-review:verify`,
+        relatedTaskId: fixOutcome.task.id,
+        relatedArtifactId: approvalArtifactId,
+        title: truncate(
+          `Maintainer review needed (fork release paths): ${payload.failureName}`,
+          120,
+        ),
+        body: buildMaintainerReviewCardBody({
+          stage: "verify",
+          payload,
+          report,
+          diagnoseTaskSeq: diagnoseOutcome.task.seq,
+          fixTaskSeq: fixOutcome.task.seq,
+          diagnosticArtifactId: approvalArtifactId,
+          sensitivePaths: verifiedSensitiveForkPaths,
+          verification,
+          candidatePrUrl: fixOutcome.task.linkedPrUrl,
+          verificationSummary: fixOutcome.task.resultSummary,
+        }),
+        options: MAINTAINER_REVIEW_OUTBOX_OPTIONS,
+      });
+
+      const result: DevOpsRemediationResult = {
+        outcome: "maintainer_review_required",
+        dedupeKey: payload.dedupeKey,
+        loopKey,
+        classification: "code_fixable",
+        diagnoseTaskId: diagnoseOutcome.task.id,
+        fixTaskId: fixOutcome.task.id,
+        diagnosticArtifactId: approvalArtifactId,
+        candidateBranch: verification.branch,
+        candidateHeadSha: verification.branchHeadSha,
+        candidatePrUrl: fixOutcome.task.linkedPrUrl,
+        outboxMessageId: outboxMessage.id,
+        outboxLevel: outboxMessage.level,
+        episodicRelPath: episode.file.relPath,
+        reason,
+        requiresMaintainerReview: true,
+        sensitiveForkReleasePaths: [...verifiedSensitiveForkPaths],
+        maintainerReviewStage: "verify",
+        maintainerReviewDecision: null,
+        maintainerReviewDecidedAt: null,
+        maintainerReviewNote: null,
+      };
+      yield* markExecutionTerminalActivity({
+        projectId: payload.projectId,
+        loopKey,
+        status: "completed",
         result,
       });
       return result;
@@ -2256,6 +2560,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
       fixTaskId: fixOutcome.task.id,
       diagnosticArtifactId: approvalArtifactId,
       candidateBranch: verification.branch,
+      candidateHeadSha: verification.branchHeadSha,
       candidatePrUrl: fixOutcome.task.linkedPrUrl,
       outboxMessageId: outboxMessage.id,
       outboxLevel: outboxMessage.level,
@@ -2359,6 +2664,7 @@ export const layerDefaultUpstreamSyncDryRunExecutor = Layer.effect(
 function buildWatchdogConflictArtifact(input: {
   readonly report: UpstreamSyncDryRun.UpstreamSyncDryRunReport;
   readonly protectedCollisions: ReadonlyArray<string>;
+  readonly sensitiveForkReleaseCollisions: ReadonlyArray<string>;
   readonly checkedAt: string;
 }): string {
   const lines = [
@@ -2374,6 +2680,13 @@ function buildWatchdogConflictArtifact(input: {
   if (input.protectedCollisions.length > 0) {
     lines.push("## Protected Upstream Path Collisions");
     for (const file of input.protectedCollisions) {
+      lines.push(`- \`${file}\``);
+    }
+    lines.push("");
+  }
+  if (input.sensitiveForkReleaseCollisions.length > 0) {
+    lines.push("## Sensitive Fork-Owned Release Path Collisions (Maintainer Review Required)");
+    for (const file of input.sensitiveForkReleaseCollisions) {
       lines.push(`- \`${file}\``);
     }
     lines.push("");
@@ -2411,9 +2724,18 @@ function buildWatchdogConflictArtifact(input: {
   lines.push(
     "2. Resolve conflicts in a dedicated integration worktree while keeping protected upstream paths untouched.",
   );
-  lines.push(
-    "3. Verify with `vp run i18n:check` and `vp run check:changed` before pushing to your fork.",
-  );
+  if (input.sensitiveForkReleaseCollisions.length > 0) {
+    lines.push(
+      "3. Route any conflict resolution touching fork-owned release/deploy/signing/brand paths through explicit maintainer review before landing.",
+    );
+    lines.push(
+      "4. Verify with `vp run i18n:check` and `vp run check:changed` before pushing to your fork.",
+    );
+  } else {
+    lines.push(
+      "3. Verify with `vp run i18n:check` and `vp run check:changed` before pushing to your fork.",
+    );
+  }
   return lines.join("\n");
 }
 
@@ -2448,6 +2770,13 @@ export class ProjectHubDevOpsLoops extends Context.Service<
     readonly getRemediationStatus: (
       executionId: string,
     ) => Effect.Effect<DevOpsRemediationPollResult, ProjectHubDomainError>;
+    readonly getMaintainerReviewStatus: (input: {
+      readonly projectId: ProjectId;
+      readonly loopKey: string;
+    }) => Effect.Effect<MaintainerReviewStatus | null, ProjectHubDomainError>;
+    readonly resolveMaintainerReview: (
+      input: ResolveMaintainerReviewInput,
+    ) => Effect.Effect<MaintainerReviewStatus, ProjectHubDomainError>;
     readonly runUpstreamSyncWatchdog: (
       input: RunUpstreamSyncWatchdogInput,
     ) => Effect.Effect<UpstreamSyncWatchdogResult, ProjectHubDomainError>;
@@ -2492,6 +2821,7 @@ const make = Effect.gen(function* () {
 
   const projectPolicyMutexes = new Map<string, Semaphore.Semaphore>();
   const projectAdmissionMutexes = new Map<string, Semaphore.Semaphore>();
+  const projectReviewMutexes = new Map<string, Semaphore.Semaphore>();
   const projectWatchdogMutexes = new Map<string, Semaphore.Semaphore>();
   const projectScheduleMutexes = new Map<string, Semaphore.Semaphore>();
   // Transient failures leave a period queued for the next drain, up to a bounded retry count.
@@ -3129,6 +3459,237 @@ const make = Effect.gen(function* () {
     );
   }
 
+  const decisionFromOutboxOption = (
+    optionId: string | null | undefined,
+  ): DevOpsMaintainerReviewDecision | null => {
+    if (optionId === MAINTAINER_REVIEW_APPROVE_OPTION_ID) return "approved";
+    if (optionId === MAINTAINER_REVIEW_REJECT_OPTION_ID) return "rejected";
+    return null;
+  };
+
+  const outboxOptionFromDecision = (decision: DevOpsMaintainerReviewDecision): string =>
+    decision === "approved"
+      ? MAINTAINER_REVIEW_APPROVE_OPTION_ID
+      : MAINTAINER_REVIEW_REJECT_OPTION_ID;
+
+  const isMaintainerReviewResult = (result: DevOpsRemediationResult): boolean =>
+    result.requiresMaintainerReview === true ||
+    result.outcome === "maintainer_review_required" ||
+    result.outcome === "maintainer_review_approved" ||
+    result.outcome === "maintainer_review_rejected";
+
+  const toMaintainerReviewStatus = (
+    projectId: ProjectId,
+    result: DevOpsRemediationResult,
+  ): MaintainerReviewStatus => {
+    const sensitiveForkReleasePaths = result.sensitiveForkReleasePaths ?? [];
+    const candidateHeadSha = result.candidateHeadSha ?? null;
+    const state: MaintainerReviewStatus["state"] =
+      result.maintainerReviewDecision ??
+      (result.outcome === "maintainer_review_approved"
+        ? "approved"
+        : result.outcome === "maintainer_review_rejected"
+          ? "rejected"
+          : "pending");
+    const stage: DevOpsMaintainerReviewStage =
+      result.maintainerReviewStage ?? (result.fixTaskId !== null ? "verify" : "diagnose");
+    const approval: CandidateFixMaintainerApproval | null =
+      state === "approved" && candidateHeadSha !== null && sensitiveForkReleasePaths.length > 0
+        ? {
+            approvedHeadSha: candidateHeadSha,
+            approvedPaths: sensitiveForkReleasePaths,
+          }
+        : null;
+    return {
+      projectId,
+      loopKey: result.loopKey,
+      stage,
+      state,
+      sensitiveForkReleasePaths,
+      candidateBranch: result.candidateBranch,
+      candidateHeadSha,
+      outboxMessageId: result.outboxMessageId,
+      decidedAt: result.maintainerReviewDecidedAt ?? null,
+      note: result.maintainerReviewNote ?? null,
+      approval,
+    };
+  };
+
+  const readOutboxMessageById = Effect.fn("ProjectHubDevOpsLoops.readOutboxMessageById")(function* (
+    projectId: ProjectId,
+    messageId: string | null,
+  ) {
+    if (messageId === null) return null;
+    const page = yield* withHubSql(outbox.listPage(projectId, { messageId, limit: 1 })).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    return page?.messages[0] ?? null;
+  });
+
+  const persistMaintainerReviewDecisionUnlocked = Effect.fn(
+    "ProjectHubDevOpsLoops.persistMaintainerReviewDecision",
+  )(function* (input: {
+    readonly projectId: ProjectId;
+    readonly result: DevOpsRemediationResult;
+    readonly decision: DevOpsMaintainerReviewDecision;
+    readonly decidedAt: string;
+    readonly note: string | null;
+    readonly answerRevision?: number | undefined;
+  }) {
+    const sensitiveForkReleasePaths = input.result.sensitiveForkReleasePaths ?? [];
+    const candidateHeadSha = input.result.candidateHeadSha ?? null;
+    const stage: DevOpsMaintainerReviewStage =
+      input.result.maintainerReviewStage ??
+      (input.result.fixTaskId !== null ? "verify" : "diagnose");
+    const updatedResult: DevOpsRemediationResult = {
+      ...input.result,
+      outcome:
+        input.decision === "approved" ? "maintainer_review_approved" : "maintainer_review_rejected",
+      requiresMaintainerReview: true,
+      sensitiveForkReleasePaths: [...sensitiveForkReleasePaths],
+      maintainerReviewStage: stage,
+      maintainerReviewDecision: input.decision,
+      maintainerReviewDecidedAt: input.decidedAt,
+      maintainerReviewNote: input.note,
+      reason:
+        input.decision === "approved"
+          ? `Maintainer approved sensitive fork-owned release/deploy/signing/brand path(s): ${sensitiveForkReleasePaths.join(", ")}.`
+          : `Maintainer rejected sensitive fork-owned release/deploy/signing/brand path(s): ${sensitiveForkReleasePaths.join(", ")}.`,
+    };
+
+    const reviewRecord = {
+      loopKey: input.result.loopKey,
+      stage,
+      decision: input.decision,
+      decidedAt: input.decidedAt,
+      note: input.note,
+      sensitiveForkReleasePaths,
+      candidateBranch: input.result.candidateBranch,
+      candidateHeadSha,
+      outboxMessageId: input.result.outboxMessageId,
+      answerRevision: input.answerRevision ?? null,
+    };
+
+    yield* withHubSql(
+      db.sql.withTransaction(
+        db.sql`
+          INSERT OR REPLACE INTO project_hub_workflow_idempotency (
+            project_id, operation, idempotency_key, entity_id, metadata_json, created_at
+          ) VALUES (
+            ${input.projectId},
+            ${DEVOPS_MAINTAINER_REVIEW_OPERATION},
+            ${input.result.loopKey},
+            ${input.result.outboxMessageId ?? input.result.loopKey},
+            ${encodeJson(reviewRecord)},
+            ${input.decidedAt}
+          )
+        `.pipe(
+          Effect.andThen(
+            db.sql`
+              UPDATE project_hub_devops_executions
+              SET
+                result_json = ${encodeJson(updatedResult)},
+                updated_at = ${input.decidedAt}
+              WHERE project_id = ${input.projectId} AND loop_key = ${input.result.loopKey}
+            `,
+          ),
+        ),
+      ),
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "devopsLoops.persistMaintainerReview",
+            cause,
+          }),
+      ),
+    );
+
+    const episodeSig = (yield* sha256(
+      `${input.result.loopKey}:${input.decision}:${input.decidedAt}:${input.answerRevision ?? 0}`,
+    )).slice(0, 16);
+    yield* bridge
+      .appendEpisodicMemory({
+        projectId: input.projectId,
+        idempotencyKey: `devops-maintainer-review:${input.result.loopKey}:${episodeSig}`,
+        relPath: DEVOPS_EPISODIC_REL_PATH,
+        text: [
+          `## DevOps Loop ${input.result.loopKey}: Maintainer Review ${input.decision.toUpperCase()}`,
+          `- Stage: ${stage}`,
+          ...(input.result.candidateBranch
+            ? [
+                `- Candidate branch: ${input.result.candidateBranch}${candidateHeadSha ? ` (${candidateHeadSha.slice(0, 12)})` : ""}`,
+              ]
+            : []),
+          `- Sensitive fork-owned paths: ${sensitiveForkReleasePaths.map((p) => `\`${p}\``).join(", ")}`,
+          ...(input.note ? [`- Note: ${input.note}`] : []),
+        ].join("\n"),
+        reason: `Record maintainer ${input.decision} decision for sensitive fork release paths`,
+      })
+      .pipe(Effect.ignore);
+
+    return updatedResult;
+  });
+
+  const syncMaintainerReviewFromOutboxUnlocked = Effect.fn(
+    "ProjectHubDevOpsLoops.syncMaintainerReviewFromOutbox",
+  )(function* (projectId: ProjectId, result: DevOpsRemediationResult) {
+    if (!isMaintainerReviewResult(result) || result.outboxMessageId === null) {
+      return result;
+    }
+    const outboxMessage = yield* readOutboxMessageById(projectId, result.outboxMessageId);
+    const answer = outboxMessage?.answer ?? null;
+    if (answer === null) return result;
+    const outboxDecision = decisionFromOutboxOption(answer.optionId);
+    if (outboxDecision === null) return result;
+    if (
+      result.maintainerReviewDecision === outboxDecision &&
+      result.maintainerReviewDecidedAt === answer.answeredAt
+    ) {
+      return result;
+    }
+    return yield* persistMaintainerReviewDecisionUnlocked({
+      projectId,
+      result,
+      decision: outboxDecision,
+      decidedAt: answer.answeredAt,
+      note: result.maintainerReviewNote ?? null,
+      answerRevision: outboxMessage?.answerRevision,
+    });
+  });
+
+  const reconcileMaintainerReviews = Effect.fn("ProjectHubDevOpsLoops.reconcileMaintainerReviews")(
+    function* (projectId: ProjectId | undefined) {
+      const rows = yield* withHubSql(
+        db.sql<{
+          readonly project_id: string;
+          readonly loop_key: string;
+          readonly result_json: string | null;
+        }>`
+          SELECT e.project_id, e.loop_key, e.result_json
+          FROM project_hub_devops_executions e
+          WHERE e.result_json IS NOT NULL
+            AND json_extract(e.result_json, '$.requiresMaintainerReview') = 1
+            AND (${projectId ?? null} IS NULL OR e.project_id = ${projectId ?? null})
+            AND EXISTS (
+              SELECT 1 FROM hub_projects p WHERE p.project_id = e.project_id AND p.enabled = 1
+            )
+        `,
+      ).pipe(Effect.orElseSucceed(() => []));
+
+      for (const row of rows) {
+        if (row.result_json === null) continue;
+        const parsed = parseJsonObjectCandidate(row.result_json);
+        const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
+        if (Option.isNone(decoded)) continue;
+        const pid = ProjectId.make(row.project_id);
+        yield* getMutex(projectReviewMutexes, pid)
+          .withPermits(1)(syncMaintainerReviewFromOutboxUnlocked(pid, decoded.value))
+          .pipe(Effect.ignore);
+      }
+    },
+  );
+
   const reconcilePendingIntake: ProjectHubDevOpsLoops["Service"]["reconcilePendingIntake"] =
     Effect.fn("ProjectHubDevOpsLoops.reconcilePendingIntake")(function* (projectId) {
       const drained = Option.isNone(eventFeedersOpt)
@@ -3136,6 +3697,7 @@ const make = Effect.gen(function* () {
         : yield* eventFeedersOpt.value.drainPendingDevOpsIntake(projectId);
       yield* reconcileActiveExecutions(projectId);
       yield* reconcileActiveStageWorkers(projectId);
+      yield* reconcileMaintainerReviews(projectId);
       return drained;
     });
 
@@ -3168,6 +3730,48 @@ const make = Effect.gen(function* () {
       });
     });
 
+  const readTrackedExecutionByExecutionId = Effect.fn(
+    "ProjectHubDevOpsLoops.readTrackedExecutionByExecutionId",
+  )(function* (executionId: string) {
+    const tracked = yield* withHubSql(
+      db.sql<{
+        readonly project_id: string;
+        readonly status: string;
+        readonly result_json: string | null;
+      }>`
+        SELECT project_id, status, result_json FROM project_hub_devops_executions
+        WHERE execution_id = ${executionId}
+        LIMIT 1
+      `,
+    ).pipe(
+      Effect.orElseSucceed(
+        () =>
+          [] as ReadonlyArray<{
+            readonly project_id: string;
+            readonly status: string;
+            readonly result_json: string | null;
+          }>,
+      ),
+    );
+    const row = tracked[0];
+    if (row === undefined) return null;
+    if (row.result_json === null) {
+      return { projectId: ProjectId.make(row.project_id), status: row.status, result: null };
+    }
+    const parsed = parseJsonObjectCandidate(row.result_json);
+    const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
+    if (Option.isNone(decoded)) {
+      return { projectId: ProjectId.make(row.project_id), status: row.status, result: null };
+    }
+    const pid = ProjectId.make(row.project_id);
+    const synced = isMaintainerReviewResult(decoded.value)
+      ? yield* getMutex(projectReviewMutexes, pid)
+          .withPermits(1)(syncMaintainerReviewFromOutboxUnlocked(pid, decoded.value))
+          .pipe(Effect.orElseSucceed(() => decoded.value))
+      : decoded.value;
+    return { projectId: pid, status: row.status, result: synced };
+  });
+
   const getRemediationStatus: ProjectHubDevOpsLoops["Service"]["getRemediationStatus"] = Effect.fn(
     "ProjectHubDevOpsLoops.getRemediationStatus",
   )(function* (executionId) {
@@ -3187,28 +3791,12 @@ const make = Effect.gen(function* () {
       ),
     );
     if (Option.isNone(polled)) {
-      const tracked = yield* withHubSql(
-        db.sql<{ readonly status: string; readonly result_json: string | null }>`
-          SELECT status, result_json FROM project_hub_devops_executions
-          WHERE execution_id = ${executionId}
-          LIMIT 1
-        `,
-      ).pipe(
-        Effect.orElseSucceed(
-          () =>
-            [] as ReadonlyArray<{ readonly status: string; readonly result_json: string | null }>,
-        ),
-      );
-      const row = tracked[0];
-      if (row !== undefined) {
-        if (row.result_json !== null) {
-          const parsed = parseJsonObjectCandidate(row.result_json);
-          const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
-          if (Option.isSome(decoded)) {
-            return { status: "completed" as const, result: decoded.value };
-          }
+      const tracked = yield* readTrackedExecutionByExecutionId(executionId);
+      if (tracked !== null) {
+        if (tracked.result !== null) {
+          return { status: "completed" as const, result: tracked.result };
         }
-        if (row.status === "active") {
+        if (tracked.status === "active") {
           return { status: "running" as const };
         }
       }
@@ -3219,10 +3807,154 @@ const make = Effect.gen(function* () {
     }
     const exit = polled.value.exit;
     if (exit._tag === "Success") {
+      if (isMaintainerReviewResult(exit.value)) {
+        const tracked = yield* readTrackedExecutionByExecutionId(executionId);
+        if (tracked?.result !== null && tracked?.result !== undefined) {
+          return { status: "completed" as const, result: tracked.result };
+        }
+      }
       return { status: "completed" as const, result: exit.value };
     }
     return { status: "failed" as const, error: Cause.pretty(exit.cause) };
   });
+
+  const getMaintainerReviewStatus: ProjectHubDevOpsLoops["Service"]["getMaintainerReviewStatus"] =
+    Effect.fn("ProjectHubDevOpsLoops.getMaintainerReviewStatus")(function* (input) {
+      yield* ensureEnabled(input.projectId);
+      return yield* getMutex(projectReviewMutexes, input.projectId).withPermits(1)(
+        Effect.gen(function* () {
+          const rows = yield* withHubSql(
+            db.sql<{ readonly result_json: string | null }>`
+              SELECT result_json FROM project_hub_devops_executions
+              WHERE project_id = ${input.projectId} AND loop_key = ${input.loopKey}
+              LIMIT 1
+            `,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({
+                  operation: "devopsLoops.getMaintainerReviewStatus",
+                  cause,
+                }),
+            ),
+          );
+          const rawJson = rows[0]?.result_json ?? null;
+          if (rawJson === null) return null;
+          const parsed = parseJsonObjectCandidate(rawJson);
+          const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
+          if (Option.isNone(decoded) || !isMaintainerReviewResult(decoded.value)) return null;
+          const synced = yield* syncMaintainerReviewFromOutboxUnlocked(
+            input.projectId,
+            decoded.value,
+          );
+          return toMaintainerReviewStatus(input.projectId, synced);
+        }),
+      );
+    });
+
+  const resolveMaintainerReview: ProjectHubDevOpsLoops["Service"]["resolveMaintainerReview"] =
+    Effect.fn("ProjectHubDevOpsLoops.resolveMaintainerReview")(function* (input) {
+      yield* ensureEnabled(input.projectId);
+      return yield* getMutex(projectReviewMutexes, input.projectId).withPermits(1)(
+        Effect.gen(function* () {
+          const rows = yield* withHubSql(
+            db.sql<{ readonly result_json: string | null }>`
+              SELECT result_json FROM project_hub_devops_executions
+              WHERE project_id = ${input.projectId} AND loop_key = ${input.loopKey}
+              LIMIT 1
+            `,
+          ).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({
+                  operation: "devopsLoops.resolveMaintainerReview.read",
+                  cause,
+                }),
+            ),
+          );
+          const rawJson = rows[0]?.result_json ?? null;
+          if (rawJson === null) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "devops_execution",
+              id: input.loopKey,
+            });
+          }
+          const parsed = parseJsonObjectCandidate(rawJson);
+          const decoded = parsed === null ? Option.none() : decodeDevOpsRemediationResult(parsed);
+          if (Option.isNone(decoded) || !isMaintainerReviewResult(decoded.value)) {
+            return yield* new ProjectHubValidationError({
+              field: "loopKey",
+              reason: `DevOps execution '${input.loopKey}' is not gated on maintainer review`,
+            });
+          }
+          const current = decoded.value;
+          const outboxMessage = yield* readOutboxMessageById(
+            input.projectId,
+            current.outboxMessageId,
+          );
+          let decision: DevOpsMaintainerReviewDecision;
+          let decidedAt = input.nowIso ?? (yield* nowIso);
+          let answerRevision = outboxMessage?.answerRevision;
+
+          if (input.decision !== undefined) {
+            decision = input.decision;
+            const targetOptionId = outboxOptionFromDecision(decision);
+            if (
+              outboxMessage !== null &&
+              (outboxMessage.options?.length ?? 0) > 0 &&
+              outboxMessage.answer?.optionId !== targetOptionId
+            ) {
+              const answered = yield* withHubSql(
+                outbox.answer({
+                  projectId: input.projectId,
+                  messageId: outboxMessage.id,
+                  optionId: targetOptionId,
+                }),
+              ).pipe(
+                Effect.catchTags({
+                  ProjectHubNotFoundError: () => Effect.succeed(null),
+                  ProjectHubValidationError: () => Effect.succeed(null),
+                  ProjectHubConflictError: () => Effect.succeed(null),
+                }),
+              );
+              if (answered !== null) {
+                answerRevision = answered.answerRevision;
+                if (input.nowIso === undefined && answered.answer?.answeredAt) {
+                  decidedAt = answered.answer.answeredAt;
+                }
+              }
+            }
+          } else {
+            const fromOutbox = decisionFromOutboxOption(outboxMessage?.answer?.optionId);
+            if (fromOutbox === null) {
+              return yield* new ProjectHubValidationError({
+                field: "decision",
+                reason:
+                  "decision is required when the linked Outbox approval request has not been answered",
+              });
+            }
+            decision = fromOutbox;
+            if (input.nowIso === undefined && outboxMessage?.answer?.answeredAt) {
+              decidedAt = outboxMessage.answer.answeredAt;
+            }
+          }
+
+          const note =
+            input.note !== undefined
+              ? sanitizeOptionalText(input.note, MAX_SUMMARY_CHARS)
+              : (current.maintainerReviewNote ?? null);
+          const updated = yield* persistMaintainerReviewDecisionUnlocked({
+            projectId: input.projectId,
+            result: current,
+            decision,
+            decidedAt,
+            note,
+            answerRevision,
+          });
+          return toMaintainerReviewStatus(input.projectId, updated);
+        }),
+      );
+    });
 
   const resolveProjectRepoRoot = Effect.fn("ProjectHubDevOpsLoops.resolveProjectRepoRoot")(
     function* (projectId: ProjectId, overrideRepoRoot?: string | undefined) {
@@ -3321,6 +4053,7 @@ const make = Effect.gen(function* () {
               alertLevel: "silent",
               report,
               protectedCollisions: [],
+              sensitiveForkReleaseCollisions: [],
               artifactId: null,
               outboxMessage,
               episodicRelPath: episode.file.relPath,
@@ -3329,10 +4062,13 @@ const make = Effect.gen(function* () {
 
           // 2. Confirmed seam conflicts (ONLY when git rebase actually reported unmerged conflicting files).
           if (report.status === "conflicts" && report.conflicts.length > 0) {
-            const protectedCollisions = findProtectedUpstreamPaths(report.conflicts);
+            const classifiedConflicts = classifyProjectHubRepoPaths(report.conflicts);
+            const protectedCollisions = classifiedConflicts.protectedUpstreamPaths;
+            const sensitiveForkReleaseCollisions = classifiedConflicts.sensitiveForkReleasePaths;
             // An incomplete conflict list cannot prove protected paths are clear.
             const hasProtectedCollisions =
               protectedCollisions.length > 0 || report.conflictsTruncated === true;
+            const hasSensitiveForkReleaseCollisions = sensitiveForkReleaseCollisions.length > 0;
             const alertLevel = hasProtectedCollisions
               ? ("urgent" as const)
               : ("attention" as const);
@@ -3346,13 +4082,17 @@ const make = Effect.gen(function* () {
             });
             const conflictHash = (yield* sha256(conflictFingerprintSource)).slice(0, 16);
 
+            const artifactTitle = hasProtectedCollisions
+              ? `Upstream Sync Protected-Path Conflict (${report.branch})`
+              : hasSensitiveForkReleaseCollisions
+                ? `Upstream Sync Fork Release-Path Conflict (${report.branch})`
+                : `Upstream Sync Seam Conflict (${report.branch})`;
+
             const publishedArtifact = yield* bridge.publishArtifact({
               projectId: input.projectId,
               idempotencyKey: `upstream-sync-watchdog:artifact:${conflictHash}`,
               slug: UPSTREAM_SYNC_WATCHDOG_ARTIFACT_SLUG,
-              title: hasProtectedCollisions
-                ? `Upstream Sync Protected-Path Conflict (${report.branch})`
-                : `Upstream Sync Seam Conflict (${report.branch})`,
+              title: artifactTitle,
               kind: "markdown",
               summary: `${report.conflicts.length} conflicting file(s) rehearsing ${report.branch} onto ${report.upstream}.`,
               tags: [
@@ -3360,42 +4100,71 @@ const make = Effect.gen(function* () {
                 "upstream-sync",
                 "watchdog",
                 ...(hasProtectedCollisions ? ["protected-path"] : []),
+                ...(hasSensitiveForkReleaseCollisions ? ["fork-release-review"] : []),
               ],
               content: buildWatchdogConflictArtifact({
                 report,
                 protectedCollisions,
+                sensitiveForkReleaseCollisions,
                 checkedAt,
               }),
               changeNote: `Dry-run conflict report (${conflictHash})`,
             });
+
+            const episodicStatusLabel = hasProtectedCollisions
+              ? "PROTECTED-PATH COLLISION"
+              : hasSensitiveForkReleaseCollisions
+                ? "FORK RELEASE-PATH COLLISION (MAINTAINER REVIEW REQUIRED)"
+                : "SEAM CONFLICT";
 
             const episode = yield* bridge.appendEpisodicMemory({
               projectId: input.projectId,
               idempotencyKey: `upstream-sync-watchdog:conflict:${conflictHash}`,
               relPath: UPSTREAM_WATCHDOG_EPISODIC_REL_PATH,
               text: [
-                `## Upstream Sync Watchdog (${checkedAt}): ${hasProtectedCollisions ? "PROTECTED-PATH COLLISION" : "SEAM CONFLICT"}`,
+                `## Upstream Sync Watchdog (${checkedAt}): ${episodicStatusLabel}`,
                 `- Branch \`${report.branch}\` vs \`${report.upstream}\` (${report.behind} behind, ${report.ahead} ahead)`,
                 `- Conflicts: ${sortedConflicts.map((f) => `\`${f}\``).join(", ")}`,
                 ...(hasProtectedCollisions
-                  ? [`- Protected paths: ${protectedCollisions.map((f) => `\`${f}\``).join(", ")}`]
+                  ? [
+                      `- Protected upstream paths: ${protectedCollisions.map((f) => `\`${f}\``).join(", ")}`,
+                    ]
+                  : []),
+                ...(hasSensitiveForkReleaseCollisions
+                  ? [
+                      `- Sensitive fork-owned release paths (maintainer review required): ${sensitiveForkReleaseCollisions.map((f) => `\`${f}\``).join(", ")}`,
+                    ]
                   : []),
                 `- Artifact: \`${publishedArtifact.content.artifact.id}\``,
               ].join("\n"),
               reason: "Record upstream sync dry-run conflict",
             });
 
+            const outboxTitle = hasProtectedCollisions
+              ? `Upstream sync touches protected paths (${report.branch})`
+              : hasSensitiveForkReleaseCollisions
+                ? `Upstream sync touches fork-owned release paths (${report.branch})`
+                : `Upstream sync conflicts detected (${report.branch})`;
+            const outboxSummaryPhrase = hasProtectedCollisions
+              ? "protected upstream path collisions"
+              : hasSensitiveForkReleaseCollisions
+                ? "conflicts on sensitive fork-owned release/deploy/signing/brand paths (maintainer review required)"
+                : "rebase conflicts";
+
             const outboxMessage = yield* outbox.publish({
               projectId: input.projectId,
               level: alertLevel,
-              title: hasProtectedCollisions
-                ? `Upstream sync touches protected paths (${report.branch})`
-                : `Upstream sync conflicts detected (${report.branch})`,
+              title: outboxTitle,
               body: [
-                `Weekly upstream sync dry-run detected ${hasProtectedCollisions ? "protected upstream path collisions" : "rebase conflicts"} for \`${report.branch}\` against \`${report.upstream}\` (${report.behind} behind, ${report.ahead} ahead).`,
+                `Weekly upstream sync dry-run detected ${outboxSummaryPhrase} for \`${report.branch}\` against \`${report.upstream}\` (${report.behind} behind, ${report.ahead} ahead).`,
                 ...(hasProtectedCollisions
                   ? [
-                      `- Protected collisions: ${protectedCollisions.map((f) => `\`${f}\``).join(", ")}`,
+                      `- Protected upstream collisions: ${protectedCollisions.map((f) => `\`${f}\``).join(", ")}`,
+                    ]
+                  : []),
+                ...(hasSensitiveForkReleaseCollisions
+                  ? [
+                      `- Sensitive fork-owned release collisions (maintainer review required): ${sensitiveForkReleaseCollisions.map((f) => `\`${f}\``).join(", ")}`,
                     ]
                   : []),
                 `- Conflicting files (${sortedConflicts.length}): ${sortedConflicts
@@ -3416,9 +4185,11 @@ const make = Effect.gen(function* () {
             return {
               status: "conflicts",
               hasProtectedCollisions,
+              hasSensitiveForkReleaseCollisions,
               alertLevel,
               report,
               protectedCollisions,
+              sensitiveForkReleaseCollisions,
               artifactId: publishedArtifact.content.artifact.id,
               outboxMessage,
               episodicRelPath: episode.file.relPath,
@@ -3463,6 +4234,7 @@ const make = Effect.gen(function* () {
             alertLevel: "silent",
             report,
             protectedCollisions: [],
+            sensitiveForkReleaseCollisions: [],
             artifactId: null,
             outboxMessage,
             episodicRelPath: episode.file.relPath,
@@ -3696,6 +4468,8 @@ const make = Effect.gen(function* () {
     reconcilePendingIntake,
     reconcileStageWorkerOutcome,
     getRemediationStatus,
+    getMaintainerReviewStatus,
+    resolveMaintainerReview,
     runUpstreamSyncWatchdog,
     scheduleWeeklyUpstreamSyncWatchdog,
     runWatchdogForTimer,

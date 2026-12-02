@@ -3089,3 +3089,697 @@ it.effect("startup resume and stage dispatch skip a disabled or handed-off Hub",
     }).pipe(Effect.provide(hubLayer));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it("separates protected upstream paths from sensitive fork-owned release/deploy/signing/brand paths with bypass-resistant normalization", () => {
+  const upstreamCases = [
+    "apps/server/src/persistence/Migrations.ts",
+    "apps/server/src/orchestration/Orchestrator.ts",
+    "apps/server/src/orchestration-v2/Orchestrator.ts",
+    "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+    "apps/mobile/eas.json",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/deploy-relay.yml",
+    ".github/workflows/nested/hub-release.yml",
+    "apps/mobile/assets/icon.png",
+    "apps/mobile/assets/custom.entitlements",
+    // Normalization & case-insensitivity bypass attempts
+    "./.GitHub/Workflows/CI.YML",
+    ".GITHUB\\Workflows\\Release.yml",
+    "foo/../.github/workflows/ci.yml",
+    "../../.github/workflows/ci.yml",
+    "apps/server/src/projectHub/../../src/persistence/Migrations.ts",
+    "/./apps/mobile//assets/./icon.png",
+  ];
+  for (const candidate of upstreamCases) {
+    assert.equal(
+      ProjectHubDevOpsLoops.classifyProjectHubRepoPath(candidate),
+      "protected_upstream",
+      `expected protected_upstream for ${candidate}`,
+    );
+    assert.isTrue(ProjectHubDevOpsLoops.isProtectedUpstreamPath(candidate));
+    assert.isFalse(ProjectHubDevOpsLoops.isSensitiveForkReleasePath(candidate));
+  }
+
+  const forkSensitiveCases = [
+    ".github/workflows/hub-release.yml",
+    ".github/workflows/hub-relay-deploy.yml",
+    ".github/workflows/hub-web-deploy.yml",
+    ".github/workflows/hub-nightly.yaml",
+    "brand/brand.json",
+    "brand/files/apps/web/src/components/T3Wordmark.tsx",
+    "infra/relay/src/worker.ts",
+    "infra/hub-web/alchemy.run.ts",
+    "scripts/projectHub/brand-overlay.ts",
+    "scripts/projectHub/relay-build-config.ts",
+    "scripts/projectHub/build-ios-testflight.ts",
+    "scripts/projectHub/desktop-packaging-overlay.ts",
+    "scripts/projectHub/mobile-ios-overlay.ts",
+    "scripts/projectHub/workflow-lockdown.ts",
+    "apps/server/resources/cli-entitlements.plist",
+    "apps/desktop/resources/app.entitlements",
+    "apps/desktop/resources/linux/com.bglick13.projecthub.metainfo.xml",
+    "scripts/notarize-mac.mjs",
+    "packages/shared/src/forkNotice.ts",
+    "packages/shared/src/cliRelease.ts",
+    // Normalization & case-insensitivity bypass attempts
+    ".GitHub/Workflows/Hub-Release.yml",
+    "./.GITHUB\\Workflows\\Hub-Web-Deploy.YML",
+    "foo/../.github/workflows/hub-relay-deploy.yml",
+    "../../brand/brand.json",
+    "brand/sub/../brand.json",
+    "apps/web/../../Infra\\Relay\\Src\\Worker.ts",
+    "/./Scripts/ProjectHub//./Relay-Build-Config.ts",
+  ];
+  for (const candidate of forkSensitiveCases) {
+    assert.equal(
+      ProjectHubDevOpsLoops.classifyProjectHubRepoPath(candidate),
+      "sensitive_fork_release",
+      `expected sensitive_fork_release for ${candidate}`,
+    );
+    assert.isFalse(ProjectHubDevOpsLoops.isProtectedUpstreamPath(candidate));
+    assert.isTrue(ProjectHubDevOpsLoops.isSensitiveForkReleasePath(candidate));
+  }
+
+  const standardCases = [
+    "apps/server/src/projectHub/safe.ts",
+    "apps/web/src/components/ChatView.tsx",
+    "scripts/projectHub/merge-train.ts",
+    "brand/../apps/server/src/projectHub/safe.ts",
+  ];
+  for (const candidate of standardCases) {
+    assert.equal(
+      ProjectHubDevOpsLoops.classifyProjectHubRepoPath(candidate),
+      "standard",
+      `expected standard for ${candidate}`,
+    );
+    assert.isFalse(ProjectHubDevOpsLoops.isProtectedUpstreamPath(candidate));
+    assert.isFalse(ProjectHubDevOpsLoops.isSensitiveForkReleasePath(candidate));
+  }
+
+  const mixed = ProjectHubDevOpsLoops.classifyProjectHubRepoPaths([
+    "apps/server/src/projectHub/safe.ts",
+    "./.GitHub/Workflows/Hub-Release.yml",
+    ".github/workflows/hub-release.yml",
+    "foo/../.github/workflows/ci.yml",
+    "brand\\brand.json",
+    "apps/server/src/persistence/Migrations.ts",
+  ]);
+  assert.deepStrictEqual(mixed.protectedUpstreamPaths, [
+    ".github/workflows/ci.yml",
+    "apps/server/src/persistence/Migrations.ts",
+  ]);
+  assert.deepStrictEqual(mixed.sensitiveForkReleasePaths, [
+    ".GitHub/Workflows/Hub-Release.yml",
+    "brand/brand.json",
+  ]);
+});
+
+it.effect(
+  "Task #96: CandidateFixVerifier and DevOps Stage 3 route sensitive fork-owned release paths to explicit Outbox maintainer review, support approval & reversal, and fail closed on mixed upstream diffs",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-verify-" });
+      const projectId = ProjectId.make("proj-devops-t96-verify");
+
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        ".github/workflows/ci.yml": "name: CI\n",
+        ".github/workflows/hub-release.yml": "name: Hub Release\n",
+        "brand/brand.json": '{"shortName":"B3"}\n',
+        "infra/relay/src/worker.ts": "export const relay = 1;\n",
+        "scripts/projectHub/relay-build-config.ts": "export const cfg = 1;\n",
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+
+      // Branch 1: sensitive fork-owned release/deploy/brand files ONLY
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/fix-fork-release"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, ".github/workflows/hub-release.yml"),
+        "name: Hub Release\n# tuned\n",
+      );
+      yield* fs.writeFileString(path.join(repoDir, "brand/brand.json"), '{"shortName":"B3 Hub"}\n');
+      yield* fs.writeFileString(
+        path.join(repoDir, "infra/relay/src/worker.ts"),
+        "export const relay = 2;\n",
+      );
+      yield* fs.writeFileString(
+        path.join(repoDir, "scripts/projectHub/relay-build-config.ts"),
+        "export const cfg = 2;\n",
+      );
+      yield* runGitOrFail(repoDir, ["commit", "-am", "chore: update fork release config"]);
+      const forkReleaseSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      // Branch 2: mixed diff touching BOTH upstream-protected ci.yml AND fork-owned hub-release.yml
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/mixed-upstream-and-fork"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, ".github/workflows/ci.yml"),
+        "name: CI\n# edited\n",
+      );
+      yield* fs.writeFileString(
+        path.join(repoDir, ".github/workflows/hub-release.yml"),
+        "name: Hub Release\n# edited\n",
+      );
+      yield* runGitOrFail(repoDir, ["commit", "-am", "bad: touches both ci and hub-release"]);
+      const mixedSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      // Branch 3: normal non-sensitive fork file ONLY
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/normal-fork-fix"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, "apps/server/src/projectHub/safe.ts"),
+        "export const safe = 2;\n",
+      );
+      yield* runGitOrFail(repoDir, ["commit", "-am", "fix: normal safe edit"]);
+      const safeSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        liveClockCandidateFixVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, repoDir)));
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
+
+        yield* config.upsert({ projectId, enabled: true, goal: "Task #96 maintainer review gate" });
+        yield* devOps.setPolicy({
+          projectId,
+          policy: { enabled: true, maxConcurrentLoops: 5 },
+        });
+
+        const waiters = yield* watchWaiters();
+
+        // Direct CandidateFixVerifier assertions
+        const expectedSensitivePaths = [
+          ".github/workflows/hub-release.yml",
+          "brand/brand.json",
+          "infra/relay/src/worker.ts",
+          "scripts/projectHub/relay-build-config.ts",
+        ];
+        const unapprovedForkCheck = yield* verifier.verifyCandidateFix({
+          projectId,
+          repoRoot: repoDir,
+          baseCommitSha: baseSha,
+          fixTask: {
+            linkedBranch: "t3/fix-fork-release",
+            resultSummary: `COMMIT: ${forkReleaseSha}\nPASS: vp run check:changed`,
+            resultArtifactIds: [],
+          } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+          verificationArtifacts: [],
+        });
+        assert.isFalse(unapprovedForkCheck.verified);
+        assert.isTrue(unapprovedForkCheck.requiresMaintainerReview);
+        assert.isFalse(unapprovedForkCheck.maintainerApprovalGranted);
+        assert.deepStrictEqual(unapprovedForkCheck.protectedPathsModified, []);
+        assert.deepStrictEqual(
+          unapprovedForkCheck.sensitiveForkReleasePathsModified,
+          expectedSensitivePaths,
+        );
+        assert.deepStrictEqual(unapprovedForkCheck.failureReasons, []);
+
+        // Mixed diff fails closed on upstream protection even if maintainerApproval is provided.
+        const mixedCheck = yield* verifier.verifyCandidateFix({
+          projectId,
+          repoRoot: repoDir,
+          baseCommitSha: baseSha,
+          fixTask: {
+            linkedBranch: "t3/mixed-upstream-and-fork",
+            resultSummary: `COMMIT: ${mixedSha}\nPASS: vp run check:changed`,
+            resultArtifactIds: [],
+          } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+          verificationArtifacts: [],
+          maintainerApproval: {
+            approvedHeadSha: mixedSha,
+            approvedPaths: [".github/workflows/hub-release.yml"],
+          },
+        });
+        assert.isFalse(mixedCheck.verified);
+        assert.isTrue(mixedCheck.requiresMaintainerReview);
+        assert.isFalse(mixedCheck.maintainerApprovalGranted);
+        assert.deepStrictEqual(mixedCheck.protectedPathsModified, [".github/workflows/ci.yml"]);
+        assert.deepStrictEqual(mixedCheck.sensitiveForkReleasePathsModified, [
+          ".github/workflows/hub-release.yml",
+        ]);
+        expect(mixedCheck.failureReasons.join(" ")).toContain("protected upstream path(s)");
+
+        // Normal fork file still verifies cleanly with no maintainer review needed.
+        const normalCheck = yield* verifier.verifyCandidateFix({
+          projectId,
+          repoRoot: repoDir,
+          baseCommitSha: baseSha,
+          fixTask: {
+            linkedBranch: "t3/normal-fork-fix",
+            resultSummary: `COMMIT: ${safeSha}\nPASS: vp test run`,
+            resultArtifactIds: [],
+          } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+          verificationArtifacts: [],
+        });
+        assert.isTrue(normalCheck.verified);
+        assert.isFalse(normalCheck.requiresMaintainerReview);
+        assert.deepStrictEqual(normalCheck.protectedPathsModified, []);
+        assert.deepStrictEqual(normalCheck.sensitiveForkReleasePathsModified, []);
+
+        // End-to-end Stage 3 workflow for sensitive fork release branch -> maintainer_review_required Outbox approval card
+        const forkFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            branch: "main",
+            commitSha: baseSha,
+            failureName: "hub-release-packaging",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const forkDiagWaiter = yield* Queue.take(waiters);
+        const forkDiagArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-t96-stage3",
+          title: "Diag",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Fix packaging issue",
+            affectedFiles: ["apps/server/src/projectHub/safe.ts"],
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: forkDiagWaiter.taskId,
+          force: true,
+          resultArtifactIds: [forkDiagArt.artifact.id],
+        });
+
+        const forkFixWaiter = yield* Queue.take(waiters);
+        yield* board.completeTask({
+          projectId,
+          taskId: forkFixWaiter.taskId,
+          force: true,
+          linkedBranch: "t3/fix-fork-release",
+          resultSummary: `COMMIT: ${forkReleaseSha}\nPASS: vp run check:changed`,
+        });
+
+        const forkResult = yield* Fiber.join(forkFiber);
+        assert.equal(forkResult.result?.outcome, "maintainer_review_required");
+        assert.equal(forkResult.result?.classification, "code_fixable");
+        assert.equal(forkResult.result?.outboxLevel, "urgent");
+        assert.isTrue(forkResult.result?.requiresMaintainerReview);
+        assert.equal(forkResult.result?.maintainerReviewStage, "verify");
+        assert.equal(forkResult.result?.candidateHeadSha, forkReleaseSha);
+        assert.deepStrictEqual(
+          forkResult.result?.sensitiveForkReleasePaths,
+          expectedSensitivePaths,
+        );
+        expect(forkResult.result?.reason ?? "").not.toContain("protected upstream");
+
+        const outboxMessageId = forkResult.result?.outboxMessageId;
+        assert.isNotNull(outboxMessageId);
+        const outboxPage = yield* outbox.listPage(projectId, {
+          messageId: outboxMessageId!,
+          limit: 1,
+        });
+        const reviewCard = outboxPage.messages[0]!;
+        assert.equal(reviewCard.level, "urgent");
+        assert.deepStrictEqual(
+          reviewCard.options?.map((opt) => opt.id),
+          [
+            ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+            ProjectHubDevOpsLoops.MAINTAINER_REVIEW_REJECT_OPTION_ID,
+          ],
+        );
+        for (const sensitivePath of expectedSensitivePaths) {
+          assert.include(reviewCard.body, `\`${sensitivePath}\``);
+        }
+        assert.include(reviewCard.body, "0 protected upstream paths touched");
+
+        // Before approval, status is pending and approval token is null.
+        const pendingStatus = yield* devOps.getMaintainerReviewStatus({
+          projectId,
+          loopKey: forkResult.loopKey,
+        });
+        assert.equal(pendingStatus?.state, "pending");
+        assert.isNull(pendingStatus?.approval);
+
+        // Maintainer approves through the Outbox card -> status & remediation poll sync automatically!
+        yield* outbox.answer({
+          projectId,
+          messageId: outboxMessageId!,
+          optionId: ProjectHubDevOpsLoops.MAINTAINER_REVIEW_APPROVE_OPTION_ID,
+        });
+        const approvedStatus = yield* devOps.getMaintainerReviewStatus({
+          projectId,
+          loopKey: forkResult.loopKey,
+        });
+        assert.equal(approvedStatus?.state, "approved");
+        assert.deepStrictEqual(approvedStatus?.approval, {
+          approvedHeadSha: forkReleaseSha,
+          approvedPaths: expectedSensitivePaths,
+        });
+
+        const polledApproved = yield* devOps.getRemediationStatus(forkResult.executionId!);
+        assert.equal(polledApproved.status, "completed");
+        if (polledApproved.status === "completed") {
+          assert.equal(polledApproved.result.outcome, "maintainer_review_approved");
+          assert.equal(polledApproved.result.maintainerReviewDecision, "approved");
+        }
+
+        // Re-running CandidateFixVerifier with the maintainer approval bound to commit + exact paths now passes!
+        const approvedVerify = yield* verifier.verifyCandidateFix({
+          projectId,
+          repoRoot: repoDir,
+          baseCommitSha: baseSha,
+          fixTask: {
+            linkedBranch: "t3/fix-fork-release",
+            resultSummary: `COMMIT: ${forkReleaseSha}\nPASS: vp run check:changed`,
+            resultArtifactIds: [],
+          } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+          verificationArtifacts: [],
+          maintainerApproval: approvedStatus?.approval,
+        });
+        assert.isTrue(approvedVerify.verified);
+        assert.isTrue(approvedVerify.requiresMaintainerReview);
+        assert.isTrue(approvedVerify.maintainerApprovalGranted);
+
+        // Tampering (new commit or partial path approval) invalidates the approval and fails closed!
+        const partialApprovalVerify = yield* verifier.verifyCandidateFix({
+          projectId,
+          repoRoot: repoDir,
+          baseCommitSha: baseSha,
+          fixTask: {
+            linkedBranch: "t3/fix-fork-release",
+            resultSummary: `COMMIT: ${forkReleaseSha}\nPASS: vp run check:changed`,
+            resultArtifactIds: [],
+          } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+          verificationArtifacts: [],
+          maintainerApproval: {
+            approvedHeadSha: forkReleaseSha,
+            approvedPaths: [".github/workflows/hub-release.yml"],
+          },
+        });
+        assert.isFalse(partialApprovalVerify.verified);
+        assert.isFalse(partialApprovalVerify.maintainerApprovalGranted);
+
+        // Reverse state: maintainer rejects/revokes prior approval -> approval becomes null again.
+        const rejectedStatus = yield* devOps.resolveMaintainerReview({
+          projectId,
+          loopKey: forkResult.loopKey,
+          decision: "rejected",
+          note: "Hold release change until next train",
+        });
+        assert.equal(rejectedStatus.state, "rejected");
+        assert.isNull(rejectedStatus.approval);
+        assert.equal(rejectedStatus.note, "Hold release change until next train");
+
+        // Mixed diff in Stage 3 fails closed to manual review and reports BOTH path groups.
+        const mixedFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            branch: "main",
+            commitSha: baseSha,
+            failureName: "mixed-ci-and-hub-release",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const mixedDiagWaiter = yield* Queue.take(waiters);
+        const mixedDiagArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-t96-mixed",
+          title: "Diag Mixed",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Fix workflow issue",
+            affectedFiles: ["apps/server/src/projectHub/safe.ts"],
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: mixedDiagWaiter.taskId,
+          force: true,
+          resultArtifactIds: [mixedDiagArt.artifact.id],
+        });
+
+        const mixedFixWaiter = yield* Queue.take(waiters);
+        yield* board.completeTask({
+          projectId,
+          taskId: mixedFixWaiter.taskId,
+          force: true,
+          linkedBranch: "t3/mixed-upstream-and-fork",
+          resultSummary: `COMMIT: ${mixedSha}\nPASS: vp run check:changed`,
+        });
+
+        const mixedResult = yield* Fiber.join(mixedFiber);
+        assert.equal(mixedResult.result?.outcome, "verification_failed_manual_review");
+        assert.equal(mixedResult.result?.outboxLevel, "attention");
+        expect(mixedResult.result?.reason ?? "").toContain(".github/workflows/ci.yml");
+        assert.deepStrictEqual(mixedResult.result?.sensitiveForkReleasePaths, [
+          ".github/workflows/hub-release.yml",
+        ]);
+        const mixedOutbox = (yield* outbox.listPage(projectId, {
+          messageId: mixedResult.result!.outboxMessageId!,
+          limit: 1,
+        })).messages[0]!;
+        assert.include(mixedOutbox.body, "Protected upstream paths touched");
+        assert.include(mixedOutbox.body, ".github/workflows/ci.yml");
+        assert.include(mixedOutbox.body, "Sensitive fork-owned release paths touched");
+        assert.include(mixedOutbox.body, ".github/workflows/hub-release.yml");
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "Task #96: Stage 1 diagnosis pauses before Stage 2 for sensitive fork-owned release paths, and UpstreamSyncWatchdog distinguishes upstream-protected vs fork-owned release drift",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-t96-stage1-wd-" });
+      const projectId = ProjectId.make("proj-devops-t96-stage1-wd");
+
+      const nextReportRef = yield* Ref.make<ProjectHubDevOpsLoops.UpstreamSyncDryRunReport>({
+        status: "conflicts",
+        ok: false,
+        branch: "main",
+        upstream: "origin/main",
+        branchHeadSha: "aaa111222333",
+        upstreamHeadSha: "bbb444555666",
+        behind: 3,
+        ahead: 4,
+        conflicts: [
+          ".github/workflows/hub-release.yml",
+          "infra/relay/src/worker.ts",
+          "apps/server/src/ws.ts",
+        ],
+        conflictingCommit: "bbb4445 chore: relay update",
+        upstreamCommits: ["bbb4445 chore: relay update"],
+        remoteSafetyOk: true,
+        remoteSafetyWarnings: [],
+        remoteSafetyErrors: [],
+        elapsedMs: 420,
+        detail: "CONFLICT (content): Merge conflict in infra/relay/src/worker.ts",
+      });
+
+      const mockExecutorLayer = Layer.succeed(ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor, {
+        runDryRun: () => Ref.get(nextReportRef),
+      });
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        mockExecutorLayer,
+        undefined,
+        pinnedBaseCandidateFixVerifier,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, tmpDir)));
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+        yield* config.upsert({
+          projectId,
+          enabled: true,
+          goal: "Stage 1 & Watchdog fork release separation",
+        });
+        const waiters = yield* watchWaiters();
+
+        // 1. Stage 1 touches sensitive fork-owned release paths ONLY -> maintainer_review_required (NO Stage 2 task!)
+        const stage1ForkFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "github_workflow_run",
+            failureName: "hub-web-deploy-failure",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const stage1ForkWaiter = yield* Queue.take(waiters);
+        const stage1ForkArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-stage1-fork-release",
+          title: "Fork Release Diagnosis",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Fix hub-web deploy worker config",
+            affectedFiles: [
+              ".GitHub/Workflows/Hub-Web-Deploy.yml",
+              "./infra/hub-web/alchemy.run.ts",
+            ],
+            suggestedFix: "Update worker route",
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: stage1ForkWaiter.taskId,
+          force: true,
+          resultArtifactIds: [stage1ForkArt.artifact.id],
+        });
+
+        const stage1ForkResult = yield* Fiber.join(stage1ForkFiber);
+        assert.equal(stage1ForkResult.result?.outcome, "maintainer_review_required");
+        assert.equal(stage1ForkResult.result?.classification, "code_fixable");
+        assert.isNull(stage1ForkResult.result?.fixTaskId);
+        assert.equal(stage1ForkResult.result?.maintainerReviewStage, "diagnose");
+        assert.equal(stage1ForkResult.result?.outboxLevel, "urgent");
+        assert.deepStrictEqual(stage1ForkResult.result?.sensitiveForkReleasePaths, [
+          ".GitHub/Workflows/Hub-Web-Deploy.yml",
+          "infra/hub-web/alchemy.run.ts",
+        ]);
+        // Only the Stage 1 task was created — Stage 2 was NOT launched unattended.
+        assert.equal((yield* board.listTasks(projectId)).length, 1);
+
+        // 2. Stage 1 mixed affectedFiles (upstream protected + fork sensitive) -> fails closed to infra_blocked_urgent
+        const stage1MixedFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "github_workflow_run",
+            failureName: "mixed-stage1-failure",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const stage1MixedWaiter = yield* Queue.take(waiters);
+        const stage1MixedArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-stage1-mixed",
+          title: "Mixed Diagnosis",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Touches both upstream CI and fork brand",
+            affectedFiles: [".github/workflows/ci.yml", "brand/brand.json"],
+          }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: stage1MixedWaiter.taskId,
+          force: true,
+          resultArtifactIds: [stage1MixedArt.artifact.id],
+        });
+
+        const stage1MixedResult = yield* Fiber.join(stage1MixedFiber);
+        assert.equal(stage1MixedResult.result?.outcome, "infra_blocked_urgent");
+        assert.equal(stage1MixedResult.result?.classification, "infra_blocked");
+        assert.isNull(stage1MixedResult.result?.fixTaskId);
+        assert.deepStrictEqual(stage1MixedResult.result?.sensitiveForkReleasePaths, [
+          "brand/brand.json",
+        ]);
+        const mixedCard = (yield* outbox.listPage(projectId, {
+          messageId: stage1MixedResult.result!.outboxMessageId!,
+          limit: 1,
+        })).messages[0]!;
+        assert.include(mixedCard.body, "Protected upstream paths");
+        assert.include(mixedCard.body, ".github/workflows/ci.yml");
+        assert.include(mixedCard.body, "Sensitive fork-owned release paths");
+        assert.include(mixedCard.body, "brand/brand.json");
+
+        // 3. Watchdog drift on sensitive fork-owned release paths ONLY -> NOT misclassified as protected upstream!
+        const forkDrift = yield* devOps.runUpstreamSyncWatchdog({
+          projectId,
+          nowIso: "2026-12-02T10:00:00.000Z",
+        });
+        assert.equal(forkDrift.status, "conflicts");
+        if (forkDrift.status !== "conflicts") return;
+        assert.isFalse(forkDrift.hasProtectedCollisions);
+        assert.deepStrictEqual(forkDrift.protectedCollisions, []);
+        assert.isTrue(forkDrift.hasSensitiveForkReleaseCollisions);
+        assert.deepStrictEqual(forkDrift.sensitiveForkReleaseCollisions, [
+          ".github/workflows/hub-release.yml",
+          "infra/relay/src/worker.ts",
+        ]);
+        assert.equal(forkDrift.alertLevel, "attention");
+        assert.include(forkDrift.outboxMessage.title, "fork-owned release paths");
+        assert.include(forkDrift.outboxMessage.body, "infra/relay/src/worker.ts");
+        const forkDriftArtifact = yield* artifacts.read(projectId, forkDrift.artifactId);
+        assert.include(
+          forkDriftArtifact.content,
+          "## Sensitive Fork-Owned Release Path Collisions (Maintainer Review Required)",
+        );
+        assert.notInclude(forkDriftArtifact.content, "## Protected Upstream Path Collisions");
+        assert.include(forkDriftArtifact.artifact.tags, "fork-release-review");
+        assert.notInclude(forkDriftArtifact.artifact.tags, "protected-path");
+
+        // 4. Watchdog drift touching BOTH upstream-protected and fork-owned sensitive paths -> reports BOTH and alerts urgent!
+        yield* Ref.set(nextReportRef, {
+          status: "conflicts",
+          ok: false,
+          branch: "main",
+          upstream: "origin/main",
+          branchHeadSha: "ccc111222333",
+          upstreamHeadSha: "ddd444555666",
+          behind: 5,
+          ahead: 4,
+          conflicts: ["apps/server/src/persistence/Migrations.ts", "infra/hub-web/alchemy.run.ts"],
+          conflictingCommit: "ddd4445 feat: schema change",
+          upstreamCommits: ["ddd4445 feat: schema change"],
+          remoteSafetyOk: true,
+          remoteSafetyWarnings: [],
+          remoteSafetyErrors: [],
+          elapsedMs: 420,
+          detail: "CONFLICT (content): Merge conflict in Migrations.ts",
+        });
+        const mixedDrift = yield* devOps.runUpstreamSyncWatchdog({
+          projectId,
+          nowIso: "2026-12-03T10:00:00.000Z",
+        });
+        assert.equal(mixedDrift.status, "conflicts");
+        if (mixedDrift.status !== "conflicts") return;
+        assert.isTrue(mixedDrift.hasProtectedCollisions);
+        assert.deepStrictEqual(mixedDrift.protectedCollisions, [
+          "apps/server/src/persistence/Migrations.ts",
+        ]);
+        assert.isTrue(mixedDrift.hasSensitiveForkReleaseCollisions);
+        assert.deepStrictEqual(mixedDrift.sensitiveForkReleaseCollisions, [
+          "infra/hub-web/alchemy.run.ts",
+        ]);
+        assert.equal(mixedDrift.alertLevel, "urgent");
+        const mixedDriftArtifact = yield* artifacts.read(projectId, mixedDrift.artifactId);
+        assert.include(mixedDriftArtifact.content, "## Protected Upstream Path Collisions");
+        assert.include(
+          mixedDriftArtifact.content,
+          "## Sensitive Fork-Owned Release Path Collisions (Maintainer Review Required)",
+        );
+        assert.include(mixedDriftArtifact.artifact.tags, "protected-path");
+        assert.include(mixedDriftArtifact.artifact.tags, "fork-release-review");
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
