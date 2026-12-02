@@ -177,7 +177,7 @@ jobs:
                 exit 1
               fi
               domain_lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$token")"
-              if (( ${#domain_lower} > 253 )) || ! LC_ALL=C grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$' <<<"$domain_lower"; then
+              if (( ${#domain_lower} > 253 )) || ! LC_ALL=C grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$' <<<"$domain_lower"; then
                 echo "::error::RELAY_ALLOWED_EMAIL_DOMAINS contains an invalid domain ($token). Use ASCII comma- or whitespace-separated ASCII domains without wildcards or leading dots (e.g. pangram.com)."
                 exit 1
               fi

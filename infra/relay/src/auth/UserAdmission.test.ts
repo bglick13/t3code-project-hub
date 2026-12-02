@@ -492,6 +492,7 @@ describe("UserAdmission", () => {
       Effect.gen(function* () {
         const sharedCache = UserAdmission.makeDecisionCache();
         const requestAStarted = yield* Deferred.make<void>();
+        const requestBStarted = yield* Deferred.make<void>();
         const requestBGate = yield* Deferred.make<void>();
         let calls = 0;
 
@@ -526,6 +527,7 @@ describe("UserAdmission", () => {
           runRequest((request) =>
             Effect.gen(function* () {
               calls += 1;
+              yield* Deferred.succeed(requestBStarted, undefined);
               yield* Deferred.await(requestBGate);
               return jsonResponse(
                 request,
@@ -537,7 +539,7 @@ describe("UserAdmission", () => {
             }),
           ),
         );
-        yield* Effect.yieldNow;
+        yield* Deferred.await(requestBStarted);
 
         // Cancel Request A mid-flight: Request B owns its own lookup and must complete cleanly.
         yield* Fiber.interrupt(fiberA);

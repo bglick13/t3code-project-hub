@@ -46,7 +46,7 @@ const ASCII_ALPHA = /^[A-Za-z]+$/u;
 const ASCII_EMAIL_DOMAIN_CHARS = /^[A-Za-z0-9.-]+$/u;
 const CLERK_USER_ID = /^user_[A-Za-z0-9]+$/u;
 const EMAIL_DOMAIN =
-  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$/u;
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$/u;
 
 export const isClerkUserId = (value: string): boolean => CLERK_USER_ID.test(value);
 

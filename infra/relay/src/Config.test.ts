@@ -124,6 +124,10 @@ describe("RELAY_ALLOWED_EMAIL_DOMAINS", () => {
     expect(parseAllowedEmailDomains("a..b.com")).toEqual(new Set());
     expect(parseAllowedEmailDomains("-bad.com bad-.com")).toEqual(new Set());
     expect(parseAllowedEmailDomains(`${"a".repeat(64)}.com`)).toEqual(new Set());
+    expect(parseAllowedEmailDomains(`example.xn--${"a".repeat(59)}`)).toEqual(
+      new Set([`example.xn--${"a".repeat(59)}`]),
+    );
+    expect(parseAllowedEmailDomains(`example.xn--${"a".repeat(60)}`)).toEqual(new Set());
     expect(parseAllowedEmailDomains(`${"a.".repeat(126)}com`)).toEqual(new Set());
     // Reject non-ASCII chars before lowercasing (Kelvin sign \u212a -> 'k', Turkish \u0130 -> 'i\u0307').
     expect(parseAllowedEmailDomains("\u212a.com")).toEqual(new Set());
