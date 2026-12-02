@@ -65,6 +65,7 @@ import * as AgentActivityRows from "../agentActivity/AgentActivityRows.ts";
 import * as Devices from "../agentActivity/Devices.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
+import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
 import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as HeldHooks from "../hooks/HeldHooks.ts";
@@ -314,6 +315,7 @@ export const layerClientAuth = Layer.effect(
   RelayClientAuth,
   Effect.gen(function* () {
     const config = yield* RelayConfiguration.RelayConfiguration;
+    const userAdmission = yield* UserAdmission.UserAdmission;
     return {
       clientBearer: Effect.fn("relay.auth.client.bearer")(function* (
         httpEffect,
@@ -340,7 +342,7 @@ export const layerClientAuth = Layer.effect(
           "relay.auth.subject": verified.sub,
         });
         if (!ownResourceCleanupEndpoints.has(endpoint.identifier)) {
-          yield* requireAllowedRelayUser(config, verified.sub);
+          yield* requireAllowedRelayUser(userAdmission, verified.sub);
         }
 
         return yield* httpEffect.pipe(
@@ -391,7 +393,7 @@ export const layerEnvironmentAuth = Layer.effect(
 export const layerDpopClientAuth = Layer.effect(
   RelayDpopClientAuth,
   Effect.gen(function* () {
-    const config = yield* RelayConfiguration.RelayConfiguration;
+    const userAdmission = yield* UserAdmission.UserAdmission;
     const relayTokens = yield* RelayTokens.RelayTokens;
     return {
       relayDpop: Effect.fn("relay.auth.dpop_client")(function* (httpEffect, { credential }) {
@@ -409,8 +411,8 @@ export const layerDpopClientAuth = Layer.effect(
           "relay.auth.mode": "dpop",
           "relay.auth.subject": verified.sub,
         });
-        // Tokens issued before the list changed stay valid for their TTL otherwise.
-        yield* requireAllowedRelayUser(config, verified.sub);
+        // Tokens issued before admission changed stay valid for their TTL otherwise.
+        yield* requireAllowedRelayUser(userAdmission, verified.sub);
         return yield* httpEffect.pipe(
           withSpanAttributes({ "user.id": verified.sub }),
           Effect.provideService(RelayClientPrincipal, {
@@ -824,6 +826,7 @@ export const layerClientApi = HttpApiBuilder.group(
   "client",
   Effect.fnUntraced(function* (handlers) {
     const config = yield* RelayConfiguration.RelayConfiguration;
+    const userAdmission = yield* UserAdmission.UserAdmission;
     const random = yield* SecureRandom.SecureRandom;
     const relayTokens = yield* RelayTokens.RelayTokens;
     const linker = yield* EnvironmentLinker.EnvironmentLinker;
@@ -993,13 +996,14 @@ export const layerClientApi = HttpApiBuilder.group(
         Effect.fn("relay.api.client.releaseEnvironmentTunnel")(function* (args) {
           const { params } = args;
           const { userId } = yield* RelayClientPrincipal;
+          const allowed = yield* userAdmission.isAllowed(userId);
           // False means concurrent provisioning retained the tunnel; the caller must keep its runtime config.
           const released = yield* managedEndpointProvider
             .release({
               userId,
               environmentId: params.environmentId,
               // A removed user can't provision again, so record the release and make repeats free.
-              ...(isAllowedRelayUser(config, userId) ? {} : { markReleased: true }),
+              ...(allowed ? {} : { markReleased: true }),
             })
             .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")));
           return { ok: released };
@@ -1056,6 +1060,7 @@ export const layerTokenApi = HttpApiBuilder.group(
   "token",
   Effect.fnUntraced(function* (handlers) {
     const config = yield* RelayConfiguration.RelayConfiguration;
+    const userAdmission = yield* UserAdmission.UserAdmission;
     const random = yield* SecureRandom.SecureRandom;
     const dpopProofs = yield* DpopProofs.DpopProofReplay;
     const relayTokens = yield* RelayTokens.RelayTokens;
@@ -1083,7 +1088,7 @@ export const layerTokenApi = HttpApiBuilder.group(
         if (!verified.sub || !hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)) {
           return yield* relayAuthInvalidError("invalid_bearer");
         }
-        yield* requireAllowedRelayUser(config, verified.sub);
+        yield* requireAllowedRelayUser(userAdmission, verified.sub);
         const proofKeyThumbprint = yield* requireDpopProof().pipe(
           Effect.provideService(DpopProofs.DpopProofReplay, dpopProofs),
         );
@@ -1223,7 +1228,7 @@ export const layerServerApi = HttpApiBuilder.group(
   RelayApi,
   "server",
   Effect.fnUntraced(function* (handlers) {
-    const config = yield* RelayConfiguration.RelayConfiguration;
+    const userAdmission = yield* UserAdmission.UserAdmission;
     const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
     const publishSignatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
     const heldHooks = yield* HeldHooks.HeldHooks;
@@ -1255,7 +1260,6 @@ export const layerServerApi = HttpApiBuilder.group(
             environmentPublicKey: principal.environmentPublicKey,
             threadId: params.threadId,
             state: payload.state,
-            allowedUserIds: config.allowedUserIds,
           });
         },
         mapErrorTags({
@@ -1385,7 +1389,7 @@ export const layerServerApi = HttpApiBuilder.group(
               tunnelId: payload.tunnelId,
               origin: payload.origin,
             });
-            yield* requireAllowedRelayUser(config, payload.cloudUserId);
+            yield* requireAllowedRelayUser(userAdmission, payload.cloudUserId);
             yield* appendRelayCredentialResponseHeaders;
             return yield* registerEnvironmentTunnelRecovery({
               userId: payload.cloudUserId,
@@ -1423,7 +1427,7 @@ export const layerServerApi = HttpApiBuilder.group(
               environmentPublicKey: principal.environmentPublicKey,
               origin: payload.origin,
             });
-            yield* requireAllowedRelayUser(config, payload.cloudUserId);
+            yield* requireAllowedRelayUser(userAdmission, payload.cloudUserId);
             yield* appendRelayCredentialResponseHeaders;
             return yield* recoverEnvironmentTunnelRecord({
               userId: payload.cloudUserId,
@@ -1831,17 +1835,12 @@ const requireDpopProof = Effect.fn("relay.api.require_dpop_proof")(function* (op
   });
 });
 
-const isAllowedRelayUser = (
-  config: RelayConfiguration.RelayConfiguration["Service"],
-  userId: string,
-) => config.allowedUserIds === undefined || config.allowedUserIds.has(userId);
-
 /** Runs before any tunnel, push, or database work, keyed on the Clerk user who owns it. */
-export const requireAllowedRelayUser = Effect.fnUntraced(function* (
-  config: RelayConfiguration.RelayConfiguration["Service"],
+const requireAllowedRelayUser = Effect.fnUntraced(function* (
+  userAdmission: UserAdmission.UserAdmission["Service"],
   userId: string,
 ) {
-  if (isAllowedRelayUser(config, userId)) return;
+  if (yield* userAdmission.isAllowed(userId)) return;
   const traceId = yield* currentTraceId;
   yield* Effect.annotateCurrentSpan({
     "relay.trace_id": traceId,

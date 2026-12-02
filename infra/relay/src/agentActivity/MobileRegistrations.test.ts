@@ -17,15 +17,22 @@ import * as DeliveryAttempts from "./DeliveryAttempts.ts";
 import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as RelayConfiguration from "../Config.ts";
+import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as AgentActivityPublisher from "./AgentActivityPublisher.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
 
 const layerPublisher = AgentActivityPublisher.layer.pipe(
   Layer.provide(
-    Layer.succeed(FcmDeliveries.FcmDeliveries, {
-      enqueue: () => Effect.succeed(null),
-      process: () => Effect.void,
-    }),
+    Layer.mergeAll(
+      Layer.succeed(UserAdmission.UserAdmission, {
+        isAllowed: () => Effect.succeed(true),
+        filterAllowedUserIds: (userIds) => Effect.succeed(new Set(userIds)),
+      }),
+      Layer.succeed(FcmDeliveries.FcmDeliveries, {
+        enqueue: () => Effect.succeed(null),
+        process: () => Effect.void,
+      }),
+    ),
   ),
 );
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";

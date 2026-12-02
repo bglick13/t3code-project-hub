@@ -6,8 +6,11 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import { FetchHttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as RelayConfiguration from "../Config.ts";
+import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as ApnsClient from "./ApnsClient.ts";
 import * as ApnsProviderTokens from "./ApnsProviderTokens.ts";
 import * as ApnsDeliveryQueue from "./ApnsDeliveryQueue.ts";
@@ -21,12 +24,20 @@ import * as AgentActivityPublisher from "./AgentActivityPublisher.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 
+const unrestrictedAdmissionLayer = Layer.succeed(UserAdmission.UserAdmission, {
+  isAllowed: () => Effect.succeed(true),
+  filterAllowedUserIds: (userIds) => Effect.succeed(new Set(userIds)),
+});
+
 const layerPublisher = AgentActivityPublisher.layer.pipe(
   Layer.provide(
-    Layer.succeed(FcmDeliveries.FcmDeliveries, {
-      enqueue: () => Effect.succeed(null),
-      process: () => Effect.void,
-    }),
+    Layer.mergeAll(
+      unrestrictedAdmissionLayer,
+      Layer.succeed(FcmDeliveries.FcmDeliveries, {
+        enqueue: () => Effect.succeed(null),
+        process: () => Effect.void,
+      }),
+    ),
   ),
 );
 
@@ -153,10 +164,10 @@ function makeApnsDeliveries(
 }
 
 describe("AgentActivityPublisher", () => {
-  const allowlistPublisher = (
+  const admissionPublisher = (
     upserts: string[],
     listedUsers: string[],
-    allowedUserIds: ReadonlySet<string>,
+    admissionLayer: Layer.Layer<UserAdmission.UserAdmission>,
   ) =>
     Effect.gen(function* () {
       const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
@@ -166,14 +177,18 @@ describe("AgentActivityPublisher", () => {
           environmentPublicKey: "key",
           threadId: state.threadId,
           state,
-          allowedUserIds,
         })
         .pipe(Effect.result);
     }).pipe(
       Effect.provide(
-        layerPublisher.pipe(
+        AgentActivityPublisher.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
+              admissionLayer,
+              Layer.succeed(FcmDeliveries.FcmDeliveries, {
+                enqueue: () => Effect.succeed(null),
+                process: () => Effect.void,
+              }),
               Layer.succeed(
                 AgentActivityRows.AgentActivityRows,
                 makeAgentActivityRows({
@@ -215,11 +230,28 @@ describe("AgentActivityPublisher", () => {
       ),
     );
 
+  const staticAllowlistLayer = (allowedUserIds: ReadonlySet<string>) =>
+    UserAdmission.layerForPolicy({
+      clerkSecretKey: Redacted.make("sk_test_secret"),
+      allowedUserIds,
+    }).pipe(
+      Layer.provide(
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unexpected Clerk request")),
+        ),
+      ),
+    );
+
   it.effect("refuses an environment whose owners are all unlisted before writing activity", () =>
     Effect.gen(function* () {
       const upserts: string[] = [];
       const listedUsers: string[] = [];
-      const result = yield* allowlistPublisher(upserts, listedUsers, new Set(["user_other"]));
+      const result = yield* admissionPublisher(
+        upserts,
+        listedUsers,
+        staticAllowlistLayer(new Set(["user_other"])),
+      );
       expect(result._tag === "Failure" && result.failure).toBeInstanceOf(
         AgentActivityPublisher.AgentActivityPublishUserNotAllowed,
       );
@@ -232,7 +264,70 @@ describe("AgentActivityPublisher", () => {
     Effect.gen(function* () {
       const upserts: string[] = [];
       const listedUsers: string[] = [];
-      const result = yield* allowlistPublisher(upserts, listedUsers, new Set(["user_allowed"]));
+      const result = yield* admissionPublisher(
+        upserts,
+        listedUsers,
+        staticAllowlistLayer(new Set(["user_allowed"])),
+      );
+      expect(result._tag).toBe("Success");
+      expect(upserts).toEqual(["upsert"]);
+      expect(listedUsers).toEqual(["user_allowed"]);
+    }),
+  );
+
+  it.effect("delivers only to Clerk-approved or verified-domain owners", () =>
+    Effect.gen(function* () {
+      const upserts: string[] = [];
+      const listedUsers: string[] = [];
+      const clerkAdmissionLayer = UserAdmission.layerForPolicy({
+        clerkSecretKey: Redacted.make("sk_test_secret"),
+        clerkApprovalEnabled: true,
+        allowedEmailDomains: new Set(["pangram.com"]),
+      }).pipe(
+        Layer.provide(
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make((request) => {
+              const userId = request.url.split("/").at(-1) ?? "";
+              const body =
+                userId === "user_allowed"
+                  ? {
+                      id: "user_allowed",
+                      banned: false,
+                      locked: false,
+                      public_metadata: {},
+                      private_metadata: {},
+                      email_addresses: [
+                        { email_address: "eng@pangram.com", verification: { status: "verified" } },
+                      ],
+                    }
+                  : {
+                      id: "user_removed",
+                      banned: false,
+                      locked: false,
+                      public_metadata: { relayApproved: false },
+                      private_metadata: {},
+                      email_addresses: [
+                        {
+                          email_address: "outsider@gmail.com",
+                          verification: { status: "verified" },
+                        },
+                      ],
+                    };
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify(body), {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  }),
+                ),
+              );
+            }),
+          ),
+        ),
+      );
+      const result = yield* admissionPublisher(upserts, listedUsers, clerkAdmissionLayer);
       expect(result._tag).toBe("Success");
       expect(upserts).toEqual(["upsert"]);
       expect(listedUsers).toEqual(["user_allowed"]);
@@ -267,6 +362,7 @@ describe("AgentActivityPublisher", () => {
         AgentActivityPublisher.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
+              unrestrictedAdmissionLayer,
               Layer.succeed(AgentActivityRows.AgentActivityRows, makeAgentActivityRows()),
               Layer.succeed(EnvironmentLinks.EnvironmentLinks, makeEnvironmentLinks()),
               Layer.succeed(
@@ -329,6 +425,7 @@ describe("AgentActivityPublisher", () => {
         AgentActivityPublisher.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
+              unrestrictedAdmissionLayer,
               Layer.succeed(
                 AgentActivityRows.AgentActivityRows,
                 makeAgentActivityRows({

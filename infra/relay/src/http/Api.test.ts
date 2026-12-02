@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/relay";
 import * as EnvironmentLinker from "../environments/EnvironmentLinker.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
+import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as Devices from "../agentActivity/Devices.ts";
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
@@ -31,6 +32,8 @@ import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as Etag from "effect/http/Etag";
 import * as HttpEffect from "effect/http/HttpEffect";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -96,6 +99,42 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
   managedEndpointNamespace: undefined,
 };
 
+const unrestrictedUserAdmission = Layer.succeed(UserAdmission.UserAdmission, {
+  isAllowed: () => Effect.succeed(true),
+  filterAllowedUserIds: (userIds) => Effect.succeed(new Set(userIds)),
+});
+
+const userAdmissionForConfig = (
+  settings: RelayConfiguration.RelayConfiguration["Service"],
+  clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
+) =>
+  UserAdmission.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            if (!clerkUsers) {
+              return Effect.die(new Error(`Unexpected Clerk lookup: ${request.url}`));
+            }
+            const userId = request.url.split("/").at(-1) ?? "";
+            const user = clerkUsers.get(userId);
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(user ?? { error: "not_found" }), {
+                  status: user ? 200 : 404,
+                  headers: { "content-type": "application/json" },
+                }),
+              ),
+            );
+          }),
+        ),
+      ),
+    ),
+  );
+
 const encodeLinkRequest = Schema.encodeEffect(Schema.fromJsonString(RelayEnvironmentLinkRequest));
 const decodeLinkUnavailableError = Schema.decodeUnknownEffect(RelayEnvironmentLinkUnavailableError);
 const decodeUserNotAllowedError = Schema.decodeUnknownEffect(RelayUserNotAllowedError);
@@ -116,6 +155,7 @@ describe("managed endpoint provisioning errors", () => {
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+          unrestrictedUserAdmission,
           NodeCryptoLayer.layer,
           Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
           Layer.mock(EnvironmentLinker.EnvironmentLinker, {
@@ -235,6 +275,7 @@ describe("device listing compatibility", () => {
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+          unrestrictedUserAdmission,
           NodeCryptoLayer.layer,
           Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
           Layer.mock(EnvironmentLinker.EnvironmentLinker, {}),
@@ -322,6 +363,7 @@ describe("Cloudflare rate-limit retry hint", () => {
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+          unrestrictedUserAdmission,
           NodeCryptoLayer.layer,
           Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
           Layer.mock(EnvironmentLinker.EnvironmentLinker, { link: () => Effect.fail(failure) }),
@@ -476,7 +518,10 @@ describe("relay user allowlist", () => {
     }),
   );
 
-  const clientBearer = (allowedUserIds: string | undefined) =>
+  const clientBearer = (
+    settings: RelayConfiguration.RelayConfiguration["Service"],
+    clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
+  ) =>
     Effect.gen(function* () {
       let reached = false;
       const auth = yield* RelayClientAuth;
@@ -495,7 +540,10 @@ describe("relay user allowlist", () => {
       Effect.provide(
         RelayHttpApi.layerClientAuth.pipe(
           Layer.provide(
-            Layer.succeed(RelayConfiguration.RelayConfiguration, allowlistSettings(allowedUserIds)),
+            Layer.mergeAll(
+              Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
+              userAdmissionForConfig(settings, clerkUsers),
+            ),
           ),
         ),
       ),
@@ -504,7 +552,9 @@ describe("relay user allowlist", () => {
   it.effect("admits a listed Clerk user", () =>
     Effect.gen(function* () {
       clerkSession("user_allowed");
-      const { reached, result } = yield* clientBearer("user_other, user_allowed");
+      const { reached, result } = yield* clientBearer(
+        allowlistSettings("user_other, user_allowed"),
+      );
       expect(result._tag).toBe("Success");
       expect(reached).toBe(true);
     }).pipe(resetClerk),
@@ -513,7 +563,7 @@ describe("relay user allowlist", () => {
   it.effect("refuses an unlisted Clerk user before the route runs", () =>
     Effect.gen(function* () {
       clerkSession("user_stranger");
-      const { reached, result } = yield* clientBearer("user_allowed");
+      const { reached, result } = yield* clientBearer(allowlistSettings("user_allowed"));
       expect(reached).toBe(false);
       expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
     }).pipe(resetClerk),
@@ -528,7 +578,7 @@ describe("relay user allowlist", () => {
           toAuth: () => ({ userId: "user_stranger" }),
         }),
       } as never);
-      const { reached, result } = yield* clientBearer("user_allowed");
+      const { reached, result } = yield* clientBearer(allowlistSettings("user_allowed"));
       expect(reached).toBe(false);
       expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
     }).pipe(resetClerk),
@@ -537,7 +587,7 @@ describe("relay user allowlist", () => {
   it.effect("admits every Clerk user when the list is unset", () =>
     Effect.gen(function* () {
       clerkSession("user_anyone");
-      const { reached, result } = yield* clientBearer(undefined);
+      const { reached, result } = yield* clientBearer(allowlistSettings(undefined));
       expect(result._tag).toBe("Success");
       expect(reached).toBe(true);
     }).pipe(resetClerk),
@@ -546,9 +596,97 @@ describe("relay user allowlist", () => {
   it.effect("refuses everyone when a set list names no ids", () =>
     Effect.gen(function* () {
       clerkSession("user_allowed");
-      const { reached, result } = yield* clientBearer(" , ,");
+      const { reached, result } = yield* clientBearer(allowlistSettings(" , ,"));
       expect(reached).toBe(false);
       expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
+    }).pipe(resetClerk),
+  );
+
+  it.effect("admits Clerk metadata-approved and verified-domain users and refuses others", () =>
+    Effect.gen(function* () {
+      const settings: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...relaySettings,
+        clerkApprovalEnabled: true,
+        allowedEmailDomains: new Set(["pangram.com"]),
+      };
+      const clerkUsers = new Map<string, Record<string, unknown>>([
+        [
+          "user_metaApproved",
+          {
+            id: "user_metaApproved",
+            banned: false,
+            locked: false,
+            public_metadata: { relayApproved: true },
+            private_metadata: {},
+            email_addresses: [],
+          },
+        ],
+        [
+          "user_domainApproved",
+          {
+            id: "user_domainApproved",
+            banned: false,
+            locked: false,
+            public_metadata: {},
+            private_metadata: {},
+            email_addresses: [
+              { email_address: "teammate@pangram.com", verification: { status: "verified" } },
+            ],
+          },
+        ],
+        [
+          "user_unverifiedDomain",
+          {
+            id: "user_unverifiedDomain",
+            banned: false,
+            locked: false,
+            public_metadata: {},
+            private_metadata: {},
+            email_addresses: [
+              { email_address: "teammate@pangram.com", verification: { status: "unverified" } },
+            ],
+          },
+        ],
+        [
+          "user_bannedApproved",
+          {
+            id: "user_bannedApproved",
+            banned: true,
+            locked: false,
+            public_metadata: { relayApproved: true },
+            private_metadata: {},
+            email_addresses: [
+              { email_address: "teammate@pangram.com", verification: { status: "verified" } },
+            ],
+          },
+        ],
+      ]);
+
+      clerkSession("user_metaApproved");
+      expect(yield* clientBearer(settings, clerkUsers)).toMatchObject({
+        reached: true,
+        result: { _tag: "Success" },
+      });
+
+      clerkSession("user_domainApproved");
+      expect(yield* clientBearer(settings, clerkUsers)).toMatchObject({
+        reached: true,
+        result: { _tag: "Success" },
+      });
+
+      clerkSession("user_unverifiedDomain");
+      const unverified = yield* clientBearer(settings, clerkUsers);
+      expect(unverified.reached).toBe(false);
+      expect(unverified.result._tag === "Failure" && unverified.result.failure).toBeInstanceOf(
+        RelayUserNotAllowedError,
+      );
+
+      clerkSession("user_bannedApproved");
+      const banned = yield* clientBearer(settings, clerkUsers);
+      expect(banned.reached).toBe(false);
+      expect(banned.result._tag === "Failure" && banned.result.failure).toBeInstanceOf(
+        RelayUserNotAllowedError,
+      );
     }).pipe(resetClerk),
   );
 
@@ -573,10 +711,7 @@ describe("relay user allowlist", () => {
         RelayHttpApi.layerDpopClientAuth.pipe(
           Layer.provide(
             Layer.mergeAll(
-              Layer.succeed(
-                RelayConfiguration.RelayConfiguration,
-                allowlistSettings("user_allowed"),
-              ),
+              userAdmissionForConfig(allowlistSettings("user_allowed")),
               Layer.mock(RelayTokens.RelayTokens, {
                 resolveDpopAccessTokenScopes: () => null,
                 verifyDpopAccessToken: () =>
@@ -595,10 +730,12 @@ describe("relay user allowlist", () => {
 
   it.effect("refuses an unlisted user's token exchange with 403 before consuming the proof", () => {
     let proofsConsumed = 0;
+    const settings = allowlistSettings("user_allowed");
     const handlers = RelayHttpApi.layerTokenApi.pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.succeed(RelayConfiguration.RelayConfiguration, allowlistSettings("user_allowed")),
+          Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
+          userAdmissionForConfig(settings),
           NodeCryptoLayer.layer,
           Layer.mock(DpopProofs.DpopProofReplay, {
             verifyAndConsume: () =>
@@ -699,10 +836,7 @@ describe("relay user allowlist routes", () => {
         RelayHttpApi.layerDpopClientAuth.pipe(
           Layer.provide(
             Layer.mergeAll(
-              Layer.succeed(
-                RelayConfiguration.RelayConfiguration,
-                allowlistSettings("user_allowed"),
-              ),
+              userAdmissionForConfig(allowlistSettings("user_allowed")),
               Layer.mock(RelayTokens.RelayTokens, {
                 resolveDpopAccessTokenScopes: () => null,
                 verifyDpopAccessToken: () =>
@@ -762,12 +896,15 @@ describe("relay user allowlist routes", () => {
     released: 0,
     releaseMarked: [] as Array<boolean | undefined>,
   };
-  const clientHandlers = () => {
+  const clientHandlers = (
+    settings: RelayConfiguration.RelayConfiguration["Service"] = allowlistSettings("user_allowed"),
+    clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
+  ) => {
     clientCalls.link = 0;
     clientCalls.deprovisionChecks = 0;
     clientCalls.released = 0;
     clientCalls.releaseMarked = [];
-    const settings = allowlistSettings("user_allowed");
+    const admission = userAdmissionForConfig(settings, clerkUsers);
     const provider = Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {
       prepareDeprovision: () => Effect.sync(() => ((clientCalls.deprovisionChecks += 1), null)),
       deprovision: () => Effect.succeed(true),
@@ -791,6 +928,7 @@ describe("relay user allowlist routes", () => {
         Layer.mergeAll(
           requestServices,
           Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
+          admission,
           NodeCryptoLayer.layer,
           Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
           Layer.mock(EnvironmentLinker.EnvironmentLinker, {
@@ -804,7 +942,12 @@ describe("relay user allowlist routes", () => {
       ),
       Layer.provideMerge(
         RelayHttpApi.layerClientAuth.pipe(
-          Layer.provide(Layer.succeed(RelayConfiguration.RelayConfiguration, settings)),
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
+              admission,
+            ),
+          ),
         ),
       ),
     );
@@ -879,14 +1022,19 @@ describe("relay user allowlist routes", () => {
     }).pipe(Effect.scoped, resetClerk),
   );
 
-  const serverHarness = (publicKey: string) => {
+  const serverHarness = (
+    publicKey: string,
+    settings: RelayConfiguration.RelayConfiguration["Service"] = allowlistSettings("user_allowed"),
+    clerkUsers?: ReadonlyMap<string, Record<string, unknown>>,
+  ) => {
     const calls = {
       links: 0,
       provisions: 0,
-      published: [] as Array<ReadonlySet<string> | undefined>,
+      published: 0,
     };
+    const admission = userAdmissionForConfig(settings, clerkUsers);
     const requestServices = Layer.mergeAll(
-      Layer.succeed(RelayConfiguration.RelayConfiguration, allowlistSettings("user_allowed")),
+      Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
       NodeCryptoLayer.layerSignature,
       Layer.mock(EnvironmentLinks.EnvironmentLinks, {
         getForUser: () => Effect.sync(() => ((calls.links += 1), null)),
@@ -904,9 +1052,10 @@ describe("relay user allowlist routes", () => {
       Layer.provide(
         Layer.mergeAll(
           requestServices,
+          admission,
           Layer.succeed(AgentActivityPublisher.AgentActivityPublisher, {
             publish: (input) =>
-              Effect.sync(() => calls.published.push(input.allowedUserIds)).pipe(
+              Effect.sync(() => (calls.published += 1)).pipe(
                 Effect.andThen(
                   Effect.fail(
                     new AgentActivityPublisher.AgentActivityPublishUserNotAllowed({
@@ -1020,8 +1169,69 @@ describe("relay user allowlist routes", () => {
       );
       expect(response.status).toBe(403);
       expect(response.body).toMatchObject(userNotAllowed);
-      expect(calls.published).toEqual([new Set(["user_allowed"])]);
+      expect(calls.published).toBe(1);
     }).pipe(Effect.scoped),
+  );
+
+  it.effect("uses Clerk admission on client cleanup routes and marks disallowed releases", () =>
+    Effect.gen(function* () {
+      const settings: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...relaySettings,
+        clerkApprovalEnabled: true,
+      };
+      const clerkUsers = new Map<string, Record<string, unknown>>([
+        [
+          "user_approved",
+          {
+            id: "user_approved",
+            banned: false,
+            locked: false,
+            public_metadata: { relayApproved: true },
+            private_metadata: {},
+            email_addresses: [],
+          },
+        ],
+        [
+          "user_revoked",
+          {
+            id: "user_revoked",
+            banned: false,
+            locked: false,
+            public_metadata: { relayApproved: false },
+            private_metadata: {},
+            email_addresses: [],
+          },
+        ],
+      ]);
+      const app = yield* serveRelayApi(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+            Layer.provide(clientHandlers(settings, clerkUsers)),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      );
+      clerkUser("user_revoked");
+      expect(
+        yield* send(app, "/v1/client/environment-links/environment-1/tunnel", {
+          method: "DELETE",
+          headers: bearer,
+        }),
+      ).toEqual({ status: 200, body: { ok: true } });
+      expect(
+        (yield* send(app, "/v1/environments", { method: "GET", headers: bearer })).status,
+      ).toBe(403);
+
+      clerkUser("user_approved");
+      expect(
+        yield* send(app, "/v1/client/environment-links/environment-1/tunnel", {
+          method: "DELETE",
+          headers: bearer,
+        }),
+      ).toEqual({ status: 200, body: { ok: true } });
+      expect(clientCalls.releaseMarked).toEqual([true, undefined]);
+    }).pipe(Effect.scoped, resetClerk),
   );
 });
 
@@ -2065,6 +2275,7 @@ describe("relay routing fallback", () => {
             Layer.provide([
               layerPublisher,
               layerSignatures,
+              unrestrictedUserAdmission,
               Layer.mock(HeldHooks.HeldHooks, {}),
               Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
             ]),

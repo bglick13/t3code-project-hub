@@ -2,10 +2,22 @@ import { describe, expect, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 
-import { allowedUserIdsConfig, parseAllowedUserIds } from "./Config.ts";
+import {
+  allowedEmailDomainsConfig,
+  allowedUserIdsConfig,
+  clerkApprovalEnabledConfig,
+  parseAllowedEmailDomains,
+  parseAllowedUserIds,
+} from "./Config.ts";
 
 const readAllowedUserIds = (env: Record<string, string>) =>
   allowedUserIdsConfig.parse(ConfigProvider.fromUnknown(env));
+
+const readClerkApprovalEnabled = (env: Record<string, string>) =>
+  clerkApprovalEnabledConfig.parse(ConfigProvider.fromUnknown(env));
+
+const readAllowedEmailDomains = (env: Record<string, string>) =>
+  allowedEmailDomainsConfig.parse(ConfigProvider.fromUnknown(env));
 
 describe("RELAY_ALLOWED_USER_IDS", () => {
   it.effect("admits every user when unset or blank", () =>
@@ -36,5 +48,88 @@ describe("RELAY_ALLOWED_USER_IDS", () => {
     expect(parseAllowedUserIds("\u00a0user_a,user_b\u00a0 junk")).toEqual(
       new Set(["user_a", "user_b"]),
     );
+  });
+});
+
+describe("RELAY_CLERK_APPROVAL_ENABLED", () => {
+  it.effect("defaults to false when unset or ASCII blank", () =>
+    Effect.gen(function* () {
+      expect(yield* readClerkApprovalEnabled({})).toBe(false);
+      expect(yield* readClerkApprovalEnabled({ RELAY_CLERK_APPROVAL_ENABLED: " \t\r\n " })).toBe(
+        false,
+      );
+    }),
+  );
+
+  it.effect("parses true and false case-insensitively after ASCII trimming", () =>
+    Effect.gen(function* () {
+      expect(yield* readClerkApprovalEnabled({ RELAY_CLERK_APPROVAL_ENABLED: "true" })).toBe(true);
+      expect(yield* readClerkApprovalEnabled({ RELAY_CLERK_APPROVAL_ENABLED: " TRUE\n" })).toBe(
+        true,
+      );
+      expect(yield* readClerkApprovalEnabled({ RELAY_CLERK_APPROVAL_ENABLED: "false" })).toBe(
+        false,
+      );
+      expect(yield* readClerkApprovalEnabled({ RELAY_CLERK_APPROVAL_ENABLED: " FALSE " })).toBe(
+        false,
+      );
+    }),
+  );
+
+  it.effect("fails closed with ConfigError on invalid or NBSP-only values", () =>
+    Effect.gen(function* () {
+      for (const value of ["yes", "1", "0", "tru e", "\u00a0", "enabled"]) {
+        const result = yield* readClerkApprovalEnabled({
+          RELAY_CLERK_APPROVAL_ENABLED: value,
+        }).pipe(Effect.result);
+        expect(result._tag).toBe("Failure");
+      }
+    }),
+  );
+});
+
+describe("RELAY_ALLOWED_EMAIL_DOMAINS", () => {
+  it.effect("is unset when omitted or ASCII blank", () =>
+    Effect.gen(function* () {
+      expect(yield* readAllowedEmailDomains({})).toBeUndefined();
+      expect(
+        yield* readAllowedEmailDomains({ RELAY_ALLOWED_EMAIL_DOMAINS: "  \t\n " }),
+      ).toBeUndefined();
+    }),
+  );
+
+  it.effect("normalizes valid domains to lowercase ASCII hostnames", () =>
+    Effect.gen(function* () {
+      const domains = yield* readAllowedEmailDomains({
+        RELAY_ALLOWED_EMAIL_DOMAINS: " PANGRAM.COM, sub.Example.co.uk ,,\n example.xn--p1ai ",
+      });
+      expect(domains && [...domains]).toEqual([
+        "pangram.com",
+        "sub.example.co.uk",
+        "example.xn--p1ai",
+      ]);
+    }),
+  );
+
+  it("fails closed to an empty set on malformed, wildcard, leading-dot, or NBSP values", () => {
+    expect(parseAllowedEmailDomains(",")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("\u00a0")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("*.pangram.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains(".pangram.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("pangram.com.")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("@pangram.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("alice@pangram.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("localhost")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("127.0.0.1")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("a..b.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains("-bad.com bad-.com")).toEqual(new Set());
+    expect(parseAllowedEmailDomains(`${"a".repeat(64)}.com`)).toEqual(new Set());
+    expect(parseAllowedEmailDomains(`${"a.".repeat(126)}com`)).toEqual(new Set());
+  });
+
+  it("keeps only valid domains when mixed with malformed tokens", () => {
+    expect(
+      parseAllowedEmailDomains("\u00a0Pangram.com, *.evil.com, .bad.com, ok.example.org"),
+    ).toEqual(new Set(["pangram.com", "ok.example.org"]));
   });
 });

@@ -40,20 +40,67 @@ export const legacyTunnelGraceMinutesConfig = Config.option(
   ),
 );
 
+const ASCII_BLANK = /^[ \t\r\n]*$/u;
 const CLERK_USER_ID = /^user_[A-Za-z0-9]+$/u;
+const EMAIL_DOMAIN =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$/u;
+
+export const isClerkUserId = (value: string): boolean => CLERK_USER_ID.test(value);
+
+export const normalizeEmailDomain = (value: string): string | undefined => {
+  const normalized = value.toLowerCase();
+  return normalized.length <= 253 && EMAIL_DOMAIN.test(normalized) ? normalized : undefined;
+};
 
 /**
  * Clerk user ids split on commas and whitespace. Only an empty or ASCII-blank value is unset;
  * anything else keeps just the well-formed ids, so a value like a lone NBSP admits no one.
  */
 export const parseAllowedUserIds = (value: string): ReadonlySet<string> | undefined =>
-  /^[ \t\r\n]*$/u.test(value)
+  ASCII_BLANK.test(value)
     ? undefined
     : new Set(value.split(/[\s,]+/u).filter((id) => CLERK_USER_ID.test(id)));
 
 export const allowedUserIdsConfig = Config.String("RELAY_ALLOWED_USER_IDS").pipe(
   Config.withDefault(""),
   Config.map(parseAllowedUserIds),
+);
+
+const ClerkApprovalEnabledString = Schema.Literals(["true", "false"]);
+const decodeClerkApprovalEnabled = Schema.decodeUnknownEffect(ClerkApprovalEnabledString);
+
+export const clerkApprovalEnabledConfig = Config.String("RELAY_CLERK_APPROVAL_ENABLED").pipe(
+  Config.withDefault(""),
+  Config.map((value) =>
+    ASCII_BLANK.test(value)
+      ? "false"
+      : value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, "").toLowerCase(),
+  ),
+  Config.mapEffect((value) =>
+    decodeClerkApprovalEnabled(value).pipe(
+      Effect.map((parsed) => parsed === "true"),
+      Effect.mapError((error) => new Config.ConfigError(error)),
+    ),
+  ),
+);
+
+/**
+ * Email domains split on commas and whitespace. Only an empty or ASCII-blank value is unset;
+ * anything else keeps just normalized lowercase ASCII hostnames, so a malformed list fails closed.
+ */
+export const parseAllowedEmailDomains = (value: string): ReadonlySet<string> | undefined => {
+  if (ASCII_BLANK.test(value)) return undefined;
+  const domains = new Set<string>();
+  for (const token of value.split(/[\s,]+/u)) {
+    const domain = normalizeEmailDomain(token);
+    if (domain !== undefined) domains.add(domain);
+  }
+  return domains;
+};
+
+export const allowedEmailDomainsConfig = Config.String("RELAY_ALLOWED_EMAIL_DOMAINS").pipe(
+  Config.withDefault(""),
+  Config.map(parseAllowedEmailDomains),
 );
 
 export interface ApnsCredentials {
@@ -80,10 +127,17 @@ export class RelayConfiguration extends Context.Service<
     readonly clerkPublishableKey: string;
     readonly clerkJwtAudience: string;
     /**
-     * Unset admits every verified Clerk user. A value that names no ids admits none, so a
-     * mistyped list fails closed.
+     * Optional static Clerk user allowlist. When all admission controls are unset, every verified
+     * Clerk user is admitted; a set value with no valid ids admits no one.
      */
     readonly allowedUserIds?: ReadonlySet<string>;
+    /** Admits verified Clerk users with `relayApproved: true` in public or private metadata. */
+    readonly clerkApprovalEnabled?: boolean;
+    /**
+     * Optional verified email domain allowlist (lowercase ASCII hostnames). A set value with no
+     * valid domains fails closed.
+     */
+    readonly allowedEmailDomains?: ReadonlySet<string>;
     /** Verifies Clerk `user.deleted` webhooks; unset leaves the webhook route disabled. */
     readonly clerkWebhookSigningSecret?: Redacted.Redacted<string>;
     readonly apnsDeliveryJobSigningSecret: Redacted.Redacted<string>;

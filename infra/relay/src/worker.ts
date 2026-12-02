@@ -42,6 +42,7 @@ import * as AgentActivityRows from "./agentActivity/AgentActivityRows.ts";
 import * as Devices from "./agentActivity/Devices.ts";
 import * as DpopProofs from "./auth/DpopProofs.ts";
 import * as RelayTokens from "./auth/RelayTokens.ts";
+import * as UserAdmission from "./auth/UserAdmission.ts";
 import * as EnvironmentCredentials from "./environments/EnvironmentCredentials.ts";
 import * as EnvironmentLinks from "./environments/EnvironmentLinks.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
@@ -173,6 +174,8 @@ export const layer = Api.make(
     const clerkPublishableKey = yield* Config.String("CLERK_PUBLISHABLE_KEY");
     const clerkJwtAudience = yield* Config.String("CLERK_JWT_AUDIENCE");
     const allowedUserIds = yield* RelayConfiguration.allowedUserIdsConfig;
+    const clerkApprovalEnabled = yield* RelayConfiguration.clerkApprovalEnabledConfig;
+    const allowedEmailDomains = yield* RelayConfiguration.allowedEmailDomainsConfig;
     const clerkWebhookSigningSecret = Option.getOrUndefined(
       Option.filter(
         yield* Config.option(Config.Redacted("CLERK_WEBHOOK_SIGNING_SECRET")),
@@ -280,6 +283,8 @@ export const layer = Api.make(
         clerkPublishableKey,
         clerkJwtAudience,
         ...(allowedUserIds ? { allowedUserIds } : {}),
+        clerkApprovalEnabled,
+        ...(allowedEmailDomains ? { allowedEmailDomains } : {}),
         ...(clerkWebhookSigningSecret ? { clerkWebhookSigningSecret } : {}),
         cloudMintPrivateKey: yield* cloudMintPrivateKey,
         cloudMintPublicKey: yield* cloudMintPublicKey,
@@ -326,6 +331,18 @@ export const layer = Api.make(
         return hookInboxes.getByName(endpointKey).clear().pipe(inboxCall("clear", endpointKey));
       }),
     });
+
+    // `fetch` rebuilds its layers per request; the admission cache must outlive one.
+    const userAdmission = yield* UserAdmission.UserAdmission.pipe(
+      Effect.provide(
+        UserAdmission.layerForPolicy({
+          clerkSecretKey,
+          ...(allowedUserIds ? { allowedUserIds } : {}),
+          clerkApprovalEnabled,
+          ...(allowedEmailDomains ? { allowedEmailDomains } : {}),
+        }),
+      ),
+    );
 
     const layerRuntime = Layer.empty.pipe(
       Layer.provideMerge(MobileRegistrations.layer),
@@ -409,7 +426,12 @@ export const layer = Api.make(
           Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
         ),
       ),
-      Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          Layer.succeed(UserAdmission.UserAdmission, userAdmission),
+          Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings),
+        ),
+      ),
       Layer.provideMerge(layerWebcrypto),
     );
 

@@ -59,8 +59,11 @@ jobs:
       # The relay must advertise the publishable key of the Clerk instance its secret key is from.
       CLERK_PUBLISHABLE_KEY: ${{ vars.RELAY_CLERK_PUBLISHABLE_KEY }}
       CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
-      # Clerk user ids the relay admits. The Worker admits everyone when unset, so preflight requires it.
+      # User admission controls. The Worker admits every Clerk user when all are unset, so preflight
+      # requires at least one valid admission control (static ids, Clerk metadata approval, or verified email domains).
       RELAY_ALLOWED_USER_IDS: ${{ vars.RELAY_ALLOWED_USER_IDS }}
+      RELAY_CLERK_APPROVAL_ENABLED: ${{ vars.RELAY_CLERK_APPROVAL_ENABLED }}
+      RELAY_ALLOWED_EMAIL_DOMAINS: ${{ vars.RELAY_ALLOWED_EMAIL_DOMAINS }}
       APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
       APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
       APNS_KEY_ID: ${{ vars.APNS_KEY_ID }}
@@ -117,9 +120,64 @@ jobs:
             echo "::error::relay-prod is missing vars: ${missing[*]} (CLERK_PUBLISHABLE_KEY comes from RELAY_CLERK_PUBLISHABLE_KEY)."
             exit 1
           fi
-          # Same id shape the Worker keeps; a value with none (say, only an NBSP) admits no one there.
-          if ! LC_ALL=C grep -Eq '(^|[[:space:],])user_[A-Za-z0-9]+([[:space:],]|$)' <<<"$RELAY_ALLOWED_USER_IDS"; then
-            echo "::error::relay-prod must set RELAY_ALLOWED_USER_IDS to the Clerk user ids (user_…) this relay admits, separated by commas or whitespace. Unset, the relay admits every user of its Clerk instance."
+          # Fail closed unless at least one valid admission control is configured.
+          has_admission_control=false
+
+          trim_ascii() {
+            local value="$1"
+            value="${value#"${value%%[!$' \t\r\n']*}"}"
+            value="${value%"${value##*[!$' \t\r\n']}"}"
+            printf '%s' "$value"
+          }
+
+          clerk_approval_val="$(trim_ascii "$RELAY_CLERK_APPROVAL_ENABLED")"
+          clerk_approval_lower="${clerk_approval_val,,}"
+          if [[ "$clerk_approval_lower" == "true" ]]; then
+            has_admission_control=true
+          elif [[ -n "$clerk_approval_lower" && "$clerk_approval_lower" != "false" ]]; then
+            echo "::error::RELAY_CLERK_APPROVAL_ENABLED must be 'true', 'false', or unset (got: $RELAY_CLERK_APPROVAL_ENABLED)."
+            exit 1
+          fi
+
+          allowed_ids_val="$(trim_ascii "$RELAY_ALLOWED_USER_IDS")"
+          if [[ -n "$allowed_ids_val" ]]; then
+            id_count=0
+            while IFS= read -r token; do
+              [[ -z "$token" ]] && continue
+              if ! LC_ALL=C grep -Eq '^user_[A-Za-z0-9]+$' <<<"$token"; then
+                echo "::error::RELAY_ALLOWED_USER_IDS contains an invalid Clerk user id ($token). Expected user_… ids separated by commas or whitespace."
+                exit 1
+              fi
+              id_count=$((id_count + 1))
+            done < <(LC_ALL=C tr ', \t\r\n' '\n' <<<"$allowed_ids_val")
+            if (( id_count == 0 )); then
+              echo "::error::RELAY_ALLOWED_USER_IDS is set but names no valid Clerk user ids (user_…)."
+              exit 1
+            fi
+            has_admission_control=true
+          fi
+
+          allowed_domains_val="$(trim_ascii "$RELAY_ALLOWED_EMAIL_DOMAINS")"
+          if [[ -n "$allowed_domains_val" ]]; then
+            domain_count=0
+            while IFS= read -r token; do
+              [[ -z "$token" ]] && continue
+              domain_lower="${token,,}"
+              if (( ${#domain_lower} > 253 )) || ! LC_ALL=C grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59}[a-z0-9])$' <<<"$domain_lower"; then
+                echo "::error::RELAY_ALLOWED_EMAIL_DOMAINS contains an invalid domain ($token). Use comma- or whitespace-separated ASCII domains without wildcards or leading dots (e.g. pangram.com)."
+                exit 1
+              fi
+              domain_count=$((domain_count + 1))
+            done < <(LC_ALL=C tr ', \t\r\n' '\n' <<<"$allowed_domains_val")
+            if (( domain_count == 0 )); then
+              echo "::error::RELAY_ALLOWED_EMAIL_DOMAINS is set but names no valid domains."
+              exit 1
+            fi
+            has_admission_control=true
+          fi
+
+          if [[ "$has_admission_control" != true ]]; then
+            echo "::error::relay-prod must enable at least one admission control: RELAY_ALLOWED_USER_IDS (user_…), RELAY_CLERK_APPROVAL_ENABLED=true, or RELAY_ALLOWED_EMAIL_DOMAINS (e.g. pangram.com). Unset, the relay admits every user of its Clerk instance."
             exit 1
           fi
           # A Clerk publishable key is pk_(live|test)_ + base64("<frontend-api-host>$").

@@ -166,15 +166,28 @@ The `production` GitHub environment must define these Actions secrets:
 
 The Project Hub fork deploys with
 [`hub-relay-deploy.yml`](../../.github/workflows/hub-relay-deploy.yml) from the `relay-prod`
-environment, which must also define the `RELAY_ALLOWED_USER_IDS` variable: Clerk user ids
-(`user_…`) separated by commas or whitespace. The preflight fails unless it names at least one,
-and the Worker admits no one when a non-blank value names none. The relay answers
-403 to every other Clerk user, including relay access tokens issued before a user was removed, and
-stops recovering tunnels for and delivering agent activity to environments a removed user linked.
-A removed user can still unlink those environments and release their tunnels. The Worker itself
-admits every Clerk user when the variable is unset. That workflow does not pass
-`CLERK_WEBHOOK_SIGNING_SECRET`, so deleting a user in Clerk does not remove their links there.
-Push and Live Activity jobs already queued when a user is removed can still be delivered.
+environment, which must enable at least one user admission control (the Worker itself admits every
+verified Clerk user when all three are unset):
+
+- `RELAY_ALLOWED_USER_IDS`: optional static allowlist of Clerk user ids (`user_…`) separated by
+  commas or whitespace (checked locally without a Clerk API roundtrip). A non-blank value with no
+  valid ids fails closed.
+- `RELAY_CLERK_APPROVAL_ENABLED`: set to `true` to admit non-banned, non-locked Clerk users whose
+  Clerk `public_metadata.relayApproved` or `private_metadata.relayApproved` is `true` (editable
+  directly in Clerk Dashboard without redeploying the relay).
+- `RELAY_ALLOWED_EMAIL_DOMAINS`: optional comma- or whitespace-separated lowercase ASCII email
+  domains (e.g. `pangram.com`). Admits non-banned, non-locked Clerk users who have at least one
+  verified email address at a listed domain. Wildcards and malformed entries are rejected, and a
+  non-blank value with no valid domains fails closed.
+
+Clerk admission lookups are cached briefly in memory (60 s positive, 15 s negative, 5 s on lookup
+errors, failing closed on Clerk errors) so revocations take effect within about a minute. The relay
+answers 403 to non-admitted Clerk users, including relay access tokens issued before access was
+revoked, and stops recovering tunnels for and delivering agent activity to environments they
+linked. A removed user can still unlink those environments and release their tunnels. That workflow
+does not pass `CLERK_WEBHOOK_SIGNING_SECRET`, so deleting a user in Clerk does not remove their
+links there. Push and Live Activity jobs already queued when a user is removed can still be
+delivered.
 
 The account-scoped repository credentials are consumed by Alchemy while provisioning relay stages; they
 are not bound into the relay Worker. The production deployment uses an Axiom personal access token,

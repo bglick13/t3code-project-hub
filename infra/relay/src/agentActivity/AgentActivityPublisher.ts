@@ -18,6 +18,7 @@ import { isTerminalPhase } from "./agentActivityPayloads.ts";
 
 export { isExpiredAgentActivityState } from "./agentActivityPayloads.ts";
 import * as AgentActivityRows from "./AgentActivityRows.ts";
+import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
@@ -51,8 +52,6 @@ export class AgentActivityPublisher extends Context.Service<
       readonly environmentPublicKey: string;
       readonly threadId: string;
       readonly state: RelayAgentActivityState | null;
-      /** Unset delivers to every owner; set delivers only to listed owners. */
-      readonly allowedUserIds?: ReadonlySet<string> | undefined;
     }) => Effect.Effect<
       RelayPublishResponse,
       AgentActivityPublishError | AgentActivityPublishUserNotAllowed
@@ -127,6 +126,7 @@ const make = Effect.gen(function* () {
   const liveActivities = yield* LiveActivities.LiveActivities;
   const apnsDeliveries = yield* ApnsDeliveries.ApnsDeliveries;
   const fcmDeliveries = yield* FcmDeliveries.FcmDeliveries;
+  const userAdmission = yield* UserAdmission.UserAdmission;
 
   const publishForDeliveryUser = Effect.fnUntraced(function* (input: {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
@@ -282,11 +282,12 @@ const make = Effect.gen(function* () {
         environmentId: input.environmentId,
         environmentPublicKey: input.environmentPublicKey,
       });
-      const allowedUserIds = input.allowedUserIds;
-      const deliveryUsers =
-        allowedUserIds === undefined
-          ? linkedUsers
-          : linkedUsers.filter((deliveryUser) => allowedUserIds.has(deliveryUser.userId));
+      const allowedUserIds = yield* userAdmission.filterAllowedUserIds(
+        linkedUsers.map((deliveryUser) => deliveryUser.userId),
+      );
+      const deliveryUsers = linkedUsers.filter((deliveryUser) =>
+        allowedUserIds.has(deliveryUser.userId),
+      );
       if (linkedUsers.length > 0 && deliveryUsers.length === 0) {
         return yield* new AgentActivityPublishUserNotAllowed({
           environmentId: input.environmentId,
