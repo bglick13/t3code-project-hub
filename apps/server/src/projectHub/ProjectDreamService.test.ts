@@ -964,12 +964,13 @@ it.effect(
 );
 
 it.effect(
-  "pages large artifacts through dream_inputs, covers only after final page, and never covers over-budget clipped artifacts",
+  "pages large artifacts through dream_inputs, covers only after final page, and caps single oversized artifacts without looping",
   () => {
     const worker = makeWorker();
     return Effect.gen(function* () {
-      const { projectId, dreams } = yield* setup();
+      const { projectId, hub, dreams } = yield* setup();
       const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      yield* hub.updateConfig({ projectId, dreamConfig: { minEvents: 500, idleMinutes: 30 } });
 
       // 1. Multi-chunk artifact within the per-run byte budget (2.5 chunks).
       const markerTail = "FINAL_ARTIFACT_MARKER_98765";
@@ -1019,8 +1020,9 @@ it.effect(
       });
       expect(fullFinished.diagnostics?.remainingInputCount).toBe(0);
 
-      // 2. Over-budget artifact (> DREAM_ARTIFACT_MAX_BYTES_PER_RUN): delivers bounded chunks,
-      //    stops cleanly without looping, and is NEVER marked covered!
+      // 2. Single oversized artifact (> DREAM_ARTIFACT_MAX_BYTES_PER_RUN): delivers bounded 48 KB
+      //    excerpt, annotates the cap, marks v1 covered so the next dream does not loop, and
+      //    re-surfaces once when bumped to v2.
       const oversizedBody = "B".repeat(
         ProjectDreamService.DREAM_ARTIFACT_MAX_BYTES_PER_RUN + 8_000,
       );
@@ -1044,17 +1046,65 @@ it.effect(
         budgetRemaining = page.remaining;
       }
       expect(budgetRemaining).toBe(0);
-      expect(budgetChunks.at(-1)).toContain("left uncovered for future dreams");
+      expect(budgetChunks.at(-1)).toContain(
+        `exceeded the ${ProjectDreamService.DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream cap`,
+      );
+      expect(budgetChunks.at(-1)).toContain("marked covered for v1");
       const budgetFinished = yield* dreams.finishDream({
         projectId,
         dreamRunId: budgetRun.id,
-        summary: "Clipped oversized artifact.",
+        summary: "Consolidated capped oversized artifact.",
       });
-      // Oversized clipped artifact MUST remain uncovered for future dreams!
-      expect(budgetFinished.diagnostics?.remainingInputCount).toBe(1);
-      const retryRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
-      const retryPage = yield* dreams.dreamInputs({ projectId, dreamRunId: retryRun.id });
-      expect(retryPage.inputs[0]?.id).toBe(oversized.artifact.id);
+      expect(budgetFinished.diagnostics?.remainingInputCount).toBe(0);
+
+      // Idle eligibility must NOT spin on a covered oversized artifact.
+      yield* TestClock.adjust("31 minutes");
+      expect(yield* dreams.evaluateIdleEligibility(projectId)).toMatchObject({
+        eligible: false,
+        reason: "insufficient_events",
+      });
+
+      // Second dream sees 0 new items and does not re-read v1.
+      const secondRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const secondPage = yield* dreams.dreamInputs({ projectId, dreamRunId: secondRun.id });
+      expect(secondPage.inputs).toEqual([]);
+      expect(secondPage.remaining).toBe(0);
+      yield* dreams.finishDream({ projectId, dreamRunId: secondRun.id, summary: "Nothing new." });
+
+      // Bumping the oversized artifact to v2 makes it unread again once, then covers v2.
+      yield* artifacts.publish({
+        projectId,
+        slug: "huge-dump",
+        title: "Huge Dump",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: "C".repeat(ProjectDreamService.DREAM_ARTIFACT_MAX_BYTES_PER_RUN + 12_000),
+      });
+      const v2Run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const v2Chunks: Array<string> = [];
+      let v2Remaining = 1;
+      for (let guard = 0; guard < 10 && v2Remaining > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: v2Run.id });
+        for (const item of page.inputs) {
+          expect(item.id).toBe(oversized.artifact.id);
+          expect(item.version).toBe("2");
+          v2Chunks.push(item.content);
+        }
+        v2Remaining = page.remaining;
+      }
+      expect(v2Remaining).toBe(0);
+      expect(v2Chunks.at(-1)).toContain("marked covered for v2");
+      const v2Finished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: v2Run.id,
+        summary: "Consolidated v2 excerpt.",
+      });
+      expect(v2Finished.diagnostics?.remainingInputCount).toBe(0);
+
+      const postV2Run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const postV2Page = yield* dreams.dreamInputs({ projectId, dreamRunId: postV2Run.id });
+      expect(postV2Page.inputs).toEqual([]);
+      expect(postV2Page.remaining).toBe(0);
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );
@@ -2295,6 +2345,483 @@ it.effect(
       const remainingMatches =
         brief!.body.match(/2 new item\(s\) left for the next dream\./g) ?? [];
       expect(remainingMatches).toHaveLength(1);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T118-1a: multiple normal artifacts totaling >48 KB cover the first and leave the overflow artifact uncovered for the next dream",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, dreams } = yield* setup();
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+
+      const firstTail = "FIRST_30KB_TAIL_MARKER";
+      const secondTail = "SECOND_30KB_TAIL_MARKER";
+      const firstArtifact = yield* artifacts.publish({
+        projectId,
+        slug: "normal-30kb-a",
+        title: "Normal 30KB A",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: `${"A".repeat(30_000)}${firstTail}`,
+      });
+      yield* TestClock.adjust("1 second");
+      const secondArtifact = yield* artifacts.publish({
+        projectId,
+        slug: "normal-30kb-b",
+        title: "Normal 30KB B",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: `${"B".repeat(30_000)}${secondTail}`,
+      });
+
+      const run1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const run1Items: Array<{ readonly id: string; readonly content: string }> = [];
+      let remaining = 1;
+      for (let guard = 0; guard < 12 && remaining > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run1.id });
+        for (const item of page.inputs) {
+          run1Items.push({ id: item.id, content: item.content });
+        }
+        remaining = page.remaining;
+      }
+      expect(remaining).toBe(0);
+      expect(
+        run1Items
+          .filter((item) => item.id === firstArtifact.artifact.id)
+          .map((item) => item.content)
+          .join("\n"),
+      ).toContain(firstTail);
+      const secondRun1Chunks = run1Items.filter((item) => item.id === secondArtifact.artifact.id);
+      expect(secondRun1Chunks.at(-1)?.content).toContain("left uncovered for the next dream");
+
+      const finished1 = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run1.id,
+        summary: "Covered first 30 KB artifact.",
+      });
+      expect(finished1.diagnostics?.remainingInputCount).toBe(1);
+
+      // Second dream gets a fresh 48 KB budget and reads/covers the second 30 KB artifact completely.
+      const run2 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const run2Items: Array<{ readonly id: string; readonly content: string }> = [];
+      let remaining2 = 1;
+      for (let guard = 0; guard < 12 && remaining2 > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run2.id });
+        for (const item of page.inputs) {
+          run2Items.push({ id: item.id, content: item.content });
+        }
+        remaining2 = page.remaining;
+      }
+      expect(remaining2).toBe(0);
+      expect(new Set(run2Items.map((item) => item.id))).toEqual(
+        new Set([secondArtifact.artifact.id]),
+      );
+      expect(run2Items.map((item) => item.content).join("\n")).toContain(secondTail);
+
+      const finished2 = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run2.id,
+        summary: "Covered second 30 KB artifact.",
+      });
+      expect(finished2.diagnostics?.remainingInputCount).toBe(0);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T118-1b: normal 20 KB artifact followed by oversized 80 KB artifact defers the 80 KB artifact to run 2, then covers it so run 3 does not loop",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, hub, dreams } = yield* setup();
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      yield* hub.updateConfig({ projectId, dreamConfig: { minEvents: 500, idleMinutes: 30 } });
+
+      const normalTail = "NORMAL_20KB_TAIL";
+      const normalArtifact = yield* artifacts.publish({
+        projectId,
+        slug: "normal-20kb",
+        title: "Normal 20KB",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: `${"N".repeat(20_000)}${normalTail}`,
+      });
+      yield* TestClock.adjust("1 second");
+      const oversizedArtifact = yield* artifacts.publish({
+        projectId,
+        slug: "oversized-80kb",
+        title: "Oversized 80KB",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: "O".repeat(80_000),
+      });
+
+      // Run 1: covers the 20 KB artifact, clips the 80 KB artifact because only 28 KB remained,
+      // and leaves the 80 KB artifact uncovered for Run 2.
+      const run1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const run1Items: Array<{ readonly id: string; readonly content: string }> = [];
+      let rem1 = 1;
+      for (let guard = 0; guard < 12 && rem1 > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run1.id });
+        for (const item of page.inputs) {
+          run1Items.push({ id: item.id, content: item.content });
+        }
+        rem1 = page.remaining;
+      }
+      expect(rem1).toBe(0);
+      expect(
+        run1Items
+          .filter((item) => item.id === normalArtifact.artifact.id)
+          .map((item) => item.content)
+          .join("\n"),
+      ).toContain(normalTail);
+      const oversizedRun1Last = run1Items
+        .filter((item) => item.id === oversizedArtifact.artifact.id)
+        .at(-1);
+      expect(oversizedRun1Last?.content).toContain("left uncovered for the next dream");
+      const finished1 = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run1.id,
+        summary: "Covered normal 20 KB artifact.",
+      });
+      expect(finished1.diagnostics?.remainingInputCount).toBe(1);
+
+      // Drainable backlog is legitimately true while the 80 KB artifact still awaits a full 48 KB read.
+      yield* TestClock.adjust("31 minutes");
+      expect(yield* dreams.evaluateIdleEligibility(projectId)).toMatchObject({
+        eligible: true,
+        reason: "eligible",
+      });
+
+      // Run 2: reads the full 48 KB of the 80 KB artifact and marks it covered at v1.
+      const run2 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const run2Items: Array<{ readonly id: string; readonly content: string }> = [];
+      let rem2 = 1;
+      for (let guard = 0; guard < 12 && rem2 > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run2.id });
+        for (const item of page.inputs) {
+          run2Items.push({ id: item.id, content: item.content });
+        }
+        rem2 = page.remaining;
+      }
+      expect(rem2).toBe(0);
+      expect(new Set(run2Items.map((item) => item.id))).toEqual(
+        new Set([oversizedArtifact.artifact.id]),
+      );
+      expect(run2Items.at(-1)?.content).toContain("marked covered for v1");
+      const finished2 = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run2.id,
+        summary: "Covered 48 KB excerpt of 80 KB artifact.",
+      });
+      expect(finished2.diagnostics?.remainingInputCount).toBe(0);
+
+      // Run 3 (and idle eligibility): nothing left uncovered, so no infinite loop.
+      yield* TestClock.adjust("31 minutes");
+      expect(yield* dreams.evaluateIdleEligibility(projectId)).toMatchObject({
+        eligible: false,
+        reason: "insufficient_events",
+      });
+      const run3 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const page3 = yield* dreams.dreamInputs({ projectId, dreamRunId: run3.id });
+      expect(page3.inputs).toEqual([]);
+      expect(page3.remaining).toBe(0);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T118-2a: dream prompt includes compact open/waiting Board tasks (excluding terminal tasks) and bounds overflow",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, board, dreams } = yield* setup();
+
+      const waitingTask = yield* board.createTask({
+        projectId,
+        title: "Archive devbox law flag-panel answers to S3 before expiry",
+        initialStatus: "waiting",
+      });
+      const readyTask = yield* board.createTask({
+        projectId,
+        title: "Add export pagination controls",
+      });
+      const claimedTask = yield* board.createTask({
+        projectId,
+        title: "Audit webhook retry backoff",
+      });
+      yield* board.claimTask({
+        projectId,
+        taskId: claimedTask.id,
+        claimedByThreadId: ThreadId.make("worker-audit"),
+      });
+      const blockedTask = yield* board.createTask({
+        projectId,
+        title: "Wait for vendor S3 credentials",
+      });
+      yield* board.updateTask({
+        projectId,
+        taskId: blockedTask.id,
+        status: "blocked",
+      });
+      const completedTask = yield* board.createTask({
+        projectId,
+        title: "Completed historical migration task",
+      });
+      yield* board.completeTask({
+        projectId,
+        taskId: completedTask.id,
+        force: true,
+        resultSummary: "Done.",
+      });
+      const canceledTask = yield* board.createTask({
+        projectId,
+        title: "Canceled experiment task",
+      });
+      yield* board.updateTask({
+        projectId,
+        taskId: canceledTask.id,
+        status: "canceled",
+      });
+
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(run.status).toBe("running");
+
+      const prompt = worker.state.prompts[0]!;
+      expect(prompt).toContain("Existing open/waiting Board tasks");
+      expect(prompt).toContain(`#${waitingTask.seq} [waiting] ${waitingTask.title}`);
+      expect(prompt).toContain(`#${readyTask.seq} [ready] ${readyTask.title}`);
+      expect(prompt).toContain(`#${claimedTask.seq} [claimed] ${claimedTask.title}`);
+      expect(prompt).toContain(`#${blockedTask.seq} [blocked] ${blockedTask.title}`);
+      expect(prompt).not.toContain(completedTask.title);
+      expect(prompt).not.toContain(canceledTask.title);
+
+      // Verify clean truncation when > 40 open tasks exist.
+      const overflowPrompt = ProjectDreamService.buildDreamPrompt({
+        goal: "Ship export",
+        trigger: "manual",
+        memoryIndexBytes: 1_000,
+        codeDrift: [],
+        staleRequestIds: [],
+        openBoardTasks: Array.from({ length: 45 }, (_, i) => ({
+          seq: i + 1,
+          status: "waiting" as const,
+          title: `Open task ${i + 1}`,
+        })),
+      });
+      expect(overflowPrompt).toContain("- #40 [waiting] Open task 40");
+      expect(overflowPrompt).not.toContain("- #41 [waiting] Open task 41");
+      expect(overflowPrompt).toContain("(+5 more open/waiting Board task(s))");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T118-2b: createProposedTasks skips exact and paraphrased duplicates of open/waiting tasks while allowing distinct tasks with minor overlap",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, board, dreams } = yield* setup();
+
+      yield* board.createTask({
+        projectId,
+        title: "Archive devbox law flag-panel answers to S3 before expiry",
+        initialStatus: "waiting",
+      });
+      yield* board.createTask({
+        projectId,
+        title: "Re-open worker graceful-drain PR so deploys stop failing in-flight runs",
+        initialStatus: "waiting",
+      });
+
+      const run1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const finished1 = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run1.id,
+        summary: "Proposed duplicate paraphrases plus distinct tasks.",
+        proposedTasks: [
+          // Exact duplicate of existing waiting task.
+          { title: "Archive devbox law flag-panel answers to S3 before expiry" },
+          // Real Pangram Verify paraphrased duplicate #11 of #7.
+          { title: "Verify/archive devbox law flag panel answers to S3" },
+          // Real Pangram Verify paraphrased duplicate #10 of #9.
+          { title: "Implement worker graceful-drain fix (from #2839)" },
+          // Distinct task mentioning "worker" -> MUST be allowed.
+          { title: "Add worker memory usage telemetry" },
+          // Paraphrased duplicate within the SAME proposed batch -> MUST be skipped.
+          { title: "Implement worker memory usage telemetry reporting" },
+          // Distinct task mentioning "S3" -> MUST be allowed.
+          { title: "Configure S3 bucket lifecycle policy for logs" },
+        ],
+      });
+      expect(finished1.diagnostics?.proposedTaskCount).toBe(2);
+
+      const proposedTitles = (yield* board.listTasks(projectId))
+        .filter((task) => task.labels.includes(ProjectDreamService.DREAM_PROPOSED_TASK_LABEL))
+        .map((task) => task.title);
+      expect(proposedTitles).toEqual([
+        "Add worker memory usage telemetry",
+        "Configure S3 bucket lifecycle policy for logs",
+      ]);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T118-3: delivered morning nightly Dream Brief does not suppress same-day manual or idle briefs, while same-run retries still dedupe",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, hub, memory, dreams } = yield* setup();
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+      yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          dedupeWindowMinutes: 60,
+          quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "UTC" },
+        },
+      });
+      yield* hub.updateConfig({ projectId, dreamConfig: { enabled: true } });
+
+      // 1. Morning 08:00Z nightly scheduled dream finishes and its brief is delivered at 09:05Z.
+      const at0800 = Date.parse("2026-11-30T08:00:00.000Z");
+      yield* TestClock.setTime(at0800);
+      yield* memory.write({
+        projectId,
+        relPath: "episodic/2026-11-29.md",
+        content: "# Nightly input\n- Morning finding.\n",
+        actorKind: "worker",
+      });
+      const nightly = yield* dreams.triggerDream({
+        projectId,
+        trigger: "scheduled",
+        nowIso: isoAt(at0800),
+      });
+      yield* memory.append({
+        projectId,
+        relPath: "decisions.md",
+        text: "- 2026-11-30: nightly consolidation.",
+        actorKind: "dream",
+        dreamRunId: nightly.id,
+      });
+      const nightlyDone = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: nightly.id,
+        summary: "Nightly consolidation complete.",
+      });
+      expect(nightlyDone.diagnostics?.briefOutboxMessageId).not.toBeNull();
+      const flush1 = yield* outbox.flushPendingDigests("2026-11-30T09:05:00.000Z", projectId);
+      expect(flush1.deliveredMessages).toHaveLength(1);
+      expect(flush1.deliveredMessages[0]?.title).toBe("Nightly Dream Brief");
+      expect(flush1.deliveredMessages[0]?.status).toBe("delivered");
+
+      // 2. Same-day 10:00Z manual (Dream Now) run -> brief is queued/deliverable, NOT suppressed!
+      const at1000 = Date.parse("2026-11-30T10:00:00.000Z");
+      yield* TestClock.setTime(at1000);
+      const manual = yield* dreams.triggerDream({
+        projectId,
+        trigger: "manual",
+        nowIso: isoAt(at1000),
+      });
+      yield* memory.append({
+        projectId,
+        relPath: "decisions.md",
+        text: "- 2026-11-30: manual Dream Now consolidation.",
+        actorKind: "dream",
+        dreamRunId: manual.id,
+      });
+      const manualDone = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: manual.id,
+        summary: "Manual Dream Now complete.",
+      });
+      expect(manualDone.diagnostics?.briefOutboxMessageId).not.toBeNull();
+      const manualMsg = (yield* outbox.list(projectId)).find(
+        (msg) => msg.id === manualDone.diagnostics?.briefOutboxMessageId,
+      );
+      expect(manualMsg?.status).toBe("pending");
+      const flush2 = yield* outbox.flushPendingDigests("2026-11-30T11:05:00.000Z", projectId);
+      expect(flush2.deliveredMessages).toHaveLength(1);
+      expect(flush2.deliveredMessages[0]?.id).toBe(manualMsg?.id);
+      expect(flush2.deliveredMessages[0]?.status).toBe("delivered");
+
+      // 3. Same-day 14:00Z idle dream run -> brief is queued/deliverable, NOT suppressed!
+      const at1400 = Date.parse("2026-11-30T14:00:00.000Z");
+      yield* TestClock.setTime(at1400);
+      yield* memory.write({
+        projectId,
+        relPath: "episodic/2026-11-30.md",
+        content: "# Afternoon input\n- Idle finding.\n",
+        actorKind: "worker",
+      });
+      const idle = yield* dreams.triggerDream({
+        projectId,
+        trigger: "idle",
+        nowIso: isoAt(at1400),
+      });
+      yield* memory.append({
+        projectId,
+        relPath: "decisions.md",
+        text: "- 2026-11-30: afternoon idle consolidation.",
+        actorKind: "dream",
+        dreamRunId: idle.id,
+      });
+      const idleDone = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: idle.id,
+        summary: "Afternoon idle dream complete.",
+      });
+      expect(idleDone.diagnostics?.briefOutboxMessageId).not.toBeNull();
+      const idleMsg = (yield* outbox.list(projectId)).find(
+        (msg) => msg.id === idleDone.diagnostics?.briefOutboxMessageId,
+      );
+      expect(idleMsg?.status).toBe("pending");
+      const flush3 = yield* outbox.flushPendingDigests("2026-11-30T15:05:00.000Z", projectId);
+      expect(flush3.deliveredMessages).toHaveLength(1);
+      expect(flush3.deliveredMessages[0]?.id).toBe(idleMsg?.id);
+      expect(flush3.deliveredMessages[0]?.status).toBe("delivered");
+
+      // 4. Duplicate publish attempt for the SAME dream run id (partial settle -> late finishDream)
+      //    dedupes idempotently without inserting a second outbox brief.
+      const at1600 = Date.parse("2026-11-30T16:00:00.000Z");
+      yield* TestClock.setTime(at1600);
+      const partialRun = yield* dreams.triggerDream({
+        projectId,
+        trigger: "manual",
+        nowIso: isoAt(at1600),
+      });
+      yield* memory.append({
+        projectId,
+        relPath: "decisions.md",
+        text: "- 2026-11-30: partial run edit.",
+        actorKind: "dream",
+        dreamRunId: partialRun.id,
+      });
+      worker.state.settled.add(partialRun.threadId!);
+      const [partial] = yield* dreams.settleDreamWorkers(isoAt(at1600 + 60_000));
+      expect(partial?.status).toBe("partial");
+      const partialBriefId = partial?.diagnostics?.briefOutboxMessageId;
+      expect(partialBriefId).not.toBeNull();
+
+      const lateDone = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: partialRun.id,
+        summary: "Late finish for partial run.",
+      });
+      expect(lateDone.status).toBe("completed");
+      expect(lateDone.diagnostics?.briefOutboxMessageId).toBe(partialBriefId);
+
+      const matchingBriefs = (yield* outbox.list(projectId, 50)).filter(
+        (msg) => msg.dedupeKey === `dream:brief:${partialRun.id}`,
+      );
+      expect(matchingBriefs).toHaveLength(1);
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );

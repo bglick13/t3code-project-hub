@@ -73,7 +73,7 @@ const DREAM_INPUT_PAGE_SIZE = 10;
 const DREAM_INPUT_CONTENT_CHARS = 12_000;
 /** Bounded UTF-8 byte size per artifact page delivered through project_memory dream_inputs. */
 export const DREAM_ARTIFACT_CHUNK_BYTES = 12_000;
-/** Per-artifact UTF-8 byte budget within one dream run; larger artifacts stay uncovered. */
+/** Per-run UTF-8 byte budget for artifact body reads; an oversized artifact given the full budget is covered at its current version. */
 export const DREAM_ARTIFACT_MAX_BYTES_PER_RUN = 48_000;
 export const DREAM_INPUT_PAGE_MAX_BYTES = 48_000;
 const DREAM_WALL_CLOCK_MS = 30 * 60_000;
@@ -90,7 +90,9 @@ const WEEKLY_ROLLUP_MIN_AGE_MS = 7 * 86_400_000;
 const MAX_WEEKLY_ROLLUPS_PER_RUN = 4;
 const MAX_WEEKLY_DAY_EXCERPT_CHARS = 500;
 const MAX_DREAM_BRIEF_BODY_CHARS = 16_000;
-const DREAM_BRIEF_DEDUPE_WINDOW_MINUTES = 24 * 60;
+const DREAM_BRIEF_OUTBOX_PRODUCER = "dream-brief";
+const MAX_OPEN_BOARD_TASKS_IN_PROMPT = 40;
+const MAX_OPEN_BOARD_TASK_TITLE_IN_PROMPT_CHARS = 120;
 const MAX_PROPOSED_TASK_TITLE_CHARS = 160;
 const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
 const DEFAULT_LIST_LIMIT = 30;
@@ -200,6 +202,9 @@ export const buildDreamPrompt = (input: {
   readonly memoryIndexBytes: number;
   readonly codeDrift: ReadonlyArray<ProjectDreamCodeDriftFinding>;
   readonly staleRequestIds: ReadonlyArray<string>;
+  readonly openBoardTasks?:
+    | ReadonlyArray<Pick<ProjectBoardTask, "seq" | "status" | "title">>
+    | undefined;
 }): string => {
   const lines = [
     "You are this Project Hub's dream: a background pass that consolidates its shared memory. Work only through the `project_memory` tool. Do not edit repository files, run commands, or message anyone.",
@@ -218,7 +223,7 @@ export const buildDreamPrompt = (input: {
     "   - When two facts conflict, the newer one wins. Record the change and its date in `decisions.md`.",
     "   - Open requests are lines like `- [ ] R-12 (2026-11-30) text`. Leave each one exactly as written. Close one only with `close_request`, citing evidence such as a completed task or the user's own words.",
     "   - If an edit fails because the revision moved, read the file again and retry.",
-    "4. Finish. Call `dream_finish` with a short summary, at most 3 follow-up tasks worth doing (`proposedTasks`), and any candidate rules for human probation (`proposedHabits`). If nothing new came in, make no edits and finish.",
+    "4. Finish. Call `dream_finish` with a short summary, at most 3 follow-up tasks worth doing (`proposedTasks`), and any candidate rules for human probation (`proposedHabits`). Do not propose tasks that duplicate or overlap work already tracked by an open or waiting Board task. If nothing new came in, make no edits and finish.",
     "",
     `Project goal: ${input.goal.trim() || "(not set)"}`,
     `Trigger: ${input.trigger}${input.reason ? ` (${input.reason.trim()})` : ""}`,
@@ -238,6 +243,24 @@ export const buildDreamPrompt = (input: {
     lines.push(
       "",
       `Open for over ${ProjectMemoryRequests.STALE_REQUEST_DAYS} days: ${input.staleRequestIds.join(", ")}. The brief asks the user whether they are still wanted; do not close them for age.`,
+    );
+  }
+  const openBoardTasks = input.openBoardTasks ?? [];
+  if (openBoardTasks.length > 0) {
+    const shown = openBoardTasks.slice(0, MAX_OPEN_BOARD_TASKS_IN_PROMPT);
+    const overflow = openBoardTasks.length - shown.length;
+    lines.push(
+      "",
+      "Existing open/waiting Board tasks (do NOT propose tasks that duplicate or overlap any of these):",
+      ...shown.map((task) => {
+        const cleanTitle = task.title.replace(/\s+/g, " ").trim();
+        const clipped =
+          cleanTitle.length <= MAX_OPEN_BOARD_TASK_TITLE_IN_PROMPT_CHARS
+            ? cleanTitle
+            : `${cleanTitle.slice(0, MAX_OPEN_BOARD_TASK_TITLE_IN_PROMPT_CHARS - 3).trimEnd()}...`;
+        return `- #${task.seq} [${task.status}] ${clipped}`;
+      }),
+      ...(overflow > 0 ? [`- (+${overflow} more open/waiting Board task(s))`] : []),
     );
   }
   return lines.join("\n");
@@ -422,12 +445,104 @@ const buildWeeklyEpisodicRollupUpdates = (input: {
   return updates;
 };
 
+const isOpenBoardTaskStatus = (status: ProjectBoardTask["status"]): boolean =>
+  status === "waiting" || status === "ready" || status === "claimed" || status === "blocked";
+
 const normalizeProposedTaskSlug = (title: string): string =>
   title
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+
+const PROPOSED_TASK_STOPWORDS = new Set([
+  "a",
+  "add",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "before",
+  "by",
+  "check",
+  "create",
+  "do",
+  "ensure",
+  "fix",
+  "follow",
+  "for",
+  "from",
+  "implement",
+  "in",
+  "into",
+  "is",
+  "issue",
+  "it",
+  "item",
+  "its",
+  "make",
+  "of",
+  "on",
+  "open",
+  "or",
+  "pr",
+  "re",
+  "reopen",
+  "run",
+  "so",
+  "task",
+  "that",
+  "the",
+  "this",
+  "title",
+  "to",
+  "up",
+  "update",
+  "verify",
+  "with",
+  "work",
+]);
+
+const normalizeProposedTaskToken = (raw: string): string => {
+  if (
+    raw.length >= 5 &&
+    raw.endsWith("s") &&
+    !raw.endsWith("ss") &&
+    !raw.endsWith("us") &&
+    !raw.endsWith("is")
+  ) {
+    return raw.slice(0, -1);
+  }
+  return raw;
+};
+
+const extractProposedTaskTokens = (title: string): ReadonlySet<string> => {
+  // Strip numeric hash references so cross-references don't mask paraphrased duplicates.
+  const cleaned = title.toLowerCase().replace(/#\d+\b/g, " ");
+  const tokens = new Set<string>();
+  for (const raw of cleaned.split(/[^a-z0-9]+/)) {
+    if (raw.length < 2) continue;
+    const normalized = normalizeProposedTaskToken(raw);
+    if (normalized.length < 2 || PROPOSED_TASK_STOPWORDS.has(normalized)) continue;
+    tokens.add(normalized);
+  }
+  return tokens;
+};
+
+const areProposedTaskTokensSimilar = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
+  if (a.size === 0 || b.size === 0) return false;
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a];
+  let shared = 0;
+  for (const token of smaller) {
+    if (larger.has(token)) shared += 1;
+  }
+  if (shared < 2) return false;
+  const overlap = shared / smaller.size;
+  const jaccard = shared / (a.size + b.size - shared);
+  return (shared >= 3 && overlap >= 0.75) || (shared >= 2 && jaccard >= 0.8);
+};
 
 const buildCodeDriftProposedTask = (
   driftFindings: ReadonlyArray<ProjectDreamCodeDriftFinding>,
@@ -1660,6 +1775,7 @@ const make = Effect.gen(function* () {
     readonly version: string;
     readonly nextByteOffset: number;
     readonly chunkIndex: number;
+    readonly startedWithFullBudget: boolean;
   }
   interface DreamRunPendingPage {
     readonly offset: number;
@@ -1670,10 +1786,12 @@ const make = Effect.gen(function* () {
     >;
     readonly nextSkippedKeys: ReadonlySet<string>;
     readonly nextArtifactCursors: ReadonlyMap<string, DreamRunArtifactCursor>;
+    readonly nextArtifactBytesRead: number;
   }
   interface DreamRunInputState {
     readonly skippedKeys: Set<string>;
     readonly artifactCursors: Map<string, DreamRunArtifactCursor>;
+    artifactBytesRead: number;
     nextOffset: number;
     pendingPage: DreamRunPendingPage | null;
   }
@@ -1684,6 +1802,7 @@ const make = Effect.gen(function* () {
     const created: DreamRunInputState = {
       skippedKeys: new Set(),
       artifactCursors: new Map(),
+      artifactBytesRead: 0,
       nextOffset: 0,
       pendingPage: null,
     };
@@ -1864,6 +1983,7 @@ const make = Effect.gen(function* () {
     for (const [id, cursor] of pending.nextArtifactCursors) {
       runState.artifactCursors.set(id, cursor);
     }
+    runState.artifactBytesRead = pending.nextArtifactBytesRead;
     runState.nextOffset = pending.nextOffset;
     runState.pendingPage = null;
   });
@@ -1948,6 +2068,7 @@ const make = Effect.gen(function* () {
     // acknowledges this page and its coverage write succeeds.
     const stagedSkippedKeys = new Set(runState.skippedKeys);
     const stagedArtifactCursors = new Map(runState.artifactCursors);
+    let stagedArtifactBytesRead = runState.artifactBytesRead;
     let pageBytes = 0;
     let newlySkipped = 0;
 
@@ -2008,6 +2129,17 @@ const make = Effect.gen(function* () {
         continue;
       }
 
+      const remainingRunArtifactBudget = Math.max(
+        0,
+        DREAM_ARTIFACT_MAX_BYTES_PER_RUN - stagedArtifactBytesRead,
+      );
+      if (remainingRunArtifactBudget <= 0) {
+        stagedArtifactCursors.delete(item.id);
+        stagedSkippedKeys.add(coverageKey(item.kind, item.id));
+        newlySkipped += 1;
+        continue;
+      }
+
       const artifact = yield* artifactService.read(input.projectId, item.id).pipe(
         Effect.catch((error) =>
           Effect.logWarning("ProjectDreamService failed to read artifact dream input", {
@@ -2034,29 +2166,38 @@ const make = Effect.gen(function* () {
       const fullBuf = Buffer.from(fullText, "utf8");
       const totalBytes = fullBuf.byteLength;
       const prevCursor = stagedArtifactCursors.get(item.id);
-      const byteOffset =
-        prevCursor !== undefined && prevCursor.version === actualVersion
-          ? prevCursor.nextByteOffset
-          : 0;
-      const chunkIndex =
-        prevCursor !== undefined && prevCursor.version === actualVersion
-          ? prevCursor.chunkIndex
-          : 0;
+      const resumingCursor =
+        prevCursor !== undefined && prevCursor.version === actualVersion ? prevCursor : undefined;
+      const byteOffset = resumingCursor?.nextByteOffset ?? 0;
+      const chunkIndex = resumingCursor?.chunkIndex ?? 0;
+      const startedWithFullBudget =
+        resumingCursor?.startedWithFullBudget ??
+        (byteOffset === 0 && remainingRunArtifactBudget >= DREAM_ARTIFACT_MAX_BYTES_PER_RUN);
 
-      if (byteOffset === 0 && totalBytes <= DREAM_ARTIFACT_CHUNK_BYTES) {
+      if (
+        byteOffset === 0 &&
+        totalBytes <= DREAM_ARTIFACT_CHUNK_BYTES &&
+        totalBytes <= remainingRunArtifactBudget
+      ) {
         if (inputs.length > 0 && pageBytes + totalBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         stagedArtifactCursors.delete(item.id);
         inputs.push({ ...item, version: actualVersion, content: fullText });
         coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
         pageBytes += totalBytes;
+        stagedArtifactBytesRead += totalBytes;
         continue;
       }
 
-      const remainingArtifactBudget = Math.max(0, DREAM_ARTIFACT_MAX_BYTES_PER_RUN - byteOffset);
-      const chunkBudget = Math.min(DREAM_ARTIFACT_CHUNK_BYTES, remainingArtifactBudget);
+      const chunkBudget = Math.min(DREAM_ARTIFACT_CHUNK_BYTES, remainingRunArtifactBudget);
       const { slice, endByte } = sliceUtf8ByByteRange(fullBuf, byteOffset, chunkBudget);
+      const bytesRead = Math.max(0, endByte - byteOffset);
+      const nextArtifactBytesRead = stagedArtifactBytesRead + bytesRead;
       const isComplete = endByte >= totalBytes;
-      const hitBudget = !isComplete && endByte >= DREAM_ARTIFACT_MAX_BYTES_PER_RUN;
+      const hitBudget =
+        !isComplete &&
+        (nextArtifactBytesRead >= DREAM_ARTIFACT_MAX_BYTES_PER_RUN ||
+          (remainingRunArtifactBudget <= DREAM_ARTIFACT_CHUNK_BYTES &&
+            endByte < Math.min(totalBytes, byteOffset + remainingRunArtifactBudget)));
       const header =
         chunkIndex === 0
           ? ""
@@ -2070,15 +2211,24 @@ const make = Effect.gen(function* () {
         inputs.push({ ...item, version: actualVersion, content });
         coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
         pageBytes += itemBytes;
+        stagedArtifactBytesRead = nextArtifactBytesRead;
       } else if (hitBudget) {
-        const content = `${header}${slice}\n...[artifact clipped at ${DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream budget (${totalBytes - endByte} bytes unread); left uncovered for future dreams]`;
+        const cappedAtFullBudget = startedWithFullBudget && bytesRead > 0;
+        const content = cappedAtFullBudget
+          ? `${header}${slice}\n...[artifact exceeded the ${DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream cap (${totalBytes - endByte} of ${totalBytes} bytes unread); capped at the first ${endByte} bytes and marked covered for v${actualVersion}]`
+          : `${header}${slice}\n...[artifact clipped at ${DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream run budget (${totalBytes - endByte} bytes unread); left uncovered for the next dream]`;
         const itemBytes = Buffer.byteLength(content, "utf8");
         if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         stagedArtifactCursors.delete(item.id);
-        stagedSkippedKeys.add(coverageKey(item.kind, item.id));
-        newlySkipped += 1;
         inputs.push({ ...item, version: actualVersion, content });
+        if (cappedAtFullBudget) {
+          coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
+        } else {
+          stagedSkippedKeys.add(coverageKey(item.kind, item.id));
+          newlySkipped += 1;
+        }
         pageBytes += itemBytes;
+        stagedArtifactBytesRead = Math.max(nextArtifactBytesRead, DREAM_ARTIFACT_MAX_BYTES_PER_RUN);
       } else {
         const content = `${header}${slice}\n...[artifact part ${chunkIndex + 1}: ${totalBytes - endByte} more bytes; call project_memory dream_inputs again for the next page]`;
         const itemBytes = Buffer.byteLength(content, "utf8");
@@ -2087,9 +2237,13 @@ const make = Effect.gen(function* () {
           version: actualVersion,
           nextByteOffset: endByte,
           chunkIndex: chunkIndex + 1,
+          startedWithFullBudget,
         });
         inputs.push({ ...item, version: actualVersion, content });
         pageBytes += itemBytes;
+        stagedArtifactBytesRead = nextArtifactBytesRead;
+        // Finish paging this artifact before spending run budget on subsequent artifacts.
+        break;
       }
     }
 
@@ -2118,6 +2272,7 @@ const make = Effect.gen(function* () {
       coveredItems,
       nextSkippedKeys: stagedSkippedKeys,
       nextArtifactCursors: stagedArtifactCursors,
+      nextArtifactBytesRead: stagedArtifactBytesRead,
     };
     return response;
   });
@@ -2130,24 +2285,35 @@ const make = Effect.gen(function* () {
     if (candidates.length === 0) return created;
     // Fail closed: without the board's current tasks, dedupe can't be checked.
     const existing = yield* boardService.listTasks(projectId);
-    const blocked = new Set<string>();
+    const blockedSlugs = new Set<string>();
+    const activeTokenSets: Array<ReadonlySet<string>> = [];
     for (const task of existing) {
-      const open =
-        task.status === "waiting" ||
-        task.status === "ready" ||
-        task.status === "claimed" ||
-        task.status === "blocked";
+      const open = isOpenBoardTaskStatus(task.status);
       if (open || task.labels.includes(DREAM_PROPOSED_TASK_LABEL)) {
         const slug = normalizeProposedTaskSlug(task.title);
-        if (slug.length > 0) blocked.add(slug);
+        if (slug.length > 0) blockedSlugs.add(slug);
+      }
+      if (open) {
+        const tokens = extractProposedTaskTokens(task.title);
+        if (tokens.size > 0) activeTokenSets.push(tokens);
       }
     }
     for (const proposal of candidates) {
       if (created.length >= MAX_PROPOSED_TASKS_PER_RUN) break;
       const title = proposal.title.trim().slice(0, MAX_PROPOSED_TASK_TITLE_CHARS);
       const slug = normalizeProposedTaskSlug(title);
-      if (title.length === 0 || slug.length === 0 || blocked.has(slug)) continue;
-      blocked.add(slug);
+      if (title.length === 0 || slug.length === 0 || blockedSlugs.has(slug)) continue;
+      const tokens = extractProposedTaskTokens(title);
+      if (
+        tokens.size > 0 &&
+        activeTokenSets.some((existingTokens) =>
+          areProposedTaskTokensSimilar(tokens, existingTokens),
+        )
+      ) {
+        continue;
+      }
+      blockedSlugs.add(slug);
+      if (tokens.size > 0) activeTokenSets.push(tokens);
       const labels = Array.from(
         new Set([
           DREAM_PROPOSED_TASK_LABEL,
@@ -2510,10 +2676,8 @@ const make = Effect.gen(function* () {
           level: "digest",
           title: brief.title,
           body: brief.body,
-          dedupeKey: `dream:brief:${today}`,
-          dedupeWindowMinutes: DREAM_BRIEF_DEDUPE_WINDOW_MINUTES,
-          coalescePending: true,
-          coalesceBodyMaxChars: MAX_DREAM_BRIEF_BODY_CHARS,
+          dedupeKey: `dream:brief:${row.id}`,
+          permanentDedupe: { producer: DREAM_BRIEF_OUTBOX_PRODUCER },
           nowIso: completedAt,
         })
         .pipe(
@@ -2719,6 +2883,11 @@ const make = Effect.gen(function* () {
           nowIso: input.nowIso,
         });
       }
+      const openBoardTasks = (yield* boardService
+        .listTasks(input.projectId)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardTask>)))
+        .filter((task) => isOpenBoardTaskStatus(task.status))
+        .map((task) => ({ seq: task.seq, status: task.status, title: task.title }));
       const prompt = buildDreamPrompt({
         goal: config.goal,
         trigger: input.trigger,
@@ -2726,6 +2895,7 @@ const make = Effect.gen(function* () {
         memoryIndexBytes,
         codeDrift,
         staleRequestIds: requests.stale,
+        openBoardTasks,
       });
       const latestConfig = yield* configService.get(input.projectId);
       if (
