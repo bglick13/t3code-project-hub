@@ -34,7 +34,11 @@ import {
   type SidebarProjectGroupMember,
   type SidebarProjectSnapshot,
 } from "../../sidebarProjectGrouping";
-import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
 import { useThreadShells, waitForProjectRemoval } from "../../state/entities";
 import { refreshProjectFaviconUrl } from "../../state/assets";
 import { projectEnvironment } from "../../state/projects";
@@ -372,9 +376,11 @@ function ProjectDetail({
   };
 
   const hasMultipleCheckouts = group.memberProjects.length > 1;
+  const connectedEnvironmentIdSet = new Set(useConnectedEnvironmentIds());
   const hubCapableMembers = group.memberProjects.filter(
     (member) =>
       !member.isScratch &&
+      connectedEnvironmentIdSet.has(member.environmentId) &&
       environmentById.get(member.environmentId)?.serverConfig?.environment.capabilities
         .projectHub === true,
   );

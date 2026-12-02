@@ -134,6 +134,7 @@ const makeEnv = (
   options?: {
     readonly handlersFs?: FileSystem.FileSystem;
     readonly extraShells?: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+    readonly resolveShell?: (id: ThreadId) => OrchestrationV2ThreadShell | null;
     readonly forwardingLayer?: Layer.Layer<PeerForwarding.PeerForwarding>;
   },
 ) => {
@@ -189,7 +190,12 @@ const makeEnv = (
       Layer.mergeAll(
         projectServiceMock,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadShell: (id) => Effect.succeed(shellLookup.get(id) ?? null),
+          getThreadShell: (id) =>
+            Effect.succeed(
+              options?.resolveShell !== undefined
+                ? options.resolveShell(id)
+                : (options?.extraShells?.get(id) ?? shellLookup.get(id) ?? null),
+            ),
         }),
         ServerConfig.layerTest(rootDir, { prefix: "t3-hub-access-config-" }),
         NodeCrypto.layer,
@@ -1860,6 +1866,394 @@ it.effect(
           );
           expect(booted.bootstrap.config.projectId).toBe(projNoHub);
           expect(booted.bootstrap.config.enabled).toBe(true);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "self-bootstrap denies disabled/handed-off Hubs and binds dedupeKey receipt replay strictly to the initiating thread on an enabled Hub",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-access-self-receipts-",
+        });
+        const threadInitiator = ThreadId.make("thread:self-receipt-initiator");
+        const threadPeer = ThreadId.make("thread:self-receipt-peer");
+        const threadClientTarget = ThreadId.make("thread:self-receipt-client-target");
+        const threadDisabled = ThreadId.make("thread:self-receipt-disabled");
+        const threadHandedOff = ThreadId.make("thread:self-receipt-handed-off");
+
+        const dynamicShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            threadInitiator,
+            {
+              ...shell(threadInitiator, { runtimeMode: "full-access", interactionMode: "default" }),
+              projectId: projNoHub,
+            },
+          ],
+          [
+            threadPeer,
+            {
+              ...shell(threadPeer, { runtimeMode: "full-access", interactionMode: "default" }),
+              projectId: projNoHub,
+            },
+          ],
+          [
+            threadClientTarget,
+            {
+              ...shell(threadClientTarget, {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+              projectId: projB,
+            },
+          ],
+          [
+            threadDisabled,
+            {
+              ...shell(threadDisabled, { runtimeMode: "full-access", interactionMode: "default" }),
+              projectId: projA,
+            },
+          ],
+          [
+            threadHandedOff,
+            {
+              ...shell(threadHandedOff, { runtimeMode: "full-access", interactionMode: "default" }),
+              projectId: projC,
+            },
+          ],
+        ]);
+
+        const env = makeEnv(rootDir, { extraShells: dynamicShells });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+          // 1. Disabled Hub (projA): self-bootstrap and receipt replay must be refused.
+          yield* hub.bootstrapProject({
+            projectId: projA,
+            goal: "Alpha",
+            bootstrapKey: "disabled-key",
+            createCoordinatorThread: false,
+            sourceThreadId: threadDisabled,
+          });
+          yield* hub.disable({ projectId: projA });
+          denied(
+            yield* call(threadScope(threadDisabled), "project_hub", {
+              action: "bootstrap_project",
+              goal: "Should not re-enable disabled Hub",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+            "disabled",
+          );
+          denied(
+            yield* call(threadScope(threadDisabled), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "disabled-key",
+              goal: "Should not replay receipt on disabled Hub",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+            "disabled",
+          );
+          expect((yield* hub.getConfig(projA))?.enabled).toBe(false);
+
+          // 2. Handed-off Hub (projC): self-bootstrap and receipt replay must be refused (thread & external client).
+          ok(
+            yield* call(fullClient, "project_hub", {
+              action: "bootstrap_project",
+              projectId: projC,
+              dedupeKey: "handed-off-client-key",
+              goal: "Gamma",
+              createCoordinatorThread: false,
+            }),
+          );
+          yield* config.markHandedOff({ projectId: projC, movedTo: "vps-west" });
+          denied(
+            yield* call(threadScope(threadHandedOff), "project_hub", {
+              action: "bootstrap_project",
+              goal: "Should not bootstrap handed-off Hub",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+            "handed off",
+          );
+          denied(
+            yield* call(threadScope(threadHandedOff), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "handed-off-client-key",
+              goal: "Should not replay handed-off Hub",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+            "handed off",
+          );
+          denied(
+            yield* call(fullClient, "project_hub", {
+              action: "bootstrap_project",
+              projectId: projC,
+              dedupeKey: "handed-off-client-key",
+              goal: "Client should not replay handed-off Hub",
+              createCoordinatorThread: false,
+            }),
+            "invalid_request",
+            "handed-off",
+          );
+          expect((yield* hub.getConfig(projC))?.handoffTombstone?.movedTo).toBe("vps-west");
+
+          // 3. Initiating thread self-bootstraps projNoHub with dedupeKey.
+          const first = ok<{
+            readonly bootstrap: {
+              readonly config: { readonly projectId: ProjectId; readonly enabled: boolean };
+              readonly createdTasks: ReadonlyArray<{ readonly id: string }>;
+            };
+          }>(
+            yield* call(
+              threadScope(threadInitiator, {
+                projectHubEnabled: false,
+                projectHubBootstrapOnly: true,
+              }),
+              "project_hub",
+              {
+                action: "bootstrap_project",
+                dedupeKey: "self-k1",
+                goal: "Initiator Hub",
+                tasks: [{ title: "Initial task" }],
+                createCoordinatorThread: false,
+              },
+            ),
+          );
+          expect(first.bootstrap.config.projectId).toBe(projNoHub);
+          expect(first.bootstrap.config.enabled).toBe(true);
+          expect(first.bootstrap.createdTasks).toHaveLength(1);
+
+          // (a) Initiating thread retries with same dedupeKey on now-enabled Hub -> succeeds via receipt replay.
+          const replayed = ok<{
+            readonly bootstrap: {
+              readonly config: { readonly projectId: ProjectId; readonly enabled: boolean };
+              readonly createdTasks: ReadonlyArray<{ readonly id: string }>;
+            };
+          }>(
+            yield* call(threadScope(threadInitiator), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "self-k1",
+              goal: "Initiator Hub",
+              createCoordinatorThread: false,
+            }),
+          );
+          expect(replayed.bootstrap.config.projectId).toBe(projNoHub);
+          expect(replayed.bootstrap.createdTasks.map((t) => t.id)).toEqual(
+            first.bootstrap.createdTasks.map((t) => t.id),
+          );
+
+          // (b) Another full-access thread in the same project tries the same dedupeKey -> refused.
+          denied(
+            yield* call(threadScope(threadPeer), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "self-k1",
+              goal: "Hijack replay",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+
+          // (c) Initiating thread tries a different dedupeKey or omits dedupeKey after Hub is enabled -> refused.
+          denied(
+            yield* call(threadScope(threadInitiator), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "self-k-other",
+              goal: "Different key",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+          denied(
+            yield* call(threadScope(threadInitiator), "project_hub", {
+              action: "bootstrap_project",
+              goal: "Omitted key",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+
+          // External MCP client cannot replay an in-app thread's self-bootstrap receipt.
+          denied(
+            yield* call(fullClient, "project_hub", {
+              action: "bootstrap_project",
+              projectId: projNoHub,
+              dedupeKey: "self-k1",
+              goal: "Client hijack",
+              createCoordinatorThread: false,
+            }),
+            "invalid_request",
+            "different caller thread or client",
+          );
+
+          // External MCP client bootstraps projB -> in-app thread in projB cannot replay client's receipt.
+          ok(
+            yield* call(fullClient, "project_hub", {
+              action: "bootstrap_project",
+              projectId: projB,
+              dedupeKey: "client-k1",
+              goal: "Client Hub B",
+              createCoordinatorThread: false,
+            }),
+          );
+          denied(
+            yield* call(threadScope(threadClientTarget), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "client-k1",
+              goal: "Thread hijack client receipt",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+
+          // (d) Tightening initiating thread's mode to auto prevents receipt replay.
+          dynamicShells.set(threadInitiator, {
+            ...shell(threadInitiator, { runtimeMode: "auto", interactionMode: "default" }),
+            projectId: projNoHub,
+          });
+          denied(
+            yield* call(threadScope(threadInitiator), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "self-k1",
+              goal: "Auto mode replay denied",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+          );
+
+          // Restore full-access, then disable projNoHub -> matching dedupeKey is refused on disabled Hub.
+          dynamicShells.set(threadInitiator, {
+            ...shell(threadInitiator, { runtimeMode: "full-access", interactionMode: "default" }),
+            projectId: projNoHub,
+          });
+          yield* hub.disable({ projectId: projNoHub });
+          denied(
+            yield* call(threadScope(threadInitiator), "project_hub", {
+              action: "bootstrap_project",
+              dedupeKey: "self-k1",
+              goal: "Disabled Hub replay denied",
+              createCoordinatorThread: false,
+            }),
+            "capability_denied",
+            "disabled",
+          );
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "self-bootstrap TOCTOU: tightening caller mode to auto or plan while artifact preparation is in flight refuses cleanly with zero Hub mutations",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-access-self-toctou-",
+        });
+        const toctouThread = ThreadId.make("thread:self-toctou");
+        const dynamicShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            toctouThread,
+            {
+              ...shell(toctouThread, { runtimeMode: "full-access", interactionMode: "default" }),
+              projectId: projNoHub,
+            },
+          ],
+        ]);
+
+        const env = makeEnv(rootDir, { extraShells: dynamicShells });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const serverConfig = yield* ServerConfig.ServerConfig;
+          const baseScope = threadScope(toctouThread, {
+            projectHubEnabled: false,
+            projectHubBootstrapOnly: true,
+          });
+
+          const runToctouCase = (
+            nextModes: Partial<Pick<OrchestrationV2ThreadShell, "runtimeMode" | "interactionMode">>,
+            expectedMessage: string,
+          ) =>
+            Effect.gen(function* () {
+              // Reset thread to full-access/default before starting.
+              dynamicShells.set(toctouThread, {
+                ...shell(toctouThread, { runtimeMode: "full-access", interactionMode: "default" }),
+                projectId: projNoHub,
+              });
+              const uploadId = yield* storeUpload(
+                baseScope,
+                "bootstrap-spec.md",
+                new TextEncoder().encode("# Bootstrap Spec\n"),
+              );
+              // Pause inside resolveBootstrapArtifacts when Clock.currentTimeMillis runs during
+              // artifact content resolution (after initial authorization, before hub.bootstrapProject).
+              const artifactPrepStarted = yield* Deferred.make<void>();
+              const releaseArtifactPrep = yield* Deferred.make<void>();
+              const baseClock = yield* Clock.Clock;
+              let clockCalls = 0;
+              const gatedClock: Clock.Clock = {
+                ...baseClock,
+                currentTimeMillis: Effect.gen(function* () {
+                  clockCalls += 1;
+                  // Call 1 is prevalidateBootstrapArtifacts, call 2 is resolveArtifactContentResult.
+                  if (clockCalls === 2) {
+                    yield* Deferred.succeed(artifactPrepStarted, undefined);
+                    yield* Deferred.await(releaseArtifactPrep);
+                  }
+                  return yield* baseClock.currentTimeMillis;
+                }),
+              };
+
+              const fiber = yield* Effect.forkChild(
+                call(baseScope, "project_hub", {
+                  action: "bootstrap_project",
+                  goal: "Should be refused on mode tighten",
+                  artifacts: [
+                    {
+                      slug: "spec",
+                      title: "Spec",
+                      kind: "markdown",
+                      attachmentId: uploadId,
+                    },
+                  ],
+                  createCoordinatorThread: false,
+                }).pipe(Effect.provideService(Clock.Clock, gatedClock)),
+              );
+
+              yield* Deferred.await(artifactPrepStarted);
+              // Tighten the thread's live mode while artifact preparation is in flight.
+              dynamicShells.set(toctouThread, {
+                ...shell(toctouThread, nextModes),
+                projectId: projNoHub,
+              });
+              yield* Deferred.succeed(releaseArtifactPrep, undefined);
+
+              denied(yield* Fiber.join(fiber), "capability_denied", expectedMessage);
+              // Zero Hub mutations occurred and the pending upload was released back to disk.
+              expect(yield* hub.getConfig(projNoHub)).toBeNull();
+              expect(
+                resolveAttachmentPathById({
+                  attachmentsDir: serverConfig.attachmentsDir,
+                  attachmentId: uploadId,
+                }),
+              ).not.toBeNull();
+            });
+
+          yield* runToctouCase({ runtimeMode: "auto", interactionMode: "default" }, "auto/default");
+          yield* runToctouCase(
+            { runtimeMode: "full-access", interactionMode: "plan" },
+            "full-access/plan",
+          );
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

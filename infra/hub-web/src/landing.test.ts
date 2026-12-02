@@ -137,6 +137,7 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(hubStep).toContain("bootstrap_project");
     expect(hubStep).toContain("From an in-app thread");
     expect(hubStep).toContain("Full access");
+    expect(hubStep).toContain("Plan mode");
     expect(hubStep).toContain("From Claude.ai or another MCP client");
     expect(hubStep).toContain("Coordinator");
     expect(hubStep).toContain("Memory");

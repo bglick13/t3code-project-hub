@@ -1964,6 +1964,27 @@ it.effect(
                       ? localShell
                       : null,
                 ),
+              getThreadMcpAuthInfo: (id) => {
+                const shell =
+                  id === remoteWorkerId
+                    ? remoteWorkerShell
+                    : id === localThreadId
+                      ? localShell
+                      : null;
+                return Effect.succeed(
+                  shell === null
+                    ? null
+                    : {
+                        projectId: shell.projectId,
+                        runtimeMode: shell.runtimeMode,
+                        interactionMode: shell.interactionMode,
+                        archivedAt: shell.archivedAt === null ? null : String(shell.archivedAt),
+                        deletedAt: shell.deletedAt === null ? null : String(shell.deletedAt),
+                        hasLinkOrigin: shell.linkOrigin !== undefined,
+                        hasDelegatedFrom: shell.delegatedFrom !== undefined,
+                      },
+                );
+              },
             }),
           ),
           Layer.provide(

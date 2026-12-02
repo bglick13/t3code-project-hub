@@ -44,6 +44,7 @@ import {
 import { ThreadDetailsBlocks } from "./ThreadDetailsBlocks";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useProject, useServerConfigs } from "../../state/entities";
+import { useConnectedEnvironmentIds } from "../../state/environments";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
@@ -137,8 +138,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     isScratchProject(project, serverConfig.scratchWorkspaceRoot);
   const offersGit =
     props.gitCwd !== null && serverConfig !== undefined && project !== null && !isScratch;
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const projectHubSupported =
-    serverConfig?.environment.capabilities.projectHub === true && !isScratch;
+    connectedEnvironmentIds.includes(props.environmentId) &&
+    serverConfig?.environment.capabilities.projectHub === true &&
+    !isScratch;
   const projectHubSummaries = useAtomValue(
     projectHubSummariesAcrossAtom(JSON.stringify(projectHubSupported ? [props.environmentId] : [])),
   );

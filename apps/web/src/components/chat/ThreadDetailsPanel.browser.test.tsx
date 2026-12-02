@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   folder: "",
   pullRequests: [] as unknown[],
   configLoaded: true,
+  environmentConnected: true,
   projectHubCapability: false,
   projectHubEnabled: false,
   hasServerThread: true,
@@ -83,6 +84,12 @@ vi.mock(import("~/components/projectHub/projectHubUtils"), async (importOriginal
     }) as never,
   };
 });
+
+vi.mock(import("~/state/environments"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useConnectedEnvironmentIds: () =>
+    state.environmentConnected ? [EnvironmentId.make("environment")] : [],
+}));
 
 vi.mock(import("~/state/entities"), async (importOriginal) => {
   const threadShell = (ref: unknown) =>
@@ -222,6 +229,7 @@ function setup(input: {
   folder: string;
   pullRequests?: ThreadPullRequestLink[];
   configLoaded?: boolean;
+  environmentConnected?: boolean;
   projectHubCapability?: boolean;
   projectHubEnabled?: boolean;
   hasServerThread?: boolean;
@@ -229,6 +237,7 @@ function setup(input: {
   draftId?: DraftId;
 }) {
   state.configLoaded = input.configLoaded ?? true;
+  state.environmentConnected = input.environmentConnected ?? true;
   state.projectHubCapability = input.projectHubCapability ?? false;
   state.projectHubEnabled = input.projectHubEnabled ?? false;
   state.workspaceRoot = input.workspaceRoot;
@@ -532,6 +541,19 @@ it("shows Enable Project Hub / Open Project Hub in the workspace section when ca
     await vi.waitFor(() => {
       expect(screen.router?.state.location.pathname).toBe("/project-hub/environment/project");
     });
+  }
+
+  // Hidden when the environment is disconnected even if cached capabilities.projectHub is true.
+  {
+    using fixture = setup({
+      workspaceRoot: "/work/plain",
+      folder: "/work/plain",
+      environmentConnected: false,
+      projectHubCapability: true,
+      projectHubEnabled: true,
+    });
+    await using _screen = await render(<Panel fixture={fixture} />);
+    await expect.element(page.getByRole("button", { name: /Project Hub/ })).not.toBeInTheDocument();
   }
 
   // Shows "Open Project Hub" when Hub is already enabled.

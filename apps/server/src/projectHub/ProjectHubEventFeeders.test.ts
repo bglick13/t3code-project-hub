@@ -1061,6 +1061,7 @@ it.effect(
             NodePlatformCrypto.layer,
             Layer.mock(ProjectHubConfigService.ProjectHubConfigService)({
               isEnabledSync: () => true,
+              getHubExposureStateSync: () => "enabled",
               findEnabledProjectByCoordinatorThreadSync: () => null,
               getMaxWakesPerHourSync: () => 50,
               getLifecycleVersionSync: () => 0,

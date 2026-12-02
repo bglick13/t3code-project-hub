@@ -3385,6 +3385,7 @@ it.effect(
             } as never);
           },
           isEnabledSync: () => false,
+          getHubExposureStateSync: () => "unconfigured",
           getLifecycleVersionSync: () => 0,
           findEnabledProjectByCoordinatorThreadSync: () => null,
           getMaxWakesPerHourSync: () => 50,

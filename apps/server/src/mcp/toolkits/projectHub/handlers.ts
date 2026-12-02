@@ -49,6 +49,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   assertBroadestAccess,
+  assertLiveCaller,
   assertTargetWithinLimits,
   type Caller,
   readCaller,
@@ -404,9 +405,35 @@ const coordinatorOnly = (action: string, detail = "") =>
     message: `Only a Project Hub Coordinator thread may call \`project_hub ${action}\`${detail}.`,
   });
 
+const assertSelfBootstrapModes = (caller: Caller) => {
+  const runtimeMode = effectiveRuntimeMode(caller);
+  if (
+    runtimeMode !== "full-access" ||
+    caller.limits.runtimeMode !== "full-access" ||
+    caller.limits.interactionMode !== "default"
+  ) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this thread is limited to ${runtimeMode}/${caller.limits.interactionMode}.`,
+      }),
+    );
+  }
+  return Effect.void;
+};
+
 const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProjectCaller")(
-  function* (action: "bootstrap_project" | "message_project") {
+  function* (
+    action: "bootstrap_project" | "message_project",
+    options?: {
+      readonly bootstrapKey?: string | undefined;
+      readonly verifyLiveCaller?: boolean | undefined;
+    },
+  ) {
     const caller = yield* readCaller();
+    if (options?.verifyLiveCaller === true) {
+      yield* assertLiveCaller(caller);
+    }
     const hub = yield* ProjectHubService.ProjectHubService;
     if (caller.caller !== undefined) {
       const isPeerLinked =
@@ -414,42 +441,59 @@ const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProje
       const ownProjectId = caller.caller.projectId;
       const ownConfig = yield* hub.getConfig(ownProjectId).pipe(Effect.mapError(mapDomainError));
       const ownHubEnabled =
-        caller.scope.projectHubRemoteOnly !== true && ownConfig !== null && ownConfig.enabled;
+        caller.scope.projectHubRemoteOnly !== true &&
+        ownConfig !== null &&
+        ownConfig.enabled &&
+        ownConfig.handoffTombstone == null;
       const isOwnCoordinator =
         ownHubEnabled && !isPeerLinked && ownConfig.coordinatorThreadId === caller.caller.id;
       if (!isOwnCoordinator) {
-        // A local full-access/default thread on a non-Hub project may bootstrap strictly its own Hub.
         if (
           action === "bootstrap_project" &&
           !isPeerLinked &&
-          caller.scope.projectHubRemoteOnly !== true &&
-          !ownHubEnabled
+          caller.scope.projectHubRemoteOnly !== true
         ) {
-          const runtimeMode = effectiveRuntimeMode(caller);
-          if (
-            runtimeMode !== "full-access" ||
-            caller.limits.runtimeMode !== "full-access" ||
-            caller.limits.interactionMode !== "default"
-          ) {
+          // A local full-access/default thread on an unconfigured project (no Hub config row) may self-bootstrap.
+          if (ownConfig === null) {
+            yield* assertSelfBootstrapModes(caller);
+            return {
+              kind: "self-bootstrap" as const,
+              caller,
+              hub,
+              isPeerLinked: false as const,
+              sourceProjectId: ownProjectId,
+              sourceThreadId: caller.caller.id,
+              activeRunId: caller.caller.activeRunId,
+            };
+          }
+          // A disabled or handed-off Hub must never allow self-bootstrap creation or receipt replay.
+          if (!ownConfig.enabled || ownConfig.handoffTombstone != null) {
             return yield* new OrchestratorMcpFailure({
               code: "capability_denied",
-              message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this thread is limited to ${runtimeMode}/${caller.limits.interactionMode}.`,
+              message:
+                ownConfig.handoffTombstone != null
+                  ? `Project Hub for '${ownProjectId}' has been handed off to '${ownConfig.handoffTombstone.movedTo}' and cannot be self-bootstrapped.`
+                  : `Project Hub for '${ownProjectId}' is disabled and cannot be self-bootstrapped; re-enable it from T3 Code or via a full-access MCP client.`,
             });
           }
-          return {
-            kind: "self-bootstrap" as const,
-            caller,
-            hub,
-            isPeerLinked: false as const,
-            sourceProjectId: ownProjectId,
-            sourceThreadId: caller.caller.id,
-            activeRunId: caller.caller.activeRunId,
-          };
+          // On an already-enabled Hub, allow only dedupe-key receipt replay for the initiating thread.
+          if (options?.bootstrapKey !== undefined) {
+            yield* assertSelfBootstrapModes(caller);
+            return {
+              kind: "self-bootstrap-replay" as const,
+              caller,
+              hub,
+              isPeerLinked: false as const,
+              sourceProjectId: ownProjectId,
+              sourceThreadId: caller.caller.id,
+              activeRunId: caller.caller.activeRunId,
+            };
+          }
         }
         return yield* coordinatorOnly(
           action,
           action === "bootstrap_project"
-            ? " (or an MCP client at full access, or a full-access thread bootstrapping its own non-Hub project); this thread is not its project's local Coordinator"
+            ? " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator"
             : "; this thread is not its project's local Coordinator",
         );
       }
@@ -459,11 +503,14 @@ const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProje
           message: `\`project_hub ${action}\` requires default interaction mode, but this Coordinator is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}.`,
         });
       }
-      if (action === "bootstrap_project" && caller.limits.runtimeMode !== "full-access") {
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this Coordinator is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}.`,
-        });
+      if (action === "bootstrap_project") {
+        const runtimeMode = effectiveRuntimeMode(caller);
+        if (runtimeMode !== "full-access" || caller.limits.runtimeMode !== "full-access") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this Coordinator is limited to ${runtimeMode}/${caller.limits.interactionMode}.`,
+          });
+        }
       }
       return {
         kind: "local" as const,
@@ -1200,7 +1247,7 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
       );
     }
     const auth = yield* authorizeCrossProjectCaller(input.action);
-    if (auth.kind === "self-bootstrap") {
+    if (auth.kind === "self-bootstrap" || auth.kind === "self-bootstrap-replay") {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
         message:
@@ -2454,8 +2501,19 @@ const makeHandlers = (
         (input) =>
           Effect.gen(function* () {
             if (input.action === "bootstrap_project") {
-              const auth = yield* authorizeCrossProjectCaller("bootstrap_project");
-              if (auth.kind === "self-bootstrap") {
+              const bootstrapKey =
+                input.dedupeKey !== undefined &&
+                input.dedupeKey !== null &&
+                input.dedupeKey.trim().length > 0
+                  ? input.dedupeKey.trim()
+                  : undefined;
+              const auth = yield* authorizeCrossProjectCaller("bootstrap_project", {
+                bootstrapKey,
+                verifyLiveCaller: true,
+              });
+              const isSelfBootstrap =
+                auth.kind === "self-bootstrap" || auth.kind === "self-bootstrap-replay";
+              if (isSelfBootstrap) {
                 if (
                   input.targetEnvironmentId !== undefined &&
                   input.targetEnvironmentId !== auth.caller.scope.environmentId
@@ -2482,6 +2540,38 @@ const makeHandlers = (
                   });
                 }
               }
+              const replaySelfBootstrapReceipt = Effect.fn(
+                "ProjectHubMcp.replaySelfBootstrapReceipt",
+              )(function* (
+                replayAuth: Extract<typeof auth, { readonly kind: "self-bootstrap-replay" }>,
+              ) {
+                const replayed = yield* replayAuth.hub
+                  .replayBootstrapReceipt({
+                    projectId: replayAuth.sourceProjectId,
+                    bootstrapKey: bootstrapKey!,
+                    sourceThreadId: replayAuth.sourceThreadId,
+                    ...(input.coordinatorModelSelection === undefined
+                      ? {}
+                      : { coordinatorModelSelection: input.coordinatorModelSelection }),
+                    ...(input.createCoordinatorThread === undefined
+                      ? {}
+                      : { createCoordinatorThread: input.createCoordinatorThread }),
+                  })
+                  .pipe(
+                    Effect.catchTags({ ProjectHubConflictError: () => Effect.succeed(null) }),
+                    Effect.mapError(mapDomainError),
+                  );
+                if (replayed === null) {
+                  return yield* coordinatorOnly(
+                    "bootstrap_project",
+                    " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
+                  );
+                }
+                return { bootstrap: replayed };
+              });
+              if (auth.kind === "self-bootstrap-replay") {
+                return yield* replaySelfBootstrapReceipt(auth);
+              }
               const remoteEnvId =
                 auth.kind === "self-bootstrap"
                   ? undefined
@@ -2491,6 +2581,21 @@ const makeHandlers = (
                   prepareRemoteFederationCall(files, input, remoteEnvId),
                   (prepared) =>
                     Effect.gen(function* () {
+                      // Recheck live caller authorization after async artifact preparation.
+                      const liveAuth = yield* authorizeCrossProjectCaller("bootstrap_project", {
+                        bootstrapKey,
+                        verifyLiveCaller: true,
+                      });
+                      if (
+                        liveAuth.kind === "self-bootstrap" ||
+                        liveAuth.kind === "self-bootstrap-replay"
+                      ) {
+                        return yield* new OrchestratorMcpFailure({
+                          code: "capability_denied",
+                          message:
+                            "A non-Coordinator thread may only bootstrap its own local project's Hub, not a remote environment.",
+                        });
+                      }
                       const forwardingOpt = yield* Effect.serviceOption(
                         PeerForwarding.PeerForwarding,
                       );
@@ -2501,7 +2606,7 @@ const makeHandlers = (
                         });
                       }
                       return yield* forwardingOpt.value.call(
-                        auth.caller.scope,
+                        liveAuth.caller.scope,
                         ProjectHubControlTool,
                         remoteEnvId,
                         prepared!.params,
@@ -2545,13 +2650,7 @@ const makeHandlers = (
                             : auth.caller.scope.environmentId,
                         sourceThreadId: auth.sourceThreadId,
                       };
-              const bootstrapKey =
-                input.dedupeKey !== undefined &&
-                input.dedupeKey !== null &&
-                input.dedupeKey.trim().length > 0
-                  ? input.dedupeKey.trim()
-                  : undefined;
-              if (bootstrapKey !== undefined) {
+              if (bootstrapKey !== undefined && auth.kind !== "self-bootstrap") {
                 const replayed = yield* auth.hub
                   .replayBootstrapReceipt({
                     projectId: targetProjectId,
@@ -2568,6 +2667,9 @@ const makeHandlers = (
                     ...(source.sourceEnvironmentId === undefined
                       ? {}
                       : { sourceEnvironmentId: source.sourceEnvironmentId }),
+                    ...(source.sourceThreadId === undefined
+                      ? {}
+                      : { sourceThreadId: source.sourceThreadId }),
                   })
                   .pipe(Effect.mapError(mapDomainError));
                 if (replayed !== null) {
@@ -2591,47 +2693,80 @@ const makeHandlers = (
               return yield* Effect.acquireUseRelease(
                 resolveBootstrapArtifacts(files, auth.caller, input.artifacts),
                 ({ artifacts }) =>
-                  auth.hub
-                    .bootstrapProject({
-                      projectId: targetProjectId,
-                      ...(input.goal === undefined ? {} : { goal: input.goal }),
-                      ...(input.instructions === undefined
-                        ? {}
-                        : { instructions: input.instructions }),
-                      ...(input.memory === undefined ? {} : { memory: input.memory }),
-                      ...(input.allowCrossProjectMessages === undefined
-                        ? {}
-                        : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
-                      ...(input.channels === undefined ? {} : { channels: input.channels }),
-                      ...(artifacts === undefined ? {} : { artifacts }),
-                      ...(input.tasks === undefined ? {} : { tasks: input.tasks }),
-                      ...(input.coordinatorModelSelection === undefined
-                        ? {}
-                        : { coordinatorModelSelection: input.coordinatorModelSelection }),
-                      ...(input.workerModelPreferences === undefined
-                        ? {}
-                        : { workerModelPreferences: input.workerModelPreferences }),
-                      ...(input.dreamConfig === undefined
-                        ? {}
-                        : { dreamConfig: input.dreamConfig }),
-                      ...(input.createCoordinatorThread === undefined
-                        ? {}
-                        : { createCoordinatorThread: input.createCoordinatorThread }),
-                      ...(input.handoffPrompt === undefined
-                        ? {}
-                        : { handoffPrompt: input.handoffPrompt }),
-                      ...(hopCount === undefined ? {} : { hopCount }),
-                      dispatchModeLimit: {
-                        maxRuntimeMode: auth.caller.limits.runtimeMode,
-                        maxInteractionMode: auth.caller.limits.interactionMode,
-                      },
-                      ...(bootstrapKey === undefined ? {} : { bootstrapKey }),
-                      ...source,
-                    })
-                    .pipe(
-                      Effect.mapError(mapDomainError),
-                      Effect.map((bootstrap) => ({ bootstrap })),
-                    ),
+                  Effect.gen(function* () {
+                    // Recheck live caller liveness, modes, project ownership, and Hub state after async artifact preparation.
+                    const liveAuth = yield* authorizeCrossProjectCaller("bootstrap_project", {
+                      bootstrapKey,
+                      verifyLiveCaller: true,
+                    });
+                    if (auth.kind === "self-bootstrap") {
+                      if (
+                        (liveAuth.kind !== "self-bootstrap" &&
+                          liveAuth.kind !== "self-bootstrap-replay") ||
+                        liveAuth.sourceProjectId !== targetProjectId
+                      ) {
+                        return yield* coordinatorOnly(
+                          "bootstrap_project",
+                          " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
+                        );
+                      }
+                      if (liveAuth.kind === "self-bootstrap-replay") {
+                        return yield* replaySelfBootstrapReceipt(liveAuth);
+                      }
+                    } else if (
+                      liveAuth.kind === "self-bootstrap" ||
+                      liveAuth.kind === "self-bootstrap-replay" ||
+                      (auth.kind === "local" &&
+                        (liveAuth.kind !== "local" ||
+                          liveAuth.sourceProjectId !== auth.sourceProjectId))
+                    ) {
+                      return yield* coordinatorOnly(
+                        "bootstrap_project",
+                        " (or an MCP client at full access, or a full-access thread bootstrapping its own unconfigured project); this thread is not its project's local Coordinator",
+                      );
+                    }
+                    return yield* liveAuth.hub
+                      .bootstrapProject({
+                        projectId: targetProjectId,
+                        ...(input.goal === undefined ? {} : { goal: input.goal }),
+                        ...(input.instructions === undefined
+                          ? {}
+                          : { instructions: input.instructions }),
+                        ...(input.memory === undefined ? {} : { memory: input.memory }),
+                        ...(input.allowCrossProjectMessages === undefined
+                          ? {}
+                          : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
+                        ...(input.channels === undefined ? {} : { channels: input.channels }),
+                        ...(artifacts === undefined ? {} : { artifacts }),
+                        ...(input.tasks === undefined ? {} : { tasks: input.tasks }),
+                        ...(input.coordinatorModelSelection === undefined
+                          ? {}
+                          : { coordinatorModelSelection: input.coordinatorModelSelection }),
+                        ...(input.workerModelPreferences === undefined
+                          ? {}
+                          : { workerModelPreferences: input.workerModelPreferences }),
+                        ...(input.dreamConfig === undefined
+                          ? {}
+                          : { dreamConfig: input.dreamConfig }),
+                        ...(input.createCoordinatorThread === undefined
+                          ? {}
+                          : { createCoordinatorThread: input.createCoordinatorThread }),
+                        ...(input.handoffPrompt === undefined
+                          ? {}
+                          : { handoffPrompt: input.handoffPrompt }),
+                        ...(hopCount === undefined ? {} : { hopCount }),
+                        dispatchModeLimit: {
+                          maxRuntimeMode: liveAuth.caller.limits.runtimeMode,
+                          maxInteractionMode: liveAuth.caller.limits.interactionMode,
+                        },
+                        ...(bootstrapKey === undefined ? {} : { bootstrapKey }),
+                        ...source,
+                      })
+                      .pipe(
+                        Effect.mapError(mapDomainError),
+                        Effect.map((bootstrap) => ({ bootstrap })),
+                      );
+                  }),
                 ({ verifiedAttachmentIds }, exit) => {
                   if (verifiedAttachmentIds.length === 0) return Effect.void;
                   if (Exit.isSuccess(exit)) {
@@ -2645,7 +2780,9 @@ const makeHandlers = (
 
             if (input.action === "message_project") {
               const auth = yield* authorizeCrossProjectCaller("message_project");
-              if (auth.kind === "self-bootstrap") return yield* coordinatorOnly("message_project");
+              if (auth.kind === "self-bootstrap" || auth.kind === "self-bootstrap-replay") {
+                return yield* coordinatorOnly("message_project");
+              }
               const remoteEnvId = PeerForwarding.remoteTarget(
                 auth.caller.scope,
                 input.targetEnvironmentId,

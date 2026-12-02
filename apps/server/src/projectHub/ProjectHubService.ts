@@ -74,7 +74,7 @@ import {
   type ProviderInteractionMode,
   type RunId,
   type RuntimeMode,
-  type ThreadId,
+  ThreadId,
   artifactLiveDataMode,
   isProjectHubMaintainerReviewOutboxMessage,
 } from "@t3tools/contracts";
@@ -177,6 +177,33 @@ const normalizeCrossProjectChannelName = (raw: string): string | null => {
   return CROSS_PROJECT_CHANNEL_NAME_PATTERN.test(normalized) ? normalized : null;
 };
 
+const encodeBootstrapReceiptPayload = (
+  result: ProjectHubBootstrapResult,
+  sourceThreadId: ThreadId | null,
+): string =>
+  sourceThreadId === null
+    ? encodeJson(result)
+    : encodeJson({ ...result, __receiptSourceThreadId: sourceThreadId });
+
+const decodeBootstrapReceiptPayload = (
+  raw: string,
+): {
+  readonly result: ProjectHubBootstrapResult;
+  readonly sourceThreadId: ThreadId | null;
+} => {
+  const decoded = decodeJson<
+    ProjectHubBootstrapResult & { readonly __receiptSourceThreadId?: string | null }
+  >(raw);
+  const { __receiptSourceThreadId, ...result } = decoded;
+  return {
+    result,
+    sourceThreadId:
+      typeof __receiptSourceThreadId === "string" && __receiptSourceThreadId.length > 0
+        ? ThreadId.make(__receiptSourceThreadId)
+        : null,
+  };
+};
+
 export interface ProjectHubSnapshotOptions {
   readonly includeCrossProjectEvents?: boolean | undefined;
 }
@@ -205,6 +232,9 @@ export class ProjectHubService extends Context.Service<
   ProjectHubService,
   {
     readonly isEnabled: (projectId: ProjectId) => Effect.Effect<boolean, ProjectHubStorageError>;
+    readonly getHubExposureStateSync: (
+      projectId: ProjectId,
+    ) => "unconfigured" | "enabled" | "disabled";
     readonly getConfig: (
       projectId: ProjectId,
     ) => Effect.Effect<ProjectHubConfig | null, ProjectHubStorageError>;
@@ -289,6 +319,7 @@ export class ProjectHubService extends Context.Service<
       readonly createCoordinatorThread?: boolean | undefined;
       readonly sourceProjectId?: ProjectId | undefined;
       readonly sourceEnvironmentId?: EnvironmentId | undefined;
+      readonly sourceThreadId?: ThreadId | null | undefined;
     }) => Effect.Effect<ProjectHubBootstrapResult | null, ProjectHubDomainError>;
     readonly sendCrossProjectMessage: (input: {
       readonly targetProjectId: ProjectId;
@@ -1768,6 +1799,7 @@ const make = Effect.gen(function* () {
       readonly bootstrapKey: string;
       readonly sourceEnvironmentId: EnvironmentId | null;
       readonly sourceProjectId: ProjectId | null;
+      readonly sourceThreadId: ThreadId | null;
       readonly requestedCreateCoordinator: boolean;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
     }): Effect.fn.Return<ProjectHubBootstrapResult | null, ProjectHubDomainError> {
@@ -1790,19 +1822,55 @@ const make = Effect.gen(function* () {
       if (receiptRow === undefined) {
         return null;
       }
+      const { result: storedResult, sourceThreadId: storedSourceThreadId } =
+        decodeBootstrapReceiptPayload(receiptRow.result_json);
+      const expectedSourceThreadId =
+        input.sourceEnvironmentId === null && input.sourceProjectId === null
+          ? input.sourceThreadId
+          : null;
       if (
         receiptRow.source_environment_id !== input.sourceEnvironmentId ||
-        receiptRow.source_project_id !== input.sourceProjectId
+        receiptRow.source_project_id !== input.sourceProjectId ||
+        storedSourceThreadId !== expectedSourceThreadId
       ) {
         return yield* new ProjectHubConflictError({
           entity: "ProjectHubBootstrap",
           id: `${input.projectId}:${input.bootstrapKey}`,
-          reason: "Bootstrap key belongs to a different source project or environment.",
+          reason:
+            storedSourceThreadId !== expectedSourceThreadId
+              ? "Bootstrap key belongs to a different caller thread or client."
+              : "Bootstrap key belongs to a different source project or environment.",
         });
       }
-      const storedResult = decodeJson<ProjectHubBootstrapResult>(receiptRow.result_json);
+      const currentConfig = yield* configService.get(input.projectId);
+      if (currentConfig === null || currentConfig.handoffTombstone != null) {
+        return yield* new ProjectHubConflictError({
+          entity: "ProjectHubBootstrap",
+          id: `${input.projectId}:${input.bootstrapKey}`,
+          reason:
+            currentConfig?.handoffTombstone != null
+              ? `Project Hub has been handed off to '${currentConfig.handoffTombstone.movedTo}'; bootstrap receipts cannot be replayed on a handed-off Hub.`
+              : "Project Hub is no longer configured; bootstrap receipts cannot be replayed.",
+        });
+      }
+      if (!currentConfig.enabled) {
+        if (storedSourceThreadId !== null) {
+          return yield* new ProjectHubConflictError({
+            entity: "ProjectHubBootstrap",
+            id: `${input.projectId}:${input.bootstrapKey}`,
+            reason:
+              "Project Hub is disabled; self-bootstrap receipts cannot be replayed on a disabled Hub.",
+          });
+        }
+        // Replaying a committed cross-project/client receipt on a reversibly disabled Hub returns
+        // the stored result read-only without launching a Coordinator or reconciling disk/timers.
+        return {
+          ...storedResult,
+          config: currentConfig,
+          channels: yield* board.listChannels(input.projectId),
+        } satisfies ProjectHubBootstrapResult;
+      }
       const persistedCreateCoordinator = receiptRow.create_coordinator_thread === 1;
-      const currentConfig = (yield* configService.get(input.projectId)) ?? storedResult.config;
       const hasCrossProjectHandoff =
         storedResult.handoffEvent !== null &&
         storedResult.handoffEvent.kind === "cross_project_message";
@@ -1844,6 +1912,7 @@ const make = Effect.gen(function* () {
         bootstrapKey,
         sourceEnvironmentId: input.sourceEnvironmentId ?? null,
         sourceProjectId: input.sourceProjectId ?? null,
+        sourceThreadId: input.sourceThreadId ?? null,
         requestedCreateCoordinator: input.createCoordinatorThread !== false,
         coordinatorModelSelection: input.coordinatorModelSelection,
       }),
@@ -2005,14 +2074,22 @@ const make = Effect.gen(function* () {
       rawBootstrapKey !== undefined && rawBootstrapKey.length > 0 ? rawBootstrapKey : null;
     const callerSourceEnvironmentId = input.sourceEnvironmentId ?? null;
     const callerSourceProjectId = input.sourceProjectId ?? null;
+    const expectedReceiptSourceThreadId =
+      callerSourceEnvironmentId === null && callerSourceProjectId === null
+        ? (input.sourceThreadId ?? null)
+        : null;
     const requestedCreateCoordinator = input.createCoordinatorThread !== false;
 
-    const matchesBootstrapReceiptOwner = (row: {
-      readonly source_environment_id: string | null;
-      readonly source_project_id: string | null;
-    }): boolean =>
+    const matchesBootstrapReceiptOwner = (
+      row: {
+        readonly source_environment_id: string | null;
+        readonly source_project_id: string | null;
+      },
+      storedSourceThreadId: ThreadId | null,
+    ): boolean =>
       row.source_environment_id === callerSourceEnvironmentId &&
-      row.source_project_id === callerSourceProjectId;
+      row.source_project_id === callerSourceProjectId &&
+      storedSourceThreadId === expectedReceiptSourceThreadId;
 
     const ensureCoordinatorAfterCommit = (
       currentConfig: ProjectHubConfig,
@@ -2039,6 +2116,7 @@ const make = Effect.gen(function* () {
             bootstrapKey,
             sourceEnvironmentId: callerSourceEnvironmentId,
             sourceProjectId: callerSourceProjectId,
+            sourceThreadId: expectedReceiptSourceThreadId,
             requestedCreateCoordinator,
             coordinatorModelSelection: input.coordinatorModelSelection,
           });
@@ -2365,19 +2443,54 @@ const make = Effect.gen(function* () {
                     LIMIT 1
                   `;
                   if (existingReceipt[0] !== undefined) {
-                    if (!matchesBootstrapReceiptOwner(existingReceipt[0])) {
+                    const receiptPayload = decodeBootstrapReceiptPayload(
+                      existingReceipt[0].result_json,
+                    );
+                    if (
+                      !matchesBootstrapReceiptOwner(
+                        existingReceipt[0],
+                        receiptPayload.sourceThreadId,
+                      )
+                    ) {
                       return yield* new ProjectHubConflictError({
                         entity: "ProjectHubBootstrap",
                         id: `${input.projectId}:${bootstrapKey}`,
                         reason:
-                          "Bootstrap key belongs to a different source project or environment.",
+                          receiptPayload.sourceThreadId !== expectedReceiptSourceThreadId
+                            ? "Bootstrap key belongs to a different caller thread or client."
+                            : "Bootstrap key belongs to a different source project or environment.",
+                      });
+                    }
+                    const currentHubRows = yield* db.sql<{
+                      readonly enabled: number;
+                      readonly handoff_tombstone_json: string | null;
+                    }>`
+                      SELECT enabled, handoff_tombstone_json
+                      FROM hub_projects
+                      WHERE project_id = ${input.projectId}
+                      LIMIT 1
+                    `;
+                    const currentHubRow = currentHubRows[0];
+                    if (
+                      currentHubRow === undefined ||
+                      currentHubRow.handoff_tombstone_json !== null ||
+                      (currentHubRow.enabled !== 1 && receiptPayload.sourceThreadId !== null)
+                    ) {
+                      return yield* new ProjectHubConflictError({
+                        entity: "ProjectHubBootstrap",
+                        id: `${input.projectId}:${bootstrapKey}`,
+                        reason:
+                          currentHubRow?.handoff_tombstone_json !== null &&
+                          currentHubRow?.handoff_tombstone_json !== undefined
+                            ? "Project Hub has been handed off; bootstrap receipts cannot be replayed on a handed-off Hub."
+                            : "Project Hub is disabled; self-bootstrap receipts cannot be replayed on a disabled Hub.",
                       });
                     }
                     return {
                       replayed: true as const,
                       persistedCreateCoordinator:
                         existingReceipt[0].create_coordinator_thread === 1,
-                      result: decodeJson<ProjectHubBootstrapResult>(existingReceipt[0].result_json),
+                      result: receiptPayload.result,
                     };
                   }
                 }
@@ -2657,7 +2770,7 @@ const make = Effect.gen(function* () {
                       ${callerSourceEnvironmentId},
                       ${callerSourceProjectId},
                       ${requestedCreateCoordinator ? 1 : 0},
-                      ${encodeJson(committedResult)},
+                      ${encodeBootstrapReceiptPayload(committedResult, expectedReceiptSourceThreadId)},
                       ${now}
                     )
                   `;
@@ -2725,11 +2838,18 @@ const make = Effect.gen(function* () {
           }
         }
 
-        // Refresh in-memory enabled cache, materialize memory files to disk, then launch Coordinator.
-        yield* configService.isEnabled(input.projectId);
+        // Refresh in-memory enabled/configured cache, then materialize disk/Coordinator/timers only for active Hubs.
+        const refreshedConfig = yield* configService.refreshProjectCache(input.projectId);
+        const baseConfig = refreshedConfig ?? txOutcome.result.config;
+        if (txOutcome.replayed && (!baseConfig.enabled || baseConfig.handoffTombstone != null)) {
+          return {
+            ...txOutcome.result,
+            config: baseConfig,
+            channels: yield* board.listChannels(input.projectId),
+          } satisfies ProjectHubBootstrapResult;
+        }
         yield* memory.reconcileProjectDisk(input.projectId);
 
-        const baseConfig = (yield* configService.get(input.projectId)) ?? txOutcome.result.config;
         const hasCrossProjectHandoff =
           txOutcome.result.handoffEvent !== null &&
           txOutcome.result.handoffEvent.kind === "cross_project_message";
@@ -3289,6 +3409,7 @@ const make = Effect.gen(function* () {
 
   return ProjectHubService.of({
     isEnabled: configService.isEnabled,
+    getHubExposureStateSync: configService.getHubExposureStateSync,
     getConfig: configService.get,
     enable,
     disable,
@@ -3639,6 +3760,7 @@ export const layerDisabled = Layer.succeed(
     isEnabled: Effect.fn("ProjectHubService.disabled.isEnabled")(function* () {
       return yield* Effect.succeed(false);
     }),
+    getHubExposureStateSync: () => "disabled",
     getConfig: Effect.fn("ProjectHubService.disabled.getConfig")(function* () {
       return yield* Effect.succeed(null);
     }),

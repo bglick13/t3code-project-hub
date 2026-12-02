@@ -538,7 +538,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.orElseSucceed(() => undefined),
           ),
   });
-  // Read live thread/Hub state per request so bootstrap_project and mode switches take effect immediately.
+  // Narrow single-row thread lookup + in-memory Hub state keeps mode & Hub changes immediate without full shell reads.
   const readThreadProjectHub = (
     threadId: ThreadId,
   ): Effect.Effect<{
@@ -552,35 +552,33 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
           remoteLinked: false,
           selfBootstrapEligible: false,
         })
-      : projections.value.getThreadShell(threadId).pipe(
-          Effect.flatMap((thread) =>
-            thread === null || thread.deletedAt != null
-              ? Effect.succeed({
-                  localEnabled: false,
-                  remoteLinked: false,
-                  selfBootstrapEligible: false,
-                })
-              : projectHub.value.isEnabled(thread.projectId).pipe(
-                  Effect.map((localEnabled) => {
-                    const effectiveRuntime =
-                      runtimeModeCeiling !== undefined &&
-                      runtimeModeRank(runtimeModeCeiling) < runtimeModeRank(thread.runtimeMode)
-                        ? runtimeModeCeiling
-                        : thread.runtimeMode;
-                    const isPeerLinked = thread.linkOrigin !== undefined;
-                    return {
-                      localEnabled,
-                      remoteLinked:
-                        thread.delegatedFrom !== undefined || thread.linkOrigin !== undefined,
-                      selfBootstrapEligible:
-                        !localEnabled &&
-                        !isPeerLinked &&
-                        effectiveRuntime === "full-access" &&
-                        thread.interactionMode === "default",
-                    };
-                  }),
-                ),
-          ),
+      : projections.value.getThreadMcpAuthInfo(threadId).pipe(
+          Effect.map((thread) => {
+            if (thread === null || thread.deletedAt !== null) {
+              return {
+                localEnabled: false,
+                remoteLinked: false,
+                selfBootstrapEligible: false,
+              };
+            }
+            const hubState = projectHub.value.getHubExposureStateSync(thread.projectId);
+            const localEnabled = hubState === "enabled";
+            const effectiveRuntime =
+              runtimeModeCeiling !== undefined &&
+              runtimeModeRank(runtimeModeCeiling) < runtimeModeRank(thread.runtimeMode)
+                ? runtimeModeCeiling
+                : thread.runtimeMode;
+            return {
+              localEnabled,
+              remoteLinked: thread.hasDelegatedFrom || thread.hasLinkOrigin,
+              selfBootstrapEligible:
+                hubState === "unconfigured" &&
+                thread.archivedAt === null &&
+                !thread.hasLinkOrigin &&
+                effectiveRuntime === "full-access" &&
+                thread.interactionMode === "default",
+            };
+          }),
           Effect.orElseSucceed(() => ({
             localEnabled: false,
             remoteLinked: false,

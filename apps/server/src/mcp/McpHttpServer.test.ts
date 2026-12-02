@@ -76,6 +76,7 @@ import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as ProjectHubConfigService from "../projectHub/ProjectHubConfigService.ts";
 import * as ProjectHubLayer from "../projectHub/ProjectHubLayer.ts";
 import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -3231,13 +3232,16 @@ it.effect(
         );
 
         const projectionsLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: () =>
+          getThreadMcpAuthInfo: () =>
             Effect.succeed({
-              id: dreamThreadId,
               projectId: targetProjectId,
-              delegatedFrom: undefined,
-              linkOrigin: undefined,
-            } as never),
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              archivedAt: null,
+              deletedAt: null,
+              hasLinkOrigin: false,
+              hasDelegatedFrom: false,
+            }),
         });
         yield* HttpRouter.serve(
           McpHttpServer.layerMcpTransport(toolkitLayer).pipe(
@@ -3367,11 +3371,16 @@ it.effect(
         });
         const projA = ProjectId.make("proj-self-boot-a");
         const projB = ProjectId.make("proj-self-boot-b");
+        const projDisabled = ProjectId.make("proj-self-boot-disabled");
+        const projHandedOff = ProjectId.make("proj-self-boot-handed-off");
         const projOther = ProjectId.make("proj-self-boot-other");
-        const known = new Set<string>([projA, projB, projOther]);
+        const known = new Set<string>([projA, projB, projDisabled, projHandedOff, projOther]);
 
         const fullThreadA = ThreadId.make("thread:self-boot-full-a");
         const fullThreadB = ThreadId.make("thread:self-boot-full-b");
+        const fullThreadDisabled = ThreadId.make("thread:self-boot-full-disabled");
+        const fullThreadHandedOff = ThreadId.make("thread:self-boot-full-handed-off");
+        const archivedThreadA = ThreadId.make("thread:self-boot-archived-a");
         const autoThreadA = ThreadId.make("thread:self-boot-auto-a");
         const autoAcceptThreadA = ThreadId.make("thread:self-boot-auto-accept-a");
         const approvalThreadA = ThreadId.make("thread:self-boot-approval-a");
@@ -3382,17 +3391,33 @@ it.effect(
           projectId: ProjectId,
           runtimeMode: "full-access" | "auto" | "auto-accept-edits" | "approval-required",
           interactionMode: "default" | "plan",
+          extra?: { readonly archivedAt?: string | null },
         ) =>
           ({
             ...McpToolAccessTestkit.liveThreadShell(id, { runtimeMode, interactionMode }),
             projectId,
             providerInstanceId: ProviderInstanceId.make("antigravity"),
             title: id,
+            ...(extra?.archivedAt !== undefined ? { archivedAt: extra.archivedAt } : {}),
           }) as never;
 
         const shells = new Map<ThreadId, never>([
           [fullThreadA, makeShell(fullThreadA, projA, "full-access", "default")],
           [fullThreadB, makeShell(fullThreadB, projB, "full-access", "default")],
+          [
+            fullThreadDisabled,
+            makeShell(fullThreadDisabled, projDisabled, "full-access", "default"),
+          ],
+          [
+            fullThreadHandedOff,
+            makeShell(fullThreadHandedOff, projHandedOff, "full-access", "default"),
+          ],
+          [
+            archivedThreadA,
+            makeShell(archivedThreadA, projA, "full-access", "default", {
+              archivedAt: "2026-12-01T00:00:00.000Z",
+            }),
+          ],
           [autoThreadA, makeShell(autoThreadA, projA, "auto", "default")],
           [autoAcceptThreadA, makeShell(autoAcceptThreadA, projA, "auto-accept-edits", "default")],
           [approvalThreadA, makeShell(approvalThreadA, projA, "approval-required", "default")],
@@ -3426,12 +3451,61 @@ it.effect(
         );
         const hubContext = yield* Layer.build(hubLayer);
         const hub = Context.get(hubContext, ProjectHubService.ProjectHubService);
+        const hubConfig = Context.get(hubContext, ProjectHubConfigService.ProjectHubConfigService);
 
+        // Configure one disabled Hub and one handed-off Hub; neither may grant projectHubBootstrapOnly.
+        yield* hub.enable({
+          projectId: projDisabled,
+          goal: "Disabled Hub",
+          createCoordinatorThread: false,
+        });
+        yield* hub.disable({ projectId: projDisabled });
+        yield* hub.enable({
+          projectId: projHandedOff,
+          goal: "Handed-off Hub",
+          createCoordinatorThread: false,
+        });
+        yield* hubConfig.markHandedOff({ projectId: projHandedOff, movedTo: "vps-east" });
+
+        let projectionShellLookups = 0;
         const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadShell: (id) => Effect.succeed((shells.get(id) ?? null) as never),
         });
         const projectionsLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: (id) => Effect.succeed((shells.get(id) ?? null) as never),
+          getThreadShell: (id) => {
+            projectionShellLookups += 1;
+            return Effect.succeed((shells.get(id) ?? null) as never);
+          },
+          getThreadMcpAuthInfo: (id) => {
+            const shell = shells.get(id) as
+              | {
+                  readonly projectId: ProjectId;
+                  readonly runtimeMode:
+                    | "full-access"
+                    | "auto"
+                    | "auto-accept-edits"
+                    | "approval-required";
+                  readonly interactionMode: "default" | "plan";
+                  readonly archivedAt: string | null;
+                  readonly deletedAt: string | null;
+                  readonly linkOrigin?: unknown;
+                  readonly delegatedFrom?: unknown;
+                }
+              | undefined;
+            return Effect.succeed(
+              shell === undefined
+                ? null
+                : {
+                    projectId: shell.projectId,
+                    runtimeMode: shell.runtimeMode,
+                    interactionMode: shell.interactionMode,
+                    archivedAt: shell.archivedAt,
+                    deletedAt: shell.deletedAt,
+                    hasLinkOrigin: shell.linkOrigin !== undefined,
+                    hasDelegatedFrom: shell.delegatedFrom !== undefined,
+                  },
+            );
+          },
         });
         const toolkitLayer = McpHttpServer.layerProjectHubToolkit.pipe(
           Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
@@ -3501,9 +3575,17 @@ it.effect(
             return { listTools, callTool };
           });
 
-        // Non-full-access and plan-mode threads on a non-Hub project must NOT see project_hub
-        // and must fail closed if calling bootstrap_project directly.
-        for (const deniedThread of [autoThreadA, autoAcceptThreadA, approvalThreadA, planThreadA]) {
+        // Non-full-access, plan-mode, archived, disabled-Hub, and handed-off-Hub threads must NOT
+        // see project_hub and must fail closed if calling bootstrap_project directly.
+        for (const deniedThread of [
+          autoThreadA,
+          autoAcceptThreadA,
+          approvalThreadA,
+          planThreadA,
+          archivedThreadA,
+          fullThreadDisabled,
+          fullThreadHandedOff,
+        ]) {
           const session = yield* openSession(deniedThread);
           const listed = yield* session.listTools();
           expect(listed).not.toContain('"name":"project_hub"');
@@ -3519,6 +3601,8 @@ it.effect(
           expect(directCall).toContain("Tool 'project_hub' not found");
         }
         expect(yield* hub.isEnabled(projA)).toBe(false);
+        expect(yield* hub.isEnabled(projDisabled)).toBe(false);
+        expect(yield* hub.isEnabled(projHandedOff)).toBe(false);
 
         // Full-access/default thread on non-Hub projA sees ONLY project_hub.
         const fullA = yield* openSession(fullThreadA);
@@ -3599,6 +3683,9 @@ it.effect(
         expect(bootB).not.toContain('"isError":true');
         expect(bootB).toContain(projB);
         expect(yield* hub.isEnabled(projB)).toBe(true);
+
+        // Auth hot path must use the narrow getThreadMcpAuthInfo query, never full getThreadShell.
+        expect(projectionShellLookups).toBe(0);
       }),
     ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
   },

@@ -817,6 +817,9 @@ export class ProjectHubConfigService extends Context.Service<
     ) => Effect.Effect<ProjectHubConfig | null, ProjectHubStorageError>;
     readonly isEnabled: (projectId: ProjectId) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly isEnabledSync: (projectId: ProjectId) => boolean;
+    readonly getHubExposureStateSync: (
+      projectId: ProjectId,
+    ) => "unconfigured" | "enabled" | "disabled";
     readonly findEnabledProjectByCoordinatorThreadSync: (threadId: ThreadId) => ProjectId | null;
     readonly refreshProjectCache: (
       projectId: ProjectId,
@@ -1050,7 +1053,12 @@ const make = Effect.gen(function* () {
     "ProjectHubConfigService.isEnabled",
   )(function* (projectId) {
     const config = yield* get(projectId);
-    const enabled = config !== null && config.enabled;
+    if (config !== null) {
+      configuredProjectIds.add(projectId);
+    } else {
+      configuredProjectIds.delete(projectId);
+    }
+    const enabled = config !== null && config.enabled && config.handoffTombstone == null;
     if (enabled) {
       enabledProjectIds.add(projectId);
     } else {
@@ -1088,17 +1096,27 @@ const make = Effect.gen(function* () {
   const initialRows = yield* sql<{
     readonly project_id: string;
     readonly enabled: number;
+    readonly handoff_tombstone_json: string | null;
     readonly coordinator_thread_id: string | null;
     readonly max_wakes_per_hour: number | null;
   }>`
-    SELECT project_id, enabled, coordinator_thread_id, max_wakes_per_hour FROM hub_projects ORDER BY created_at ASC
+    SELECT project_id, enabled, handoff_tombstone_json, coordinator_thread_id, max_wakes_per_hour FROM hub_projects ORDER BY created_at ASC
   `.pipe(Effect.catchCause(() => Effect.succeed([])));
+  const configuredProjectIds = new Set<ProjectId>(
+    initialRows.map((row) => row.project_id as ProjectId),
+  );
   const enabledProjectIds = new Set<ProjectId>(
-    initialRows.filter((row) => row.enabled === 1).map((row) => row.project_id as ProjectId),
+    initialRows
+      .filter((row) => row.enabled === 1 && row.handoff_tombstone_json === null)
+      .map((row) => row.project_id as ProjectId),
   );
   const coordinatorProjectByThreadId = new Map<ThreadId, ProjectId>();
   for (const row of initialRows) {
-    if (row.enabled === 1 && row.coordinator_thread_id !== null) {
+    if (
+      row.enabled === 1 &&
+      row.handoff_tombstone_json === null &&
+      row.coordinator_thread_id !== null
+    ) {
       coordinatorProjectByThreadId.set(
         row.coordinator_thread_id as ThreadId,
         row.project_id as ProjectId,
@@ -1130,6 +1148,14 @@ const make = Effect.gen(function* () {
   );
   const isEnabledSync: ProjectHubConfigService["Service"]["isEnabledSync"] = (projectId) =>
     enabledProjectIds.has(projectId);
+  const getHubExposureStateSync: ProjectHubConfigService["Service"]["getHubExposureStateSync"] = (
+    projectId,
+  ) =>
+    enabledProjectIds.has(projectId)
+      ? "enabled"
+      : configuredProjectIds.has(projectId)
+        ? "disabled"
+        : "unconfigured";
   const findEnabledProjectByCoordinatorThreadSync: ProjectHubConfigService["Service"]["findEnabledProjectByCoordinatorThreadSync"] =
     (threadId) => coordinatorProjectByThreadId.get(threadId) ?? null;
   const refreshProjectCache: ProjectHubConfigService["Service"]["refreshProjectCache"] = Effect.fn(
@@ -1137,6 +1163,7 @@ const make = Effect.gen(function* () {
   )(function* (projectId) {
     const row = yield* getRow(projectId);
     if (row === null) {
+      configuredProjectIds.delete(projectId);
       enabledProjectIds.delete(projectId);
       syncCoordinatorThreadCache(projectId, false, null);
       maxWakesPerHourByProject.delete(projectId);
@@ -1144,12 +1171,14 @@ const make = Effect.gen(function* () {
       return null;
     }
     const decoded = decodeRow(row);
-    if (decoded.enabled) {
+    configuredProjectIds.add(projectId);
+    const enabled = decoded.enabled && decoded.handoffTombstone == null;
+    if (enabled) {
       enabledProjectIds.add(projectId);
     } else {
       enabledProjectIds.delete(projectId);
     }
-    syncCoordinatorThreadCache(projectId, decoded.enabled, decoded.coordinatorThreadId);
+    syncCoordinatorThreadCache(projectId, enabled, decoded.coordinatorThreadId);
     maxWakesPerHourByProject.set(projectId, decoded.maxWakesPerHour);
     lifecycleVersion += 1;
     return decoded;
@@ -1435,12 +1464,17 @@ const make = Effect.gen(function* () {
       );
 
     const { saved, staleHabitsCount } = savedResult;
-    if (saved.enabled) {
+    configuredProjectIds.add(saved.projectId);
+    if (saved.enabled && saved.handoffTombstone === null) {
       enabledProjectIds.add(saved.projectId);
     } else {
       enabledProjectIds.delete(saved.projectId);
     }
-    syncCoordinatorThreadCache(saved.projectId, saved.enabled, saved.coordinatorThreadId);
+    syncCoordinatorThreadCache(
+      saved.projectId,
+      saved.enabled && saved.handoffTombstone === null,
+      saved.coordinatorThreadId,
+    );
     maxWakesPerHourByProject.set(saved.projectId, saved.maxWakesPerHour);
     lifecycleVersion += 1;
     yield* notifyChange({ projectId: input.projectId, area: "config" });
@@ -1539,6 +1573,7 @@ const make = Effect.gen(function* () {
           ),
         ),
     );
+    configuredProjectIds.add(input.projectId);
     enabledProjectIds.delete(input.projectId);
     syncCoordinatorThreadCache(input.projectId, false, null);
     lifecycleVersion += 1;
@@ -2592,6 +2627,7 @@ const make = Effect.gen(function* () {
     get,
     isEnabled,
     isEnabledSync,
+    getHubExposureStateSync,
     findEnabledProjectByCoordinatorThreadSync,
     refreshProjectCache,
     getMaxWakesPerHourSync,

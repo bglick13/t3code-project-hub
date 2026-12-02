@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
   toast: vi.fn(),
   projectHubCapability: false,
   enabledHubKeys: new Set<string>(),
+  connectedEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
 }));
 
 // Session grants come from the server; each test drives them through these atoms.
@@ -89,6 +90,7 @@ vi.mock(import("../projectHub/projectHubUtils"), async (original) => {
 
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
+  useConnectedEnvironmentIds: () => state.connectedEnvironmentIds ?? [primaryId, remoteId],
   useEnvironments: (() => ({ environments: buildEnvironments() })) as never,
   readEnvironment: ((id: EnvironmentId) =>
     buildEnvironments().find((environment) => environment.environmentId === id) ?? null) as never,
@@ -212,6 +214,7 @@ function setup() {
   vi.clearAllMocks();
   state.projectHubCapability = false;
   state.enabledHubKeys = new Set();
+  state.connectedEnvironmentIds = [primaryId, remoteId];
   state.sessions.clear();
   for (const id of [primaryId, remoteId])
     state.sessions.set(id, Atom.make<SessionResult>(writable()).pipe(Atom.keepAlive));
@@ -918,5 +921,28 @@ it("shows Enable Project Hub / Open Project Hub in Project Settings when capabil
     const link = page.getByRole("link", { name: "Open Project Hub" });
     await expect.element(link).toBeVisible();
     expect(link.element().getAttribute("href")).toBe("/project-hub/remote/project-remote");
+  }
+
+  // Skips a disconnected checkout (even with cached capabilities.projectHub and enabled summary)
+  // in favor of a connected checkout.
+  {
+    setup();
+    state.projectHubCapability = true;
+    state.connectedEnvironmentIds = [remoteId];
+    state.enabledHubKeys = new Set(["primary:project-primary"]);
+    await using _screen = await mountPanel();
+    const link = page.getByRole("link", { name: "Enable Project Hub" });
+    await expect.element(link).toBeVisible();
+    expect(link.element().getAttribute("href")).toBe("/project-hub/remote/project-remote");
+  }
+
+  // Hides Project Hub when every checkout in the group is disconnected.
+  {
+    setup();
+    state.projectHubCapability = true;
+    state.connectedEnvironmentIds = [];
+    state.enabledHubKeys = new Set(["primary:project-primary", "remote:project-remote"]);
+    await using _screen = await mountPanel();
+    await expect.element(page.getByText("Project Hub", { exact: true })).not.toBeInTheDocument();
   }
 });

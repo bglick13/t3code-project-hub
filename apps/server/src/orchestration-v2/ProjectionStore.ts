@@ -52,9 +52,11 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   GuestShareId,
+  ProviderInteractionMode,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  RuntimeMode,
 } from "@t3tools/contracts";
 import {
   IDLE_COMPACTION_TEXT,
@@ -560,6 +562,16 @@ export interface OlderSettledThreadsListing {
   readonly counts: ReadonlyArray<OrchestrationV2OlderSettledCount>;
 }
 
+export interface ThreadMcpAuthInfo {
+  readonly projectId: ProjectId;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly archivedAt: string | null;
+  readonly deletedAt: string | null;
+  readonly hasLinkOrigin: boolean;
+  readonly hasDelegatedFrom: boolean;
+}
+
 export interface ProjectionStoreV2Shape {
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -684,6 +696,10 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadShell: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadShell | null, ProjectionStoreV2Error>;
+  /** Narrow single-row lookup for per-request MCP auth and Project Hub routing. */
+  readonly getThreadMcpAuthInfo: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ThreadMcpAuthInfo | null, ProjectionStoreV2Error>;
   readonly hasProviderThread: (
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -10333,6 +10349,47 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       };
     }, Effect.mapError(shellSnapshotReadError));
 
+    const getThreadMcpAuthInfo: ProjectionStoreV2Shape["getThreadMcpAuthInfo"] = Effect.fn(
+      "ProjectionStore.getThreadMcpAuthInfo",
+    )((threadId) =>
+      sql<{
+        readonly project_id: string;
+        readonly runtime_mode: string;
+        readonly interaction_mode: string;
+        readonly archived_at: string | null;
+        readonly deleted_at: string | null;
+        readonly has_link_origin: number;
+        readonly has_delegated_from: number;
+      }>`
+        SELECT
+          project_id,
+          runtime_mode,
+          interaction_mode,
+          archived_at,
+          deleted_at,
+          json_extract(payload_json, '$.linkOrigin') IS NOT NULL AS has_link_origin,
+          json_extract(payload_json, '$.delegatedFrom') IS NOT NULL AS has_delegated_from
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${threadId}
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => {
+          const row = rows[0];
+          if (row === undefined) return null;
+          return {
+            projectId: ProjectId.make(row.project_id),
+            runtimeMode: row.runtime_mode as RuntimeMode,
+            interactionMode: row.interaction_mode as ProviderInteractionMode,
+            archivedAt: row.archived_at,
+            deletedAt: row.deleted_at,
+            hasLinkOrigin: row.has_link_origin === 1,
+            hasDelegatedFrom: row.has_delegated_from === 1,
+          } satisfies ThreadMcpAuthInfo;
+        }),
+        Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+      ),
+    );
+
     const getThreadShell: ProjectionStoreV2Shape["getThreadShell"] = (threadId) =>
       sql
         .withTransaction(
@@ -10436,6 +10493,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
+      getThreadMcpAuthInfo: readOnReader(getThreadMcpAuthInfo),
       hasProviderThread: readOnReader(hasProviderThread),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),

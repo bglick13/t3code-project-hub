@@ -146,6 +146,7 @@ import { useNewProject } from "../hooks/useNewProject";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import {
+  useConnectedEnvironmentIds,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -314,6 +315,7 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
 import { IssueGlyph } from "~/components/issue/issuePresentation";
+import { useProjectHubRouteRef } from "../hooks/useProjectHubRouteKey";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -551,9 +553,13 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
-  const projectHubEnvironmentIds = environments
-    .filter((environment) => environment.serverConfig?.environment.capabilities.projectHub === true)
-    .map((environment) => environment.environmentId)
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const connectedEnvironmentIdSet = new Set(connectedEnvironmentIds);
+  const projectHubEnvironmentIds = connectedEnvironmentIds
+    .filter(
+      (environmentId) =>
+        serverConfigs.get(environmentId)?.environment.capabilities.projectHub === true,
+    )
     .toSorted();
   const projectHubSummaries = useAtomValue(
     projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
@@ -696,12 +702,15 @@ function OpenCommandPaletteDialog(props: {
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
   const { environmentLabelById, projectEnvironmentLocationById } = useEnvironmentLookups();
   const projectGroups = useSortedProjectGroups(environmentLabelById);
-  const contextualProjectRef = resolveThreadActionProjectRef({
-    activeDraftThread,
-    activeThread: activeThread ?? undefined,
-    defaultProjectRef,
-    handleNewThread,
-  });
+  const projectHubRouteRef = useProjectHubRouteRef();
+  const contextualProjectRef =
+    projectHubRouteRef ??
+    resolveThreadActionProjectRef({
+      activeDraftThread,
+      activeThread: activeThread ?? undefined,
+      defaultProjectRef,
+      handleNewThread,
+    });
   const projectPickerEntries = buildSidebarProjectPickerEntries({
     groups: pickableProjectGroups(projectGroups),
     preferredProjectRef: contextualProjectRef,
@@ -1966,6 +1975,7 @@ function OpenCommandPaletteDialog(props: {
   }
   const contextualProjectGroup = currentProjectGroup ?? projectGroups[0] ?? null;
   const hasProjectHubCapability = (environmentId: EnvironmentId) =>
+    connectedEnvironmentIdSet.has(environmentId) &&
     serverConfigs.get(environmentId)?.environment.capabilities.projectHub === true;
   const hasEnabledProjectHub = (projectRef: ScopedProjectRef) =>
     projectHubSummaries.get(projectHubSummaryKey(projectRef.environmentId, projectRef.projectId))

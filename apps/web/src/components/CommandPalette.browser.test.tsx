@@ -19,6 +19,8 @@ const entities = vi.hoisted(() => ({
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
   projectHubCapability: false,
+  projectHubEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
+  connectedEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
   enabledHubKeys: new Set<string>(),
 }));
 vi.mock("../state/server", async (original) => {
@@ -68,25 +70,34 @@ vi.mock("../state/environments", async (original) => {
   const actual = await original<typeof import("../state/environments")>();
   return {
     ...actual,
-    useEnvironments: (() =>
-      entities.projectHubCapability
-        ? {
-            environments: [
-              {
-                environmentId: EnvironmentId.make("local"),
-                label: "Local",
-                entry: { target: { _tag: "PrimaryConnectionTarget" } },
-                connection: { phase: "connected" },
-                serverConfig: {
-                  environment: {
-                    platform: { machine: "server" },
-                    capabilities: { projectHub: true },
-                  },
-                },
-              },
-            ],
-          }
-        : actual.useEnvironments()) as never,
+    useConnectedEnvironmentIds: (() =>
+      entities.connectedEnvironmentIds ??
+      (entities.projectHubCapability
+        ? (entities.projectHubEnvironmentIds ?? [EnvironmentId.make("local")])
+        : actual.useConnectedEnvironmentIds())) as never,
+    useEnvironments: (() => {
+      if (!entities.projectHubCapability) return actual.useEnvironments();
+      const envIds = entities.projectHubEnvironmentIds ?? [EnvironmentId.make("local")];
+      const connected = new Set(entities.connectedEnvironmentIds ?? envIds);
+      return {
+        environments: envIds.map((environmentId, index) => ({
+          environmentId,
+          label: index === 0 ? "Local" : String(environmentId),
+          entry: {
+            target: {
+              _tag: index === 0 ? "PrimaryConnectionTarget" : "RemoteConnectionTarget",
+            },
+          },
+          connection: { phase: connected.has(environmentId) ? "connected" : "disconnected" },
+          serverConfig: {
+            environment: {
+              platform: { machine: "server" },
+              capabilities: { projectHub: true },
+            },
+          },
+        })),
+      };
+    }) as never,
   };
 });
 vi.mock("../state/entities", async (original) => {
@@ -96,12 +107,16 @@ vi.mock("../state/entities", async (original) => {
     useProjects: () => entities.projects,
     useVisibleThreadShells: () => entities.threads,
     useDelegatedUnderParent: () => entities.delegatedUnderParent,
-    useServerConfigs: (() =>
-      entities.projectHubCapability
-        ? new Map([
-            [EnvironmentId.make("local"), { environment: { capabilities: { projectHub: true } } }],
-          ])
-        : actual.useServerConfigs()) as never,
+    useServerConfigs: (() => {
+      if (!entities.projectHubCapability) return actual.useServerConfigs();
+      const envIds = entities.projectHubEnvironmentIds ?? [EnvironmentId.make("local")];
+      return new Map(
+        envIds.map((environmentId) => [
+          environmentId,
+          { environment: { capabilities: { projectHub: true } } },
+        ]),
+      );
+    }) as never,
   };
 });
 
@@ -115,6 +130,8 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.activeThread = state.activeThread;
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
   entities.projectHubCapability = state.projectHubCapability ?? false;
+  entities.projectHubEnvironmentIds = state.projectHubEnvironmentIds ?? null;
+  entities.connectedEnvironmentIds = state.connectedEnvironmentIds ?? null;
   entities.enabledHubKeys = state.enabledHubKeys ?? new Set();
   entities.handleNewThread.mockClear();
 }
@@ -509,5 +526,107 @@ describe("CommandPalette open intents", () => {
         expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Alpha");
       });
     }
+  });
+
+  it("excludes disconnected Hub checkouts and prefers connected checkouts in Cmd+K", async () => {
+    const localEnv = EnvironmentId.make("local");
+    const remoteEnv = EnvironmentId.make("remote");
+    const sharedRepo = {
+      canonicalKey: "github.com/example/shared-repo",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/example/shared-repo.git",
+      },
+    };
+    const disconnectedLocal: Project = {
+      ...makeProject("Shared"),
+      id: ProjectId.make("shared-local"),
+      environmentId: localEnv,
+      repositoryIdentity: sharedRepo,
+    };
+    const connectedRemote: Project = {
+      ...makeProject("Shared"),
+      id: ProjectId.make("shared-remote"),
+      environmentId: remoteEnv,
+      repositoryIdentity: sharedRepo,
+    };
+
+    // Single disconnected checkout with cached capabilities.projectHub shows no Hub action.
+    {
+      setup({
+        projects: [disconnectedLocal],
+        activeThread: makeThreadFixture({
+          environmentId: localEnv,
+          projectId: disconnectedLocal.id,
+          id: ThreadId.make("t-disconnected-only"),
+          title: "Disconnected thread",
+        }),
+        projectHubCapability: true,
+        projectHubEnvironmentIds: [localEnv],
+        connectedEnvironmentIds: [],
+        enabledHubKeys: new Set([`${localEnv}:${disconnectedLocal.id}`]),
+      });
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({ query: "Project Hub" });
+      await expect
+        .element(page.getByRole("option", { name: /Project Hub/ }))
+        .not.toBeInTheDocument();
+    }
+
+    // Disconnected primary checkout alongside a connected remote checkout targets the connected checkout.
+    {
+      setup({
+        projects: [disconnectedLocal, connectedRemote],
+        activeThread: makeThreadFixture({
+          environmentId: localEnv,
+          projectId: disconnectedLocal.id,
+          id: ThreadId.make("t-disconnected-primary"),
+          title: "Primary disconnected thread",
+        }),
+        projectHubCapability: true,
+        projectHubEnvironmentIds: [localEnv, remoteEnv],
+        connectedEnvironmentIds: [remoteEnv],
+        enabledHubKeys: new Set([`${localEnv}:${disconnectedLocal.id}`]),
+      });
+      await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({ query: "Enable Project Hub" });
+      const enableRow = page.getByRole("option", { name: /Enable Project Hub/ });
+      await expect.element(enableRow).toBeVisible();
+      await enableRow.click();
+      await vi.waitFor(() => {
+        expect(screen.router?.state.location.pathname).toBe("/project-hub/remote/shared-remote");
+      });
+    }
+  });
+
+  it("targets the current /project-hub/$environmentId/$projectId route project first in Cmd+K", async () => {
+    const alpha = makeProject("Alpha");
+    const beta = makeProject("Beta");
+
+    setup({
+      projects: [alpha, beta],
+      activeThread: makeThreadFixture({
+        environmentId: alpha.environmentId,
+        projectId: alpha.id,
+        id: ThreadId.make("t-unrelated-alpha"),
+        title: "Unrelated Alpha thread",
+      }),
+      projectHubCapability: true,
+      enabledHubKeys: new Set(["local:Beta"]),
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/project-hub/local/Beta",
+    });
+
+    openCommandPalette({ query: "Open Project Hub" });
+    const openRow = page.getByRole("option", { name: /Open Project Hub/ });
+    await expect.element(openRow).toBeVisible();
+    expect(openRow.element().textContent).toContain("Beta");
+    expect(openRow.element().textContent).not.toContain("Alpha");
+    await openRow.click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
+    });
   });
 });

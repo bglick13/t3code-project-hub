@@ -12529,4 +12529,74 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }
     }),
   );
+
+  it.effect(
+    "getThreadMcpAuthInfo reads narrow auth/routing fields in a single query without a transaction",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const projectId = ProjectId.make("project:mcp-auth-info");
+        const threadId = ThreadId.make("thread:mcp-auth-info");
+        const createdAt = DateTime.makeUnsafe("2026-12-01T10:00:00.000Z");
+
+        assert.isNull(yield* store.getThreadMcpAuthInfo(threadId));
+
+        yield* store.apply({
+          id: EventId.make("event:mcp-auth-info:create"),
+          type: "thread.created",
+          threadId,
+          occurredAt: createdAt,
+          payload: {
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId,
+            title: "Auth info thread",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt,
+            updatedAt: createdAt,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("env-remote-origin"),
+              threadId: ThreadId.make("thread:remote-parent"),
+              title: "Remote parent",
+            },
+            linkOrigin: {
+              sessionId: "peer-session-1",
+              label: "Remote devbox",
+            },
+          },
+        });
+
+        const { statements, queryTransactions, tracer } = traceSqlStatements();
+        const info = yield* store.getThreadMcpAuthInfo(threadId).pipe(Effect.withTracer(tracer));
+        assert.deepEqual(info, {
+          projectId,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          archivedAt: null,
+          deletedAt: null,
+          hasLinkOrigin: true,
+          hasDelegatedFrom: true,
+        });
+        assert.lengthOf(statements, 1);
+        assert.deepEqual(queryTransactions, [null]);
+      }),
+  );
 });
