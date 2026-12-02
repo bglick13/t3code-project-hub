@@ -13385,13 +13385,6 @@
   "8d545d54c0a9e950": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
   "3b0ad1f928df913b": "Copied upgrade command",
   "3fbeb94ebc68ad87": "Copy upgrade command",
-  "a4d118f0c6b9b42c": [
-    "Running upstream ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6731364e307b754c": [
     "Switch ",
     {
@@ -13404,5 +13397,14 @@
       "v": "v"
     },
     " to enable Project Hub on this host:"
-  ]
+  ],
+  "3ddc6a56e7871993": [
+    "This host (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") doesn't advertise Project Hub support"
+  ],
+  "bca0a1c2238c8217": "This host doesn't advertise Project Hub support"
 }

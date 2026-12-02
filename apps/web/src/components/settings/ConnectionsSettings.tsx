@@ -153,7 +153,7 @@ import {
   SavedBackendListRow,
 } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
-import { isUpstreamNonHubServer, UpstreamServerUpgradeNotice } from "./forkNotice";
+import { shouldShowHubServerSwitchNotice, UpstreamServerUpgradeNotice } from "./forkNotice";
 import {
   type ConnectDeviceRevokeRequest,
   RevokeConnectDeviceDialog,
@@ -1337,7 +1337,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             ) : null}
             {accessServerConfig &&
             accessEnvironment?.connection.phase === "connected" &&
-            isUpstreamNonHubServer(accessServerConfig) ? (
+            shouldShowHubServerSwitchNotice(accessServerConfig, {
+              isLocalDesktopBackend:
+                Boolean(desktopBridge) &&
+                (isPrimaryAccess || isDesktopLocalConnectionTarget(accessEnvironment.entry.target)),
+            }) ? (
               <div className="px-3 pb-2 sm:px-4">
                 <UpstreamServerUpgradeNotice
                   serverLabel={accessEnvironment.label}

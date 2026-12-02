@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import { Command } from "effect/cli";
 
 import {
+  isLiveNonZombiePid,
   isSafeRuntimeVersionSegment,
   keepsRunningServer,
   parseLiveRuntimeVersion,
@@ -72,6 +73,65 @@ describe("runtime-version helper", () => {
     assert.isNull(parseLiveRuntimeVersion(runtime({ serverVersion: ".." }), alive));
     assert.isNull(parseLiveRuntimeVersion(runtime({}), alive));
     assert.isNull(parseLiveRuntimeVersion("not json", alive));
+  });
+
+  it("detects zombies via /proc on Linux and via ps -o stat= fallback on non-Linux hosts", () => {
+    const enoent = () => {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    };
+    const noopSignal = () => {};
+
+    assert.isTrue(
+      isLiveNonZombiePid(42, {
+        signalZero: noopSignal,
+        readProcStat: () => "42 (t3) S 1 42 42 0 -1 4194304",
+      }),
+    );
+    assert.isFalse(
+      isLiveNonZombiePid(42, {
+        signalZero: noopSignal,
+        readProcStat: () => "42 (t3) Z 1 42 42 0 -1 4194304",
+      }),
+    );
+    assert.isFalse(
+      isLiveNonZombiePid(42, {
+        signalZero: noopSignal,
+        readProcStat: () => "42 (t3) X 1 42 42 0 -1 4194304",
+      }),
+    );
+    // Non-Linux (no /proc): ps reports zombie state.
+    assert.isFalse(
+      isLiveNonZombiePid(42, {
+        signalZero: noopSignal,
+        readProcStat: enoent,
+        readPsStat: () => "Z+\n",
+      }),
+    );
+    // Non-Linux (no /proc): ps reports live state.
+    assert.isTrue(
+      isLiveNonZombiePid(42, {
+        signalZero: noopSignal,
+        readProcStat: enoent,
+        readPsStat: () => "Ss\n",
+      }),
+    );
+    // Without /proc or ps, fall back to kill(pid, 0).
+    assert.isTrue(
+      isLiveNonZombiePid(42, {
+        signalZero: noopSignal,
+        readProcStat: enoent,
+        readPsStat: () => null,
+      }),
+    );
+    // Dead PID rejected before stat checks.
+    assert.isFalse(
+      isLiveNonZombiePid(42, {
+        signalZero: () => {
+          throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+        },
+        readProcStat: () => "42 (t3) S 1 42 42 0 -1 4194304",
+      }),
+    );
   });
 
   const runRuntimeVersionCommand = (runtimeFile: string) =>

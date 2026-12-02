@@ -1,8 +1,10 @@
 // B3 Project Hub (fork) copy. The brand overlay leaves `**/forkNotice.*` alone, so these keep
 // naming the upstream project and company even in a rebranded build.
+import type { ExecutionEnvironmentDescriptor, ServerAuthDescriptor } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+import { CLI_RELEASE_REPOSITORY, CLI_RELEASES_ON_NPM } from "./cliRelease.ts";
 import { isT3RelayUrl } from "./relayUrl.ts";
 
 /** The fork's name and notice live only here; the brand overlay (brand/brand.json) reads them. */
@@ -10,7 +12,86 @@ export const FORK_PRODUCT_NAME = "B3 Project Hub";
 export const FORK_UPSTREAM_NAME = "T3 Code";
 // No trailing period: the notices end their sentences after it.
 export const FORK_UPSTREAM_COMPANY = "T3 Tools, Inc";
+export const FORK_RELEASE_REPOSITORY = "bglick13/t3code-project-hub";
+export const HUB_SERVER_SWITCH_COMMAND =
+  "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
 const FORK_CONNECT_RELAY_COMPANY = "T3 Tools";
+const HUB_VERSION_MARKER = /(?:^hub-|-hub(?:\.|$))/iu;
+
+export type HubServerSwitchCheckConfig = {
+  readonly environment: Pick<
+    ExecutionEnvironmentDescriptor,
+    "capabilities" | "platform" | "releaseRepository" | "serverVersion"
+  >;
+  readonly auth?: Pick<ServerAuthDescriptor, "policy" | "bootstrapMethods"> | undefined;
+};
+
+export interface HubServerSwitchCheckOptions {
+  readonly isLocalDesktopBackend?: boolean | undefined;
+}
+
+function isForkServerDescriptor(
+  environment: Pick<
+    ExecutionEnvironmentDescriptor,
+    "capabilities" | "releaseRepository" | "serverVersion"
+  >,
+): boolean {
+  if (
+    environment.capabilities.projectHub === true ||
+    environment.capabilities.projectHubFederation === true
+  ) {
+    return true;
+  }
+  const reportedRepository = environment.releaseRepository?.trim().toLowerCase();
+  if (reportedRepository) {
+    if (reportedRepository === FORK_RELEASE_REPOSITORY.toLowerCase()) {
+      return true;
+    }
+    if (!CLI_RELEASES_ON_NPM && reportedRepository === CLI_RELEASE_REPOSITORY.toLowerCase()) {
+      return true;
+    }
+  }
+  return HUB_VERSION_MARKER.test(environment.serverVersion);
+}
+
+function isDesktopManagedServerConfig(
+  serverConfig: HubServerSwitchCheckConfig,
+  options?: HubServerSwitchCheckOptions,
+): boolean {
+  if (options?.isLocalDesktopBackend === true) {
+    return true;
+  }
+  const { capabilities } = serverConfig.environment;
+  if (
+    capabilities.serverSelfUpdate === "desktop-managed" ||
+    capabilities.desktopAppUpdate === true
+  ) {
+    return true;
+  }
+  const auth = serverConfig.auth;
+  return (
+    auth?.policy === "desktop-managed-local" ||
+    auth?.bootstrapMethods.includes("desktop-bootstrap") === true
+  );
+}
+
+export function shouldShowHubServerSwitchNotice(
+  serverConfig: HubServerSwitchCheckConfig | null | undefined,
+  options?: HubServerSwitchCheckOptions,
+): boolean {
+  if (serverConfig == null) return false;
+  const { environment } = serverConfig;
+  if (environment.platform.os !== "linux" && environment.platform.os !== "darwin") {
+    return false;
+  }
+  if (isForkServerDescriptor(environment)) {
+    return false;
+  }
+  if (isDesktopManagedServerConfig(serverConfig, options)) {
+    return false;
+  }
+  return true;
+}
 
 const FORK_NOTICE = msg`An unofficial fork based on the ${{ upstream: FORK_UPSTREAM_NAME }} source code. Not affiliated with ${{ company: FORK_UPSTREAM_COMPANY }}.`;
 

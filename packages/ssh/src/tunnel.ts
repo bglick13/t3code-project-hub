@@ -1094,23 +1094,31 @@ chmod 700 "$RUNNER_FILE"
 T3_ARCHIVE_MODE=@@T3_ARCHIVE_MODE@@
 PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
 ADOPTED_VERSION=""
+PAIRING_BIN="$RUNNER_FILE"
+ADOPTED_BIN_SELECTED=0
 if [ "$T3_ARCHIVE_MODE" = "1" ]; then
-  ADOPTED_VERSION="$("$RUNNER_FILE" __ssh-helper runtime-version "$DEFAULT_RUNTIME_FILE" 2>/dev/null || true)"
+  if ADOPTED_RAW="$("$RUNNER_FILE" __ssh-helper runtime-version "$DEFAULT_RUNTIME_FILE" 2>/dev/null)"; then
+    ADOPTED_VERSION="$ADOPTED_RAW"
+  fi
   case "$ADOPTED_VERSION" in
     "" | "." | ".." | */* | *..* | *[[:space:]]* | *[!0-9A-Za-z._+-]*) ADOPTED_VERSION="" ;;
   esac
   if [ -n "$ADOPTED_VERSION" ]; then
     ADOPTED_BIN="$DEFAULT_SERVER_HOME/runtime/versions/$ADOPTED_VERSION/t3"
-    if [ -f "$ADOPTED_BIN" ] && [ -x "$ADOPTED_BIN" ]; then
-      exec "$ADOPTED_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json
+    if [ -f "$ADOPTED_BIN" ] && [ -x "$ADOPTED_BIN" ] && "$ADOPTED_BIN" --version >/dev/null 2>&1; then
+      PAIRING_BIN="$ADOPTED_BIN"
+      ADOPTED_BIN_SELECTED=1
     fi
   fi
 fi
 PAIRING_STATUS=0
-"$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json || PAIRING_STATUS=$?
+"$PAIRING_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json || PAIRING_STATUS=$?
 if [ "$PAIRING_STATUS" -ne 0 ]; then
   if [ -n "$ADOPTED_VERSION" ]; then
     printf 'T3_ADOPTED_SERVER_VERSION=%s\\n' "$ADOPTED_VERSION" >&2
+    if [ "$ADOPTED_BIN_SELECTED" = "1" ]; then
+      printf 'T3_ADOPTED_BINARY_USED=1\\n' >&2
+    fi
   fi
   exit "$PAIRING_STATUS"
 fi
@@ -1344,10 +1352,12 @@ const REMOTE_HUB_UPGRADE_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
 
 function formatServerOwnsDatabasePairingError(error: SshCommandError): SshPairingError | null {
-  const combined = `${error.stderr}\n${error.stdout ?? ""}\n${error.message}`;
+  if (error.exitCode === null || error.exitCode === 0) {
+    return null;
+  }
   if (
-    !combined.includes("ServerOwnsDatabaseError") &&
-    !combined.includes("this CLI would change its database schema")
+    !error.stderr.includes("ServerOwnsDatabaseError") &&
+    !error.stderr.includes("this CLI would change its database schema")
   ) {
     return null;
   }
@@ -1355,9 +1365,13 @@ function formatServerOwnsDatabasePairingError(error: SshCommandError): SshPairin
     error.stderr,
   );
   const runningVersion = versionMatch?.[1] ?? null;
+  const usedAdoptedBinary = /^T3_ADOPTED_BINARY_USED=1$/mu.test(error.stderr);
   const serverLabel = runningVersion ? `t3 ${runningVersion}` : "an older t3 server";
+  const detail = usedAdoptedBinary
+    ? "and pairing with its installed binary failed with a database schema conflict."
+    : "and no matching t3 binary was found under ~/.t3/runtime/versions/.";
   return new SshPairingError({
-    message: `Could not pair because ${serverLabel} is already running and owns ~/.t3/userdata, and no matching t3 binary was found under ~/.t3/runtime/versions/. Upgrade that host's service and retry: ${REMOTE_HUB_UPGRADE_COMMAND}`,
+    message: `Could not pair because ${serverLabel} is already running and owns ~/.t3/userdata, ${detail} Upgrade that host's service and retry: ${REMOTE_HUB_UPGRADE_COMMAND}`,
     stdout: error.stdout ?? "",
     cause: error,
   });

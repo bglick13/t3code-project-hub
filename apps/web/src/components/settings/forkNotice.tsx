@@ -1,10 +1,10 @@
 // B3 Project Hub (fork) notices. The brand overlay leaves `**/forkNotice.*` alone.
-import type { ServerConfig } from "@t3tools/contracts";
 import {
   FORK_PRODUCT_NAME,
-  FORK_UPSTREAM_NAME,
   forkNoticeText,
+  HUB_SERVER_SWITCH_COMMAND,
   relayNoticeText,
+  shouldShowHubServerSwitchNotice,
 } from "@t3tools/shared/forkNotice";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
@@ -16,14 +16,7 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { SettingsRow } from "./settingsLayout";
 
-export const HUB_SERVER_SWITCH_COMMAND =
-  "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
-
-export function isUpstreamNonHubServer(
-  serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
-): boolean {
-  return serverConfig != null && serverConfig.environment.capabilities.projectHub !== true;
-}
+export { HUB_SERVER_SWITCH_COMMAND, shouldShowHubServerSwitchNotice };
 
 export function ForkNoticeRow() {
   const messages = useMessages();
@@ -78,12 +71,10 @@ export function UpstreamServerUpgradeNotice({
         <AlertTitle>
           {serverVersion ? (
             <T>
-              Running upstream <Var>{FORK_UPSTREAM_NAME}</Var> (<Var>{serverVersion}</Var>)
+              This host (<Var>{serverVersion}</Var>) doesn't advertise Project Hub support
             </T>
           ) : (
-            <T>
-              Running upstream <Var>{FORK_UPSTREAM_NAME}</Var>
-            </T>
+            <T>This host doesn't advertise Project Hub support</T>
           )}
         </AlertTitle>
         <AlertDescription>

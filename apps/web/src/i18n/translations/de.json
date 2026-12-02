@@ -23837,26 +23837,6 @@
     " zu wechseln."
   ],
   "77b374ec2c103dae": "Upgrade-Befehl konnte nicht kopiert werden",
-  "68256367b3d81681": [
-    "Es läuft Upstream-",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")"
-  ],
-  "a4d118f0c6b9b42c": [
-    "Es läuft Upstream-",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "6731364e307b754c": [
     "Wechsle ",
     {
@@ -23869,5 +23849,14 @@
       "v": "v"
     },
     ", um Project Hub auf diesem Host zu aktivieren:"
-  ]
+  ],
+  "3ddc6a56e7871993": [
+    "Dieser Host (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") meldet keine Project Hub-Unterstützung"
+  ],
+  "bca0a1c2238c8217": "Dieser Host meldet keine Project Hub-Unterstützung"
 }

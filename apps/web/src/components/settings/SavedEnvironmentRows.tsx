@@ -64,6 +64,7 @@ import { useManagedTunnelUsage } from "~/cloud/managedRelayState";
 import { useT3ConnectAccountPage } from "../clerk/T3ConnectAccountPages";
 import { TunnelLimitAlert, TunnelUsageMeter, TunnelUsageMeterSkeleton } from "../cloud/TunnelUsage";
 import { environmentCatalog } from "~/connection/catalog";
+import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { readEnvironmentScope } from "~/state/session";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
@@ -81,7 +82,7 @@ import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectLis
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import {
   ConnectRelayNotice,
-  isUpstreamNonHubServer,
+  shouldShowHubServerSwitchNotice,
   UpstreamServerUpgradeNotice,
 } from "./forkNotice";
 
@@ -373,7 +374,11 @@ export function SavedBackendListRow({
       }
       detail={
         <>
-          {enabled && isConnected && isUpstreamNonHubServer(environment.serverConfig) ? (
+          {enabled &&
+          isConnected &&
+          shouldShowHubServerSwitchNotice(environment.serverConfig, {
+            isLocalDesktopBackend: isDesktopLocalConnectionTarget(environment.entry.target),
+          }) ? (
             <UpstreamServerUpgradeNotice
               serverLabel={environment.label}
               serverVersion={serverVersion}

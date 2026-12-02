@@ -23766,27 +23766,6 @@
   "6f0974b201bb57cf": "Comando de actualización copiado",
   "85c6407f4cea7081": ["Ejecútalo en ", ["serverLabel"], " para cambiar a ", ["product"], "."],
   "77b374ec2c103dae": "No se pudo copiar el comando de actualización",
-  "68256367b3d81681": [
-    "Ejecutando ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " original (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")"
-  ],
-  "a4d118f0c6b9b42c": [
-    "Ejecutando ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " original"
-  ],
   "6731364e307b754c": [
     "Cambia ",
     {
@@ -23799,5 +23778,14 @@
       "v": "v"
     },
     " para habilitar Project Hub en este host:"
-  ]
+  ],
+  "3ddc6a56e7871993": [
+    "Este host (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") no anuncia compatibilidad con Project Hub"
+  ],
+  "bca0a1c2238c8217": "Este host no anuncia compatibilidad con Project Hub"
 }

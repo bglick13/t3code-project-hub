@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // @effect-diagnostics globalTimers:off
 // @effect-diagnostics globalDateInEffect:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
@@ -144,20 +145,46 @@ export const isSafeRuntimeVersionSegment = (version: unknown): version is string
   SAFE_RUNTIME_VERSION_SEGMENT.test(version) &&
   !version.includes("..");
 
-const isLiveNonZombiePid = (pid: number): boolean => {
+export const isLiveNonZombiePid = (
+  pid: number,
+  deps?: {
+    readonly signalZero?: (pid: number) => void;
+    readonly readProcStat?: (pid: number) => string;
+    readonly readPsStat?: (pid: number) => string | null;
+  },
+): boolean => {
   if (!Number.isInteger(pid) || pid <= 0) return false;
+  const signalZero = deps?.signalZero ?? ((targetPid: number) => process.kill(targetPid, 0));
   try {
-    process.kill(pid, 0);
+    signalZero(pid);
   } catch {
     return false;
   }
+  const readProcStat =
+    deps?.readProcStat ??
+    ((targetPid: number) => NodeFS.readFileSync(`/proc/${targetPid}/stat`, "utf8"));
   try {
-    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const stat = readProcStat(pid);
     const commEnd = stat.lastIndexOf(")");
     const state = commEnd >= 0 ? stat.slice(commEnd + 2, commEnd + 3) : "";
-    if (state === "Z" || state === "X") return false;
+    return state !== "Z" && state !== "X";
   } catch {
-    // Non-Linux hosts have no /proc; fall back to process.kill(pid, 0).
+    // Non-Linux hosts have no /proc; fall back to `ps -o stat= -p <pid>` like tunnel.ts.
+  }
+  const readPsStat =
+    deps?.readPsStat ??
+    ((targetPid: number) => {
+      const result = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(targetPid)], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      return result.status === 0 && typeof result.stdout === "string" ? result.stdout : null;
+    });
+  try {
+    const psStat = readPsStat(pid);
+    if (psStat !== null && psStat.includes("Z")) return false;
+  } catch {
+    // Without ps to tell, trust process.kill(pid, 0).
   }
   return true;
 };

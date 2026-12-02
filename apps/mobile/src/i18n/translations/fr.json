@@ -13647,14 +13647,6 @@
   "8d545d54c0a9e950": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
   "3b0ad1f928df913b": "Commande de mise à niveau copiée",
   "3fbeb94ebc68ad87": "Copier la commande de mise à niveau",
-  "a4d118f0c6b9b42c": [
-    "Exécution de ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " en amont"
-  ],
   "6731364e307b754c": [
     "Faites passer ",
     {
@@ -13667,5 +13659,14 @@
       "v": "v"
     },
     " pour activer Project Hub sur cet hôte :"
-  ]
+  ],
+  "3ddc6a56e7871993": [
+    "Cet hôte (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") n'annonce pas la prise en charge de Project Hub"
+  ],
+  "bca0a1c2238c8217": "Cet hôte n'annonce pas la prise en charge de Project Hub"
 }

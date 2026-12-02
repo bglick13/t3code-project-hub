@@ -23870,27 +23870,6 @@
   "6f0974b201bb57cf": "Commande de mise à niveau copiée",
   "85c6407f4cea7081": ["Exécutez-la sur ", ["serverLabel"], " pour passer à ", ["product"], "."],
   "77b374ec2c103dae": "Impossible de copier la commande de mise à niveau",
-  "68256367b3d81681": [
-    "Exécution de ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " en amont (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ")"
-  ],
-  "a4d118f0c6b9b42c": [
-    "Exécution de ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " en amont"
-  ],
   "6731364e307b754c": [
     "Faites passer ",
     {
@@ -23903,5 +23882,14 @@
       "v": "v"
     },
     " pour activer Project Hub sur cet hôte :"
-  ]
+  ],
+  "3ddc6a56e7871993": [
+    "Cet hôte (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") n'annonce pas la prise en charge de Project Hub"
+  ],
+  "bca0a1c2238c8217": "Cet hôte n'annonce pas la prise en charge de Project Hub"
 }

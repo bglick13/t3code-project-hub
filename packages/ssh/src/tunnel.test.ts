@@ -2223,8 +2223,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote pairing
   const runPairingFixture = (input: {
     readonly runtimeJson?: string;
     readonly installAdoptedBinary?: boolean;
+    readonly adoptedBinaryScript?: string;
     readonly newerBinaryBody?: string;
     readonly helperOutputOverride?: string;
+    readonly helperExitCodeOverride?: number;
   }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -2253,7 +2255,7 @@ await Effect.runPromise(Command.runWith(sshHelperCommand, { version: ${JSON.stri
       );
       const helperCommand =
         input.helperOutputOverride !== undefined
-          ? `printf '%s\\n' ${JSON.stringify(input.helperOutputOverride)}`
+          ? `printf '%s\\n' ${JSON.stringify(input.helperOutputOverride)}\n  exit ${input.helperExitCodeOverride ?? 0}`
           : `exec ${JSON.stringify(process.execPath)} "$HOME/helper.ts" "$2" "$3"`;
       const newerPairingBody =
         input.newerBinaryBody ??
@@ -2275,8 +2277,13 @@ ${newerPairingBody}
         yield* fs.makeDirectory(adoptedDir, { recursive: true });
         yield* fs.writeFileString(
           path.join(adoptedDir, "t3"),
-          `#!/bin/sh
+          input.adoptedBinaryScript ??
+            `#!/bin/sh
 set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 't3 v${ADOPTED_VERSION}\\n'
+  exit 0
+fi
 printf 'adopted:%s\\n' "$*" >> "$HOME/invocations"
 printf '{"credential":"ADOPTED-CRED"}\\n'
 `,
@@ -2390,7 +2397,169 @@ printf '{"credential":"ADOPTED-CRED"}\\n'
         });
         assert.equal(rogueHelper.exitCode, 0, rogueHelper.stderr);
         assert.deepEqual(JSON.parse(rogueHelper.stdout.trim()), { credential: "NEWER-CRED" });
+
+        // A failing helper that prints a valid version and exits 1 must be ignored.
+        const failingHelper = yield* runPairingFixture({
+          helperOutputOverride: ADOPTED_VERSION,
+          helperExitCodeOverride: 1,
+        });
+        assert.equal(failingHelper.exitCode, 0, failingHelper.stderr);
+        assert.deepEqual(JSON.parse(failingHelper.stdout.trim()), { credential: "NEWER-CRED" });
+        assert.deepEqual(failingHelper.invocations, [
+          `newer:auth pairing create --base-dir ${failingHelper.home}/.t3 --json`,
+        ]);
+
+        // An executable candidate with a broken interpreter fails the --version probe and falls back cleanly.
+        const brokenInterpreter = yield* runPairingFixture({
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+          adoptedBinaryScript: "#!/nonexistent/t3-interpreter\necho unreachable\n",
+        });
+        assert.equal(brokenInterpreter.exitCode, 0, brokenInterpreter.stderr);
+        assert.deepEqual(JSON.parse(brokenInterpreter.stdout.trim()), { credential: "NEWER-CRED" });
+        assert.deepEqual(brokenInterpreter.invocations, [
+          `newer:auth pairing create --base-dir ${brokenInterpreter.home}/.t3 --json`,
+        ]);
       }),
+  );
+
+  it.effect(
+    "preserves exit code and adopted version when the adopted binary itself fails pairing",
+    () =>
+      Effect.gen(function* () {
+        const adoptedFailure = yield* runPairingFixture({
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+          adoptedBinaryScript: `#!/bin/sh
+set -eu
+if [ "\${1:-}" = "--version" ]; then
+  printf 't3 v${ADOPTED_VERSION}\\n'
+  exit 0
+fi
+printf 'ServerOwnsDatabaseError: Another T3 Code process owns /home/user/.t3/userdata, and this CLI would change its database schema.\\n' >&2
+exit 7
+`,
+        });
+        assert.equal(adoptedFailure.exitCode, 7);
+        assert.include(adoptedFailure.stderr, `T3_ADOPTED_SERVER_VERSION=${ADOPTED_VERSION}`);
+        assert.include(adoptedFailure.stderr, "T3_ADOPTED_BINARY_USED=1");
+
+        const target = {
+          alias: "devbox",
+          hostname: "devbox.example.com",
+          username: "katherine",
+          port: null,
+        } as const;
+        const spawner = ChildProcessSpawner.make(() =>
+          Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(adoptedFailure.exitCode)),
+            stderr: Stream.make(new TextEncoder().encode(adoptedFailure.stderr)),
+          }),
+        );
+        const exit = yield* Effect.result(
+          SshTunnel.issueRemotePairingToken(target, undefined, {
+            archiveVersion: NEWER_VERSION,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              ),
+            ),
+          ),
+        );
+        assert.isTrue(Result.isFailure(exit));
+        if (Result.isFailure(exit)) {
+          assert.equal(exit.failure._tag, "SshPairingError");
+          assert.include(exit.failure.message, `t3 ${ADOPTED_VERSION}`);
+          assert.notInclude(exit.failure.message, "no matching t3 binary was found");
+          assert.include(exit.failure.message, UPGRADE_COMMAND);
+        }
+      }),
+  );
+
+  it.effect("does not misclassify timeouts or stdout-only text as ServerOwnsDatabaseError", () =>
+    Effect.gen(function* () {
+      const target = {
+        alias: "devbox",
+        hostname: "devbox.example.com",
+        username: "katherine",
+        port: null,
+      } as const;
+      // A timeout (exitCode === null) with ServerOwnsDatabaseError on stderr stays SshCommandError.
+      const hangingSpawner = ChildProcessSpawner.make(() =>
+        Effect.succeed({
+          ...makeRunningProcess(() => undefined),
+          stderr: Stream.make(
+            new TextEncoder().encode(
+              "ServerOwnsDatabaseError: Another T3 Code process owns /home/user/.t3/userdata, and this CLI would change its database schema.\n",
+            ),
+          ),
+        }),
+      );
+      const timeoutFiber = yield* Effect.forkChild(
+        Effect.result(
+          SshTunnel.issueRemotePairingToken(target, undefined, {
+            nodeScriptPath: "/fake/server.ts",
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, hangingSpawner),
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* TestClock.adjust(Duration.seconds(60));
+      const timeoutExit = yield* Fiber.join(timeoutFiber);
+      assert.isTrue(Result.isFailure(timeoutExit));
+      if (Result.isFailure(timeoutExit)) {
+        assert.equal(timeoutExit.failure._tag, "SshCommandError");
+        if (timeoutExit.failure._tag === "SshCommandError") {
+          assert.isNull(timeoutExit.failure.exitCode);
+        }
+      }
+
+      // Non-zero exit with ServerOwnsDatabaseError only on stdout (not stderr) stays SshCommandError.
+      const stdoutOnlySpawner = ChildProcessSpawner.make(() =>
+        Effect.succeed({
+          ...makeSuccessfulProcess(
+            "ServerOwnsDatabaseError: Another T3 Code process owns /home/user/.t3/userdata\n",
+          ),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+          stderr: Stream.make(new TextEncoder().encode("unrelated stderr failure\n")),
+        }),
+      );
+      const stdoutOnlyExit = yield* Effect.result(
+        SshTunnel.issueRemotePairingToken(target, undefined, {
+          archiveVersion: NEWER_VERSION,
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, stdoutOnlySpawner),
+            ),
+          ),
+        ),
+      );
+      assert.isTrue(Result.isFailure(stdoutOnlyExit));
+      if (Result.isFailure(stdoutOnlyExit)) {
+        assert.equal(stdoutOnlyExit.failure._tag, "SshCommandError");
+      }
+    }),
   );
 
   it.effect(

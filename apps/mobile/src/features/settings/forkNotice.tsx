@@ -1,10 +1,10 @@
 // B3 Project Hub (fork) notices. The brand overlay leaves `**/forkNotice.*` alone.
-import type { ServerConfig } from "@t3tools/contracts";
 import {
   FORK_PRODUCT_NAME,
-  FORK_UPSTREAM_NAME,
   forkNoticeText,
+  HUB_SERVER_SWITCH_COMMAND,
   relayNoticeText,
+  shouldShowHubServerSwitchNotice,
 } from "@t3tools/shared/forkNotice";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
@@ -15,14 +15,7 @@ import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActi
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 
-export const HUB_SERVER_SWITCH_COMMAND =
-  "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
-
-export function isUpstreamNonHubServer(
-  serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
-): boolean {
-  return serverConfig != null && serverConfig.environment.capabilities.projectHub !== true;
-}
+export { HUB_SERVER_SWITCH_COMMAND, shouldShowHubServerSwitchNotice };
 
 export function ForkNoticeFooter() {
   const messages = useMessages();
@@ -40,7 +33,13 @@ export function ConnectRelayNotice(props: { readonly className?: string }) {
   return <Text className={props.className}>{text}</Text>;
 }
 
-export function UpstreamServerUpgradeRows({ serverLabel }: { readonly serverLabel: string }) {
+export function UpstreamServerUpgradeRows({
+  serverLabel,
+  serverVersion,
+}: {
+  readonly serverLabel: string;
+  readonly serverVersion?: string | null | undefined;
+}) {
   const gt = useGT();
   const [copied, setCopied] = useState(false);
 
@@ -48,9 +47,13 @@ export function UpstreamServerUpgradeRows({ serverLabel }: { readonly serverLabe
     <>
       <View className="gap-1 px-4 pb-3">
         <Text className="text-sm font-t3-medium text-foreground">
-          <T>
-            Running upstream <Var>{FORK_UPSTREAM_NAME}</Var>
-          </T>
+          {serverVersion ? (
+            <T>
+              This host (<Var>{serverVersion}</Var>) doesn't advertise Project Hub support
+            </T>
+          ) : (
+            <T>This host doesn't advertise Project Hub support</T>
+          )}
         </Text>
         <Text className="text-sm text-foreground-muted">
           <T>

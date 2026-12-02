@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { relayNoticeText } from "./forkNotice.ts";
+import {
+  FORK_RELEASE_REPOSITORY,
+  relayNoticeText,
+  shouldShowHubServerSwitchNotice,
+} from "./forkNotice.ts";
 
 const T3_NOTICE =
   "Uses the T3 Connect relay run by T3 Tools, Inc. B3 Project Hub is not affiliated with T3 Tools.";
@@ -29,5 +33,136 @@ describe("relayNoticeText", () => {
 
   it.each([null, undefined, "", "not a url"])("says nothing without a relay (%s)", (relayUrl) => {
     expect(relayNoticeText(relayUrl)).toBeNull();
+  });
+});
+
+describe("shouldShowHubServerSwitchNotice", () => {
+  const standaloneLinuxDevbox = {
+    environment: {
+      platform: { os: "linux" as const, arch: "x64" as const },
+      serverVersion: "0.1.10",
+      capabilities: { repositoryIdentity: true },
+    },
+    auth: {
+      policy: "remote-reachable" as const,
+      bootstrapMethods: ["one-time-token" as const],
+    },
+  };
+
+  it("shows the switch command for standalone Linux and macOS hosts without Project Hub", () => {
+    expect(shouldShowHubServerSwitchNotice(standaloneLinuxDevbox)).toBe(true);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          platform: { os: "darwin", arch: "arm64" },
+          releaseRepository: "pingdotgg/t3code",
+          capabilities: {
+            repositoryIdentity: true,
+            serverSelfUpdate: "boot-service",
+            projectHub: false,
+          },
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("hides the switch command for Hub builds and legacy Hub builds identified by provenance or version", () => {
+    expect(shouldShowHubServerSwitchNotice(null)).toBe(false);
+    expect(shouldShowHubServerSwitchNotice(undefined)).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          capabilities: { repositoryIdentity: true, projectHub: true },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          capabilities: { repositoryIdentity: true, projectHubFederation: true },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          releaseRepository: FORK_RELEASE_REPOSITORY,
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          releaseRepository: FORK_RELEASE_REPOSITORY.toUpperCase(),
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          serverVersion: "0.1.10-hub.1",
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("excludes desktop-managed, local Electron desktop, and non-POSIX hosts", () => {
+    expect(
+      shouldShowHubServerSwitchNotice(standaloneLinuxDevbox, { isLocalDesktopBackend: true }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          capabilities: { repositoryIdentity: true, serverSelfUpdate: "desktop-managed" },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          capabilities: { repositoryIdentity: true, desktopAppUpdate: true },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        auth: { policy: "desktop-managed-local", bootstrapMethods: ["desktop-bootstrap"] },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        auth: {
+          policy: "remote-reachable",
+          bootstrapMethods: ["desktop-bootstrap", "one-time-token"],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
+          platform: { os: "windows", arch: "x64" },
+        },
+      }),
+    ).toBe(false);
   });
 });
