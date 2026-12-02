@@ -2817,17 +2817,32 @@ it.effect(
       );
       expect(operatorErr._tag).toBe("ProjectHubValidationError");
 
-      // Authenticated maintainer re-confirming the same answer repairs the missing actor row.
+      // Stale expectedRevision MUST fail with conflict before stamping an actor on the legacy answer.
       const ownerActor = {
         sessionId: "sess-owner-1",
         subject: "desktop-bootstrap",
         method: "desktop-bootstrap",
         role: "owner" as const,
       };
+      const staleErr = yield* Effect.flip(
+        outbox.answer({
+          projectId,
+          messageId: reviewCard.id,
+          optionId: "approve_maintainer_review",
+          expectedRevision: 0,
+          actor: ownerActor,
+        }),
+      );
+      expect(staleErr._tag).toBe("ProjectHubConflictError");
+      const [stillActorless] = yield* outbox.list(projectId, 10);
+      expect(stillActorless?.answer?.answeredBy).toBeUndefined();
+
+      // Authenticated maintainer re-confirming the same answer with current revision repairs the missing actor row.
       const repaired = yield* outbox.answer({
         projectId,
         messageId: reviewCard.id,
         optionId: "approve_maintainer_review",
+        expectedRevision: 1,
         actor: ownerActor,
       });
       expect(repaired.answerRevision).toBe(1);

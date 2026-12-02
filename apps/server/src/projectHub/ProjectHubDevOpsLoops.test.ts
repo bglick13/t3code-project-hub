@@ -4943,6 +4943,65 @@ it.effect(
           assert.equal(polledProtected.result.outcome, "verification_failed_manual_review");
           assert.include(polledProtected.result.reason ?? "", ".github/workflows/ci.yml");
         }
+
+        // 3. R3 P2-5: legacy pre-gate passing result whose candidate branch was deleted (no SHA)
+        // cannot be verified and must fail closed to verification_failed_manual_review, while a
+        // post-gate result marked requiresMaintainerReview: false retains approval_requested_urgent.
+        const unverifiableLegacyExecId = "exec-legacy-deleted-branch-3";
+        const unverifiableLegacyResult = {
+          outcome: "approval_requested_urgent",
+          dedupeKey: "manual:legacy-deleted:3",
+          loopKey: "legacy-loop-deleted",
+          classification: "code_fixable",
+          diagnoseTaskId: "task-diag-legacy-3",
+          fixTaskId: "task-fix-legacy-3",
+          diagnosticArtifactId: null,
+          candidateBranch: "t3/deleted-legacy-branch",
+          candidatePrUrl: null,
+          outboxMessageId: "outbox-legacy-3",
+          outboxLevel: "urgent",
+          episodicRelPath: "episodic/devops-loops.md",
+          reason: null,
+        };
+        const postGateCleanedExecId = "exec-post-gate-cleaned-branch-4";
+        const postGateCleanedResult = {
+          ...unverifiableLegacyResult,
+          dedupeKey: "manual:post-gate-cleaned:4",
+          loopKey: "post-gate-cleaned-4",
+          requiresMaintainerReview: false,
+        };
+        for (const [execId, payload] of [
+          [unverifiableLegacyExecId, unverifiableLegacyResult],
+          [postGateCleanedExecId, postGateCleanedResult],
+        ] as const) {
+          yield* db.sql`
+            INSERT INTO project_hub_devops_executions (
+              project_id, loop_key, dedupe_key, execution_id, status, result_json, created_at, updated_at, completed_at
+            ) VALUES (
+              ${projectId},
+              ${payload.loopKey},
+              ${payload.dedupeKey},
+              ${execId},
+              'completed',
+              ${JSON.stringify(payload)},
+              '2026-12-01T00:00:00.000Z',
+              '2026-12-01T00:05:00.000Z',
+              '2026-12-01T00:05:00.000Z'
+            )
+          `;
+        }
+
+        const polledUnverifiable = yield* devOps.getRemediationStatus(unverifiableLegacyExecId);
+        assert.equal(polledUnverifiable.status, "completed");
+        if (polledUnverifiable.status === "completed") {
+          assert.equal(polledUnverifiable.result.outcome, "verification_failed_manual_review");
+        }
+
+        const polledPostGate = yield* devOps.getRemediationStatus(postGateCleanedExecId);
+        assert.equal(polledPostGate.status, "completed");
+        if (polledPostGate.status === "completed") {
+          assert.equal(polledPostGate.result.outcome, "approval_requested_urgent");
+        }
       }).pipe(Effect.provide(hubLayer));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

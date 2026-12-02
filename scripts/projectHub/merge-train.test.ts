@@ -2929,4 +2929,72 @@ describe("merge-train git integration", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "Task #96 R3 P2-1: post-rebase blob verification preserves literal trailing spaces in sensitive Git paths",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, targetBranch } = yield* createTestGitFixture();
+
+          const spacedPath = "brand/release-note ";
+          yield* fs.makeDirectory(path.join(repoDir, "brand"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(repoDir, spacedPath),
+            "line1=base\nline2=mid1\nline3=mid2\nline4=mid3\nline5=base\n",
+          );
+          yield* runGitOk(repoDir, ["add", "--", spacedPath]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: add trailing-space brand file"]);
+
+          // Candidate edits line 1; target edits line 5 so git rebases cleanly without conflict.
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/r3-p2-1-trailing-space"]);
+          yield* fs.writeFileString(
+            path.join(repoDir, spacedPath),
+            "line1=candidate\nline2=mid1\nline3=mid2\nline4=mid3\nline5=base\n",
+          );
+          yield* runGitOk(repoDir, ["add", "--", spacedPath]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: candidate edits line 1"]);
+          const candidateSha = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+          yield* fs.writeFileString(
+            path.join(repoDir, spacedPath),
+            "line1=base\nline2=mid1\nline3=mid2\nline4=mid3\nline5=target\n",
+          );
+          yield* runGitOk(repoDir, ["add", "--", spacedPath]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: target edits line 5"]);
+
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const result = yield* runMergeTrain(
+            {
+              branch: "t3/r3-p2-1-trailing-space",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+              maintainerApproval: {
+                decision: "approved",
+                approvedHeadSha: candidateSha,
+                approvedPaths: [spacedPath],
+              },
+            },
+            { runVpCheck: stubPassingVp(recordedVp) },
+          );
+          expect(result.ok).toBe(false);
+          expect(result.errors.join("\n")).toContain("no longer match maintainer-approved commit");
+          expect(result.touchedSensitiveForkReleasePaths).toEqual([spacedPath]);
+          expect(recordedVp).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

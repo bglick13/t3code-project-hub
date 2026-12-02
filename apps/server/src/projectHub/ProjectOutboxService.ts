@@ -1414,6 +1414,7 @@ const make = Effect.gen(function* () {
           });
         }
         const previous = decodeStoredAnswerChoice(options, row.answer_option_id);
+        const previousRevision = row.answer_revision ?? 0;
         if (
           previous !== undefined &&
           previous.isCustom === chosen.isCustom &&
@@ -1421,7 +1422,7 @@ const make = Effect.gen(function* () {
           previous.label === chosen.label
         ) {
           if (input.actor !== undefined) {
-            const currentRevision = row.answer_revision ?? 0;
+            const currentRevision = previousRevision;
             const existingActorRows = yield* db.sql<{
               readonly answer_revision: number;
               readonly role: string;
@@ -1442,6 +1443,18 @@ const make = Effect.gen(function* () {
               existingActor.answer_revision === currentRevision &&
               Option.isSome(decodeAnswerActorRole(existingActor.role));
             if (!hasValidActor) {
+              // Actor repair mutates persisted authorization state, so enforce expectedRevision
+              // before stamping the actor row on a legacy actorless answer.
+              if (
+                input.expectedRevision !== undefined &&
+                input.expectedRevision !== currentRevision
+              ) {
+                return yield* new ProjectHubConflictError({
+                  entity: "OutboxMessage",
+                  id: row.id,
+                  reason: "this question was already answered",
+                });
+              }
               const now = yield* nowIso;
               yield* db.sql`
                 INSERT OR REPLACE INTO project_hub_outbox_answer_actors (
@@ -1474,7 +1487,6 @@ const make = Effect.gen(function* () {
           }
           return { row, answered: false as const, actorRecorded: false as const };
         }
-        const previousRevision = row.answer_revision ?? 0;
         if (input.expectedRevision !== undefined && input.expectedRevision !== previousRevision) {
           return yield* new ProjectHubConflictError({
             entity: "OutboxMessage",

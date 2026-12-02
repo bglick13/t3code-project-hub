@@ -1570,25 +1570,42 @@ const markExecutionTerminal = Effect.fn("ProjectHubDevOpsLoops.markExecutionTerm
   loopKey: string,
   status: "completed" | "failed",
   result?: DevOpsRemediationResult | undefined,
+  expectedExecutionId?: string | null | undefined,
 ) {
   const completedAt = yield* nowIso;
   const resultJson = result === undefined ? null : encodeJson(result);
-  yield* withHubSql(
-    db.sql`
-      UPDATE project_hub_devops_executions
-      SET
-        status = ${status},
-        result_json = COALESCE(${resultJson}, result_json),
-        updated_at = ${completedAt},
-        completed_at = ${completedAt}
-      WHERE project_id = ${projectId} AND loop_key = ${loopKey}
-    `,
+  const updated = yield* withHubSql(
+    expectedExecutionId !== undefined && expectedExecutionId !== null
+      ? db.sql<{ readonly execution_id: string | null }>`
+          UPDATE project_hub_devops_executions
+          SET
+            status = ${status},
+            result_json = COALESCE(${resultJson}, result_json),
+            updated_at = ${completedAt},
+            completed_at = ${completedAt}
+          WHERE project_id = ${projectId}
+            AND loop_key = ${loopKey}
+            AND status = 'active'
+            AND execution_id = ${expectedExecutionId}
+          RETURNING execution_id
+        `
+      : db.sql<{ readonly execution_id: string | null }>`
+          UPDATE project_hub_devops_executions
+          SET
+            status = ${status},
+            result_json = COALESCE(${resultJson}, result_json),
+            updated_at = ${completedAt},
+            completed_at = ${completedAt}
+          WHERE project_id = ${projectId} AND loop_key = ${loopKey}
+          RETURNING execution_id
+        `,
   ).pipe(
     Effect.mapError(
       (cause) =>
         new ProjectHubStorageError({ operation: "devopsLoops.markExecutionTerminal", cause }),
     ),
   );
+  return updated.length > 0;
 });
 
 const publishOutboxActivity = Effect.fn("ProjectHubDevOpsLoops.activity.publishOutbox")(
@@ -2440,6 +2457,7 @@ const runDevOpsStage2AndVerify = Effect.fn("ProjectHubDevOpsLoops.workflow.stage
       outboxLevel: outboxMessage.level,
       episodicRelPath: episode.file.relPath,
       reason: null,
+      requiresMaintainerReview: false,
     };
 
     yield* markExecutionTerminalActivity({
@@ -3352,7 +3370,7 @@ const make = Effect.gen(function* () {
                 DevOpsStage2ContinuationWorkflow.poll(row.continuation_id),
               ).pipe(Effect.orElseSucceed(() => Option.none()));
               if (Option.isSome(polledCont) && polledCont.value._tag === "Complete") {
-                yield* markExecutionTerminal(
+                const marked = yield* markExecutionTerminal(
                   db,
                   row.project_id as ProjectId,
                   row.loop_key,
@@ -3360,8 +3378,11 @@ const make = Effect.gen(function* () {
                   polledCont.value.exit._tag === "Success"
                     ? polledCont.value.exit.value
                     : undefined,
-                ).pipe(Effect.ignore);
-                continue;
+                  row.continuation_id,
+                ).pipe(Effect.orElseSucceed(() => false));
+                if (marked) {
+                  continue;
+                }
               }
             }
             yield* startStage2Continuation(continuation.value);
@@ -3378,12 +3399,40 @@ const make = Effect.gen(function* () {
             DevOpsFailureRemediationWorkflow.poll(row.execution_id),
           ).pipe(Effect.orElseSucceed(() => Option.none()));
           if (Option.isSome(polled) && polled.value._tag === "Complete") {
-            yield* markExecutionTerminal(
+            const marked = yield* markExecutionTerminal(
               db,
               row.project_id as ProjectId,
               row.loop_key,
               polled.value.exit._tag === "Success" ? "completed" : "failed",
-            ).pipe(Effect.ignore);
+              undefined,
+              row.execution_id,
+            ).pipe(Effect.orElseSucceed(() => false));
+            if (marked) {
+              continue;
+            }
+            // Guard missed (e.g. Stage 2 continuation took over execution_id while Stage 1 was polled);
+            // re-read continuation metadata and recover Stage 2 instead of dropping the active loop.
+            const contRows = yield* withHubSql(
+              db.sql<{ readonly metadata_json: string | null }>`
+                SELECT metadata_json FROM project_hub_workflow_idempotency
+                WHERE project_id = ${row.project_id}
+                  AND operation = ${DEVOPS_STAGE2_CONTINUATION_OPERATION}
+                  AND idempotency_key = ${row.loop_key}
+                LIMIT 1
+              `,
+            ).pipe(Effect.orElseSucceed(() => []));
+            const refreshedCont =
+              contRows[0]?.metadata_json == null
+                ? Option.none()
+                : (() => {
+                    const parsedCont = parseJsonObjectCandidate(contRows[0]!.metadata_json!);
+                    return parsedCont === null
+                      ? Option.none()
+                      : decodeDevOpsStage2ContinuationPayload(parsedCont);
+                  })();
+            if (Option.isSome(refreshedCont)) {
+              yield* startStage2Continuation(refreshedCont.value);
+            }
             continue;
           }
         }
@@ -3539,7 +3588,7 @@ const make = Effect.gen(function* () {
               if (Option.isSome(polledCont) && polledCont.value._tag === "Complete") {
                 const terminalStatus =
                   polledCont.value.exit._tag === "Success" ? "completed" : "failed";
-                yield* markExecutionTerminal(
+                const marked = yield* markExecutionTerminal(
                   db,
                   input.projectId,
                   row.loop_key,
@@ -3547,11 +3596,14 @@ const make = Effect.gen(function* () {
                   polledCont.value.exit._tag === "Success"
                     ? polledCont.value.exit.value
                     : undefined,
-                ).pipe(Effect.ignore);
-                if (row.loop_key === loopKey) {
-                  existing = { stillActive: false, activeExecutionId: null, continuation: null };
+                  row.continuation_id,
+                ).pipe(Effect.orElseSucceed(() => false));
+                if (marked) {
+                  if (row.loop_key === loopKey) {
+                    existing = { stillActive: false, activeExecutionId: null, continuation: null };
+                  }
+                  continue;
                 }
-                continue;
               }
             } else if (row.execution_id !== null) {
               const polled = yield* withWorkflowEngine(
@@ -3561,16 +3613,61 @@ const make = Effect.gen(function* () {
               if (Option.isSome(polled) && polled.value._tag === "Complete") {
                 const terminalStatus =
                   polled.value.exit._tag === "Success" ? "completed" : "failed";
-                yield* markExecutionTerminal(
+                const marked = yield* markExecutionTerminal(
                   db,
                   input.projectId,
                   row.loop_key,
                   terminalStatus,
-                ).pipe(Effect.ignore);
-                if (row.loop_key === loopKey) {
-                  existing = { stillActive: false, activeExecutionId: null, continuation: null };
+                  undefined,
+                  row.execution_id,
+                ).pipe(Effect.orElseSucceed(() => false));
+                if (marked) {
+                  if (row.loop_key === loopKey) {
+                    existing = { stillActive: false, activeExecutionId: null, continuation: null };
+                  }
+                  continue;
                 }
-                continue;
+                // Guard missed: re-read the reservation row (e.g. Stage 2 continuation took over
+                // while Stage 1 was being polled) so active Stage 2 work stays counted and recoverable.
+                const refreshedRows = yield* withHubSql(
+                  db.sql<AdmissionExecutionRow>`
+                    SELECT
+                      e.*,
+                      c.entity_id AS continuation_id,
+                      c.metadata_json AS continuation_json
+                    FROM project_hub_devops_executions e
+                    LEFT JOIN project_hub_workflow_idempotency c
+                      ON c.project_id = e.project_id
+                      AND c.operation = ${DEVOPS_STAGE2_CONTINUATION_OPERATION}
+                      AND c.idempotency_key = e.loop_key
+                    WHERE e.project_id = ${input.projectId} AND e.loop_key = ${row.loop_key}
+                    LIMIT 1
+                  `,
+                ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<AdmissionExecutionRow>));
+                const refreshed = refreshedRows[0];
+                if (refreshed === undefined || refreshed.status !== "active") {
+                  if (row.loop_key === loopKey) {
+                    existing = { stillActive: false, activeExecutionId: null, continuation: null };
+                  }
+                  continue;
+                }
+                if (row.loop_key === loopKey) {
+                  const refreshedParsedCont =
+                    refreshed.continuation_json === null
+                      ? null
+                      : parseJsonObjectCandidate(refreshed.continuation_json);
+                  const refreshedDecodedCont =
+                    refreshedParsedCont === null
+                      ? Option.none()
+                      : decodeDevOpsStage2ContinuationPayload(refreshedParsedCont);
+                  existing = {
+                    stillActive: true,
+                    activeExecutionId: refreshed.continuation_id ?? refreshed.execution_id,
+                    continuation: Option.isSome(refreshedDecodedCont)
+                      ? refreshedDecodedCont.value
+                      : null,
+                  };
+                }
               }
             }
             activeLoops += 1;
@@ -3914,81 +4011,60 @@ const make = Effect.gen(function* () {
     diagnoseTaskSummary: string | null,
   ) {
     const reviewedReport = result.reviewedDiagnosticReport ?? null;
-    if (reviewedReport !== null) {
-      const reclassifiedReviewed = classifyProjectHubRepoPaths(reviewedReport.affectedFiles);
+    if (reviewedReport === null) {
+      // Fail closed for legacy Stage 1 review rows without an immutable reviewed snapshot:
+      // never dispatch from a mutable latest artifact; require a fresh pinned review instead.
+      return null;
+    }
+    const reclassifiedReviewed = classifyProjectHubRepoPaths(reviewedReport.affectedFiles);
+    if (
+      reviewedReport.classification !== "code_fixable" ||
+      reviewedReport.protectedPathsTouched.length > 0 ||
+      reclassifiedReviewed.protectedUpstreamPaths.length > 0
+    ) {
+      return null;
+    }
+    if (result.diagnosticArtifactId !== null) {
+      const pinnedVersion = result.diagnosticArtifactVersion;
+      const pinnedSha = result.diagnosticArtifactSha256;
       if (
-        reviewedReport.classification !== "code_fixable" ||
-        reviewedReport.protectedPathsTouched.length > 0 ||
-        reclassifiedReviewed.protectedUpstreamPaths.length > 0
+        pinnedVersion === undefined ||
+        pinnedVersion === null ||
+        pinnedSha === undefined ||
+        pinnedSha === null
       ) {
         return null;
       }
-      if (result.diagnosticArtifactId !== null) {
-        const pinnedVersion = result.diagnosticArtifactVersion;
-        if (pinnedVersion === undefined || pinnedVersion === null) {
-          return null;
-        }
-        const pinnedArtifact = yield* withHubSql(
-          artifacts.read(projectId, result.diagnosticArtifactId, pinnedVersion).pipe(
-            Effect.catchTags({
-              ProjectHubNotFoundError: () => Effect.succeed(null),
-              ProjectHubValidationError: () => Effect.succeed(null),
-            }),
-          ),
-        );
-        if (pinnedArtifact === null) {
-          return null;
-        }
-        if (result.diagnosticArtifactSha256 != null) {
-          const actualSha = yield* sha256(pinnedArtifact.content);
-          if (actualSha !== result.diagnosticArtifactSha256) {
-            return null;
-          }
-        }
-        const pinnedParsed = parseDiagnosticReport(pinnedArtifact.content, diagnoseTaskSummary);
-        if (
-          pinnedParsed.classification !== "code_fixable" ||
-          pinnedParsed.protectedPathsTouched.length > 0
-        ) {
-          return null;
-        }
-        return {
-          diagnosticArtifactId: pinnedArtifact.artifact.id,
-          report: reviewedReport,
-        };
-      }
-      return {
-        diagnosticArtifactId: null,
-        report: reviewedReport,
-      };
-    }
-
-    // Legacy Stage 1 review rows without a persisted reviewed snapshot: still pin by version if
-    // recorded and fail closed if the diagnosis now touches protected or unreviewed sensitive paths.
-    const expectedDiagnosticSlug = `devops-diagnose-${result.loopKey}`;
-    const pinnedVersion = result.diagnosticArtifactVersion ?? undefined;
-    const diagnosticArtifact = yield* withHubSql(
-      artifacts
-        .read(projectId, result.diagnosticArtifactId ?? expectedDiagnosticSlug, pinnedVersion)
-        .pipe(
+      const pinnedArtifact = yield* withHubSql(
+        artifacts.read(projectId, result.diagnosticArtifactId, pinnedVersion).pipe(
           Effect.catchTags({
             ProjectHubNotFoundError: () => Effect.succeed(null),
             ProjectHubValidationError: () => Effect.succeed(null),
           }),
         ),
-    );
-    const report = parseDiagnosticReport(diagnosticArtifact?.content ?? null, diagnoseTaskSummary);
-    if (report.classification !== "code_fixable" || report.protectedPathsTouched.length > 0) {
-      return null;
-    }
-    const reviewedSensitive = new Set(result.sensitiveForkReleasePaths ?? []);
-    const reportSensitive = report.sensitiveForkReleasePathsTouched ?? [];
-    if (reportSensitive.some((entry) => !reviewedSensitive.has(entry))) {
-      return null;
+      );
+      if (pinnedArtifact === null) {
+        return null;
+      }
+      const actualSha = yield* sha256(pinnedArtifact.content);
+      if (actualSha !== pinnedSha) {
+        return null;
+      }
+      const pinnedParsed = parseDiagnosticReport(pinnedArtifact.content, diagnoseTaskSummary);
+      if (
+        pinnedParsed.classification !== "code_fixable" ||
+        pinnedParsed.protectedPathsTouched.length > 0
+      ) {
+        return null;
+      }
+      return {
+        diagnosticArtifactId: pinnedArtifact.artifact.id,
+        report: reviewedReport,
+      };
     }
     return {
-      diagnosticArtifactId: diagnosticArtifact?.artifact.id ?? result.diagnosticArtifactId,
-      report,
+      diagnosticArtifactId: null,
+      report: reviewedReport,
     };
   });
 
@@ -4726,6 +4802,7 @@ const make = Effect.gen(function* () {
       }
     }
 
+    let candidateEvidenceVerified = gitCollectedCount > 0;
     if (
       gitCollectedCount === 0 &&
       result.requiresMaintainerReview === undefined &&
@@ -4751,6 +4828,7 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.orElseSucceed(() => null));
         if (verification !== null) {
+          candidateEvidenceVerified = true;
           collected.push(
             ...verification.changedFiles,
             ...verification.protectedPathsModified,
@@ -4760,7 +4838,7 @@ const make = Effect.gen(function* () {
       }
     }
 
-    return collected;
+    return { paths: collected, candidateEvidenceVerified };
   });
 
   // Never let a completed pre-gate workflow report a passing `approval_requested_urgent` result
@@ -4786,10 +4864,14 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const touchedPaths =
+    const legacyInspection =
       resolvedProjectId !== null
         ? yield* collectLegacyResultTouchedPaths(resolvedProjectId, result)
-        : [...(result.sensitiveForkReleasePaths ?? [])];
+        : {
+            paths: [...(result.sensitiveForkReleasePaths ?? [])],
+            candidateEvidenceVerified: false,
+          };
+    const touchedPaths = legacyInspection.paths;
     const classified = classifyProjectHubRepoPaths(touchedPaths);
 
     if (classified.protectedUpstreamPaths.length > 0) {
@@ -4828,6 +4910,17 @@ const make = Effect.gen(function* () {
           reason: `Maintainer review required (reclassified legacy pre-gate result): sensitive fork-owned release/deploy/signing/brand path(s) touched without recorded maintainer approval: ${classified.sensitiveForkReleasePaths.join(", ")}.`,
         } satisfies DevOpsRemediationResult;
       }
+    } else if (
+      result.requiresMaintainerReview === undefined &&
+      !legacyInspection.candidateEvidenceVerified
+    ) {
+      return {
+        ...result,
+        outcome: "verification_failed_manual_review" as const,
+        requiresMaintainerReview: false,
+        reason:
+          "Reclassified legacy pre-gate result: original candidate commit/branch is no longer inspectable to verify sensitive release or protected upstream paths; manual review required.",
+      } satisfies DevOpsRemediationResult;
     }
 
     return result;

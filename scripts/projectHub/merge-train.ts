@@ -204,10 +204,25 @@ export function findProtectedPaths(paths: ReadonlyArray<string>): ReadonlyArray<
 
 export function parseNulSeparatedPaths(stdout: string): ReadonlyArray<string> {
   if (stdout.length === 0) return [];
+  // Strip only newline record separators from git log -z; preserve literal spaces in Git paths.
   return stdout
     .split("\0")
-    .map((entry) => entry.trim())
+    .map((entry) => entry.replace(/^[\r\n]+|[\r\n]+$/gu, ""))
     .filter((entry) => entry.length > 0);
+}
+
+function normalizeGitApprovalPathPreservingWhitespace(raw: string): string {
+  const replaced = raw.replaceAll("\\", "/");
+  const segments: Array<string> = [];
+  for (const segment of replaced.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments.join("/");
 }
 
 export function buildMergeTrainCheckEnv(
@@ -2105,7 +2120,7 @@ const resolveMergeTrainMaintainerApproval = Effect.fn(
 
   const approvedPaths = new Set(
     approval.approvedPaths
-      .map((entry) => normalizeProjectHubRepoPath(entry))
+      .map((entry) => normalizeGitApprovalPathPreservingWhitespace(entry))
       .filter((entry) => entry.length > 0),
   );
   if (approvedPaths.size === 0) {
@@ -2412,6 +2427,7 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
         ok: false as const,
         touched: [] as ReadonlyArray<string>,
         touchedSensitiveForkRelease: [] as ReadonlyArray<string>,
+        touchedSensitiveForkReleaseRaw: [] as ReadonlyArray<string>,
         error: `Failed to inspect changed paths for ${revRange}: ${diffResult.stderr.trim() || `git diff exited ${diffResult.exitCode}`}`,
       };
     }
@@ -2421,6 +2437,7 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
         ok: false as const,
         touched: [] as ReadonlyArray<string>,
         touchedSensitiveForkRelease: [] as ReadonlyArray<string>,
+        touchedSensitiveForkReleaseRaw: [] as ReadonlyArray<string>,
         error: perCommitResult.error,
       };
     }
@@ -2428,6 +2445,18 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
     const classified = classifyProjectHubRepoPaths(changedPaths);
     const touched = classified.protectedUpstreamPaths;
     const touchedSensitiveForkRelease = classified.sensitiveForkReleasePaths;
+    // Preserve exact raw Git paths (including trailing whitespace) for approval matching and literal ls-tree lookup.
+    const touchedSensitiveForkReleaseRaw = Array.from(
+      new Set(
+        changedPaths.filter((entry) => {
+          const single = classifyProjectHubRepoPaths([entry]);
+          return (
+            single.protectedUpstreamPaths.length === 0 &&
+            single.sensitiveForkReleasePaths.length > 0
+          );
+        }),
+      ),
+    );
     if (touched.length > 0) {
       const forkNote =
         touchedSensitiveForkRelease.length > 0
@@ -2437,19 +2466,21 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
         ok: false as const,
         touched,
         touchedSensitiveForkRelease,
+        touchedSensitiveForkReleaseRaw,
         error: `Refusing to merge: protected upstream path(s) modified: ${touched.join(", ")}${forkNote}`,
       };
     }
-    if (touchedSensitiveForkRelease.length > 0) {
+    if (touchedSensitiveForkReleaseRaw.length > 0) {
       if (approvalContext === null) {
         return {
           ok: false as const,
           touched: [] as ReadonlyArray<string>,
           touchedSensitiveForkRelease,
-          error: `Refusing to merge without commit-and-path-bound maintainer review: sensitive fork-owned release/deploy/signing/brand path(s) modified in ${revRange}: ${touchedSensitiveForkRelease.join(", ")}. Re-run with --maintainer-approval-file <receipt.json> or --maintainer-approved --maintainer-approved-sha <sha> --maintainer-approved-path <path> after explicit maintainer review.`,
+          touchedSensitiveForkReleaseRaw,
+          error: `Refusing to merge without commit-and-path-bound maintainer review: sensitive fork-owned release/deploy/signing/brand path(s) modified in ${revRange}: ${touchedSensitiveForkReleaseRaw.join(", ")}. Re-run with --maintainer-approval-file <receipt.json> or --maintainer-approved --maintainer-approved-sha <sha> --maintainer-approved-path <path> after explicit maintainer review.`,
         };
       }
-      const unapprovedPaths = touchedSensitiveForkRelease.filter(
+      const unapprovedPaths = touchedSensitiveForkReleaseRaw.filter(
         (entry) =>
           !approvalContext.approvedPaths.has(entry) ||
           (approvalContext.allowedPathsSubset !== undefined &&
@@ -2460,6 +2491,7 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
           ok: false as const,
           touched: [] as ReadonlyArray<string>,
           touchedSensitiveForkRelease,
+          touchedSensitiveForkReleaseRaw,
           error: `Refusing to merge: sensitive fork-owned release path(s) not covered by maintainer approval for commit ${approvalContext.approvedHeadSha}: ${unapprovedPaths.join(", ")}.`,
         };
       }
@@ -2468,6 +2500,7 @@ const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtec
       ok: true as const,
       touched: [] as ReadonlyArray<string>,
       touchedSensitiveForkRelease,
+      touchedSensitiveForkReleaseRaw,
     };
   },
 );
@@ -3278,7 +3311,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         ? null
         : {
             ...candidateApprovalContext,
-            allowedPathsSubset: new Set(preflightProtected.touchedSensitiveForkRelease),
+            allowedPathsSubset: new Set(preflightProtected.touchedSensitiveForkReleaseRaw),
           };
     const postRebaseProtected = yield* auditDiffProtectedPaths(
       worktreePath,
@@ -3301,8 +3334,8 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
 
     const allTouchedSensitiveForkRelease = Array.from(
       new Set([
-        ...preflightProtected.touchedSensitiveForkRelease,
-        ...postRebaseProtected.touchedSensitiveForkRelease,
+        ...preflightProtected.touchedSensitiveForkReleaseRaw,
+        ...postRebaseProtected.touchedSensitiveForkReleaseRaw,
       ]),
     );
     if (allTouchedSensitiveForkRelease.length > 0) {
