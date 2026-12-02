@@ -694,4 +694,89 @@ describe("makeAggregateState", () => {
       { threadId: "a-5" },
     ]);
   });
+
+  it("carries optional children summaries onto aggregate rows", () => {
+    const withChildren: RelayAgentActivityState = {
+      ...state,
+      children: {
+        activeCount: 3,
+        titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
+        waitingCount: 1,
+      },
+    };
+    const aggregate = makeAggregateState({
+      activeStates: [withChildren],
+      terminalState: null,
+      nowMs: 0,
+    });
+    expect(aggregate?.activities[0]?.children).toEqual(withChildren.children);
+  });
+
+  it.effect(
+    "suppresses duplicate notification-only push alerts when an unchanged attention row updates only its children",
+    () => {
+      const waiting: RelayAgentActivityState = {
+        ...state,
+        phase: "waiting_for_input",
+        headline: "Ship it?",
+      };
+      const updatedWaiting: RelayAgentActivityState = {
+        ...waiting,
+        children: { activeCount: 1, titles: ["#72 (desktop self-update)"], waitingCount: 0 },
+      };
+      const receivedStates: Array<RelayAgentActivityState | null | undefined> = [];
+      const receivedChildren: Array<RelayAgentActivityState["children"]> = [];
+      return Effect.gen(function* () {
+        const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
+        yield* publisher.publish({
+          environmentId: waiting.environmentId,
+          environmentPublicKey: "env-public-key",
+          threadId: waiting.threadId,
+          state: updatedWaiting,
+        });
+        expect(receivedStates).toEqual([null]);
+        expect(receivedChildren).toEqual([updatedWaiting.children]);
+      }).pipe(
+        Effect.provide(
+          layerPublisher.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(
+                  AgentActivityRows.AgentActivityRows,
+                  makeAgentActivityRows({
+                    getForUserThread: () => Effect.succeed(waiting),
+                    listForUser: () => Effect.succeed([updatedWaiting]),
+                  }),
+                ),
+                Layer.succeed(EnvironmentLinks.EnvironmentLinks, makeEnvironmentLinks()),
+                Layer.succeed(
+                  LiveActivities.LiveActivities,
+                  makeLiveActivities({
+                    listTargets: () =>
+                      Effect.succeed([
+                        {
+                          ...target("device-1"),
+                          push_token: "push-token",
+                          activity_push_token: "activity-token",
+                        },
+                      ]),
+                  }),
+                ),
+                Layer.succeed(
+                  ApnsDeliveries.ApnsDeliveries,
+                  makeApnsDeliveries({
+                    sendForTarget: (input) => {
+                      receivedStates.push(input.state);
+                      receivedChildren.push(input.aggregate?.activities[0]?.children);
+                      return Effect.succeed(null);
+                    },
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
 });

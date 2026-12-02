@@ -6451,5 +6451,8 @@
   "05f0a0ab5686097d": "Ältere werden geladen…",
   "7b688b42f301c7b1": "Ältere laden",
   "7cbc78d3ead3223b": "Ordner {path} umschalten",
-  "96f7e33c47803d3d": "Keine passenden Dateipfade."
+  "96f7e33c47803d3d": "Keine passenden Dateipfade.",
+  "10866e81386a753f": "{count, plural, one {{count} Agent arbeitet} other {{count} Agenten arbeiten}}",
+  "7c95637a043e32eb": "{count, plural, one {{count} Agent wartet} other {{count} Agenten warten}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} Agent} other {{activeCount} Agenten}} · {waitingCount, plural, one {{waitingCount} wartet} other {{waitingCount} warten}}"
 }

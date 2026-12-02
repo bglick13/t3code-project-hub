@@ -6426,5 +6426,8 @@
   "05f0a0ab5686097d": "이전 항목 불러오는 중…",
   "7b688b42f301c7b1": "이전 항목 불러오기",
   "7cbc78d3ead3223b": "폴더 {path} 전환",
-  "96f7e33c47803d3d": "일치하는 파일 경로가 없습니다."
+  "96f7e33c47803d3d": "일치하는 파일 경로가 없습니다.",
+  "10866e81386a753f": "{count, plural, other {에이전트 {count}개 작업 중}}",
+  "7c95637a043e32eb": "{count, plural, other {에이전트 {count}개 대기 중}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, other {에이전트 {activeCount}개}} · {waitingCount, plural, other {{waitingCount}개 대기 중}}"
 }

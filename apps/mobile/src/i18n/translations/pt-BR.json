@@ -6442,5 +6442,8 @@
   "05f0a0ab5686097d": "Carregando mais antigos…",
   "7b688b42f301c7b1": "Carregar mais antigos",
   "7cbc78d3ead3223b": "Alternar pasta {path}",
-  "96f7e33c47803d3d": "Nenhum caminho de arquivo correspondente."
+  "96f7e33c47803d3d": "Nenhum caminho de arquivo correspondente.",
+  "10866e81386a753f": "{count, plural, one {{count} agente trabalhando} other {{count} agentes trabalhando}}",
+  "7c95637a043e32eb": "{count, plural, one {{count} agente aguardando} other {{count} agentes aguardando}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agente} other {{activeCount} agentes}} · {waitingCount, plural, one {{waitingCount} aguardando} other {{waitingCount} aguardando}}"
 }

@@ -82,10 +82,12 @@ export type ApnsDeliveryJobPayload = typeof ApnsDeliveryJobPayload.Type;
 export const SignedApnsDeliveryJob = Schema.Struct({
   algorithm: Schema.Literal(APNS_DELIVERY_JOB_SIGNING_ALGORITHM),
   payload: ApnsDeliveryJobPayload,
-  /** Covers the payload without choice fields, which an older consumer strips before verifying. */
+  /** Covers the payload without choice or children fields, which older consumers strip before verifying. */
   signature: Schema.String,
   /** Covers the whole payload; required whenever it carries choice fields. */
   choiceSignature: Schema.optional(Schema.String),
+  /** Covers the whole payload; required whenever any aggregate row carries children summaries. */
+  childrenSignature: Schema.optional(Schema.String),
 });
 export type SignedApnsDeliveryJob = typeof SignedApnsDeliveryJob.Type;
 
@@ -339,8 +341,12 @@ const hasChoice = (payload: ApnsDeliveryJobPayload) =>
   payload.notification !== null &&
   (payload.notification.actionIds !== undefined || payload.notification.actionTarget !== undefined);
 
+const hasChildren = (payload: ApnsDeliveryJobPayload) =>
+  payload.aggregate !== null &&
+  payload.aggregate.activities.some((row) => row.children !== undefined);
+
 // A job queued before a relay rollback still verifies on the older consumer, which drops the
-// choice fields while decoding and then delivers the lettered body as a plain alert.
+// choice and children fields while decoding and then delivers the baseline alert or Live Activity.
 function withoutChoice(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
   if (payload.notification === null || !hasChoice(payload)) return payload;
   const {
@@ -349,6 +355,21 @@ function withoutChoice(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload 
     ...notification
   } = payload.notification;
   return { ...payload, notification };
+}
+
+function withoutChildren(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  if (payload.aggregate === null || !hasChildren(payload)) return payload;
+  return {
+    ...payload,
+    aggregate: {
+      ...payload.aggregate,
+      activities: payload.aggregate.activities.map(({ children: _children, ...row }) => row),
+    },
+  };
+}
+
+function withoutExtensions(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  return withoutChildren(withoutChoice(payload));
 }
 
 export const signApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.sign")(function* (input: {
@@ -365,8 +386,9 @@ export const signApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.sign")(fu
   return {
     algorithm: APNS_DELIVERY_JOB_SIGNING_ALGORITHM,
     payload: input.payload,
-    signature: yield* sign(withoutChoice(input.payload)),
+    signature: yield* sign(withoutExtensions(input.payload)),
     ...(hasChoice(input.payload) ? { choiceSignature: yield* sign(input.payload) } : {}),
+    ...(hasChildren(input.payload) ? { childrenSignature: yield* sign(input.payload) } : {}),
   } satisfies SignedApnsDeliveryJob;
 });
 
@@ -392,8 +414,9 @@ export const verifySignedApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.v
           );
     };
     const verified =
-      (yield* verify(input.job.signature, withoutChoice(payload))) &&
-      (!hasChoice(payload) || (yield* verify(input.job.choiceSignature, payload)));
+      (yield* verify(input.job.signature, withoutExtensions(payload))) &&
+      (!hasChoice(payload) || (yield* verify(input.job.choiceSignature, payload))) &&
+      (!hasChildren(payload) || (yield* verify(input.job.childrenSignature, payload)));
     if (!verified) {
       return yield* new ApnsDeliveryJobSignatureInvalid({
         jobId: payload.jobId,

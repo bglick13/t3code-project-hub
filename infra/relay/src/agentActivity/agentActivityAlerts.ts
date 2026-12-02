@@ -41,6 +41,18 @@ export function rowPhasesChanged(
   return nextAggregate.activities.some((row) => previousPhases.get(rowKey(row)) !== row.phase);
 }
 
+export function rowChildrenChanged(
+  previousAggregate: RelayAgentActivityAggregateState,
+  nextAggregate: RelayAgentActivityAggregateState,
+): boolean {
+  const previousChildren = new Map(
+    previousAggregate.activities.map((row) => [rowKey(row), JSON.stringify(row.children ?? null)]),
+  );
+  return nextAggregate.activities.some(
+    (row) => previousChildren.get(rowKey(row)) !== JSON.stringify(row.children ?? null),
+  );
+}
+
 function isAttentionPhase(phase: string): boolean {
   return phase === "waiting_for_approval" || phase === "waiting_for_input";
 }

@@ -6522,5 +6522,8 @@
   "05f0a0ab5686097d": "Загрузка более старых…",
   "7b688b42f301c7b1": "Загрузить более старые",
   "7cbc78d3ead3223b": "Переключить папку {path}",
-  "96f7e33c47803d3d": "Подходящих путей файлов нет."
+  "96f7e33c47803d3d": "Подходящих путей файлов нет.",
+  "10866e81386a753f": "{count, plural, one {{count} агент работает} few {{count} агента работают} many {{count} агентов работают} other {{count} агента работает}}",
+  "7c95637a043e32eb": "{count, plural, one {{count} агент ожидает} few {{count} агента ожидают} many {{count} агентов ожидают} other {{count} агента ожидает}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} агент} few {{activeCount} агента} many {{activeCount} агентов} other {{activeCount} агента}} · {waitingCount, plural, one {{waitingCount} ожидает} few {{waitingCount} ожидают} many {{waitingCount} ожидают} other {{waitingCount} ожидает}}"
 }

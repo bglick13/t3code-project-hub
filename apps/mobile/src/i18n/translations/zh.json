@@ -6427,5 +6427,8 @@
   "05f0a0ab5686097d": "正在加载更早内容…",
   "7b688b42f301c7b1": "加载更早内容",
   "7cbc78d3ead3223b": "切换文件夹 {path}",
-  "96f7e33c47803d3d": "没有匹配的文件路径。"
+  "96f7e33c47803d3d": "没有匹配的文件路径。",
+  "10866e81386a753f": "{count, plural, other {{count} 个智能体运行中}}",
+  "7c95637a043e32eb": "{count, plural, other {{count} 个智能体等待中}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, other {{activeCount} 个智能体}} · {waitingCount, plural, other {{waitingCount} 个等待中}}"
 }

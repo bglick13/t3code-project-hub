@@ -527,4 +527,39 @@ describe("ApnsClient", () => {
       ApnsProviderTokens.__resetApnsProviderTokenCacheForTest();
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("fits Live Activity updates with multibyte children summaries within 4096 bytes", () =>
+    Effect.gen(function* () {
+      const apns = yield* ApnsClient.ApnsClient;
+      const denseState: RelayAgentActivityAggregateState = {
+        ...state,
+        activeCount: 5,
+        activities: Array.from({ length: 5 }, (_, index) => ({
+          environmentId: EnvironmentId.make(`11111111-2222-3333-4444-55555555555${index}`),
+          threadId: ThreadId.make(`aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee${index}`),
+          projectTitle: "😀".repeat(60),
+          threadTitle: "界".repeat(60),
+          modelTitle: "gpt-5.4",
+          phase: "running" as const,
+          status: "Working",
+          updatedAt: DateTime.formatIso(now),
+          deepLink: `/project-hub/11111111-2222-3333-4444-55555555555${index}/project-${index}/overview`,
+          children: {
+            activeCount: 4,
+            titles: ["🚀".repeat(24), "界".repeat(48), "✨".repeat(24)],
+            waitingCount: 1,
+          },
+        })),
+      };
+      const request = apns.makeLiveActivityRequest({
+        event: "update",
+        token: "token",
+        state: denseState,
+        nowEpochSeconds: 0,
+        nowIso: DateTime.formatIso(now),
+      });
+      const encoded = JSON.stringify(request.payload);
+      expect(new TextEncoder().encode(encoded).byteLength).toBeLessThanOrEqual(4096);
+    }).pipe(Effect.provide(layerTest)),
+  );
 });

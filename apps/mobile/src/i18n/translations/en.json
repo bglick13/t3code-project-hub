@@ -6455,5 +6455,8 @@
   "05f0a0ab5686097d": "Loading older…",
   "7b688b42f301c7b1": "Load older",
   "7cbc78d3ead3223b": "Toggle folder {path}",
-  "96f7e33c47803d3d": "No matching file paths."
+  "96f7e33c47803d3d": "No matching file paths.",
+  "10866e81386a753f": "{count, plural, one {{count} agent working} other {{count} agents working}}",
+  "7c95637a043e32eb": "{count, plural, one {{count} agent waiting} other {{count} agents waiting}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agent} other {{activeCount} agents}} · {waitingCount, plural, one {{waitingCount} waiting} other {{waitingCount} waiting}}"
 }

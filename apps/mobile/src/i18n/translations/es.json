@@ -6442,5 +6442,8 @@
   "05f0a0ab5686097d": "Cargando anteriores…",
   "7b688b42f301c7b1": "Cargar anteriores",
   "7cbc78d3ead3223b": "Alternar carpeta {path}",
-  "96f7e33c47803d3d": "No hay rutas de archivo coincidentes."
+  "96f7e33c47803d3d": "No hay rutas de archivo coincidentes.",
+  "10866e81386a753f": "{count, plural, one {{count} agente trabajando} other {{count} agentes trabajando}}",
+  "7c95637a043e32eb": "{count, plural, one {{count} agente esperando} other {{count} agentes esperando}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agente} other {{activeCount} agentes}} · {waitingCount, plural, one {{waitingCount} esperando} other {{waitingCount} esperando}}"
 }

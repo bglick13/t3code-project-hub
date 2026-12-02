@@ -1064,6 +1064,139 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect(
+    "summarizes live children on an owned coordinator row and republishes on start, wait, and finish",
+    () =>
+      Effect.gen(function* () {
+        const child1 = ThreadId.make("worker-1");
+        const child2 = ThreadId.make("worker-2");
+        const child3 = ThreadId.make("worker-3");
+        const child4 = ThreadId.make("worker-4");
+        const worker = (
+          id: ThreadId,
+          title: string,
+          overrides: Partial<OrchestrationV2ThreadShell> = {},
+        ) =>
+          waitingChild({
+            id,
+            title,
+            pendingRuntimeRequest: null,
+            ...overrides,
+          });
+        const shells = yield* Ref.make(
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [THREAD_ID, shell({ status: "running", title: "Coordinator" })],
+            [
+              child1,
+              worker(child1, "#72 (desktop self-update)", {
+                updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+              }),
+            ],
+            [
+              child2,
+              worker(child2, "#65 (i18n regen)", {
+                updatedAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z"),
+              }),
+            ],
+            [
+              child3,
+              worker(child3, "#80 (branding cleanup)", {
+                updatedAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+              }),
+            ],
+            [
+              child4,
+              worker(child4, `#99 (${"very-long-worker-title-".repeat(4)})`, {
+                updatedAt: DateTime.makeUnsafe("2026-09-04T12:04:00.000Z"),
+              }),
+            ],
+          ]),
+        );
+        const setShell = (next: OrchestrationV2ThreadShell) =>
+          Ref.update(shells, (current) => new Map(current).set(next.id, next));
+        const { relay, publications } = yield* makeTestRelay({
+          readShell: (threadId) =>
+            Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+        });
+        yield* relay.publishState(
+          THREAD_ID,
+          owned({ phase: "running", headline: "Coordinator is working" }),
+        );
+        yield* relay.drain;
+        assert.isUndefined(publications[0]?.state?.children);
+
+        // Start 4 workers: capped at 3 truncated titles, full activeCount.
+        for (const id of [child1, child2, child3, child4]) {
+          yield* relay.publishThread(id);
+        }
+        const withFour = publications.at(-1)?.state?.children;
+        assert.equal(withFour?.activeCount, 4);
+        assert.equal(withFour?.waitingCount, 0);
+        assert.equal(withFour?.titles.length, 3);
+        assert.isTrue((withFour?.titles[0]?.length ?? 999) <= 48);
+        assert.equal(withFour?.titles[1], "#80 (branding cleanup)");
+        assert.equal(withFour?.titles[2], "#65 (i18n regen)");
+
+        // Child 1 waits on user input: moves to front of titles and increments waitingCount.
+        yield* setShell(
+          worker(child1, "#72 (desktop self-update)", {
+            updatedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("req-worker-1"),
+              kind: "user_input",
+              createdAt: DateTime.makeUnsafe("2026-09-04T12:05:00.000Z"),
+              blocking: true,
+              userOnly: true,
+            },
+          }),
+        );
+        yield* relay.publishThread(child1);
+        assert.equal(publications.at(-1)?.state?.phase, "waiting_for_input");
+        assert.deepEqual(publications.at(-1)?.state?.children, {
+          activeCount: 4,
+          titles: ["#72 (desktop self-update)", withFour!.titles[0]!, "#80 (branding cleanup)"],
+          waitingCount: 1,
+        });
+
+        // All 4 workers finish: parent republishes without children summary.
+        for (const id of [child1, child2, child3, child4]) {
+          yield* setShell(
+            worker(id, "done", {
+              status: "completed",
+              activityRunStatus: null,
+              pendingRuntimeRequest: null,
+            }),
+          );
+          yield* relay.publishThread(id);
+        }
+        assert.equal(publications.at(-1)?.state?.phase, "running");
+        assert.isUndefined(publications.at(-1)?.state?.children);
+      }),
+  );
+
+  it.effect("catches up live non-waiting subagent children onto their parent in one publish", () =>
+    Effect.gen(function* () {
+      const parent = shell({ status: "running" });
+      const child = waitingChild({
+        title: "#72 (desktop self-update)",
+        pendingRuntimeRequest: null,
+      });
+      const { relay, publications } = yield* makeTestRelay({
+        catchUpThreads: [parent, child],
+        readShell: (id) => Effect.succeed(id === child.id ? child : parent),
+      });
+      yield* relay.start();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 1);
+      assert.deepEqual(publications[0]?.state?.children, {
+        activeCount: 1,
+        titles: ["#72 (desktop self-update)"],
+        waitingCount: 0,
+      });
+    }),
+  );
+
   it.effect("publishes a cleared thread's tombstone once while it stays cleared", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();

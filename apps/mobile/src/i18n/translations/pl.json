@@ -6446,5 +6446,8 @@
   "05f0a0ab5686097d": "Ładowanie starszych…",
   "7b688b42f301c7b1": "Załaduj starsze",
   "7cbc78d3ead3223b": "Przełącz folder {path}",
-  "96f7e33c47803d3d": "Brak pasujących ścieżek plików."
+  "96f7e33c47803d3d": "Brak pasujących ścieżek plików.",
+  "10866e81386a753f": "{count, plural, one {{count} agent pracuje} few {{count} agenty pracują} many {{count} agentów pracuje} other {{count} agentów pracuje}}",
+  "7c95637a043e32eb": "{count, plural, one {{count} agent czeka} few {{count} agenty czekają} many {{count} agentów czeka} other {{count} agentów czeka}}",
+  "1aab2a87e7a2807e": "{activeCount, plural, one {{activeCount} agent} few {{activeCount} agenty} many {{activeCount} agentów} other {{activeCount} agentów}} · {waitingCount, plural, one {{waitingCount} czeka} few {{waitingCount} czekają} many {{waitingCount} czeka} other {{waitingCount} czeka}}"
 }

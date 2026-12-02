@@ -3,10 +3,13 @@ import * as Schema from "effect/Schema";
 
 import {
   clipRelayHeadline,
+  formatRelayChildrenSummary,
+  MAX_RELAY_CHILD_TITLE_LENGTH,
   RelayAgentActivityPublishRequest,
   RelayAgentActivityState,
   RelayDeviceRegistrationRequest,
   relayChoiceNotificationBody,
+  sanitizeRelayChildrenSummary,
 } from "./relay.ts";
 
 const decodeDevice = Schema.decodeUnknownExit(RelayDeviceRegistrationRequest);
@@ -41,10 +44,11 @@ describe("mobile device platforms", () => {
 
 const decodeStateExit = Schema.decodeUnknownExit(RelayAgentActivityState);
 const decodeState = Schema.decodeUnknownSync(RelayAgentActivityState);
-// A relay deployed before actions existed decodes with these.
+// A relay deployed before actions and children existed decodes with these.
 const {
   actions: _actions,
   actionTarget: _actionTarget,
+  children: _children,
   ...legacyFields
 } = RelayAgentActivityState.fields;
 const LegacyState = Schema.Struct(legacyFields);
@@ -123,5 +127,107 @@ describe("relayChoiceNotificationBody", () => {
     );
     expect(relayChoiceNotificationBody("Pick", ["only"])).toBeNull();
     expect(relayChoiceNotificationBody("Pick", ["a", "b", "c", "d", "e"])).toBeNull();
+  });
+});
+
+describe("agent activity children summary", () => {
+  const plain = {
+    environmentId: "env",
+    threadId: "thread",
+    projectTitle: "Project",
+    threadTitle: "Coordinator · Project",
+    phase: "running",
+    headline: "Coordinator is working",
+    modelTitle: "model",
+    updatedAt: "2026-11-30T00:00:00.000Z",
+    deepLink: "/project-hub/env/project/overview",
+  };
+  const withChildren = {
+    ...plain,
+    children: {
+      activeCount: 3,
+      titles: ["#72 (desktop self-update)", "#65 (i18n regen)", "#80 (branding)"],
+      waitingCount: 1,
+    },
+  };
+
+  it("decodes valid children summaries and still verifies on relays that predate children", () => {
+    expect(decodeState(withChildren)).toEqual(withChildren);
+    const request = decodeLegacyRequest({ state: withChildren, proof: "jwt" });
+    expect(request.state).toEqual(plain);
+    expect(decodeLegacyState(withChildren)).toEqual(request.state);
+  });
+
+  it("rejects out-of-bounds child counts, title counts, and title lengths", () => {
+    expect(
+      decodeStateExit({
+        ...plain,
+        children: { activeCount: 0, titles: [], waitingCount: 0 },
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeStateExit({
+        ...plain,
+        children: { activeCount: 1, titles: ["one"], waitingCount: 2 },
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeStateExit({
+        ...plain,
+        children: { activeCount: 4, titles: ["a", "b", "c", "d"], waitingCount: 0 },
+      })._tag,
+    ).toBe("Failure");
+    expect(
+      decodeStateExit({
+        ...plain,
+        children: {
+          activeCount: 1,
+          titles: ["x".repeat(MAX_RELAY_CHILD_TITLE_LENGTH + 1)],
+          waitingCount: 0,
+        },
+      })._tag,
+    ).toBe("Failure");
+  });
+
+  it("sanitizes and formats children summaries compactly", () => {
+    expect(
+      sanitizeRelayChildrenSummary({
+        activeCount: 4,
+        titles: ["  #72\n(desktop self-update)  ", "x".repeat(80), "third", "fourth"],
+        waitingCount: 9,
+      }),
+    ).toEqual({
+      activeCount: 4,
+      titles: ["#72 (desktop self-update)", `${"x".repeat(45)}...`, "third"],
+      waitingCount: 4,
+    });
+    expect(
+      formatRelayChildrenSummary({
+        activeCount: 3,
+        titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
+        waitingCount: 0,
+      }),
+    ).toBe("3 agents working · #72 (desktop self-update), #65 (i18n regen)…");
+    expect(
+      formatRelayChildrenSummary({
+        activeCount: 3,
+        titles: ["#65 (i18n regen)", "#72 (desktop self-update)", "#80 (branding)"],
+        waitingCount: 1,
+      }),
+    ).toBe("3 agents · 1 waiting · #65 (i18n regen), #72 (desktop self-update), #80 (branding)");
+    expect(
+      formatRelayChildrenSummary({
+        activeCount: 1,
+        titles: ["#65 (i18n regen)"],
+        waitingCount: 1,
+      }),
+    ).toBe("1 agent waiting · #65 (i18n regen)");
+    expect(
+      formatRelayChildrenSummary({
+        activeCount: 2,
+        titles: [],
+        waitingCount: 0,
+      }),
+    ).toBe("2 agents working");
   });
 });

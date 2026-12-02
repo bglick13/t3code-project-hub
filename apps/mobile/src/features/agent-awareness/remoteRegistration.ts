@@ -1135,6 +1135,7 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
                 text: agentActivityText(
                   Math.max(aggregate.activeCount, aggregate.activities.length),
                   m,
+                  aggregate.activities,
                 ),
                 urlScheme: widgetIdentity.urlScheme,
                 appName: widgetIdentity.appName,

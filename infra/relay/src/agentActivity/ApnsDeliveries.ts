@@ -9,6 +9,7 @@ import {
   RelayAgentActivityAggregateState as RelayAgentActivityAggregateStateSchema,
   RelayAgentAwarenessPreferences as RelayAgentAwarenessPreferencesSchema,
   RelayDeliveryKind as RelayDeliveryKindSchema,
+  sanitizeRelayChildrenSummary,
 } from "@t3tools/contracts/relay";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -51,6 +52,7 @@ import {
   alertForAttentionTransition,
   alertForNewlyTerminal,
   alertForTerminalAggregate,
+  rowChildrenChanged,
   rowPhasesChanged,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
@@ -172,9 +174,12 @@ function shouldUpdateLiveActivity(input: {
   if (aggregateNeedsAttention(input.nextAggregate)) {
     return true;
   }
-  // Phase and row changes may be the last update until the next transition.
+  // Phase, row, and child-worker changes may be the last update until the next transition.
   // Throttling them would leave the card showing a stale state indefinitely.
-  if (rowPhasesChanged(input.previousAggregate, input.nextAggregate)) {
+  if (
+    rowPhasesChanged(input.previousAggregate, input.nextAggregate) ||
+    rowChildrenChanged(input.previousAggregate, input.nextAggregate)
+  ) {
     return true;
   }
   const lastDeliveryAtMs =
@@ -591,7 +596,9 @@ const make = Effect.gen(function* () {
           return (
             current !== undefined &&
             current.phase === row.phase &&
-            current.updatedAt === row.updatedAt
+            current.updatedAt === row.updatedAt &&
+            JSON.stringify(sanitizeRelayChildrenSummary(current.children) ?? null) ===
+              JSON.stringify(sanitizeRelayChildrenSummary(row.children) ?? null)
           );
         });
       }),
