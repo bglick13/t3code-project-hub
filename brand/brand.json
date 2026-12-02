@@ -177,10 +177,6 @@
       "text": "reason: \"T3 Code text generation cannot request user input.\""
     },
     { "file": "apps/server/src/auth/McpOAuth.ts", "text": "resource_name: \"T3 Code\"" },
-    {
-      "file": "apps/server/src/feedback/FeedbackReport.ts",
-      "text": "Turn it on in T3 Code under Settings > Labs"
-    },
     { "file": "apps/server/src/cli/acpMcpBridge.ts", "text": "Bridge T3 Code's MCP endpoint" }
   ],
   "patches": [

@@ -134,7 +134,15 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(text).toContain("Artifacts");
     expect(text).toContain("Board");
 
-    // 6. Help and fork attribution
+    // 6. Help, automatic agent feedback note, and fork attribution
+    const helpStep = stepText("help");
+    expect(helpStep).toContain("Automatic agent feedback");
+    expect(helpStep).toContain("Settings → Labs");
+    expect(helpStep).toContain("When I ask");
+    expect(helpStep).toContain("Off");
+    expect(helpStep).toContain("PostHog");
+    expect(helpStep).toContain("t3 feedback");
+    expect(helpStep).toContain("t3 feedback list");
     expect(startPage).toContain(`href="${brand.urls.repository}"`);
   });
 

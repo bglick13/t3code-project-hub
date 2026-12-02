@@ -101,6 +101,7 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       readonly running?: false;
       readonly call?: McpBridge.McpToolSession["call"];
       readonly destination?: true;
+      readonly settings?: Record<string, unknown>;
       readonly stderr: string;
     }> = [
       {
@@ -116,7 +117,11 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
         stderr: FEEDBACK_NO_DESTINATION_MESSAGE,
       },
       // The list reads this machine's database, never the agent tools.
-      { args: ["list"], stderr: FEEDBACK_OFF_MESSAGE },
+      {
+        args: ["list"],
+        settings: { agentFeedback: { mode: "off" } },
+        stderr: FEEDBACK_OFF_MESSAGE,
+      },
       {
         args: submit,
         call: () =>
@@ -133,10 +138,14 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
       },
       { args: submit, running: false, stderr: "No running T3 Code server uses" },
     ];
-    for (const { args, running, call, destination, stderr } of cases) {
+    const settingsPath = path.join(baseDir, "userdata", "settings.json");
+    for (const { args, running, call, destination, settings, stderr } of cases) {
       yield* running === false
         ? fs.remove(runtimeStatePath, { force: true })
         : persistServerRuntimeState({ path: runtimeStatePath, state: runtimeState });
+      yield* settings === undefined
+        ? fs.remove(settingsPath, { force: true })
+        : fs.writeFileString(settingsPath, JSON.stringify(settings));
       using _session = vi
         .spyOn(McpBridge, "mcpToolSession")
         .mockReturnValue(Effect.succeed({ call: call ?? (() => Effect.die("no call expected")) }));
@@ -175,6 +184,9 @@ it.effect("points to Labs only when the server hides the feedback tool", () =>
         Effect.andThen(TestConsole.logLines),
         Effect.map((lines) => JSON.parse(String(lines.at(-1)))),
       );
+
+    // Without a settings file, default mode is Automatic (`auto`), so listing works immediately.
+    expect(yield* listJson(baseDir)).toEqual([]);
 
     // A file the server rejects reads as the defaults, so Off, as the server would read it.
     const rejected = yield* fs.makeTempDirectoryScoped({ prefix: "t3-feedback-cli-" });

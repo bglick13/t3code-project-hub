@@ -2046,6 +2046,13 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
           arguments: { kind: "bug", subject: "", expected: "a", actual: "b", workaround: "" },
         });
 
+      // Defaults to Automatic (`auto`), so feedback tools are offered out of the box.
+      expect(yield* found).toEqual(expect.arrayContaining(["t3_feedback"]));
+      for (const token of ["agentToken", "cliToken"]) {
+        expect(yield* listed(token)).toEqual(["t3_feedback"]);
+      }
+
+      yield* settings.updateSettings({ agentFeedback: { mode: "off" } });
       expect(yield* found).toEqual([]);
       for (const token of ["agentToken", "cliToken"]) {
         expect(yield* listed(token)).toEqual([]);

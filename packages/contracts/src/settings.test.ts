@@ -569,3 +569,17 @@ describe("server model preferences", () => {
     expect(decodeServerSettingsPatch(input)).toEqual(input);
   });
 });
+
+describe("agentFeedback defaults", () => {
+  it("defaults to auto when unset while preserving explicit off and on-request modes", () => {
+    expect(DEFAULT_SERVER_SETTINGS.agentFeedback).toEqual({ mode: "auto" });
+    expect(decodeServerSettings({}).agentFeedback).toEqual({ mode: "auto" });
+    expect(decodeServerSettings({ agentFeedback: {} }).agentFeedback).toEqual({ mode: "auto" });
+    expect(decodeServerSettings({ agentFeedback: { mode: "off" } }).agentFeedback).toEqual({
+      mode: "off",
+    });
+    expect(decodeServerSettings({ agentFeedback: { mode: "on-request" } }).agentFeedback).toEqual({
+      mode: "on-request",
+    });
+  });
+});
