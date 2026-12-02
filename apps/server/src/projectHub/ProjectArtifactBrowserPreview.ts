@@ -15,13 +15,15 @@ import {
   MAX_STUDIO_JSON_ARTIFACT_BYTES,
   MAX_STUDIO_JSON_SOURCES,
   MAX_STUDIO_TOTAL_JSON_BYTES,
+  PLAIN_ARTIFACT_PREVIEW_OUTER_CSP,
   PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX,
+  STUDIO_ARTIFACT_PREVIEW_OUTER_CSP,
   artifactStudioJsonCacheKey,
+  buildArtifactBrowserPreviewViewerHtml,
   buildArtifactStudioPayload,
   buildStandaloneArtifactStudioSrcDoc,
   createCumulativeBudgetExcludedStudioJsonEntry,
   createOverBudgetStudioJsonEntry,
-  escapeJsonForInlineScript,
   isArtifactStudioHtml,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
@@ -52,19 +54,14 @@ import {
 } from "./ProjectHubErrors.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 
-export { PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX };
+export {
+  PLAIN_ARTIFACT_PREVIEW_OUTER_CSP,
+  PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX,
+  STUDIO_ARTIFACT_PREVIEW_OUTER_CSP,
+};
 export const PROJECT_HUB_ARTIFACT_PREVIEW_TTL_MS = 5 * 60 * 1000;
 
 const MAX_ACTIVE_PREVIEW_TICKETS = 4_096;
-const PLAIN_HTML_IFRAME_SANDBOX = "allow-scripts allow-forms allow-popups allow-downloads";
-const STUDIO_HTML_IFRAME_SANDBOX = "allow-scripts";
-
-// Outer viewer CSPs account for CSP3 srcdoc inheritance: plain HTML keeps arbitrary external
-// scripts/styles usable inside its opaque sandboxed iframe, while Studio HTML blocks all egress.
-export const PLAIN_ARTIFACT_PREVIEW_OUTER_CSP =
-  "frame-ancestors 'none'; object-src 'none'; base-uri 'none'";
-export const STUDIO_ARTIFACT_PREVIEW_OUTER_CSP =
-  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'self' about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'none'; webrtc 'block'";
 
 const ArtifactBrowserPreviewClaims = Schema.Struct({
   v: Schema.Literal(1),
@@ -124,47 +121,10 @@ function isHubActive(config: ProjectHubConfig | null): boolean {
   return config !== null && config.enabled === true && (config.handoffTombstone ?? null) === null;
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 function randomBase64Url(byteLength: number): string {
   const bytes = new Uint8Array(byteLength);
   globalThis.crypto.getRandomValues(bytes);
   return Base64Url.encode(bytes);
-}
-
-function buildBrowserPreviewViewerHtml(input: {
-  readonly title: string;
-  readonly srcdoc: string;
-  readonly sandbox: string;
-  readonly scriptNonce: string;
-}): string {
-  const escapedTitle = escapeHtml(input.title);
-  const escapedSrcdoc = escapeHtml(input.srcdoc);
-  const escapedSandbox = escapeHtml(input.sandbox);
-  const escapedNonce = escapeHtml(input.scriptNonce);
-  const scrubPath = escapeJsonForInlineScript(PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX);
-  return [
-    "<!doctype html>",
-    '<html lang="en">',
-    "<head>",
-    '<meta charset="utf-8">',
-    '<meta name="referrer" content="no-referrer">',
-    `<title>${escapedTitle}</title>`,
-    "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}iframe{position:fixed;inset:0;width:100vw;height:100vh;border:0;margin:0;display:block;}</style>",
-    `<script nonce="${escapedNonce}">try{history.replaceState(null,"",${scrubPath});}catch(err){}</script>`,
-    "</head>",
-    "<body>",
-    `<iframe sandbox="${escapedSandbox}" referrerpolicy="no-referrer" title="${escapedTitle}" srcdoc="${escapedSrcdoc}"></iframe>`,
-    "</body>",
-    "</html>",
-  ].join("");
 }
 
 function decodeClaims(encodedPayload: string): ArtifactBrowserPreviewClaims | null {
@@ -324,9 +284,11 @@ const buildStandaloneStudioPayloadForPreview = Effect.fn(
   "ProjectArtifactBrowserPreview.buildStandaloneStudioPayload",
 )(function* (projectId: ProjectId, loaded: ProjectArtifactContent) {
   const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+  // Standalone browser preview has not run the in-app egress isolation probe, so only explicit
+  // "on" embeds Hub data; both "off" and "auto" keep the Studio shim data-free.
   const liveDataEnabled = Option.isSome(serverSettingsOpt)
     ? yield* serverSettingsOpt.value.getSettings.pipe(
-        Effect.map((settings) => artifactLiveDataMode(settings) !== "off"),
+        Effect.map((settings) => artifactLiveDataMode(settings) === "on"),
         Effect.orElseSucceed(() => false),
       )
     : false;
@@ -440,6 +402,15 @@ export const handleProjectHubArtifactPreviewRequest = Effect.fn(
   "ProjectArtifactBrowserPreview.handleHttpRequest",
 )(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
+  if (request.method !== "GET") {
+    return HttpServerResponse.text("Method Not Allowed", {
+      status: 405,
+      headers: {
+        ...PRIVATE_ERROR_HEADERS,
+        Allow: "GET",
+      },
+    });
+  }
   const url = requestUrl(request);
   if (Option.isNone(url)) {
     return HttpServerResponse.text("Bad Request", {
@@ -549,12 +520,10 @@ export const handleProjectHubArtifactPreviewRequest = Effect.fn(
     });
   }
 
-  const scriptNonce = randomBase64Url(16);
-  const viewerHtml = buildBrowserPreviewViewerHtml({
+  const viewerHtml = buildArtifactBrowserPreviewViewerHtml({
     title: loaded.artifact.title,
-    srcdoc: innerSrcDoc,
-    sandbox: isStudio ? STUDIO_HTML_IFRAME_SANDBOX : PLAIN_HTML_IFRAME_SANDBOX,
-    scriptNonce,
+    html: innerSrcDoc,
+    mode: isStudio ? "studio" : "plain",
   });
   const body = new TextEncoder().encode(viewerHtml);
   const headers: Record<string, string> = {
@@ -568,9 +537,7 @@ export const handleProjectHubArtifactPreviewRequest = Effect.fn(
     "Cache-Control": "private, no-store",
     "Content-Length": String(body.byteLength),
   };
-  return request.method === "HEAD"
-    ? HttpServerResponse.empty({ status: 200, headers })
-    : HttpServerResponse.uint8Array(body, { headers });
+  return HttpServerResponse.uint8Array(body, { headers });
 });
 
 export { ARTIFACT_STUDIO_CSP };

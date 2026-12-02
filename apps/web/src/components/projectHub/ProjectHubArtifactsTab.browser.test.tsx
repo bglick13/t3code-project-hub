@@ -1524,14 +1524,37 @@ it("P1-4 + P2-6: opens about:blank synchronously before delayed web mint, replac
     });
     expect(mockReplace).not.toHaveBeenCalled();
 
-    // 3. In Electron, shell.openExternal rejection surfaces the clickable fallback link.
+    // 3. In Electron, shell.openExternal rejection renders Copy preview link (not <a target="_blank">)
+    //    and copies the signed URL instead of retrying the failing OS opener.
     mockBrowserPreviewPathOverride = null;
     setDesktopBridgeMock(true);
     mockOpenExternal.mockRejectedValueOnce(new Error("xdg-open unavailable"));
+    const writeTextSpy = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockResolvedValueOnce(undefined);
+    try {
+      await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+      const copyButton = screen.getByRole("button", { name: /Copy preview link/i });
+      await expect.element(copyButton).toBeVisible();
+      expect(screen.container.querySelector('a[target="_blank"]')).toBeNull();
+      await userEvent.click(copyButton);
+      await vi.waitFor(() => {
+        expect(writeTextSpy).toHaveBeenCalledWith(
+          `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
+        );
+      });
+    } finally {
+      writeTextSpy.mockRestore();
+    }
+
+    // 4. On Web, when window.open is popup-blocked (returns null), keep the clickable <a href> fallback.
+    setDesktopBridgeMock(false);
+    windowOpenSpy.mockReturnValueOnce(null);
     await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
-    const desktopFallback = screen.getByRole("link", { name: /Open preview/i });
-    await expect.element(desktopFallback).toBeVisible();
-    expect(desktopFallback.element().getAttribute("href")).toBe(
+    const webFallbackLink = screen.getByRole("link", { name: /Open preview/i });
+    await expect.element(webFallbackLink).toBeVisible();
+    expect(webFallbackLink.element().getAttribute("target")).toBe("_blank");
+    expect(webFallbackLink.element().getAttribute("href")).toBe(
       `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
     );
   } finally {
@@ -1622,7 +1645,7 @@ it("P2-7: wraps expanded toolbar controls cleanly at 420px stage width without c
   }
 });
 
-it("P2-8 + P2-9: collapses on Escape from inside the HTML iframe (ignoring inputs and wrong tokens), restores focus, and avoids normal-mode clipping on short windows", async () => {
+it("P2-8 + P2-9: collapses only on trusted Escape from inside the HTML iframe (ignoring synthetic events, inputs, and wrong tokens), restores focus, and avoids normal-mode clipping on short windows", async () => {
   await page.viewport(1280, 500);
   const htmlArtifactId = "art-html-escape";
   const htmlContent: ProjectArtifactContent = {
@@ -1643,20 +1666,21 @@ it("P2-8 + P2-9: collapses on Escape from inside the HTML iframe (ignoring input
       sha256: "sha-escape-1",
     },
     content: [
-      "<!doctype html><html><body>",
-      '<input id="field" type="text" />',
-      '<button id="panel" type="button">Panel</button>',
+      "<!doctype html><html><body style='margin:0;padding:0'>",
+      '<input id="field" aria-label="Artifact field" type="text" style="position:fixed;top:10px;left:10px;width:160px;height:40px;" />',
+      '<button id="panel" type="button" style="position:fixed;top:70px;left:10px;width:160px;height:40px;">Panel</button>',
       "<script>",
       '  window.addEventListener("message", function (event) {',
-      '    if (event.data === "fire-input-escape") {',
-      '      var input = document.getElementById("field");',
-      "      input.focus();",
-      '      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));',
-      '      event.source.postMessage("test-input-escape-done", "*");',
-      '    } else if (event.data === "fire-panel-escape") {',
+      '    if (event.data === "fire-synthetic-panel-escape") {',
       '      var btn = document.getElementById("panel");',
       "      btn.focus();",
       '      btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));',
+      '      event.source.postMessage("test-synthetic-escape-done", "*");',
+      "    }",
+      "  });",
+      '  document.addEventListener("focusin", function (event) {',
+      "    if (event.target && event.target.id) {",
+      '      window.parent.parent.postMessage({ type: "test-inner-focused", id: event.target.id }, "*");',
       "    }",
       "  });",
       "</script>",
@@ -1705,35 +1729,63 @@ it("P2-8 + P2-9: collapses on Escape from inside the HTML iframe (ignoring input
     );
     await expect.element(screen.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
 
-    // Wait for the nested inner artifact iframe inside artifact-frame.html to mount, then verify:
-    // 1. Escape inside an <input> inside the artifact does NOT collapse.
-    // 2. Escape on a non-editable button inside the artifact DOES collapse and restores focus to Expand!
+    // Wait for the nested inner artifact iframe inside artifact-frame.html to mount.
     await vi.waitFor(() => {
       const wrapperWin = expandedIframe.contentWindow;
       expect(wrapperWin).not.toBeNull();
       expect(wrapperWin!.frames.length).toBeGreaterThanOrEqual(1);
     });
     const innerWin = expandedIframe.contentWindow!.frames[0]!;
-    let inputEscapeAcked = false;
+
+    // 1. A synthetic untrusted KeyboardEvent("keydown", { key: "Escape" }) dispatched by artifact
+    //    script must NOT collapse expanded mode.
+    let syntheticEscapeAcked = false;
     const onAck = (event: MessageEvent) => {
-      if (event.data === "test-input-escape-done") {
-        inputEscapeAcked = true;
+      if (event.data === "test-synthetic-escape-done") {
+        syntheticEscapeAcked = true;
       }
     };
     window.addEventListener("message", onAck);
     try {
-      innerWin.postMessage("fire-input-escape", "*");
+      innerWin.postMessage("fire-synthetic-panel-escape", "*");
       await vi.waitFor(() => {
-        expect(inputEscapeAcked).toBe(true);
+        expect(syntheticEscapeAcked).toBe(true);
       });
     } finally {
       window.removeEventListener("message", onAck);
     }
     await expect.element(screen.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
 
-    innerWin.postMessage("fire-panel-escape", "*");
-    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toHaveFocus();
+    // 2. A real trusted Escape keypress while focused in an <input> inside the artifact does NOT collapse.
+    let lastFocusedId: string | null = null;
+    const onFocusMsg = (event: MessageEvent) => {
+      if (event.data?.type === "test-inner-focused") {
+        lastFocusedId = String(event.data.id);
+      }
+    };
+    window.addEventListener("message", onFocusMsg);
+    try {
+      await userEvent.click(expandedIframe, { position: { x: 80, y: 30 } });
+      await vi.waitFor(() => {
+        expect(lastFocusedId).toBe("field");
+      });
+      await userEvent.keyboard("{Escape}");
+      await expect
+        .element(screen.getByRole("button", { name: "Exit expanded view" }))
+        .toBeVisible();
+
+      // 3. A real trusted Escape keypress while focused on a non-editable button inside the artifact
+      //    DOES collapse expanded mode and restores focus to Expand!
+      await userEvent.click(expandedIframe, { position: { x: 80, y: 90 } });
+      await vi.waitFor(() => {
+        expect(lastFocusedId).toBe("panel");
+      });
+      await userEvent.keyboard("{Escape}");
+      await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toHaveFocus();
+    } finally {
+      window.removeEventListener("message", onFocusMsg);
+    }
   } finally {
     mockPrimaryArtifactContentOverride = null;
     for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);

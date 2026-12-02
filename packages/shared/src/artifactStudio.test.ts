@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   ARTIFACT_STUDIO_CSP,
+  buildArtifactBrowserPreviewViewerHtml,
   buildStandaloneArtifactStudioSrcDoc,
   isArtifactStudioHtml,
+  PLAIN_ARTIFACT_PREVIEW_OUTER_CSP,
   PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX,
   resolveArtifactBrowserPreviewUrl,
 } from "./artifactStudio.ts";
@@ -144,5 +146,85 @@ describe("isArtifactStudioHtml and buildStandaloneArtifactStudioSrcDoc", () => {
     expect(srcdoc).toContain("\\u003c/script\\u003e");
     expect(srcdoc).not.toContain("\u2028");
     expect(srcdoc).not.toContain("\u2029");
+  });
+
+  it("preserves __proto__ keys as ordinary own data properties in standalone Studio JSON snapshots", () => {
+    const datasetWithProto = JSON.parse('{"__proto__":{"polluted":true},"ok":1}') as Record<
+      string,
+      unknown
+    >;
+    const srcdoc = buildStandaloneArtifactStudioSrcDoc({
+      html: "<!doctype html><html><head><title>Proto</title></head><body></body></html>",
+      payload: {
+        schemaVersion: 1,
+        revision: 1,
+        updatedAt: "2026-12-02T12:00:00.000Z",
+        project: {
+          projectId: "proj-1",
+          goal: "Test proto",
+          coordinatorThreadId: null,
+          revision: 1,
+        },
+        artifact: {
+          id: "art-1",
+          slug: "proto-dash",
+          title: "Proto",
+          version: 1,
+        },
+        board: {
+          summary: {
+            total: 0,
+            waiting: 0,
+            ready: 0,
+            claimed: 0,
+            blocked: 0,
+            completed: 0,
+            failed: 0,
+            canceled: 0,
+          },
+          tasks: [],
+          truncated: false,
+        },
+        datasets: {
+          metrics: datasetWithProto,
+        },
+        sources: {
+          declared: ["metrics"],
+          bound: [],
+          missing: [],
+        },
+      },
+    });
+
+    const match = /var D=(JSON\.parse\(".*?"\));var L=\[\];/.exec(srcdoc);
+    expect(match).not.toBeNull();
+    const parsed = new Function(`return ${match![1]!};`)() as {
+      readonly datasets: { readonly metrics: Record<string, unknown> };
+    };
+    const metrics = parsed.datasets.metrics;
+    expect(Object.prototype.hasOwnProperty.call(metrics, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(metrics, "__proto__")?.value).toEqual({
+      polluted: true,
+    });
+    expect(Object.getPrototypeOf(metrics)).toBe(Object.prototype);
+    expect((metrics as { polluted?: unknown }).polluted).toBeUndefined();
+    expect(metrics.ok).toBe(1);
+  });
+
+  it("builds plain HTML browser preview viewer with Blob mount, no base-uri restriction, and no unused script nonce", () => {
+    const html = '<!doctype html><html><body><a href="#details">Details</a></body></html>';
+    const viewer = buildArtifactBrowserPreviewViewerHtml({
+      title: "Plain Doc",
+      html,
+      mode: "plain",
+    });
+    expect(PLAIN_ARTIFACT_PREVIEW_OUTER_CSP).toBe("frame-ancestors 'none'; object-src 'none'");
+    expect(PLAIN_ARTIFACT_PREVIEW_OUTER_CSP).not.toContain("base-uri");
+    expect(viewer).not.toContain("nonce=");
+    expect(viewer).toContain('<script type="application/json" id="t3-artifact-html">');
+    expect(viewer).toContain("URL.createObjectURL(new Blob(");
+    expect(viewer).toContain(
+      '<iframe id="t3-artifact-frame" sandbox="allow-scripts allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" title="Plain Doc"></iframe>',
+    );
   });
 });

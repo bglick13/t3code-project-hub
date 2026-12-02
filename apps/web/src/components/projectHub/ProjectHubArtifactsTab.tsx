@@ -20,6 +20,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CodeIcon,
+  CopyIcon,
   ExternalLinkIcon,
   EyeIcon,
   FileCodeIcon,
@@ -927,7 +928,23 @@ export function ProjectHubArtifactsTab({
       toastManager.add({
         type: "error",
         title: gt`Failed to open artifact in browser`,
-        description: gt`Use the Open preview link to open it manually.`,
+        description: gt`Copy the preview link to open it in your browser.`,
+      });
+    }
+  };
+
+  const handleCopyBlockedPreviewUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toastManager.add({
+        type: "success",
+        title: gt`Preview link copied`,
+      });
+      setBlockedPreviewState(null);
+    } catch {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to copy preview link`,
       });
     }
   };
@@ -1616,21 +1633,34 @@ export function ProjectHubArtifactsTab({
                     )}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      render={
-                        <a
-                          href={blockedPreviewState.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => setBlockedPreviewState(null)}
-                        />
-                      }
-                    >
-                      <ExternalLinkIcon />
-                      <T>Open preview</T>
-                    </Button>
+                    {blockedPreviewState.reason === "open_failed" ||
+                    isElectron ||
+                    (typeof window !== "undefined" && window.desktopBridge !== undefined) ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => void handleCopyBlockedPreviewUrl(blockedPreviewState.url)}
+                      >
+                        <CopyIcon />
+                        <T>Copy preview link</T>
+                      </Button>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        render={
+                          <a
+                            href={blockedPreviewState.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => setBlockedPreviewState(null)}
+                          />
+                        }
+                      >
+                        <ExternalLinkIcon />
+                        <T>Open preview</T>
+                      </Button>
+                    )}
                     <Button size="xs" variant="ghost" onClick={() => setBlockedPreviewState(null)}>
                       <T>Dismiss</T>
                     </Button>

@@ -1152,7 +1152,28 @@ export function ProjectHubArtifactsTab(props: {
               </View>
             </View>
 
-            {isLoadedForSelection && loaded ? (
+            {loadingContent ? (
+              <View className="flex-1 items-center justify-center py-8">
+                <AppActivityIndicator colorClassName="accent-icon-muted" />
+              </View>
+            ) : loadError ? (
+              <View className="p-4">
+                <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+                  <Text textRole="footnote" className="text-danger-foreground">
+                    {loadError}
+                  </Text>
+                  <View className="flex-row justify-start">
+                    <Button
+                      label={gt`Retry`}
+                      icon="arrow.clockwise"
+                      tone="secondary"
+                      size="compact"
+                      onPress={handleRetryLoad}
+                    />
+                  </View>
+                </View>
+              </View>
+            ) : isLoadedForSelection && loaded ? (
               <ScrollView className="flex-1" contentContainerClassName="gap-4 px-4 py-4 pb-10">
                 {isMarkdown && !rawView ? (
                   <ProjectHubMarkdown

@@ -8,6 +8,7 @@ import {
   type ProjectArtifactContent,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -70,10 +71,16 @@ const mockState = vi.hoisted(() => ({
   dialogAlert: vi.fn(),
   versions: [] as Array<ProjectArtifactContent["version"]>,
   readVersionOverride: null as
-    | ((input: { readonly version?: number }) => Promise<{
-        readonly _tag: "Success";
-        readonly value: ProjectArtifactContent;
-      }>)
+    | ((input: { readonly version?: number }) => Promise<
+        | {
+            readonly _tag: "Success";
+            readonly value: ProjectArtifactContent;
+          }
+        | {
+            readonly _tag: "Failure";
+            readonly cause: Cause.Cause<unknown>;
+          }
+      >)
     | null,
 }));
 
@@ -516,6 +523,120 @@ it("P2-6: rejects spoofed or cross-origin preview paths returned by RPC without 
       "Failed to open artifact in browser",
       "Could not resolve the preview URL for this environment.",
     );
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("shows error and Retry button inside the expanded modal when a refresh fails and recovers on Retry", async () => {
+  resetMocks();
+  const HTML_ARTIFACT_V3: ProjectArtifactContent = {
+    artifact: {
+      ...HTML_ARTIFACT.artifact,
+      currentVersion: 3,
+    },
+    version: {
+      ...HTML_ARTIFACT.version,
+      id: "ver-mobile-html-3",
+      version: 3,
+      sha256: "sha-mobile-3",
+      changeNote: "Refreshed charts",
+    },
+    content: "<!doctype html><html><body><h1>Mobile Chart v3</h1></body></html>",
+  };
+
+  let failV3Once = true;
+  mockState.readVersionOverride = (input) => {
+    if (input.version === 3) {
+      if (failV3Once) {
+        failV3Once = false;
+        return Promise.resolve({
+          _tag: "Failure",
+          cause: Cause.fail(new Error("Temporary network timeout")),
+        });
+      }
+      return Promise.resolve({ _tag: "Success", value: HTML_ARTIFACT_V3 });
+    }
+    return Promise.resolve({ _tag: "Success", value: HTML_ARTIFACT });
+  };
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const onOpenThread = vi.fn();
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          requestedArtifactId={HTML_ARTIFACT.artifact.id}
+          onOpenThread={onOpenThread}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    // Open expanded modal while v2 is loaded.
+    const expandButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Expand",
+    );
+    expect(expandButton).toBeTruthy();
+    await act(async () => {
+      expandButton!.click();
+    });
+    expect(container.querySelector('[data-rn="modal"]')).not.toBeNull();
+
+    // Push a snapshot update to v3 whose first read fails while expanded modal is open.
+    const updatedSnapshot: ProjectHubSnapshot = {
+      ...makeSnapshot(),
+      revision: 2,
+      artifacts: [HTML_ARTIFACT_V3.artifact],
+    };
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={updatedSnapshot}
+          requestedArtifactId={HTML_ARTIFACT.artifact.id}
+          onOpenThread={onOpenThread}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    const modal = container.querySelector('[data-rn="modal"]')!;
+    expect(modal).not.toBeNull();
+    // Must not spin indefinitely: show error text and Retry button inside the expanded modal.
+    expect(modal.querySelector('[data-testid="mobile-spinner"]')).toBeNull();
+    expect(modal.textContent).toContain("Temporary network timeout");
+    const retryButton = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Retry",
+    );
+    expect(retryButton).toBeTruthy();
+
+    // Tap Retry inside the modal and confirm clean recovery to v3.
+    await act(async () => {
+      retryButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(modal.textContent).not.toContain("Temporary network timeout");
+    expect(modal.querySelector('[data-testid="mobile-spinner"]')).toBeNull();
+    const rawButton = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Raw",
+    );
+    expect(rawButton).toBeTruthy();
+    await act(async () => {
+      rawButton!.click();
+    });
+    expect(modal.textContent).toContain("Mobile Chart v3");
   } finally {
     await act(async () => {
       root.unmount();

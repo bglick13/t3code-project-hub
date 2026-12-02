@@ -86,7 +86,7 @@ function decodeHtmlEntities(value: string): string {
     .replaceAll("&amp;", "&");
 }
 
-function extractIframeFromViewer(viewerHtml: string): {
+function extractStudioIframeFromViewer(viewerHtml: string): {
   readonly sandbox: string;
   readonly srcdoc: string;
 } {
@@ -98,6 +98,24 @@ function extractIframeFromViewer(viewerHtml: string): {
   return {
     sandbox: decodeHtmlEntities(match![1]!),
     srcdoc: decodeHtmlEntities(match![2]!),
+  };
+}
+
+function extractPlainViewerFromHtml(viewerHtml: string): {
+  readonly sandbox: string;
+  readonly html: string;
+} {
+  const iframeMatch =
+    /<iframe\s+id="t3-artifact-frame"\s+sandbox="([^"]+)"\s+referrerpolicy="no-referrer"\s+title="[^"]*"\s*><\/iframe>/.exec(
+      viewerHtml,
+    );
+  expect(iframeMatch).not.toBeNull();
+  const dataMatch =
+    /<script type="application\/json" id="t3-artifact-html">([\s\S]*?)<\/script>/.exec(viewerHtml);
+  expect(dataMatch).not.toBeNull();
+  return {
+    sandbox: decodeHtmlEntities(iframeMatch![1]!),
+    html: JSON.parse(dataMatch![1]!) as string,
   };
 }
 
@@ -241,21 +259,23 @@ describe("ProjectArtifactBrowserPreview", () => {
           expect(response.headers.get("cache-control")).toBe("private, no-store");
 
           const viewerHtml = yield* Effect.promise(() => response.text());
+          expect(viewerHtml).not.toContain("nonce=");
           expect(viewerHtml).toContain(
             `history.replaceState(null,"","${PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX}")`,
           );
           expect(viewerHtml).toContain("<title>Metrics &quot;Dashboard&quot; &lt;v1&gt;</title>");
-          const iframe = extractIframeFromViewer(viewerHtml);
-          expect(iframe.sandbox).toBe("allow-scripts allow-forms allow-popups allow-downloads");
-          expect(iframe.sandbox).not.toContain("allow-same-origin");
-          expect(iframe.srcdoc).toBe(SAMPLE_HTML_V1);
-          expect(iframe.srcdoc).not.toContain("__T3_ARTIFACT_STUDIO__");
+          expect(viewerHtml).toContain("URL.createObjectURL(new Blob(");
+          const plain = extractPlainViewerFromHtml(viewerHtml);
+          expect(plain.sandbox).toBe("allow-scripts allow-forms allow-popups allow-downloads");
+          expect(plain.sandbox).not.toContain("allow-same-origin");
+          expect(plain.html).toBe(SAMPLE_HTML_V1);
+          expect(plain.html).not.toContain("__T3_ARTIFACT_STUDIO__");
 
           // Single-use ticket: second redemption must fail closed with 403.
           const replayResponse = yield* dispatchPreviewRequest(minted.path);
           expect(replayResponse.status).toBe(403);
 
-          // HEAD on a fresh ticket returns headers and empty body and consumes the ticket.
+          // HEAD on a fresh ticket returns 405 without consuming the ticket; GET then succeeds once.
           const mintedForHead = yield* createArtifactBrowserPreviewUrl(
             {
               projectId: PROJECT_ID,
@@ -264,62 +284,83 @@ describe("ProjectArtifactBrowserPreview", () => {
             sessionId,
           );
           const headResponse = yield* dispatchPreviewRequest(mintedForHead.path, "HEAD");
-          expect(headResponse.status).toBe(200);
-          expect(headResponse.headers.get("content-security-policy")).toBe(
-            PLAIN_ARTIFACT_PREVIEW_OUTER_CSP,
-          );
-          expect(yield* Effect.promise(() => headResponse.text())).toBe("");
-          const afterHeadReplay = yield* dispatchPreviewRequest(mintedForHead.path);
-          expect(afterHeadReplay.status).toBe(403);
+          expect(headResponse.status).toBe(405);
+          expect(headResponse.headers.get("allow")).toBe("GET");
+          expect(headResponse.headers.get("cache-control")).toBe("private, no-store");
+
+          const getAfterHead = yield* dispatchPreviewRequest(mintedForHead.path);
+          expect(getAfterHead.status).toBe(200);
+          expect(
+            extractPlainViewerFromHtml(yield* Effect.promise(() => getAfterHead.text())).html,
+          ).toBe(SAMPLE_HTML_V1);
+
+          const secondGetAfterHead = yield* dispatchPreviewRequest(mintedForHead.path);
+          expect(secondGetAfterHead.status).toBe(403);
         }),
       ),
   );
 
-  it.live("serves the HTTP route through layerProjectHubArtifactPreviewRoute", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        clearArtifactBrowserPreviewTicketsForTests();
-        const fs = yield* FileSystem.FileSystem;
-        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-artifact-preview-route-" });
-        const context = yield* Layer.build(makeTestLayer(rootDir));
-        const sharedLayer = Layer.succeedContext(context);
-        const minted = yield* Effect.gen(function* () {
-          const projectHub = yield* ProjectHubService.ProjectHubService;
-          const sessions = yield* SessionStore.SessionStore;
-          const issued = yield* sessions.issue({ subject: "route-test", ttl: Duration.hours(1) });
-          yield* projectHub.enable({ projectId: PROJECT_ID });
-          const published = yield* projectHub.publishArtifact({
-            projectId: PROJECT_ID,
-            slug: "route-check",
-            title: "Route Check",
-            kind: "html",
-            content: SAMPLE_HTML_V1,
+  it.live(
+    "serves the HTTP route through layerProjectHubArtifactPreviewRoute and rejects HEAD without consuming the ticket",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          clearArtifactBrowserPreviewTicketsForTests();
+          const fs = yield* FileSystem.FileSystem;
+          const rootDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-artifact-preview-route-",
           });
-          return yield* createArtifactBrowserPreviewUrl(
-            {
+          const context = yield* Layer.build(makeTestLayer(rootDir));
+          const sharedLayer = Layer.succeedContext(context);
+          const minted = yield* Effect.gen(function* () {
+            const projectHub = yield* ProjectHubService.ProjectHubService;
+            const sessions = yield* SessionStore.SessionStore;
+            const issued = yield* sessions.issue({ subject: "route-test", ttl: Duration.hours(1) });
+            yield* projectHub.enable({ projectId: PROJECT_ID });
+            const published = yield* projectHub.publishArtifact({
               projectId: PROJECT_ID,
-              artifactId: published.artifact.id,
-            },
-            issued.sessionId,
+              slug: "route-check",
+              title: "Route Check",
+              kind: "html",
+              content: SAMPLE_HTML_V1,
+            });
+            return yield* createArtifactBrowserPreviewUrl(
+              {
+                projectId: PROJECT_ID,
+                artifactId: published.artifact.id,
+              },
+              issued.sessionId,
+            );
+          }).pipe(Effect.provide(sharedLayer));
+
+          const routeLayer = Layer.merge(layerProjectHubArtifactPreviewRoute, sharedLayer);
+          const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
+          yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
+
+          const headRes = yield* Effect.promise(() =>
+            handler(new Request(`http://localhost:3773${minted.path}`, { method: "HEAD" })),
           );
-        }).pipe(Effect.provide(sharedLayer));
+          expect(headRes.status).toBe(405);
+          expect(headRes.headers.get("allow")).toBe("GET");
+          expect(headRes.headers.get("cache-control")).toBe("private, no-store");
 
-        const routeLayer = Layer.merge(layerProjectHubArtifactPreviewRoute, sharedLayer);
-        const { handler, dispose } = HttpRouter.toWebHandler(routeLayer, { disableLogger: true });
-        yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
+          const response = yield* Effect.promise(() =>
+            handler(new Request(`http://localhost:3773${minted.path}`)),
+          );
+          expect(response.status).toBe(200);
+          expect(response.headers.get("content-security-policy")).toBe(
+            PLAIN_ARTIFACT_PREVIEW_OUTER_CSP,
+          );
+          expect(response.headers.get("cache-control")).toBe("private, no-store");
+          const plain = extractPlainViewerFromHtml(yield* Effect.promise(() => response.text()));
+          expect(plain.html).toBe(SAMPLE_HTML_V1);
 
-        const response = yield* Effect.promise(() =>
-          handler(new Request(`http://localhost:3773${minted.path}`)),
-        );
-        expect(response.status).toBe(200);
-        expect(response.headers.get("content-security-policy")).toBe(
-          PLAIN_ARTIFACT_PREVIEW_OUTER_CSP,
-        );
-        expect(response.headers.get("cache-control")).toBe("private, no-store");
-        const iframe = extractIframeFromViewer(yield* Effect.promise(() => response.text()));
-        expect(iframe.srcdoc).toBe(SAMPLE_HTML_V1);
-      }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+          const replayRes = yield* Effect.promise(() =>
+            handler(new Request(`http://localhost:3773${minted.path}`)),
+          );
+          expect(replayRes.status).toBe(403);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
@@ -496,7 +537,8 @@ describe("ProjectArtifactBrowserPreview", () => {
             expect(response.headers.get("connection-allowlist")).toBe("()");
 
             const viewerHtml = yield* Effect.promise(() => response.text());
-            const iframe = extractIframeFromViewer(viewerHtml);
+            expect(viewerHtml).not.toContain("nonce=");
+            const iframe = extractStudioIframeFromViewer(viewerHtml);
             expect(iframe.sandbox).toBe("allow-scripts");
             expect(iframe.srcdoc.startsWith("<!DOCTYPE html><html><head>")).toBe(true);
             expect(iframe.srcdoc).toContain(
@@ -516,9 +558,9 @@ describe("ProjectArtifactBrowserPreview", () => {
       ),
   );
 
-  it.effect(
-    "P1-3: supplies a non-crashing read-only Studio shim with zero leaked Board/JSON data when live data is off",
-    () =>
+  it.effect.each(["off", "auto"] as const)(
+    "supplies a non-crashing data-free read-only Studio shim with zero leaked Board/JSON data when live data mode is %s",
+    (mode) =>
       withTestContext(
         ({ projectHub, sessionId }) =>
           Effect.gen(function* () {
@@ -535,8 +577,8 @@ describe("ProjectArtifactBrowserPreview", () => {
             });
             const studioArtifact = yield* projectHub.publishArtifact({
               projectId: PROJECT_ID,
-              slug: "studio-dash-off",
-              title: "Studio Dashboard Off",
+              slug: `studio-dash-${mode}`,
+              title: `Studio Dashboard ${mode}`,
               kind: "html",
               content: STUDIO_HTML,
             });
@@ -552,7 +594,9 @@ describe("ProjectArtifactBrowserPreview", () => {
             );
             expect(response.headers.get("connection-allowlist")).toBe("()");
 
-            const iframe = extractIframeFromViewer(yield* Effect.promise(() => response.text()));
+            const iframe = extractStudioIframeFromViewer(
+              yield* Effect.promise(() => response.text()),
+            );
             expect(iframe.sandbox).toBe("allow-scripts");
             expect(iframe.srcdoc).toContain(
               `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_CSP}">`,
@@ -562,7 +606,7 @@ describe("ProjectArtifactBrowserPreview", () => {
             expect(iframe.srcdoc).not.toContain("SECRET_BOARD_TASK_TITLE");
             expect(iframe.srcdoc).not.toContain("SECRET_JSON_DATASET_VALUE");
           }),
-        { artifactLiveData: "off" },
+        { artifactLiveData: mode },
       ),
   );
 
@@ -594,9 +638,9 @@ describe("ProjectArtifactBrowserPreview", () => {
         );
         const responseV1 = yield* dispatchPreviewRequest(mintedV1.path);
         expect(responseV1.status).toBe(200);
-        expect(extractIframeFromViewer(yield* Effect.promise(() => responseV1.text())).srcdoc).toBe(
-          SAMPLE_HTML_V1,
-        );
+        expect(
+          extractPlainViewerFromHtml(yield* Effect.promise(() => responseV1.text())).html,
+        ).toBe(SAMPLE_HTML_V1);
 
         const mintedLatest = yield* createArtifactBrowserPreviewUrl(
           {
@@ -608,7 +652,7 @@ describe("ProjectArtifactBrowserPreview", () => {
         const responseLatest = yield* dispatchPreviewRequest(mintedLatest.path);
         expect(responseLatest.status).toBe(200);
         expect(
-          extractIframeFromViewer(yield* Effect.promise(() => responseLatest.text())).srcdoc,
+          extractPlainViewerFromHtml(yield* Effect.promise(() => responseLatest.text())).html,
         ).toBe(SAMPLE_HTML_V2);
       }),
     ),
