@@ -2213,3 +2213,272 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote pairing script", () => {
+  const NEWER_VERSION = "0.1.13-nightly.20261202.21";
+  const ADOPTED_VERSION = "0.1.10";
+  const UPGRADE_COMMAND =
+    "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
+
+  const runPairingFixture = (input: {
+    readonly runtimeJson?: string;
+    readonly installAdoptedBinary?: boolean;
+    readonly newerBinaryBody?: string;
+    readonly helperOutputOverride?: string;
+  }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+      const sshHelperPath = path.join(repoRoot, "apps/server/src/cli/sshHelper.ts");
+      const home = yield* fs.makeTempDirectoryScoped({
+        directory: path.join(repoRoot, "packages/ssh"),
+        prefix: ".ssh-pairing-test-",
+      });
+      const newerDir = path.join(home, ".t3/runtime/versions", NEWER_VERSION);
+      const adoptedDir = path.join(home, ".t3/runtime/versions", ADOPTED_VERSION);
+      const userdataDir = path.join(home, ".t3/userdata");
+      yield* fs.makeDirectory(newerDir, { recursive: true });
+      yield* fs.makeDirectory(userdataDir, { recursive: true });
+      yield* fs.writeFileString(path.join(newerDir, ".install-complete"), `${NEWER_VERSION}\n`);
+      yield* fs.writeFileString(
+        path.join(home, "helper.ts"),
+        `import * as Effect from "effect/Effect";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { Command } from "effect/cli";
+import { sshHelperCommand } from ${JSON.stringify(sshHelperPath)};
+await Effect.runPromise(Command.runWith(sshHelperCommand, { version: ${JSON.stringify(NEWER_VERSION)} })(process.argv.slice(2)).pipe(Effect.provide(NodeServices.layer)));
+`,
+      );
+      const helperCommand =
+        input.helperOutputOverride !== undefined
+          ? `printf '%s\\n' ${JSON.stringify(input.helperOutputOverride)}`
+          : `exec ${JSON.stringify(process.execPath)} "$HOME/helper.ts" "$2" "$3"`;
+      const newerPairingBody =
+        input.newerBinaryBody ??
+        `printf 'newer:%s\\n' "$*" >> "$HOME/invocations"
+printf '{"credential":"NEWER-CRED"}\\n'`;
+      yield* fs.writeFileString(
+        path.join(newerDir, "t3"),
+        `#!/bin/sh
+set -eu
+if [ "$1" = "__ssh-helper" ]; then
+  ${helperCommand}
+fi
+${newerPairingBody}
+`,
+      );
+      yield* fs.chmod(path.join(newerDir, "t3"), 0o755);
+
+      if (input.installAdoptedBinary !== false) {
+        yield* fs.makeDirectory(adoptedDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(adoptedDir, "t3"),
+          `#!/bin/sh
+set -eu
+printf 'adopted:%s\\n' "$*" >> "$HOME/invocations"
+printf '{"credential":"ADOPTED-CRED"}\\n'
+`,
+        );
+        yield* fs.chmod(path.join(adoptedDir, "t3"), 0o755);
+      }
+
+      if (input.runtimeJson !== undefined) {
+        yield* fs.writeFileString(path.join(userdataDir, "server-runtime.json"), input.runtimeJson);
+      }
+
+      const script = SshTunnel.buildRemotePairingScript("test-pairing-key", {
+        archiveVersion: NEWER_VERSION,
+      });
+      const child = yield* spawner.spawn(
+        ChildProcess.make("/bin/sh", ["-s"], {
+          env: {
+            PATH: "/usr/bin:/bin",
+            HOME: home,
+          },
+          extendEnv: false,
+          stdin: {
+            stream: Stream.make(new TextEncoder().encode(script)),
+            endOnDone: true,
+          },
+        }),
+      );
+      const [stdout, stderr, exitCode] = yield* Effect.all(
+        [
+          child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+          child.exitCode.pipe(Effect.map(Number)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const invocationsPath = path.join(home, "invocations");
+      const invocations = (yield* fs.exists(invocationsPath))
+        ? (yield* fs.readFileString(invocationsPath)).trim().split("\n")
+        : [];
+      return { stdout, stderr, exitCode, invocations, home };
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+  it.effect("uses the adopted live 0.1.10 binary instead of the newer desktop binary", () =>
+    Effect.gen(function* () {
+      const result = yield* runPairingFixture({
+        runtimeJson: JSON.stringify({
+          version: 1,
+          pid: process.pid,
+          port: 3773,
+          origin: "http://127.0.0.1:3773",
+          serverVersion: ADOPTED_VERSION,
+          serviceManaged: true,
+        }),
+      });
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout.trim()), { credential: "ADOPTED-CRED" });
+      assert.deepEqual(result.invocations, [
+        `adopted:auth pairing create --base-dir ${result.home}/.t3 --json`,
+      ]);
+    }),
+  );
+
+  it.effect("falls back to the newer runner when the recorded server PID is dead", () =>
+    Effect.gen(function* () {
+      const result = yield* runPairingFixture({
+        runtimeJson: JSON.stringify({
+          version: 1,
+          pid: 999_999_999,
+          port: 3773,
+          serverVersion: ADOPTED_VERSION,
+        }),
+      });
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout.trim()), { credential: "NEWER-CRED" });
+      assert.deepEqual(result.invocations, [
+        `newer:auth pairing create --base-dir ${result.home}/.t3 --json`,
+      ]);
+    }),
+  );
+
+  it.effect(
+    "falls back safely when the adopted binary is missing or serverVersion fails validation",
+    () =>
+      Effect.gen(function* () {
+        const missingBinary = yield* runPairingFixture({
+          installAdoptedBinary: false,
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+        });
+        assert.equal(missingBinary.exitCode, 0, missingBinary.stderr);
+        assert.deepEqual(JSON.parse(missingBinary.stdout.trim()), { credential: "NEWER-CRED" });
+
+        const traversalVersion = yield* runPairingFixture({
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: "../evil",
+          }),
+        });
+        assert.equal(traversalVersion.exitCode, 0, traversalVersion.stderr);
+        assert.deepEqual(JSON.parse(traversalVersion.stdout.trim()), { credential: "NEWER-CRED" });
+
+        // Defense in depth: even if the helper prints a traversal segment, the shell rejects it.
+        const rogueHelper = yield* runPairingFixture({
+          helperOutputOverride: "../evil",
+        });
+        assert.equal(rogueHelper.exitCode, 0, rogueHelper.stderr);
+        assert.deepEqual(JSON.parse(rogueHelper.stdout.trim()), { credential: "NEWER-CRED" });
+      }),
+  );
+
+  it.effect(
+    "formats a fallback ServerOwnsDatabaseError into an actionable SshPairingError with the upgrade command",
+    () =>
+      Effect.gen(function* () {
+        const failureRun = yield* runPairingFixture({
+          installAdoptedBinary: false,
+          runtimeJson: JSON.stringify({
+            version: 1,
+            pid: process.pid,
+            port: 3773,
+            serverVersion: ADOPTED_VERSION,
+          }),
+          newerBinaryBody:
+            'printf "ServerOwnsDatabaseError: Another T3 Code process, usually a running server, owns /home/user/.t3/userdata, and this CLI would change its database schema.\\n" >&2\nexit 1',
+        });
+        assert.equal(failureRun.exitCode, 1);
+        assert.include(failureRun.stderr, `T3_ADOPTED_SERVER_VERSION=${ADOPTED_VERSION}`);
+
+        const target = {
+          alias: "devbox",
+          hostname: "devbox.example.com",
+          username: "katherine",
+          port: null,
+        } as const;
+        const spawner = ChildProcessSpawner.make(() =>
+          Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+            stderr: Stream.make(new TextEncoder().encode(failureRun.stderr)),
+          }),
+        );
+        const exit = yield* Effect.result(
+          SshTunnel.issueRemotePairingToken(target, undefined, {
+            archiveVersion: NEWER_VERSION,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              ),
+            ),
+          ),
+        );
+        assert.isTrue(Result.isFailure(exit));
+        if (Result.isFailure(exit)) {
+          assert.equal(exit.failure._tag, "SshPairingError");
+          assert.include(exit.failure.message, `t3 ${ADOPTED_VERSION}`);
+          assert.include(exit.failure.message, UPGRADE_COMMAND);
+        }
+
+        const genericSpawner = ChildProcessSpawner.make(() =>
+          Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+            stderr: Stream.make(
+              new TextEncoder().encode(
+                "ServerOwnsDatabaseError: Another T3 Code process owns /home/user/.t3/userdata, and this CLI would change its database schema.\n",
+              ),
+            ),
+          }),
+        );
+        const genericExit = yield* Effect.result(
+          SshTunnel.issueRemotePairingToken(target, undefined, {
+            archiveVersion: NEWER_VERSION,
+          }).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                NodeServices.layer,
+                NodeCrypto.layer,
+                Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, genericSpawner),
+              ),
+            ),
+          ),
+        );
+        assert.isTrue(Result.isFailure(genericExit));
+        if (Result.isFailure(genericExit)) {
+          assert.equal(genericExit.failure._tag, "SshPairingError");
+          assert.include(genericExit.failure.message, "an older t3 server");
+          assert.include(genericExit.failure.message, UPGRADE_COMMAND);
+        }
+
+        const devScript = SshTunnel.buildRemotePairingScript("dev-key", {
+          nodeScriptPath: "/fake/server.ts",
+        });
+        assert.include(devScript, "T3_ARCHIVE_MODE=0");
+      }),
+  );
+});

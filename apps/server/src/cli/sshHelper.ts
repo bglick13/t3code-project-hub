@@ -137,6 +137,74 @@ const runtimePort = Command.make("runtime-port", {
   ),
 );
 
+const SAFE_RUNTIME_VERSION_SEGMENT = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/u;
+
+export const isSafeRuntimeVersionSegment = (version: unknown): version is string =>
+  typeof version === "string" &&
+  SAFE_RUNTIME_VERSION_SEGMENT.test(version) &&
+  !version.includes("..");
+
+const isLiveNonZombiePid = (pid: number): boolean => {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  try {
+    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const commEnd = stat.lastIndexOf(")");
+    const state = commEnd >= 0 ? stat.slice(commEnd + 2, commEnd + 3) : "";
+    if (state === "Z" || state === "X") return false;
+  } catch {
+    // Non-Linux hosts have no /proc; fall back to process.kill(pid, 0).
+  }
+  return true;
+};
+
+/** Returns the validated `serverVersion` for a live default-home server, or null. */
+export const parseLiveRuntimeVersion = (
+  runtimeJson: string,
+  isPidAlive: (pid: number) => boolean = isLiveNonZombiePid,
+): string | null => {
+  try {
+    const runtime = JSON.parse(runtimeJson) as {
+      pid?: unknown;
+      serverVersion?: unknown;
+    };
+    const pid = Number(runtime.pid);
+    if (!Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid)) {
+      return null;
+    }
+    if (!isSafeRuntimeVersionSegment(runtime.serverVersion)) {
+      return null;
+    }
+    return runtime.serverVersion;
+  } catch {
+    return null;
+  }
+};
+
+/** Prints the validated `serverVersion` for a live default-home server, or exits 1. */
+const runtimeVersion = Command.make("runtime-version", {
+  runtimeFile: Argument.String("runtime-file"),
+}).pipe(
+  Command.withHandler(({ runtimeFile }) =>
+    Effect.sync(() => {
+      try {
+        const version = parseLiveRuntimeVersion(NodeFS.readFileSync(runtimeFile, "utf8"));
+        if (version === null) {
+          process.exitCode = 1;
+          return;
+        }
+        process.stdout.write(version);
+      } catch {
+        process.exitCode = 1;
+      }
+    }),
+  ),
+);
+
 const decodeRunningServer = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ pid: Schema.Number, serverVersion: Schema.String })),
 );
@@ -200,6 +268,7 @@ export const sshHelperCommand = Command.make("__ssh-helper").pipe(
     pickPort,
     waitReady,
     runtimePort,
+    runtimeVersion,
     updateRemaining,
     homeOwned,
     keepServer,

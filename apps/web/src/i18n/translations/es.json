@@ -23760,5 +23760,44 @@
   "a4d650a792ce99d5": "Cambiar de Project Hub",
   "b6ea502d2f50dcd5": "Abrir Project Hub",
   "9232bd2523e8e923": "Abre el Coordinator, el tablero, la memoria compartida y los artefactos de este proyecto.",
-  "e3c01fd44834ba6b": "Activa un Coordinator persistente, tablero, memoria compartida y artefactos para este proyecto."
+  "e3c01fd44834ba6b": "Activa un Coordinator persistente, tablero, memoria compartida y artefactos para este proyecto.",
+  "0b90f645bbd71ad7": "La API del portapapeles no está disponible al copiar el comando de actualización.",
+  "0e0fafb6f3458df0": "No se pudo copiar el comando de actualización al portapapeles.",
+  "6f0974b201bb57cf": "Comando de actualización copiado",
+  "85c6407f4cea7081": ["Ejecútalo en ", ["serverLabel"], " para cambiar a ", ["product"], "."],
+  "77b374ec2c103dae": "No se pudo copiar el comando de actualización",
+  "68256367b3d81681": [
+    "Ejecutando ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " original (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a4d118f0c6b9b42c": [
+    "Ejecutando ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " original"
+  ],
+  "6731364e307b754c": [
+    "Cambia ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " a ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " para habilitar Project Hub en este host:"
+  ]
 }

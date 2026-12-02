@@ -23456,5 +23456,43 @@
   "a4d650a792ce99d5": "Switch Project Hub",
   "b6ea502d2f50dcd5": "Open Project Hub",
   "9232bd2523e8e923": "Open this project's Coordinator, Board, shared Memory, and Artifacts.",
-  "e3c01fd44834ba6b": "Enable a persistent Coordinator, Board, shared Memory, and Artifacts for this project."
+  "e3c01fd44834ba6b": "Enable a persistent Coordinator, Board, shared Memory, and Artifacts for this project.",
+  "0b90f645bbd71ad7": "Clipboard API is unavailable while copying upgrade command.",
+  "0e0fafb6f3458df0": "Failed to copy upgrade command to the clipboard.",
+  "6f0974b201bb57cf": "Upgrade command copied",
+  "85c6407f4cea7081": ["Run it on ", ["serverLabel"], " to switch to ", ["product"], "."],
+  "77b374ec2c103dae": "Could not copy upgrade command",
+  "68256367b3d81681": [
+    "Running upstream ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a4d118f0c6b9b42c": [
+    "Running upstream ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6731364e307b754c": [
+    "Switch ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " to ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " to enable Project Hub on this host:"
+  ]
 }

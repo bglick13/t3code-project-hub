@@ -25365,5 +25365,49 @@
   "a4d650a792ce99d5": "Przełącz Project Hub",
   "b6ea502d2f50dcd5": "Otwórz Project Hub",
   "9232bd2523e8e923": "Otwórz Coordinatora, tablicę, wspólną pamięć i artefakty tego projektu.",
-  "e3c01fd44834ba6b": "Włącz trwałego Coordinatora, tablicę, wspólną pamięć i artefakty dla tego projektu."
+  "e3c01fd44834ba6b": "Włącz trwałego Coordinatora, tablicę, wspólną pamięć i artefakty dla tego projektu.",
+  "0b90f645bbd71ad7": "Interfejs API schowka jest niedostępny podczas kopiowania polecenia aktualizacji.",
+  "0e0fafb6f3458df0": "Nie udało się skopiować polecenia aktualizacji do schowka.",
+  "6f0974b201bb57cf": "Skopiowano polecenie aktualizacji",
+  "85c6407f4cea7081": [
+    "Uruchom je na ",
+    ["serverLabel"],
+    ", aby przełączyć się na ",
+    ["product"],
+    "."
+  ],
+  "77b374ec2c103dae": "Nie udało się skopiować polecenia aktualizacji",
+  "68256367b3d81681": [
+    "Działa oryginalna wersja ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a4d118f0c6b9b42c": [
+    "Działa oryginalna wersja ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6731364e307b754c": [
+    "Przełącz ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " na ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ", aby włączyć Project Hub na tym hoście:"
+  ]
 }

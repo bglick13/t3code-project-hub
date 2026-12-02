@@ -13455,5 +13455,27 @@
   "729aee320c60dae6": "Dölj alla",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "3b0ad1f928df913b": "Uppgraderingskommando kopierat",
+  "3fbeb94ebc68ad87": "Kopiera uppgraderingskommando",
+  "a4d118f0c6b9b42c": [
+    "Kör uppströms ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6731364e307b754c": [
+    "Byt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " till ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " för att aktivera Project Hub på den här värden:"
+  ]
 }

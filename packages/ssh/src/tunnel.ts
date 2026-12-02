@@ -1083,6 +1083,7 @@ printf '{"remotePort":%s,"serverKind":"%s"}\\n' "$REMOTE_PORT" "\${REMOTE_MANAGE
 const REMOTE_PAIRING_SCRIPT = `set -eu
 STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
 DEFAULT_SERVER_HOME="$HOME/.t3"
+DEFAULT_RUNTIME_FILE="$DEFAULT_SERVER_HOME/userdata/server-runtime.json"
 RUNNER_FILE="$STATE_DIR/run-t3.sh"
 @@T3_ENSURE_T3_HOME_SCRIPT@@
 mkdir -p "$STATE_DIR"
@@ -1090,8 +1091,29 @@ cat >"$RUNNER_FILE" <<'SH'
 @@T3_RUNNER_SCRIPT@@
 SH
 chmod 700 "$RUNNER_FILE"
+T3_ARCHIVE_MODE=@@T3_ARCHIVE_MODE@@
 PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
-"$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json
+ADOPTED_VERSION=""
+if [ "$T3_ARCHIVE_MODE" = "1" ]; then
+  ADOPTED_VERSION="$("$RUNNER_FILE" __ssh-helper runtime-version "$DEFAULT_RUNTIME_FILE" 2>/dev/null || true)"
+  case "$ADOPTED_VERSION" in
+    "" | "." | ".." | */* | *..* | *[[:space:]]* | *[!0-9A-Za-z._+-]*) ADOPTED_VERSION="" ;;
+  esac
+  if [ -n "$ADOPTED_VERSION" ]; then
+    ADOPTED_BIN="$DEFAULT_SERVER_HOME/runtime/versions/$ADOPTED_VERSION/t3"
+    if [ -f "$ADOPTED_BIN" ] && [ -x "$ADOPTED_BIN" ]; then
+      exec "$ADOPTED_BIN" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json
+    fi
+  fi
+fi
+PAIRING_STATUS=0
+"$RUNNER_FILE" auth pairing create --base-dir "$PAIRING_BASE_DIR" --json || PAIRING_STATUS=$?
+if [ "$PAIRING_STATUS" -ne 0 ]; then
+  if [ -n "$ADOPTED_VERSION" ]; then
+    printf 'T3_ADOPTED_SERVER_VERSION=%s\\n' "$ADOPTED_VERSION" >&2
+  fi
+  exit "$PAIRING_STATUS"
+fi
 `;
 
 const REMOTE_STOP_SCRIPT = `set -eu
@@ -1217,9 +1239,10 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
   });
 }
 
-function buildRemotePairingScript(stateKey: string, input?: RemoteT3RunnerOptions): string {
+export function buildRemotePairingScript(stateKey: string, input?: RemoteT3RunnerOptions): string {
   return applyScriptPlaceholders(REMOTE_PAIRING_SCRIPT, {
     T3_STATE_KEY: stateKey,
+    T3_ARCHIVE_MODE: isNodeScriptRunner(input) ? "0" : "1",
     T3_ENSURE_T3_HOME_SCRIPT: REMOTE_ENSURE_T3_HOME_SCRIPT,
     T3_RUNNER_SCRIPT: stripTrailingNewlines(buildRemoteT3RunnerScript(input)),
   });
@@ -1317,6 +1340,29 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
   },
 );
 
+const REMOTE_HUB_UPGRADE_COMMAND =
+  "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
+
+function formatServerOwnsDatabasePairingError(error: SshCommandError): SshPairingError | null {
+  const combined = `${error.stderr}\n${error.stdout ?? ""}\n${error.message}`;
+  if (
+    !combined.includes("ServerOwnsDatabaseError") &&
+    !combined.includes("this CLI would change its database schema")
+  ) {
+    return null;
+  }
+  const versionMatch = /^T3_ADOPTED_SERVER_VERSION=([0-9A-Za-z][0-9A-Za-z._+-]*)$/mu.exec(
+    error.stderr,
+  );
+  const runningVersion = versionMatch?.[1] ?? null;
+  const serverLabel = runningVersion ? `t3 ${runningVersion}` : "an older t3 server";
+  return new SshPairingError({
+    message: `Could not pair because ${serverLabel} is already running and owns ~/.t3/userdata, and no matching t3 binary was found under ~/.t3/runtime/versions/. Upgrade that host's service and retry: ${REMOTE_HUB_UPGRADE_COMMAND}`,
+    stdout: error.stdout ?? "",
+    cause: error,
+  });
+}
+
 export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingToken")(function* (
   target: DesktopSshEnvironmentTarget,
   input?: SshAuth.SshAuthOptions,
@@ -1340,7 +1386,14 @@ export const issueRemotePairingToken = Effect.fn("ssh/tunnel.issueRemotePairingT
     ...(input?.authSecret === undefined ? {} : { authSecret: input.authSecret }),
     ...(input?.batchMode === undefined ? {} : { batchMode: input.batchMode }),
     ...(input?.interactiveAuth === undefined ? {} : { interactiveAuth: input.interactiveAuth }),
-  });
+  }).pipe(
+    Effect.catchTags({
+      SshCommandError: (error) => {
+        const pairingError = formatServerOwnsDatabasePairingError(error);
+        return Effect.fail(pairingError ?? error);
+      },
+    }),
+  );
   if (!getLastNonEmptyOutputLine(result.stdout)) {
     return yield* new SshPairingError({
       message: "SSH pairing did not return a credential.",

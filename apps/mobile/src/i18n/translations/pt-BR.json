@@ -13591,5 +13591,28 @@
   "729aee320c60dae6": "Ocultar todas",
   "85e05be6a9ae3c23": "Zen",
   "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
+  "3b0ad1f928df913b": "Comando de atualização copiado",
+  "3fbeb94ebc68ad87": "Copiar comando de atualização",
+  "a4d118f0c6b9b42c": [
+    "Executando ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " upstream"
+  ],
+  "6731364e307b754c": [
+    "Mude ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " para ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " para ativar o Project Hub neste host:"
+  ]
 }

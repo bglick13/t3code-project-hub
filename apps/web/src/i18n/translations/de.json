@@ -23825,5 +23825,49 @@
   "a4d650a792ce99d5": "Project Hub wechseln",
   "b6ea502d2f50dcd5": "Project Hub öffnen",
   "9232bd2523e8e923": "Öffne Coordinator, Board, geteilten Speicher und Artefakte dieses Projekts.",
-  "e3c01fd44834ba6b": "Aktiviere einen dauerhaften Coordinator sowie Board, geteilten Speicher und Artefakte für dieses Projekt."
+  "e3c01fd44834ba6b": "Aktiviere einen dauerhaften Coordinator sowie Board, geteilten Speicher und Artefakte für dieses Projekt.",
+  "0b90f645bbd71ad7": "Die Zwischenablage-API ist beim Kopieren des Upgrade-Befehls nicht verfügbar.",
+  "0e0fafb6f3458df0": "Upgrade-Befehl konnte nicht in die Zwischenablage kopiert werden.",
+  "6f0974b201bb57cf": "Upgrade-Befehl kopiert",
+  "85c6407f4cea7081": [
+    "Führe ihn auf ",
+    ["serverLabel"],
+    " aus, um zu ",
+    ["product"],
+    " zu wechseln."
+  ],
+  "77b374ec2c103dae": "Upgrade-Befehl konnte nicht kopiert werden",
+  "68256367b3d81681": [
+    "Es läuft Upstream-",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a4d118f0c6b9b42c": [
+    "Es läuft Upstream-",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6731364e307b754c": [
+    "Wechsle ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " zu ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ", um Project Hub auf diesem Host zu aktivieren:"
+  ]
 }

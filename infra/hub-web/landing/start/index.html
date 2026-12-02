@@ -476,6 +476,12 @@
               installed the Linux CLI archive directly on the devbox, you can also run
               <code>t3 connect</code> there).
             </div>
+            <div class="callout">
+              <strong>Already running upstream <code>t3</code> on this devbox?</strong> B3 Project
+              Hub can pair with an existing upstream <code>t3code.service</code> over SSH. To switch
+              that devbox's service to B3 Project Hub and enable Project Hub on it, run:
+              <pre><code>curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh &amp;&amp; ~/.local/bin/t3 service install</code></pre>
+            </div>
             <h3>Phone access (iPhone or mobile browser)</h3>
             <ul class="bullets">
               <li>

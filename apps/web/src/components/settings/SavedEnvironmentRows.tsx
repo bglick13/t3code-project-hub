@@ -79,7 +79,11 @@ import {
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
-import { ConnectRelayNotice } from "./forkNotice";
+import {
+  ConnectRelayNotice,
+  isUpstreamNonHubServer,
+  UpstreamServerUpgradeNotice,
+} from "./forkNotice";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
@@ -369,6 +373,12 @@ export function SavedBackendListRow({
       }
       detail={
         <>
+          {enabled && isConnected && isUpstreamNonHubServer(environment.serverConfig) ? (
+            <UpstreamServerUpgradeNotice
+              serverLabel={environment.label}
+              serverVersion={serverVersion}
+            />
+          ) : null}
           {diagnosis && diagnosisOpen ? (
             <ConnectionDiagnosisPanel
               hostLabel={environment.label}

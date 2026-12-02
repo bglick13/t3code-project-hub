@@ -23864,5 +23864,44 @@
   "a4d650a792ce99d5": "Changer de Project Hub",
   "b6ea502d2f50dcd5": "Ouvrir Project Hub",
   "9232bd2523e8e923": "Ouvrez le Coordinator, le tableau, la mémoire partagée et les artefacts de ce projet.",
-  "e3c01fd44834ba6b": "Activez un Coordinator persistant, un tableau, une mémoire partagée et des artefacts pour ce projet."
+  "e3c01fd44834ba6b": "Activez un Coordinator persistant, un tableau, une mémoire partagée et des artefacts pour ce projet.",
+  "0b90f645bbd71ad7": "L’API du presse-papiers n’est pas disponible lors de la copie de la commande de mise à niveau.",
+  "0e0fafb6f3458df0": "Échec de la copie de la commande de mise à niveau dans le presse-papiers.",
+  "6f0974b201bb57cf": "Commande de mise à niveau copiée",
+  "85c6407f4cea7081": ["Exécutez-la sur ", ["serverLabel"], " pour passer à ", ["product"], "."],
+  "77b374ec2c103dae": "Impossible de copier la commande de mise à niveau",
+  "68256367b3d81681": [
+    "Exécution de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " en amont (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")"
+  ],
+  "a4d118f0c6b9b42c": [
+    "Exécution de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " en amont"
+  ],
+  "6731364e307b754c": [
+    "Faites passer ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " pour activer Project Hub sur cet hôte :"
+  ]
 }

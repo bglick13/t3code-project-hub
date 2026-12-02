@@ -109,11 +109,19 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(remoteStep).toContain("Linux x64 / arm64 devbox");
     expect(remoteStep).toContain("Settings → Environments");
     expect(remoteStep).toContain("Enable T3 Connect on the remote devbox itself");
+    expect(remoteStep).toContain("Already running upstream t3 on this devbox?");
+    expect(remoteStep).toContain("t3code.service");
+    expect(remoteStep).toContain(
+      "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install",
+    );
     expect(remoteStep).toContain("Settings → Sharing & access");
     expect(remoteStep).toContain("Showing access for");
     expect(remoteStep).toContain("TestFlight");
     expect(remoteStep).toContain("app.b3hub.dev");
     expect(remoteStep.indexOf("Enable T3 Connect on the remote devbox itself")).toBeLessThan(
+      remoteStep.indexOf("Already running upstream t3 on this devbox?"),
+    );
+    expect(remoteStep.indexOf("Already running upstream t3 on this devbox?")).toBeLessThan(
       remoteStep.indexOf("Phone access"),
     );
 
