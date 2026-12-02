@@ -47,7 +47,19 @@ const HTML_ARTIFACT: ProjectArtifactContent = {
     createdByRunId: null,
     createdAt: NOW,
   },
-  content: "<!doctype html><html><body><h1>Mobile Chart</h1></body></html>",
+  content: "<!doctype html><html><body><h1>Mobile Chart v2</h1></body></html>",
+};
+
+const HTML_ARTIFACT_V1: ProjectArtifactContent = {
+  artifact: HTML_ARTIFACT.artifact,
+  version: {
+    ...HTML_ARTIFACT.version,
+    id: "ver-mobile-html-1",
+    version: 1,
+    sha256: "sha-mobile-1",
+    changeNote: "Initial charts",
+  },
+  content: "<!doctype html><html><body><h1>Mobile Chart v1</h1></body></html>",
 };
 
 const mockState = vi.hoisted(() => ({
@@ -56,6 +68,13 @@ const mockState = vi.hoisted(() => ({
   createBrowserPreviewUrl: vi.fn(),
   tryOpenExternalUrl: vi.fn(),
   dialogAlert: vi.fn(),
+  versions: [] as Array<ProjectArtifactContent["version"]>,
+  readVersionOverride: null as
+    | ((input: { readonly version?: number }) => Promise<{
+        readonly _tag: "Success";
+        readonly value: ProjectArtifactContent;
+      }>)
+    | null,
 }));
 
 vi.mock("react-native", () => {
@@ -90,7 +109,9 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 
-vi.mock("../ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("../ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <div data-testid="mobile-spinner" />,
+}));
 vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -155,12 +176,22 @@ vi.mock("@effect/atom-react", () => ({
 }));
 
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
-  runAtomCommand: async (_registry: unknown, command: { readonly __kind?: string }) => {
+  runAtomCommand: async (
+    _registry: unknown,
+    command: { readonly __kind?: string },
+    payload?: { readonly input?: { readonly version?: number } },
+  ) => {
     if (command?.__kind === "read") {
-      return { _tag: "Success" as const, value: HTML_ARTIFACT };
+      if (mockState.readVersionOverride !== null) {
+        return await mockState.readVersionOverride(payload?.input ?? {});
+      }
+      return {
+        _tag: "Success" as const,
+        value: payload?.input?.version === 1 ? HTML_ARTIFACT_V1 : HTML_ARTIFACT,
+      };
     }
     if (command?.__kind === "history") {
-      return { _tag: "Success" as const, value: { versions: [HTML_ARTIFACT.version] } };
+      return { _tag: "Success" as const, value: { versions: mockState.versions } };
     }
     return { _tag: "Success" as const, value: { artifacts: [], comments: [] } };
   },
@@ -252,12 +283,18 @@ function makeSnapshot(): ProjectHubSnapshot {
   };
 }
 
-it("opens HTML artifacts in the device browser via signed preview URL and supports the full-screen Expand reader", async () => {
+function resetMocks() {
   mockState.canOpenInBrowser = true;
   mockState.httpBaseUrl = "https://hub.b3hub.dev:3773";
+  mockState.versions = [HTML_ARTIFACT.version];
+  mockState.readVersionOverride = null;
   mockState.createBrowserPreviewUrl.mockReset();
   mockState.tryOpenExternalUrl.mockReset();
   mockState.dialogAlert.mockReset();
+}
+
+it("opens HTML artifacts in the device browser via signed preview URL and renders a single Open in browser action in the expanded modal (Nit 11)", async () => {
+  resetMocks();
   mockState.createBrowserPreviewUrl.mockResolvedValue({
     _tag: "Success",
     value: {
@@ -308,7 +345,7 @@ it("opens HTML artifacts in the device browser via signed preview URL and suppor
       "artifact-preview",
     );
 
-    // Open the full-screen expanded reader modal and close it cleanly.
+    // Open the full-screen expanded reader modal and verify only ONE Open in browser button exists.
     expect(container.querySelector('[data-rn="modal"]')).toBeNull();
     const expandButton = Array.from(container.querySelectorAll("button")).find(
       (btn) => btn.textContent === "Expand",
@@ -320,6 +357,11 @@ it("opens HTML artifacts in the device browser via signed preview URL and suppor
 
     const modal = container.querySelector('[data-rn="modal"]');
     expect(modal).not.toBeNull();
+    const modalOpenButtons = Array.from(modal!.querySelectorAll("button")).filter(
+      (btn) => btn.textContent === "Open in browser",
+    );
+    expect(modalOpenButtons).toHaveLength(1);
+
     const closeButton = Array.from(modal!.querySelectorAll("button")).find(
       (btn) => btn.textContent === "Close",
     );
@@ -328,6 +370,152 @@ it("opens HTML artifacts in the device browser via signed preview URL and suppor
       closeButton!.click();
     });
     expect(container.querySelector('[data-rn="modal"]')).toBeNull();
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("P2-10: gates Expand and Open in browser while switching versions so stale versions cannot render or open", async () => {
+  resetMocks();
+  mockState.versions = [HTML_ARTIFACT.version, HTML_ARTIFACT_V1.version];
+  let resolveV1!: (value: {
+    readonly _tag: "Success";
+    readonly value: ProjectArtifactContent;
+  }) => void;
+  mockState.readVersionOverride = (input) => {
+    if (input.version === 1) {
+      return new Promise((resolve) => {
+        resolveV1 = resolve;
+      });
+    }
+    return Promise.resolve({ _tag: "Success", value: HTML_ARTIFACT });
+  };
+  mockState.createBrowserPreviewUrl.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      path: "/api/project-hub/artifacts/preview/v1-signed.sig",
+      expiresAt: "2026-12-01T12:30:00.000Z",
+    },
+  });
+  mockState.tryOpenExternalUrl.mockResolvedValue(true);
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          requestedArtifactId={HTML_ARTIFACT.artifact.id}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(
+      Array.from(container.querySelectorAll("button")).some((btn) => btn.textContent === "Expand"),
+    ).toBe(true);
+
+    // Tap v1 version chip -> while v1 is loading, Expand and Open in browser must be gated behind a spinner.
+    const v1Chip = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "v1",
+    );
+    expect(v1Chip).toBeTruthy();
+    await act(async () => {
+      v1Chip!.click();
+    });
+
+    expect(container.querySelector('[data-testid="mobile-spinner"]')).not.toBeNull();
+    expect(
+      Array.from(container.querySelectorAll("button")).some((btn) => btn.textContent === "Expand"),
+    ).toBe(false);
+    expect(
+      Array.from(container.querySelectorAll("button")).some(
+        (btn) => btn.textContent === "Open in browser",
+      ),
+    ).toBe(false);
+
+    // Once v1 finishes loading, Expand and Open in browser return and target v1.
+    await act(async () => {
+      resolveV1({ _tag: "Success", value: HTML_ARTIFACT_V1 });
+      await Promise.resolve();
+    });
+
+    const openBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Open in browser",
+    );
+    expect(openBtn).toBeTruthy();
+    await act(async () => {
+      openBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.createBrowserPreviewUrl).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        artifactId: HTML_ARTIFACT.artifact.id,
+        version: 1,
+      },
+    });
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("P2-6: rejects spoofed or cross-origin preview paths returned by RPC without opening an external URL", async () => {
+  resetMocks();
+  mockState.createBrowserPreviewUrl.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      path: "https://evil.example/api/project-hub/artifacts/preview/payload.sig",
+      expiresAt: "2026-12-01T12:30:00.000Z",
+    },
+  });
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          requestedArtifactId={HTML_ARTIFACT.artifact.id}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    const openBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Open in browser",
+    );
+    expect(openBtn).toBeTruthy();
+
+    await act(async () => {
+      openBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(mockState.tryOpenExternalUrl).not.toHaveBeenCalled();
+    expect(mockState.dialogAlert).toHaveBeenCalledWith(
+      "Failed to open artifact in browser",
+      "Could not resolve the preview URL for this environment.",
+    );
   } finally {
     await act(async () => {
       root.unmount();

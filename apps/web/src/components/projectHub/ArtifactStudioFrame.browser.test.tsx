@@ -14,6 +14,7 @@ import {
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
 import { ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
+import { buildStandaloneArtifactStudioSrcDoc } from "@t3tools/shared/artifactStudio";
 import * as Cause from "effect/Cause";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -1989,5 +1990,100 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
     expect(iframe?.className).toContain("border-0");
     expect(iframe?.className).toContain("rounded-none");
     expect(screen.container.textContent).not.toContain("Artifact Studio");
+  });
+
+  it("P1-3 + P2-5: executes standalone Studio srcdoc cleanly in an opaque sandboxed iframe with read-only shim and script-safe data", async () => {
+    const dashboardHtml = [
+      '<!doctype html><html><head><meta name="t3-studio-sources" content="metrics"></head><body>',
+      "<script>",
+      "  window.__T3_ARTIFACT_STUDIO__.onData(function (data) {",
+      "    window.parent.postMessage({",
+      "      type: 'standalone-studio-check',",
+      "      href: location.href,",
+      "      origin: location.origin,",
+      "      readOnly: window.__T3_ARTIFACT_STUDIO__.readOnly,",
+      "      goal: data && data.project && data.project.goal,",
+      "      passRate: data && data.datasets && data.datasets.metrics && data.datasets.metrics.passRate,",
+      "      xssRan: Boolean(window.__xssRan)",
+      "    }, '*');",
+      "  });",
+      "</script></body></html>",
+    ].join("\n");
+
+    const srcdoc = buildStandaloneArtifactStudioSrcDoc({
+      html: dashboardHtml,
+      payload: {
+        schemaVersion: 1,
+        revision: 7,
+        updatedAt: NOW,
+        project: {
+          projectId: PROJECT_ID,
+          goal: "Safe </script><script>window.__xssRan=true</script> Goal",
+          coordinatorThreadId: null,
+          revision: 7,
+        },
+        artifact: {
+          id: "art-standalone",
+          slug: "standalone-dash",
+          title: "Standalone Dash",
+          version: 1,
+        },
+        board: {
+          summary: {
+            total: 1,
+            waiting: 0,
+            ready: 1,
+            claimed: 0,
+            blocked: 0,
+            completed: 0,
+            failed: 0,
+            canceled: 0,
+          },
+          tasks: [],
+          truncated: false,
+        },
+        datasets: {
+          metrics: { passRate: 98.5 },
+        },
+        sources: {
+          declared: ["metrics"],
+          bound: [],
+          missing: [],
+        },
+      },
+    });
+
+    const received: Array<Record<string, unknown>> = [];
+    const onMessage = (event: MessageEvent) => {
+      if (event.data && event.data.type === "standalone-studio-check") {
+        received.push(event.data as Record<string, unknown>);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    try {
+      await using _screen = await render(
+        <iframe
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          title="Standalone Studio Preview"
+          srcDoc={srcdoc}
+        />,
+      );
+
+      await vi.waitFor(() => {
+        expect(received.length).toBeGreaterThanOrEqual(1);
+      });
+      expect(received[0]).toEqual({
+        type: "standalone-studio-check",
+        href: "about:srcdoc",
+        origin: "null",
+        readOnly: true,
+        goal: "Safe </script><script>window.__xssRan=true</script> Goal",
+        passRate: 98.5,
+        xssRan: false,
+      });
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
   });
 });

@@ -240,6 +240,17 @@ const mockBrowserPreviewUrl = vi.fn();
 const mockOpenExternal = vi.fn(async (_url: string) => undefined);
 let mockEnvironmentHttpBaseUrl: string | null = "https://devbox.tailnet.ts.net:3773";
 let mockUseLocalApi = true;
+let mockBrowserPreviewGate: Promise<void> | null = null;
+let mockBrowserPreviewPathOverride: string | null = null;
+
+function setDesktopBridgeMock(enabled: boolean) {
+  const win = window as unknown as { desktopBridge?: Record<string, unknown> };
+  if (enabled) {
+    win.desktopBridge = {};
+  } else {
+    delete win.desktopBridge;
+  }
+}
 let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
 let mockListArtifactsError: Error | null = null;
 let mockPrimaryArtifactContentOverride: ProjectArtifactContent | null = null;
@@ -436,10 +447,13 @@ vi.mock(import("../../state/use-atom-command"), () => ({
       }
       if (label.endsWith("artifact-browser-preview-url")) {
         mockBrowserPreviewUrl(input);
+        if (mockBrowserPreviewGate !== null) await mockBrowserPreviewGate;
         return {
           _tag: "Success",
           value: {
-            path: `/api/project-hub/artifacts/preview/signed-${String(input.artifactId)}-v${String(input.version ?? 1)}.sig`,
+            path:
+              mockBrowserPreviewPathOverride ??
+              `/api/project-hub/artifacts/preview/signed-${String(input.artifactId)}-v${String(input.version ?? 1)}.sig`,
             expiresAt: "2026-11-28T23:30:00.000Z",
           },
         };
@@ -1307,6 +1321,7 @@ it("expands HTML artifacts to full height, steps prev/next, exits via Esc/Collap
   mockOpenExternal.mockResolvedValue(undefined);
   mockEnvironmentHttpBaseUrl = "https://devbox.tailnet.ts.net:3773";
   mockUseLocalApi = true;
+  setDesktopBridgeMock(true);
 
   const htmlArtifactId = "art-html-dashboard";
   const htmlContent: ProjectArtifactContent = {
@@ -1363,16 +1378,20 @@ it("expands HTML artifacts to full height, steps prev/next, exits via Esc/Collap
       );
     });
 
-    // Without Electron localApi, falls back cleanly to window.open with noopener,noreferrer.
-    mockUseLocalApi = false;
+    // Without Electron (web), synchronously opens about:blank during click, severs opener, and
+    // shows a clickable fallback link when the browser blocks popups (window.open === null).
+    setDesktopBridgeMock(false);
     await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
     await vi.waitFor(() => {
-      expect(windowOpenSpy).toHaveBeenCalledWith(
-        `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
-        "_blank",
-        "noopener,noreferrer",
-      );
+      expect(windowOpenSpy).toHaveBeenCalledWith("about:blank", "_blank");
     });
+    const fallbackLink = screen.getByRole("link", { name: /Open preview/i });
+    await expect.element(fallbackLink).toBeVisible();
+    expect(fallbackLink.element().getAttribute("href")).toBe(
+      `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
+    );
+    expect(fallbackLink.element().getAttribute("target")).toBe("_blank");
+    expect(fallbackLink.element().getAttribute("rel")).toBe("noopener noreferrer");
 
     // Expand hides filter toolbar + list sidebar and removes the hardcoded 560px iframe cap.
     await userEvent.click(screen.getByRole("button", { name: "Expand artifact" }));
@@ -1395,19 +1414,328 @@ it("expands HTML artifacts to full height, steps prev/next, exits via Esc/Collap
     await userEvent.click(screen.getByRole("button", { name: "Previous artifact" }));
     await expect.element(screen.getByText("1 of 2")).toBeVisible();
 
-    // Pressing Escape exits expanded view and restores the outer toolbar & list.
+    // Pressing Escape exits expanded view, restores focus to Expand, and restores the outer toolbar & list.
     await userEvent.keyboard("{Escape}");
     await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toHaveFocus();
     expect(screen.container.querySelector('[data-artifact-expanded="false"]')).not.toBeNull();
     expect(screen.container.querySelector('aside[aria-label="Artifacts"]')).not.toBeNull();
 
-    // Re-expanding and clicking Collapse also exits cleanly.
+    // Re-expanding and clicking Collapse also exits cleanly and restores focus to Expand.
     await userEvent.click(screen.getByRole("button", { name: "Expand artifact" }));
     await userEvent.click(screen.getByRole("button", { name: "Exit expanded view" }));
     await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toHaveFocus();
   } finally {
     mockPrimaryArtifactContentOverride = null;
     mockUseLocalApi = true;
+    setDesktopBridgeMock(false);
+    mockBrowserPreviewGate = null;
+    mockBrowserPreviewPathOverride = null;
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("P1-4 + P2-6: opens about:blank synchronously before delayed web mint, replaces location on success, closes on invalid URL, and falls back on Electron openExternal failure", async () => {
+  await page.viewport(1280, 800);
+  mockBrowserPreviewUrl.mockReset();
+  mockOpenExternal.mockReset();
+  mockEnvironmentHttpBaseUrl = "https://devbox.tailnet.ts.net:3773";
+  mockUseLocalApi = true;
+  setDesktopBridgeMock(false);
+
+  const htmlArtifactId = "art-html-delayed";
+  const htmlContent: ProjectArtifactContent = {
+    artifact: {
+      ...makeArtifactContent(1).artifact,
+      id: htmlArtifactId,
+      slug: "delayed-dashboard",
+      title: "Delayed Dashboard",
+      kind: "html",
+      mimeType: "text/html",
+      currentVersion: 1,
+    },
+    version: {
+      ...makeArtifactContent(1).version,
+      id: "ver-delayed-1",
+      artifactId: htmlArtifactId,
+      version: 1,
+      sha256: "sha-delayed-1",
+    },
+    content: "<!doctype html><html><body><h1>Delayed</h1></body></html>",
+  };
+  mockPrimaryArtifactContentOverride = htmlContent;
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(),
+    artifacts: [htmlContent.artifact],
+  };
+
+  let releaseMint!: () => void;
+  mockBrowserPreviewGate = new Promise<void>((resolve) => {
+    releaseMint = resolve;
+  });
+
+  const mockReplace = vi.fn();
+  const mockClose = vi.fn();
+  const fakeTab = {
+    opener: window as Window | null,
+    closed: false,
+    location: { replace: mockReplace },
+    close: mockClose,
+  };
+  using windowOpenSpy = vi.spyOn(window, "open").mockReturnValue(fakeTab as unknown as Window);
+
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={snapshot}
+          requestedArtifactId={htmlArtifactId}
+        />
+      </div>,
+    );
+
+    // 1. Click Open in browser on web while mint RPC is still pending:
+    //    window.open("about:blank", "_blank") MUST fire synchronously before mint completes.
+    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    expect(windowOpenSpy).toHaveBeenCalledWith("about:blank", "_blank");
+    expect(fakeTab.opener).toBeNull();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    releaseMint();
+    await vi.waitFor(() => {
+      expect(mockReplace).toHaveBeenCalledWith(
+        `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
+      );
+    });
+    expect(mockClose).not.toHaveBeenCalled();
+
+    // 2. Spoofed cross-origin path from RPC closes the pending tab and never navigates to it.
+    mockBrowserPreviewGate = null;
+    mockBrowserPreviewPathOverride = "https://evil.example/api/project-hub/artifacts/preview/a.b";
+    mockReplace.mockClear();
+    mockClose.mockClear();
+    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await vi.waitFor(() => {
+      expect(mockClose).toHaveBeenCalledTimes(1);
+    });
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    // 3. In Electron, shell.openExternal rejection surfaces the clickable fallback link.
+    mockBrowserPreviewPathOverride = null;
+    setDesktopBridgeMock(true);
+    mockOpenExternal.mockRejectedValueOnce(new Error("xdg-open unavailable"));
+    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    const desktopFallback = screen.getByRole("link", { name: /Open preview/i });
+    await expect.element(desktopFallback).toBeVisible();
+    expect(desktopFallback.element().getAttribute("href")).toBe(
+      `https://devbox.tailnet.ts.net:3773/api/project-hub/artifacts/preview/signed-${htmlArtifactId}-v1.sig`,
+    );
+  } finally {
+    mockPrimaryArtifactContentOverride = null;
+    mockUseLocalApi = true;
+    setDesktopBridgeMock(false);
+    mockBrowserPreviewGate = null;
+    mockBrowserPreviewPathOverride = null;
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("P2-7: wraps expanded toolbar controls cleanly at 420px stage width without clipping or overlap", async () => {
+  await page.viewport(1024, 800);
+  const htmlArtifactId = "art-html-narrow";
+  const htmlContent: ProjectArtifactContent = {
+    artifact: {
+      ...makeArtifactContent(2).artifact,
+      id: htmlArtifactId,
+      slug: "narrow-dashboard",
+      title: "Very Long Versioned Interactive Telemetry Dashboard Report",
+      kind: "html",
+      mimeType: "text/html",
+      currentVersion: 2,
+    },
+    version: makeArtifactContent(2).version,
+    content: "<!doctype html><html><body><h1>Narrow Stage</h1></body></html>",
+  };
+  mockPrimaryArtifactContentOverride = htmlContent;
+  const neighbors: Array<ProjectArtifactMeta> = Array.from({ length: 17 }, (_, index) => ({
+    ...makeRunbookContent().artifact,
+    id: `art-neighbor-${index + 2}`,
+    slug: `neighbor-${index + 2}`,
+    title: `Neighbor ${index + 2}`,
+  }));
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(),
+    artifacts: [htmlContent.artifact, ...neighbors],
+  };
+
+  try {
+    await using screen = await render(
+      <div className="flex h-[700px] w-[420px] flex-col overflow-hidden">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={snapshot}
+          requestedArtifactId={htmlArtifactId}
+          expanded={true}
+          canToggleCoordinatorInExpanded={true}
+          showCoordinatorInExpanded={true}
+          onToggleCoordinatorInExpanded={vi.fn()}
+        />
+      </div>,
+    );
+
+    await expect.element(screen.getByText("1 of 18")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Open in browser" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Hide Coordinator" })).toBeVisible();
+
+    const bar = screen.container.querySelector<HTMLElement>('[data-expanded-artifact-bar="true"]')!;
+    expect(bar).not.toBeNull();
+    expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth + 1);
+
+    const barRect = bar.getBoundingClientRect();
+    const controls = Array.from(bar.querySelectorAll<HTMLElement>("button, [role='combobox']"));
+    expect(controls.length).toBeGreaterThanOrEqual(7);
+    const rects = controls.map((el) => el.getBoundingClientRect());
+    for (const rect of rects) {
+      expect(rect.width).toBeGreaterThan(0);
+      expect(rect.height).toBeGreaterThan(0);
+      expect(rect.left).toBeGreaterThanOrEqual(barRect.left - 1);
+      expect(rect.right).toBeLessThanOrEqual(barRect.right + 1);
+    }
+    for (let i = 0; i < rects.length; i += 1) {
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const a = rects[i]!;
+        const b = rects[j]!;
+        const overlapsX = a.left < b.right - 1 && b.left < a.right - 1;
+        const overlapsY = a.top < b.bottom - 1 && b.top < a.bottom - 1;
+        expect(overlapsX && overlapsY).toBe(false);
+      }
+    }
+  } finally {
+    mockPrimaryArtifactContentOverride = null;
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("P2-8 + P2-9: collapses on Escape from inside the HTML iframe (ignoring inputs and wrong tokens), restores focus, and avoids normal-mode clipping on short windows", async () => {
+  await page.viewport(1280, 500);
+  const htmlArtifactId = "art-html-escape";
+  const htmlContent: ProjectArtifactContent = {
+    artifact: {
+      ...makeArtifactContent(1).artifact,
+      id: htmlArtifactId,
+      slug: "escape-dashboard",
+      title: "Escape Dashboard",
+      kind: "html",
+      mimeType: "text/html",
+      currentVersion: 1,
+    },
+    version: {
+      ...makeArtifactContent(1).version,
+      id: "ver-escape-1",
+      artifactId: htmlArtifactId,
+      version: 1,
+      sha256: "sha-escape-1",
+    },
+    content: [
+      "<!doctype html><html><body>",
+      '<input id="field" type="text" />',
+      '<button id="panel" type="button">Panel</button>',
+      "<script>",
+      '  window.addEventListener("message", function (event) {',
+      '    if (event.data === "fire-input-escape") {',
+      '      var input = document.getElementById("field");',
+      "      input.focus();",
+      '      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));',
+      '      event.source.postMessage("test-input-escape-done", "*");',
+      '    } else if (event.data === "fire-panel-escape") {',
+      '      var btn = document.getElementById("panel");',
+      "      btn.focus();",
+      '      btn.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));',
+      "    }",
+      "  });",
+      "</script>",
+      "</body></html>",
+    ].join("\n"),
+  };
+  mockPrimaryArtifactContentOverride = htmlContent;
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(),
+    artifacts: [htmlContent.artifact],
+  };
+
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={snapshot}
+          requestedArtifactId={htmlArtifactId}
+        />
+      </div>,
+    );
+
+    // P2-9: In a 500px short window, the normal-mode HTML iframe fits without bottom clipping.
+    const normalIframe = screen.container.querySelector<HTMLIFrameElement>("iframe");
+    expect(normalIframe).not.toBeNull();
+    expect(normalIframe!.className).not.toContain("min-h-[520px]");
+    const normalRect = normalIframe!.getBoundingClientRect();
+    expect(normalRect.height).toBeGreaterThanOrEqual(200);
+    expect(normalRect.bottom).toBeLessThanOrEqual(501);
+
+    // Expand and verify wrong-token forged escape message is ignored.
+    await userEvent.click(screen.getByRole("button", { name: "Expand artifact" }));
+    await expect.element(screen.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
+    const expandedIframe = screen.container.querySelector<HTMLIFrameElement>("iframe")!;
+    expect(expandedIframe).not.toBeNull();
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "t3:artifact-frame-escape", token: "forged-wrong-token" },
+        origin: "null",
+        source: expandedIframe.contentWindow,
+      }),
+    );
+    await expect.element(screen.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
+
+    // Wait for the nested inner artifact iframe inside artifact-frame.html to mount, then verify:
+    // 1. Escape inside an <input> inside the artifact does NOT collapse.
+    // 2. Escape on a non-editable button inside the artifact DOES collapse and restores focus to Expand!
+    await vi.waitFor(() => {
+      const wrapperWin = expandedIframe.contentWindow;
+      expect(wrapperWin).not.toBeNull();
+      expect(wrapperWin!.frames.length).toBeGreaterThanOrEqual(1);
+    });
+    const innerWin = expandedIframe.contentWindow!.frames[0]!;
+    let inputEscapeAcked = false;
+    const onAck = (event: MessageEvent) => {
+      if (event.data === "test-input-escape-done") {
+        inputEscapeAcked = true;
+      }
+    };
+    window.addEventListener("message", onAck);
+    try {
+      innerWin.postMessage("fire-input-escape", "*");
+      await vi.waitFor(() => {
+        expect(inputEscapeAcked).toBe(true);
+      });
+    } finally {
+      window.removeEventListener("message", onAck);
+    }
+    await expect.element(screen.getByRole("button", { name: "Exit expanded view" })).toBeVisible();
+
+    innerWin.postMessage("fire-panel-escape", "*");
+    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Expand artifact" })).toHaveFocus();
+  } finally {
+    mockPrimaryArtifactContentOverride = null;
     for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
   }
 });

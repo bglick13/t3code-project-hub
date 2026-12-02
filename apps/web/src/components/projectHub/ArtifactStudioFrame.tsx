@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import {
+  ARTIFACT_FRAME_ESCAPE_MESSAGE_TYPE,
   ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE,
   ARTIFACT_FRAME_PATH,
   ARTIFACT_FRAME_READY_MESSAGE_TYPE,
@@ -292,6 +293,7 @@ export function ArtifactStudioFrame({
   snapshot,
   loaded,
   expanded = false,
+  onRequestCollapse,
   onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
@@ -299,6 +301,7 @@ export function ArtifactStudioFrame({
   readonly snapshot: ProjectHubSnapshot;
   readonly loaded: ProjectArtifactContent;
   readonly expanded?: boolean | undefined;
+  readonly onRequestCollapse?: (() => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const gt = useGT();
@@ -829,6 +832,34 @@ export function ArtifactStudioFrame({
     return () => window.removeEventListener("message", handleFrameReady);
   }, [mountIfReady]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Relays trusted Escape key events from the sandboxed artifact frame to exit expanded view.
+  useEffect(() => {
+    if (!onRequestCollapse) return;
+    const handleFrameEscape = (event: MessageEvent) => {
+      const frame = iframeRef.current;
+      if (frame === null || !isTrustedStudioMessageEvent(event, frame)) return;
+      const data: unknown = event.data;
+      if (typeof data !== "object" || data === null) return;
+      const record = data as { readonly type?: unknown; readonly token?: unknown };
+      if (
+        record.type !== ARTIFACT_FRAME_ESCAPE_MESSAGE_TYPE ||
+        record.token !== compiledDoc.bridgeToken
+      ) {
+        return;
+      }
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]',
+        ) !== null
+      ) {
+        return;
+      }
+      onRequestCollapse();
+    };
+    window.addEventListener("message", handleFrameEscape);
+    return () => window.removeEventListener("message", handleFrameEscape);
+  }, [compiledDoc.bridgeToken, onRequestCollapse]);
+
   // Load 1 is the frame shell, which then replaces itself with the wrapper (load 2). Any other
   // load means the frame navigated or reloaded, so the bridge is severed.
   const handleIframeLoad = (event: SyntheticEvent<HTMLIFrameElement>) => {
@@ -1023,7 +1054,7 @@ export function ArtifactStudioFrame({
           "w-full bg-background",
           expanded
             ? "h-full min-h-0 flex-1 rounded-none border-0"
-            : "min-h-[520px] flex-1 rounded-md border border-border",
+            : "min-h-[240px] flex-1 rounded-md border border-border",
         )}
       />
 

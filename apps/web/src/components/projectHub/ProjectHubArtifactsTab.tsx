@@ -1,6 +1,6 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { resolveArtifactBrowserPreviewUrl } from "@t3tools/shared/artifactStudio";
 import type {
   ArtifactCommentAnchorSelector,
   EnvironmentId,
@@ -34,6 +34,7 @@ import {
 import { useContext, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { isElectron } from "../../env";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
@@ -159,6 +160,8 @@ export function ProjectHubArtifactsTab({
     HUB_LIST_MIN_WIDTH + HUB_DETAIL_MIN_WIDTH,
   );
   const [localExpanded, setLocalExpanded] = useState(false);
+  const expandButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusOnCollapseRef = useRef(false);
   const isExpanded = expanded ?? localExpanded;
   const setExpanded = (next: boolean) => {
     if (onExpandedChange) {
@@ -167,7 +170,17 @@ export function ProjectHubArtifactsTab({
       setLocalExpanded(next);
     }
   };
-  const exitExpanded = useStableCallback(() => setExpanded(false));
+  const exitExpanded = useStableCallback(() => {
+    restoreFocusOnCollapseRef.current = true;
+    setExpanded(false);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restores keyboard focus to the Expand button after exiting expanded view via Escape or Collapse.
+  useEffect(() => {
+    if (isExpanded || !restoreFocusOnCollapseRef.current) return;
+    restoreFocusOnCollapseRef.current = false;
+    expandButtonRef.current?.focus();
+  }, [isExpanded]);
 
   const activeArtifacts = sortArtifacts(snapshot.artifacts.filter((a) => a.archivedAt === null));
   const snapshotArchivedArtifacts = sortArtifacts(
@@ -196,6 +209,10 @@ export function ProjectHubArtifactsTab({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
+  const [blockedPreviewState, setBlockedPreviewState] = useState<{
+    readonly url: string;
+    readonly reason: "popup_blocked" | "open_failed";
+  } | null>(null);
 
   const [showPublishForm, setShowPublishForm] = useState(false);
   const [pubTitle, setPubTitle] = useState("");
@@ -475,6 +492,7 @@ export function ProjectHubArtifactsTab({
     setSelectedArtifactId(artifactId);
     setSelectedVersion(null);
     setRawView(false);
+    setBlockedPreviewState(null);
     setComments({ artifactId, threads: NO_COMMENT_THREADS, activeAnchorId: null });
     setPendingDraft(null);
     setResolvedAnchors(new Map());
@@ -633,6 +651,7 @@ export function ProjectHubArtifactsTab({
     if (Number.isNaN(parsed)) return;
     setLoadingContent(true);
     setSelectedVersion(parsed);
+    setBlockedPreviewState(null);
     setPendingDraft(null);
   };
 
@@ -830,7 +849,22 @@ export function ProjectHubArtifactsTab({
       });
       return;
     }
+    setBlockedPreviewState(null);
     setOpeningInBrowser(true);
+
+    const useDesktopShell =
+      isElectron || (typeof window !== "undefined" && window.desktopBridge !== undefined);
+
+    // Open an isolated blank tab synchronously inside the click gesture on web so popup blockers
+    // do not reject opening the preview after the async mint RPC resolves.
+    let pendingTab: Window | null = null;
+    if (!useDesktopShell) {
+      pendingTab = window.open("about:blank", "_blank");
+      if (pendingTab !== null) {
+        pendingTab.opener = null;
+      }
+    }
+
     const version =
       selectedVersion ??
       (loaded !== null && loaded.artifact.id === targetArtifact.id
@@ -846,6 +880,7 @@ export function ProjectHubArtifactsTab({
     });
     setOpeningInBrowser(false);
     if (result._tag !== "Success") {
+      pendingTab?.close();
       toastManager.add({
         type: "error",
         title: gt`Failed to open artifact in browser`,
@@ -853,8 +888,9 @@ export function ProjectHubArtifactsTab({
       });
       return;
     }
-    const resolvedUrl = resolveAssetUrl(httpBaseUrl, result.value.path);
+    const resolvedUrl = resolveArtifactBrowserPreviewUrl(httpBaseUrl, result.value.path);
     if (resolvedUrl === null) {
+      pendingTab?.close();
       toastManager.add({
         type: "error",
         title: gt`Failed to open artifact in browser`,
@@ -862,21 +898,38 @@ export function ProjectHubArtifactsTab({
       });
       return;
     }
-    const localApi = readLocalApi();
-    if (localApi !== undefined) {
-      const openResult = await localApi.shell.openExternal(resolvedUrl).then(
-        () => ({ ok: true as const }),
-        () => ({ ok: false as const }),
-      );
-      if (!openResult.ok) {
+    if (!useDesktopShell) {
+      if (pendingTab !== null && !pendingTab.closed) {
+        pendingTab.location.replace(resolvedUrl);
+      } else {
+        setBlockedPreviewState({ url: resolvedUrl, reason: "popup_blocked" });
         toastManager.add({
-          type: "error",
-          title: gt`Failed to open artifact in browser`,
+          type: "warning",
+          title: gt`Browser blocked opening a new tab`,
+          description: gt`Use the Open preview link to open it in a new tab.`,
         });
       }
       return;
     }
-    window.open(resolvedUrl, "_blank", "noopener,noreferrer");
+
+    let opened = false;
+    const localApi = readLocalApi();
+    if (localApi !== undefined) {
+      try {
+        const openResult: unknown = await localApi.shell.openExternal(resolvedUrl);
+        opened = openResult !== false;
+      } catch {
+        opened = false;
+      }
+    }
+    if (!opened) {
+      setBlockedPreviewState({ url: resolvedUrl, reason: "open_failed" });
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to open artifact in browser`,
+        description: gt`Use the Open preview link to open it manually.`,
+      });
+    }
   };
 
   const displayArtifact = fresherLoadedMeta ?? selectedMeta ?? loaded?.artifact ?? null;
@@ -1248,11 +1301,11 @@ export function ProjectHubArtifactsTab({
           {displayArtifact === null ? (
             <div className="flex min-h-0 flex-1 flex-col">
               {isExpanded ? (
-                <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+                <div className="flex min-h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-1.5">
                   <Button
                     size="xs"
                     variant="ghost"
-                    onClick={() => setExpanded(false)}
+                    onClick={exitExpanded}
                     aria-label={gt`Exit expanded view`}
                     title={gt`Exit expanded view (Esc)`}
                   >
@@ -1273,20 +1326,20 @@ export function ProjectHubArtifactsTab({
               {isExpanded ? (
                 <div
                   data-expanded-artifact-bar="true"
-                  className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-3"
+                  className="flex min-h-(--workspace-topbar-height) shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-border bg-background px-3 py-1.5"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                     <Button
                       size="xs"
                       variant="ghost"
-                      onClick={() => setExpanded(false)}
+                      onClick={exitExpanded}
                       aria-label={gt`Exit expanded view`}
                       title={gt`Exit expanded view (Esc)`}
                     >
                       <Minimize2Icon />
                       <T>Collapse</T>
                     </Button>
-                    <h2 className="truncate text-xs font-semibold text-foreground">
+                    <h2 className="min-w-0 max-w-full truncate text-xs font-semibold text-foreground">
                       {displayArtifact.title}
                     </h2>
                     {displayArtifact.archivedAt !== null ? (
@@ -1298,12 +1351,16 @@ export function ProjectHubArtifactsTab({
                       {artifactKindLabel(displayArtifact.kind, resolveMessage)}
                     </Badge>
                     {versions.length > 0 ? (
-                      <div className="w-28 shrink-0">
+                      <div className="shrink-0">
                         <Select
                           value={String(loaded?.version.version ?? displayArtifact.currentVersion)}
                           onValueChange={handleVersionChange}
                         >
-                          <SelectTrigger size="xs" aria-label={gt`Artifact version`}>
+                          <SelectTrigger
+                            size="xs"
+                            variant="ghost"
+                            aria-label={gt`Artifact version`}
+                          >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectPopup>
@@ -1349,7 +1406,7 @@ export function ProjectHubArtifactsTab({
                     ) : null}
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div className="flex max-w-full flex-wrap items-center gap-1">
                     {displayArtifact.kind === "markdown" && !rawView ? (
                       <Button
                         size="xs"
@@ -1533,6 +1590,7 @@ export function ProjectHubArtifactsTab({
                     ) : null}
 
                     <Button
+                      ref={expandButtonRef}
                       size="icon-xs"
                       variant="outline"
                       onClick={() => setExpanded(true)}
@@ -1544,6 +1602,41 @@ export function ProjectHubArtifactsTab({
                   </div>
                 </div>
               )}
+
+              {blockedPreviewState !== null ? (
+                <div
+                  role="status"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/80 px-3 py-1.5 text-xs"
+                >
+                  <span className="text-muted-foreground">
+                    {blockedPreviewState.reason === "popup_blocked" ? (
+                      <T>Browser blocked opening a new tab.</T>
+                    ) : (
+                      <T>Could not open the preview automatically.</T>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      render={
+                        <a
+                          href={blockedPreviewState.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => setBlockedPreviewState(null)}
+                        />
+                      }
+                    >
+                      <ExternalLinkIcon />
+                      <T>Open preview</T>
+                    </Button>
+                    <Button size="xs" variant="ghost" onClick={() => setBlockedPreviewState(null)}>
+                      <T>Dismiss</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
 
               {isMarkdownPreview ? (
                 <div className="flex min-h-0 flex-1 flex-col">
@@ -1715,7 +1808,10 @@ export function ProjectHubArtifactsTab({
                 </div>
               ) : isHtmlPreview ? (
                 <div
-                  className={cn("flex min-h-0 flex-1 flex-col", isExpanded ? "p-0" : "gap-2 p-4")}
+                  className={cn(
+                    "flex min-h-0 flex-1 flex-col",
+                    isExpanded ? "p-0" : "gap-2 overflow-y-auto p-4",
+                  )}
                 >
                   {loadingContent ? (
                     <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
@@ -1757,6 +1853,7 @@ export function ProjectHubArtifactsTab({
                         snapshot={snapshot}
                         loaded={loaded}
                         expanded={isExpanded}
+                        onRequestCollapse={isExpanded ? exitExpanded : undefined}
                         onOpenThread={onOpenThread}
                       />
                     </>

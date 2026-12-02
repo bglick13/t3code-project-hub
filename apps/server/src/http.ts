@@ -624,9 +624,7 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
 export const layerProjectHubArtifactPreviewRoute = HttpRouter.add(
   "GET",
   `${PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX}/*`,
-  handleProjectHubArtifactPreviewRequest({
-    contentSecurityPolicy: HTML_CONTENT_SECURITY_POLICY,
-  }),
+  handleProjectHubArtifactPreviewRequest(),
   SIGNED_URL_ROUTE_OPTIONS,
 );
 

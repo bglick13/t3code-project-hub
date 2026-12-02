@@ -2785,7 +2785,9 @@ export const layerWsRpc = (
             )
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactBrowserPreviewUrl]: (input) =>
-          createArtifactBrowserPreviewUrl(input).pipe(Effect.mapError(toProjectHubRequestError)),
+          createArtifactBrowserPreviewUrl(input, currentSessionId).pipe(
+            Effect.mapError(toProjectHubRequestError),
+          ),
         [WS_METHODS.projectHubArtifactPublish]: (input) =>
           projectHub.publishArtifact(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactPin]: (input) =>

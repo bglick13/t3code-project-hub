@@ -1,5 +1,4 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
@@ -14,6 +13,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   parseDeclaredStudioJsonSources,
+  resolveArtifactBrowserPreviewUrl,
   selectStudioJsonArtifacts,
   summarizeStudioBoardTasks,
 } from "@t3tools/shared/artifactStudio";
@@ -364,7 +364,7 @@ export function ProjectHubArtifactsTab(props: {
       );
       return;
     }
-    const resolvedUrl = resolveAssetUrl(httpBaseUrl, result.value.path);
+    const resolvedUrl = resolveArtifactBrowserPreviewUrl(httpBaseUrl, result.value.path);
     if (resolvedUrl === null) {
       Dialog.alert(
         gt`Failed to open artifact in browser`,
@@ -591,8 +591,16 @@ export function ProjectHubArtifactsTab(props: {
         loaded.content.startsWith("http://"));
     const activeVersion =
       selectedVersion ?? loaded?.version.version ?? selectedMeta?.currentVersion ?? null;
+    const expectedVersion = selectedVersion ?? selectedMeta?.currentVersion ?? null;
+    const isLoadedForSelection =
+      !loadingContent &&
+      loaded !== null &&
+      loaded.artifact.id === selectedArtifactId &&
+      (expectedVersion === null || loaded.version.version === expectedVersion);
     const studioDeclaredSlugs =
-      isHtml && loaded ? parseDeclaredStudioJsonSources(loaded.content) : [];
+      isHtml && isLoadedForSelection && loaded
+        ? parseDeclaredStudioJsonSources(loaded.content)
+        : [];
     const studioSelection = isHtml
       ? selectStudioJsonArtifacts(snapshot.artifacts, studioDeclaredSlugs)
       : { selected: [], missing: [] };
@@ -615,7 +623,7 @@ export function ProjectHubArtifactsTab(props: {
             }}
           />
           <View className="flex-row flex-wrap items-center justify-end gap-1.5">
-            {loaded ? (
+            {isLoadedForSelection ? (
               <Chip
                 label={gt`Expand`}
                 icon="arrow.up.left.and.arrow.down.right"
@@ -691,7 +699,7 @@ export function ProjectHubArtifactsTab(props: {
                 ) : null}
                 <View className="rounded-full bg-subtle px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                    {gt`v${{ version: loaded?.version.version ?? selectedMeta.currentVersion }}`}
+                    {gt`v${{ version: activeVersion ?? selectedMeta.currentVersion }}`}
                   </Text>
                 </View>
               </View>
@@ -707,11 +715,14 @@ export function ProjectHubArtifactsTab(props: {
               <Text textRole="caption" className="text-foreground-muted">
                 {gt`${{ slug: selectedMeta.slug }} · ${{
                   when: formatHubTimestamp(
-                    loaded?.version.createdAt ?? selectedMeta.updatedAt,
+                    (isLoadedForSelection ? loaded?.version.createdAt : null) ??
+                      selectedMeta.updatedAt,
                     resolveMessage,
                   ),
                 }}`}
-                {loaded ? ` · ${formatByteSize(loaded.version.byteSize)}` : ""}
+                {isLoadedForSelection && loaded
+                  ? ` · ${formatByteSize(loaded.version.byteSize)}`
+                  : ""}
               </Text>
 
               {versions.length > 1 ? (
@@ -756,7 +767,7 @@ export function ProjectHubArtifactsTab(props: {
                 />
               </View>
             </View>
-          ) : loaded ? (
+          ) : isLoadedForSelection && loaded ? (
             <>
               <View className="rounded-2xl border border-border-subtle bg-card p-4">
                 {isMarkdown && !rawView ? (
@@ -1086,7 +1097,7 @@ export function ProjectHubArtifactsTab(props: {
         </ScrollView>
 
         <Modal
-          visible={expandedReaderOpen && loaded !== null}
+          visible={expandedReaderOpen}
           animationType="slide"
           presentationStyle="fullScreen"
           onRequestClose={() => setExpandedReaderOpen(false)}
@@ -1104,16 +1115,16 @@ export function ProjectHubArtifactsTab(props: {
                 >
                   {selectedMeta?.title ?? loaded?.artifact.title ?? ""}
                 </Text>
-                {loaded ? (
+                {activeVersion !== null ? (
                   <View className="rounded-full bg-subtle px-2 py-0.5">
                     <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                      {gt`v${{ version: loaded.version.version }}`}
+                      {gt`v${{ version: activeVersion }}`}
                     </Text>
                   </View>
                 ) : null}
               </View>
               <View className="flex-row items-center gap-1.5">
-                {isHtml && canOpenInBrowser && loaded ? (
+                {isHtml && canOpenInBrowser && isLoadedForSelection && loaded ? (
                   <Chip
                     label={openingInBrowser ? gt`Opening...` : gt`Open in browser`}
                     icon="safari"
@@ -1141,7 +1152,7 @@ export function ProjectHubArtifactsTab(props: {
               </View>
             </View>
 
-            {loaded ? (
+            {isLoadedForSelection && loaded ? (
               <ScrollView className="flex-1" contentContainerClassName="gap-4 px-4 py-4 pb-10">
                 {isMarkdown && !rawView ? (
                   <ProjectHubMarkdown
@@ -1160,20 +1171,6 @@ export function ProjectHubArtifactsTab(props: {
                         switch to Raw to inspect the HTML source.
                       </T>
                     </Text>
-                    {canOpenInBrowser ? (
-                      <View className="flex-row">
-                        <Button
-                          label={openingInBrowser ? gt`Opening...` : gt`Open in browser`}
-                          icon="safari"
-                          tone="primary"
-                          size="compact"
-                          disabled={openingInBrowser}
-                          onPress={() =>
-                            void handleOpenInBrowser(loaded.artifact.id, loaded.version.version)
-                          }
-                        />
-                      </View>
-                    ) : null}
                     {boardSummary ? (
                       <View className="gap-1.5 rounded-xl border border-border-subtle bg-card p-3">
                         <Text textRole="label" className="font-t3-semibold text-foreground">
@@ -1206,7 +1203,11 @@ export function ProjectHubArtifactsTab(props: {
                   </ScrollView>
                 )}
               </ScrollView>
-            ) : null}
+            ) : (
+              <View className="flex-1 items-center justify-center py-8">
+                <AppActivityIndicator colorClassName="accent-icon-muted" />
+              </View>
+            )}
           </View>
         </Modal>
       </View>
