@@ -148,9 +148,10 @@ describe("plain HTML standalone browser preview viewer", () => {
       await userEvent.click(mounted.outerFrame, { position: { x: 40, y: 20 } });
       const report = await mounted.reportPromise;
 
-      // (a) #details resolves against the Blob artifact document, never /api/project-hub/artifacts/preview#details,
-      //     and clicking it does not navigate away from the artifact document.
-      expect(report.href).toMatch(/^blob:/);
+      // (a) #details resolves against the opaque blob:null/ artifact document, never the server
+      //     origin or /api/project-hub/artifacts/preview#details, and clicking it stays on the document.
+      expect(report.href).toMatch(/^blob:null\//);
+      expect(report.href).not.toContain(window.location.origin);
       expect(report.resolvedAnchorHref).toBe(`${report.href}#details`);
       expect(report.resolvedAnchorHref).not.toContain(PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX);
       expect(report.remainedOnArtifactDocument).toBe(true);
@@ -208,8 +209,10 @@ describe("plain HTML standalone browser preview viewer", () => {
     expect(report.baseURI).toBe("https://docs.example.test/guide/");
     expect(report.resolvedRelativeHref).toBe("https://docs.example.test/guide/api.html");
 
-    // (c) Still runs in an opaque origin with no access to outer viewer URL/ticket.
+    // (c) Still runs in an opaque origin with an opaque blob:null/ URL (never server origin or ticket).
     expect(report.origin).toBe("null");
+    expect(report.href).toMatch(/^blob:null\//);
+    expect(report.href).not.toContain(window.location.origin);
     expect(report.parentLocationBlocked).toBe(true);
     expect(report.referrer).toBe("");
     expect(report.href).not.toContain("secret-ticket-payload");

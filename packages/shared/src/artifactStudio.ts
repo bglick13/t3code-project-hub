@@ -907,12 +907,8 @@ function escapeHtmlAttribute(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-/**
- * Builds the outer standalone browser preview viewer document.
- * Plain HTML mounts via a Blob URL inside an opaque sandboxed iframe so `#anchor` links and
- * `<base>` tags resolve against the artifact document instead of the scrubbed viewer URL.
- * Studio HTML mounts via `srcdoc` under `STUDIO_ARTIFACT_PREVIEW_OUTER_CSP` and `Connection-Allowlist: ()`.
- */
+// Plain HTML creates its blob:null/ URL inside an opaque srcdoc iframe so top-level navigation
+// never runs under the server origin while #anchor links and <base> tags keep working.
 export function buildArtifactBrowserPreviewViewerHtml(input: {
   readonly title: string;
   readonly html: string;
@@ -944,14 +940,18 @@ export function buildArtifactBrowserPreviewViewerHtml(input: {
   }
 
   const escapedHtmlJson = escapeJsonForInlineScript(input.html);
-  const mountScript =
-    '(function(){var d=document.getElementById("t3-artifact-html");var f=document.getElementById("t3-artifact-frame");if(!d||!f)return;var html=JSON.parse(d.textContent||"\\"\\"");d.remove();var url=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));f.src=url;window.addEventListener("pagehide",function(){URL.revokeObjectURL(url);},{once:true});})();';
+  const bootstrapSrcdoc = [
+    "<!doctype html>",
+    '<html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"></head><body>',
+    `<script type="application/json" id="t3-artifact-html">${escapedHtmlJson}</script>`,
+    '<script>(function(){var d=document.getElementById("t3-artifact-html");if(!d)return;var html=JSON.parse(d.textContent||"\\"\\"");d.remove();var u=URL.createObjectURL(new Blob([html],{type:"text/html;charset=utf-8"}));location.replace(u);})();</script>',
+    "</body></html>",
+  ].join("");
+  const escapedBootstrapSrcdoc = escapeHtmlAttribute(bootstrapSrcdoc);
   return [
     ...head,
     "<body>",
-    `<iframe id="t3-artifact-frame" sandbox="${PLAIN_HTML_PREVIEW_IFRAME_SANDBOX}" referrerpolicy="no-referrer" title="${escapedTitle}"></iframe>`,
-    `<script type="application/json" id="t3-artifact-html">${escapedHtmlJson}</script>`,
-    `<script>${mountScript}</script>`,
+    `<iframe id="t3-artifact-frame" sandbox="${PLAIN_HTML_PREVIEW_IFRAME_SANDBOX}" referrerpolicy="no-referrer" title="${escapedTitle}" srcdoc="${escapedBootstrapSrcdoc}"></iframe>`,
     "</body>",
     "</html>",
   ].join("");

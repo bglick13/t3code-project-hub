@@ -211,7 +211,7 @@ describe("isArtifactStudioHtml and buildStandaloneArtifactStudioSrcDoc", () => {
     expect(metrics.ok).toBe(1);
   });
 
-  it("builds plain HTML browser preview viewer with Blob mount, no base-uri restriction, and no unused script nonce", () => {
+  it("builds plain HTML browser preview viewer creating the Blob inside an opaque sandboxed iframe (never T3 origin)", () => {
     const html = '<!doctype html><html><body><a href="#details">Details</a></body></html>';
     const viewer = buildArtifactBrowserPreviewViewerHtml({
       title: "Plain Doc",
@@ -221,10 +221,11 @@ describe("isArtifactStudioHtml and buildStandaloneArtifactStudioSrcDoc", () => {
     expect(PLAIN_ARTIFACT_PREVIEW_OUTER_CSP).toBe("frame-ancestors 'none'; object-src 'none'");
     expect(PLAIN_ARTIFACT_PREVIEW_OUTER_CSP).not.toContain("base-uri");
     expect(viewer).not.toContain("nonce=");
-    expect(viewer).toContain('<script type="application/json" id="t3-artifact-html">');
-    expect(viewer).toContain("URL.createObjectURL(new Blob(");
+    // Outer viewer must NEVER create a same-origin Blob URL; the bootstrap runs inside sandboxed srcdoc.
+    expect(viewer.replace(/srcdoc="[^"]*"/, "")).not.toContain("createObjectURL");
     expect(viewer).toContain(
-      '<iframe id="t3-artifact-frame" sandbox="allow-scripts allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" title="Plain Doc"></iframe>',
+      '<iframe id="t3-artifact-frame" sandbox="allow-scripts allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" title="Plain Doc" srcdoc="',
     );
+    expect(viewer).toContain("location.replace(u)");
   });
 });
