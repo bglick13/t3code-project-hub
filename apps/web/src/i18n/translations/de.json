@@ -14606,5 +14606,19 @@
     },
     " ausgewählt"
   ],
-  "5eb679d7ac5a58e3": "Das Board sieht sauber aus. Aktuell keine Bereinigungsvorschläge."
+  "5eb679d7ac5a58e3": "Das Board sieht sauber aus. Aktuell keine Bereinigungsvorschläge.",
+  "287b6359d3006f61": "#{seq} auswählen: Veraltete übergeordnete Aufgabe schließen",
+  "02d65b61a0c09840": "Auswählen: Label {from} in {to} zusammenführen",
+  "76065a04f27b5445": "#{seq} auswählen: Veraltete wartende Aufgabe abbrechen",
+  "3d64212723129317": "#{seq} auswählen: Priorität von P{from} auf P{to} herabstufen",
+  "fb9f3761d7262d71": "{count, plural, one {Die {count} Unteraufgabe ({seqs}) ist abgeschlossen.} other {Alle {count} Unteraufgaben ({seqs}) sind abgeschlossen.}}",
+  "99d175eb7d3ebe59": "Unscharfe Übereinstimmung",
+  "7bbb85f86e22980f": "{seqs}: Schreibweisen- oder Trennzeichenvariante von „{canonical}“ ({count, plural, one {{count} offene Aufgabe} other {{count} offene Aufgaben}}).",
+  "c3a864c5fbc40aee": "{seqs}: Möglicher Tippfehler für „{canonical}“ ({count, plural, one {{count} offene Aufgabe} other {{count} offene Aufgaben}}). Vor dem Anwenden prüfen.",
+  "c5155aa5bc4e2ed5": "Von Dream vorgeschlagene wartende Aufgabe seit {days} T. unverändert.",
+  "ecffaa34da869567": "Wartende Aufgabe ohne aktive Blocker seit {days} T. unverändert.",
+  "4b13276e40679fd6": "Aufgabe mit hoher Priorität (P{from}) seit {days} T. unverändert; auf normale Priorität (P{to}) herabstufen.",
+  "f2aaa6687941aca6": "Das Board wurde geändert, seit diese Vorschau erstellt wurde.",
+  "52e0f47671903963": "Aktualisiere…",
+  "3b638607fb221d21": "Vorschau aktualisieren"
 }

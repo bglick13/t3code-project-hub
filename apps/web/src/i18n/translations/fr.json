@@ -14603,5 +14603,19 @@
     },
     " sélectionnés"
   ],
-  "5eb679d7ac5a58e3": "Le tableau est propre. Aucune suggestion de nettoyage pour le moment."
+  "5eb679d7ac5a58e3": "Le tableau est propre. Aucune suggestion de nettoyage pour le moment.",
+  "287b6359d3006f61": "Sélectionner #{seq} : Fermer la tâche parente obsolète",
+  "02d65b61a0c09840": "Sélectionner : Fusionner l’étiquette {from} vers {to}",
+  "76065a04f27b5445": "Sélectionner #{seq} : Annuler la tâche en attente obsolète",
+  "3d64212723129317": "Sélectionner #{seq} : Rétrograder la priorité de P{from} à P{to}",
+  "fb9f3761d7262d71": "{count, plural, one {La {count} sous-tâche ({seqs}) est terminée.} other {Les {count} sous-tâches ({seqs}) sont terminées.}}",
+  "99d175eb7d3ebe59": "Correspondance floue",
+  "7bbb85f86e22980f": "{seqs} : Variante de casse ou de séparateur de « {canonical} » ({count, plural, one {{count} tâche ouverte} other {{count} tâches ouvertes}}).",
+  "c3a864c5fbc40aee": "{seqs} : Faute de frappe probable pour « {canonical} » ({count, plural, one {{count} tâche ouverte} other {{count} tâches ouvertes}}). Vérifier avant d’appliquer.",
+  "c5155aa5bc4e2ed5": "Tâche en attente proposée par Dream inchangée depuis {days} j.",
+  "ecffaa34da869567": "Tâche en attente sans blocage actif inchangée depuis {days} j.",
+  "4b13276e40679fd6": "Tâche haute priorité (P{from}) inchangée depuis {days} j ; rétrograder en priorité normale (P{to}).",
+  "f2aaa6687941aca6": "Le tableau a changé depuis la génération de cet aperçu.",
+  "52e0f47671903963": "Actualisation…",
+  "3b638607fb221d21": "Actualiser l’aperçu"
 }

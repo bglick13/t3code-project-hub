@@ -14611,5 +14611,19 @@
     },
     " valda"
   ],
-  "5eb679d7ac5a58e3": "Tavlan ser ren ut. Inga rensningsförslag just nu."
+  "5eb679d7ac5a58e3": "Tavlan ser ren ut. Inga rensningsförslag just nu.",
+  "287b6359d3006f61": "Välj #{seq}: Stäng inaktuell överordnad uppgift",
+  "02d65b61a0c09840": "Välj: Slå ihop etiketten {from} till {to}",
+  "76065a04f27b5445": "Välj #{seq}: Avbryt inaktuell väntande uppgift",
+  "3d64212723129317": "Välj #{seq}: Sänk prioritet från P{from} till P{to}",
+  "fb9f3761d7262d71": "{count, plural, one {{count} underuppgift ({seqs}) är slutförd.} other {Alla {count} underuppgifter ({seqs}) är slutförda.}}",
+  "99d175eb7d3ebe59": "Ungefärlig träff",
+  "7bbb85f86e22980f": "{seqs}: Skiftläges- eller skiljeteckenvariant av ”{canonical}” ({count, plural, one {{count} öppen uppgift} other {{count} öppna uppgifter}}).",
+  "c3a864c5fbc40aee": "{seqs}: Möjligt stavfel för ”{canonical}” ({count, plural, one {{count} öppen uppgift} other {{count} öppna uppgifter}}). Granska innan du tillämpar.",
+  "c5155aa5bc4e2ed5": "Dream-föreslagen väntande uppgift orörd i {days} d.",
+  "ecffaa34da869567": "Väntande uppgift utan aktiva blockeringar orörd i {days} d.",
+  "4b13276e40679fd6": "Högprioriterad uppgift (P{from}) orörd i {days} d; sänk till normal prioritet (P{to}).",
+  "f2aaa6687941aca6": "Tavlan har ändrats sedan den här förhandsvisningen skapades.",
+  "52e0f47671903963": "Uppdaterar…",
+  "3b638607fb221d21": "Uppdatera förhandsvisning"
 }

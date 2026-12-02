@@ -6490,5 +6490,19 @@
     " selected"
   ],
   "25aecdee51ecf077": "Groom Board ({count})",
-  "5eb679d7ac5a58e3": "Board looks clean. No grooming suggestions right now."
+  "5eb679d7ac5a58e3": "Board looks clean. No grooming suggestions right now.",
+  "287b6359d3006f61": "Select #{seq}: Close stale parent",
+  "02d65b61a0c09840": "Select: Merge label {from} to {to}",
+  "76065a04f27b5445": "Select #{seq}: Cancel stale waiting task",
+  "3d64212723129317": "Select #{seq}: Demote priority from P{from} to P{to}",
+  "fb9f3761d7262d71": "{count, plural, one {All {count} child task ({seqs}) is completed.} other {All {count} child tasks ({seqs}) are completed.}}",
+  "99d175eb7d3ebe59": "Fuzzy match",
+  "7bbb85f86e22980f": "{seqs}: Case or separator variant of \"{canonical}\" ({count, plural, one {{count} open task} other {{count} open tasks}}).",
+  "c3a864c5fbc40aee": "{seqs}: Possible typo of \"{canonical}\" ({count, plural, one {{count} open task} other {{count} open tasks}}). Review before applying.",
+  "c5155aa5bc4e2ed5": "Dream-proposed waiting task untouched for {days}d.",
+  "ecffaa34da869567": "Waiting task with no active blockers untouched for {days}d.",
+  "4b13276e40679fd6": "High-priority (P{from}) task untouched for {days}d; demote to normal priority (P{to}).",
+  "a2bded0a93096ada": "Refreshing…",
+  "7934dedb79bbd369": "Refresh preview",
+  "f2aaa6687941aca6": "The Board changed since this preview was generated."
 }

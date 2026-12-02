@@ -14598,5 +14598,19 @@
     },
     " seleccionadas"
   ],
-  "5eb679d7ac5a58e3": "El tablero está limpio. No hay sugerencias por ahora."
+  "5eb679d7ac5a58e3": "El tablero está limpio. No hay sugerencias por ahora.",
+  "287b6359d3006f61": "Seleccionar #{seq}: Cerrar tarea principal obsoleta",
+  "02d65b61a0c09840": "Seleccionar: Combinar etiqueta {from} en {to}",
+  "76065a04f27b5445": "Seleccionar #{seq}: Cancelar tarea en espera obsoleta",
+  "3d64212723129317": "Seleccionar #{seq}: Bajar prioridad de P{from} a P{to}",
+  "fb9f3761d7262d71": "{count, plural, one {La {count} subtarea ({seqs}) está completada.} other {Las {count} subtareas ({seqs}) están completadas.}}",
+  "99d175eb7d3ebe59": "Coincidencia aproximada",
+  "7bbb85f86e22980f": "{seqs}: Variante de mayúsculas o separador de «{canonical}» ({count, plural, one {{count} tarea abierta} other {{count} tareas abiertas}}).",
+  "c3a864c5fbc40aee": "{seqs}: Posible errata de «{canonical}» ({count, plural, one {{count} tarea abierta} other {{count} tareas abiertas}}). Revísalo antes de aplicar.",
+  "c5155aa5bc4e2ed5": "Tarea en espera propuesta por Dream sin cambios durante {days} d.",
+  "ecffaa34da869567": "Tarea en espera sin bloqueos activos sin cambios durante {days} d.",
+  "4b13276e40679fd6": "Tarea de alta prioridad (P{from}) sin cambios durante {days} d; bajar a prioridad normal (P{to}).",
+  "f2aaa6687941aca6": "El tablero cambió desde que se generó esta vista previa.",
+  "52e0f47671903963": "Actualizando…",
+  "3b638607fb221d21": "Actualizar vista previa"
 }

@@ -1,6 +1,8 @@
 import {
   buildSelectedBoardGroomingActions,
+  createInitialGroomingSelection,
   groupBoardGroomingSuggestions,
+  reconcileGroomingSelectionOnRefresh,
   selectAllBoardGroomingSuggestions,
   toggleBoardGroomingSelection,
 } from "@t3tools/client-runtime/project-hub-board-grooming";
@@ -9,6 +11,7 @@ import type {
   ProjectBoardGroomingCategory,
   ProjectBoardGroomingReport,
   ProjectBoardGroomingSuggestion,
+  ProjectBoardTaskStatus,
   ProjectId,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
@@ -25,6 +28,7 @@ import { AppText as Text } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
+import { taskStatusTone } from "./projectHubUtils";
 
 const CATEGORY_TITLES: Record<ProjectBoardGroomingCategory, string> = {
   close_stale_parent: msg("Stale parent tasks", { $context: "board grooming category heading" }),
@@ -47,6 +51,7 @@ export function ProjectHubBoardGroomingSheet({
   report,
   loading,
   error,
+  isStale = false,
   onRetryPreview,
 }: {
   readonly environmentId: EnvironmentId;
@@ -56,6 +61,7 @@ export function ProjectHubBoardGroomingSheet({
   readonly report: ProjectBoardGroomingReport | null;
   readonly loading: boolean;
   readonly error: string | null;
+  readonly isStale?: boolean | undefined;
   readonly onRetryPreview: () => void;
 }) {
   const gt = useGT();
@@ -67,16 +73,42 @@ export function ProjectHubBoardGroomingSheet({
 
   const [selectedIds, setSelectedIds] = useState<ReadonlyArray<string>>([]);
   const [trackedReportKey, setTrackedReportKey] = useState<string | null>(null);
+  const [trackedSuggestionIds, setTrackedSuggestionIds] = useState<ReadonlyArray<string> | null>(
+    null,
+  );
   const [applying, setApplying] = useState(false);
   const applySeqRef = useRef(0);
 
-  const reportKey =
-    report === null
-      ? null
-      : `${report.detectedAt}:${report.suggestions.map((item) => item.id).join(",")}`;
-  if (trackedReportKey !== reportKey) {
-    setTrackedReportKey(reportKey);
-    setSelectedIds(report === null ? [] : selectAllBoardGroomingSuggestions(report.suggestions));
+  if (!visible) {
+    if (trackedReportKey !== null || trackedSuggestionIds !== null) {
+      setTrackedReportKey(null);
+      setTrackedSuggestionIds(null);
+      setSelectedIds([]);
+    }
+  } else {
+    const reportKey =
+      report === null
+        ? null
+        : `${report.detectedAt}:${report.suggestions.map((item) => item.id).join(",")}`;
+    if (trackedReportKey !== reportKey) {
+      setTrackedReportKey(reportKey);
+      if (report === null) {
+        if (trackedSuggestionIds === null) {
+          setSelectedIds([]);
+        }
+      } else {
+        setSelectedIds(
+          trackedSuggestionIds === null
+            ? createInitialGroomingSelection(report.suggestions)
+            : reconcileGroomingSelectionOnRefresh({
+                previousSelectedIds: selectedIds,
+                previousSuggestionIds: trackedSuggestionIds,
+                nextSuggestions: report.suggestions,
+              }),
+        );
+        setTrackedSuggestionIds(report.suggestions.map((item) => item.id));
+      }
+    }
   }
 
   const suggestions = report?.suggestions ?? [];
@@ -84,13 +116,15 @@ export function ProjectHubBoardGroomingSheet({
   const selectedSet = new Set(selectedIds);
   const selectedCount = suggestions.filter((item) => selectedSet.has(item.id)).length;
   const allSelected = suggestions.length > 0 && selectedCount === suggestions.length;
+  const isInitialLoading = loading && report === null;
+  const controlsDisabled = applying || loading;
 
   const handleToggleSuggestion = (suggestionId: string) => {
     setSelectedIds((prev) => toggleBoardGroomingSelection(prev, suggestionId));
   };
 
   const handleApplySelected = async () => {
-    if (applying || selectedCount === 0) return;
+    if (controlsDisabled || selectedCount === 0) return;
     const actions = buildSelectedBoardGroomingActions(suggestions, selectedIds);
     if (actions.length === 0) return;
 
@@ -122,37 +156,96 @@ export function ProjectHubBoardGroomingSheet({
     }
   };
 
-  const renderSuggestionSummary = (suggestion: ProjectBoardGroomingSuggestion) => {
+  const statusLabel = (status: ProjectBoardTaskStatus) =>
+    taskStatusTone(status, resolveMessage).label;
+
+  const suggestionAccessibleLabel = (suggestion: ProjectBoardGroomingSuggestion): string => {
     switch (suggestion.category) {
       case "close_stale_parent":
+        return gt("Select #{seq}: Close stale parent", { seq: suggestion.taskSeq });
+      case "merge_duplicate_label":
+        return gt("Select: Merge label {from} to {to}", {
+          from: suggestion.fromLabel,
+          to: suggestion.toLabel,
+        });
+      case "archive_stale_waiting":
+        return gt("Select #{seq}: Cancel stale waiting task", { seq: suggestion.taskSeq });
+      case "reprioritize_stale":
+        return gt("Select #{seq}: Demote priority from P{from} to P{to}", {
+          seq: suggestion.taskSeq,
+          from: suggestion.fromPriority,
+          to: suggestion.toPriority,
+        });
+    }
+  };
+
+  const renderSuggestionSummary = (suggestion: ProjectBoardGroomingSuggestion) => {
+    switch (suggestion.category) {
+      case "close_stale_parent": {
+        const childSeqs = suggestion.completedChildSeqs.map((seq) => `#${seq}`).join(", ");
         return (
           <View className="min-w-0 flex-1 gap-1">
             <Text textRole="footnote" className="font-t3-semibold text-foreground">
               #{suggestion.taskSeq} {suggestion.taskTitle}
             </Text>
             <Text textRole="caption" className="font-t3-medium text-primary">
-              {suggestion.currentStatus} → {suggestion.targetStatus}
+              {statusLabel(suggestion.currentStatus)} → {statusLabel(suggestion.targetStatus)}
             </Text>
             <Text textRole="caption" className="text-foreground-muted">
-              {suggestion.reason}
+              {gt(
+                "{count, plural, one {All {count} child task ({seqs}) is completed.} other {All {count} child tasks ({seqs}) are completed.}}",
+                {
+                  count: suggestion.completedChildSeqs.length,
+                  seqs: childSeqs,
+                },
+              )}
             </Text>
           </View>
         );
-      case "merge_duplicate_label":
+      }
+      case "merge_duplicate_label": {
+        const taskSeqs = suggestion.tasks.map((task) => `#${task.seq}`).join(", ");
         return (
           <View className="min-w-0 flex-1 gap-1">
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              {gt('"{from}" → "{to}" ({count, plural, one {{count} task} other {{count} tasks}})', {
-                from: suggestion.fromLabel,
-                to: suggestion.toLabel,
-                count: suggestion.tasks.length,
-              })}
-            </Text>
+            <View className="flex-row flex-wrap items-center gap-1.5">
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                {gt(
+                  '"{from}" → "{to}" ({count, plural, one {{count} task} other {{count} tasks}})',
+                  {
+                    from: suggestion.fromLabel,
+                    to: suggestion.toLabel,
+                    count: suggestion.tasks.length,
+                  },
+                )}
+              </Text>
+              {suggestion.matchKind === "fuzzy" ? (
+                <Text textRole="micro" className="font-t3-semibold text-warning">
+                  {gt("Fuzzy match", { $context: "board grooming label match badge" })}
+                </Text>
+              ) : null}
+            </View>
             <Text textRole="caption" className="text-foreground-muted">
-              {suggestion.tasks.map((task) => `#${task.seq}`).join(", ")}: {suggestion.reason}
+              {suggestion.matchKind === "exact"
+                ? gt(
+                    '{seqs}: Case or separator variant of "{canonical}" ({count, plural, one {{count} open task} other {{count} open tasks}}).',
+                    {
+                      seqs: taskSeqs,
+                      canonical: suggestion.toLabel,
+                      count: suggestion.canonicalUsageCount,
+                    },
+                  )
+                : gt(
+                    '{seqs}: Possible typo of "{canonical}" ({count, plural, one {{count} open task} other {{count} open tasks}}). Review before applying.',
+                    {
+                      seqs: taskSeqs,
+                      canonical: suggestion.toLabel,
+                      count: suggestion.canonicalUsageCount,
+                    },
+                  )}
             </Text>
           </View>
         );
+      }
       case "archive_stale_waiting":
         return (
           <View className="min-w-0 flex-1 gap-1">
@@ -160,10 +253,16 @@ export function ProjectHubBoardGroomingSheet({
               #{suggestion.taskSeq} {suggestion.taskTitle}
             </Text>
             <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-              {suggestion.currentStatus} → {suggestion.targetStatus}
+              {statusLabel(suggestion.currentStatus)} → {statusLabel(suggestion.targetStatus)}
             </Text>
             <Text textRole="caption" className="text-foreground-muted">
-              {suggestion.reason}
+              {suggestion.isDreamProposed
+                ? gt("Dream-proposed waiting task untouched for {days}d.", {
+                    days: suggestion.staleDays,
+                  })
+                : gt("Waiting task with no active blockers untouched for {days}d.", {
+                    days: suggestion.staleDays,
+                  })}
             </Text>
           </View>
         );
@@ -177,7 +276,14 @@ export function ProjectHubBoardGroomingSheet({
               P{suggestion.fromPriority} → P{suggestion.toPriority}
             </Text>
             <Text textRole="caption" className="text-foreground-muted">
-              {suggestion.reason}
+              {gt(
+                "High-priority (P{from}) task untouched for {days}d; demote to normal priority (P{to}).",
+                {
+                  from: suggestion.fromPriority,
+                  days: suggestion.staleDays,
+                  to: suggestion.toPriority,
+                },
+              )}
             </Text>
           </View>
         );
@@ -222,7 +328,7 @@ export function ProjectHubBoardGroomingSheet({
           keyboardShouldPersistTaps="handled"
           contentContainerClassName="gap-4 px-4 py-4"
         >
-          {loading ? (
+          {isInitialLoading ? (
             <View className="flex-row items-center justify-center gap-2 py-8">
               <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
               <Text textRole="footnote" className="text-foreground-muted">
@@ -241,83 +347,102 @@ export function ProjectHubBoardGroomingSheet({
                 onPress={onRetryPreview}
               />
             </View>
-          ) : suggestions.length === 0 ? (
-            <View className="flex-row items-center gap-2 rounded-2xl border border-border-subtle bg-card p-4">
-              <SymbolView name="checkmark.circle" size={16} tintColorClassName="accent-primary" />
-              <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
-                <T>Board looks clean. No grooming suggestions right now.</T>
-              </Text>
-            </View>
           ) : (
             <>
-              <View className="flex-row flex-wrap items-center justify-between gap-2">
-                <Text textRole="caption" className="text-foreground-muted">
-                  <T>
-                    <Var>{selectedCount}</Var> of <Var>{suggestions.length}</Var> selected
-                  </T>
-                </Text>
-                <View className="flex-row items-center gap-1.5">
-                  <Chip
-                    label={gt("Select all")}
-                    size="small"
-                    disabled={allSelected || applying}
-                    onPress={() => setSelectedIds(selectAllBoardGroomingSuggestions(suggestions))}
-                  />
-                  <Chip
-                    label={gt("Select none")}
-                    size="small"
-                    disabled={selectedCount === 0 || applying}
-                    onPress={() => setSelectedIds([])}
-                  />
-                </View>
-              </View>
-
-              {groups.map((group) => (
-                <View key={group.category} className="gap-2">
-                  <Text
-                    textRole="caption"
-                    className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
-                  >
-                    {resolveMessage(CATEGORY_TITLES[group.category])} ({group.suggestions.length})
+              {isStale ? (
+                <View className="flex-row flex-wrap items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card px-3.5 py-2.5">
+                  <Text textRole="caption" className="min-w-0 flex-1 text-foreground-muted">
+                    <T>The Board changed since this preview was generated.</T>
                   </Text>
-                  {group.suggestions.map((suggestion) => {
-                    const isChecked = selectedSet.has(suggestion.id);
-                    const accessibilityLabel =
-                      suggestion.category === "merge_duplicate_label"
-                        ? gt("Merge label {from} to {to}", {
-                            from: suggestion.fromLabel,
-                            to: suggestion.toLabel,
-                          })
-                        : gt("Select task #{seq}", { seq: suggestion.taskSeq });
-                    return (
-                      <Pressable
-                        key={suggestion.id}
-                        accessibilityRole="checkbox"
-                        accessibilityState={{ checked: isChecked, disabled: applying }}
-                        accessibilityLabel={accessibilityLabel}
-                        disabled={applying}
-                        onPress={() => handleToggleSuggestion(suggestion.id)}
-                        className={
-                          isChecked
-                            ? "flex-row items-start gap-3 rounded-2xl border border-primary bg-card p-3.5"
-                            : "flex-row items-start gap-3 rounded-2xl border border-border-subtle bg-card p-3.5"
-                        }
-                      >
-                        <View className="pt-0.5">
-                          <SymbolView
-                            name={isChecked ? "checkmark.circle.fill" : "circle"}
-                            size={18}
-                            tintColorClassName={
-                              isChecked ? "accent-primary" : "accent-foreground-muted"
-                            }
-                          />
-                        </View>
-                        {renderSuggestionSummary(suggestion)}
-                      </Pressable>
-                    );
-                  })}
+                  <Chip
+                    label={loading ? gt("Refreshing…") : gt("Refresh preview")}
+                    icon="arrow.clockwise"
+                    size="small"
+                    disabled={controlsDisabled}
+                    onPress={onRetryPreview}
+                  />
                 </View>
-              ))}
+              ) : null}
+
+              {suggestions.length === 0 ? (
+                <View className="flex-row items-center gap-2 rounded-2xl border border-border-subtle bg-card p-4">
+                  <SymbolView
+                    name="checkmark.circle"
+                    size={16}
+                    tintColorClassName="accent-primary"
+                  />
+                  <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+                    <T>Board looks clean. No grooming suggestions right now.</T>
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View className="flex-row flex-wrap items-center justify-between gap-2">
+                    <Text textRole="caption" className="text-foreground-muted">
+                      <T>
+                        <Var>{selectedCount}</Var> of <Var>{suggestions.length}</Var> selected
+                      </T>
+                    </Text>
+                    <View className="flex-row items-center gap-1.5">
+                      <Chip
+                        label={gt("Select all")}
+                        size="small"
+                        disabled={allSelected || controlsDisabled}
+                        onPress={() =>
+                          setSelectedIds(selectAllBoardGroomingSuggestions(suggestions))
+                        }
+                      />
+                      <Chip
+                        label={gt("Select none")}
+                        size="small"
+                        disabled={selectedCount === 0 || controlsDisabled}
+                        onPress={() => setSelectedIds([])}
+                      />
+                    </View>
+                  </View>
+
+                  {groups.map((group) => (
+                    <View key={group.category} className="gap-2">
+                      <Text
+                        textRole="caption"
+                        className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
+                      >
+                        {resolveMessage(CATEGORY_TITLES[group.category])} (
+                        {group.suggestions.length})
+                      </Text>
+                      {group.suggestions.map((suggestion) => {
+                        const isChecked = selectedSet.has(suggestion.id);
+                        return (
+                          <Pressable
+                            key={suggestion.id}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: isChecked, disabled: controlsDisabled }}
+                            accessibilityLabel={suggestionAccessibleLabel(suggestion)}
+                            disabled={controlsDisabled}
+                            onPress={() => handleToggleSuggestion(suggestion.id)}
+                            className={
+                              isChecked
+                                ? "flex-row items-start gap-3 rounded-2xl border border-primary bg-card p-3.5"
+                                : "flex-row items-start gap-3 rounded-2xl border border-border-subtle bg-card p-3.5"
+                            }
+                          >
+                            <View className="pt-0.5">
+                              <SymbolView
+                                name={isChecked ? "checkmark.circle.fill" : "circle"}
+                                size={18}
+                                tintColorClassName={
+                                  isChecked ? "accent-primary" : "accent-foreground-muted"
+                                }
+                              />
+                            </View>
+                            {renderSuggestionSummary(suggestion)}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ))}
+                </>
+              )}
             </>
           )}
         </ScrollView>
@@ -331,7 +456,7 @@ export function ProjectHubBoardGroomingSheet({
             tone="primary"
             size="compact"
             loading={applying}
-            disabled={loading || applying || selectedCount === 0}
+            disabled={controlsDisabled || selectedCount === 0}
             onPress={() => void handleApplySelected()}
           />
         </View>

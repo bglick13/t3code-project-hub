@@ -6477,5 +6477,19 @@
     " selecionados"
   ],
   "25aecdee51ecf077": "Organizar quadro ({count})",
-  "5eb679d7ac5a58e3": "O quadro está limpo. Nenhuma sugestão no momento."
+  "5eb679d7ac5a58e3": "O quadro está limpo. Nenhuma sugestão no momento.",
+  "287b6359d3006f61": "Selecionar #{seq}: Fechar tarefa principal obsoleta",
+  "02d65b61a0c09840": "Selecionar: Mesclar etiqueta {from} em {to}",
+  "76065a04f27b5445": "Selecionar #{seq}: Cancelar tarefa em espera obsoleta",
+  "3d64212723129317": "Selecionar #{seq}: Rebaixar prioridade de P{from} para P{to}",
+  "fb9f3761d7262d71": "{count, plural, one {A {count} subtarefa ({seqs}) foi concluída.} other {Todas as {count} subtarefas ({seqs}) foram concluídas.}}",
+  "99d175eb7d3ebe59": "Correspondência aproximada",
+  "7bbb85f86e22980f": "{seqs}: Variante de maiúsculas/minúsculas ou separador de \"{canonical}\" ({count, plural, one {{count} tarefa aberta} other {{count} tarefas abertas}}).",
+  "c3a864c5fbc40aee": "{seqs}: Possível erro de digitação de \"{canonical}\" ({count, plural, one {{count} tarefa aberta} other {{count} tarefas abertas}}). Revise antes de aplicar.",
+  "c5155aa5bc4e2ed5": "Tarefa em espera proposta pelo Dream sem alterações há {days} d.",
+  "ecffaa34da869567": "Tarefa em espera sem bloqueios ativos sem alterações há {days} d.",
+  "4b13276e40679fd6": "Tarefa de alta prioridade (P{from}) sem alterações há {days} d; rebaixar para prioridade normal (P{to}).",
+  "a2bded0a93096ada": "Atualizando…",
+  "7934dedb79bbd369": "Atualizar prévia",
+  "f2aaa6687941aca6": "O quadro mudou desde que esta prévia foi gerada."
 }

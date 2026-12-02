@@ -938,6 +938,31 @@ export const ProjectBoardPeer = Schema.Struct({
 });
 export type ProjectBoardPeer = typeof ProjectBoardPeer.Type;
 
+export const PROJECT_BOARD_TASK_MAX_PRIORITY = 1000;
+export const PROJECT_BOARD_GROOMING_MAX_ACTIONS = 100;
+export const PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS = 200;
+export const PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH = 128;
+const PROJECT_BOARD_GROOMING_MAX_ID_LENGTH = 256;
+const PROJECT_BOARD_GROOMING_MAX_TIMESTAMP_LENGTH = 64;
+
+export const ProjectBoardTaskPriority = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: PROJECT_BOARD_TASK_MAX_PRIORITY }),
+);
+export type ProjectBoardTaskPriority = typeof ProjectBoardTaskPriority.Type;
+
+const ProjectBoardGroomingId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_ID_LENGTH),
+);
+const ProjectBoardGroomingLabel = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_LABEL_LENGTH),
+);
+const ProjectBoardGroomingTimestamp = IsoDateTime.check(
+  Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_TIMESTAMP_LENGTH),
+);
+
+export const ProjectBoardGroomingLabelMatchKind = Schema.Literals(["exact", "fuzzy"]);
+export type ProjectBoardGroomingLabelMatchKind = typeof ProjectBoardGroomingLabelMatchKind.Type;
+
 export const ProjectBoardGroomingCategory = Schema.Literals([
   "close_stale_parent",
   "merge_duplicate_label",
@@ -953,60 +978,67 @@ export const ProjectBoardGroomingSummary = Schema.Struct({
 export type ProjectBoardGroomingSummary = typeof ProjectBoardGroomingSummary.Type;
 
 export const ProjectBoardGroomingTaskRef = Schema.Struct({
-  taskId: TrimmedNonEmptyString,
+  taskId: ProjectBoardGroomingId,
   seq: PositiveInt,
   title: TrimmedNonEmptyString,
-  expectedUpdatedAt: IsoDateTime,
+  expectedUpdatedAt: ProjectBoardGroomingTimestamp,
 });
 export type ProjectBoardGroomingTaskRef = typeof ProjectBoardGroomingTaskRef.Type;
 
 export const ProjectBoardGroomingSuggestion = Schema.Union([
   Schema.Struct({
-    id: TrimmedNonEmptyString,
+    id: ProjectBoardGroomingId,
     category: Schema.Literal("close_stale_parent"),
-    taskId: TrimmedNonEmptyString,
+    taskId: ProjectBoardGroomingId,
     taskSeq: PositiveInt,
     taskTitle: TrimmedNonEmptyString,
     currentStatus: ProjectBoardTaskStatus,
     targetStatus: Schema.Literal("completed"),
-    completedChildSeqs: Schema.Array(PositiveInt),
-    expectedCompletedTaskIds: Schema.Array(TrimmedNonEmptyString),
-    expectedUpdatedAt: IsoDateTime,
+    completedChildSeqs: Schema.Array(PositiveInt).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
+    ),
+    expectedCompletedTaskIds: Schema.Array(ProjectBoardGroomingId).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
+    ),
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
     reason: TrimmedNonEmptyString,
   }),
   Schema.Struct({
-    id: TrimmedNonEmptyString,
+    id: ProjectBoardGroomingId,
     category: Schema.Literal("merge_duplicate_label"),
-    fromLabel: TrimmedNonEmptyString,
-    toLabel: TrimmedNonEmptyString,
-    tasks: Schema.Array(ProjectBoardGroomingTaskRef),
+    fromLabel: ProjectBoardGroomingLabel,
+    toLabel: ProjectBoardGroomingLabel,
+    matchKind: ProjectBoardGroomingLabelMatchKind,
+    tasks: Schema.Array(ProjectBoardGroomingTaskRef).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
+    ),
     canonicalUsageCount: PositiveInt,
     reason: TrimmedNonEmptyString,
   }),
   Schema.Struct({
-    id: TrimmedNonEmptyString,
+    id: ProjectBoardGroomingId,
     category: Schema.Literal("archive_stale_waiting"),
-    taskId: TrimmedNonEmptyString,
+    taskId: ProjectBoardGroomingId,
     taskSeq: PositiveInt,
     taskTitle: TrimmedNonEmptyString,
     currentStatus: Schema.Literal("waiting"),
-    targetStatus: Schema.Literals(["canceled", "ready"]),
+    targetStatus: Schema.Literal("canceled"),
     staleDays: NonNegativeInt,
     isDreamProposed: Schema.Boolean,
-    expectedUpdatedAt: IsoDateTime,
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
     reason: TrimmedNonEmptyString,
   }),
   Schema.Struct({
-    id: TrimmedNonEmptyString,
+    id: ProjectBoardGroomingId,
     category: Schema.Literal("reprioritize_stale"),
-    taskId: TrimmedNonEmptyString,
+    taskId: ProjectBoardGroomingId,
     taskSeq: PositiveInt,
     taskTitle: TrimmedNonEmptyString,
     currentStatus: ProjectBoardTaskStatus,
-    fromPriority: NonNegativeInt,
-    toPriority: NonNegativeInt,
+    fromPriority: ProjectBoardTaskPriority,
+    toPriority: ProjectBoardTaskPriority,
     staleDays: NonNegativeInt,
-    expectedUpdatedAt: IsoDateTime,
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
     reason: TrimmedNonEmptyString,
   }),
 ]);
@@ -1022,40 +1054,42 @@ export type ProjectBoardGroomingReport = typeof ProjectBoardGroomingReport.Type;
 
 export const ProjectBoardGroomingAction = Schema.Union([
   Schema.Struct({
-    suggestionId: TrimmedNonEmptyString,
+    suggestionId: ProjectBoardGroomingId,
     category: Schema.Literal("close_stale_parent"),
-    taskId: TrimmedNonEmptyString,
+    taskId: ProjectBoardGroomingId,
     expectedStatus: ProjectBoardTaskStatus,
-    expectedUpdatedAt: IsoDateTime,
-    expectedCompletedTaskIds: Schema.Array(TrimmedNonEmptyString),
-  }),
-  Schema.Struct({
-    suggestionId: TrimmedNonEmptyString,
-    category: Schema.Literal("merge_duplicate_label"),
-    fromLabel: TrimmedNonEmptyString,
-    toLabel: TrimmedNonEmptyString,
-    tasks: Schema.Array(
-      Schema.Struct({
-        taskId: TrimmedNonEmptyString,
-        expectedUpdatedAt: IsoDateTime,
-      }),
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+    expectedCompletedTaskIds: Schema.Array(ProjectBoardGroomingId).check(
+      Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS),
     ),
   }),
   Schema.Struct({
-    suggestionId: TrimmedNonEmptyString,
-    category: Schema.Literal("archive_stale_waiting"),
-    taskId: TrimmedNonEmptyString,
-    targetStatus: Schema.Literals(["canceled", "ready"]),
-    expectedUpdatedAt: IsoDateTime,
+    suggestionId: ProjectBoardGroomingId,
+    category: Schema.Literal("merge_duplicate_label"),
+    fromLabel: ProjectBoardGroomingLabel,
+    toLabel: ProjectBoardGroomingLabel,
+    tasks: Schema.Array(
+      Schema.Struct({
+        taskId: ProjectBoardGroomingId,
+        expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+      }),
+    ).check(Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_NESTED_ITEMS)),
   }),
   Schema.Struct({
-    suggestionId: TrimmedNonEmptyString,
+    suggestionId: ProjectBoardGroomingId,
+    category: Schema.Literal("archive_stale_waiting"),
+    taskId: ProjectBoardGroomingId,
+    targetStatus: Schema.Literal("canceled"),
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
+  }),
+  Schema.Struct({
+    suggestionId: ProjectBoardGroomingId,
     category: Schema.Literal("reprioritize_stale"),
-    taskId: TrimmedNonEmptyString,
+    taskId: ProjectBoardGroomingId,
     expectedStatus: ProjectBoardTaskStatus,
-    expectedPriority: NonNegativeInt,
-    toPriority: NonNegativeInt,
-    expectedUpdatedAt: IsoDateTime,
+    expectedPriority: ProjectBoardTaskPriority,
+    toPriority: ProjectBoardTaskPriority,
+    expectedUpdatedAt: ProjectBoardGroomingTimestamp,
   }),
 ]);
 export type ProjectBoardGroomingAction = typeof ProjectBoardGroomingAction.Type;
@@ -1067,7 +1101,9 @@ export type ProjectHubBoardGroomPreviewInput = typeof ProjectHubBoardGroomPrevie
 
 export const ProjectHubBoardGroomApplyInput = Schema.Struct({
   projectId: ProjectId,
-  actions: Schema.Array(ProjectBoardGroomingAction),
+  actions: Schema.Array(ProjectBoardGroomingAction).check(
+    Schema.isMaxLength(PROJECT_BOARD_GROOMING_MAX_ACTIONS),
+  ),
 });
 export type ProjectHubBoardGroomApplyInput = typeof ProjectHubBoardGroomApplyInput.Type;
 

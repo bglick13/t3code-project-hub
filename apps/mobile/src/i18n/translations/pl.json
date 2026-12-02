@@ -6481,5 +6481,19 @@
     }
   ],
   "25aecdee51ecf077": "Uporządkuj tablicę ({count})",
-  "5eb679d7ac5a58e3": "Tablica jest uporządkowana. Brak sugestii w tej chwili."
+  "5eb679d7ac5a58e3": "Tablica jest uporządkowana. Brak sugestii w tej chwili.",
+  "287b6359d3006f61": "Zaznacz #{seq}: Zamknij nieaktualne zadanie nadrzędne",
+  "02d65b61a0c09840": "Zaznacz: Połącz etykietę {from} z {to}",
+  "76065a04f27b5445": "Zaznacz #{seq}: Anuluj nieaktualne zadanie oczekujące",
+  "3d64212723129317": "Zaznacz #{seq}: Obniż priorytet z P{from} do P{to}",
+  "fb9f3761d7262d71": "{count, plural, one {{count} zadanie podrzędne ({seqs}) zostało ukończone.} few {Wszystkie {count} zadania podrzędne ({seqs}) zostały ukończone.} many {Wszystkie {count} zadań podrzędnych ({seqs}) zostało ukończonych.} other {Wszystkie {count} zadań podrzędnych ({seqs}) zostało ukończonych.}}",
+  "99d175eb7d3ebe59": "Dopasowanie przybliżone",
+  "7bbb85f86e22980f": "{seqs}: Wariant wielkości liter lub separatora dla „{canonical}” ({count, plural, one {{count} otwarte zadanie} few {{count} otwarte zadania} many {{count} otwartych zadań} other {{count} otwartych zadań}}).",
+  "c3a864c5fbc40aee": "{seqs}: Możliwa literówka dla „{canonical}” ({count, plural, one {{count} otwarte zadanie} few {{count} otwarte zadania} many {{count} otwartych zadań} other {{count} otwartych zadań}}). Sprawdź przed zastosowaniem.",
+  "c5155aa5bc4e2ed5": "Oczekujące zadanie zaproponowane przez Dream bez zmian od {days} dni.",
+  "ecffaa34da869567": "Oczekujące zadanie bez aktywnych blokerów bez zmian od {days} dni.",
+  "4b13276e40679fd6": "Zadanie o wysokim priorytecie (P{from}) bez zmian od {days} dni; obniż do zwykłego priorytetu (P{to}).",
+  "a2bded0a93096ada": "Odświeżanie…",
+  "7934dedb79bbd369": "Odśwież podgląd",
+  "f2aaa6687941aca6": "Tablica zmieniła się od czasu wygenerowania tego podglądu."
 }

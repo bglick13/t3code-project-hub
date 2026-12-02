@@ -1756,12 +1756,12 @@ it("gates the Groom Board badge by suggestion count and permission, and previews
     expect(screen.container.querySelector("[data-board-groom-trigger]")).toBeNull();
   }
 
-  // 3. Visible when permitted and suggestionCount > 0; preview -> toggle checkbox -> apply only checked.
+  // 3. Visible when permitted and suggestionCount > 0; preview -> fuzzy unchecked by default -> stale refresh preserves selection -> apply only checked.
   boardPermissions.allowed = true;
   const previewReport: ProjectBoardGroomingReport = {
     projectId: PROJECT_ID,
     detectedAt: now,
-    suggestionCount: 2,
+    suggestionCount: 3,
     suggestions: [
       {
         id: "close_stale_parent:task-52",
@@ -1774,23 +1774,40 @@ it("gates the Groom Board badge by suggestion count and permission, and previews
         completedChildSeqs: [53, 54],
         expectedCompletedTaskIds: ["task-53", "task-54"],
         expectedUpdatedAt: now,
-        reason: "All 2 child task(s) (#53, #54) are completed.",
+        reason: "raw server reason should not render directly",
       },
       {
         id: "merge_duplicate_label:Bug=>bug",
         category: "merge_duplicate_label",
         fromLabel: "Bug",
         toLabel: "bug",
+        matchKind: "exact",
         tasks: [
           { taskId: "task-1", seq: 1, title: "Fix crash", expectedUpdatedAt: now },
           { taskId: "task-2", seq: 2, title: "Fix scroll", expectedUpdatedAt: now },
         ],
         canonicalUsageCount: 4,
-        reason: 'Case variant of "bug" (4 open task(s)).',
+        reason: "raw exact server reason",
+      },
+      {
+        id: "merge_duplicate_label:dreamign=>dreaming",
+        category: "merge_duplicate_label",
+        fromLabel: "dreamign",
+        toLabel: "dreaming",
+        matchKind: "fuzzy",
+        tasks: [{ taskId: "task-3", seq: 3, title: "Dream polish", expectedUpdatedAt: now }],
+        canonicalUsageCount: 5,
+        reason: "raw fuzzy server reason",
       },
     ],
   };
-  mockGroomPreview.mockResolvedValue({ _tag: "Success", value: previewReport });
+  const refreshedReport: ProjectBoardGroomingReport = {
+    ...previewReport,
+    detectedAt: "2026-11-27T20:05:00.000Z",
+  };
+  mockGroomPreview
+    .mockResolvedValueOnce({ _tag: "Success", value: previewReport })
+    .mockResolvedValueOnce({ _tag: "Success", value: refreshedReport });
   mockGroomApply.mockResolvedValue({
     _tag: "Success",
     value: {
@@ -1802,6 +1819,10 @@ it("gates the Groom Board badge by suggestion count and permission, and previews
     },
   });
 
+  const initialGroomSnapshot: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    boardGroomingSummary: { suggestionCount: 3, detectedAt: now },
+  };
   const container = document.createElement("div");
   container.className = "flex h-[720px] w-[1080px] flex-col";
   await using screen = await render(
@@ -1809,10 +1830,7 @@ it("gates the Groom Board badge by suggestion count and permission, and previews
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
       workspaceRoot="/tmp/project"
-      snapshot={{
-        ...baseSnapshot,
-        boardGroomingSummary: { suggestionCount: 2, detectedAt: now },
-      }}
+      snapshot={initialGroomSnapshot}
     />,
     { container },
   );
@@ -1820,20 +1838,73 @@ it("gates the Groom Board badge by suggestion count and permission, and previews
   const trigger = screen.container.querySelector("[data-board-groom-trigger]");
   expect(trigger).not.toBeNull();
   expect(trigger?.textContent).toContain("Groom Board");
-  expect(trigger?.textContent).toContain("2");
+  expect(trigger?.textContent).toContain("3");
 
   await userEvent.click(screen.getByRole("button", { name: /Groom Board/ }));
   await vi.waitFor(() => {
     expect(mockGroomPreview).toHaveBeenCalledWith({ projectId: PROJECT_ID });
     expect(document.body.textContent).toContain("Epic: Board hygiene");
+    // Exact + close parent selected by default (2 of 3); fuzzy merge unchecked by default.
     expect(document.body.textContent).toContain("Apply selected (2)");
   });
+  expect(document.body.textContent).toContain("All 2 child tasks (#53, #54) are completed.");
+  expect(document.body.textContent).toContain("Fuzzy match");
+  expect(document.body.textContent).not.toContain("raw server reason");
+  await expect
+    .element(page.getByRole("checkbox", { name: "Select #52: Close stale parent" }))
+    .toBeChecked();
+  await expect
+    .element(page.getByRole("checkbox", { name: "Select: Merge label Bug to bug" }))
+    .toBeChecked();
+  await expect
+    .element(page.getByRole("checkbox", { name: "Select: Merge label dreamign to dreaming" }))
+    .not.toBeChecked();
 
-  // Uncheck the label merge suggestion so only the stale parent close is applied.
-  await userEvent.click(page.getByRole("checkbox", { name: "Merge label Bug to bug" }));
+  // Uncheck the exact label merge suggestion so only the stale parent close is selected.
+  await userEvent.click(page.getByRole("checkbox", { name: "Select: Merge label Bug to bug" }));
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain("Apply selected (1)");
   });
+
+  // Simulate a live Board task mutation while the preview dialog is open -> stale banner appears.
+  const mutatedTasksSnapshot: ProjectHubSnapshot = {
+    ...initialGroomSnapshot,
+    revision: initialGroomSnapshot.revision + 1,
+    tasks: [
+      {
+        ...initialGroomSnapshot.tasks[0]!,
+        updatedAt: "2026-11-27T20:03:00.000Z",
+      },
+      ...initialGroomSnapshot.tasks.slice(1),
+    ],
+  };
+  await screen.rerender(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={mutatedTasksSnapshot}
+    />,
+  );
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain(
+      "The Board changed since this preview was generated.",
+    );
+  });
+
+  // Clicking Refresh preview reloads the preview while preserving the user's unchecked selection.
+  await userEvent.click(page.getByRole("button", { name: "Refresh preview" }));
+  await vi.waitFor(() => {
+    expect(mockGroomPreview).toHaveBeenCalledTimes(2);
+    expect(document.body.querySelector("[data-grooming-stale-banner]")).toBeNull();
+  });
+  expect(document.body.textContent).toContain("Apply selected (1)");
+  await expect
+    .element(page.getByRole("checkbox", { name: "Select: Merge label Bug to bug" }))
+    .not.toBeChecked();
+  await expect
+    .element(page.getByRole("checkbox", { name: "Select: Merge label dreamign to dreaming" }))
+    .not.toBeChecked();
 
   expect(mockGroomApply).not.toHaveBeenCalled();
   await userEvent.click(page.getByRole("button", { name: "Apply selected (1)" }));
