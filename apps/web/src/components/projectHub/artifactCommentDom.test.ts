@@ -9,7 +9,9 @@ import { wordsHast, type WordsHastOptions } from "../../markdown/wordsHast";
 import {
   areHighlightOverlayRectsEqual,
   collectAnnotatableTextNodes,
+  collectLegacyAnnotatableTextNodes,
   computeHighlightOverlayRects,
+  reanchorArtifactCommentInDom,
   resolveHighlightSegments,
 } from "./artifactCommentDom";
 
@@ -234,6 +236,111 @@ describe("artifactCommentDom.computeHighlightOverlayRects", () => {
       );
     }
   });
+
+  it("keeps legacy exact-offset comments on A<br>B instead of silently jumping to a later AB paragraph", () => {
+    const el = (
+      tagName: string,
+      children: Array<Node>,
+      attrs: Record<string, string> = {},
+    ): Element =>
+      ({
+        nodeType: 1,
+        tagName,
+        hasAttribute: (name: string) => name in attrs,
+        getAttribute: (name: string) => attrs[name] ?? null,
+        childNodes: children,
+      }) as unknown as Element;
+    const text = (nodeValue: string): Text =>
+      ({
+        nodeType: 3,
+        nodeValue,
+        childNodes: [],
+      }) as unknown as Text;
+
+    const textA = text("A");
+    const textB = text("B");
+    const textBetween = text("\n");
+    const textAB = text("AB");
+    const root = el("DIV", [
+      el("P", [textA, el("BR", []), textB]),
+      textBetween,
+      el("P", [textAB]),
+    ]) as unknown as HTMLElement;
+
+    const canonical = collectAnnotatableTextNodes(root);
+    const legacy = collectLegacyAnnotatableTextNodes(root);
+    expect(canonical.plainText).toBe("A\nB\nAB");
+    expect(legacy.plainText).toBe("AB\nAB");
+
+    // Pre-shared-projection comment recorded on A<br>B stored quote "AB" at offset 0..2.
+    const legacySelector = extractArtifactCommentAnchorSelector(legacy.plainText, 0, 2)!;
+    expect(legacySelector.quote).toBe("AB");
+
+    // Naive canonical reanchoring would jump to the later AB paragraph via unique_quote.
+    expect(
+      reanchorArtifactComment(canonical.plainText, legacySelector, { onRecordedVersion: true }),
+    ).toMatchObject({
+      status: "anchored",
+      matchKind: "unique_quote",
+      startOffset: 4,
+      endOffset: 6,
+      matchedText: "AB",
+    });
+
+    // DOM reanchoring checks the legacy projection first and maps back to A<br>B's canonical span.
+    const resolved = reanchorArtifactCommentInDom(canonical, legacySelector, {
+      onRecordedVersion: true,
+      getLegacyProjection: () => legacy,
+    });
+    expect(resolved).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_offset",
+      startOffset: 0,
+      endOffset: 3,
+      matchedText: "A\nB",
+      score: 1,
+    });
+
+    // Even without context on the recorded version, exact legacy offset stays on A<br>B.
+    const contextlessResolved = reanchorArtifactCommentInDom(
+      canonical,
+      { ...legacySelector, prefixContext: "", suffixContext: "" },
+      {
+        onRecordedVersion: true,
+        getLegacyProjection: () => legacy,
+      },
+    );
+    expect(contextlessResolved).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_offset",
+      startOffset: 0,
+      endOffset: 3,
+      matchedText: "A\nB",
+    });
+
+    // Across an unrelated edit above (onRecordedVersion: false), exact legacy context still pins A<br>B.
+    const editedRoot = el("DIV", [
+      el("P", [text("Intro")]),
+      text("\n"),
+      el("P", [textA, el("BR", []), textB]),
+      textBetween,
+      el("P", [textAB]),
+    ]) as unknown as HTMLElement;
+    const editedCanonical = collectAnnotatableTextNodes(editedRoot);
+    const editedLegacy = collectLegacyAnnotatableTextNodes(editedRoot);
+    expect(
+      reanchorArtifactCommentInDom(editedCanonical, legacySelector, {
+        onRecordedVersion: false,
+        getLegacyProjection: () => editedLegacy,
+      }),
+    ).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_context",
+      startOffset: 6,
+      endOffset: 9,
+      matchedText: "A\nB",
+    });
+  });
 });
 
 describe("wordsHast vs shared projectMarkdownToAnchorText parity", () => {
@@ -340,6 +447,26 @@ describe("wordsHast vs shared projectMarkdownToAnchorText parity", () => {
       "leading UTF-8 BOM and CRLF line endings",
       "\uFEFF# Title\r\n\r\nFirst **line**.\r\n\r\nSecond `line`.",
       "First line.",
+    ],
+    [
+      "internal CRLF in prose and fenced code before a comment quote",
+      "first\r\nsecond\r\n\r\n```ts\r\nconst a = 1;\r\nconst b = 2;\r\n```\r\n\r\nTarget quote after CRLF.",
+      "Target quote after CRLF.",
+    ],
+    [
+      "lone CR line endings before a comment quote",
+      "alpha\rbeta\r\rTarget after CR.",
+      "Target after CR.",
+    ],
+    [
+      "math delimiters kept literal in artifact mode",
+      "before $x^2$ after and $$y^2$$ end.",
+      "before $x^2$ after",
+    ],
+    [
+      "details block ignored identically between paragraphs",
+      "Before details.\n\n<details><summary>Summary</summary>Body</details>\n\nAfter details.",
+      "After details.",
     ],
     [
       "GFM footnotes with repeated references",

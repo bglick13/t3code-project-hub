@@ -17,7 +17,7 @@ import {
   summarizeStudioBoardTasks,
 } from "@t3tools/shared/artifactStudio";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -482,6 +482,26 @@ export function ProjectHubArtifactsTab(props: {
     );
   });
 
+  const loadedMarkdownContent =
+    selectedArtifactId !== null && !loadingContent && loaded?.artifact.kind === "markdown"
+      ? loaded.content
+      : null;
+  const loadedMarkdownVersion =
+    selectedArtifactId !== null && !loadingContent && loaded?.artifact.kind === "markdown"
+      ? loaded.version.version
+      : null;
+  const partitionedComments = useMemo(() => {
+    if (loadedMarkdownContent === null || loadedMarkdownVersion === null) {
+      return null;
+    }
+    return partitionAndSortMobileArtifactComments(
+      commentThreads,
+      loadedMarkdownContent,
+      loadedMarkdownVersion,
+      showResolvedComments,
+    );
+  }, [commentThreads, loadedMarkdownContent, loadedMarkdownVersion, showResolvedComments]);
+
   if (selectedArtifactId !== null) {
     const snapshotSelectedMeta =
       collectionArtifacts.find((artifact) => artifact.id === selectedArtifactId) ??
@@ -774,15 +794,9 @@ export function ProjectHubArtifactsTab(props: {
                 )}
               </View>
 
-              {isMarkdown
+              {isMarkdown && partitionedComments !== null
                 ? (() => {
-                    const { openCount, resolvedCount, visible } =
-                      partitionAndSortMobileArtifactComments(
-                        commentThreads,
-                        loaded.content,
-                        loaded.version.version,
-                        showResolvedComments,
-                      );
+                    const { openCount, resolvedCount, visible } = partitionedComments;
                     const viewingVersion = loaded.version.version;
                     return (
                       <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">

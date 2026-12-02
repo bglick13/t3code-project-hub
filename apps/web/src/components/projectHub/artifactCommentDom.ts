@@ -1,6 +1,8 @@
 import {
   type ArtifactCommentAnchorSelector,
   extractArtifactCommentAnchorSelector,
+  reanchorArtifactComment,
+  type ResolvedArtifactCommentAnchor,
 } from "@t3tools/contracts";
 import {
   type AnchorTextTreeAdapter,
@@ -62,6 +64,7 @@ function isIgnoredDomElement(element: Element): boolean {
     isAnchorIgnoredTagName(element.tagName) ||
     element.hasAttribute("data-artifact-comment-ignore") ||
     element.hasAttribute("data-thread-find-ignore") ||
+    element.hasAttribute("data-markdown-details") ||
     (typeof element.getAttribute === "function" && element.getAttribute("role") === "toolbar")
   );
 }
@@ -92,6 +95,158 @@ export function collectAnnotatableTextNodes(root: HTMLElement): AnnotatableTextM
     plainText: projected.plainText,
     segments: projected.segments as ReadonlyArray<AnnotatableTextSegment>,
   };
+}
+
+function isLegacyIgnoredDomElement(element: Element): boolean {
+  const tag = element.tagName.toUpperCase();
+  return (
+    tag === "BUTTON" ||
+    tag === "SCRIPT" ||
+    tag === "STYLE" ||
+    tag === "TEXTAREA" ||
+    tag === "INPUT" ||
+    element.hasAttribute("data-artifact-comment-ignore")
+  );
+}
+
+/**
+ * Mirrors the pre-shared-projection DOM text concatenation so existing anchors
+ * recorded before the shared projection resolve on their original DOM nodes
+ * instead of jumping to a later quote match.
+ */
+export function collectLegacyAnnotatableTextNodes(root: HTMLElement): AnnotatableTextMap {
+  const segments: Array<AnnotatableTextSegment> = [];
+  const chunks: Array<string> = [];
+  let offset = 0;
+
+  const visit = (node: Node, isRoot: boolean) => {
+    if (node.nodeType === 3) {
+      const value = node.nodeValue ?? "";
+      if (value.length > 0) {
+        const start = offset;
+        const end = start + value.length;
+        segments.push({
+          node: node as Text,
+          nodeStart: 0,
+          nodeEnd: value.length,
+          start,
+          end,
+        });
+        chunks.push(value);
+        offset = end;
+      }
+      return;
+    }
+    if (!isRoot && node.nodeType === 1 && isLegacyIgnoredDomElement(node as Element)) {
+      return;
+    }
+    const children = node.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i += 1) {
+      visit(children[i]!, false);
+    }
+  };
+
+  visit(root, true);
+  return {
+    plainText: chunks.join(""),
+    segments,
+  };
+}
+
+function mapLegacyRangeToCanonicalOffsets(
+  legacySegments: ReadonlyArray<AnnotatableTextSegment>,
+  canonicalSegmentByNode: ReadonlyMap<Text, AnnotatableTextSegment>,
+  legacyStart: number,
+  legacyEnd: number,
+): { readonly startOffset: number; readonly endOffset: number } | null {
+  let mappedStart = Number.POSITIVE_INFINITY;
+  let mappedEnd = Number.NEGATIVE_INFINITY;
+
+  for (const lseg of legacySegments) {
+    if (legacyStart >= lseg.end || legacyEnd <= lseg.start) continue;
+    const cseg = canonicalSegmentByNode.get(lseg.node);
+    if (cseg === undefined) continue;
+    const nodeSliceStart = lseg.nodeStart + Math.max(0, legacyStart - lseg.start);
+    const nodeSliceEnd = lseg.nodeStart + Math.min(lseg.end - lseg.start, legacyEnd - lseg.start);
+    const overlapStart = Math.max(nodeSliceStart, cseg.nodeStart);
+    const overlapEnd = Math.min(nodeSliceEnd, cseg.nodeEnd);
+    if (overlapEnd <= overlapStart) continue;
+    mappedStart = Math.min(mappedStart, cseg.start + (overlapStart - cseg.nodeStart));
+    mappedEnd = Math.max(mappedEnd, cseg.start + (overlapEnd - cseg.nodeStart));
+  }
+
+  if (!Number.isFinite(mappedStart) || !Number.isFinite(mappedEnd) || mappedEnd <= mappedStart) {
+    return null;
+  }
+  return { startOffset: mappedStart, endOffset: mappedEnd };
+}
+
+function isExactAnchorMatch(resolved: ResolvedArtifactCommentAnchor): boolean {
+  return (
+    resolved.status === "anchored" &&
+    ((resolved.matchKind === "exact_offset" && resolved.score === 1) ||
+      resolved.matchKind === "exact_context")
+  );
+}
+
+export function reanchorArtifactCommentInDom(
+  canonical: AnnotatableTextMap,
+  anchor: ArtifactCommentAnchorSelector,
+  options: {
+    readonly onRecordedVersion: boolean;
+    readonly getLegacyProjection: () => AnnotatableTextMap;
+    readonly getCanonicalSegmentByNode?: () => ReadonlyMap<Text, AnnotatableTextSegment>;
+  },
+): ResolvedArtifactCommentAnchor {
+  const canonicalResolved = reanchorArtifactComment(canonical.plainText, anchor, {
+    onRecordedVersion: options.onRecordedVersion,
+  });
+  if (isExactAnchorMatch(canonicalResolved)) {
+    return canonicalResolved;
+  }
+
+  const legacy = options.getLegacyProjection();
+  if (legacy.plainText === canonical.plainText) {
+    return canonicalResolved;
+  }
+
+  const legacyResolved = reanchorArtifactComment(legacy.plainText, anchor, {
+    onRecordedVersion: options.onRecordedVersion,
+  });
+  const preferLegacy =
+    isExactAnchorMatch(legacyResolved) ||
+    (canonicalResolved.status === "detached" &&
+      canonicalResolved.detachedReason !== "ambiguous" &&
+      legacyResolved.status === "anchored");
+  if (preferLegacy && legacyResolved.startOffset !== null && legacyResolved.endOffset !== null) {
+    let segmentByNode = options.getCanonicalSegmentByNode?.();
+    if (segmentByNode === undefined) {
+      const built = new Map<Text, AnnotatableTextSegment>();
+      for (const segment of canonical.segments) {
+        built.set(segment.node, segment);
+      }
+      segmentByNode = built;
+    }
+    const mapped = mapLegacyRangeToCanonicalOffsets(
+      legacy.segments,
+      segmentByNode,
+      legacyResolved.startOffset,
+      legacyResolved.endOffset,
+    );
+    if (mapped !== null) {
+      return {
+        status: "anchored",
+        matchKind: legacyResolved.matchKind,
+        startOffset: mapped.startOffset,
+        endOffset: mapped.endOffset,
+        matchedText: canonical.plainText.slice(mapped.startOffset, mapped.endOffset),
+        score: legacyResolved.score,
+      };
+    }
+  }
+
+  return canonicalResolved;
 }
 
 function resolveBoundaryToOffset(

@@ -190,4 +190,25 @@ describe("projectHubArtifactComments (mobile)", () => {
       });
     }
   });
+
+  it("anchors quotes after internal CRLF line endings in prose and fenced code via exact_offset", () => {
+    const crlfMarkdown =
+      "first\r\nsecond\r\n\r\n```ts\r\nconst a = 1;\r\nconst b = 2;\r\n```\r\n\r\nAfter CRLF quote.";
+    const lfRendered = "first\nsecond\nconst a = 1;\nconst b = 2;\nAfter CRLF quote.";
+    const quote = "After CRLF quote.";
+    const start = lfRendered.indexOf(quote);
+    const selector = extractArtifactCommentAnchorSelector(lfRendered, start, start + quote.length)!;
+    const base = makeThread({ id: "crlf-exact", quote, startOffset: start });
+    const resolved = resolveMobileArtifactCommentAnchor(crlfMarkdown, 1, {
+      ...base.anchor,
+      ...selector,
+    });
+    expect(resolved).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_offset",
+      startOffset: start,
+      endOffset: start + quote.length,
+      matchedText: quote,
+    });
+  });
 });
