@@ -17,7 +17,7 @@ export interface ResolvedReviewScope {
   readonly taskReviewRound: number;
 }
 
-const FINAL_ROUND_BANNER_PREFIX = "[Project Hub Review Policy - Final Round ";
+const REVIEW_BANNER_PREFIX = "[Project Hub Review - ";
 const GENERIC_BRANCHES = new Set(["main", "master", "develop", "dev", "head", "origin/main"]);
 
 const PR_NUMBER_PATTERNS: ReadonlyArray<RegExp> = [
@@ -243,17 +243,27 @@ export function resolveReviewScope(input: {
   };
 }
 
-export function formatFinalRoundBanner(roundNumber: number, effectiveCap: number): string {
-  return `[Project Hub Review Policy - Final Round R${roundNumber}/${effectiveCap}: Blocker verification only. Only REQUEST_CHANGES for concrete P0/P1 bugs, security issues, or regressions; report P2s/nits as non-blocking notes.]`;
+export function formatReviewRoundBanner(input: {
+  readonly roundNumber: number;
+  readonly effectiveCap: number;
+  readonly isFinalRound: boolean;
+}): string {
+  if (input.isFinalRound && input.roundNumber > 1) {
+    return `[Project Hub Review - Final Round R${input.roundNumber}/${input.effectiveCap} (Blocker Verification Only): Verify prior fixes and check only for concrete P0/P1 bugs, regressions, security, or data-loss issues. Do not reopen settled design choices or REQUEST_CHANGES for P2s, nits, or extreme/speculative edge cases; report non-blockers as notes so the branch can converge and land.]`;
+  }
+  return `[Project Hub Review - Round ${input.roundNumber}/${input.effectiveCap} (Full Review): Classify findings strictly as P1 (blocker: broken intended behavior, security/auth bug, data loss, or regression), P2 (real bug users or callers will actually hit), or nit (non-blocking: style, minor polish, or extreme edge cases users will almost never hit where the fix is disproportionate). Verify every claim against the diff; judge fixes against the task's stated scope and threat model, favoring the smallest sound design over speculative machinery.]`;
 }
 
-export function prependFinalRoundBanner(
+export function prependReviewRoundBanner(
   taskPrompt: string,
-  roundNumber: number,
-  effectiveCap: number,
+  input: {
+    readonly roundNumber: number;
+    readonly effectiveCap: number;
+    readonly isFinalRound: boolean;
+  },
 ): string {
-  if (taskPrompt.trimStart().startsWith(FINAL_ROUND_BANNER_PREFIX)) {
+  if (taskPrompt.trimStart().startsWith(REVIEW_BANNER_PREFIX)) {
     return taskPrompt;
   }
-  return `${formatFinalRoundBanner(roundNumber, effectiveCap)}\n\n${taskPrompt}`;
+  return `${formatReviewRoundBanner(input)}\n\n${taskPrompt}`;
 }

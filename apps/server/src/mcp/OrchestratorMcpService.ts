@@ -120,7 +120,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import * as ProjectInboxService from "../projectHub/ProjectInboxService.ts";
 import { remotePeerDeliveryMessageId } from "../projectHub/projectHubPeers.ts";
-import { prependFinalRoundBanner } from "../projectHub/projectReviewCap.ts";
+import { prependReviewRoundBanner } from "../projectHub/projectReviewCap.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -1480,8 +1480,12 @@ const make = Effect.gen(function* () {
     }
     return projectHubOpt.value.consumeReviewRound({ projectId, title, taskPrompt: task }).pipe(
       Effect.map((result) =>
-        result.enforced && result.isFinalRound
-          ? prependFinalRoundBanner(task, result.roundNumber, result.effectiveCap)
+        result.enforced
+          ? prependReviewRoundBanner(task, {
+              roundNumber: result.roundNumber,
+              effectiveCap: result.effectiveCap,
+              isFinalRound: result.isFinalRound,
+            })
           : task,
       ),
       Effect.mapError((error) =>

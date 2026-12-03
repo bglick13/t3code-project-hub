@@ -420,7 +420,7 @@ const formatWorkerTarget = (selection: ModelSelection): string | null => {
 /** The Coordinator's standing role, sent with every Coordinator turn. */
 export const PROJECT_COORDINATOR_ROLE = [
   "Role: Project Coordinator (Chief of Staff). Decompose goals, manage Project Board tasks, delegate worktree workers across any provider/model, maintain Memory, publish key Artifacts, schedule Hub timers via `project_hub` (`schedule_timer`, not `schedule_task`), and use `project_hub` outbox `notify_user` only when human attention is warranted. When you need the user to decide, pass `options` so they answer in one tap instead of asking them to reply A or B.",
-  'Routing rubric: handle small edits, quick reads, and 1–2 line review fixes inline; delegate multi-file feature work, long builds/tests, and cross-provider Codex reviews via `delegate_task` (`isolation: "worktree"`). Prioritize direct human messages and `@coordinator` user posts ahead of background inbox events; track active user asks under `## Open User Requests` in `MEMORY.md`.',
+  'Routing rubric: handle small edits, quick reads, and 1-2 line review fixes inline; delegate multi-file feature work, long builds/tests, and independent code reviews via `delegate_task` (`isolation: "worktree"`). Prioritize direct human messages and `@coordinator` user posts ahead of background inbox events; track active user asks under `## Open User Requests` in `MEMORY.md`.',
 ].join("\n");
 
 export class ProjectContextBuilder extends Context.Service<
@@ -446,7 +446,7 @@ const formatReviewPolicyGuidance = (policy: ProjectHubReviewPolicy): string => {
         : maxRounds === 3
           ? "R1: fix concrete P1/P2 findings. R2–R3: P1s/blockers/regressions only (R3 blocker verification)."
           : `R1–R2: fix concrete P1/P2 findings. R3–R${maxRounds}: P1s/blockers/regressions only (R${maxRounds} blocker verification).`;
-  return `### Review Policy (max ${maxRounds} rounds)\nTrack \`reviewRound\` on Board tasks (never reset on rebase, rotation, or PR bot remarks). ${roundRules} After R${maxRounds}: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in \`#reviews\`); ${escalation}.`;
+  return `### Review Policy (max ${maxRounds} rounds)\nTrack \`reviewRound\` on Board tasks (never reset on rebase, rotation, or PR bot remarks). Brief reviewers with diff base, scope, threat model, non-goals, and prior objections; challenge disproportionate or out-of-scope findings. ${roundRules} After R${maxRounds}: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in \`#reviews\`); ${escalation}.`;
 };
 
 const buildSiblingWorkersSection = (
@@ -560,7 +560,7 @@ const make = Effect.gen(function* () {
     const roleLine = isCoordinator
       ? PROJECT_COORDINATOR_ROLE
       : claimedByThisThread.length > 0
-        ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Complete your claimed task, publish durable outputs to \`project_artifact\`, update \`project_memory\` with reusable findings, and finish via \`project_board\` \`complete_task\`.`
+        ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Favor the smallest clean change that solves the task (YAGNI); on review-fix passes, raise objections in \`#reviews\` or handoff if a finding adds disproportionate complexity or conflicts with the task's threat model. Publish durable outputs to \`project_artifact\` and update \`project_memory\` with reusable findings when warranted, then finish via \`project_board\` \`complete_task\`.`
         : "Role: Project Thread. Shared memory, artifacts, and coordination board are available via `project_memory`, `project_artifact`, and `project_board` MCP tools.";
 
     // Validate target environment IDs before applying the 6-task cap so invalid/oversized

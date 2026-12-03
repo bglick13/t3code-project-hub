@@ -293,7 +293,7 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
 
             const scope = makeScope(parentThreadId);
 
-            // R1: allowed, no final-round banner, syncs Board reviewRound to 1.
+            // R1: allowed, injects Full Review banner, syncs Board reviewRound to 1.
             yield* mcp.delegateTask(scope, {
               title: `Review #${task.seq} (R1)`,
               task: "Review initial implementation.",
@@ -304,7 +304,8 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
             expect((yield* board.getTask(hubProjectId, task.id)).reviewRound).toBe(1);
             const afterR1 = yield* Ref.get(dispatchedTasks);
             expect(afterR1).toHaveLength(1);
-            expect(afterR1[0]).not.toContain("Project Hub Review Policy - Final Round");
+            expect(afterR1[0]).toContain("[Project Hub Review - Round 1/2 (Full Review):");
+            expect(afterR1[0]).not.toContain("Final Round");
 
             // Replay of already-accepted R1 must NOT consume R2.
             yield* mcp.delegateTask(scope, {
@@ -327,7 +328,7 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
             expect((yield* board.getTask(hubProjectId, task.id)).reviewRound).toBe(2);
             const afterR2 = yield* Ref.get(dispatchedTasks);
             expect(afterR2[2]).toContain(
-              "[Project Hub Review Policy - Final Round R2/2: Blocker verification only.",
+              "[Project Hub Review - Final Round R2/2 (Blocker Verification Only):",
             );
 
             // R3: rejected with ReviewRoundCapExceeded.
@@ -364,7 +365,7 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
             expect((yield* board.getTask(hubProjectId, task.id)).reviewRound).toBe(3);
             const afterR3 = yield* Ref.get(dispatchedTasks);
             expect(afterR3[afterR3.length - 1]).toContain(
-              "[Project Hub Review Policy - Final Round R3/3: Blocker verification only.",
+              "[Project Hub Review - Final Round R3/3 (Blocker Verification Only):",
             );
           }).pipe(Effect.provide(layer));
         }).pipe(Effect.provide(NodeServices.layer)),
@@ -443,7 +444,7 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
           const tasks = yield* Ref.get(dispatchedTasks);
           expect(tasks).toHaveLength(3);
           for (const taskText of tasks) {
-            expect(taskText).not.toContain("Project Hub Review Policy - Final Round");
+            expect(taskText).not.toContain("[Project Hub Review -");
           }
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
@@ -522,8 +523,10 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
           expect(err.code).toBe("review_round_cap_exceeded");
           const sent = yield* Ref.get(remoteTasks);
           expect(sent).toHaveLength(2);
-          expect(sent[0]).toBe("Remote review round 1");
-          expect(sent[1]).toContain("[Project Hub Review Policy - Final Round R2/2:");
+          expect(sent[0]).toContain("[Project Hub Review - Round 1/2 (Full Review):");
+          expect(sent[1]).toContain(
+            "[Project Hub Review - Final Round R2/2 (Blocker Verification Only):",
+          );
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
     ),

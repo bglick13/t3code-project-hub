@@ -1480,10 +1480,12 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       });
       expect(ctx).toContain("<t3_project_context>");
       expect(ctx).toContain("Project Coordinator");
+      expect(ctx).toContain("independent code reviews");
+      expect(ctx).not.toContain("cross-provider Codex");
       expect(ctx).toContain("Autonomous self-hosting loop");
       expect(ctx).toContain("### Review Policy (max 2 rounds)");
       expect(ctx).toContain(
-        "Track `reviewRound` on Board tasks (never reset on rebase, rotation, or PR bot remarks). R1: fix concrete P1/P2 findings. R2: blocker verification only.",
+        "Brief reviewers with diff base, scope, threat model, non-goals, and prior objections; challenge disproportionate or out-of-scope findings. R1: fix concrete P1/P2 findings. R2: blocker verification only.",
       );
       expect(ctx).toContain(
         "After R2: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in `#reviews`); if P0/P1 remains, escalate via `attention` Outbox.",
@@ -11744,6 +11746,22 @@ it.effect(
           .pipe(Effect.flip);
         expect(r4Err._tag).toBe("ProjectHubReviewRoundCapError");
         expect(r4Err.message).toContain("3/3 review rounds used");
+
+        // Claimed worker roleLine includes YAGNI, fix-pass objection guidance, and "when warranted".
+        const workerThreadId = ThreadId.make("thread-worker-review-cap");
+        yield* board.claimTask({
+          projectId,
+          taskId: task.id,
+          claimedByThreadId: workerThreadId,
+        });
+        const contextBuilder = yield* ProjectContextBuilder.ProjectContextBuilder;
+        const workerCtx = yield* contextBuilder.buildTurnContext({
+          projectId,
+          threadId: workerThreadId,
+        });
+        expect(workerCtx).toContain("Favor the smallest clean change that solves the task (YAGNI)");
+        expect(workerCtx).toContain("raise objections in `#reviews` or handoff");
+        expect(workerCtx).toContain("when warranted");
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(makeTestEnv("review-round-circuit-breaker"))),

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  formatFinalRoundBanner,
-  prependFinalRoundBanner,
+  formatReviewRoundBanner,
+  prependReviewRoundBanner,
   resolveReviewScope,
   type ReviewScopeTask,
 } from "./projectReviewCap.ts";
@@ -122,13 +122,41 @@ describe("projectReviewCap", () => {
     expect(r2.scopeKey).toBe(r1.scopeKey);
   });
 
-  it("prepends the final-round banner once and guards against double-prefixing", () => {
+  it("prepends Full Review on R1/non-final rounds and Blocker Verification Only on final rounds without double-prefixing", () => {
     const prompt = "Review the branch diff.";
-    const once = prependFinalRoundBanner(prompt, 2, 2);
-    expect(once).toBe(`${formatFinalRoundBanner(2, 2)}\n\n${prompt}`);
-    expect(once).toContain(
-      "[Project Hub Review Policy - Final Round R2/2: Blocker verification only. Only REQUEST_CHANGES for concrete P0/P1 bugs, security issues, or regressions; report P2s/nits as non-blocking notes.]",
+    const r1 = prependReviewRoundBanner(prompt, {
+      roundNumber: 1,
+      effectiveCap: 2,
+      isFinalRound: false,
+    });
+    expect(r1).toBe(
+      `${formatReviewRoundBanner({ roundNumber: 1, effectiveCap: 2, isFinalRound: false })}\n\n${prompt}`,
     );
-    expect(prependFinalRoundBanner(once, 2, 2)).toBe(once);
+    expect(r1).toContain("[Project Hub Review - Round 1/2 (Full Review):");
+    expect(r1).toContain("where the fix is disproportionate");
+    expect(
+      prependReviewRoundBanner(r1, { roundNumber: 1, effectiveCap: 2, isFinalRound: false }),
+    ).toBe(r1);
+
+    const r2 = prependReviewRoundBanner(prompt, {
+      roundNumber: 2,
+      effectiveCap: 2,
+      isFinalRound: true,
+    });
+    expect(r2).toBe(
+      `${formatReviewRoundBanner({ roundNumber: 2, effectiveCap: 2, isFinalRound: true })}\n\n${prompt}`,
+    );
+    expect(r2).toContain("[Project Hub Review - Final Round R2/2 (Blocker Verification Only):");
+    expect(
+      prependReviewRoundBanner(r2, { roundNumber: 2, effectiveCap: 2, isFinalRound: true }),
+    ).toBe(r2);
+
+    // Single-round cap (1/1) uses Full Review since there are no prior fixes to verify.
+    const singleRound = prependReviewRoundBanner(prompt, {
+      roundNumber: 1,
+      effectiveCap: 1,
+      isFinalRound: true,
+    });
+    expect(singleRound).toContain("[Project Hub Review - Round 1/1 (Full Review):");
   });
 });
