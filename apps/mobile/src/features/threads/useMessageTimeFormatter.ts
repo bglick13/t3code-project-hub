@@ -9,8 +9,8 @@ function systemUses24HourClock() {
   return requireNativeModule<{ is24HourFormat(): boolean }>("T3NativeControls").is24HourFormat();
 }
 
-export function useMessageTimeFormatter() {
-  const locale = useFormattingLocale();
+/** Android's 24-hour clock setting; undefined where Intl already follows the device. */
+export function useSystem24HourClock(): boolean | undefined {
   const [is24Hour, setIs24Hour] = useState(systemUses24HourClock);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh the native clock preference when Android returns to the foreground.
   useEffect(() => {
@@ -20,5 +20,11 @@ export function useMessageTimeFormatter() {
     });
     return () => subscription.remove();
   }, []);
+  return is24Hour;
+}
+
+export function useMessageTimeFormatter() {
+  const locale = useFormattingLocale();
+  const is24Hour = useSystem24HourClock();
   return useMemo(() => createMessageTimeFormatter(is24Hour, locale), [is24Hour, locale]);
 }

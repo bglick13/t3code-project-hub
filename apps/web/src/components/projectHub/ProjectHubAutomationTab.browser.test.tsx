@@ -371,8 +371,10 @@ it("resets a tripped circuit breaker from the banner while advanced settings sta
     input: { projectId: PROJECT_ID },
   });
 
+  // Configure opens Advanced settings and lands keyboard focus on the breaker card.
   await userEvent.click(screen.getByRole("button", { name: "Configure" }));
   expect(section(screen, "circuit-breaker")!.textContent).toContain("Tripped (Paused)");
+  expect(document.activeElement).toBe(section(screen, "circuit-breaker"));
 });
 
 it("saves attention policy, dreaming, dream diff and revert, and filters the inbox", async () => {
@@ -395,7 +397,7 @@ it("saves attention policy, dreaming, dream diff and revert, and filters the inb
     environmentId: ENV_ID,
     input: {
       projectId: PROJECT_ID,
-      dreamConfig: { enabled: true, modelSelection: null, idleMinutes: 30, minEvents: 5 },
+      dreamConfig: { enabled: true },
     },
   });
 
@@ -466,7 +468,7 @@ it("saves attention policy, dreaming, dream diff and revert, and filters the inb
     },
   });
 
-  // Dream tuning keeps the server's enabled flag and saves only the thresholds.
+  // Dream tuning sends only the tuning fields, so it cannot undo a toggle made elsewhere.
   const idleInput = screen.getByLabelText("Dream idle minutes");
   await userEvent.clear(idleInput);
   await userEvent.type(idleInput, "45");
@@ -475,7 +477,7 @@ it("saves attention policy, dreaming, dream diff and revert, and filters the inb
     environmentId: ENV_ID,
     input: {
       projectId: PROJECT_ID,
-      dreamConfig: { enabled: false, modelSelection: null, idleMinutes: 45, minEvents: 5 },
+      dreamConfig: { modelSelection: null, idleMinutes: 45, minEvents: 5 },
     },
   });
 
@@ -571,7 +573,15 @@ it("creates automations with the schedule builder: weekdays at a time, an interv
   await userEvent.click(screen.getByRole("button", { name: "New automation" }));
   await userEvent.type(dialog.getByLabelText("Automation title"), "Release check");
   await userEvent.click(dialog.getByRole("button", { name: "Once", exact: true }));
+  // A time that has already passed is refused when saving, and the form stays open.
+  await userEvent.fill(dialog.getByLabelText("Run date and time"), "2020-03-04T10:15");
+  await userEvent.click(dialog.getByRole("button", { name: "Create automation" }));
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent("Pick a date and time in the future.");
+  expect(mockState.createTimer).toHaveBeenCalledTimes(2);
   await userEvent.fill(dialog.getByLabelText("Run date and time"), "2031-03-04T10:15");
+  await expect.element(dialog.getByText(/^Once · Mar 4 at /)).toBeInTheDocument();
   await userEvent.type(dialog.getByLabelText("Cancel on event key"), "release:done");
   await userEvent.click(dialog.getByRole("button", { name: "Create automation" }));
   await vi.waitFor(() => {
@@ -616,20 +626,21 @@ it("edits an automation in place, keeping an inherited zone, its weekdays and an
   });
   const dialog = page.getByRole("dialog");
 
-  // Saving untouched keeps 90 seconds, which the minutes field rounds to 2.
+  // Saving untouched sends nothing, so 90 seconds is not rounded to the 2 minutes the form shows.
   await userEvent.click(screen.getByRole("button", { name: "Edit automation Agent dream" }));
+  await expect.element(dialog.getByLabelText("Interval count")).toHaveValue(2);
+  await userEvent.click(dialog.getByRole("button", { name: "Save automation" }));
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(mockState.updateTimer).not.toHaveBeenCalled();
+
+  // A rename sends the title alone, leaving the schedule, prompt and event key as the server has them.
+  await userEvent.click(screen.getByRole("button", { name: "Edit automation Agent dream" }));
+  await userEvent.fill(dialog.getByLabelText("Automation title"), "Agent dream v2");
   await userEvent.click(dialog.getByRole("button", { name: "Save automation" }));
   await vi.waitFor(() => {
     expect(mockState.updateTimer).toHaveBeenLastCalledWith({
       environmentId: ENV_ID,
-      input: {
-        projectId: PROJECT_ID,
-        timerId: "dream-interval",
-        title: "Agent dream",
-        promptHint: "",
-        schedule: { type: "interval", everyMs: 90_000 },
-        cancelOnEventKey: null,
-      },
+      input: { projectId: PROJECT_ID, timerId: "dream-interval", title: "Agent dream v2" },
     });
   });
   await expect.element(dialog).not.toBeInTheDocument();
@@ -640,7 +651,7 @@ it("edits an automation in place, keeping an inherited zone, its weekdays and an
   await expect.element(dialog.getByText("Mon, Wed at 3:00 AM")).toBeInTheDocument();
   await userEvent.fill(dialog.getByLabelText("Run time"), "04:30");
   await userEvent.click(dialog.getByRole("button", { name: "Fri", exact: true }));
-  await userEvent.fill(dialog.getByLabelText("Automation title"), "Weekly digest v2");
+  await userEvent.type(dialog.getByLabelText("Cancel on event key"), "digest:sent");
   await userEvent.click(dialog.getByRole("button", { name: "Save automation" }));
   await vi.waitFor(() => {
     expect(mockState.updateTimer).toHaveBeenLastCalledWith({
@@ -648,13 +659,12 @@ it("edits an automation in place, keeping an inherited zone, its weekdays and an
       input: {
         projectId: PROJECT_ID,
         timerId: "weekly",
-        title: "Weekly digest v2",
-        promptHint: "Summarize the week",
         schedule: { type: "fixed_time", timeOfDay: "04:30", weekdays: [1, 3, 5] },
-        cancelOnEventKey: null,
+        cancelOnEventKey: "digest:sent",
       },
     });
   });
+  expect(mockState.updateTimer).toHaveBeenCalledTimes(2);
   expect(mockState.createTimer).not.toHaveBeenCalled();
   expect(mockState.cancelTimer).not.toHaveBeenCalled();
 });
@@ -817,6 +827,57 @@ it("renders the automation list from the German catalog, including plural schedu
     .element(screen.getByRole("button", { name: "Automatisierung CI Watchdog bearbeiten" }))
     .toBeInTheDocument();
   expect(section(screen, "advanced-settings")!.textContent).toContain("Erweiterte Einstellungen");
+});
+
+it("shows a stored single-digit nightly dream hour in the time input and saves it padded", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await renderTab({
+    ...base,
+    nightlyDreamTimerId: "nightly",
+    timers: [
+      makeTimer({
+        id: "nightly",
+        kind: "dream",
+        title: "Nightly dream",
+        schedule: { type: "fixed_time", timeOfDay: "3:00" },
+      }),
+    ],
+  });
+
+  const time = screen.getByLabelText("Nightly dream time of day");
+  await expect.element(time).toHaveValue("03:00");
+  // Padding the stored value is not an edit.
+  expect(screen.getByRole("button", { name: "Save time" }).elements()).toHaveLength(0);
+
+  await userEvent.fill(time, "04:05");
+  await userEvent.click(screen.getByRole("button", { name: "Save time" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, nightlyDreamTime: "04:05" },
+  });
+});
+
+it("toggles Dreaming and saves Dream Tuning as patches that share no field", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  await using screen = await renderTab(makeSnapshot());
+
+  await userEvent.click(screen.getByRole("switch", { name: "Enable automatic dreaming" }));
+  await openAdvancedSettings(screen);
+  await userEvent.fill(screen.getByLabelText("Dream minimum events"), "9");
+  await userEvent.click(screen.getByRole("button", { name: "Save Dream Tuning" }));
+
+  const patches = mockState.updateConfig.mock.calls.map(
+    ([call]) => (call as { input: { dreamConfig: Record<string, unknown> } }).input.dreamConfig,
+  );
+  expect(patches).toEqual([
+    { enabled: true },
+    { modelSelection: null, idleMinutes: 30, minEvents: 9 },
+  ]);
+  const [toggle, tuning] = patches.map((patch) => Object.keys(patch!));
+  expect(toggle!.filter((field) => tuning!.includes(field))).toEqual([]);
 });
 
 it("handles inherited dream model labels, expired breaker cooldowns, missing beforeRevision diffs, equal quiet hours, and server inboxCounts", async () => {
@@ -1104,6 +1165,7 @@ it("surfaces paused Do Not Disturb in a banner with one-click Re-enable DND, syn
   });
 
   await userEvent.click(screen.getByRole("button", { name: "Configure" }));
+  expect(document.activeElement).toBe(section(screen, "attention-policy"));
   await expect.element(screen.getByRole("switch", { name: "Do Not Disturb" })).toBeChecked();
 });
 

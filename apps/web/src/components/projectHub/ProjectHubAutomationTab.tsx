@@ -5,7 +5,6 @@ import {
   AUTOMATION_INTERVAL_UNIT_LABELS,
   AUTOMATION_WEEKDAY_ORDER,
   AUTOMATION_WEEKDAY_SHORT_LABELS,
-  automationTimerKindForMode,
   buildAutomationScheduleFromDraft,
   createEmptyAutomationDraft,
   formatAutomationScheduleError,
@@ -15,10 +14,11 @@ import {
   isEveryDaySelection,
   isSystemManagedHubTimer,
   isWeekdaysSelection,
+  planAutomationSave,
   timerToAutomationDraft,
   type AutomationEditorDraft,
   type AutomationIntervalUnit,
-  type AutomationScheduleMode,
+  type AutomationSavePlan,
 } from "@t3tools/client-runtime/project-hub-automation-schedule";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
@@ -45,12 +45,10 @@ import {
   type ProjectHubDreamConfigPatch,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
-  type ProjectHubTimerSchedule,
   type ProjectId,
   type ProjectInboxEventStatus,
   type ProjectMemoryRevision,
 } from "@t3tools/contracts";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, type Msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
@@ -71,12 +69,14 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 
 import { useNowAfter } from "../../hooks/useDeadline";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { resolveHour12 } from "../../timestampFormat";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
   providerInstanceEntriesFor,
@@ -373,10 +373,12 @@ function CircuitBreakerTrippedNotice({
   );
 }
 
+type AutomationSaveRequest = Extract<AutomationSavePlan, { readonly type: "create" | "update" }>;
+
 function AutomationEditorDialog({
   editingTimer,
   defaultTimeZone,
-  timestampFormat,
+  hour12,
   canSave,
   saving,
   onClose,
@@ -384,18 +386,11 @@ function AutomationEditorDialog({
 }: {
   readonly editingTimer: ProjectHubTimer | null;
   readonly defaultTimeZone: string;
-  readonly timestampFormat: TimestampFormat;
+  readonly hour12: boolean;
   readonly canSave: boolean;
   readonly saving: boolean;
   readonly onClose: () => void;
-  readonly onSave: (payload: {
-    readonly editingTimer: ProjectHubTimer | null;
-    readonly mode: AutomationScheduleMode;
-    readonly title: string;
-    readonly promptHint: string;
-    readonly schedule: ProjectHubTimerSchedule;
-    readonly cancelOnEventKey: string;
-  }) => Promise<void>;
+  readonly onSave: (plan: AutomationSaveRequest) => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -406,20 +401,28 @@ function AutomationEditorDialog({
       : createEmptyAutomationDraft({ defaultTimeZone }),
   );
 
-  const scheduleResult = buildAutomationScheduleFromDraft(draft);
-  const trimmedTitle = draft.title.trim();
-  const canSubmit = canSave && !saving && trimmedTitle.length > 0 && scheduleResult.ok;
+  const [pastRunAt, setPastRunAt] = useState<string | null>(null);
 
-  const handleSubmit = async () => {
+  const scheduleResult = buildAutomationScheduleFromDraft(draft);
+  const canSubmit = canSave && !saving && draft.title.trim().length > 0 && scheduleResult.ok;
+  // The past-time error stays until the date or time it was raised for changes.
+  const scheduleError = !scheduleResult.ok
+    ? scheduleResult.error
+    : scheduleResult.schedule.type === "once" && scheduleResult.schedule.runAt === pastRunAt
+      ? "run_at_in_past"
+      : null;
+
+  const handleSubmit = () => {
     if (!canSubmit || !scheduleResult.ok) return;
-    await onSave({
-      editingTimer,
-      mode: draft.mode,
-      title: trimmedTitle,
-      promptHint: draft.promptHint.trim(),
-      schedule: scheduleResult.schedule,
-      cancelOnEventKey: draft.cancelOnEventKey.trim(),
-    });
+    const { schedule } = scheduleResult;
+    const plan = planAutomationSave({ timer: editingTimer, draft, schedule });
+    if (plan.type === "rejected") {
+      setPastRunAt(schedule.type === "once" ? schedule.runAt : null);
+    } else if (plan.type === "unchanged") {
+      onClose();
+    } else {
+      onSave(plan);
+    }
   };
 
   return (
@@ -660,7 +663,7 @@ function AutomationEditorDialog({
                 </div>
               )}
 
-              {scheduleResult.ok ? (
+              {scheduleResult.ok && scheduleError === null ? (
                 <div
                   data-automation-schedule-preview="true"
                   className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
@@ -672,7 +675,7 @@ function AutomationEditorDialog({
                       <Var>
                         <strong className="font-medium text-foreground">
                           {formatAutomationScheduleSummary(scheduleResult.schedule, {
-                            timestampFormat,
+                            hour12,
                             locale,
                             resolve: resolveMessage,
                           })}
@@ -681,11 +684,11 @@ function AutomationEditorDialog({
                     </T>
                   </span>
                 </div>
-              ) : (
+              ) : scheduleError !== null ? (
                 <p className="text-xs text-destructive-foreground" role="alert">
-                  {formatAutomationScheduleError(scheduleResult.error, resolveMessage)}
+                  {formatAutomationScheduleError(scheduleError, resolveMessage)}
                 </p>
-              )}
+              ) : null}
             </div>
 
             <div className="space-y-1.5">
@@ -710,7 +713,7 @@ function AutomationEditorDialog({
           <DialogClose render={<Button variant="outline" size="sm" disabled={saving} />}>
             <T>Cancel</T>
           </DialogClose>
-          <Button size="sm" disabled={!canSubmit} onClick={() => void handleSubmit()}>
+          <Button size="sm" disabled={!canSubmit} onClick={handleSubmit}>
             {saving ? (
               <T>Saving...</T>
             ) : editingTimer !== null ? (
@@ -740,7 +743,7 @@ export function ProjectHubAutomationTab({
   const resolveMessage = useMessages();
   const locale = useLocale();
   const navigate = useNavigate();
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const hour12 = useClientSettings((settings) => resolveHour12(settings.timestampFormat));
 
   const config = snapshot.config;
   const breaker = snapshot.circuitBreaker;
@@ -813,6 +816,8 @@ export function ProjectHubAutomationTab({
       : null);
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const breakerSectionRef = useRef<HTMLElement>(null);
+  const attentionSectionRef = useRef<HTMLElement>(null);
 
   const [resettingBreaker, setResettingBreaker] = useState(false);
   const breakerCooldownMs =
@@ -974,10 +979,14 @@ export function ProjectHubAutomationTab({
   const nightlyDreamTimer =
     snapshot.timers.find((timer) => timer.id === snapshot.nightlyDreamTimerId) ?? null;
   const inheritedTimeZone = serverAttention.quietHours?.timezone ?? snapshot.serverTimeZone ?? "";
-  const serverNightlyTime =
+  // A stored "3:00" is valid, but a time input shows nothing unless the hour has two digits.
+  const serverNightlyTime = (
     nightlyDreamTimer?.schedule.type === "fixed_time"
       ? nightlyDreamTimer.schedule.timeOfDay
-      : PROJECT_HUB_NIGHTLY_DREAM_TIME;
+      : PROJECT_HUB_NIGHTLY_DREAM_TIME
+  )
+    .trim()
+    .padStart(5, "0");
   const nightlyTimeZone =
     nightlyDreamTimer?.schedule.type === "fixed_time"
       ? (nightlyDreamTimer.schedule.timezone ?? inheritedTimeZone)
@@ -1068,7 +1077,6 @@ export function ProjectHubAutomationTab({
   const dreamTuningDraft: ProjectHubDreamConfigPatch | null =
     parsedDreamIdle !== null && parsedDreamMinEvents !== null
       ? {
-          enabled: serverDream.enabled,
           modelSelection: dreamModelSelection,
           idleMinutes: parsedDreamIdle,
           minEvents: parsedDreamMinEvents,
@@ -1309,16 +1317,7 @@ export function ProjectHubAutomationTab({
       environmentId,
       input: {
         projectId,
-        ...(change.enabled !== undefined
-          ? {
-              dreamConfig: {
-                enabled: change.enabled,
-                modelSelection: serverDream.modelSelection,
-                idleMinutes: serverDream.idleMinutes,
-                minEvents: serverDream.minEvents,
-              },
-            }
-          : {}),
+        ...(change.enabled !== undefined ? { dreamConfig: { enabled: change.enabled } } : {}),
         ...(change.nightlyDreamTime !== undefined
           ? { nightlyDreamTime: change.nightlyDreamTime }
           : {}),
@@ -1494,41 +1493,17 @@ export function ProjectHubAutomationTab({
     }
   };
 
-  const handleSaveAutomation = async (payload: {
-    readonly editingTimer: ProjectHubTimer | null;
-    readonly mode: AutomationScheduleMode;
-    readonly title: string;
-    readonly promptHint: string;
-    readonly schedule: ProjectHubTimerSchedule;
-    readonly cancelOnEventKey: string;
-  }) => {
-    const isEdit = payload.editingTimer !== null;
+  const handleSaveAutomation = async (plan: AutomationSaveRequest) => {
+    const isEdit = plan.type === "update";
     if (isEdit ? !canUpdateTimer : !canCreateTimer) return;
 
     setSavingTimer(true);
     const result =
-      payload.editingTimer === null
-        ? await createTimer({
-            environmentId,
-            input: {
-              projectId,
-              kind: automationTimerKindForMode(payload.mode),
-              title: payload.title,
-              promptHint: payload.promptHint,
-              schedule: payload.schedule,
-              ...(payload.cancelOnEventKey ? { cancelOnEventKey: payload.cancelOnEventKey } : {}),
-            },
-          })
+      plan.type === "create"
+        ? await createTimer({ environmentId, input: { projectId, ...plan.input } })
         : await updateTimer({
             environmentId,
-            input: {
-              projectId,
-              timerId: payload.editingTimer.id,
-              title: payload.title,
-              promptHint: payload.promptHint,
-              schedule: payload.schedule,
-              cancelOnEventKey: payload.cancelOnEventKey || null,
-            },
+            input: { projectId, timerId: plan.timerId, ...plan.changes },
           });
     setSavingTimer(false);
     if (result._tag === "Success") {
@@ -1544,6 +1519,13 @@ export function ProjectHubAutomationTab({
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
+  };
+
+  // Advanced settings are collapsed by default, so a banner's Configure opens them first.
+  const handleConfigureSection = (section: RefObject<HTMLElement | null>) => {
+    flushSync(() => setAdvancedOpen(true));
+    section.current?.scrollIntoView({ block: "start" });
+    section.current?.focus({ preventScroll: true });
   };
 
   const handleSetTimerEnabled = async (timer: ProjectHubTimer, enabled: boolean) => {
@@ -1613,7 +1595,11 @@ export function ProjectHubAutomationTab({
               </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              <Button size="xs" variant="outline" onClick={() => setAdvancedOpen(true)}>
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => handleConfigureSection(breakerSectionRef)}
+              >
                 <T>Configure</T>
               </Button>
               <Button
@@ -1697,7 +1683,11 @@ export function ProjectHubAutomationTab({
                   <T>Turn off DND</T>
                 </Button>
               ) : null}
-              <Button size="xs" variant="ghost" onClick={() => setAdvancedOpen(true)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => handleConfigureSection(attentionSectionRef)}
+              >
                 <T>Configure</T>
               </Button>
             </div>
@@ -1820,7 +1810,7 @@ export function ProjectHubAutomationTab({
 
                       <p className="text-xs text-muted-foreground">
                         {formatAutomationScheduleSummary(timer.schedule, {
-                          timestampFormat,
+                          hour12,
                           locale,
                           resolve: resolveMessage,
                         })}{" "}
@@ -2350,7 +2340,9 @@ export function ProjectHubAutomationTab({
                 <section
                   aria-label={gt`Coordinator Circuit Breaker`}
                   data-automation-section="circuit-breaker"
-                  className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-background p-4"
+                  ref={breakerSectionRef}
+                  tabIndex={-1}
+                  className="flex scroll-mt-4 flex-col justify-between gap-4 rounded-lg border border-border bg-background p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
                   <div className="flex flex-col gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2511,7 +2503,9 @@ export function ProjectHubAutomationTab({
                 <section
                   aria-label={gt`Attention Policy`}
                   data-automation-section="attention-policy"
-                  className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-background p-4"
+                  ref={attentionSectionRef}
+                  tabIndex={-1}
+                  className="flex scroll-mt-4 flex-col justify-between gap-4 rounded-lg border border-border bg-background p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
                   <div className="flex flex-col gap-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3202,7 +3196,7 @@ export function ProjectHubAutomationTab({
           key={editorState.editingTimer?.id ?? "new"}
           editingTimer={editorState.editingTimer}
           defaultTimeZone={inheritedTimeZone}
-          timestampFormat={timestampFormat}
+          hour12={hour12}
           canSave={editorState.editingTimer !== null ? canUpdateTimer : canCreateTimer}
           saving={savingTimer}
           onClose={() => setEditorState(null)}

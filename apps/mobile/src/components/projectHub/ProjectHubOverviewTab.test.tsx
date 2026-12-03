@@ -27,8 +27,14 @@ const timerSpies = {
 const timerAccess = { allowed: true };
 const alertSpy = vi.fn();
 const pickers: {
-  current: { mode: string; onValueChange: (event: unknown, selected: Date) => void } | null;
+  current: {
+    mode: string;
+    value: Date;
+    is24Hour?: boolean;
+    onValueChange: (event: unknown, selected: Date) => void;
+  } | null;
 } = { current: null };
+const systemClock: { is24Hour: boolean | undefined } = { is24Hour: undefined };
 
 vi.mock("react-native", () => {
   const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -192,6 +198,9 @@ vi.mock("../ui/Sheet", () => ({
       {children}
     </div>
   ),
+}));
+vi.mock("../../features/threads/useMessageTimeFormatter", () => ({
+  useSystem24HourClock: () => systemClock.is24Hour,
 }));
 vi.mock("./ProjectHubMarkdown", () => ({
   ProjectHubMarkdown: ({ markdown, compact }: { markdown: string; compact?: boolean }) => (
@@ -873,6 +882,7 @@ async function withOverview(
   updateConfigSpy.mockReset();
   alertSpy.mockReset();
   pickers.current = null;
+  systemClock.is24Hour = undefined;
   timerAccess.allowed = true;
   for (const spy of Object.values(timerSpies)) {
     spy.mockReset();
@@ -1117,17 +1127,32 @@ it("edits an automation in place and schedules a one-time run from the Mobile sh
     expect(sheet.querySelector<HTMLInputElement>('input[aria-label="Interval count"]')!.value).toBe(
       "30",
     );
-    typeInto(sheet, "Interval count", "3");
-    await press(byText(sheet, "Days"));
+    // Saving untouched sends nothing.
     await press(byText(sheet, "Save automation"));
-    // The event key is not editable here, so the update leaves it alone.
-    expect(timerSpies.updateTimer).toHaveBeenCalledWith({
+    expect(timerSpies.updateTimer).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    // A rename sends the title alone, so the schedule, prompt and event key stay as the server has them.
+    await press(byLabel(container, "Edit automation CI Watchdog"));
+    typeInto(container.querySelector('[role="dialog"]')!, "Automation title", "CI Watchdog v2 ");
+    await press(byText(container, "Save automation"));
+    expect(timerSpies.updateTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, timerId: "timer-ci", title: "CI Watchdog v2" },
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    // A schedule edit sends the schedule alone.
+    await press(byLabel(container, "Edit automation CI Watchdog"));
+    const scheduleSheet = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    typeInto(scheduleSheet, "Interval count", "3");
+    await press(byText(scheduleSheet, "Days"));
+    await press(byText(scheduleSheet, "Save automation"));
+    expect(timerSpies.updateTimer).toHaveBeenLastCalledWith({
       environmentId: ENV_ID,
       input: {
         projectId: PROJECT_ID,
         timerId: "timer-ci",
-        title: "CI Watchdog",
-        promptHint: "Check CI",
         schedule: { type: "interval", everyMs: 3 * 86_400_000 },
       },
     });
@@ -1187,4 +1212,99 @@ it("locks Mobile automation controls without timer permission", async () => {
     timerAccess.allowed = true;
     vi.unstubAllGlobals();
   }
+});
+
+it("opens the Mobile one-time picker on the saved instant and only moves it when the minute changes", async () => {
+  const base = makeSnapshot("Automation once test");
+  const original = "2099-03-04T10:15:45.123Z";
+  await withOverview(
+    {
+      ...base,
+      timers: [
+        makeTimer({
+          id: "timer-once",
+          kind: "followup",
+          title: "Release check",
+          schedule: { type: "once", runAt: original },
+        }),
+      ],
+    },
+    async (container) => {
+      const openPicker = async (prefix: string) =>
+        press(
+          Array.from(container.querySelectorAll("button")).find((button) =>
+            button.getAttribute("aria-label")?.startsWith(prefix),
+          ),
+        );
+
+      // Confirming the minute the picker opened on keeps the seconds and offset of the saved instant.
+      await press(byLabel(container, "Edit automation Release check"));
+      await openPicker("Time, ");
+      expect(pickers.current!.value.toISOString()).toBe(original);
+      act(() => pickers.current!.onValueChange(null, new Date("2099-03-04T10:15:00.000Z")));
+      typeInto(container, "Automation title", "Release check v2");
+      await press(byText(container, "Save automation"));
+      expect(timerSpies.updateTimer).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, timerId: "timer-once", title: "Release check v2" },
+      });
+
+      // Another minute is a real move.
+      await press(byLabel(container, "Edit automation Release check"));
+      await openPicker("Time, ");
+      act(() => pickers.current!.onValueChange(null, new Date("2099-03-04T11:40:00.000Z")));
+      await press(byText(container, "Save automation"));
+      expect(timerSpies.updateTimer).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          timerId: "timer-once",
+          schedule: { type: "once", runAt: "2099-03-04T11:40:00.000Z" },
+        },
+      });
+
+      // Moving it into the past is refused in the sheet.
+      await press(byLabel(container, "Edit automation Release check"));
+      await openPicker("Date, ");
+      act(() => pickers.current!.onValueChange(null, new Date("2020-03-04T10:15:00.000Z")));
+      await press(byText(container, "Save automation"));
+      const sheet = container.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(sheet.textContent).toContain("Pick a date and time in the future.");
+      expect(timerSpies.updateTimer).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
+it("follows Android's 24-hour clock setting in the Mobile schedule labels and time picker", async () => {
+  const base = makeSnapshot("Automation clock test");
+  const timers = [
+    makeTimer({
+      id: "timer-digest",
+      kind: "fixed_time",
+      title: "Daily Digest",
+      schedule: { type: "fixed_time", timeOfDay: "14:30", timezone: "UTC" },
+    }),
+  ];
+  const openTimePicker = async (container: HTMLElement) => {
+    await press(byLabel(container, "Edit automation Daily Digest"));
+    const row = Array.from(container.querySelectorAll("button")).find((button) =>
+      button.getAttribute("aria-label")?.startsWith("Time, "),
+    )!;
+    await press(row);
+    return row.getAttribute("aria-label");
+  };
+
+  await withOverview({ ...base, timers }, async (container) => {
+    expect(container.textContent).toContain("Daily at 2:30 PM (UTC)");
+    expect(await openTimePicker(container)).toBe("Time, 2:30 PM");
+    expect(pickers.current!.is24Hour).toBeUndefined();
+  });
+
+  await withOverview({ ...base, timers }, async (container) => {
+    // withOverview resets the clock before rendering, so flip it and render the sheet after.
+    systemClock.is24Hour = true;
+    expect(await openTimePicker(container)).toBe("Time, 14:30");
+    expect(pickers.current!.is24Hour).toBe(true);
+    expect(container.textContent).toContain("Daily at 14:30 (UTC)");
+  });
 });

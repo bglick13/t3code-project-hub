@@ -5,7 +5,6 @@ import {
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
 } from "@t3tools/contracts";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { mFallback, msg, part, plural, type M, type Msg } from "gt-i18n";
 
 export type AutomationScheduleMode = "fixed_time" | "interval" | "once";
@@ -218,7 +217,8 @@ export type AutomationScheduleValidationError =
   | "invalid_timezone"
   | "invalid_interval_value"
   | "interval_out_of_range"
-  | "invalid_run_at";
+  | "invalid_run_at"
+  | "run_at_in_past";
 
 export type AutomationScheduleBuildResult =
   | { readonly ok: true; readonly schedule: ProjectHubTimerSchedule }
@@ -247,6 +247,12 @@ function parseDateTimeLocalToIso(runAtLocal: string, savedRunAtIso: string): str
     }
   }
   return parsed.toISOString();
+}
+
+/** The instant a one-time draft runs at, which is the saved instant until its date or minute moves. */
+export function automationDraftRunAt(draft: AutomationEditorDraft): Date | null {
+  const runAtIso = parseDateTimeLocalToIso(draft.runAtLocal, draft.savedRunAtIso);
+  return runAtIso === null ? null : new Date(runAtIso);
 }
 
 export function buildAutomationScheduleFromDraft(
@@ -337,6 +343,78 @@ export function automationTimerKindForMode(mode: AutomationScheduleMode): Projec
   }
 }
 
+export type AutomationSavePlan =
+  | {
+      readonly type: "create";
+      readonly input: {
+        readonly kind: ProjectHubTimerKind;
+        readonly title: string;
+        readonly promptHint: string;
+        readonly schedule: ProjectHubTimerSchedule;
+        readonly cancelOnEventKey?: string;
+      };
+    }
+  | {
+      readonly type: "update";
+      readonly timerId: string;
+      readonly changes: {
+        readonly title?: string;
+        readonly promptHint?: string;
+        readonly schedule?: ProjectHubTimerSchedule;
+        readonly cancelOnEventKey?: string | null;
+      };
+    }
+  | { readonly type: "unchanged" }
+  | { readonly type: "rejected"; readonly error: "run_at_in_past" };
+
+/**
+ * What saving a valid draft sends. An edit sends only the fields the form changed, so the server
+ * keeps what another client changed meanwhile, and a one-time run must still be ahead when it is
+ * scheduled or moved.
+ */
+export function planAutomationSave(args: {
+  readonly timer: ProjectHubTimer | null;
+  readonly draft: AutomationEditorDraft;
+  readonly schedule: ProjectHubTimerSchedule;
+  readonly nowMs?: number | undefined;
+}): AutomationSavePlan {
+  const { timer, draft, schedule, nowMs = Date.now() } = args;
+  const title = draft.title.trim();
+  const promptHint = draft.promptHint.trim();
+  const cancelOnEventKey = draft.cancelOnEventKey.trim();
+  const inPast = schedule.type === "once" && Date.parse(schedule.runAt) <= nowMs;
+
+  if (timer === null) {
+    if (inPast) return { type: "rejected", error: "run_at_in_past" };
+    return {
+      type: "create",
+      input: {
+        kind: automationTimerKindForMode(draft.mode),
+        title,
+        promptHint,
+        schedule,
+        ...(cancelOnEventKey ? { cancelOnEventKey } : {}),
+      },
+    };
+  }
+
+  const opened = buildAutomationScheduleFromDraft(timerToAutomationDraft(timer));
+  const scheduleChanged =
+    !opened.ok || JSON.stringify(opened.schedule) !== JSON.stringify(schedule);
+  if (scheduleChanged && inPast) return { type: "rejected", error: "run_at_in_past" };
+  const changes = {
+    ...(title !== timer.title.trim() ? { title } : {}),
+    ...(promptHint !== timer.promptHint.trim() ? { promptHint } : {}),
+    ...(scheduleChanged ? { schedule } : {}),
+    ...(cancelOnEventKey !== (timer.cancelOnEventKey ?? "").trim()
+      ? { cancelOnEventKey: cancelOnEventKey || null }
+      : {}),
+  };
+  return Object.keys(changes).length === 0
+    ? { type: "unchanged" }
+    : { type: "update", timerId: timer.id, changes };
+}
+
 export function formatAutomationScheduleError(
   error: AutomationScheduleValidationError,
   resolve: M = mFallback,
@@ -352,6 +430,8 @@ export function formatAutomationScheduleError(
       return resolve(msg("Enter an interval between 1 minute and 365 days."));
     case "invalid_run_at":
       return resolve(msg("Pick a valid date and time."));
+    case "run_at_in_past":
+      return resolve(msg("Pick a date and time in the future."));
   }
 }
 
@@ -362,58 +442,50 @@ export function formatAutomationWeekdayShort(day: number, locale?: string): stri
   );
 }
 
-export function formatWallClockTime(
-  timeOfDay: string,
-  timestampFormat: TimestampFormat = "12-hour",
-  locale?: string,
-): string {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(timeOfDay.trim());
-  if (match === null) return timeOfDay;
-  const formatter = new Intl.DateTimeFormat(locale, {
-    hour: "numeric",
-    minute: "2-digit",
-    timeZone: "UTC",
-    ...(timestampFormat === "locale" ? {} : { hour12: timestampFormat === "12-hour" }),
-  });
-  return formatter.format(Date.UTC(2000, 0, 1, Number(match[1]), Number(match[2])));
+/**
+ * How schedule times are written. `hour12` is the clock the user or their device chose; leave it
+ * out to follow `locale`, which names the days and months.
+ */
+export interface AutomationTimeFormat {
+  readonly hour12?: boolean | undefined;
+  readonly locale?: string | undefined;
 }
 
-function formatOnceDateTimeParts(
-  iso: string,
-  timestampFormat: TimestampFormat = "12-hour",
-  locale?: string,
-): { readonly datePart: string; readonly timePart: string } | null {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
-  const datePart = new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "numeric",
-  }).format(date);
-  const timePart = new Intl.DateTimeFormat(locale, {
+function timeFormatOptions(format: AutomationTimeFormat | undefined): Intl.DateTimeFormatOptions {
+  return {
     hour: "numeric",
     minute: "2-digit",
-    ...(timestampFormat === "locale" ? {} : { hour12: timestampFormat === "12-hour" }),
-  }).format(date);
-  return { datePart, timePart };
+    ...(format?.hour12 === undefined ? {} : { hourCycle: format.hour12 ? "h12" : "h23" }),
+  };
+}
+
+/** A local instant's time of day, as the pickers and the once summary show it. */
+export function formatAutomationTime(date: Date, format?: AutomationTimeFormat): string {
+  return new Intl.DateTimeFormat(format?.locale, timeFormatOptions(format)).format(date);
+}
+
+export function formatWallClockTime(timeOfDay: string, format?: AutomationTimeFormat): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeOfDay.trim());
+  if (match === null) return timeOfDay;
+  // A stored wall time names no date or zone, so format it in UTC where nothing can shift it.
+  return new Intl.DateTimeFormat(format?.locale, {
+    ...timeFormatOptions(format),
+    timeZone: "UTC",
+  }).format(Date.UTC(2000, 0, 1, Number(match[1]), Number(match[2])));
 }
 
 export function formatAutomationScheduleSummary(
   schedule: ProjectHubTimerSchedule,
-  options?: {
-    readonly timestampFormat?: TimestampFormat | undefined;
-    readonly locale?: string | undefined;
-    readonly resolve?: M | undefined;
-  },
+  options?: AutomationTimeFormat & { readonly resolve?: M | undefined },
 ): string {
   const resolve = options?.resolve ?? mFallback;
-  const timestampFormat = options?.timestampFormat ?? "12-hour";
   const locale = options?.locale;
 
   if (schedule.type === "once") {
-    const parts = formatOnceDateTimeParts(schedule.runAt, timestampFormat, locale);
-    return parts !== null
-      ? resolve(msg`Once · ${{ date: parts.datePart }} at ${{ time: parts.timePart }}`)
-      : resolve(msg`Once · ${{ when: schedule.runAt }}`);
+    const runAt = new Date(schedule.runAt);
+    if (Number.isNaN(runAt.getTime())) return resolve(msg`Once · ${{ when: schedule.runAt }}`);
+    const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }).format(runAt);
+    return resolve(msg`Once · ${{ date }} at ${{ time: formatAutomationTime(runAt, options) }}`);
   }
 
   if (schedule.type === "interval") {
@@ -463,7 +535,7 @@ export function formatAutomationScheduleSummary(
     );
   }
 
-  const time = formatWallClockTime(schedule.timeOfDay, timestampFormat, locale);
+  const time = formatWallClockTime(schedule.timeOfDay, options);
   const timezone = schedule.timezone?.trim();
   const weekdays = schedule.weekdays ?? [];
 

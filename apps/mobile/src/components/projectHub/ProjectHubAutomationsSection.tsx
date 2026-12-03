@@ -5,35 +5,39 @@ import {
   AUTOMATION_BUSINESS_WEEKDAYS,
   AUTOMATION_INTERVAL_UNIT_LABELS,
   AUTOMATION_WEEKDAY_ORDER,
-  automationTimerKindForMode,
+  automationDraftRunAt,
   buildAutomationScheduleFromDraft,
   createEmptyAutomationDraft,
   formatAutomationScheduleError,
   formatAutomationScheduleSummary,
+  formatAutomationTime,
   formatAutomationWeekdayShort,
   formatNextFireRelative,
   formatWallClockTime,
   isEveryDaySelection,
   isSystemManagedHubTimer,
   isWeekdaysSelection,
+  planAutomationSave,
   timerToAutomationDraft,
   toDateTimeLocalInputValue,
   toggleWeekday,
   type AutomationEditorDraft,
   type AutomationIntervalUnit,
-  type AutomationScheduleMode,
+  type AutomationSavePlan,
+  type AutomationTimeFormat,
 } from "@t3tools/client-runtime/project-hub-automation-schedule";
 import {
   type EnvironmentId,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
-  type ProjectHubTimerSchedule,
   type ProjectId,
 } from "@t3tools/contracts";
-import { T, useGT, useLocale, useMessages } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 
+import { useSystem24HourClock } from "../../features/threads/useMessageTimeFormatter";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { useNowMinuteMs } from "../../lib/clock";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -49,12 +53,7 @@ import { ThemedSwitch } from "../ui/ThemedSwitch";
 
 const INTERVAL_UNITS: ReadonlyArray<AutomationIntervalUnit> = ["minutes", "hours", "days"];
 
-interface AutomationSavePayload {
-  readonly mode: AutomationScheduleMode;
-  readonly title: string;
-  readonly promptHint: string;
-  readonly schedule: ProjectHubTimerSchedule;
-}
+type AutomationSaveRequest = Extract<AutomationSavePlan, { readonly type: "create" | "update" }>;
 
 // Native pickers read local hours, and 2000-01-01 has no DST change in any zone, unlike today.
 function timePickerValue(timeOfDay: string): Date {
@@ -100,25 +99,38 @@ function PickerRow(props: {
 function AutomationEditorSheet(props: {
   readonly timer: ProjectHubTimer | null;
   readonly defaultTimeZone: string;
+  readonly timeFormat: AutomationTimeFormat;
+  readonly is24Hour: boolean | undefined;
   readonly canSave: boolean;
   readonly saving: boolean;
   readonly onClose: () => void;
-  readonly onSave: (payload: AutomationSavePayload) => void;
+  readonly onSave: (plan: AutomationSaveRequest) => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const locale = useLocale();
+  const { timeFormat } = props;
+  const locale = timeFormat.locale;
   const [draft, setDraft] = useState<AutomationEditorDraft>(() =>
     props.timer !== null
       ? timerToAutomationDraft(props.timer)
       : createEmptyAutomationDraft({ defaultTimeZone: props.defaultTimeZone }),
   );
   const [openPicker, setOpenPicker] = useState<"time" | "run-date" | "run-time" | null>(null);
+  const [pastRunAt, setPastRunAt] = useState<string | null>(null);
 
   const scheduleResult = buildAutomationScheduleFromDraft(draft);
-  const title = draft.title.trim();
-  const canSubmit = props.canSave && !props.saving && title.length > 0 && scheduleResult.ok;
-  const runAt = new Date(draft.runAtLocal);
+  const canSubmit =
+    props.canSave && !props.saving && draft.title.trim().length > 0 && scheduleResult.ok;
+  // The past-time error stays until the date or time it was raised for changes.
+  const scheduleError = !scheduleResult.ok
+    ? scheduleResult.error
+    : scheduleResult.schedule.type === "once" && scheduleResult.schedule.runAt === pastRunAt
+      ? "run_at_in_past"
+      : null;
+  // Opens on the saved instant, so confirming the same minute cannot move it.
+  const runAt = automationDraftRunAt(draft);
+  // Android's picker draws the clock it is told to; iOS follows the device.
+  const pickerClock = props.is24Hour === undefined ? {} : { is24Hour: props.is24Hour };
   const togglePicker = (picker: NonNullable<typeof openPicker>) =>
     setOpenPicker((current) => (current === picker ? null : picker));
   // Android shows a dialog that closes on pick; iOS stays inline.
@@ -180,7 +192,7 @@ function AutomationEditorSheet(props: {
           <>
             <PickerRow
               label={gt({ context: "time of day" })`Time`}
-              value={formatWallClockTime(draft.timeOfDay, "locale", locale)}
+              value={formatWallClockTime(draft.timeOfDay, timeFormat)}
               onPress={() => togglePicker("time")}
             />
             {openPicker === "time" ? (
@@ -188,6 +200,7 @@ function AutomationEditorSheet(props: {
                 value={timePickerValue(draft.timeOfDay)}
                 mode="time"
                 display={Platform.OS === "ios" ? "spinner" : "default"}
+                {...pickerClock}
                 onDismiss={() => setOpenPicker(null)}
                 onValueChange={(_, selected) => {
                   closePickerOnAndroid();
@@ -279,7 +292,7 @@ function AutomationEditorSheet(props: {
               <PickerRow
                 label={picker === "run-date" ? gt`Date` : gt({ context: "time of day" })`Time`}
                 value={
-                  Number.isNaN(runAt.getTime())
+                  runAt === null
                     ? ""
                     : picker === "run-date"
                       ? runAt.toLocaleDateString(locale, {
@@ -287,22 +300,22 @@ function AutomationEditorSheet(props: {
                           day: "numeric",
                           year: "numeric",
                         })
-                      : runAt.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
+                      : formatAutomationTime(runAt, timeFormat)
                 }
                 onPress={() => togglePicker(picker)}
               />
               {openPicker === picker ? (
                 <DateTimePicker
-                  value={Number.isNaN(runAt.getTime()) ? new Date() : runAt}
+                  value={runAt ?? new Date()}
                   mode={picker === "run-date" ? "date" : "time"}
                   display={Platform.OS === "ios" ? "spinner" : "default"}
+                  {...pickerClock}
                   onDismiss={() => setOpenPicker(null)}
                   onValueChange={(_, selected) => {
                     closePickerOnAndroid();
                     setDraft((current) => ({
                       ...current,
                       runAtLocal: toDateTimeLocalInputValue(selected),
-                      savedRunAtIso: selected.toISOString(),
                     }));
                   }}
                 />
@@ -313,15 +326,16 @@ function AutomationEditorSheet(props: {
 
         <Text
           textRole="caption"
-          className={scheduleResult.ok ? "text-foreground-muted" : "text-danger-foreground"}
+          className={scheduleError === null ? "text-foreground-muted" : "text-danger-foreground"}
         >
-          {scheduleResult.ok
-            ? formatAutomationScheduleSummary(scheduleResult.schedule, {
-                timestampFormat: "locale",
-                locale,
-                resolve: resolveMessage,
-              })
-            : formatAutomationScheduleError(scheduleResult.error, resolveMessage)}
+          {scheduleError !== null
+            ? formatAutomationScheduleError(scheduleError, resolveMessage)
+            : scheduleResult.ok
+              ? formatAutomationScheduleSummary(scheduleResult.schedule, {
+                  ...timeFormat,
+                  resolve: resolveMessage,
+                })
+              : null}
         </Text>
 
         <Button
@@ -332,12 +346,15 @@ function AutomationEditorSheet(props: {
           loading={props.saving}
           onPress={() => {
             if (!canSubmit || !scheduleResult.ok) return;
-            props.onSave({
-              mode: draft.mode,
-              title,
-              promptHint: draft.promptHint.trim(),
-              schedule: scheduleResult.schedule,
-            });
+            const { schedule } = scheduleResult;
+            const plan = planAutomationSave({ timer: props.timer, draft, schedule });
+            if (plan.type === "rejected") {
+              setPastRunAt(schedule.type === "once" ? schedule.runAt : null);
+            } else if (plan.type === "unchanged") {
+              props.onClose();
+            } else {
+              props.onSave(plan);
+            }
           }}
         />
       </ScrollView>
@@ -352,7 +369,12 @@ export function ProjectHubAutomationsSection(props: {
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const locale = useLocale();
+  const locale = useFormattingLocale();
+  const is24Hour = useSystem24HourClock();
+  const timeFormat: AutomationTimeFormat = {
+    locale,
+    hour12: is24Hour === undefined ? undefined : !is24Hour,
+  };
   const nowMs = useNowMinuteMs();
   const { environmentId, projectId, snapshot } = props;
 
@@ -408,26 +430,24 @@ export function ProjectHubAutomationsSection(props: {
     }
   };
 
-  const handleSave = async (timer: ProjectHubTimer | null, payload: AutomationSavePayload) => {
-    if (timer === null ? !canCreateTimer : !canUpdateTimer) return;
+  const handleSave = async (plan: AutomationSaveRequest) => {
+    if (plan.type === "create" ? !canCreateTimer : !canUpdateTimer) return;
     setSaving(true);
-    const { mode, ...fields } = payload;
     const result =
-      timer === null
-        ? await createTimer({
-            environmentId,
-            input: { projectId, kind: automationTimerKindForMode(mode), ...fields },
-          })
+      plan.type === "create"
+        ? await createTimer({ environmentId, input: { projectId, ...plan.input } })
         : await updateTimer({
             environmentId,
-            input: { projectId, timerId: timer.id, ...fields },
+            input: { projectId, timerId: plan.timerId, ...plan.changes },
           });
     setSaving(false);
     if (result._tag === "Success") {
       setEditor(null);
     } else {
       Dialog.alert(
-        timer === null ? gt`Failed to schedule automation` : gt`Failed to update automation`,
+        plan.type === "create"
+          ? gt`Failed to schedule automation`
+          : gt`Failed to update automation`,
         formatEnvironmentQueryError(result.cause, resolveMessage),
       );
     }
@@ -469,8 +489,7 @@ export function ProjectHubAutomationsSection(props: {
             const busy = busyTimerId === timer.id;
             const editable = timer.enabled && canUpdateTimer && !isSystemManagedHubTimer(timer);
             const summary = formatAutomationScheduleSummary(timer.schedule, {
-              timestampFormat: "locale",
-              locale,
+              ...timeFormat,
               resolve: resolveMessage,
             });
             const status = !timer.enabled
@@ -543,10 +562,12 @@ export function ProjectHubAutomationsSection(props: {
           key={editor.timer?.id ?? "new"}
           timer={editor.timer}
           defaultTimeZone={defaultTimeZone}
+          timeFormat={timeFormat}
+          is24Hour={is24Hour}
           canSave={editor.timer !== null ? canUpdateTimer : canCreateTimer}
           saving={saving}
           onClose={() => setEditor(null)}
-          onSave={(payload) => void handleSave(editor.timer, payload)}
+          onSave={(plan) => void handleSave(plan)}
         />
       ) : null}
     </View>
