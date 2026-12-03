@@ -88,7 +88,20 @@ const mockGroomApply = vi.fn<
 const mockGroomCommands = vi.hoisted(() => ({
   preview: null as unknown,
   apply: null as unknown,
+  grantReviewRound: null as unknown,
 }));
+
+const mockGrantReviewRound = vi.fn<(input: Record<string, unknown>) => Promise<unknown>>(
+  async () => ({
+    _tag: "Success",
+    value: {
+      scopeKey: "task:task-24",
+      dispatchedCount: 2,
+      bonusRounds: 1,
+      effectiveCap: 3,
+    },
+  }),
+);
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
@@ -109,6 +122,9 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       }
       if (command === mockGroomCommands.apply && input !== null) {
         return await mockGroomApply(input);
+      }
+      if (command === mockGroomCommands.grantReviewRound && input !== null) {
+        return await mockGrantReviewRound(input);
       }
       if (input !== null && ("land" in input || "status" in input)) {
         return await mockTaskCommand(input);
@@ -149,8 +165,10 @@ vi.mock(import("../../state/server"), async (original) => {
   const env = actual.serverEnvironment;
   const projectHubBoardGroomPreview = { ...env.projectHubBoardGroomPreview, permissionAtom };
   const projectHubBoardGroomApply = { ...env.projectHubBoardGroomApply, permissionAtom };
+  const projectHubGrantReviewRound = { ...env.projectHubGrantReviewRound, permissionAtom };
   mockGroomCommands.preview = projectHubBoardGroomPreview;
   mockGroomCommands.apply = projectHubBoardGroomApply;
+  mockGroomCommands.grantReviewRound = projectHubGrantReviewRound;
   return {
     ...actual,
     serverEnvironment: {
@@ -161,6 +179,7 @@ vi.mock(import("../../state/server"), async (original) => {
       projectHubBoardPost: { ...env.projectHubBoardPost, permissionAtom },
       projectHubBoardGroomPreview,
       projectHubBoardGroomApply,
+      projectHubGrantReviewRound,
     },
   };
 });
@@ -310,6 +329,7 @@ function makeSnapshot(): ProjectHubSnapshot {
         linkedPrUrl: null,
         linkedBranch: null,
         reviewRound: 0,
+        reviewBonusRounds: 0,
         createdByThreadId: null,
         createdAt: now,
         updatedAt: now,
@@ -559,6 +579,7 @@ function makeSearchSnapshot(): ProjectHubSnapshot {
         linkedBranch: null,
         createdByThreadId: null,
         reviewRound: 0,
+        reviewBonusRounds: 0,
         createdAt: now,
         updatedAt: now,
         completedAt: null,
@@ -582,6 +603,7 @@ function makeSearchSnapshot(): ProjectHubSnapshot {
         linkedBranch: null,
         createdByThreadId: null,
         reviewRound: 0,
+        reviewBonusRounds: 0,
         createdAt: now,
         updatedAt: now,
         completedAt: null,
@@ -1079,7 +1101,7 @@ it("shows a delivered branch as In review with review round, short headSha, land
 
   boardPermissions.allowed = true;
   await expect.element(screen.getByText("In review", { exact: true }).first()).toBeVisible();
-  await expect.element(screen.getByText("Round 2", { exact: true }).first()).toBeVisible();
+  await expect.element(screen.getByText("Round 2/4", { exact: true }).first()).toBeVisible();
   await expect.element(screen.getByText("abc1234", { exact: true }).first()).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Reopen" })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
@@ -1924,4 +1946,71 @@ it("gates the Groom Board badge by suggestion count and permission, and previews
       },
     ],
   });
+});
+
+it("renders Round N/M badges and +1 round override button at review cap", async () => {
+  boardPermissions.allowed = true;
+  mockGrantReviewRound.mockClear();
+  const base = makeSearchSnapshot();
+  const atCapSnapshot: ProjectHubSnapshot = {
+    ...base,
+    config: {
+      ...base.config!,
+      reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: true },
+    },
+    tasks: [
+      {
+        ...base.tasks[1]!,
+        reviewRound: 2,
+        reviewBonusRounds: 0,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={atCapSnapshot}
+    />,
+  );
+
+  await expect.element(screen.getByText("Round 2/2", { exact: true }).first()).toBeVisible();
+  const grantButton = screen.getByRole("button", { name: "+1 round" }).first();
+  await expect.element(grantButton).toBeVisible();
+  await userEvent.click(grantButton);
+
+  await vi.waitFor(() => {
+    expect(mockGrantReviewRound).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      taskId: "task-24",
+      rounds: 1,
+    });
+  });
+
+  // Once bonus round is applied, badge shows Round 2/3 and +1 round hides until cap is reached again.
+  const grantedSnapshot: ProjectHubSnapshot = {
+    ...atCapSnapshot,
+    tasks: [
+      {
+        ...atCapSnapshot.tasks[0]!,
+        reviewBonusRounds: 1,
+      },
+    ],
+  };
+  await screen.rerender(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={grantedSnapshot}
+    />,
+  );
+  await expect.element(screen.getByText("Round 2/3", { exact: true }).first()).toBeVisible();
+  expect(
+    Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "+1 round",
+    ),
+  ).toBeUndefined();
 });

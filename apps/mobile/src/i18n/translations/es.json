@@ -7007,7 +7007,6 @@
   "c46f3514848529c3": "Error al actualizar la tarea",
   "59c140b5b6b39f0e": "No se pudo publicar el mensaje",
   "744120d6c35abb5d": "Todas las tareas",
-  "8a2f10d94fba1dfb": ["Ronda ", ["round"]],
   "57160f1de7b63347": ["P", ["priority"]],
   "57bf8161bd74f0fd": ["Abrir tarea #", ["seq"], ": ", ["title"]],
   "30b3fa2dba8f00d6": ["Filtrar por etiqueta ", ["label"]],
@@ -13628,5 +13627,16 @@
     },
     ") no anuncia compatibilidad con Project Hub"
   ],
-  "bca0a1c2238c8217": "Este host no anuncia compatibilidad con Project Hub"
+  "bca0a1c2238c8217": "Este host no anuncia compatibilidad con Project Hub",
+  "a421878de78810f6": "No se pudo conceder la ronda de revisión",
+  "7614b8609aeeaf4c": ["Ronda ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 ronda",
+  "5d6b1cb7d852efa3": "No se pudo actualizar la política de revisión",
+  "4fa3c284a7134c0a": ["Máx. ", ["max"]],
+  "88c389d24dce0967": "Reducir el máximo de rondas de revisión",
+  "513c1dad5902d20a": "Aumentar el máximo de rondas de revisión",
+  "060ecb29fd0d4ee3": "Escalar P1 sin resolver: Sí",
+  "091149341c7235e3": "Escalar P1 sin resolver: No",
+  "5ad3e35f6dd0d8fd": "Política de revisión",
+  "5c77588de3c63b79": "Máximo de rondas de revisión"
 }

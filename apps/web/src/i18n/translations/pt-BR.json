@@ -14044,7 +14044,6 @@
   "7070e84e38bcd4e6": "Task labels",
   "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
-  "8a2f10d94fba1dfb": ["Rodada ", ["round"]],
   "0bc7c697468b867f": ["Detalhes (", ["count"], ")"],
   "16dee85c7df57c7c": "Detalhes",
   "4bfe36f21e51baa3": "Detalhes da tarefa",
@@ -23792,5 +23791,28 @@
     },
     ") não anuncia suporte ao Project Hub"
   ],
-  "bca0a1c2238c8217": "Este host não anuncia suporte ao Project Hub"
+  "bca0a1c2238c8217": "Este host não anuncia suporte ao Project Hub",
+  "209edff9105d7a6f": "Política de revisão salva",
+  "ddeaa57b5bbc0e97": "Falha ao salvar a política de revisão",
+  "4cc03fa40941cb71": "Política de Revisão",
+  "4fa3c284a7134c0a": ["Máx. ", ["max"]],
+  "c3194493fbb6802b": "Máximo de rodadas de revisão",
+  "0df4ae25034be93a": "Escalar P1 não resolvidos",
+  "4a2fe3d4d83d8831": "Política de Revisão",
+  "b15d3069c1bac988": "Limita rodadas automáticas de revisão por tarefa ou PR e marca a rodada final apenas para verificação de bloqueadores.",
+  "5c77588de3c63b79": "Máximo de rodadas de revisão",
+  "3dfe7a8d410047cc": [
+    "Digite um número inteiro entre 1 e ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "076bce29e8ebd535": "Escalar P1 não resolvidos",
+  "9a819e2983e52bc4": "Envia um alerta de atenção na Caixa de Saída se bloqueadores P0/P1 permanecerem no limite.",
+  "7b1dbc8703f3af45": "Salvar Política de Revisão",
+  "e2310ae53851727a": "+1 rodada de revisão concedida",
+  "7614b8609aeeaf4c": ["Rodada ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 rodada"
 }

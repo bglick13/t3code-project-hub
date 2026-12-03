@@ -2252,6 +2252,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:reset-circuit-breaker",
       tag: WS_METHODS.projectHubResetCircuitBreaker,
     }),
+    projectHubGrantReviewRound: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:grant-review-round",
+      tag: WS_METHODS.projectHubGrantReviewRound,
+    }),
     projectHubRotateCoordinator: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:rotate-coordinator",
       tag: WS_METHODS.projectHubRotateCoordinator,

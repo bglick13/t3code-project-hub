@@ -54,6 +54,7 @@ function makeTask(
     linkedBranch: null,
     createdByThreadId: null,
     reviewRound: 0,
+    reviewBonusRounds: 0,
     createdAt: NOW,
     updatedAt: NOW,
     completedAt: null,

@@ -117,8 +117,10 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import * as ProjectInboxService from "../projectHub/ProjectInboxService.ts";
 import { remotePeerDeliveryMessageId } from "../projectHub/projectHubPeers.ts";
+import { prependFinalRoundBanner } from "../projectHub/projectReviewCap.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -1466,6 +1468,29 @@ const make = Effect.gen(function* () {
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
   const projectInboxOpt = yield* Effect.serviceOption(ProjectInboxService.ProjectInboxService);
+  const projectHubOpt = yield* Effect.serviceOption(ProjectHubService.ProjectHubService);
+
+  const consumeReviewRoundForTask = (
+    projectId: ProjectId,
+    title: string | undefined,
+    task: string,
+  ): Effect.Effect<string, OrchestratorMcpFailure> => {
+    if (Option.isNone(projectHubOpt)) {
+      return Effect.succeed(task);
+    }
+    return projectHubOpt.value.consumeReviewRound({ projectId, title, taskPrompt: task }).pipe(
+      Effect.map((result) =>
+        result.enforced && result.isFinalRound
+          ? prependFinalRoundBanner(task, result.roundNumber, result.effectiveCap)
+          : task,
+      ),
+      Effect.mapError((error) =>
+        error._tag === "ProjectHubReviewRoundCapError"
+          ? failure("review_round_cap_exceeded", error.message)
+          : failure("orchestration_error", error.message),
+      ),
+    );
+  };
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -3003,9 +3028,19 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        let delegatedTask = input.task;
+        if (input.role === "review" && Option.isSome(projectHubOpt)) {
+          const parent = yield* loadCallerRecords(scope.thread.threadId, []);
+          delegatedTask = yield* consumeReviewRoundForTask(
+            parent.thread.projectId,
+            title,
+            input.task,
+          );
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
+          task: delegatedTask,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
@@ -3131,6 +3166,10 @@ const make = Effect.gen(function* () {
           startFromOrigin: false,
         };
       }
+      const delegatedTask =
+        input.role === "review" && !isRetryOfAcceptedDelegation
+          ? yield* consumeReviewRoundForTask(parent.thread.projectId, title, input.task)
+          : input.task;
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
@@ -3148,7 +3187,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: taskPrompt({ ...input, task: delegatedTask }),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,

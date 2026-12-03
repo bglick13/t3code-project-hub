@@ -121,6 +121,7 @@ export const AnalyticsMcpToolErrorCode = Schema.Literals([
   "thread_not_interruptible",
   "invalid_request",
   "orchestration_error",
+  "review_round_cap_exceeded",
   "thread_credential_required",
   "target_required",
   // Additional WorktreeMcpFailure codes

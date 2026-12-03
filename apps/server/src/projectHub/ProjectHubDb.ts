@@ -891,6 +891,28 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(20)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_review_rounds (
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            scope_key TEXT NOT NULL,
+            dispatched_count INTEGER NOT NULL DEFAULT 0,
+            bonus_rounds INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, scope_key)
+          )
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (20, '020_ReviewRoundCounter', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

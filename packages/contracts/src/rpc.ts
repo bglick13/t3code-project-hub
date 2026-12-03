@@ -47,6 +47,8 @@ import {
   ProjectHubDreamRevertInput,
   ProjectHubDreamTriggerInput,
   ProjectHubEnableInput,
+  ProjectHubGrantReviewRoundInput,
+  ProjectHubGrantReviewRoundResult,
   ProjectHubMemoryHistoryInput,
   ProjectHubMemoryHistoryResult,
   ProjectHubMemoryReadInput,
@@ -768,6 +770,7 @@ export const WS_METHODS = {
   projectHubAcknowledgeVisit: "projectHub.acknowledgeVisit",
   projectHubWake: "projectHub.wake",
   projectHubResetCircuitBreaker: "projectHub.resetCircuitBreaker",
+  projectHubGrantReviewRound: "projectHub.grantReviewRound",
   projectHubRotateCoordinator: "projectHub.rotateCoordinator",
   projectHubMemoryRead: "projectHub.memoryRead",
   projectHubMemoryWrite: "projectHub.memoryWrite",
@@ -2692,6 +2695,12 @@ const WsProjectHubResetCircuitBreakerRpc = Rpc.make(WS_METHODS.projectHubResetCi
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubGrantReviewRoundRpc = Rpc.make(WS_METHODS.projectHubGrantReviewRound, {
+  payload: ProjectHubGrantReviewRoundInput,
+  success: ProjectHubGrantReviewRoundResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubRotateCoordinatorRpc = Rpc.make(WS_METHODS.projectHubRotateCoordinator, {
   payload: ProjectHubRotateCoordinatorInput,
   success: ProjectHubRotateCoordinatorResult,
@@ -3346,6 +3355,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubAcknowledgeVisitRpc,
   WsProjectHubWakeRpc,
   WsProjectHubResetCircuitBreakerRpc,
+  WsProjectHubGrantReviewRoundRpc,
   WsProjectHubRotateCoordinatorRpc,
   WsProjectHubMemoryReadRpc,
   WsProjectHubMemoryWriteRpc,

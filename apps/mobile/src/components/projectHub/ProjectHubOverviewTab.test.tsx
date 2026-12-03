@@ -16,6 +16,7 @@ const PROJECT_ID = ProjectId.make("proj-mobile-overview");
 const markReadSpy = vi.fn();
 const dismissSpy = vi.fn();
 const listOutboxSpy = vi.fn();
+const updateConfigSpy = vi.fn();
 
 vi.mock("react-native", () => {
   const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -138,6 +139,7 @@ vi.mock("../../state/server", async () => {
   return {
     serverEnvironment: {
       projectHubUpdateConfig: {
+        __mockKind: "updateConfig",
         permissionAtom: () => allow,
       },
       projectHubDisable: {
@@ -166,6 +168,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?.__mockKind === "listOutbox") return await listOutboxSpy(payload);
     if (cmd?.__mockKind === "markRead") markReadSpy(payload);
     if (cmd?.__mockKind === "dismiss") dismissSpy(payload);
+    if (cmd?.__mockKind === "updateConfig") updateConfigSpy(payload);
     return { _tag: "Success" as const, value: {} };
   }) as never,
 }));
@@ -673,6 +676,73 @@ it("reconciles older paged Outbox alerts on remote cross-device reads and retain
     expect(text.indexOf("Mobile Live Alert That Ages Out")).toBeLessThan(
       text.indexOf("Newest mobile snapshot alert"),
     );
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overview", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  updateConfigSpy.mockReset();
+  const base = makeSnapshot("Mobile review policy test");
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    config: {
+      ...base.config!,
+      reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: true },
+    },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          activeWorkerCount={0}
+          onJumpToCoordinator={() => {}}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    expect(container.textContent).toContain("Review policy");
+    expect(container.textContent).toContain("Max 2");
+
+    const increaseBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.getAttribute("aria-label") === "Increase max review rounds",
+    );
+    expect(increaseBtn).toBeDefined();
+    await act(async () => {
+      increaseBtn!.click();
+    });
+    expect(updateConfigSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        reviewPolicy: { maxRounds: 3 },
+      },
+    });
+
+    const escalateChip = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Escalate unresolved P1: On"),
+    );
+    expect(escalateChip).toBeDefined();
+    await act(async () => {
+      escalateChip!.click();
+    });
+    expect(updateConfigSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        reviewPolicy: { escalateUnresolvedP1: false },
+      },
+    });
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

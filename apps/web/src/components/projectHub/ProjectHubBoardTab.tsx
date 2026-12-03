@@ -23,6 +23,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   boardTaskDisplayStatus,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   type EnvironmentId,
   type ProjectBoardGroomingReport,
   type ProjectBoardPost,
@@ -274,6 +275,7 @@ export function ProjectHubBoardTab({
   const failTask = useAtomCommand(serverEnvironment.projectHubBoardFailTask);
   const releaseLease = useAtomCommand(serverEnvironment.projectHubBoardReleaseLease);
   const updateTask = useAtomCommand(serverEnvironment.projectHubBoardUpdateTask);
+  const grantReviewRound = useAtomCommand(serverEnvironment.projectHubGrantReviewRound);
   const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost);
   const previewGrooming = useAtomCommand(serverEnvironment.projectHubBoardGroomPreview, {
     reportFailure: false,
@@ -284,6 +286,11 @@ export function ProjectHubBoardTab({
   const canUpdateTasks = useAtomValue(
     serverEnvironment.projectHubBoardUpdateTask.permissionAtom(environmentId),
   );
+  const canGrantReviewRound = useAtomValue(
+    serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId),
+  );
+  const baseMaxReviewRounds =
+    snapshot.config?.reviewPolicy.maxRounds ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds;
   const canPost = useAtomValue(serverEnvironment.projectHubBoardPost.permissionAtom(environmentId));
   const canGroomBoard = useAtomValue(
     serverEnvironment.projectHubBoardGroomApply.permissionAtom(environmentId),
@@ -991,6 +998,22 @@ export function ProjectHubBoardTab({
         type: "error",
         title: gt`Failed to post message`,
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleGrantReviewRound = async (task: ProjectBoardTask) => {
+    if (!canGrantReviewRound || busyTaskId === task.id) return;
+    setBusyTaskId(task.id);
+    const result = await grantReviewRound({
+      environmentId,
+      input: { projectId, taskId: task.id, rounds: 1 },
+    });
+    setBusyTaskId(null);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Granted +1 review round`,
       });
     }
   };
@@ -1773,8 +1796,22 @@ export function ProjectHubBoardTab({
                               <Badge variant="outline" size="sm">
                                 {gt({
                                   context: "board task review round",
-                                })`Round ${{ round: task.reviewRound }}`}
+                                })`Round ${{ round: task.reviewRound }}/${{
+                                  max: baseMaxReviewRounds + (task.reviewBonusRounds ?? 0),
+                                }}`}
                               </Badge>
+                            ) : null}
+                            {task.reviewRound >=
+                              baseMaxReviewRounds + (task.reviewBonusRounds ?? 0) &&
+                            canGrantReviewRound ? (
+                              <Button
+                                size="micro"
+                                variant="outline"
+                                disabled={busyTaskId === task.id}
+                                onClick={() => void handleGrantReviewRound(task)}
+                              >
+                                {gt({ context: "grant extra review round button" })`+1 round`}
+                              </Button>
                             ) : null}
                             {shortReviewHeadSha !== null ? (
                               <Badge
@@ -1949,8 +1986,22 @@ export function ProjectHubBoardTab({
                       <Badge variant="outline" size="sm">
                         {gt({
                           context: "board task review round",
-                        })`Round ${{ round: focusedTask.reviewRound }}`}
+                        })`Round ${{ round: focusedTask.reviewRound }}/${{
+                          max: baseMaxReviewRounds + (focusedTask.reviewBonusRounds ?? 0),
+                        }}`}
                       </Badge>
+                    ) : null}
+                    {focusedTask.reviewRound >=
+                      baseMaxReviewRounds + (focusedTask.reviewBonusRounds ?? 0) &&
+                    canGrantReviewRound ? (
+                      <Button
+                        size="micro"
+                        variant="outline"
+                        disabled={busyTaskId === focusedTask.id}
+                        onClick={() => void handleGrantReviewRound(focusedTask)}
+                      >
+                        {gt({ context: "grant extra review round button" })`+1 round`}
+                      </Button>
                     ) : null}
                     {focusedTask.review?.headSha?.trim() ? (
                       <Badge variant="outline" size="sm" title={focusedTask.review.headSha}>

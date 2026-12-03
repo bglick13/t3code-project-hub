@@ -86,6 +86,11 @@ const mapDomainError = (error: ProjectHubDomainError): OrchestratorMcpFailure =>
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "ProjectHubCrossProjectDeniedError":
       return new OrchestratorMcpFailure({ code: "capability_denied", message: error.message });
+    case "ProjectHubReviewRoundCapError":
+      return new OrchestratorMcpFailure({
+        code: "review_round_cap_exceeded",
+        message: error.message,
+      });
     case "ProjectHubStorageError":
       return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
   }

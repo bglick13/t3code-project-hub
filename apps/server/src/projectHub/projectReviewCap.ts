@@ -1,0 +1,259 @@
+import type { ProjectBoardTaskStatus } from "@t3tools/contracts";
+
+export interface ReviewScopeTask {
+  readonly id: string;
+  readonly seq: number;
+  readonly status: ProjectBoardTaskStatus;
+  readonly linkedPrUrl: string | null;
+  readonly linkedBranch: string | null;
+  readonly reviewRound: number;
+  readonly updatedAt: string;
+}
+
+export interface ResolvedReviewScope {
+  readonly scopeKey: string;
+  readonly scopeLabel: string;
+  readonly taskId: string | null;
+  readonly taskReviewRound: number;
+}
+
+const FINAL_ROUND_BANNER_PREFIX = "[Project Hub Review Policy - Final Round ";
+const GENERIC_BRANCHES = new Set(["main", "master", "develop", "dev", "head", "origin/main"]);
+
+const PR_NUMBER_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b(?:pr|pull\s+request|mr|merge\s+request)\s*#\s*(\d+)\b/gi,
+  /\/(?:pull|pulls|merge_requests)\/(\d+)\b/gi,
+];
+
+const EXPLICIT_TASK_SEQ_PATTERNS: ReadonlyArray<RegExp> = [
+  /\btask:#(\d+)\b/gi,
+  /\b(?:board|task)\s+#(\d+)\b/gi,
+];
+
+const STANDALONE_HASH_SEQ_REGEX =
+  /(?:^|[^\w/#])(?<!(?:pr|pull\s+request|mr|merge\s+request|cr|issue|gh|github)\s*)#(\d+)\b/gi;
+
+const EXPLICIT_BRANCH_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bbranch\s*[:=]\s*`?([a-zA-Z0-9._/-]{3,120})`?/gi,
+  /\bbranch\s+`([a-zA-Z0-9._/-]{3,120})`/gi,
+  /`((?:t3|feat|fix|chore|docs|refactor|release|hotfix|bugfix|ci|test|perf)\/[a-zA-Z0-9._/-]{2,100})`/g,
+];
+
+function taskPreferenceRank(status: ProjectBoardTaskStatus): number {
+  if (status === "canceled") return 2;
+  if (status === "completed" || status === "failed") return 1;
+  return 0;
+}
+
+function sortTasksByPreference(
+  tasks: ReadonlyArray<ReviewScopeTask>,
+): ReadonlyArray<ReviewScopeTask> {
+  return tasks.toSorted((left, right) => {
+    const rankDiff = taskPreferenceRank(left.status) - taskPreferenceRank(right.status);
+    if (rankDiff !== 0) return rankDiff;
+    if (left.updatedAt !== right.updatedAt) {
+      return left.updatedAt > right.updatedAt ? -1 : 1;
+    }
+    return right.seq - left.seq;
+  });
+}
+
+function collectPositiveIntMatches(
+  texts: ReadonlyArray<string>,
+  patterns: ReadonlyArray<RegExp>,
+): ReadonlyArray<number> {
+  const seen = new Set<number>();
+  const results: number[] = [];
+  for (const text of texts) {
+    for (const pattern of patterns) {
+      pattern.lastIndex = 0;
+      let match = pattern.exec(text);
+      while (match !== null) {
+        const parsed = Number.parseInt(match[1] ?? "", 10);
+        if (Number.isSafeInteger(parsed) && parsed > 0 && !seen.has(parsed)) {
+          seen.add(parsed);
+          results.push(parsed);
+        }
+        match = pattern.exec(text);
+      }
+    }
+  }
+  return results;
+}
+
+function extractPrNumberFromUrl(url: string | null): number | null {
+  if (url === null) return null;
+  const trimmed = url.trim();
+  if (trimmed.length === 0) return null;
+  const match = /\/(?:pull|pulls|merge_requests)\/(\d+)\b/i.exec(trimmed);
+  if (match === null) return null;
+  const parsed = Number.parseInt(match[1] ?? "", 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function isTokenChar(char: string | undefined): boolean {
+  return char !== undefined && /[a-zA-Z0-9._/-]/.test(char);
+}
+
+function containsBranchToken(text: string, branch: string): boolean {
+  const haystack = text.toLowerCase();
+  const needle = branch.toLowerCase();
+  let startIndex = 0;
+  while (startIndex <= haystack.length - needle.length) {
+    const index = haystack.indexOf(needle, startIndex);
+    if (index === -1) return false;
+    const before = index > 0 ? haystack[index - 1] : undefined;
+    const beforePrev = index > 1 ? haystack[index - 2] : undefined;
+    const after =
+      index + needle.length < haystack.length ? haystack[index + needle.length] : undefined;
+    const afterNext =
+      index + needle.length + 1 < haystack.length ? haystack[index + needle.length + 1] : undefined;
+    const beforeBoundary = !isTokenChar(before) || (before === "." && beforePrev === ".");
+    const afterBoundary = !isTokenChar(after) || (after === "." && afterNext === ".");
+    if (beforeBoundary && afterBoundary) {
+      return true;
+    }
+    startIndex = index + 1;
+  }
+  return false;
+}
+
+function normalizeSlug(raw: string): string {
+  const cleaned = raw
+    .replace(/\([^)]*\b(?:round|r)\s*#?\d+[^)]*\)/gi, " ")
+    .replace(/\b(?:round|r)\s*#?\d+(?:\s*\/\s*\d+)?\b/gi, " ")
+    .replace(/\b(?:re-?review|final\s+review|follow-?up\s+review|code\s+review|review)\b/gi, " ")
+    .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/gi, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80)
+    .replace(/-+$/g, "");
+  return cleaned.length > 0 ? cleaned : "default";
+}
+
+function extractFallbackBranch(texts: ReadonlyArray<string>): string | null {
+  for (const text of texts) {
+    for (const pattern of EXPLICIT_BRANCH_PATTERNS) {
+      pattern.lastIndex = 0;
+      let match = pattern.exec(text);
+      while (match !== null) {
+        const candidate = (match[1] ?? "").trim().replace(/^refs\/heads\//i, "");
+        if (candidate.length >= 3 && !GENERIC_BRANCHES.has(candidate.toLowerCase())) {
+          return candidate;
+        }
+        match = pattern.exec(text);
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveReviewScope(input: {
+  readonly tasks: ReadonlyArray<ReviewScopeTask>;
+  readonly title?: string | undefined;
+  readonly taskPrompt: string;
+}): ResolvedReviewScope {
+  const titleText = input.title?.trim() ?? "";
+  const texts = titleText.length > 0 ? [titleText, input.taskPrompt] : [input.taskPrompt];
+  const preferredTasks = sortTasksByPreference(input.tasks);
+
+  const prNumbers = collectPositiveIntMatches(texts, PR_NUMBER_PATTERNS);
+  const taskSeqRefs = collectPositiveIntMatches(texts, [
+    ...EXPLICIT_TASK_SEQ_PATTERNS,
+    STANDALONE_HASH_SEQ_REGEX,
+  ]);
+
+  // Tier 1a: explicit task sequence (#N / task:#N).
+  for (const seq of taskSeqRefs) {
+    const matched = preferredTasks.find((task) => task.seq === seq);
+    if (matched !== undefined) {
+      return {
+        scopeKey: `task:${matched.id}`,
+        scopeLabel: `task #${matched.seq}`,
+        taskId: matched.id,
+        taskReviewRound: matched.reviewRound,
+      };
+    }
+  }
+
+  // Tier 1b: PR number matching a task's linkedPrUrl.
+  for (const prNumber of prNumbers) {
+    const matched = preferredTasks.find(
+      (task) => extractPrNumberFromUrl(task.linkedPrUrl) === prNumber,
+    );
+    if (matched !== undefined) {
+      return {
+        scopeKey: `task:${matched.id}`,
+        scopeLabel: `task #${matched.seq}`,
+        taskId: matched.id,
+        taskReviewRound: matched.reviewRound,
+      };
+    }
+  }
+
+  // Tier 1c: linkedBranch mentioned in title or prompt (longest branch first within same rank).
+  const branchCandidates = preferredTasks
+    .filter((task) => {
+      const branch = task.linkedBranch?.trim() ?? "";
+      return branch.length >= 3 && !GENERIC_BRANCHES.has(branch.toLowerCase());
+    })
+    .toSorted((left, right) => {
+      const rankDiff = taskPreferenceRank(left.status) - taskPreferenceRank(right.status);
+      if (rankDiff !== 0) return rankDiff;
+      const lenDiff =
+        (right.linkedBranch?.trim().length ?? 0) - (left.linkedBranch?.trim().length ?? 0);
+      if (lenDiff !== 0) return lenDiff;
+      return left.updatedAt > right.updatedAt ? -1 : left.updatedAt < right.updatedAt ? 1 : 0;
+    });
+  for (const task of branchCandidates) {
+    const branch = task.linkedBranch!.trim();
+    if (texts.some((text) => containsBranchToken(text, branch))) {
+      return {
+        scopeKey: `task:${task.id}`,
+        scopeLabel: `task #${task.seq}`,
+        taskId: task.id,
+        taskReviewRound: task.reviewRound,
+      };
+    }
+  }
+
+  // Tier 2: explicit PR number with no matching Board task.
+  const firstPrNumber = prNumbers[0];
+  if (firstPrNumber !== undefined) {
+    return {
+      scopeKey: `pr:${firstPrNumber}`,
+      scopeLabel: `PR #${firstPrNumber}`,
+      taskId: null,
+      taskReviewRound: 0,
+    };
+  }
+
+  // Tier 3: normalized branch or cleaned title fallback.
+  const fallbackBranch = extractFallbackBranch(texts);
+  const firstPromptLine = input.taskPrompt.split(/\r?\n/, 1)[0] ?? "";
+  const slug = normalizeSlug(
+    fallbackBranch ?? (titleText.length > 0 ? titleText : firstPromptLine),
+  );
+  return {
+    scopeKey: `target:${slug}`,
+    scopeLabel: slug,
+    taskId: null,
+    taskReviewRound: 0,
+  };
+}
+
+export function formatFinalRoundBanner(roundNumber: number, effectiveCap: number): string {
+  return `[Project Hub Review Policy - Final Round R${roundNumber}/${effectiveCap}: Blocker verification only. Only REQUEST_CHANGES for concrete P0/P1 bugs, security issues, or regressions; report P2s/nits as non-blocking notes.]`;
+}
+
+export function prependFinalRoundBanner(
+  taskPrompt: string,
+  roundNumber: number,
+  effectiveCap: number,
+): string {
+  if (taskPrompt.trimStart().startsWith(FINAL_ROUND_BANNER_PREFIX)) {
+    return taskPrompt;
+  }
+  return `${formatFinalRoundBanner(roundNumber, effectiveCap)}\n\n${taskPrompt}`;
+}

@@ -14019,7 +14019,6 @@
   "7070e84e38bcd4e6": "Task labels",
   "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
-  "8a2f10d94fba1dfb": ["Ronda ", ["round"]],
   "0bc7c697468b867f": ["Detalles (", ["count"], ")"],
   "16dee85c7df57c7c": "Detalles",
   "4bfe36f21e51baa3": "Detalles de la tarea",
@@ -23787,5 +23786,28 @@
     },
     ") no anuncia compatibilidad con Project Hub"
   ],
-  "bca0a1c2238c8217": "Este host no anuncia compatibilidad con Project Hub"
+  "bca0a1c2238c8217": "Este host no anuncia compatibilidad con Project Hub",
+  "209edff9105d7a6f": "Política de revisión guardada",
+  "ddeaa57b5bbc0e97": "No se pudo guardar la política de revisión",
+  "4cc03fa40941cb71": "Política de revisión",
+  "4fa3c284a7134c0a": ["Máx. ", ["max"]],
+  "c3194493fbb6802b": "Máximo de rondas de revisión",
+  "0df4ae25034be93a": "Escalar P1 sin resolver",
+  "4a2fe3d4d83d8831": "Política de revisión",
+  "b15d3069c1bac988": "Limita las rondas de revisión automatizadas por tarea o PR y marca la ronda final solo para verificación de bloqueadores.",
+  "5c77588de3c63b79": "Máximo de rondas de revisión",
+  "3dfe7a8d410047cc": [
+    "Introduce un número entero entre 1 y ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "076bce29e8ebd535": "Escalar P1 sin resolver",
+  "9a819e2983e52bc4": "Envía una alerta de atención en la bandeja de salida si quedan bloqueadores P0/P1 al alcanzar el límite.",
+  "7b1dbc8703f3af45": "Guardar política de revisión",
+  "e2310ae53851727a": "Se concedió +1 ronda de revisión",
+  "7614b8609aeeaf4c": ["Ronda ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 ronda"
 }

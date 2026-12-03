@@ -16,6 +16,7 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   boardTaskDisplayStatus,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   type EnvironmentId,
   type ProjectBoardGroomingReport,
   type ProjectBoardPost,
@@ -186,6 +187,11 @@ export function ProjectHubBoardTab(props: {
   const canGroomBoard = useAtomValue(
     serverEnvironment.projectHubBoardGroomApply.permissionAtom(environmentId),
   );
+  const canGrantReviewRound = useAtomValue(
+    serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId),
+  );
+  const baseMaxReviewRounds =
+    snapshot.config?.reviewPolicy.maxRounds ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds;
   const groomSuggestionCount = resolveBoardGroomingBadgeCount(snapshot);
   const boardTasksFingerprint = computeBoardGroomingTasksFingerprint(snapshot.tasks);
   const groomPreviewStale =
@@ -204,6 +210,9 @@ export function ProjectHubBoardTab(props: {
     reportFailure: false,
   });
   const updateTask = useAtomCommand(serverEnvironment.projectHubBoardUpdateTask, {
+    reportFailure: false,
+  });
+  const grantReviewRound = useAtomCommand(serverEnvironment.projectHubGrantReviewRound, {
     reportFailure: false,
   });
   const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost, {
@@ -811,6 +820,22 @@ export function ProjectHubBoardTab(props: {
     }
   };
 
+  const handleGrantReviewRound = async (task: ProjectBoardTask) => {
+    if (!canGrantReviewRound || busyTaskId === task.id) return;
+    setBusyTaskId(task.id);
+    const result = await grantReviewRound({
+      environmentId,
+      input: { projectId, taskId: task.id, rounds: 1 },
+    });
+    setBusyTaskId(null);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt`Failed to grant review round`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
   const handleInsertCoordinatorMention = () => {
     onBoardStateChange((prev) =>
       insertBoardComposerCoordinatorMention(prev, activeComposerDraftKey),
@@ -867,6 +892,8 @@ export function ProjectHubBoardTab(props: {
     const canRelease = canOperateTasks && task.status === "claimed" && !inReview;
     const canCancel = canUpdateTasks && !isTerminal;
     const canReopen = canUpdateTasks && (isTerminal || inReview);
+    const effectiveReviewCap = baseMaxReviewRounds + (task.reviewBonusRounds ?? 0);
+    const canGrantExtraRound = canGrantReviewRound && task.reviewRound >= effectiveReviewCap;
     const linkedCount = linkedPostCountByTaskId.get(task.id) ?? 0;
 
     return (
@@ -898,7 +925,7 @@ export function ProjectHubBoardTab(props: {
                   <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
                     {gt({
                       context: "board task review round",
-                    })`Round ${{ round: task.reviewRound }}`}
+                    })`Round ${{ round: task.reviewRound }}/${{ max: effectiveReviewCap }}`}
                   </Text>
                 </View>
               ) : null}
@@ -943,7 +970,7 @@ export function ProjectHubBoardTab(props: {
                     <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
                       {gt({
                         context: "board task review round",
-                      })`Round ${{ round: task.reviewRound }}`}
+                      })`Round ${{ round: task.reviewRound }}/${{ max: effectiveReviewCap }}`}
                     </Text>
                   </View>
                 ) : null}
@@ -1059,6 +1086,15 @@ export function ProjectHubBoardTab(props: {
         ) : null}
 
         <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+          {canGrantExtraRound ? (
+            <Chip
+              label={gt({ context: "grant extra review round button" })`+1 round`}
+              icon="plus"
+              size="small"
+              disabled={isBusy}
+              onPress={() => void handleGrantReviewRound(task)}
+            />
+          ) : null}
           {task.claimedByThreadId ? (
             <Chip
               label={workerThreadTitles.get(task.claimedByThreadId) ?? gt`Open worker thread`}

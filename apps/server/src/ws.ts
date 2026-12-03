@@ -1694,7 +1694,8 @@ export const layerWsRpc = (
         const code =
           error._tag === "ProjectHubNotFoundError"
             ? ("not_found" as const)
-            : error._tag === "ProjectHubConflictError"
+            : error._tag === "ProjectHubConflictError" ||
+                error._tag === "ProjectHubReviewRoundCapError"
               ? ("conflict" as const)
               : error._tag === "ProjectHubClaimLostError"
                 ? ("claim_lost" as const)
@@ -2728,6 +2729,8 @@ export const layerWsRpc = (
           projectHub.wake(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubResetCircuitBreaker]: (input) =>
           projectHub.resetCircuitBreaker(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubGrantReviewRound]: (input) =>
+          projectHub.grantReviewRound(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubRotateCoordinator]: (input) =>
           projectHub.rotateCoordinator(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubMemoryRead]: (input) =>

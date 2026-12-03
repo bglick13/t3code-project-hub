@@ -423,13 +423,19 @@ export const DEFAULT_PROJECT_HUB_ROTATION_CONFIG: ProjectHubRotationConfig = {
   rotationCount: 0,
 };
 
-const DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS = 4;
+const DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS = 2;
 export const MAX_PROJECT_HUB_REVIEW_ROUNDS = 20;
+export const MAX_PROJECT_HUB_REVIEW_GRANT_ROUNDS = 5;
 
 export const ProjectHubReviewMaxRounds = PositiveInt.check(
   Schema.isBetween({ minimum: 1, maximum: MAX_PROJECT_HUB_REVIEW_ROUNDS }),
 );
 export type ProjectHubReviewMaxRounds = typeof ProjectHubReviewMaxRounds.Type;
+
+export const ProjectHubReviewGrantRounds = PositiveInt.check(
+  Schema.isBetween({ minimum: 1, maximum: MAX_PROJECT_HUB_REVIEW_GRANT_ROUNDS }),
+);
+export type ProjectHubReviewGrantRounds = typeof ProjectHubReviewGrantRounds.Type;
 
 export const ProjectHubReviewPolicy = Schema.Struct({
   maxRounds: ProjectHubReviewMaxRounds,
@@ -846,6 +852,8 @@ export const ProjectBoardTask = Schema.Struct({
   targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
   // Servers predating T-301 omit reviewRound in snapshots; decode with default 0.
   reviewRound: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  // Servers predating T-133 omit reviewBonusRounds in snapshots; decode with default 0.
+  reviewBonusRounds: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   review: Schema.optional(ProjectBoardTaskReview),
   createdByThreadId: Schema.NullOr(ThreadId),
   createdAt: IsoDateTime,
@@ -1743,6 +1751,26 @@ export const ProjectHubResetCircuitBreakerResult = Schema.Struct({
   resumedDrain: Schema.Boolean,
 });
 export type ProjectHubResetCircuitBreakerResult = typeof ProjectHubResetCircuitBreakerResult.Type;
+
+export const ProjectHubGrantReviewRoundInput = Schema.Struct({
+  projectId: ProjectId,
+  taskId: Schema.optional(TrimmedNonEmptyString),
+  scopeKey: Schema.optional(TrimmedNonEmptyString),
+  rounds: Schema.optional(ProjectHubReviewGrantRounds),
+}).check(
+  Schema.makeFilter((input) => input.taskId !== undefined || input.scopeKey !== undefined, {
+    expected: "either taskId or scopeKey",
+  }),
+);
+export type ProjectHubGrantReviewRoundInput = typeof ProjectHubGrantReviewRoundInput.Type;
+
+export const ProjectHubGrantReviewRoundResult = Schema.Struct({
+  scopeKey: TrimmedNonEmptyString,
+  dispatchedCount: NonNegativeInt,
+  bonusRounds: NonNegativeInt,
+  effectiveCap: PositiveInt,
+});
+export type ProjectHubGrantReviewRoundResult = typeof ProjectHubGrantReviewRoundResult.Type;
 
 export const ProjectHubRotateCoordinatorInput = Schema.Struct({
   projectId: ProjectId,

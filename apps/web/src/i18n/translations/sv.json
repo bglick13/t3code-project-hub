@@ -13945,7 +13945,6 @@
   "7070e84e38bcd4e6": "Task labels",
   "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
-  "8a2f10d94fba1dfb": ["Runda ", ["round"]],
   "0bc7c697468b867f": ["Detaljer (", ["count"], ")"],
   "16dee85c7df57c7c": "Detaljer",
   "4bfe36f21e51baa3": "Uppgiftsdetaljer",
@@ -23637,5 +23636,28 @@
     },
     ") annonserar inte stöd för Project Hub"
   ],
-  "bca0a1c2238c8217": "Den här värden annonserar inte stöd för Project Hub"
+  "bca0a1c2238c8217": "Den här värden annonserar inte stöd för Project Hub",
+  "209edff9105d7a6f": "Granskningspolicy sparad",
+  "ddeaa57b5bbc0e97": "Kunde inte spara granskningspolicy",
+  "4cc03fa40941cb71": "Granskningspolicy",
+  "4fa3c284a7134c0a": ["Max ", ["max"]],
+  "c3194493fbb6802b": "Max antal granskningsrundor",
+  "0df4ae25034be93a": "Eskalera olösta P1",
+  "4a2fe3d4d83d8831": "Granskningspolicy",
+  "b15d3069c1bac988": "Begränsar automatiserade granskningsrundor per uppgift eller PR och markerar sista rundan enbart för verifiering av blockerare.",
+  "5c77588de3c63b79": "Max antal granskningsrundor",
+  "3dfe7a8d410047cc": [
+    "Ange ett heltal mellan 1 och ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "076bce29e8ebd535": "Eskalera olösta P1",
+  "9a819e2983e52bc4": "Skickar en uppmärksamhetsavisering i utkorgen om P0/P1-blockerare kvarstår vid gränsen.",
+  "7b1dbc8703f3af45": "Spara granskningspolicy",
+  "e2310ae53851727a": "+1 granskningsrunda beviljad",
+  "7614b8609aeeaf4c": ["Runda ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 runda"
 }

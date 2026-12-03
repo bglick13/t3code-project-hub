@@ -511,7 +511,7 @@ const normalizeReviewPolicy = (
   };
 };
 
-const decodeReviewPolicy = (raw: string | null | undefined): ProjectHubReviewPolicy => {
+export const decodeReviewPolicy = (raw: string | null | undefined): ProjectHubReviewPolicy => {
   if (raw === null || raw === undefined || raw.trim().length === 0) {
     return DEFAULT_REVIEW_POLICY;
   }

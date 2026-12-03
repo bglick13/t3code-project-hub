@@ -14086,7 +14086,6 @@
   "7070e84e38bcd4e6": "Task labels",
   "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
-  "8a2f10d94fba1dfb": ["Tour ", ["round"]],
   "0bc7c697468b867f": ["Détails (", ["count"], ")"],
   "16dee85c7df57c7c": "Détails",
   "4bfe36f21e51baa3": "Détails de la tâche",
@@ -23891,5 +23890,28 @@
     },
     ") n'annonce pas la prise en charge de Project Hub"
   ],
-  "bca0a1c2238c8217": "Cet hôte n'annonce pas la prise en charge de Project Hub"
+  "bca0a1c2238c8217": "Cet hôte n'annonce pas la prise en charge de Project Hub",
+  "209edff9105d7a6f": "Politique de revue enregistrée",
+  "ddeaa57b5bbc0e97": "Échec de l'enregistrement de la politique de revue",
+  "4cc03fa40941cb71": "Politique de revue",
+  "4fa3c284a7134c0a": ["Max ", ["max"]],
+  "c3194493fbb6802b": "Nombre maximal de tours de revue",
+  "0df4ae25034be93a": "Escalader les P1 non résolus",
+  "4a2fe3d4d83d8831": "Politique de revue",
+  "b15d3069c1bac988": "Limite les tours de revue automatisés par tâche ou PR et réserve le dernier tour à la vérification des blocages.",
+  "5c77588de3c63b79": "Nombre maximal de tours de revue",
+  "3dfe7a8d410047cc": [
+    "Saisissez un nombre entier entre 1 et ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "076bce29e8ebd535": "Escalader les P1 non résolus",
+  "9a819e2983e52bc4": "Envoie une alerte d'attention dans la boîte d'envoi si des blocages P0/P1 subsistent à la limite.",
+  "7b1dbc8703f3af45": "Enregistrer la politique de revue",
+  "e2310ae53851727a": "+1 tour de revue accordé",
+  "7614b8609aeeaf4c": ["Tour ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 tour"
 }

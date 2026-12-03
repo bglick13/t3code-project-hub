@@ -15,14 +15,17 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
   computeNextAttentionTransitionMs,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
+  MAX_PROJECT_HUB_REVIEW_ROUNDS,
   type EnvironmentId,
   type ModelSelection,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
+  type ProjectHubReviewPolicyPatch,
   type ProjectHubSnapshot,
   type ProjectId,
   type ProjectOutboxMessage,
@@ -161,6 +164,8 @@ export function ProjectHubOverviewTab(props: {
 
   const [savingGoal, setSavingGoal] = useState(false);
   const [savingAttention, setSavingAttention] = useState(false);
+  const [savingReviewPolicy, setSavingReviewPolicy] = useState(false);
+  const serverReviewPolicy = config?.reviewPolicy ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY;
   const [savingCoordinatorModel, setSavingCoordinatorModel] = useState(false);
   const [coordinatorPickerOpen, setCoordinatorPickerOpen] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
@@ -733,6 +738,40 @@ export function ProjectHubOverviewTab(props: {
   const handleResumeSuppression = async () => {
     if (!config) return;
     await handleSaveAttentionPolicy({ dndPausedUntil: null });
+  };
+
+  const handleSaveReviewPolicy = async (patch: ProjectHubReviewPolicyPatch) => {
+    if (!config || !canUpdateConfig || savingReviewPolicy) return;
+    setSavingReviewPolicy(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        reviewPolicy: patch,
+      },
+    });
+    setSavingReviewPolicy(false);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt`Failed to update review policy`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleStepMaxReviewRounds = async (delta: -1 | 1) => {
+    const next = Math.max(
+      1,
+      Math.min(MAX_PROJECT_HUB_REVIEW_ROUNDS, serverReviewPolicy.maxRounds + delta),
+    );
+    if (next === serverReviewPolicy.maxRounds) return;
+    await handleSaveReviewPolicy({ maxRounds: next });
+  };
+
+  const handleToggleEscalateUnresolvedP1 = async () => {
+    await handleSaveReviewPolicy({
+      escalateUnresolvedP1: !serverReviewPolicy.escalateUnresolvedP1,
+    });
   };
 
   const handleToggleQuietHours = async () => {
@@ -1723,6 +1762,89 @@ export function ProjectHubOverviewTab(props: {
               </View>
             </View>
           ) : null}
+        </View>
+      </View>
+
+      <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="flex-row items-center gap-2">
+            <SymbolView
+              name="checkmark.circle"
+              size={16}
+              tintColorClassName="accent-foreground-muted"
+            />
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              <T>Review policy</T>
+            </Text>
+          </View>
+          <View className="rounded-full bg-subtle px-2 py-0.5">
+            <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+              {gt({
+                context: "review policy max rounds badge",
+              })`Max ${{ max: serverReviewPolicy.maxRounds }}`}
+            </Text>
+          </View>
+        </View>
+
+        <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-screen px-3 py-2">
+          <Text textRole="caption" className="font-t3-medium text-foreground">
+            <T>Max review rounds</T>
+          </Text>
+          <View className="flex-row items-center gap-2">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Decrease max review rounds`}
+              disabled={
+                !canUpdateConfig ||
+                savingReviewPolicy ||
+                config === null ||
+                serverReviewPolicy.maxRounds <= 1
+              }
+              onPress={() => void handleStepMaxReviewRounds(-1)}
+              className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+            >
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                -
+              </Text>
+            </Pressable>
+            <Text
+              textRole="footnote"
+              className="min-w-[24px] text-center font-t3-semibold text-foreground"
+            >
+              {serverReviewPolicy.maxRounds}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Increase max review rounds`}
+              disabled={
+                !canUpdateConfig ||
+                savingReviewPolicy ||
+                config === null ||
+                serverReviewPolicy.maxRounds >= MAX_PROJECT_HUB_REVIEW_ROUNDS
+              }
+              onPress={() => void handleStepMaxReviewRounds(1)}
+              className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+            >
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                +
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Chip
+            label={
+              serverReviewPolicy.escalateUnresolvedP1
+                ? gt`Escalate unresolved P1: On`
+                : gt`Escalate unresolved P1: Off`
+            }
+            icon="exclamationmark.triangle"
+            size="small"
+            selected={serverReviewPolicy.escalateUnresolvedP1}
+            disabled={!canUpdateConfig || savingReviewPolicy || config === null}
+            onPress={() => void handleToggleEscalateUnresolvedP1()}
+          />
         </View>
       </View>
 

@@ -85,6 +85,7 @@ function makeTask(overrides: Partial<ProjectBoardTask> = {}): ProjectBoardTask {
     linkedPrUrl: null,
     linkedBranch: null,
     reviewRound: 0,
+    reviewBonusRounds: 0,
     createdByThreadId: overrides.createdByThreadId ?? null,
     createdAt: NOW,
     updatedAt: NOW,

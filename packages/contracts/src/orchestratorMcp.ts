@@ -1099,6 +1099,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "thread_not_interruptible",
       "invalid_request",
       "orchestration_error",
+      "review_round_cap_exceeded",
       "thread_credential_required",
       "target_required",
     ]),

@@ -1257,3 +1257,49 @@ it("shows a partial dream run as revertible, with localized Partial badge, archi
   const noThreadCard = screen.container.querySelector('[data-dream-run-id="dream-run-no-thread"]');
   expect(noThreadCard?.querySelector("a")).toBeNull();
 });
+
+it("updates Review Policy maxRounds and escalateUnresolvedP1 via projectHubUpdateConfig", async () => {
+  resetMocks();
+  const baseSnapshot = makeSnapshot();
+  const snapshot: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    config: {
+      ...baseSnapshot.config!,
+      reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: true },
+    },
+  };
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+  );
+
+  const section = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="review-policy"]',
+  );
+  expect(section).not.toBeNull();
+  expect(section!.textContent).toContain("Max 2");
+
+  const maxRoundsInput = page.getByLabelText("Max review rounds");
+  await userEvent.clear(maxRoundsInput);
+  await userEvent.type(maxRoundsInput, "3");
+  await userEvent.click(page.getByRole("switch", { name: "Escalate unresolved P1" }));
+  await userEvent.click(page.getByRole("button", { name: "Save Review Policy" }));
+
+  await vi.waitFor(() => {
+    expect(mockState.updateConfig).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        reviewPolicy: {
+          maxRounds: 3,
+          escalateUnresolvedP1: false,
+        },
+      },
+    });
+  });
+});

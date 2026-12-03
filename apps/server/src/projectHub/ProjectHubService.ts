@@ -11,6 +11,7 @@ import {
   EnvironmentId,
   evaluateAttentionSuppression,
   MAX_CROSS_PROJECT_HOP_COUNT,
+  MAX_PROJECT_HUB_REVIEW_GRANT_ROUNDS,
   resolveSystemIanaTimezone,
   type ModelSelection,
   type ProjectArtifactCommentAnchor,
@@ -40,6 +41,7 @@ import {
   type ProjectHubCrossProjectMessageResult,
   type ProjectHubDevOpsPolicy,
   type ProjectHubDirectoryEntry,
+  type ProjectHubGrantReviewRoundResult,
   type ProjectHubProvisionalHabitPromoteResult,
   type ProjectHubProvisionalHabitPruneStaleResult,
   type ProjectHubResetCircuitBreakerResult,
@@ -115,9 +117,11 @@ import {
   type ProjectHubDomainError,
   ProjectHubNotEnabledError,
   ProjectHubNotFoundError,
+  ProjectHubReviewRoundCapError,
   ProjectHubStorageError,
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
+import { resolveReviewScope } from "./projectReviewCap.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
@@ -227,6 +231,17 @@ const projectInboxForSnapshot = (
           : event,
       )
     : events;
+
+export type ConsumeReviewRoundResult =
+  | { readonly enforced: false }
+  | {
+      readonly enforced: true;
+      readonly scopeKey: string;
+      readonly taskId: string | null;
+      readonly roundNumber: number;
+      readonly effectiveCap: number;
+      readonly isFinalRound: boolean;
+    };
 
 export class ProjectHubService extends Context.Service<
   ProjectHubService,
@@ -350,6 +365,17 @@ export class ProjectHubService extends Context.Service<
     readonly resetCircuitBreaker: (input: {
       readonly projectId: ProjectId;
     }) => Effect.Effect<ProjectHubResetCircuitBreakerResult, ProjectHubDomainError>;
+    readonly consumeReviewRound: (input: {
+      readonly projectId: ProjectId;
+      readonly title?: string | undefined;
+      readonly taskPrompt: string;
+    }) => Effect.Effect<ConsumeReviewRoundResult, ProjectHubDomainError>;
+    readonly grantReviewRound: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId?: string | undefined;
+      readonly scopeKey?: string | undefined;
+      readonly rounds?: number | undefined;
+    }) => Effect.Effect<ProjectHubGrantReviewRoundResult, ProjectHubDomainError>;
     readonly rotateCoordinator: (input: {
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
@@ -2300,6 +2326,7 @@ const make = Effect.gen(function* () {
               linkedBranch: null,
               targetEnvironmentId: null,
               reviewRound: 0,
+              reviewBonusRounds: 0,
               createdByThreadId: sourceThreadId,
               createdAt: now,
               updatedAt: now,
@@ -3257,6 +3284,269 @@ const make = Effect.gen(function* () {
     return yield* circuitBreakerOpt.value.reset(input.projectId);
   });
 
+  const consumeReviewRound: ProjectHubService["Service"]["consumeReviewRound"] = Effect.fn(
+    "ProjectHubService.consumeReviewRound",
+  )(function* (input) {
+    const now = yield* nowIso;
+    const outcome = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const projectRows = yield* db.sql<{
+            readonly enabled: number;
+            readonly review_policy_json: string | null;
+          }>`
+            SELECT enabled, review_policy_json
+            FROM hub_projects
+            WHERE project_id = ${input.projectId}
+            LIMIT 1
+          `;
+          const projectRow = projectRows[0];
+          if (projectRow === undefined || Number(projectRow.enabled) !== 1) {
+            return { result: { enforced: false as const }, taskUpdated: false };
+          }
+
+          const reviewPolicy = ProjectHubConfigService.decodeReviewPolicy(
+            projectRow.review_policy_json,
+          );
+          const taskRows = yield* db.sql<{
+            readonly id: string;
+            readonly seq: number;
+            readonly status: ProjectBoardTaskStatus;
+            readonly linked_pr_url: string | null;
+            readonly linked_branch: string | null;
+            readonly review_round: number | null;
+            readonly updated_at: string;
+          }>`
+            SELECT id, seq, status, linked_pr_url, linked_branch, review_round, updated_at
+            FROM hub_tasks
+            WHERE project_id = ${input.projectId}
+          `;
+          const resolved = resolveReviewScope({
+            tasks: taskRows.map((row) => ({
+              id: row.id,
+              seq: Number(row.seq),
+              status: row.status,
+              linkedPrUrl: row.linked_pr_url,
+              linkedBranch: row.linked_branch,
+              reviewRound: Math.max(0, Math.trunc(Number(row.review_round ?? 0))),
+              updatedAt: row.updated_at,
+            })),
+            title: input.title,
+            taskPrompt: input.taskPrompt,
+          });
+
+          const roundRows = yield* db.sql<{
+            readonly dispatched_count: number;
+            readonly bonus_rounds: number;
+          }>`
+            SELECT dispatched_count, bonus_rounds
+            FROM hub_review_rounds
+            WHERE project_id = ${input.projectId} AND scope_key = ${resolved.scopeKey}
+            LIMIT 1
+          `;
+          const existing = roundRows[0];
+          const dispatchedCount = Math.max(0, Math.trunc(Number(existing?.dispatched_count ?? 0)));
+          const bonusRounds = Math.max(0, Math.trunc(Number(existing?.bonus_rounds ?? 0)));
+          const current = Math.max(dispatchedCount, resolved.taskReviewRound);
+          const effectiveCap = reviewPolicy.maxRounds + bonusRounds;
+
+          if (current >= effectiveCap) {
+            return yield* new ProjectHubReviewRoundCapError({
+              projectId: input.projectId,
+              scopeKey: resolved.scopeKey,
+              scopeLabel: resolved.scopeLabel,
+              dispatchedCount: current,
+              effectiveCap,
+            });
+          }
+
+          const nextRound = current + 1;
+          yield* db.sql`
+            INSERT INTO hub_review_rounds (
+              project_id,
+              scope_key,
+              dispatched_count,
+              bonus_rounds,
+              updated_at
+            )
+            VALUES (
+              ${input.projectId},
+              ${resolved.scopeKey},
+              ${nextRound},
+              ${bonusRounds},
+              ${now}
+            )
+            ON CONFLICT(project_id, scope_key) DO UPDATE SET
+              dispatched_count = excluded.dispatched_count,
+              updated_at = excluded.updated_at
+          `;
+
+          let taskUpdated = false;
+          if (resolved.taskId !== null && nextRound > resolved.taskReviewRound) {
+            yield* db.sql`
+              UPDATE hub_tasks
+              SET review_round = MAX(review_round, ${nextRound}), updated_at = ${now}
+              WHERE project_id = ${input.projectId} AND id = ${resolved.taskId}
+            `;
+            taskUpdated = true;
+          }
+
+          return {
+            result: {
+              enforced: true as const,
+              scopeKey: resolved.scopeKey,
+              taskId: resolved.taskId,
+              roundNumber: nextRound,
+              effectiveCap,
+              isFinalRound: nextRound === effectiveCap,
+            },
+            taskUpdated,
+          };
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "ProjectHubReviewRoundCapError"
+            ? error
+            : new ProjectHubStorageError({ operation: "reviewRounds.consume", cause: error }),
+        ),
+      );
+
+    if (outcome.taskUpdated) {
+      yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    }
+    return outcome.result;
+  });
+
+  const grantReviewRound: ProjectHubService["Service"]["grantReviewRound"] = Effect.fn(
+    "ProjectHubService.grantReviewRound",
+  )(function* (input) {
+    const trimmedTaskId = input.taskId?.trim();
+    const trimmedScopeKey = input.scopeKey?.trim();
+    if (
+      (trimmedTaskId === undefined || trimmedTaskId.length === 0) &&
+      (trimmedScopeKey === undefined || trimmedScopeKey.length === 0)
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "scopeKey",
+        reason: "either taskId or scopeKey is required",
+      });
+    }
+    const grantedRounds = input.rounds ?? 1;
+    if (
+      !Number.isInteger(grantedRounds) ||
+      grantedRounds < 1 ||
+      grantedRounds > MAX_PROJECT_HUB_REVIEW_GRANT_ROUNDS
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "rounds",
+        reason: `must be an integer between 1 and ${MAX_PROJECT_HUB_REVIEW_GRANT_ROUNDS}`,
+      });
+    }
+
+    const now = yield* nowIso;
+    const result = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const projectRows = yield* db.sql<{
+            readonly review_policy_json: string | null;
+          }>`
+            SELECT review_policy_json
+            FROM hub_projects
+            WHERE project_id = ${input.projectId}
+            LIMIT 1
+          `;
+          const projectRow = projectRows[0];
+          if (projectRow === undefined) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "ProjectHubConfig",
+              id: input.projectId,
+            });
+          }
+
+          let resolvedScopeKey: string;
+          let taskReviewRound = 0;
+          if (trimmedTaskId !== undefined && trimmedTaskId.length > 0) {
+            const taskRows = yield* db.sql<{ readonly review_round: number | null }>`
+              SELECT review_round
+              FROM hub_tasks
+              WHERE project_id = ${input.projectId} AND id = ${trimmedTaskId}
+              LIMIT 1
+            `;
+            const taskRow = taskRows[0];
+            if (taskRow === undefined) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "BoardTask",
+                id: trimmedTaskId,
+              });
+            }
+            resolvedScopeKey = `task:${trimmedTaskId}`;
+            taskReviewRound = Math.max(0, Math.trunc(Number(taskRow.review_round ?? 0)));
+          } else {
+            resolvedScopeKey = trimmedScopeKey!;
+          }
+
+          const reviewPolicy = ProjectHubConfigService.decodeReviewPolicy(
+            projectRow.review_policy_json,
+          );
+          const roundRows = yield* db.sql<{
+            readonly dispatched_count: number;
+            readonly bonus_rounds: number;
+          }>`
+            SELECT dispatched_count, bonus_rounds
+            FROM hub_review_rounds
+            WHERE project_id = ${input.projectId} AND scope_key = ${resolvedScopeKey}
+            LIMIT 1
+          `;
+          const existing = roundRows[0];
+          const dispatchedCount = Math.max(
+            existing !== undefined ? Math.max(0, Math.trunc(Number(existing.dispatched_count))) : 0,
+            taskReviewRound,
+          );
+          const nextBonusRounds =
+            Math.max(0, Math.trunc(Number(existing?.bonus_rounds ?? 0))) + grantedRounds;
+
+          yield* db.sql`
+            INSERT INTO hub_review_rounds (
+              project_id,
+              scope_key,
+              dispatched_count,
+              bonus_rounds,
+              updated_at
+            )
+            VALUES (
+              ${input.projectId},
+              ${resolvedScopeKey},
+              ${dispatchedCount},
+              ${nextBonusRounds},
+              ${now}
+            )
+            ON CONFLICT(project_id, scope_key) DO UPDATE SET
+              dispatched_count = excluded.dispatched_count,
+              bonus_rounds = excluded.bonus_rounds,
+              updated_at = excluded.updated_at
+          `;
+
+          return {
+            scopeKey: resolvedScopeKey,
+            dispatchedCount,
+            bonusRounds: nextBonusRounds,
+            effectiveCap: reviewPolicy.maxRounds + nextBonusRounds,
+          };
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "ProjectHubNotFoundError"
+            ? error
+            : new ProjectHubStorageError({ operation: "reviewRounds.grant", cause: error }),
+        ),
+      );
+
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return result;
+  });
+
   const rotateCoordinator: ProjectHubService["Service"]["rotateCoordinator"] = Effect.fn(
     "ProjectHubService.rotateCoordinator",
   )(function* (input) {
@@ -3440,6 +3730,8 @@ const make = Effect.gen(function* () {
     wake,
     startCoordinator,
     resetCircuitBreaker,
+    consumeReviewRound,
+    grantReviewRound,
     rotateCoordinator,
     getSnapshot,
     watchSnapshot,
@@ -3799,6 +4091,10 @@ export const layerDisabled = Layer.succeed(
     wake: disabledFail,
     startCoordinator: disabledFail,
     resetCircuitBreaker: disabledFail,
+    consumeReviewRound: Effect.fn("ProjectHubService.disabled.consumeReviewRound")(function* () {
+      return yield* Effect.succeed({ enforced: false as const });
+    }),
+    grantReviewRound: disabledFail,
     rotateCoordinator: disabledFail,
     getSnapshot: Effect.fn("ProjectHubService.disabled.getSnapshot")(function* (projectId) {
       return yield* Effect.succeed(emptySnapshot(projectId));

@@ -30,6 +30,7 @@ import {
   ProjectHubCatchUpBrief,
   ProjectHubCircuitBreakerState,
   ProjectHubConfig,
+  ProjectHubGrantReviewRoundInput,
   ProjectHubMemoryWriteInput,
   ProjectHubOutboxListInput,
   ProjectHubOutboxListResult,
@@ -46,6 +47,7 @@ const decodeProjectHubConfig = Schema.decodeUnknownSync(ProjectHubConfig);
 const decodeProjectHubSnapshot = Schema.decodeUnknownSync(ProjectHubSnapshot);
 const decodeProjectDreamRunRevision = Schema.decodeUnknownSync(ProjectDreamRunRevision);
 const decodeProjectBoardTask = Schema.decodeUnknownSync(ProjectBoardTask);
+const decodeGrantReviewRoundInput = Schema.decodeUnknownSync(ProjectHubGrantReviewRoundInput);
 const decodeAttentionPolicy = Schema.decodeUnknownSync(ProjectHubAttentionPolicy);
 
 const LEGACY_CONFIG_WITHOUT_ROTATION = {
@@ -435,8 +437,30 @@ describe("ProjectHubConfig wire compatibility", () => {
     } as const;
 
     expect(decodeProjectBoardTask(legacyTask).reviewRound).toBe(0);
+    expect(decodeProjectBoardTask(legacyTask).reviewBonusRounds).toBe(0);
     expect(decodeProjectBoardTask({ ...legacyTask, reviewRound: 3 }).reviewRound).toBe(3);
+    expect(decodeProjectBoardTask({ ...legacyTask, reviewBonusRounds: 2 }).reviewBonusRounds).toBe(
+      2,
+    );
     expect(() => decodeProjectBoardTask({ ...legacyTask, reviewRound: -1 })).toThrow();
+    expect(() => decodeProjectBoardTask({ ...legacyTask, reviewBonusRounds: -1 })).toThrow();
+    expect(DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds).toBe(2);
+
+    expect(
+      decodeGrantReviewRoundInput({ projectId: "proj-1", taskId: "task-1", rounds: 1 }),
+    ).toEqual({
+      projectId: "proj-1",
+      taskId: "task-1",
+      rounds: 1,
+    });
+    expect(decodeGrantReviewRoundInput({ projectId: "proj-1", scopeKey: "pr:42" })).toEqual({
+      projectId: "proj-1",
+      scopeKey: "pr:42",
+    });
+    expect(() => decodeGrantReviewRoundInput({ projectId: "proj-1" })).toThrow();
+    expect(() =>
+      decodeGrantReviewRoundInput({ projectId: "proj-1", taskId: "task-1", rounds: 6 }),
+    ).toThrow();
   });
 
   it("resolves severity-gated review-convergence stages across default and custom maxRounds", () => {

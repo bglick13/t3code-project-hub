@@ -6944,7 +6944,6 @@
   "c46f3514848529c3": "Uppgiftsuppdatering misslyckades",
   "59c140b5b6b39f0e": "Kunde inte skicka inlägg",
   "744120d6c35abb5d": "Alla uppgifter",
-  "8a2f10d94fba1dfb": ["Runda ", ["round"]],
   "57160f1de7b63347": ["P", ["priority"]],
   "57bf8161bd74f0fd": ["Öppna uppgift #", ["seq"], ": ", ["title"]],
   "30b3fa2dba8f00d6": ["Filtrera efter etiketten ", ["label"]],
@@ -13479,5 +13478,16 @@
     },
     ") annonserar inte stöd för Project Hub"
   ],
-  "bca0a1c2238c8217": "Den här värden annonserar inte stöd för Project Hub"
+  "bca0a1c2238c8217": "Den här värden annonserar inte stöd för Project Hub",
+  "a421878de78810f6": "Kunde inte bevilja granskningsrunda",
+  "7614b8609aeeaf4c": ["Runda ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 runda",
+  "5d6b1cb7d852efa3": "Kunde inte uppdatera granskningspolicy",
+  "4fa3c284a7134c0a": ["Max ", ["max"]],
+  "88c389d24dce0967": "Minska max antal granskningsrundor",
+  "513c1dad5902d20a": "Öka max antal granskningsrundor",
+  "060ecb29fd0d4ee3": "Eskalera olösta P1: På",
+  "091149341c7235e3": "Eskalera olösta P1: Av",
+  "5ad3e35f6dd0d8fd": "Granskningspolicy",
+  "5c77588de3c63b79": "Max antal granskningsrundor"
 }

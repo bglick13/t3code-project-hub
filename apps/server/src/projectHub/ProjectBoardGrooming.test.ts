@@ -66,6 +66,7 @@ function makeTask(
     linkedBranch: null,
     targetEnvironmentId: null,
     reviewRound: 0,
+    reviewBonusRounds: 0,
     createdByThreadId: null,
     createdAt: iso,
     updatedAt: iso,

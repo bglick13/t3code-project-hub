@@ -7035,7 +7035,6 @@
   "c46f3514848529c3": "Échec de la mise à jour de la tâche",
   "59c140b5b6b39f0e": "Impossible de publier le message",
   "744120d6c35abb5d": "Toutes les tâches",
-  "8a2f10d94fba1dfb": ["Tour ", ["round"]],
   "57160f1de7b63347": ["P", ["priority"]],
   "57bf8161bd74f0fd": ["Ouvrir la tâche #", ["seq"], " : ", ["title"]],
   "30b3fa2dba8f00d6": ["Filtrer par libellé ", ["label"]],
@@ -13668,5 +13667,16 @@
     },
     ") n'annonce pas la prise en charge de Project Hub"
   ],
-  "bca0a1c2238c8217": "Cet hôte n'annonce pas la prise en charge de Project Hub"
+  "bca0a1c2238c8217": "Cet hôte n'annonce pas la prise en charge de Project Hub",
+  "a421878de78810f6": "Échec de l'octroi du tour de revue",
+  "7614b8609aeeaf4c": ["Tour ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 tour",
+  "5d6b1cb7d852efa3": "Échec de la mise à jour de la politique de revue",
+  "4fa3c284a7134c0a": ["Max ", ["max"]],
+  "88c389d24dce0967": "Diminuer le nombre maximal de tours de revue",
+  "513c1dad5902d20a": "Augmenter le nombre maximal de tours de revue",
+  "060ecb29fd0d4ee3": "Escalader les P1 non résolus : Activé",
+  "091149341c7235e3": "Escalader les P1 non résolus : Désactivé",
+  "5ad3e35f6dd0d8fd": "Politique de revue",
+  "5c77588de3c63b79": "Nombre maximal de tours de revue"
 }

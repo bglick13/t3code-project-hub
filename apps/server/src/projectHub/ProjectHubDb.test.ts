@@ -280,7 +280,7 @@ it.effect(
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -300,6 +300,20 @@ it.effect(
           expect(migrations[16]?.name).toBe("017_AgenticDreaming");
           expect(migrations[17]?.name).toBe("018_DreamArchivePending");
           expect(migrations[18]?.name).toBe("019_ProvisionalHabits");
+          expect(migrations[19]?.name).toBe("020_ReviewRoundCounter");
+
+          const reviewRoundColumns = yield* db.sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_review_rounds)
+          `;
+          expect(reviewRoundColumns.map((col) => col.name)).toEqual(
+            expect.arrayContaining([
+              "project_id",
+              "scope_key",
+              "dispatched_count",
+              "bonus_rounds",
+              "updated_at",
+            ]),
+          );
 
           const habitColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_provisional_habits)
@@ -436,7 +450,7 @@ it.effect(
           expect(legacyConfig?.goal).toBe("Legacy v1 goal");
           expect(legacyConfig?.maxWakesPerHour).toBe(50);
           expect(legacyConfig?.reviewPolicy).toEqual({
-            maxRounds: 4,
+            maxRounds: 2,
             escalateUnresolvedP1: true,
           });
           expect(legacyConfig?.workerModelPreferences).toEqual({
@@ -673,7 +687,7 @@ it.effect(
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");

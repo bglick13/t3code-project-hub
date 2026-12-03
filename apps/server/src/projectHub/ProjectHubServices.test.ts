@@ -1481,12 +1481,12 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(ctx).toContain("<t3_project_context>");
       expect(ctx).toContain("Project Coordinator");
       expect(ctx).toContain("Autonomous self-hosting loop");
-      expect(ctx).toContain("### Review Policy (max 4 rounds)");
+      expect(ctx).toContain("### Review Policy (max 2 rounds)");
       expect(ctx).toContain(
-        "R1–R2: fix concrete P1/P2 findings. R3–R4: focus on P1s/blockers/regressions (R4 blocker verification); non-blockers/nits may be declined with written rationale in `#reviews`.",
+        "Track `reviewRound` on Board tasks (never reset on rebase, rotation, or PR bot remarks). R1: fix concrete P1/P2 findings. R2: blocker verification only.",
       );
       expect(ctx).toContain(
-        "Beyond R4: stop iterating and escalate unresolved P1s via `attention` Outbox (or decline remaining non-blockers with written rationale in `#reviews`).",
+        "After R2: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in `#reviews`); if P0/P1 remains, escalate via `attention` Outbox.",
       );
       expect(ctx).not.toContain("Preferred Worker Models");
 
@@ -1501,15 +1501,15 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       });
       expect(customReviewCtx).toContain("### Review Policy (max 3 rounds)");
       expect(customReviewCtx).toContain(
-        "R2–R3: focus on P1s/blockers/regressions (R3 blocker verification); non-blockers/nits may be declined with written rationale in `#reviews`.",
+        "R2–R3: P1s/blockers/regressions only (R3 blocker verification).",
       );
       expect(customReviewCtx).toContain(
-        "Beyond R3: stop iterating and record unresolved P1s in `#reviews`",
+        "After R3: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in `#reviews`); if P0/P1 remains, record status in `#reviews`.",
       );
       expect(customReviewCtx.length).toBeLessThanOrEqual(3_800);
       yield* config.updateExisting({
         projectId,
-        reviewPolicy: { maxRounds: 4, escalateUnresolvedP1: true },
+        reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: true },
       });
 
       // Configuring per-role worker model preferences surfaces them for the Coordinator only.
@@ -11618,5 +11618,134 @@ it.effect(
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(makeTestEnv("board-terminal-lease-race"))),
+    ),
+);
+
+it.effect(
+  "review round circuit breaker enforces maxRounds, syncs Board reviewRound, and honors human grantReviewRound",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const projectId = ProjectId.make("proj-review-cap");
+
+        // Non-Hub project is completely unaffected.
+        const nonHub = yield* hub.consumeReviewRound({
+          projectId,
+          title: "Review PR #10",
+          taskPrompt: "Review changes in PR #10",
+        });
+        expect(nonHub).toEqual({ enforced: false });
+
+        yield* hub.enable({
+          projectId,
+          goal: "Enforce review cap",
+          createCoordinatorThread: false,
+        });
+        const createdTask = yield* board.createTask({
+          projectId,
+          title: "Implement lean circuit breaker",
+        });
+        const task = yield* board.updateTask({
+          projectId,
+          taskId: createdTask.id,
+          linkedBranch: "t3/t133-lean-review-cap",
+        });
+        expect(task.reviewRound).toBe(0);
+        expect(task.reviewBonusRounds).toBe(0);
+
+        // R1 allowed (not final round under default maxRounds = 2) and syncs Board reviewRound.
+        const r1 = yield* hub.consumeReviewRound({
+          projectId,
+          title: `Review #${task.seq} (R1 Codex)`,
+          taskPrompt: "Review the diff on t3/t133-lean-review-cap",
+        });
+        expect(r1).toEqual({
+          enforced: true,
+          scopeKey: `task:${task.id}`,
+          taskId: task.id,
+          roundNumber: 1,
+          effectiveCap: 2,
+          isFinalRound: false,
+        });
+        expect((yield* board.getTask(projectId, task.id)).reviewRound).toBe(1);
+
+        // R2 allowed and flagged as final round.
+        const r2 = yield* hub.consumeReviewRound({
+          projectId,
+          title: `Review #${task.seq} (R2 Codex)`,
+          taskPrompt: "Verify R1 fixes on t3/t133-lean-review-cap",
+        });
+        expect(r2).toEqual({
+          enforced: true,
+          scopeKey: `task:${task.id}`,
+          taskId: task.id,
+          roundNumber: 2,
+          effectiveCap: 2,
+          isFinalRound: true,
+        });
+        expect((yield* board.getTask(projectId, task.id)).reviewRound).toBe(2);
+
+        // R3 rejected with actionable ProjectHubReviewRoundCapError.
+        const capErr = yield* hub
+          .consumeReviewRound({
+            projectId,
+            title: `Review #${task.seq} (R3 Codex)`,
+            taskPrompt: "One more pass",
+          })
+          .pipe(Effect.flip);
+        expect(capErr._tag).toBe("ProjectHubReviewRoundCapError");
+        expect(capErr.message).toContain("ReviewRoundCapExceeded: 2/2 review rounds used");
+        expect(capErr.message).toContain(`task #${task.seq}`);
+        expect(capErr.message).toContain("project_hub notify_user");
+
+        // Human grants +1 round via grantReviewRound; Board task reflects reviewBonusRounds = 1.
+        const granted = yield* hub.grantReviewRound({
+          projectId,
+          taskId: task.id,
+          rounds: 1,
+        });
+        expect(granted).toEqual({
+          scopeKey: `task:${task.id}`,
+          dispatchedCount: 2,
+          bonusRounds: 1,
+          effectiveCap: 3,
+        });
+        const taskAfterGrant = yield* board.getTask(projectId, task.id);
+        expect(taskAfterGrant.reviewBonusRounds).toBe(1);
+        const listedTasks = yield* board.listTasks(projectId);
+        expect(listedTasks.find((t) => t.id === task.id)?.reviewBonusRounds).toBe(1);
+
+        // R3 now succeeds as final round (3/3), and R4 is rejected again (3/3).
+        const r3 = yield* hub.consumeReviewRound({
+          projectId,
+          title: `Review #${task.seq} (R3 Codex)`,
+          taskPrompt: "Verify blocker fix",
+        });
+        expect(r3).toEqual({
+          enforced: true,
+          scopeKey: `task:${task.id}`,
+          taskId: task.id,
+          roundNumber: 3,
+          effectiveCap: 3,
+          isFinalRound: true,
+        });
+        expect((yield* board.getTask(projectId, task.id)).reviewRound).toBe(3);
+
+        const r4Err = yield* hub
+          .consumeReviewRound({
+            projectId,
+            title: `Review #${task.seq} (R4 Codex)`,
+            taskPrompt: "Extra pass",
+          })
+          .pipe(Effect.flip);
+        expect(r4Err._tag).toBe("ProjectHubReviewRoundCapError");
+        expect(r4Err.message).toContain("3/3 review rounds used");
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("review-round-circuit-breaker"))),
     ),
 );
