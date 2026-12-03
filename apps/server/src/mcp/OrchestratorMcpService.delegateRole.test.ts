@@ -72,6 +72,8 @@ describe("OrchestratorMcpService delegateRole recording", () => {
     "records explicit delegateRole and defaults omitted role to general in ProviderTurnAnalytics",
     () =>
       Effect.gen(function* () {
+        const roleStore = new Map<ThreadId, ProviderUsageAnalytics.DelegateRole>();
+        const receipts = new Map<string, OrchestrationV2Subagent>();
         const recorded = yield* Ref.make<
           ReadonlyArray<readonly [ThreadId, ProviderUsageAnalytics.DelegateRole]>
         >([]);
@@ -138,14 +140,20 @@ describe("OrchestratorMcpService delegateRole recording", () => {
                 turnCompleted: () => Effect.void,
                 runSettled: () => Effect.void,
                 recordDelegateRole: (threadId, role) =>
-                  Ref.update(recorded, (current) => [...current, [threadId, role] as const]),
-                getDelegateRole: () => Effect.undefined,
+                  Effect.sync(() => {
+                    roleStore.set(threadId, role);
+                  }).pipe(
+                    Effect.andThen(
+                      Ref.update(recorded, (current) => [...current, [threadId, role] as const]),
+                    ),
+                  ),
+                getDelegateRole: (threadId) => Effect.sync(() => roleStore.get(threadId)),
               }),
               NodeCrypto.layer,
               Layer.mock(GitVcsDriver.GitVcsDriver)({}),
               Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
               Layer.mock(ThreadManagementService.ThreadManagementService)({
-                hasReceipt: () => Effect.succeed(false),
+                hasReceipt: (commandId) => Effect.sync(() => receipts.has(String(commandId))),
                 assertProviderInstanceEnabled: () => Effect.void,
                 getThreadShell: () => Effect.succeed(makeParentProjection().thread as never),
                 getThreadRecords: (threadId) =>
@@ -171,6 +179,18 @@ describe("OrchestratorMcpService delegateRole recording", () => {
                 dispatch: (command) =>
                   Effect.sync(() => {
                     const req = command as { readonly commandId: string; readonly task: string };
+                    const existing = receipts.get(req.commandId);
+                    if (existing !== undefined) {
+                      return {
+                        storedEvents: [
+                          {
+                            sequence: seq,
+                            commandId: req.commandId,
+                            event: { type: "subagent.updated", payload: existing },
+                          },
+                        ],
+                      } as never;
+                    }
                     const childId = ThreadId.make(`thread:delegated-task:child-${++seq}`);
                     const subagent: OrchestrationV2Subagent = {
                       id: NodeId.make(`node:subagent-${seq}`),
@@ -193,6 +213,7 @@ describe("OrchestratorMcpService delegateRole recording", () => {
                       completedAt: null,
                       updatedAt: now,
                     };
+                    receipts.set(req.commandId, subagent);
                     subagents.push(subagent);
                     return {
                       storedEvents: [
@@ -234,12 +255,34 @@ describe("OrchestratorMcpService delegateRole recording", () => {
             mode: "async",
             clientRequestId: "role-default",
           });
-          return { explicit, defaulted };
+          // Replaying an accepted delegation with role omitted preserves the cached role.
+          const reviewFirst = yield* mcp.delegateTask(scope, {
+            task: "Review the analytics diff.",
+            role: "review",
+            mode: "async",
+            clientRequestId: "role-review-replay",
+          });
+          yield* mcp.delegateTask(scope, {
+            task: "Review the analytics diff.",
+            mode: "async",
+            clientRequestId: "role-review-replay",
+          });
+          // Replaying after cache eviction recovers the original role from the stored prompt.
+          roleStore.delete(reviewFirst.childThreadId!);
+          yield* mcp.delegateTask(scope, {
+            task: "Review the analytics diff.",
+            mode: "async",
+            clientRequestId: "role-review-replay",
+          });
+          return { explicit, defaulted, reviewFirst };
         }).pipe(Effect.provide(layer));
 
+        expect(roleStore.get(result.reviewFirst.childThreadId!)).toBe("review");
         expect(yield* Ref.get(recorded)).toEqual([
           [result.explicit.childThreadId, "design"],
           [result.defaulted.childThreadId, "general"],
+          [result.reviewFirst.childThreadId, "review"],
+          [result.reviewFirst.childThreadId, "review"],
         ]);
       }),
   );

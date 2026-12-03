@@ -138,6 +138,7 @@ import {
 import * as Metrics from "../observability/Metrics.ts";
 import {
   interactionModeRank,
+  parseTaskPromptRole,
   refuseAgentModePick,
   resolveInteractionMode,
   resolveRuntimeMode,
@@ -3241,7 +3242,13 @@ const make = Effect.gen(function* () {
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
           if (childThreadId !== null) {
-            yield* turnAnalytics.recordDelegateRole(childThreadId, input.role ?? "general");
+            const existingRole = yield* turnAnalytics.getDelegateRole(childThreadId);
+            if (existingRole === undefined) {
+              const role = isRetryOfAcceptedDelegation
+                ? (parseTaskPromptRole(taskEvent.event.payload.prompt) ?? "general")
+                : (input.role ?? "general");
+              yield* turnAnalytics.recordDelegateRole(childThreadId, role);
+            }
           }
           const childRunEvent = result.storedEvents.find(
             (stored) =>

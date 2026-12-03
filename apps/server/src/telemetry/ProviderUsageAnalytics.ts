@@ -56,7 +56,6 @@ export type ProviderTurnSegment =
 export type HubRole = "coordinator" | "dream" | "worker" | "regular";
 export type DelegateRole = OrchestratorMcpTaskRole;
 
-const HUB_COORDINATOR_THREAD_PREFIX = "thread:project:";
 const HUB_DREAM_THREAD_PREFIX = "thread:dream:";
 
 const REPORTED_HUB_ROLES: ReadonlyMap<string, HubRole> = new Map([
@@ -76,22 +75,24 @@ const REPORTED_DELEGATE_ROLES: ReadonlyMap<string, DelegateRole> = new Map([
 ]);
 
 /** Classify a thread into its closed-enum Hub role without retaining any thread IDs. */
-export function classifyHubRole(thread: {
-  readonly id: ThreadId;
-  readonly lineage: Pick<
-    OrchestrationV2AppThreadLineage,
-    "parentThreadId" | "relationshipToParent" | "rootThreadId"
-  >;
-}): HubRole {
-  const id = String(thread.id);
-  if (id.startsWith(HUB_COORDINATOR_THREAD_PREFIX)) return "coordinator";
-  if (id.startsWith(HUB_DREAM_THREAD_PREFIX)) return "dream";
+export function classifyHubRole(
+  thread: {
+    readonly id: ThreadId;
+    readonly lineage: Pick<
+      OrchestrationV2AppThreadLineage,
+      "parentThreadId" | "relationshipToParent" | "rootThreadId"
+    >;
+  },
+  isCoordinatorThread: (threadId: ThreadId) => boolean = () => false,
+): HubRole {
+  if (isCoordinatorThread(thread.id)) return "coordinator";
+  if (String(thread.id).startsWith(HUB_DREAM_THREAD_PREFIX)) return "dream";
   if (thread.lineage.relationshipToParent === "subagent") {
     const rootId = thread.lineage.rootThreadId;
     const parentId = thread.lineage.parentThreadId;
     if (
-      (typeof rootId === "string" && rootId.startsWith(HUB_COORDINATOR_THREAD_PREFIX)) ||
-      (typeof parentId === "string" && parentId.startsWith(HUB_COORDINATOR_THREAD_PREFIX))
+      (rootId != null && isCoordinatorThread(rootId)) ||
+      (parentId != null && isCoordinatorThread(parentId))
     ) {
       return "worker";
     }
@@ -201,7 +202,7 @@ function selectionProperties(
   const hubRole =
     context?.hubRole === undefined ? undefined : REPORTED_HUB_ROLES.get(context.hubRole);
   const delegateRole =
-    context?.delegateRole === undefined || context.origin?.subagent === false
+    context?.delegateRole === undefined
       ? undefined
       : REPORTED_DELEGATE_ROLES.get(context.delegateRole);
   return defined({

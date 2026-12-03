@@ -4,8 +4,10 @@ import {
   ChatAttachmentId,
   ChatFileAttachment,
   CommandId,
+  EnvironmentId,
   MessageId,
   NodeId,
+  ProjectId,
   type OrchestrationV2AppThread,
   type OrchestrationV2CheckpointScope,
   type OrchestrationV2ContextHandoff,
@@ -63,6 +65,7 @@ import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts"
 import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as ProjectHubConfigService from "../projectHub/ProjectHubConfigService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -5379,9 +5382,28 @@ it.effect(
       const settledSignals = new Map<RunId, Deferred.Deferred<void>>();
       const providerInstanceId = ProviderInstanceId.make("codex");
 
+      const coordId = ThreadId.make("thread:project:mcp%3Ahub-1:coord");
+      const ordinaryProjectThreadId = ThreadId.make("thread:project:mcp%3Ahub-1:scheduled-1");
+      const ordinaryProjectChildId = ThreadId.make("thread:delegated-task:ordinary-project-child");
+      const linkedDelegateId = ThreadId.make("thread:project:mcp%3Ahub-1:linked-delegate-1");
+      const dreamId = ThreadId.make("thread:dream:run-1");
+      const regularId = ThreadId.make("thread:regular-1");
+      const recordedWorkerId = ThreadId.make("thread:delegated-task:recorded");
+      const restartedWorkerId = ThreadId.make("thread:delegated-task:restarted");
+      const nestedWorkerId = ThreadId.make("thread:delegated-task:nested");
+      const regularChildId = ThreadId.make("thread:delegated-task:regular-child");
+
       const layerTest = RunExecutionService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            Layer.mock(ProjectHubConfigService.ProjectHubConfigService)({
+              findEnabledProjectByCoordinatorThreadSync: (threadId) =>
+                threadId === coordId ? ProjectId.make("project-hub-1") : null,
+              isEnabledSync: () => true,
+              getHubExposureStateSync: () => "enabled",
+              getMaxWakesPerHourSync: () => 50,
+              getLifecycleVersionSync: () => 1,
+            }),
             Layer.succeed(ProviderUsageAnalytics.ProviderTurnAnalytics, {
               runStarted: (input) =>
                 Ref.update(startedContexts, (current) => [...current, input.context]),
@@ -5556,32 +5578,56 @@ it.effect(
           yield* Deferred.await(settled);
         });
 
-      const coordId = ThreadId.make("thread:project:mcp%3Ahub-1:coord");
-      const dreamId = ThreadId.make("thread:dream:run-1");
-      const regularId = ThreadId.make("thread:regular-1");
-      const recordedWorkerId = ThreadId.make("thread:delegated-task:recorded");
-      const restartedWorkerId = ThreadId.make("thread:delegated-task:restarted");
-      const nestedWorkerId = ThreadId.make("thread:delegated-task:nested");
-      const regularChildId = ThreadId.make("thread:delegated-task:regular-child");
-
       // Simulate OrchestratorMcpService recording the role at delegation dispatch time.
       store.record(recordedWorkerId, "research");
 
       yield* Effect.gen(function* () {
-        // 1. Coordinator with native_child turn -> hubRole: "coordinator", no delegateRole.
+        // 1. Assigned Coordinator with native_child turn -> hubRole: "coordinator", no delegateRole.
         yield* runScenario({
           key: "coord",
           appThread: rootAppThread(coordId),
           text: "Plan sprint",
           includeNativeChild: true,
         });
-        // 2. Dream run -> hubRole: "dream", no delegateRole.
+        // 2. Ordinary project thread with the same `thread:project:` prefix -> hubRole: "regular", no delegateRole.
+        yield* runScenario({
+          key: "ordinary-project",
+          appThread: rootAppThread(ordinaryProjectThreadId),
+          text: "Scheduled task in a regular thread",
+        });
+        // 3. Subagent of an ordinary `thread:project:` thread -> hubRole: "regular", delegateRole: "design".
+        yield* runScenario({
+          key: "ordinary-project-child",
+          appThread: {
+            id: ordinaryProjectChildId,
+            lineage: {
+              parentThreadId: ordinaryProjectThreadId,
+              relationshipToParent: "subagent",
+              rootThreadId: ordinaryProjectThreadId,
+            },
+          } as OrchestrationV2AppThread,
+          text: taskPrompt({ task: "Sketch schema", role: "design" }),
+        });
+        // 4. Linked-environment delegate (top-level lineage + delegatedFrom) -> hubRole: "regular", delegateRole: "review", subagent: false.
+        yield* runScenario({
+          key: "linked-delegate",
+          appThread: {
+            ...rootAppThread(linkedDelegateId),
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("env-remote"),
+              threadId: ThreadId.make("thread:remote-parent"),
+              title: "Remote Coordinator",
+            },
+          } as OrchestrationV2AppThread,
+          text: taskPrompt({ task: "Review linked PR", role: "review" }),
+        });
+        // 5. Dream run -> hubRole: "dream", no delegateRole.
         yield* runScenario({
           key: "dream",
           appThread: rootAppThread(dreamId),
           text: "Consolidate memory",
         });
-        // 3. Recorded Hub worker on follow-up turn (no prefix) + native_child -> keeps "research".
+        // 6. Recorded Hub worker on follow-up turn (no prefix) + native_child -> keeps "research".
         yield* runScenario({
           key: "worker-followup",
           appThread: {
@@ -5595,7 +5641,7 @@ it.effect(
           text: "Follow-up via t3_thread_send without role prefix.",
           includeNativeChild: true,
         });
-        // 4. Restart fallback from taskPrompt wrapped in sender note -> parses "implementation" and caches it.
+        // 7. Restart fallback from taskPrompt wrapped in sender note -> parses "implementation" and caches it.
         const wrappedPrompt = withMessageSenderNote(
           {
             createdBy: "agent",
@@ -5616,7 +5662,7 @@ it.effect(
           } as OrchestrationV2AppThread,
           text: wrappedPrompt,
         });
-        // 5. Follow-up after restart fallback uses cached "implementation".
+        // 8. Follow-up after restart fallback uses cached "implementation".
         yield* runScenario({
           key: "worker-restarted-followup",
           appThread: {
@@ -5629,7 +5675,7 @@ it.effect(
           } as OrchestrationV2AppThread,
           text: "Address review feedback.",
         });
-        // 6. Nested Hub worker with no recorded role and no prefix -> hubRole: "worker", delegateRole: "general".
+        // 9. Nested Hub worker with no recorded role and no prefix -> hubRole: "worker", delegateRole: "general".
         yield* runScenario({
           key: "nested-worker-general",
           appThread: {
@@ -5642,7 +5688,7 @@ it.effect(
           } as OrchestrationV2AppThread,
           text: "Run a general helper check.",
         });
-        // 7. Subagent of a regular thread -> hubRole: "regular", delegateRole: "test".
+        // 10. Subagent of a regular thread -> hubRole: "regular", delegateRole: "test".
         yield* runScenario({
           key: "regular-subagent",
           appThread: {
@@ -5659,15 +5705,22 @@ it.effect(
 
       const started = yield* Ref.get(startedContexts);
       assert.deepEqual(
-        started.map((ctx) => ({ hubRole: ctx.hubRole, delegateRole: ctx.delegateRole })),
+        started.map((ctx) => ({
+          hubRole: ctx.hubRole,
+          delegateRole: ctx.delegateRole,
+          subagent: ctx.origin?.subagent,
+        })),
         [
-          { hubRole: "coordinator", delegateRole: undefined },
-          { hubRole: "dream", delegateRole: undefined },
-          { hubRole: "worker", delegateRole: "research" },
-          { hubRole: "worker", delegateRole: "implementation" },
-          { hubRole: "worker", delegateRole: "implementation" },
-          { hubRole: "worker", delegateRole: "general" },
-          { hubRole: "regular", delegateRole: "test" },
+          { hubRole: "coordinator", delegateRole: undefined, subagent: false },
+          { hubRole: "regular", delegateRole: undefined, subagent: false },
+          { hubRole: "regular", delegateRole: "design", subagent: true },
+          { hubRole: "regular", delegateRole: "review", subagent: false },
+          { hubRole: "dream", delegateRole: undefined, subagent: false },
+          { hubRole: "worker", delegateRole: "research", subagent: true },
+          { hubRole: "worker", delegateRole: "implementation", subagent: true },
+          { hubRole: "worker", delegateRole: "implementation", subagent: true },
+          { hubRole: "worker", delegateRole: "general", subagent: true },
+          { hubRole: "regular", delegateRole: "test", subagent: true },
         ],
       );
 

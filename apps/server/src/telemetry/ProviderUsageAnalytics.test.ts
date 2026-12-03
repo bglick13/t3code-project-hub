@@ -372,70 +372,133 @@ describe("provider usage reporting", () => {
 
   it("classifies coordinator, dream, direct/nested Hub worker, and regular threads into closed hubRole values", () => {
     const coordinatorId = ThreadId.make("thread:project:mcp%3Aproj-1:coord-1");
+    const ordinaryProjectThreadId = ThreadId.make("thread:project:mcp%3Aproj-1:ordinary-1");
     const dreamId = ThreadId.make("thread:dream:run-1");
     const regularId = ThreadId.make("thread:regular-1");
     const workerId = ThreadId.make("thread:delegated-task:worker-1");
     const nestedWorkerId = ThreadId.make("thread:delegated-task:worker-2");
     const regularSubagentId = ThreadId.make("thread:delegated-task:regular-child");
+    const ordinaryProjectSubagentId = ThreadId.make("thread:delegated-task:ordinary-project-child");
+    const isCoordinator = (threadId: ThreadId) => threadId === coordinatorId;
 
+    expect(
+      classifyHubRole(
+        {
+          id: coordinatorId,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: coordinatorId,
+          },
+        },
+        isCoordinator,
+      ),
+    ).toBe("coordinator");
+    // An ordinary project thread with the exact same `thread:project:` prefix is NOT a Coordinator.
+    expect(
+      classifyHubRole(
+        {
+          id: ordinaryProjectThreadId,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ordinaryProjectThreadId,
+          },
+        },
+        isCoordinator,
+      ),
+    ).toBe("regular");
+    // Without a Hub coordinator matcher, even a `thread:project:` ID stays "regular".
     expect(
       classifyHubRole({
         id: coordinatorId,
         lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: coordinatorId },
       }),
-    ).toBe("coordinator");
-    expect(
-      classifyHubRole({
-        id: dreamId,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: dreamId },
-      }),
-    ).toBe("dream");
-    expect(
-      classifyHubRole({
-        id: workerId,
-        lineage: {
-          parentThreadId: coordinatorId,
-          relationshipToParent: "subagent",
-          rootThreadId: coordinatorId,
-        },
-      }),
-    ).toBe("worker");
-    expect(
-      classifyHubRole({
-        id: nestedWorkerId,
-        lineage: {
-          parentThreadId: workerId,
-          relationshipToParent: "subagent",
-          rootThreadId: coordinatorId,
-        },
-      }),
-    ).toBe("worker");
-    expect(
-      classifyHubRole({
-        id: regularId,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: regularId },
-      }),
     ).toBe("regular");
     expect(
-      classifyHubRole({
-        id: regularSubagentId,
-        lineage: {
-          parentThreadId: regularId,
-          relationshipToParent: "subagent",
-          rootThreadId: regularId,
+      classifyHubRole(
+        {
+          id: dreamId,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: dreamId },
         },
-      }),
+        isCoordinator,
+      ),
+    ).toBe("dream");
+    expect(
+      classifyHubRole(
+        {
+          id: workerId,
+          lineage: {
+            parentThreadId: coordinatorId,
+            relationshipToParent: "subagent",
+            rootThreadId: coordinatorId,
+          },
+        },
+        isCoordinator,
+      ),
+    ).toBe("worker");
+    expect(
+      classifyHubRole(
+        {
+          id: nestedWorkerId,
+          lineage: {
+            parentThreadId: workerId,
+            relationshipToParent: "subagent",
+            rootThreadId: coordinatorId,
+          },
+        },
+        isCoordinator,
+      ),
+    ).toBe("worker");
+    // A subagent of an ordinary `thread:project:` thread is NOT a Hub worker.
+    expect(
+      classifyHubRole(
+        {
+          id: ordinaryProjectSubagentId,
+          lineage: {
+            parentThreadId: ordinaryProjectThreadId,
+            relationshipToParent: "subagent",
+            rootThreadId: ordinaryProjectThreadId,
+          },
+        },
+        isCoordinator,
+      ),
+    ).toBe("regular");
+    expect(
+      classifyHubRole(
+        {
+          id: regularId,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: regularId },
+        },
+        isCoordinator,
+      ),
+    ).toBe("regular");
+    expect(
+      classifyHubRole(
+        {
+          id: regularSubagentId,
+          lineage: {
+            parentThreadId: regularId,
+            relationshipToParent: "subagent",
+            rootThreadId: regularId,
+          },
+        },
+        isCoordinator,
+      ),
     ).toBe("regular");
     // A fork of a coordinator is not a delegated subagent worker.
     expect(
-      classifyHubRole({
-        id: ThreadId.make("thread:forked-coord"),
-        lineage: {
-          parentThreadId: coordinatorId,
-          relationshipToParent: "fork",
-          rootThreadId: coordinatorId,
+      classifyHubRole(
+        {
+          id: ThreadId.make("thread:forked-coord"),
+          lineage: {
+            parentThreadId: coordinatorId,
+            relationshipToParent: "fork",
+            rootThreadId: coordinatorId,
+          },
         },
-      }),
+        isCoordinator,
+      ),
     ).toBe("regular");
   });
 
@@ -496,12 +559,11 @@ describe("provider usage reporting", () => {
         });
         yield* analytics.runSettled(settled("run-worker"));
 
-        // Non-subagent coordinator: hubRole emitted, delegateRole omitted even if passed.
+        // Non-delegated coordinator: hubRole emitted, delegateRole omitted.
         const coordContext: ProviderTurnAnalyticsContext = {
           ...context("run-coord", "initial"),
           origin: { createdBy: "user", creationSource: "web", scheduled: false, subagent: false },
           hubRole: "coordinator",
-          delegateRole: "review",
         };
         yield* analytics.runStarted({
           runId: RunId.make("run-coord"),
@@ -514,6 +576,25 @@ describe("provider usage reporting", () => {
           providerTurn: turn("coord-root", complete(40, 10)),
         });
         yield* analytics.runSettled(settled("run-coord"));
+
+        // Linked-environment delegate has top-level lineage (subagent: false) yet reports delegateRole.
+        const linkedDelegateContext: ProviderTurnAnalyticsContext = {
+          ...context("run-linked-delegate", "initial"),
+          origin: { createdBy: "agent", creationSource: "mcp", scheduled: false, subagent: false },
+          hubRole: "regular",
+          delegateRole: "review",
+        };
+        yield* analytics.runStarted({
+          runId: RunId.make("run-linked-delegate"),
+          driver: "codex",
+          context: linkedDelegateContext,
+        });
+        yield* analytics.turnCompleted({
+          driver: "codex",
+          context: linkedDelegateContext,
+          providerTurn: turn("linked-delegate-root", complete(30, 12)),
+        });
+        yield* analytics.runSettled(settled("run-linked-delegate"));
 
         // Closed-enum guard strips unexpected runtime values.
         const forged = providerTurnProperties(
@@ -565,6 +646,19 @@ describe("provider usage reporting", () => {
           hubRole: "coordinator",
         });
         expect(requestEvents[1]).not.toHaveProperty("delegateRole");
+
+        expect(turnEvents[3]).toMatchObject({
+          reportVersion: 2,
+          subagent: false,
+          hubRole: "regular",
+          delegateRole: "review",
+        });
+        expect(requestEvents[2]).toMatchObject({
+          reportVersion: 2,
+          subagent: false,
+          hubRole: "regular",
+          delegateRole: "review",
+        });
 
         // Layer exposes recordDelegateRole / getDelegateRole including "general".
         const workerThreadId = ThreadId.make("thread:delegated-task:general-1");

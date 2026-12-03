@@ -168,7 +168,10 @@ export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
 }
 
 /** Extract the role written by `taskPrompt`, tolerating a leading sender note banner. */
-export function parseTaskPromptRole(prompt: string): OrchestratorMcpTaskRole | undefined {
+export function parseTaskPromptRole(
+  prompt: string | null | undefined,
+): OrchestratorMcpTaskRole | undefined {
+  if (prompt == null) return undefined;
   const body = prompt.replace(LEADING_SENDER_NOTE_PATTERN, "");
   const match = TASK_PROMPT_ROLE_PATTERN.exec(body);
   return match?.[1] === undefined ? undefined : NON_GENERAL_TASK_ROLES.get(match[1]);

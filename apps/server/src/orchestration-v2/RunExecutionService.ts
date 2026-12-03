@@ -34,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -44,6 +45,7 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import { parseTaskPromptRole } from "../mcp/delegatedTaskModes.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as ProjectHubConfigService from "../projectHub/ProjectHubConfigService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
@@ -740,6 +742,12 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
+    const hubConfigOpt = yield* Effect.serviceOption(
+      ProjectHubConfigService.ProjectHubConfigService,
+    );
+    const isCoordinatorThread = (threadId: ThreadId): boolean =>
+      Option.isSome(hubConfigOpt) &&
+      hubConfigOpt.value.findEnabledProjectByCoordinatorThreadSync(threadId) !== null;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
 
     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
@@ -1238,9 +1246,12 @@ export const layer: Layer.Layer<
         const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
         // Later root turns in one attempt are provider continuations, such as Codex goal turns.
         let firstRootProviderTurnId: ProviderTurnId | undefined;
-        const hubRole = ProviderUsageAnalytics.classifyHubRole(input.appThread);
+        const hubRole = ProviderUsageAnalytics.classifyHubRole(
+          input.appThread,
+          isCoordinatorThread,
+        );
         let delegateRole: ProviderUsageAnalytics.DelegateRole | undefined;
-        if (isSubagent) {
+        if (isDelegatedAppThread(input.appThread)) {
           const recordedRole = yield* turnAnalytics.getDelegateRole(input.appThread.id);
           if (recordedRole !== undefined) {
             delegateRole = recordedRole;
