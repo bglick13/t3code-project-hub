@@ -515,12 +515,19 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
           activeRuns.length > 0 &&
           activeRuns.every((run) => run.status === "queued");
         const boundary = contextBoundaryOrdinal(projection);
+        const messagesById = new Map(
+          projection.messages.map((message) => [message.id, message] as const),
+        );
         let latestQueuedFreshRun: OrchestrationV2Run | undefined;
         for (const run of projection.runs) {
+          const isQueuedScheduled =
+            run.userMessageId !== null &&
+            messagesById.get(run.userMessageId)?.scheduledTaskId !== undefined;
           if (
             run.freshContext === true &&
             run.status === "queued" &&
             run.ordinal > boundary &&
+            !isQueuedScheduled &&
             !isScheduledFreshRun(run, projection.turnItems) &&
             (latestQueuedFreshRun === undefined || run.ordinal > latestQueuedFreshRun.ordinal)
           ) {

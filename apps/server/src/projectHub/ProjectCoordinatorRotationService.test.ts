@@ -4090,6 +4090,7 @@ it.effect(
           completedAt: isLast ? null : ts,
         };
       });
+      const messages: Array<Record<string, unknown>> = [];
       const turnItems: Array<Record<string, unknown>> = [];
       let activeRunId: RunId | null = RunId.make("run-40");
       const sentRotations: Array<{ readonly text: string; readonly messageId: MessageId }> = [];
@@ -4113,7 +4114,7 @@ it.effect(
             Effect.succeed({
               thread: { id: coordinatorThreadId, projectId, createdAt: t0 },
               runs,
-              messages: [],
+              messages,
               turnItems,
             } as unknown as OrchestrationV2ThreadProjection),
         }),
@@ -4242,13 +4243,13 @@ it.effect(
         };
         scheduledBootRun.ordinal = 43;
         runs.push(normalSessionRun, scheduledBootRun);
-        turnItems.push({
-          type: "user_message",
-          runId: scheduledBootRun.id,
-          messageId: scheduledBootRun.userMessageId,
-          ordinal: 1,
+        // Queued scheduled runs carry scheduledTaskId on the conversation message before any turn item exists.
+        messages.push({
+          id: scheduledBootRun.userMessageId,
+          role: "user",
           text: "Scheduled check-in",
           scheduledTaskId: "sched-1",
+          createdAt: t43,
         });
 
         const withScheduledQueued = yield* port.inspectSession({ projectId, coordinatorThreadId });
@@ -4412,6 +4413,8 @@ it.effect(
       }>();
       const wakeGate = yield* Deferred.make<void>();
       const resetGate = yield* Deferred.make<void>();
+      const settlementBarrierGate = yield* Deferred.make<void>();
+      const barrierThreadId = ThreadId.make("thread-settlement-barrier");
 
       const projectId = ProjectId.make("proj-runtime-skip-boot-drain");
       const coordinatorThreadId = ThreadId.make("thread-coord-runtime-skip-boot-drain");
@@ -4436,17 +4439,19 @@ it.effect(
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadShell: (threadId) =>
-            Effect.succeed(
-              threadId === coordinatorThreadId
-                ? ({
-                    id: coordinatorThreadId,
-                    projectId,
-                    title: "Project Coordinator",
-                    deletedAt: null,
-                    activeRunId: null,
-                  } as unknown as OrchestrationV2ThreadShell)
-                : null,
-            ),
+            threadId === barrierThreadId
+              ? Deferred.succeed(settlementBarrierGate, undefined).pipe(Effect.as(null))
+              : Effect.succeed(
+                  threadId === coordinatorThreadId
+                    ? ({
+                        id: coordinatorThreadId,
+                        projectId,
+                        title: "Project Coordinator",
+                        deletedAt: null,
+                        activeRunId: null,
+                      } as unknown as OrchestrationV2ThreadShell)
+                    : null,
+                ),
         }),
       );
 
@@ -4491,8 +4496,15 @@ it.effect(
               threadId: coordinatorThreadId,
               payload: { id: RunId.make("run-40"), status: "completed" },
             });
+            yield* Queue.offer(domainEvents, {
+              type: "run.updated",
+              threadId: barrierThreadId,
+              payload: { id: RunId.make("run-barrier"), status: "completed" },
+            });
             yield* Deferred.await(resetGate);
-            yield* Effect.yieldNow;
+            // Stream processes events sequentially, so awaiting the barrier guarantees the
+            // settlement handler has completed its scheduling decision for run-40.
+            yield* Deferred.await(settlementBarrierGate);
             yield* TestClock.adjust(Duration.millis(50));
             yield* Effect.yieldNow;
 
@@ -4513,6 +4525,125 @@ it.effect(
             expect(harness.resets).toHaveLength(1);
             expect(harness.wakes).toHaveLength(1);
             expect(harness.wakes[0]?.prompt).toContain("drain-after-boot-settles");
+            expect(yield* inbox.countPending(projectId)).toBe(0);
+          }),
+        );
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
+);
+
+it.effect(
+  "ProjectHubRuntime still drains pending inbox when boot run settlement recovers a pending rotation attempt for that same boot run",
+  () =>
+    Effect.gen(function* () {
+      const domainEvents = yield* Queue.unbounded<{
+        readonly type: "run.updated";
+        readonly threadId: ThreadId;
+        readonly payload: { readonly id: RunId; readonly status: "completed" };
+      }>();
+      const wakeGate = yield* Deferred.make<void>();
+
+      const projectId = ProjectId.make("proj-runtime-recover-same-boot");
+      const coordinatorThreadId = ThreadId.make("thread-coord-runtime-recover-same-boot");
+      const recoveredBootRunId = RunId.make("rot-recovered-boot-1");
+      const harness: MockRotationHarness = {
+        stats: {
+          turnsSinceBoundary: 0,
+          hasActiveRun: false,
+          sessionStartedAt: "2026-12-03T16:00:00.000Z",
+        },
+        completedAttempts: new Map([["attempt-recover-same-boot", recoveredBootRunId]]),
+        resets: [],
+        wakes: [],
+        timeline: [],
+        onWake: () => Deferred.succeed(wakeGate, undefined).pipe(Effect.asVoid),
+      };
+
+      const orchestratorLayer = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.fromQueue(
+            domainEvents,
+          ) as unknown as Orchestrator.OrchestratorV2["Service"]["streamDomainEvents"],
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: (threadId) =>
+            Effect.succeed(
+              threadId === coordinatorThreadId
+                ? ({
+                    id: coordinatorThreadId,
+                    projectId,
+                    title: "Project Coordinator",
+                    deletedAt: null,
+                    activeRunId: null,
+                  } as unknown as OrchestrationV2ThreadShell)
+                : null,
+            ),
+        }),
+      );
+
+      const env = makeTestEnv("runtime-recover-same-boot", harness).pipe(
+        Layer.provide(orchestratorLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Drain inbox when recovering boot run on its own settlement",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId, inboxCoalesceMs: 60_000 });
+
+        // Simulate a pending rotation attempt whose boot run was dispatched, but metadata
+        // finalization had not completed before the boot run's own terminal event arrived.
+        yield* configService.savePendingRotationAttempt({
+          projectId,
+          expectedCoordinatorThreadId: coordinatorThreadId,
+          attempt: {
+            attemptId: "attempt-recover-same-boot",
+            coordinatorThreadId,
+            trigger: "max_turns",
+            reason: "Turn threshold reached (40/40 turns).",
+            checkpointRelPath: "episodic/2026-12-03.md",
+            handoffPrompt: "Re-anchor",
+            requestedAt: "2026-12-03T16:00:00.000Z",
+            targetRotationCount: 1,
+            checkpointWritten: true,
+          },
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start();
+            yield* Effect.yieldNow;
+
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: "task-recover-drain",
+              payload: { case: "drain-on-recovered-boot-settlement" },
+            });
+
+            yield* Queue.offer(domainEvents, {
+              type: "run.updated",
+              threadId: coordinatorThreadId,
+              payload: { id: recoveredBootRunId, status: "completed" },
+            });
+            yield* Deferred.await(wakeGate);
+
+            expect(harness.resets).toHaveLength(0);
+            expect(harness.wakes).toHaveLength(1);
+            expect(harness.wakes[0]?.prompt).toContain("drain-on-recovered-boot-settlement");
             expect(yield* inbox.countPending(projectId)).toBe(0);
           }),
         );

@@ -6020,7 +6020,11 @@ const make = Effect.gen(function* () {
                   .pipe(Effect.orElseSucceed(() => null));
                 if (
                   rotated?.deferred !== true &&
-                  !(rotated?.rotated === true && rotated.runId !== null)
+                  !(
+                    rotated?.rotated === true &&
+                    rotated.runId !== null &&
+                    rotated.runId !== event.payload.id
+                  )
                 ) {
                   const pendingCount = yield* inboxService
                     .countPending(shell.projectId)
