@@ -13416,5 +13416,99 @@
   "060ecb29fd0d4ee3": "Escalate unresolved P1: On",
   "091149341c7235e3": "Escalate unresolved P1: Off",
   "5ad3e35f6dd0d8fd": "Review policy",
-  "5c77588de3c63b79": "Max review rounds"
+  "5c77588de3c63b79": "Max review rounds",
+  "b7ea7dfbb8ca647c": "Su",
+  "eaa3e59bdbab5a0c": "Mo",
+  "e18b319fd0e2ab91": "Tu",
+  "83474bc01c31f7d2": "We",
+  "4998003903fcb08c": "Th",
+  "a362363cc4ed0814": "Fr",
+  "3f459a0b99bccb51": "Sa",
+  "1bc5212e4df4064f": "Minutes",
+  "78f804c0f3536a32": "Hours",
+  "7c63639a78d1bc70": "Days",
+  "344bb6306c4d7995": "Enter a valid 24-hour time in HH:MM format (00:00-23:59).",
+  "3ffc6621ac443972": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
+  "20a99d0f692d28eb": "Enter a positive whole number.",
+  "a9f6bb6cfc59b04f": "Enter an interval between 1 minute and 365 days.",
+  "e31347e7e0575fbd": "Pick a valid date and time.",
+  "0c57506e06262de1": ["Once · ", ["date"], " at ", ["time"]],
+  "570d580b8a127160": ["Once · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " second"],
+        "other": ["Every ", ["count"], " seconds"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " day"],
+        "other": ["Every ", ["count"], " days"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " hour"],
+        "other": ["Every ", ["count"], " hours"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " minute"],
+        "other": ["Every ", ["count"], " minutes"]
+      }
+    ]
+  ],
+  "4e7b49ab6a090d02": ["Daily at ", ["time"], " (", ["timezone"], ")"],
+  "6b3d4217064fa954": ["Daily at ", ["time"]],
+  "69843f780a3f1cfd": ["Weekdays at ", ["time"], " (", ["timezone"], ")"],
+  "9b383f94f8f2773c": ["Weekdays at ", ["time"]],
+  "62723042cb28da6d": [["days"], " at ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "due now",
+  "91c0fe1419e4a850": "in under a minute",
+  "7137f6f0bd5b92f5": ["in ", ["minutes"], "m"],
+  "936c65bff36ec794": "Edit automation",
+  "71b21096ae0610c2": "New automation",
+  "e8ea4f99127da6c0": "Title",
+  "e64427f3006d2892": "Automation title",
+  "925c352ecf4348cf": "e.g. Daily PR triage",
+  "2b980b9b19de9754": "Prompt instructions",
+  "0533b2778b3d5f64": "Automation instructions",
+  "b2f4d8623ca2cf56": "What should the coordinator check or do when this runs?",
+  "7cb7a07456c31d26": "Days",
+  "7b0060b15834c6aa": "Timezone",
+  "5042f6bdf471006d": "Run every",
+  "e64d2e2f117fc86f": "Interval count",
+  "559801dda8aafb58": "Save automation",
+  "23cc7e0ba76b3ae0": "Create automation",
+  "b2ca78e944d7f42b": "Could not update automation",
+  "b2f4df5e799596eb": "Failed to schedule automation",
+  "4d1b35d9d91d0385": "Failed to update automation",
+  "b9906b10cd3bc252": "Paused",
+  "444f3419015e31c6": ["Next run ", ["when"]],
+  "ee29435a561b86a5": "Not scheduled",
+  "fd93c79c0cfab684": ["Edit automation ", ["title"]],
+  "8c60eabc1cf8a0de": ["Cancel automation ", ["title"]],
+  "9eef6c4b1c023fee": ["Enable ", ["title"]],
+  "339949d9edb7107b": "Scheduled Automations",
+  "53725c37920083e5": "New",
+  "285e645e9534a304": "Schedule recurring checks, daily summaries, or one-time follow-ups for this project.",
+  "a0cbcaba91f8f8e6": "Advanced settings",
+  "e4f9da8032780cbe": [["mode"], " · Max ", ["rounds"], " review rounds"],
+  "02dafe1ec9a9f053": "Advanced settings"
 }

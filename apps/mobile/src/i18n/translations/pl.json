@@ -14671,5 +14671,107 @@
   "060ecb29fd0d4ee3": "Eskaluj nierozwiązane P1: Wł.",
   "091149341c7235e3": "Eskaluj nierozwiązane P1: Wył.",
   "5ad3e35f6dd0d8fd": "Polityka przeglądów",
-  "5c77588de3c63b79": "Maksymalna liczba rund przeglądu"
+  "5c77588de3c63b79": "Maksymalna liczba rund przeglądu",
+  "b7ea7dfbb8ca647c": "Nd",
+  "eaa3e59bdbab5a0c": "Pn",
+  "e18b319fd0e2ab91": "Wt",
+  "83474bc01c31f7d2": "Śr",
+  "4998003903fcb08c": "Cz",
+  "a362363cc4ed0814": "Pt",
+  "3f459a0b99bccb51": "So",
+  "1bc5212e4df4064f": "Minuty",
+  "78f804c0f3536a32": "Godziny",
+  "7c63639a78d1bc70": "Dni",
+  "344bb6306c4d7995": "Podaj prawidłową godzinę w formacie 24-godzinnym GG:MM (00:00-23:59).",
+  "3ffc6621ac443972": "Podaj prawidłową strefę czasową IANA (na przykład America/New_York lub UTC).",
+  "20a99d0f692d28eb": "Podaj dodatnią liczbę całkowitą.",
+  "a9f6bb6cfc59b04f": "Podaj interwał od 1 minuty do 365 dni.",
+  "e31347e7e0575fbd": "Wybierz prawidłową datę i godzinę.",
+  "0c57506e06262de1": ["Jednorazowo · ", ["date"], " o ", ["time"]],
+  "570d580b8a127160": ["Jednorazowo · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Co sekundę",
+        "few": ["Co ", ["count"], " sekundy"],
+        "many": ["Co ", ["count"], " sekund"],
+        "other": ["Co ", ["count"], " sekundy"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Codziennie",
+        "few": ["Co ", ["count"], " dni"],
+        "many": ["Co ", ["count"], " dni"],
+        "other": ["Co ", ["count"], " dni"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Co godzinę",
+        "few": ["Co ", ["count"], " godziny"],
+        "many": ["Co ", ["count"], " godzin"],
+        "other": ["Co ", ["count"], " godziny"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Co minutę",
+        "few": ["Co ", ["count"], " minuty"],
+        "many": ["Co ", ["count"], " minut"],
+        "other": ["Co ", ["count"], " minuty"]
+      }
+    ]
+  ],
+  "4e7b49ab6a090d02": ["Codziennie o ", ["time"], " (", ["timezone"], ")"],
+  "6b3d4217064fa954": ["Codziennie o ", ["time"]],
+  "69843f780a3f1cfd": ["W dni robocze o ", ["time"], " (", ["timezone"], ")"],
+  "9b383f94f8f2773c": ["W dni robocze o ", ["time"]],
+  "62723042cb28da6d": [["days"], " o ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "teraz",
+  "91c0fe1419e4a850": "za niecałą minutę",
+  "7137f6f0bd5b92f5": ["za ", ["minutes"], " min"],
+  "936c65bff36ec794": "Edytuj automatyzację",
+  "71b21096ae0610c2": "Nowa automatyzacja",
+  "e8ea4f99127da6c0": "Tytuł",
+  "e64427f3006d2892": "Tytuł automatyzacji",
+  "925c352ecf4348cf": "np. Codzienny przegląd PR",
+  "2b980b9b19de9754": "Instrukcje promptu",
+  "0533b2778b3d5f64": "Instrukcje automatyzacji",
+  "b2f4d8623ca2cf56": "Co koordynator ma sprawdzić lub zrobić po uruchomieniu?",
+  "7cb7a07456c31d26": "Dni",
+  "7b0060b15834c6aa": "Strefa czasowa",
+  "5042f6bdf471006d": "Uruchamiaj co",
+  "e64d2e2f117fc86f": "Wartość interwału",
+  "559801dda8aafb58": "Zapisz automatyzację",
+  "23cc7e0ba76b3ae0": "Utwórz automatyzację",
+  "b2ca78e944d7f42b": "Nie udało się zaktualizować automatyzacji",
+  "b2f4df5e799596eb": "Nie udało się zaplanować automatyzacji",
+  "4d1b35d9d91d0385": "Nie udało się zaktualizować automatyzacji",
+  "b9906b10cd3bc252": "Wstrzymana",
+  "444f3419015e31c6": ["Następne uruchomienie ", ["when"]],
+  "ee29435a561b86a5": "Nie zaplanowano",
+  "fd93c79c0cfab684": ["Edytuj automatyzację ", ["title"]],
+  "8c60eabc1cf8a0de": ["Anuluj automatyzację ", ["title"]],
+  "9eef6c4b1c023fee": ["Włącz ", ["title"]],
+  "339949d9edb7107b": "Zaplanowane automatyzacje",
+  "53725c37920083e5": "Nowa",
+  "285e645e9534a304": "Zaplanuj cykliczne kontrole, codzienne podsumowania lub jednorazowe działania następcze dla tego projektu.",
+  "a0cbcaba91f8f8e6": "Ustawienia zaawansowane",
+  "e4f9da8032780cbe": [["mode"], " · Maks. ", ["rounds"], " rund przeglądu"],
+  "02dafe1ec9a9f053": "Ustawienia zaawansowane"
 }

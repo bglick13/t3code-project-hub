@@ -13202,9 +13202,6 @@
   "14c2d945a0e982fa": "Batch digest updates on schedule while surfacing attention alerts promptly.",
   "652d47018014fd73": "Active",
   "450526496bb89856": "Proactive updates with full digest and attention notifications.",
-  "62d664a0868844b6": "Enter a positive whole number of minutes",
-  "2dda785721bad650": ["Enter a value between 1 and ", ["max"], " minutes"],
-  "11cf24c731e0fb83": "Enter a valid 24-hour time in HH:MM format (00:00-23:59)",
   "3ffc6621ac443972": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
   "db1ce23d34a34c76": "Circuit breaker reset and inbox drain resumed",
   "a8b4e5dc27eda700": "Circuit breaker counters reset",
@@ -13216,7 +13213,6 @@
   "38ad0abf7ecb0b77": "Failed to re-enable suppression",
   "b04dd85f5de3a61b": "Attention policy saved",
   "9c773eb42ae1fd5b": "Failed to save attention policy",
-  "1286bfe76a913713": "Dreaming configuration saved",
   "97010d239d3faf07": "Failed to save dreaming configuration",
   "6b55a04ace56ff83": "Dream started",
   "6a1e79e5eef395d2": "Dream consolidation completed",
@@ -13225,12 +13221,9 @@
   "865bec3b2ce7ac23": "Dream run reverted",
   "a504c425f8efccb2": "Failed to revert dream run",
   "b6bd6c6a8af0f95e": "Enter a timer title",
-  "44f412e7fc235f4b": "Timer updated",
   "0072b743aee7b111": "Timer scheduled",
-  "a733a9eedb577286": "Failed to update timer",
   "9dc58478b2379d89": "Failed to schedule timer",
   "b456c25d6eed0282": "Timer canceled",
-  "8112e105eb48493a": "Failed to cancel timer",
   "cc47fa9d599cddfe": "Timer resumed",
   "124c838b8b9dda47": "Failed to resume timer",
   "dc43882444a31f59": "Coordinator Circuit Breaker",
@@ -13246,9 +13239,7 @@
   "99474203555c6a24": "Quiet hours end",
   "ad8313efc30d50cb": "Server local",
   "8ecb08b54b32a97e": "Quiet hours timezone",
-  "737e6ba5fccf2c34": "Dreaming Consolidation",
   "9449d6bea43435c1": "Enable automatic dreaming",
-  "ee8ba6da3ce185cc": "HH:MM",
   "4c6ddbacbe90678e": "Nightly dream time of day",
   "d23d8eb0c2e77d0b": "Dream consolidation model",
   "a2b56880e2672be8": ["Inherit Coordinator model (", ["model"], ")"],
@@ -13298,22 +13289,11 @@
       }
     ]
   ],
-  "bdad817db710aff2": "Timers & Follow-Ups",
-  "a9ef36152081ef44": "Timer kind",
-  "31d3add6f384ad78": "Dream schedule type",
   "eec4ea934cd52a1a": "HH:MM (e.g. 09:00)",
-  "09b66064db41d174": "Timer time of day",
-  "5ee4f8079b3d0000": "Timer timezone",
   "27bd0ec116f2a4d9": "Delay (minutes)",
   "4a2af93c64861169": "Every (minutes)",
-  "fb4494dc6b30536d": "Timer minutes",
   "08f78663b471fdb0": "Timer title (e.g. Check CI status)",
-  "54eedf2b99b061ea": "Timer title",
-  "3e1556ccb0170240": "Prompt hint for the coordinator when this timer fires...",
-  "d3f34f5586ff7a94": "Timer prompt hint",
   "a205dd5538d9ede1": "Optional cancel-on-event key",
-  "a4b82a801a10e317": "Timer cancel key",
-  "4c6cac9e40b64cd5": ["Edit timer ", ["title"]],
   "8868307d661e9e41": ["Cancel timer ", ["title"]],
   "c521c306cdcb57ca": ["Resume timer ", ["title"]],
   "1cac1faef54406b3": "Event Inbox Inspector",
@@ -13405,20 +13385,6 @@
   "9c515a6bc4a70118": "Max wakes per hour",
   "ece5e10bd5b5769d": "Saving...",
   "25fef3f6a083f905": "Save Limit",
-  "c724f31a7726caf4": [
-    "Enter a whole number between ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "and ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "dbb4ff03c1d122cd": "Reset clears the window counter and drains pending inbox events.",
   "678918d30b5f4f5f": "Reset clears the rolling wakeup counter immediately.",
   "ea94ae41527b3c14": "Resetting...",
@@ -13451,15 +13417,11 @@
   "744896cd5eef85b6": "Start and end hours must be different when quiet hours are enabled.",
   "5790f6be26474bf2": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
   "ad10648d3923e8c1": "Save Attention Policy",
-  "1f87feb7965deb92": "Dreaming Consolidation",
   "a64cd4ce499fb678": "Enabled",
   "76d7b2b49a31ef72": "Manual only",
-  "8e3c93527e6c15a0": "Distills recent episodic notes, completed tasks, and artifacts into compact project memory during idle windows.",
   "25b4cbe3dded2340": "Dreaming...",
   "13341d6210633dfb": "Dream Now",
   "79e456aa8f756eb4": "Automatic dreaming",
-  "f8c41e391f5b9abd": "Run consolidation when the project is idle and enough events have accumulated, and once a night at the time below.",
-  "06bcb54b3e79a75a": "Nightly dream",
   "aac27d2c442111c5": [
     "Consolidates once a day. Next:",
     " ",
@@ -13491,7 +13453,6 @@
     }
   ],
   "81f1bf8f79eb661e": "No dream runs recorded yet.",
-  "a2e459dd3a830301": "Save Dream Config",
   "29a9d15b623f5703": "Recent Dream Runs",
   "f60261c5756afafd": "No dream runs yet. Click Dream Now to consolidate project memory.",
   "6f936f363b5bc5f6": [
@@ -13511,7 +13472,6 @@
   "6184b95b13171ea1": "Diff unavailable (historical revision outside fetched window).",
   "2f8838b84b125ae6": "Revision snapshot unavailable for diff preview.",
   "53b3e17094324bdc": "No textual changes.",
-  "1c585caf1e525169": "Timers & Follow-Ups",
   "0d7c368663b8725b": [
     {
       "i": 1,
@@ -13526,31 +13486,16 @@
     },
     " paused"
   ],
-  "0c281775b6057b14": "New Timer",
   "147625522dd82266": "One-shot Follow-up",
   "b414bfb5ac3b8bf3": "Interval Timer",
   "98fd8afa6a35c4f2": "Daily Fixed Time",
-  "bbf07cdc23e5cee3": "Scheduled Dream",
-  "a8c29b7d1c4f42b3": "Repeating Interval",
   "87eb6a8014aada39": "Scheduling...",
-  "3d837b5cd2d329ba": "Save Timer",
   "3ca7107e3cc64515": "Schedule Timer",
-  "3ef1c5a9359f6303": "No timers configured. Schedule a follow-up, interval check, or dream run.",
-  "afdc3e82bb3e1de8": "No timers match this filter.",
-  "2543655df54b5176": "Active",
   "6e1cf7870eb5af9c": "Paused",
   "6b3da3099e86889f": "Fired",
   "671ef13d4a629883": "Canceled",
   "3aec0ccdb11adc2c": [
     "Next:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "3ed92a602cfbf70e": [
-    "Last fired:",
     " ",
     {
       "i": 1,
@@ -23492,18 +23437,175 @@
   "4a2fe3d4d83d8831": "Review Policy",
   "b15d3069c1bac988": "Caps automated review rounds per task or PR and marks the final round for blocker verification only.",
   "5c77588de3c63b79": "Max review rounds",
-  "3dfe7a8d410047cc": [
-    "Enter a whole number between 1 and ",
+  "076bce29e8ebd535": "Escalate unresolved P1",
+  "9a819e2983e52bc4": "Send an attention Outbox alert if P0/P1 blockers remain at the cap.",
+  "7b1dbc8703f3af45": "Save Review Policy",
+  "e2310ae53851727a": "Granted +1 review round",
+  "7614b8609aeeaf4c": ["Round ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 round",
+  "1bc5212e4df4064f": "Minutes",
+  "78f804c0f3536a32": "Hours",
+  "7c63639a78d1bc70": "Days",
+  "344bb6306c4d7995": "Enter a valid 24-hour time in HH:MM format (00:00-23:59).",
+  "20a99d0f692d28eb": "Enter a positive whole number.",
+  "a9f6bb6cfc59b04f": "Enter an interval between 1 minute and 365 days.",
+  "e31347e7e0575fbd": "Pick a valid date and time.",
+  "0c57506e06262de1": ["Once · ", ["date"], " at ", ["time"]],
+  "570d580b8a127160": ["Once · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " second"],
+        "other": ["Every ", ["count"], " seconds"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " day"],
+        "other": ["Every ", ["count"], " days"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " hour"],
+        "other": ["Every ", ["count"], " hours"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Every ", ["count"], " minute"],
+        "other": ["Every ", ["count"], " minutes"]
+      }
+    ]
+  ],
+  "69843f780a3f1cfd": ["Weekdays at ", ["time"], " (", ["timezone"], ")"],
+  "62723042cb28da6d": [["days"], " at ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "due now",
+  "936c65bff36ec794": "Edit automation",
+  "71b21096ae0610c2": "New automation",
+  "925c352ecf4348cf": "e.g. Daily PR triage",
+  "e64427f3006d2892": "Automation title",
+  "b2f4d8623ca2cf56": "What should the coordinator check or do when this runs?",
+  "0533b2778b3d5f64": "Automation instructions",
+  "899d31d864e8a9d3": "Run time",
+  "7b0060b15834c6aa": "Timezone",
+  "e64d2e2f117fc86f": "Interval count",
+  "79c9709e46a90a89": "Interval unit",
+  "2686ef28bcdf0d60": "Run date and time",
+  "92c5aa2a715f6286": "Optional event key (e.g. ci:green)",
+  "5527e23f7ac3ac26": "Cancel on event key",
+  "31ab636a5eb437ef": [
+    ["mode"],
+    " · ",
+    ["wakes"],
+    " wakes/hr · Max ",
+    ["rounds"],
+    " review rounds"
+  ],
+  "7d92208385ad5c7d": "Do Not Disturb turned off",
+  "4b765859d1a5b8e0": "Dreaming tuning saved",
+  "7103eb8f10e084a0": "Failed to save dreaming tuning",
+  "d869f24c860d7def": "Automation updated",
+  "1051919d4a54046f": "Automation scheduled",
+  "4d1b35d9d91d0385": "Failed to update automation",
+  "b2f4df5e799596eb": "Failed to schedule automation",
+  "0e9d4d10715df80a": "Scheduled Automations",
+  "fd93c79c0cfab684": ["Edit automation ", ["title"]],
+  "8c60eabc1cf8a0de": ["Cancel automation ", ["title"]],
+  "9ecf0da5320f5019": "Dreaming",
+  "a0cbcaba91f8f8e6": "Advanced settings",
+  "3b5b5ab8e6048ca7": "Dreaming Tuning",
+  "a3a723281a00ebf9": "Schedule the coordinator to run automatically at a fixed time, on a repeating interval, or once at a chosen date.",
+  "3ac8ed47fe50bd34": "Title",
+  "9b6fd602a9cf6395": "Prompt instructions",
+  "f152b5cb1155577c": "Timezone",
+  "d46a5c1810ce27f2": "Every day",
+  "be9b5a886465ea6f": "Weekdays",
+  "77b6d56f08971f6e": [
+    "Schedule preview:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "0a131fb19dc5a7e5": "Cancel on event key (optional)",
+  "ac25d21a9043084d": "Save automation",
+  "d1141fb888d0b4c6": "Create automation",
+  "c86cbdf8889a91b9": "Configure",
+  "d98da5abc327815b": [
+    "Alert suppression is paused until",
+    " ",
     {
       "i": 1,
       "v": "v"
     },
     "."
   ],
-  "076bce29e8ebd535": "Escalate unresolved P1",
-  "9a819e2983e52bc4": "Send an attention Outbox alert if P0/P1 blockers remain at the cap.",
-  "7b1dbc8703f3af45": "Save Review Policy",
-  "e2310ae53851727a": "Granted +1 review round",
-  "7614b8609aeeaf4c": ["Round ", ["round"], "/", ["max"]],
-  "84e609914dce649f": "+1 round"
+  "61c1b30f3e6ce810": "Alert suppression is temporarily paused for this session.",
+  "e5d99ab0223b271a": "Non-urgent coordinator alerts are currently suppressed.",
+  "87d569da3fb75af0": "Turn off DND",
+  "339949d9edb7107b": "Scheduled Automations",
+  "43555442634d50a3": "New automation",
+  "5aaacdf7f890a834": "No scheduled automations",
+  "285e645e9534a304": "Schedule recurring checks, daily summaries, or one-time follow-ups for this project.",
+  "56d7732f87112619": "No automations match this filter.",
+  "29b1a9d73ed46bfa": "Dream",
+  "8fcb938fd26de17f": "Not scheduled",
+  "64f9a50a4862294d": "Dreaming",
+  "2e33f87cbe0cbd0b": "Distills recent episodic notes, completed tasks, and artifacts into compact project memory.",
+  "1784d33616dff098": "Nightly schedule",
+  "61c42a668c107159": "Save time",
+  "02dafe1ec9a9f053": "Advanced settings",
+  "d95c0ec500affcbd": "Hide",
+  "85dce58cc95211df": "Show",
+  "85c9e4c96020167a": [
+    "Enter a whole number between",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " and",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5e24141c2ddf6a3a": [
+    "Enter a whole number between 1 and",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "ae4777ed8ab95bfc": "Dreaming Tuning",
+  "d3b539c83855e943": "Configure idle thresholds, event minimums, and optional model override for memory consolidation.",
+  "3a30363409dcc839": "Save Dream Tuning",
+  "9165f76829cf41be": [
+    "Next run",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ]
 }

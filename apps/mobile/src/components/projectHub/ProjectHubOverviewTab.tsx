@@ -54,6 +54,7 @@ import * as Dialog from "../ui/Dialog";
 import { SelectionRow } from "../ui/SelectionRow";
 import { Sheet } from "../ui/Sheet";
 import { OutboxQuestionChoices } from "./OutboxQuestion";
+import { ProjectHubAutomationsSection } from "./ProjectHubAutomationsSection";
 import { requestDisableProjectHub } from "./projectHubLifecycle";
 import {
   applyCoordinatorModelOptionChange,
@@ -169,6 +170,7 @@ export function ProjectHubOverviewTab(props: {
   const [savingCoordinatorModel, setSavingCoordinatorModel] = useState(false);
   const [coordinatorPickerOpen, setCoordinatorPickerOpen] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [waking, setWaking] = useState(false);
   const [disablingHub, setDisablingHub] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
@@ -303,6 +305,23 @@ export function ProjectHubOverviewTab(props: {
     policyNowMs,
     serverAttention,
     snapshot.serverTimeZone,
+  );
+  const suppressionPill = suppression.suppressed
+    ? {
+        label: suppression.activeReason === "quiet_hours" ? gt`Quiet hours` : gt`DND active`,
+        pillClassName: "bg-warning",
+        textClassName: "text-warning-foreground",
+      }
+    : suppression.paused
+      ? {
+          label: gt`Paused`,
+          pillClassName: "bg-update",
+          textClassName: "text-update-foreground",
+        }
+      : null;
+  const attentionModeLabel = resolveMessage(
+    ATTENTION_MODES.find((entry) => entry.value === serverAttention.mode)?.label ??
+      serverAttention.mode,
   );
   const trimmedQuietTimezone = quietTimezoneDraft.trim();
   const quietTimezoneValid =
@@ -1534,319 +1553,342 @@ export function ProjectHubOverviewTab(props: {
         ) : null}
       </View>
 
-      <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
-        <View className="flex-row items-center justify-between gap-2">
-          <View className="flex-row items-center gap-2">
-            <SymbolView name="moon" size={16} tintColorClassName="accent-foreground" />
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              <T>Politeness & DND</T>
-            </Text>
-          </View>
-          <StatusPill
-            label={
-              suppression.suppressed
-                ? suppression.activeReason === "quiet_hours"
-                  ? gt`Quiet hours`
-                  : gt`DND active`
-                : suppression.paused
-                  ? gt`Paused`
-                  : gt({ context: "alert delivery status" })`Active`
-            }
-            pillClassName={
-              suppression.suppressed
-                ? "bg-warning"
-                : suppression.paused
-                  ? "bg-update"
-                  : "bg-adaptive-emerald-500-a12-a16"
-            }
-            textClassName={
-              suppression.suppressed
-                ? "text-warning-foreground"
-                : suppression.paused
-                  ? "text-update-foreground"
-                  : "text-adaptive-emerald-700-300"
-            }
-            size="compact"
-          />
-        </View>
+      <ProjectHubAutomationsSection
+        environmentId={environmentId}
+        projectId={projectId}
+        snapshot={snapshot}
+      />
 
-        <View className="flex-row flex-wrap gap-1.5">
-          {ATTENTION_MODES.map((entry) => (
-            <Chip
-              key={entry.value}
-              label={resolveMessage(entry.label)}
-              size="small"
-              selected={serverAttention.mode === entry.value}
-              disabled={!canUpdateConfig || savingAttention || config === null}
-              onPress={() => void handleAttentionModeChange(entry.value)}
-            />
-          ))}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Advanced settings`}
+        accessibilityState={{ expanded: advancedOpen }}
+        onPress={() => setAdvancedOpen((open) => !open)}
+        className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-4 py-3 active:opacity-70"
+      >
+        <SymbolView name="gearshape" size={16} tintColorClassName="accent-foreground-muted" />
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+            <T>Advanced settings</T>
+          </Text>
+          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+            {gt`${{ mode: attentionModeLabel }} · Max ${{ rounds: serverReviewPolicy.maxRounds }} review rounds`}
+          </Text>
         </View>
+        {suppressionPill !== null ? <StatusPill {...suppressionPill} size="compact" /> : null}
+        <SymbolView
+          name={advancedOpen ? "chevron.down" : "chevron.right"}
+          size={13}
+          tintColorClassName="accent-chevron"
+        />
+      </Pressable>
 
-        <View className="flex-row flex-wrap items-center gap-2">
-          <Chip
-            label={suppression.manualDndEnabled ? gt`DND: On` : gt`DND: Off`}
-            icon="moon"
-            size="small"
-            selected={suppression.manualDndEnabled}
-            disabled={!canUpdateConfig || savingAttention || config === null}
-            onPress={() => void handleToggleDnd()}
-          />
-          <Chip
-            label={serverQuietHours?.enabled ? gt`Quiet hours: On` : gt`Quiet hours: Off`}
-            icon="clock"
-            size="small"
-            selected={serverQuietHours?.enabled === true}
-            disabled={!canUpdateConfig || savingAttention || config === null}
-            onPress={() => void handleToggleQuietHours()}
-          />
-          {suppression.paused && canUpdateConfig ? (
-            <Chip
-              label={
-                suppression.pausedReason === "quiet_hours"
-                  ? gt`Re-enable Quiet Hours`
-                  : gt`Re-enable DND`
-              }
-              icon="checkmark.circle"
-              size="small"
-              disabled={savingAttention}
-              onPress={() => void handleResumeSuppression()}
-            />
-          ) : null}
-        </View>
-
-        <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-3">
-          <View className="flex-row items-center justify-between gap-2">
-            <Text textRole="caption" className="flex-1 text-foreground-muted">
-              <T>
-                Quiet hours:{" "}
-                <Var>
-                  {`${formatQuietHour(serverQuietHours?.startHour ?? 22)}–${formatQuietHour(serverQuietHours?.endHour ?? 7)}${serverQuietHours?.timezone ? ` (${serverQuietHours.timezone})` : snapshot.serverTimeZone ? ` (${snapshot.serverTimeZone})` : ""}`}
-                </Var>
-              </T>
-            </Text>
-            {canUpdateConfig && !editingQuietHours ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Edit quiet hours`}
-                disabled={savingAttention || config === null}
-                onPress={() => setEditingQuietHours(true)}
-                className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
-              >
-                <SymbolView name="pencil" size={12} tintColorClassName="accent-foreground-muted" />
-                <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-                  <T>Edit</T>
+      {advancedOpen ? (
+        <>
+          <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="flex-row items-center gap-2">
+                <SymbolView name="moon" size={16} tintColorClassName="accent-foreground" />
+                <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                  <T>Politeness & DND</T>
                 </Text>
-              </Pressable>
-            ) : null}
-          </View>
-
-          {editingQuietHours ? (
-            <View className="gap-2.5 pt-1">
-              <View className="flex-row flex-wrap gap-2">
-                <View className="min-w-[120px] flex-1 gap-1">
-                  <Text textRole="caption" className="text-foreground-muted">
-                    <T>Start hour</T>
-                  </Text>
-                  <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Decrease quiet hours start`}
-                      disabled={savingAttention}
-                      onPress={() => setQuietStartDraft((prev) => stepQuietHour(prev, -1))}
-                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-                    >
-                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                        -
-                      </Text>
-                    </Pressable>
-                    <Text textRole="footnote" className="font-t3-medium text-foreground">
-                      {formatQuietHour(quietStartDraft)}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Increase quiet hours start`}
-                      disabled={savingAttention}
-                      onPress={() => setQuietStartDraft((prev) => stepQuietHour(prev, 1))}
-                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-                    >
-                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                        +
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
-
-                <View className="min-w-[120px] flex-1 gap-1">
-                  <Text textRole="caption" className="text-foreground-muted">
-                    <T>End hour</T>
-                  </Text>
-                  <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Decrease quiet hours end`}
-                      disabled={savingAttention}
-                      onPress={() => setQuietEndDraft((prev) => stepQuietHour(prev, -1))}
-                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-                    >
-                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                        -
-                      </Text>
-                    </Pressable>
-                    <Text textRole="footnote" className="font-t3-medium text-foreground">
-                      {formatQuietHour(quietEndDraft)}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Increase quiet hours end`}
-                      disabled={savingAttention}
-                      onPress={() => setQuietEndDraft((prev) => stepQuietHour(prev, 1))}
-                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-                    >
-                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                        +
-                      </Text>
-                    </Pressable>
-                  </View>
-                </View>
               </View>
+              <StatusPill
+                {...(suppressionPill ?? {
+                  label: gt({ context: "alert delivery status" })`Active`,
+                  pillClassName: "bg-adaptive-emerald-500-a12-a16",
+                  textClassName: "text-adaptive-emerald-700-300",
+                })}
+                size="compact"
+              />
+            </View>
 
-              <View className="gap-1">
-                <Text textRole="caption" className="text-foreground-muted">
-                  <T>Timezone (optional)</T>
-                </Text>
-                <AppTextInput
-                  accessibilityLabel={gt`Quiet hours timezone`}
-                  value={quietTimezoneDraft}
-                  onChangeText={setQuietTimezoneDraft}
-                  placeholder={snapshot.serverTimeZone ?? gt`Server local`}
-                  autoCapitalize="none"
-                  autoCorrect={false}
+            <View className="flex-row flex-wrap gap-1.5">
+              {ATTENTION_MODES.map((entry) => (
+                <Chip
+                  key={entry.value}
+                  label={resolveMessage(entry.label)}
+                  size="small"
+                  selected={serverAttention.mode === entry.value}
+                  disabled={!canUpdateConfig || savingAttention || config === null}
+                  onPress={() => void handleAttentionModeChange(entry.value)}
                 />
-              </View>
+              ))}
+            </View>
 
-              {!quietRangeValid ? (
-                <Text textRole="caption" className="text-danger-foreground">
-                  <T>Start and end hours must be different.</T>
-                </Text>
-              ) : null}
-              {!quietTimezoneValid ? (
-                <Text textRole="caption" className="text-danger-foreground">
-                  <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
-                </Text>
-              ) : null}
-
-              <View className="flex-row justify-end gap-2">
-                <Button
-                  label={gt`Cancel`}
-                  tone="secondary"
-                  size="compact"
-                  onPress={() => {
-                    setQuietHoursEnabledDraft(quietHoursBaseline?.enabled ?? false);
-                    setQuietStartDraft(quietHoursBaseline?.startHour ?? 22);
-                    setQuietEndDraft(quietHoursBaseline?.endHour ?? 7);
-                    setQuietTimezoneDraft(quietHoursBaseline?.timezone ?? "");
-                    setEditingQuietHours(false);
-                  }}
-                />
-                <Button
-                  label={savingAttention ? gt`Saving…` : gt`Save`}
-                  tone="primary"
-                  size="compact"
-                  disabled={
-                    savingAttention || !quietHoursDirty || !quietRangeValid || !quietTimezoneValid
+            <View className="flex-row flex-wrap items-center gap-2">
+              <Chip
+                label={suppression.manualDndEnabled ? gt`DND: On` : gt`DND: Off`}
+                icon="moon"
+                size="small"
+                selected={suppression.manualDndEnabled}
+                disabled={!canUpdateConfig || savingAttention || config === null}
+                onPress={() => void handleToggleDnd()}
+              />
+              <Chip
+                label={serverQuietHours?.enabled ? gt`Quiet hours: On` : gt`Quiet hours: Off`}
+                icon="clock"
+                size="small"
+                selected={serverQuietHours?.enabled === true}
+                disabled={!canUpdateConfig || savingAttention || config === null}
+                onPress={() => void handleToggleQuietHours()}
+              />
+              {suppression.paused && canUpdateConfig ? (
+                <Chip
+                  label={
+                    suppression.pausedReason === "quiet_hours"
+                      ? gt`Re-enable Quiet Hours`
+                      : gt`Re-enable DND`
                   }
-                  loading={savingAttention}
-                  onPress={() => void handleSaveQuietHours()}
+                  icon="checkmark.circle"
+                  size="small"
+                  disabled={savingAttention}
+                  onPress={() => void handleResumeSuppression()}
                 />
+              ) : null}
+            </View>
+
+            <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-3">
+              <View className="flex-row items-center justify-between gap-2">
+                <Text textRole="caption" className="flex-1 text-foreground-muted">
+                  <T>
+                    Quiet hours:{" "}
+                    <Var>
+                      {`${formatQuietHour(serverQuietHours?.startHour ?? 22)}–${formatQuietHour(serverQuietHours?.endHour ?? 7)}${serverQuietHours?.timezone ? ` (${serverQuietHours.timezone})` : snapshot.serverTimeZone ? ` (${snapshot.serverTimeZone})` : ""}`}
+                    </Var>
+                  </T>
+                </Text>
+                {canUpdateConfig && !editingQuietHours ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={gt`Edit quiet hours`}
+                    disabled={savingAttention || config === null}
+                    onPress={() => setEditingQuietHours(true)}
+                    className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
+                  >
+                    <SymbolView
+                      name="pencil"
+                      size={12}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                    <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                      <T>Edit</T>
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+
+              {editingQuietHours ? (
+                <View className="gap-2.5 pt-1">
+                  <View className="flex-row flex-wrap gap-2">
+                    <View className="min-w-[120px] flex-1 gap-1">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        <T>Start hour</T>
+                      </Text>
+                      <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Decrease quiet hours start`}
+                          disabled={savingAttention}
+                          onPress={() => setQuietStartDraft((prev) => stepQuietHour(prev, -1))}
+                          className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                        >
+                          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                            -
+                          </Text>
+                        </Pressable>
+                        <Text textRole="footnote" className="font-t3-medium text-foreground">
+                          {formatQuietHour(quietStartDraft)}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Increase quiet hours start`}
+                          disabled={savingAttention}
+                          onPress={() => setQuietStartDraft((prev) => stepQuietHour(prev, 1))}
+                          className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                        >
+                          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                            +
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+
+                    <View className="min-w-[120px] flex-1 gap-1">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        <T>End hour</T>
+                      </Text>
+                      <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Decrease quiet hours end`}
+                          disabled={savingAttention}
+                          onPress={() => setQuietEndDraft((prev) => stepQuietHour(prev, -1))}
+                          className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                        >
+                          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                            -
+                          </Text>
+                        </Pressable>
+                        <Text textRole="footnote" className="font-t3-medium text-foreground">
+                          {formatQuietHour(quietEndDraft)}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Increase quiet hours end`}
+                          disabled={savingAttention}
+                          onPress={() => setQuietEndDraft((prev) => stepQuietHour(prev, 1))}
+                          className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                        >
+                          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                            +
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  </View>
+
+                  <View className="gap-1">
+                    <Text textRole="caption" className="text-foreground-muted">
+                      <T>Timezone (optional)</T>
+                    </Text>
+                    <AppTextInput
+                      accessibilityLabel={gt`Quiet hours timezone`}
+                      value={quietTimezoneDraft}
+                      onChangeText={setQuietTimezoneDraft}
+                      placeholder={snapshot.serverTimeZone ?? gt`Server local`}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                  </View>
+
+                  {!quietRangeValid ? (
+                    <Text textRole="caption" className="text-danger-foreground">
+                      <T>Start and end hours must be different.</T>
+                    </Text>
+                  ) : null}
+                  {!quietTimezoneValid ? (
+                    <Text textRole="caption" className="text-danger-foreground">
+                      <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
+                    </Text>
+                  ) : null}
+
+                  <View className="flex-row justify-end gap-2">
+                    <Button
+                      label={gt`Cancel`}
+                      tone="secondary"
+                      size="compact"
+                      onPress={() => {
+                        setQuietHoursEnabledDraft(quietHoursBaseline?.enabled ?? false);
+                        setQuietStartDraft(quietHoursBaseline?.startHour ?? 22);
+                        setQuietEndDraft(quietHoursBaseline?.endHour ?? 7);
+                        setQuietTimezoneDraft(quietHoursBaseline?.timezone ?? "");
+                        setEditingQuietHours(false);
+                      }}
+                    />
+                    <Button
+                      label={savingAttention ? gt`Saving…` : gt`Save`}
+                      tone="primary"
+                      size="compact"
+                      disabled={
+                        savingAttention ||
+                        !quietHoursDirty ||
+                        !quietRangeValid ||
+                        !quietTimezoneValid
+                      }
+                      loading={savingAttention}
+                      onPress={() => void handleSaveQuietHours()}
+                    />
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          </View>
+
+          <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
+            <View className="flex-row items-center justify-between gap-2">
+              <View className="flex-row items-center gap-2">
+                <SymbolView
+                  name="checkmark.circle"
+                  size={16}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                  <T>Review policy</T>
+                </Text>
+              </View>
+              <View className="rounded-full bg-subtle px-2 py-0.5">
+                <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                  {gt({
+                    context: "review policy max rounds badge",
+                  })`Max ${{ max: serverReviewPolicy.maxRounds }}`}
+                </Text>
               </View>
             </View>
-          ) : null}
-        </View>
-      </View>
 
-      <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
-        <View className="flex-row items-center justify-between gap-2">
-          <View className="flex-row items-center gap-2">
-            <SymbolView
-              name="checkmark.circle"
-              size={16}
-              tintColorClassName="accent-foreground-muted"
-            />
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              <T>Review policy</T>
-            </Text>
-          </View>
-          <View className="rounded-full bg-subtle px-2 py-0.5">
-            <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-              {gt({
-                context: "review policy max rounds badge",
-              })`Max ${{ max: serverReviewPolicy.maxRounds }}`}
-            </Text>
-          </View>
-        </View>
-
-        <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-screen px-3 py-2">
-          <Text textRole="caption" className="font-t3-medium text-foreground">
-            <T>Max review rounds</T>
-          </Text>
-          <View className="flex-row items-center gap-2">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Decrease max review rounds`}
-              disabled={
-                !canUpdateConfig ||
-                savingReviewPolicy ||
-                config === null ||
-                serverReviewPolicy.maxRounds <= 1
-              }
-              onPress={() => void handleStepMaxReviewRounds(-1)}
-              className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-            >
-              <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                -
+            <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-screen px-3 py-2">
+              <Text textRole="caption" className="font-t3-medium text-foreground">
+                <T>Max review rounds</T>
               </Text>
-            </Pressable>
-            <Text
-              textRole="footnote"
-              className="min-w-[24px] text-center font-t3-semibold text-foreground"
-            >
-              {serverReviewPolicy.maxRounds}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Increase max review rounds`}
-              disabled={
-                !canUpdateConfig ||
-                savingReviewPolicy ||
-                config === null ||
-                serverReviewPolicy.maxRounds >= MAX_PROJECT_HUB_REVIEW_ROUNDS
-              }
-              onPress={() => void handleStepMaxReviewRounds(1)}
-              className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-            >
-              <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                +
-              </Text>
-            </Pressable>
-          </View>
-        </View>
+              <View className="flex-row items-center gap-2">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Decrease max review rounds`}
+                  disabled={
+                    !canUpdateConfig ||
+                    savingReviewPolicy ||
+                    config === null ||
+                    serverReviewPolicy.maxRounds <= 1
+                  }
+                  onPress={() => void handleStepMaxReviewRounds(-1)}
+                  className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                >
+                  <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                    -
+                  </Text>
+                </Pressable>
+                <Text
+                  textRole="footnote"
+                  className="min-w-[24px] text-center font-t3-semibold text-foreground"
+                >
+                  {serverReviewPolicy.maxRounds}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Increase max review rounds`}
+                  disabled={
+                    !canUpdateConfig ||
+                    savingReviewPolicy ||
+                    config === null ||
+                    serverReviewPolicy.maxRounds >= MAX_PROJECT_HUB_REVIEW_ROUNDS
+                  }
+                  onPress={() => void handleStepMaxReviewRounds(1)}
+                  className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                >
+                  <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                    +
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
 
-        <View className="flex-row flex-wrap items-center gap-2">
-          <Chip
-            label={
-              serverReviewPolicy.escalateUnresolvedP1
-                ? gt`Escalate unresolved P1: On`
-                : gt`Escalate unresolved P1: Off`
-            }
-            icon="exclamationmark.triangle"
-            size="small"
-            selected={serverReviewPolicy.escalateUnresolvedP1}
-            disabled={!canUpdateConfig || savingReviewPolicy || config === null}
-            onPress={() => void handleToggleEscalateUnresolvedP1()}
-          />
-        </View>
-      </View>
+            <View className="flex-row flex-wrap items-center gap-2">
+              <Chip
+                label={
+                  serverReviewPolicy.escalateUnresolvedP1
+                    ? gt`Escalate unresolved P1: On`
+                    : gt`Escalate unresolved P1: Off`
+                }
+                icon="exclamationmark.triangle"
+                size="small"
+                selected={serverReviewPolicy.escalateUnresolvedP1}
+                disabled={!canUpdateConfig || savingReviewPolicy || config === null}
+                onPress={() => void handleToggleEscalateUnresolvedP1()}
+              />
+            </View>
+          </View>
+        </>
+      ) : null}
 
       <View className="gap-2.5">
         <View className="flex-row items-center justify-between gap-2 px-1">

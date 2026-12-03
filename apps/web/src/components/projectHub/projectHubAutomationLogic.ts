@@ -1,5 +1,4 @@
 import {
-  isValidIanaTimezone,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   type ModelSelection,
@@ -8,8 +7,6 @@ import {
   type ProjectHubCircuitBreakerState,
   type ProjectHubQuietHours,
   type ProjectHubSnapshot,
-  type ProjectHubTimerKind,
-  type ProjectHubTimerSchedule,
   type ProjectInboxStatusCounts,
   type ProjectMemoryRevision,
 } from "@t3tools/contracts";
@@ -27,22 +24,11 @@ export type DreamRevisionDiffResolution =
       readonly reason: "missing_history" | "missing_after" | "missing_before";
     };
 
-export const MAX_TIMER_MINUTES = 525_600;
 const STRICT_POSITIVE_INT_PATTERN = /^\d+$/;
 const FIXED_TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 export const isValidTimeOfDay = (raw: string): boolean =>
   FIXED_TIME_OF_DAY_PATTERN.test(raw.trim());
-
-export type TimerScheduleValidationError =
-  | "invalid_minutes"
-  | "minutes_out_of_range"
-  | "invalid_time_of_day"
-  | "invalid_timezone";
-
-export type TimerScheduleBuildResult =
-  | { readonly ok: true; readonly schedule: ProjectHubTimerSchedule }
-  | { readonly ok: false; readonly error: TimerScheduleValidationError };
 
 const MAX_LCS_CELLS = 160_000;
 
@@ -309,78 +295,6 @@ export function isQuietHoursRangeValid(
 ): boolean {
   if (!enabled) return true;
   return startHour !== endHour;
-}
-
-function parseTimerMinutes(
-  raw: string,
-):
-  | { readonly ok: true; readonly minutes: number }
-  | { readonly ok: false; readonly error: "invalid_minutes" | "minutes_out_of_range" } {
-  const trimmed = raw.trim();
-  if (!STRICT_POSITIVE_INT_PATTERN.test(trimmed)) {
-    return { ok: false, error: "invalid_minutes" };
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_TIMER_MINUTES) {
-    return { ok: false, error: "minutes_out_of_range" };
-  }
-  return { ok: true, minutes: parsed };
-}
-
-export function buildValidatedTimerSchedule(input: {
-  readonly kind: ProjectHubTimerKind;
-  readonly dreamScheduleKind: "interval" | "fixed_time";
-  readonly minutesRaw: string;
-  readonly timeOfDayRaw: string;
-  readonly timezoneRaw?: string;
-  readonly nowMs?: number;
-}): TimerScheduleBuildResult {
-  const usesFixedTime =
-    input.kind === "fixed_time" ||
-    (input.kind === "dream" && input.dreamScheduleKind === "fixed_time");
-  if (usesFixedTime) {
-    const trimmed = input.timeOfDayRaw.trim();
-    if (!FIXED_TIME_OF_DAY_PATTERN.test(trimmed)) {
-      return { ok: false, error: "invalid_time_of_day" };
-    }
-    const timezone = input.timezoneRaw?.trim() ?? "";
-    if (timezone.length > 0 && !isValidIanaTimezone(timezone)) {
-      return { ok: false, error: "invalid_timezone" };
-    }
-    return {
-      ok: true,
-      schedule: {
-        type: "fixed_time",
-        timeOfDay: trimmed,
-        ...(timezone.length > 0 ? { timezone } : {}),
-      },
-    };
-  }
-
-  const minutesResult = parseTimerMinutes(input.minutesRaw);
-  if (!minutesResult.ok) {
-    return minutesResult;
-  }
-
-  const everyMs = minutesResult.minutes * 60_000;
-  if (input.kind === "followup") {
-    const nowMs = input.nowMs ?? Date.now();
-    return {
-      ok: true,
-      schedule: {
-        type: "once",
-        runAt: new Date(nowMs + everyMs).toISOString(),
-      },
-    };
-  }
-
-  return {
-    ok: true,
-    schedule: {
-      type: "interval",
-      everyMs,
-    },
-  };
 }
 
 export function resolveInboxStatusCounts(

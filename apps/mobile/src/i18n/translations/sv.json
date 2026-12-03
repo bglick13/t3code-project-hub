@@ -13489,5 +13489,99 @@
   "060ecb29fd0d4ee3": "Eskalera olösta P1: På",
   "091149341c7235e3": "Eskalera olösta P1: Av",
   "5ad3e35f6dd0d8fd": "Granskningspolicy",
-  "5c77588de3c63b79": "Max antal granskningsrundor"
+  "5c77588de3c63b79": "Max antal granskningsrundor",
+  "b7ea7dfbb8ca647c": "Sö",
+  "eaa3e59bdbab5a0c": "Må",
+  "e18b319fd0e2ab91": "Ti",
+  "83474bc01c31f7d2": "On",
+  "4998003903fcb08c": "To",
+  "a362363cc4ed0814": "Fr",
+  "3f459a0b99bccb51": "Lö",
+  "1bc5212e4df4064f": "Minuter",
+  "78f804c0f3536a32": "Timmar",
+  "7c63639a78d1bc70": "Dagar",
+  "344bb6306c4d7995": "Ange en giltig 24-timmarstid i formatet HH:MM (00:00–23:59).",
+  "3ffc6621ac443972": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
+  "20a99d0f692d28eb": "Ange ett positivt heltal.",
+  "a9f6bb6cfc59b04f": "Ange ett intervall mellan 1 minut och 365 dagar.",
+  "e31347e7e0575fbd": "Välj ett giltigt datum och en giltig tid.",
+  "0c57506e06262de1": ["En gång · ", ["date"], " kl. ", ["time"]],
+  "570d580b8a127160": ["En gång · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje sekund",
+        "other": ["Med ", ["count"], " sekunders intervall"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje dag",
+        "other": ["Med ", ["count"], " dagars intervall"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje timme",
+        "other": ["Med ", ["count"], " timmars intervall"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje minut",
+        "other": ["Med ", ["count"], " minuters intervall"]
+      }
+    ]
+  ],
+  "4e7b49ab6a090d02": ["Dagligen kl. ", ["time"], " (", ["timezone"], ")"],
+  "6b3d4217064fa954": ["Dagligen kl. ", ["time"]],
+  "69843f780a3f1cfd": ["Vardagar kl. ", ["time"], " (", ["timezone"], ")"],
+  "9b383f94f8f2773c": ["Vardagar kl. ", ["time"]],
+  "62723042cb28da6d": [["days"], " kl. ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "nu",
+  "91c0fe1419e4a850": "om mindre än en minut",
+  "7137f6f0bd5b92f5": ["om ", ["minutes"], " min"],
+  "936c65bff36ec794": "Redigera automatisering",
+  "71b21096ae0610c2": "Ny automatisering",
+  "e8ea4f99127da6c0": "Titel",
+  "e64427f3006d2892": "Automatiseringens titel",
+  "925c352ecf4348cf": "t.ex. Daglig PR-triage",
+  "2b980b9b19de9754": "Promptinstruktioner",
+  "0533b2778b3d5f64": "Instruktioner för automatiseringen",
+  "b2f4d8623ca2cf56": "Vad ska koordinatorn kontrollera eller göra när detta körs?",
+  "7cb7a07456c31d26": "Dagar",
+  "7b0060b15834c6aa": "Tidszon",
+  "5042f6bdf471006d": "Kör var",
+  "e64d2e2f117fc86f": "Intervallvärde",
+  "559801dda8aafb58": "Spara automatisering",
+  "23cc7e0ba76b3ae0": "Skapa automatisering",
+  "b2ca78e944d7f42b": "Kunde inte uppdatera automatiseringen",
+  "b2f4df5e799596eb": "Det gick inte att schemalägga automatiseringen",
+  "4d1b35d9d91d0385": "Det gick inte att uppdatera automatiseringen",
+  "b9906b10cd3bc252": "Pausad",
+  "444f3419015e31c6": ["Nästa körning ", ["when"]],
+  "ee29435a561b86a5": "Inte schemalagd",
+  "fd93c79c0cfab684": ["Redigera automatiseringen ", ["title"]],
+  "8c60eabc1cf8a0de": ["Avbryt automatiseringen ", ["title"]],
+  "9eef6c4b1c023fee": ["Aktivera ", ["title"]],
+  "339949d9edb7107b": "Schemalagda automatiseringar",
+  "53725c37920083e5": "Ny",
+  "285e645e9534a304": "Schemalägg återkommande kontroller, dagliga sammanfattningar eller enstaka uppföljningar för det här projektet.",
+  "a0cbcaba91f8f8e6": "Avancerade inställningar",
+  "e4f9da8032780cbe": [["mode"], " · Max ", ["rounds"], " granskningsrundor"],
+  "02dafe1ec9a9f053": "Avancerade inställningar"
 }

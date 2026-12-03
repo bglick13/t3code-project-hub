@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   ProjectId,
   type ProjectHubSnapshot,
+  type ProjectHubTimer,
 } from "@t3tools/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -17,6 +18,17 @@ const markReadSpy = vi.fn();
 const dismissSpy = vi.fn();
 const listOutboxSpy = vi.fn();
 const updateConfigSpy = vi.fn();
+const timerSpies = {
+  createTimer: vi.fn(),
+  updateTimer: vi.fn(),
+  cancelTimer: vi.fn(),
+  resumeTimer: vi.fn(),
+};
+const timerAccess = { allowed: true };
+const alertSpy = vi.fn();
+const pickers: {
+  current: { mode: string; onValueChange: (event: unknown, selected: Date) => void } | null;
+} = { current: null };
 
 vi.mock("react-native", () => {
   const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -71,17 +83,24 @@ vi.mock("../StatusPill", () => ({
 vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  AppTextInput: () => null,
-}));
-vi.mock("../ui/Button", () => ({
-  Button: ({ label, onPress }: { label: string; onPress?: () => void }) => (
-    <button type="button" onClick={onPress}>
-      {label}
-    </button>
+  AppTextInput: ({
+    accessibilityLabel,
+    value,
+    onChangeText,
+  }: {
+    accessibilityLabel?: string;
+    value?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value ?? ""}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
   ),
 }));
-vi.mock("../ui/Chip", () => ({
-  Chip: ({
+vi.mock("../ui/Button", () => ({
+  Button: ({
     label,
     onPress,
     disabled,
@@ -95,7 +114,66 @@ vi.mock("../ui/Chip", () => ({
     </button>
   ),
 }));
-vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("../ui/Chip", () => ({
+  Chip: ({
+    label,
+    onPress,
+    disabled,
+    selected,
+  }: {
+    label: string;
+    onPress?: () => void;
+    disabled?: boolean;
+    selected?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} aria-pressed={selected} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../ui/Dialog", () => ({ alert: (...args: unknown[]) => alertSpy(...args) }));
+vi.mock("../ui/SegmentedControl", () => ({
+  SegmentedControl: ({
+    options,
+    onSelect,
+  }: {
+    options: ReadonlyArray<{ value: string; label: string }>;
+    onSelect: (value: string) => void;
+  }) =>
+    options.map(({ value, label }) => (
+      <button key={value} type="button" onClick={() => onSelect(value)}>
+        {label}
+      </button>
+    )),
+}));
+vi.mock("../ui/ThemedSwitch", () => ({
+  ThemedSwitch: ({
+    value,
+    onValueChange,
+    disabled,
+    accessibilityLabel,
+  }: {
+    value: boolean;
+    onValueChange: (value: boolean) => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={value}
+      aria-label={accessibilityLabel}
+      disabled={disabled}
+      onClick={() => onValueChange(!value)}
+    />
+  ),
+}));
+vi.mock("@expo/ui/community/datetime-picker", () => ({
+  DateTimePicker: (props: NonNullable<typeof pickers.current>) => {
+    pickers.current = props;
+    return <div data-picker={props.mode} />;
+  },
+}));
 vi.mock("../ui/SelectionRow", () => ({ SelectionRow: () => null }));
 vi.mock("../ui/Sheet", () => ({
   Sheet: ({
@@ -136,8 +214,17 @@ vi.mock("../../state/query", () => ({
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   const allow = Atom.make(true);
+  const deny = Atom.make(false);
+  const timerCommand = (kind: string) => ({
+    __mockKind: kind,
+    permissionAtom: () => (timerAccess.allowed ? allow : deny),
+  });
   return {
     serverEnvironment: {
+      projectHubTimerCreate: timerCommand("createTimer"),
+      projectHubTimerUpdate: timerCommand("updateTimer"),
+      projectHubTimerCancel: timerCommand("cancelTimer"),
+      projectHubTimerResume: timerCommand("resumeTimer"),
       projectHubUpdateConfig: {
         __mockKind: "updateConfig",
         permissionAtom: () => allow,
@@ -169,6 +256,9 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?.__mockKind === "markRead") markReadSpy(payload);
     if (cmd?.__mockKind === "dismiss") dismissSpy(payload);
     if (cmd?.__mockKind === "updateConfig") updateConfigSpy(payload);
+    if (cmd?.__mockKind !== undefined && cmd.__mockKind in timerSpies) {
+      return await timerSpies[cmd.__mockKind as keyof typeof timerSpies](payload);
+    }
     return { _tag: "Success" as const, value: {} };
   }) as never,
 }));
@@ -711,6 +801,12 @@ it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overvie
       );
     });
 
+    // Review policy sits behind Advanced settings, which summarize it while collapsed.
+    expect(container.textContent).not.toContain("Review policy");
+    expect(container.textContent).toContain("Balanced · Max 2 review rounds");
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Advanced settings"]')!.click();
+    });
     expect(container.textContent).toContain("Review policy");
     expect(container.textContent).toContain("Max 2");
 
@@ -745,6 +841,350 @@ it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overvie
     });
   } finally {
     act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+function makeTimer(overrides: Partial<ProjectHubTimer>): ProjectHubTimer {
+  const now = "2026-12-01T03:00:00.000Z";
+  return {
+    id: "timer-ci",
+    projectId: PROJECT_ID,
+    kind: "interval",
+    title: "CI Watchdog",
+    promptHint: "Check CI",
+    schedule: { type: "interval", everyMs: 30 * 60_000 },
+    cancelOnEventKey: "ci:green",
+    enabled: true,
+    nextFireAt: "2099-01-01T00:00:00.000Z",
+    lastFiredAt: null,
+    createdByThreadId: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+async function withOverview(
+  snapshot: ProjectHubSnapshot,
+  run: (container: HTMLElement) => Promise<void>,
+) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  updateConfigSpy.mockReset();
+  alertSpy.mockReset();
+  pickers.current = null;
+  timerAccess.allowed = true;
+  for (const spy of Object.values(timerSpies)) {
+    spy.mockReset();
+    spy.mockResolvedValue({ _tag: "Success", value: {} });
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          activeWorkerCount={0}
+          onJumpToCoordinator={() => {}}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    await run(container);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+}
+
+const byLabel = (scope: ParentNode, label: string) =>
+  scope.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const byText = (scope: ParentNode, text: string) =>
+  Array.from(scope.querySelectorAll("button")).find((button) => button.textContent === text);
+const press = async (button: HTMLElement | null | undefined) => {
+  expect(button).toBeTruthy();
+  await act(async () => {
+    button!.click();
+  });
+};
+const typeInto = (scope: ParentNode, label: string, value: string) => {
+  const input = scope.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+
+it("keeps Advanced settings collapsed by default while still showing active suppression", async () => {
+  const base = makeSnapshot("Advanced settings test");
+  await withOverview(
+    {
+      ...base,
+      config: {
+        ...base.config!,
+        attentionPolicy: { ...base.config!.attentionPolicy, dndEnabled: true },
+      },
+    },
+    async (container) => {
+      const toggle = byLabel(container, "Advanced settings")!;
+      expect(container.textContent).not.toContain("Politeness & DND");
+      expect(container.textContent).not.toContain("Review policy");
+      expect(toggle.textContent).toContain(
+        `Balanced · Max ${DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds} review rounds`,
+      );
+      expect(toggle.textContent).toContain("DND active");
+
+      await press(toggle);
+      expect(container.textContent).toContain("Politeness & DND");
+      expect(container.textContent).toContain("Review policy");
+
+      await press(toggle);
+      expect(container.textContent).not.toContain("Politeness & DND");
+    },
+  );
+});
+
+it("lists scheduled automations with pause, resume and cancel controls on Mobile", async () => {
+  const base = makeSnapshot("Automations list test");
+  await withOverview(base, async (container) => {
+    expect(container.textContent).toContain("Scheduled Automations");
+    expect(container.textContent).toContain(
+      "Schedule recurring checks, daily summaries, or one-time follow-ups for this project.",
+    );
+  });
+
+  await withOverview(
+    {
+      ...base,
+      timers: [
+        makeTimer({}),
+        makeTimer({
+          id: "timer-digest",
+          kind: "fixed_time",
+          title: "Daily Digest",
+          schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
+          enabled: false,
+          nextFireAt: null,
+        }),
+        makeTimer({
+          id: "timer-release",
+          kind: "followup",
+          title: "Release Follow-Up",
+          schedule: { type: "once", runAt: "2099-01-01T00:00:00.000Z" },
+        }),
+        makeTimer({
+          id: "timer-fired",
+          kind: "followup",
+          title: "Fired Follow-Up",
+          schedule: { type: "once", runAt: "2026-11-01T00:00:00.000Z" },
+          enabled: false,
+          nextFireAt: null,
+        }),
+        makeTimer({ id: "timer-dream", kind: "dream", title: "Dream Timer Row" }),
+      ],
+    },
+    async (container) => {
+      const text = container.textContent ?? "";
+      expect(text).toContain("Every 30 minutes · Next run in ");
+      expect(text).toMatch(/Daily at .*\(UTC\) · Paused/);
+      // Dreams belong to Dreaming, and a one-time automation that already fired is done.
+      expect(text).not.toContain("Dream Timer Row");
+      expect(text).not.toContain("Fired Follow-Up");
+
+      const ciSwitch = byLabel(container, "Enable CI Watchdog")!;
+      expect(ciSwitch.getAttribute("aria-checked")).toBe("true");
+      await press(ciSwitch);
+      expect(timerSpies.cancelTimer).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, timerId: "timer-ci" },
+      });
+
+      const digestSwitch = byLabel(container, "Enable Daily Digest")!;
+      expect(digestSwitch.getAttribute("aria-checked")).toBe("false");
+      await press(digestSwitch);
+      expect(timerSpies.resumeTimer).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, timerId: "timer-digest" },
+      });
+      // A paused automation is edited after it resumes.
+      expect(byLabel(container, "Edit automation Daily Digest")!.disabled).toBe(true);
+
+      // A canceled one-time automation cannot resume, so it has a cancel button and no switch.
+      expect(byLabel(container, "Enable Release Follow-Up")).toBeNull();
+      await press(byLabel(container, "Cancel automation Release Follow-Up"));
+      expect(timerSpies.cancelTimer).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, timerId: "timer-release" },
+      });
+
+      timerSpies.cancelTimer.mockResolvedValue({ _tag: "Failure", cause: new Error("offline") });
+      await press(ciSwitch);
+      expect(alertSpy).toHaveBeenCalledWith("Could not update automation", "Error");
+    },
+  );
+});
+
+it("creates automations from the Mobile schedule sheet: weekdays at a picked time and an interval in hours", async () => {
+  const base = makeSnapshot("Automation create test");
+  await withOverview({ ...base, serverTimeZone: "America/New_York" }, async (container) => {
+    await press(byLabel(container, "New automation"));
+    const sheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="New automation"]',
+    )!;
+    const create = byText(sheet, "Create automation")!;
+    expect(create.disabled).toBe(true);
+
+    typeInto(sheet, "Automation title", "  Daily PR triage ");
+    typeInto(sheet, "Automation instructions", "Triage open PRs");
+    expect(create.disabled).toBe(false);
+    expect(sheet.querySelector<HTMLInputElement>('input[aria-label="Timezone"]')!.value).toBe(
+      "America/New_York",
+    );
+
+    await press(
+      Array.from(sheet.querySelectorAll("button")).find((button) =>
+        button.getAttribute("aria-label")?.startsWith("Time, "),
+      ),
+    );
+    expect(pickers.current?.mode).toBe("time");
+    act(() => pickers.current!.onValueChange(null, new Date(2000, 0, 1, 14, 45)));
+
+    await press(byText(sheet, "Weekdays"));
+    expect(byText(sheet, "Sat")!.getAttribute("aria-pressed")).toBe("false");
+    await press(byText(sheet, "Fri"));
+    expect(sheet.textContent).toContain("Mon, Tue, Wed, Thu at ");
+
+    await press(create);
+    expect(timerSpies.createTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        kind: "fixed_time",
+        title: "Daily PR triage",
+        promptHint: "Triage open PRs",
+        schedule: {
+          type: "fixed_time",
+          timeOfDay: "14:45",
+          weekdays: [1, 2, 3, 4],
+          timezone: "America/New_York",
+        },
+      },
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    // A failed save keeps the sheet open with what was typed.
+    timerSpies.createTimer.mockResolvedValue({ _tag: "Failure", cause: new Error("offline") });
+    await press(byLabel(container, "New automation"));
+    const intervalSheet = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    typeInto(intervalSheet, "Automation title", "CI sweep");
+    await press(byText(intervalSheet, "Interval"));
+    typeInto(intervalSheet, "Interval count", "0");
+    expect(intervalSheet.textContent).toContain("Enter an interval between 1 minute and 365 days.");
+    expect(byText(intervalSheet, "Create automation")!.disabled).toBe(true);
+    typeInto(intervalSheet, "Interval count", "2");
+    await press(byText(intervalSheet, "Hours"));
+    expect(intervalSheet.textContent).toContain("Every 2 hours");
+    await press(byText(intervalSheet, "Create automation"));
+    expect(timerSpies.createTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        kind: "interval",
+        title: "CI sweep",
+        promptHint: "",
+        schedule: { type: "interval", everyMs: 7_200_000 },
+      },
+    });
+    expect(alertSpy).toHaveBeenCalledWith("Failed to schedule automation", "Error");
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+  });
+});
+
+it("edits an automation in place and schedules a one-time run from the Mobile sheet", async () => {
+  const base = makeSnapshot("Automation edit test");
+  await withOverview({ ...base, timers: [makeTimer({})] }, async (container) => {
+    await press(byLabel(container, "Edit automation CI Watchdog"));
+    const sheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Edit automation"]',
+    )!;
+    expect(
+      sheet.querySelector<HTMLInputElement>('input[aria-label="Automation title"]')!.value,
+    ).toBe("CI Watchdog");
+    expect(sheet.querySelector<HTMLInputElement>('input[aria-label="Interval count"]')!.value).toBe(
+      "30",
+    );
+    typeInto(sheet, "Interval count", "3");
+    await press(byText(sheet, "Days"));
+    await press(byText(sheet, "Save automation"));
+    // The event key is not editable here, so the update leaves it alone.
+    expect(timerSpies.updateTimer).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        timerId: "timer-ci",
+        title: "CI Watchdog",
+        promptHint: "Check CI",
+        schedule: { type: "interval", everyMs: 3 * 86_400_000 },
+      },
+    });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+
+    await press(byLabel(container, "New automation"));
+    const onceSheet = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    typeInto(onceSheet, "Automation title", "Release check");
+    await press(byText(onceSheet, "Once"));
+    await press(
+      Array.from(onceSheet.querySelectorAll("button")).find((button) =>
+        button.getAttribute("aria-label")?.startsWith("Date, "),
+      ),
+    );
+    expect(pickers.current?.mode).toBe("date");
+    const runAt = new Date(2031, 2, 4, 10, 15);
+    act(() => pickers.current!.onValueChange(null, runAt));
+    await press(byText(onceSheet, "Create automation"));
+    expect(timerSpies.createTimer).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        kind: "followup",
+        title: "Release check",
+        promptHint: "",
+        schedule: { type: "once", runAt: runAt.toISOString() },
+      },
+    });
+  });
+});
+
+it("locks Mobile automation controls without timer permission", async () => {
+  const base = makeSnapshot("Automation permission test");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  timerAccess.allowed = false;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={{ ...base, timers: [makeTimer({})] }}
+          activeWorkerCount={0}
+          onJumpToCoordinator={() => {}}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    expect(byLabel(container, "New automation")).toBeNull();
+    expect(byLabel(container, "Enable CI Watchdog")!.disabled).toBe(true);
+    expect(byLabel(container, "Edit automation CI Watchdog")!.disabled).toBe(true);
+  } finally {
+    act(() => root.unmount());
+    timerAccess.allowed = true;
     vi.unstubAllGlobals();
   }
 });

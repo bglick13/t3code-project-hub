@@ -2,7 +2,6 @@ import { ProjectId, ProviderInstanceId, type ProjectInboxEvent } from "@t3tools/
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  buildValidatedTimerSchedule,
   computeMemoryLineDiff,
   findRevisionContent,
   formatCircuitBreakerAutoResumeEta,
@@ -12,7 +11,6 @@ import {
   formatInboxPayloadPreview,
   isCircuitBreakerActivelyTripped,
   isQuietHoursRangeValid,
-  MAX_TIMER_MINUTES,
   parseMaxWakesPerHourDraft,
   resolveDreamRevisionDiff,
   resolveInboxStatusCounts,
@@ -147,151 +145,6 @@ describe("projectHubAutomationLogic", () => {
       status: "unavailable",
       reason: "missing_after",
     });
-  });
-
-  it("strictly validates timer delay/interval minutes and fixed_time schedules", () => {
-    const baseNowMs = Date.parse("2026-11-28T15:00:00.000Z");
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "followup",
-        dreamScheduleKind: "interval",
-        minutesRaw: "",
-        timeOfDayRaw: "09:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "invalid_minutes" });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "interval",
-        dreamScheduleKind: "interval",
-        minutesRaw: "1e2",
-        timeOfDayRaw: "09:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "invalid_minutes" });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "followup",
-        dreamScheduleKind: "interval",
-        minutesRaw: "-5",
-        timeOfDayRaw: "09:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "invalid_minutes" });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "followup",
-        dreamScheduleKind: "interval",
-        minutesRaw: "0",
-        timeOfDayRaw: "09:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "minutes_out_of_range" });
-
-    // Huge delays that could overflow JS Date must fail cleanly rather than throwing RangeError.
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "followup",
-        dreamScheduleKind: "interval",
-        minutesRaw: String(MAX_TIMER_MINUTES + 1),
-        timeOfDayRaw: "09:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "minutes_out_of_range" });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "followup",
-        dreamScheduleKind: "interval",
-        minutesRaw: "999999999999999999999",
-        timeOfDayRaw: "09:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "minutes_out_of_range" });
-
-    // Blank or malformed fixed_time must fail instead of coercing to 09:00.
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "fixed_time",
-        dreamScheduleKind: "fixed_time",
-        minutesRaw: "30",
-        timeOfDayRaw: "",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "invalid_time_of_day" });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "dream",
-        dreamScheduleKind: "fixed_time",
-        minutesRaw: "30",
-        timeOfDayRaw: "   ",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "invalid_time_of_day" });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "fixed_time",
-        dreamScheduleKind: "fixed_time",
-        minutesRaw: "30",
-        timeOfDayRaw: "24:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({ ok: false, error: "invalid_time_of_day" });
-
-    // Valid schedules succeed.
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "followup",
-        dreamScheduleKind: "interval",
-        minutesRaw: "30",
-        timeOfDayRaw: "",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({
-      ok: true,
-      schedule: { type: "once", runAt: "2026-11-28T15:30:00.000Z" },
-    });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "fixed_time",
-        dreamScheduleKind: "fixed_time",
-        minutesRaw: "",
-        timeOfDayRaw: "00:00",
-        nowMs: baseNowMs,
-      }),
-    ).toEqual({
-      ok: true,
-      schedule: { type: "fixed_time", timeOfDay: "00:00" },
-    });
-
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "dream",
-        dreamScheduleKind: "fixed_time",
-        minutesRaw: "",
-        timeOfDayRaw: "03:00",
-        timezoneRaw: " Europe/Berlin ",
-      }),
-    ).toEqual({
-      ok: true,
-      schedule: { type: "fixed_time", timeOfDay: "03:00", timezone: "Europe/Berlin" },
-    });
-    expect(
-      buildValidatedTimerSchedule({
-        kind: "dream",
-        dreamScheduleKind: "fixed_time",
-        minutesRaw: "",
-        timeOfDayRaw: "03:00",
-        timezoneRaw: "Mars/Olympus",
-      }),
-    ).toEqual({ ok: false, error: "invalid_timezone" });
   });
 
   it("rejects enabled quiet hours when startHour === endHour and allows valid ranges", () => {

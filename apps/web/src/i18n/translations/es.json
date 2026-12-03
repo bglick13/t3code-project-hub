@@ -13416,9 +13416,6 @@
   "14c2d945a0e982fa": "Agrupar resúmenes según horario y mostrar alertas de atención al instante.",
   "652d47018014fd73": "Activos",
   "450526496bb89856": "Actualizaciones proactivas con resúmenes y notificaciones de atención completas.",
-  "62d664a0868844b6": "Introduce un número entero positivo de minutos",
-  "2dda785721bad650": ["Introduce un valor entre 1 y ", ["max"], " minutos"],
-  "11cf24c731e0fb83": "Introduce una hora válida en formato de 24 horas HH:MM (00:00-23:59)",
   "3ffc6621ac443972": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
   "db1ce23d34a34c76": "Disyuntor restablecido y drenaje de bandeja reanudado",
   "a8b4e5dc27eda700": "Contadores del disyuntor restablecidos",
@@ -13430,7 +13427,6 @@
   "38ad0abf7ecb0b77": "No se pudo reactivar la supresión",
   "b04dd85f5de3a61b": "Política de atención guardada",
   "9c773eb42ae1fd5b": "No se pudo guardar la política de atención",
-  "1286bfe76a913713": "Configuración de Dreaming guardada",
   "97010d239d3faf07": "No se pudo guardar la configuración de Dreaming",
   "6b55a04ace56ff83": "Dream iniciado",
   "6a1e79e5eef395d2": "Consolidación Dream completada",
@@ -13439,12 +13435,9 @@
   "865bec3b2ce7ac23": "Ejecución Dream revertida",
   "a504c425f8efccb2": "No se pudo revertir la ejecución Dream",
   "b6bd6c6a8af0f95e": "Enter a timer title",
-  "44f412e7fc235f4b": "Temporizador actualizado",
   "0072b743aee7b111": "Timer scheduled",
-  "a733a9eedb577286": "No se pudo actualizar el temporizador",
   "9dc58478b2379d89": "Failed to schedule timer",
   "b456c25d6eed0282": "Timer canceled",
-  "8112e105eb48493a": "No se pudo cancelar el temporizador",
   "cc47fa9d599cddfe": "Temporizador reanudado",
   "124c838b8b9dda47": "No se pudo reanudar el temporizador",
   "dc43882444a31f59": "Disyuntor del Coordinador",
@@ -13460,9 +13453,7 @@
   "99474203555c6a24": "Fin de horas silenciosas",
   "ad8313efc30d50cb": "Local del servidor",
   "8ecb08b54b32a97e": "Zona horaria de horas silenciosas",
-  "737e6ba5fccf2c34": "Consolidación Dreaming",
   "9449d6bea43435c1": "Activar Dreaming automático",
-  "ee8ba6da3ce185cc": "HH:MM",
   "4c6ddbacbe90678e": "Hora del Dreaming nocturno",
   "d23d8eb0c2e77d0b": "Modelo de consolidación Dream",
   "a2b56880e2672be8": ["Heredar modelo del Coordinator (", ["model"], ")"],
@@ -13512,22 +13503,11 @@
       }
     ]
   ],
-  "bdad817db710aff2": "Temporizadores y seguimientos",
-  "a9ef36152081ef44": "Tipo de temporizador",
-  "31d3add6f384ad78": "Tipo de programación Dream",
   "eec4ea934cd52a1a": "HH:MM (p. ej., 09:00)",
-  "09b66064db41d174": "Hora del temporizador",
-  "5ee4f8079b3d0000": "Zona horaria del temporizador",
   "27bd0ec116f2a4d9": "Delay (minutes)",
   "4a2af93c64861169": "Every (minutes)",
-  "fb4494dc6b30536d": "Minutos del temporizador",
   "08f78663b471fdb0": "Timer title (e.g. Check CI status)",
-  "54eedf2b99b061ea": "Título del temporizador",
-  "3e1556ccb0170240": "Indicación para el coordinador cuando se dispare este temporizador...",
-  "d3f34f5586ff7a94": "Indicación del temporizador",
   "a205dd5538d9ede1": "Optional cancel-on-event key",
-  "a4b82a801a10e317": "Clave de cancelación del temporizador",
-  "4c6cac9e40b64cd5": ["Editar temporizador ", ["title"]],
   "8868307d661e9e41": ["Cancel timer ", ["title"]],
   "c521c306cdcb57ca": ["Reanudar temporizador ", ["title"]],
   "1cac1faef54406b3": "Inspector de bandeja de eventos",
@@ -13619,20 +13599,6 @@
   "9c515a6bc4a70118": "Máx. activaciones por hora",
   "ece5e10bd5b5769d": "Saving...",
   "25fef3f6a083f905": "Guardar límite",
-  "c724f31a7726caf4": [
-    "Enter a whole number between ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "and ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "dbb4ff03c1d122cd": "Restablecer borra el contador de la ventana y procesa los eventos pendientes.",
   "678918d30b5f4f5f": "Restablecer borra inmediatamente el contador móvil de activaciones.",
   "ea94ae41527b3c14": "Restableciendo...",
@@ -13665,15 +13631,11 @@
   "744896cd5eef85b6": "Las horas de inicio y fin deben ser distintas cuando las horas de silencio están activadas.",
   "5790f6be26474bf2": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
   "ad10648d3923e8c1": "Guardar política de atención",
-  "1f87feb7965deb92": "Consolidación Dreaming",
   "a64cd4ce499fb678": "Activado",
   "76d7b2b49a31ef72": "Solo manual",
-  "8e3c93527e6c15a0": "Destila notas episódicas, tareas completadas y artefactos recientes en memoria compacta durante periodos inactivos.",
   "25b4cbe3dded2340": "Consolidando...",
   "13341d6210633dfb": "Consolidar ahora",
   "79e456aa8f756eb4": "Dreaming automático",
-  "f8c41e391f5b9abd": "Ejecutar la consolidación cuando el proyecto esté inactivo y se hayan acumulado suficientes eventos, y una vez cada noche a la hora indicada abajo.",
-  "06bcb54b3e79a75a": "Dreaming nocturno",
   "aac27d2c442111c5": [
     "Consolidates once a day. Next:",
     " ",
@@ -13705,7 +13667,6 @@
     }
   ],
   "81f1bf8f79eb661e": "Aún no se registraron ejecuciones Dream.",
-  "a2e459dd3a830301": "Guardar configuración Dream",
   "29a9d15b623f5703": "Ejecuciones Dream recientes",
   "f60261c5756afafd": "Aún no hay ejecuciones Dream. Haz clic en Consolidar ahora para destilar la memoria del proyecto.",
   "6f936f363b5bc5f6": [
@@ -13725,7 +13686,6 @@
   "6184b95b13171ea1": "Diff no disponible (la revisión histórica está fuera de la ventana obtenida).",
   "2f8838b84b125ae6": "Instantánea de revisión no disponible para vista previa.",
   "53b3e17094324bdc": "Sin cambios de texto.",
-  "1c585caf1e525169": "Temporizadores y seguimientos",
   "0d7c368663b8725b": [
     {
       "i": 1,
@@ -13740,31 +13700,16 @@
     },
     " paused"
   ],
-  "0c281775b6057b14": "Nuevo temporizador",
   "147625522dd82266": "One-shot Follow-up",
   "b414bfb5ac3b8bf3": "Interval Timer",
   "98fd8afa6a35c4f2": "Daily Fixed Time",
-  "bbf07cdc23e5cee3": "Dream programado",
-  "a8c29b7d1c4f42b3": "Intervalo repetitivo",
   "87eb6a8014aada39": "Scheduling...",
-  "3d837b5cd2d329ba": "Guardar temporizador",
   "3ca7107e3cc64515": "Schedule Timer",
-  "3ef1c5a9359f6303": "No hay temporizadores configurados. Programa un seguimiento, intervalo o ejecución Dream.",
-  "afdc3e82bb3e1de8": "Ningún temporizador coincide con este filtro.",
-  "2543655df54b5176": "Activo",
   "6e1cf7870eb5af9c": "Pausado",
   "6b3da3099e86889f": "Ejecutado",
   "671ef13d4a629883": "Cancelado",
   "3aec0ccdb11adc2c": [
     "Next:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "3ed92a602cfbf70e": [
-    "Last fired:",
     " ",
     {
       "i": 1,
@@ -23796,18 +23741,175 @@
   "4a2fe3d4d83d8831": "Política de revisión",
   "b15d3069c1bac988": "Limita las rondas de revisión automatizadas por tarea o PR y marca la ronda final solo para verificación de bloqueadores.",
   "5c77588de3c63b79": "Máximo de rondas de revisión",
-  "3dfe7a8d410047cc": [
-    "Introduce un número entero entre 1 y ",
+  "076bce29e8ebd535": "Escalar P1 sin resolver",
+  "9a819e2983e52bc4": "Envía una alerta de atención en la bandeja de salida si quedan bloqueadores P0/P1 al alcanzar el límite.",
+  "7b1dbc8703f3af45": "Guardar política de revisión",
+  "e2310ae53851727a": "Se concedió +1 ronda de revisión",
+  "7614b8609aeeaf4c": ["Ronda ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 ronda",
+  "1bc5212e4df4064f": "Minutos",
+  "78f804c0f3536a32": "Horas",
+  "7c63639a78d1bc70": "Días",
+  "344bb6306c4d7995": "Introduce una hora válida en formato de 24 horas HH:MM (00:00-23:59).",
+  "20a99d0f692d28eb": "Introduce un número entero positivo.",
+  "a9f6bb6cfc59b04f": "Introduce un intervalo entre 1 minuto y 365 días.",
+  "e31347e7e0575fbd": "Elige una fecha y hora válidas.",
+  "0c57506e06262de1": ["Una vez · ", ["date"], ", ", ["time"]],
+  "570d580b8a127160": ["Una vez · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada segundo",
+        "other": ["Cada ", ["count"], " segundos"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada día",
+        "other": ["Cada ", ["count"], " días"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada hora",
+        "other": ["Cada ", ["count"], " horas"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada minuto",
+        "other": ["Cada ", ["count"], " minutos"]
+      }
+    ]
+  ],
+  "69843f780a3f1cfd": ["Entre semana a las ", ["time"], " (", ["timezone"], ")"],
+  "62723042cb28da6d": [["days"], " a las ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "ahora",
+  "936c65bff36ec794": "Editar automatización",
+  "71b21096ae0610c2": "Nueva automatización",
+  "925c352ecf4348cf": "p. ej., Triaje diario de PR",
+  "e64427f3006d2892": "Título de la automatización",
+  "b2f4d8623ca2cf56": "¿Qué debe comprobar o hacer el coordinador cuando se ejecute?",
+  "0533b2778b3d5f64": "Instrucciones de la automatización",
+  "899d31d864e8a9d3": "Hora de ejecución",
+  "7b0060b15834c6aa": "Zona horaria",
+  "e64d2e2f117fc86f": "Cantidad del intervalo",
+  "79c9709e46a90a89": "Unidad del intervalo",
+  "2686ef28bcdf0d60": "Fecha y hora de ejecución",
+  "92c5aa2a715f6286": "Clave de evento opcional (p. ej., ci:green)",
+  "5527e23f7ac3ac26": "Cancelar con clave de evento",
+  "31ab636a5eb437ef": [
+    ["mode"],
+    " · ",
+    ["wakes"],
+    " activaciones/h · Máx. ",
+    ["rounds"],
+    " rondas de revisión"
+  ],
+  "7d92208385ad5c7d": "No molestar desactivado",
+  "4b765859d1a5b8e0": "Ajustes de Dreaming guardados",
+  "7103eb8f10e084a0": "No se pudieron guardar los ajustes de Dreaming",
+  "d869f24c860d7def": "Automatización actualizada",
+  "1051919d4a54046f": "Automatización programada",
+  "4d1b35d9d91d0385": "No se pudo actualizar la automatización",
+  "b2f4df5e799596eb": "No se pudo programar la automatización",
+  "0e9d4d10715df80a": "Automatizaciones programadas",
+  "fd93c79c0cfab684": ["Editar automatización ", ["title"]],
+  "8c60eabc1cf8a0de": ["Cancelar automatización ", ["title"]],
+  "9ecf0da5320f5019": "Dreaming",
+  "a0cbcaba91f8f8e6": "Configuración avanzada",
+  "3b5b5ab8e6048ca7": "Ajustes de Dreaming",
+  "a3a723281a00ebf9": "Programa el coordinador para que se ejecute automáticamente a una hora fija, en un intervalo repetido o una vez en la fecha elegida.",
+  "3ac8ed47fe50bd34": "Título",
+  "9b6fd602a9cf6395": "Instrucciones del prompt",
+  "f152b5cb1155577c": "Zona horaria",
+  "d46a5c1810ce27f2": "Todos los días",
+  "be9b5a886465ea6f": "Entre semana",
+  "77b6d56f08971f6e": [
+    "Vista previa de la programación:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "0a131fb19dc5a7e5": "Cancelar con clave de evento (opcional)",
+  "ac25d21a9043084d": "Guardar automatización",
+  "d1141fb888d0b4c6": "Crear automatización",
+  "c86cbdf8889a91b9": "Configurar",
+  "d98da5abc327815b": [
+    "La supresión de alertas está en pausa hasta",
+    " ",
     {
       "i": 1,
       "v": "v"
     },
     "."
   ],
-  "076bce29e8ebd535": "Escalar P1 sin resolver",
-  "9a819e2983e52bc4": "Envía una alerta de atención en la bandeja de salida si quedan bloqueadores P0/P1 al alcanzar el límite.",
-  "7b1dbc8703f3af45": "Guardar política de revisión",
-  "e2310ae53851727a": "Se concedió +1 ronda de revisión",
-  "7614b8609aeeaf4c": ["Ronda ", ["round"], "/", ["max"]],
-  "84e609914dce649f": "+1 ronda"
+  "61c1b30f3e6ce810": "La supresión de alertas está en pausa temporalmente para esta sesión.",
+  "e5d99ab0223b271a": "Las alertas no urgentes del coordinador están suprimidas actualmente.",
+  "87d569da3fb75af0": "Desactivar No molestar",
+  "339949d9edb7107b": "Automatizaciones programadas",
+  "43555442634d50a3": "Nueva automatización",
+  "5aaacdf7f890a834": "No hay automatizaciones programadas",
+  "285e645e9534a304": "Programa comprobaciones periódicas, resúmenes diarios o seguimientos puntuales para este proyecto.",
+  "56d7732f87112619": "Ninguna automatización coincide con este filtro.",
+  "29b1a9d73ed46bfa": "Dream",
+  "8fcb938fd26de17f": "No programada",
+  "64f9a50a4862294d": "Dreaming",
+  "2e33f87cbe0cbd0b": "Destila notas episódicas, tareas completadas y artefactos recientes en memoria compacta del proyecto.",
+  "1784d33616dff098": "Programación nocturna",
+  "61c42a668c107159": "Guardar hora",
+  "02dafe1ec9a9f053": "Configuración avanzada",
+  "d95c0ec500affcbd": "Ocultar",
+  "85dce58cc95211df": "Mostrar",
+  "85c9e4c96020167a": [
+    "Introduce un número entero entre",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " y",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5e24141c2ddf6a3a": [
+    "Introduce un número entero entre 1 y",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "ae4777ed8ab95bfc": "Ajustes de Dreaming",
+  "d3b539c83855e943": "Configura los umbrales de inactividad, los mínimos de eventos y la anulación opcional del modelo para la consolidación de memoria.",
+  "3a30363409dcc839": "Guardar ajustes de Dream",
+  "9165f76829cf41be": [
+    "Próxima ejecución",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ]
 }

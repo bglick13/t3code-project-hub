@@ -287,86 +287,124 @@ function makeSnapshot(): ProjectHubSnapshot {
   };
 }
 
-it("parses automation tab search param for deep linking", () => {
-  expect(parseProjectHubTab("automation")).toBe("automation");
-});
-
-it("manages circuit breaker reset, attention policy, dreaming config/trigger/diff/revert, timers, and inbox filtering", async () => {
-  resetMocks();
-  await page.viewport(1280, 900);
-  const container = document.createElement("div");
-  container.className = "flex h-[840px] w-[1120px] flex-col";
-
-  await using screen = await render(
+function renderTab(snapshot: ProjectHubSnapshot) {
+  return render(
     <ProjectHubAutomationTab
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
       workspaceRoot="/tmp/project"
-      snapshot={makeSnapshot()}
+      snapshot={snapshot}
     />,
-    { container },
   );
+}
 
-  // 1. Circuit breaker card displays tripped state and resets on click.
-  const breakerSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="circuit-breaker"]',
-  )!;
-  expect(breakerSection.textContent).toContain("Tripped (Paused)");
-  expect(breakerSection.textContent).toContain("20 / 20");
+async function openAdvancedSettings(screen: { readonly container: HTMLElement }) {
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>("[data-automation-advanced-toggle]")!,
+  );
+}
+
+const section = (screen: { readonly container: HTMLElement }, name: string) =>
+  screen.container.querySelector<HTMLElement>(`[data-automation-section="${name}"]`);
+
+const banner = (screen: { readonly container: HTMLElement }, name: string) =>
+  screen.container.querySelector<HTMLElement>(`[data-automation-banner="${name}"]`);
+
+function makeTimer(
+  overrides: Partial<ProjectHubSnapshot["timers"][number]>,
+): ProjectHubSnapshot["timers"][number] {
+  return { ...makeSnapshot().timers[0]!, cancelOnEventKey: null, ...overrides };
+}
+
+it("parses automation tab search param for deep linking", () => {
+  expect(parseProjectHubTab("automation")).toBe("automation");
+});
+
+it("shows automations and Dreaming first, with advanced settings collapsed behind a summary", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await renderTab({
+    ...base,
+    circuitBreaker: { wakesInWindow: 3, maxWakesPerHour: 50, tripped: false, cooldownUntil: null },
+  });
+
+  expect(section(screen, "timers")!.textContent).toContain("Scheduled Automations");
+  expect(section(screen, "dreaming")).not.toBeNull();
+  expect(banner(screen, "circuit-breaker")).toBeNull();
+  expect(banner(screen, "attention-suppression")).toBeNull();
+
+  const advanced = section(screen, "advanced-settings")!;
+  expect(advanced.textContent).toContain("Balanced · 50 wakes/hr · Max 4 review rounds");
+  for (const name of ["circuit-breaker", "attention-policy", "review-policy", "dreaming-tuning"]) {
+    expect(section(screen, name)).toBeNull();
+  }
+
+  await openAdvancedSettings(screen);
+  for (const name of [
+    "circuit-breaker",
+    "attention-policy",
+    "review-policy",
+    "dreaming-tuning",
+    "inbox",
+  ]) {
+    expect(section(screen, name)).not.toBeNull();
+  }
+
+  await openAdvancedSettings(screen);
+  expect(section(screen, "attention-policy")).toBeNull();
+});
+
+it("resets a tripped circuit breaker from the banner while advanced settings stay collapsed", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  await using screen = await renderTab(makeSnapshot());
+
+  const breakerBanner = banner(screen, "circuit-breaker")!;
+  expect(breakerBanner.textContent).toContain("Tripped (Paused)");
+  expect(breakerBanner.textContent).toContain("20 / 20");
+  expect(section(screen, "circuit-breaker")).toBeNull();
+
   await userEvent.click(screen.getByRole("button", { name: "Reset & Resume Now" }));
   expect(mockState.resetCircuitBreaker).toHaveBeenCalledWith({
     environmentId: ENV_ID,
     input: { projectId: PROJECT_ID },
   });
 
-  // 2. Attention policy editor updates digest interval, dedupe window, and quiet hours.
-  const digestInput = screen.getByLabelText("Digest interval minutes");
-  await userEvent.clear(digestInput);
-  await userEvent.type(digestInput, "90");
+  await userEvent.click(screen.getByRole("button", { name: "Configure" }));
+  expect(section(screen, "circuit-breaker")!.textContent).toContain("Tripped (Paused)");
+});
 
-  const dedupeInput = screen.getByLabelText("Dedupe window minutes");
-  await userEvent.clear(dedupeInput);
-  await userEvent.type(dedupeInput, "30");
-
-  await userEvent.click(screen.getByRole("switch", { name: "Enable quiet hours" }));
-  await userEvent.click(screen.getByRole("button", { name: "Save Attention Policy" }));
-
-  expect(mockState.updateConfig).toHaveBeenCalledWith({
-    environmentId: ENV_ID,
-    input: {
-      projectId: PROJECT_ID,
-      attentionPolicy: {
-        digestIntervalMinutes: 90,
-        dedupeWindowMinutes: 30,
-        quietHours: {
-          enabled: true,
-        },
-      },
-    },
+it("saves attention policy, dreaming, dream diff and revert, and filters the inbox", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await renderTab({
+    ...base,
+    circuitBreaker: { wakesInWindow: 3, maxWakesPerHour: 50, tripped: false, cooldownUntil: null },
   });
 
-  // 3. Dreaming config edit, manual trigger, revision diff inspection, and confirmed revert.
+  // Dreaming applies its switch at once and saves the nightly time on its own.
   await expect
     .element(
       screen.getByText("Off. Turn on automatic dreaming to consolidate once a day at this time."),
     )
     .toBeVisible();
   await userEvent.click(screen.getByRole("switch", { name: "Enable automatic dreaming" }));
-  const idleInput = screen.getByLabelText("Dream idle minutes");
-  await userEvent.clear(idleInput);
-  await userEvent.type(idleInput, "45");
-  await userEvent.click(screen.getByRole("button", { name: "Save Dream Config" }));
   expect(mockState.updateConfig).toHaveBeenLastCalledWith({
     environmentId: ENV_ID,
     input: {
       projectId: PROJECT_ID,
-      dreamConfig: {
-        enabled: true,
-        modelSelection: null,
-        idleMinutes: 45,
-        minEvents: 5,
-      },
+      dreamConfig: { enabled: true, modelSelection: null, idleMinutes: 30, minEvents: 5 },
     },
+  });
+
+  expect(screen.getByRole("button", { name: "Save time" }).elements()).toHaveLength(0);
+  await userEvent.fill(screen.getByLabelText("Nightly dream time of day"), "04:15");
+  await userEvent.click(screen.getByRole("button", { name: "Save time" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, nightlyDreamTime: "04:15" },
   });
 
   await userEvent.click(screen.getByRole("button", { name: "Dream Now" }));
@@ -395,7 +433,7 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain("Revert Dream Run?");
   });
-  await userEvent.click(screen.getByRole("button", { name: "Revert Dream Run" }));
+  await userEvent.click(page.getByRole("button", { name: "Revert Dream Run" }));
   expect(mockState.revertDreamRun).toHaveBeenCalledWith({
     environmentId: ENV_ID,
     input: {
@@ -405,39 +443,44 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
     },
   });
 
-  // 4. Timers & Follow-Ups: filter, cancel active timer, and schedule a new timer.
-  const timersSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="timers"]',
-  )!;
-  expect(timersSection.querySelector('[data-timer-id="timer-active-1"]')).not.toBeNull();
-  expect(timersSection.querySelector('[data-timer-id="timer-paused-2"]')).not.toBeNull();
+  await openAdvancedSettings(screen);
 
-  await userEvent.click(screen.getByRole("button", { name: "Cancel timer CI Watchdog" }));
-  expect(mockState.cancelTimer).toHaveBeenCalledWith({
+  // Attention policy editor updates digest interval, dedupe window, and quiet hours.
+  const digestInput = screen.getByLabelText("Digest interval minutes");
+  await userEvent.clear(digestInput);
+  await userEvent.type(digestInput, "90");
+  const dedupeInput = screen.getByLabelText("Dedupe window minutes");
+  await userEvent.clear(dedupeInput);
+  await userEvent.type(dedupeInput, "30");
+  await userEvent.click(screen.getByRole("switch", { name: "Enable quiet hours" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save Attention Policy" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
     environmentId: ENV_ID,
-    input: { projectId: PROJECT_ID, timerId: "timer-active-1" },
+    input: {
+      projectId: PROJECT_ID,
+      attentionPolicy: {
+        digestIntervalMinutes: 90,
+        dedupeWindowMinutes: 30,
+        quietHours: { enabled: true },
+      },
+    },
   });
 
-  await userEvent.click(screen.getByRole("button", { name: "New Timer" }));
-  await userEvent.type(screen.getByLabelText("Timer title"), "Check deployment");
-  await userEvent.type(screen.getByLabelText("Timer prompt hint"), "Verify smoke tests pass");
-  await userEvent.click(screen.getByRole("button", { name: "Schedule Timer" }));
-  expect(mockState.createTimer).toHaveBeenCalledWith(
-    expect.objectContaining({
-      environmentId: ENV_ID,
-      input: expect.objectContaining({
-        projectId: PROJECT_ID,
-        kind: "followup",
-        title: "Check deployment",
-        promptHint: "Verify smoke tests pass",
-      }),
-    }),
-  );
+  // Dream tuning keeps the server's enabled flag and saves only the thresholds.
+  const idleInput = screen.getByLabelText("Dream idle minutes");
+  await userEvent.clear(idleInput);
+  await userEvent.type(idleInput, "45");
+  await userEvent.click(screen.getByRole("button", { name: "Save Dream Tuning" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      dreamConfig: { enabled: false, modelSelection: null, idleMinutes: 45, minEvents: 5 },
+    },
+  });
 
-  // 5. Event Inbox Inspector: status filter pills, coalescing batch badge, and expandable payload details.
-  const inboxSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="inbox"]',
-  )!;
+  // Event Inbox Inspector: status filter pills, coalescing batch badge, and expandable payload details.
+  const inboxSection = section(screen, "inbox")!;
   expect(inboxSection.textContent).toContain("batch:batch-ab");
   expect(inboxSection.querySelectorAll("[data-inbox-event-id]").length).toBe(3);
 
@@ -450,11 +493,337 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
   expect(inboxSection.textContent).toContain('"timeout"');
 });
 
-it("handles inherited dream model labels, expired breaker cooldowns, missing beforeRevision diffs, invalid timers, equal quiet hours, and server inboxCounts", async () => {
+it("creates automations with the schedule builder: weekdays at a time, an interval in hours, and once", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await renderTab({ ...base, serverTimeZone: "America/New_York" });
+
+  // Daily at a time, narrowed to weekdays, in the Hub's zone.
+  await userEvent.click(screen.getByRole("button", { name: "New automation" }));
+  const dialog = page.getByRole("dialog");
+  const create = dialog.getByRole("button", { name: "Create automation" });
+  await expect.element(create).toBeDisabled();
+  await userEvent.type(dialog.getByLabelText("Automation title"), "Daily PR triage");
+  await userEvent.type(dialog.getByLabelText("Automation instructions"), "Triage open PRs");
+  await userEvent.fill(dialog.getByLabelText("Run time"), "08:30");
+  await expect.element(dialog.getByText("Daily at 8:30 AM (America/New_York)")).toBeInTheDocument();
+  await userEvent.click(dialog.getByRole("button", { name: "Weekdays", exact: true }));
+  await expect
+    .element(dialog.getByText("Weekdays at 8:30 AM (America/New_York)"))
+    .toBeInTheDocument();
+  // Friday off leaves a custom set of days.
+  await userEvent.click(dialog.getByRole("button", { name: "Fri", exact: true }));
+  await expect
+    .element(dialog.getByText("Mon, Tue, Wed, Thu at 8:30 AM (America/New_York)"))
+    .toBeInTheDocument();
+  await userEvent.click(create);
+  await vi.waitFor(() => {
+    expect(mockState.createTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        kind: "fixed_time",
+        title: "Daily PR triage",
+        promptHint: "Triage open PRs",
+        schedule: {
+          type: "fixed_time",
+          timeOfDay: "08:30",
+          weekdays: [1, 2, 3, 4],
+          timezone: "America/New_York",
+        },
+      },
+    });
+  });
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  // An interval counts in minutes, hours or days, and rejects a count out of range.
+  await userEvent.click(screen.getByRole("button", { name: "New automation" }));
+  await userEvent.type(dialog.getByLabelText("Automation title"), "CI sweep");
+  await userEvent.click(dialog.getByRole("button", { name: "Every interval" }));
+  const count = dialog.getByLabelText("Interval count");
+  await userEvent.clear(count);
+  await expect.element(dialog.getByText("Enter a positive whole number.")).toBeInTheDocument();
+  await expect.element(dialog.getByRole("button", { name: "Create automation" })).toBeDisabled();
+  await userEvent.fill(count, "99999999999");
+  await expect
+    .element(dialog.getByText("Enter an interval between 1 minute and 365 days."))
+    .toBeInTheDocument();
+  await userEvent.fill(count, "2");
+  await userEvent.click(dialog.getByRole("combobox", { name: "Interval unit" }));
+  await userEvent.click(page.getByRole("option", { name: "Hours" }));
+  await expect.element(dialog.getByText("Every 2 hours")).toBeInTheDocument();
+  await userEvent.click(dialog.getByRole("button", { name: "Create automation" }));
+  await vi.waitFor(() => {
+    expect(mockState.createTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        kind: "interval",
+        title: "CI sweep",
+        promptHint: "",
+        schedule: { type: "interval", everyMs: 7_200_000 },
+      },
+    });
+  });
+
+  // Once runs at a picked local date and time, as a follow-up.
+  await userEvent.click(screen.getByRole("button", { name: "New automation" }));
+  await userEvent.type(dialog.getByLabelText("Automation title"), "Release check");
+  await userEvent.click(dialog.getByRole("button", { name: "Once", exact: true }));
+  await userEvent.fill(dialog.getByLabelText("Run date and time"), "2031-03-04T10:15");
+  await userEvent.type(dialog.getByLabelText("Cancel on event key"), "release:done");
+  await userEvent.click(dialog.getByRole("button", { name: "Create automation" }));
+  await vi.waitFor(() => {
+    expect(mockState.createTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        kind: "followup",
+        title: "Release check",
+        promptHint: "",
+        schedule: { type: "once", runAt: new Date(2031, 2, 4, 10, 15).toISOString() },
+        cancelOnEventKey: "release:done",
+      },
+    });
+  });
+  expect(mockState.createTimer).toHaveBeenCalledTimes(3);
+});
+
+it("edits an automation in place, keeping an inherited zone, its weekdays and an interval the form cannot show", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await renderTab({
+    ...base,
+    serverTimeZone: "America/New_York",
+    timers: [
+      makeTimer({
+        id: "weekly",
+        kind: "fixed_time",
+        title: "Weekly digest",
+        promptHint: "Summarize the week",
+        schedule: { type: "fixed_time", timeOfDay: "03:00", weekdays: [1, 3] },
+      }),
+      makeTimer({
+        id: "dream-interval",
+        kind: "dream",
+        title: "Agent dream",
+        promptHint: "",
+        schedule: { type: "interval", everyMs: 90_000 },
+      }),
+    ],
+  });
+  const dialog = page.getByRole("dialog");
+
+  // Saving untouched keeps 90 seconds, which the minutes field rounds to 2.
+  await userEvent.click(screen.getByRole("button", { name: "Edit automation Agent dream" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Save automation" }));
+  await vi.waitFor(() => {
+    expect(mockState.updateTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        timerId: "dream-interval",
+        title: "Agent dream",
+        promptHint: "",
+        schedule: { type: "interval", everyMs: 90_000 },
+        cancelOnEventKey: null,
+      },
+    });
+  });
+  await expect.element(dialog).not.toBeInTheDocument();
+
+  // A timer that inherits the Hub's zone keeps inheriting it; only the edited fields change.
+  await userEvent.click(screen.getByRole("button", { name: "Edit automation Weekly digest" }));
+  await expect.element(dialog.getByLabelText("Timezone")).toHaveValue("");
+  await expect.element(dialog.getByText("Mon, Wed at 3:00 AM")).toBeInTheDocument();
+  await userEvent.fill(dialog.getByLabelText("Run time"), "04:30");
+  await userEvent.click(dialog.getByRole("button", { name: "Fri", exact: true }));
+  await userEvent.fill(dialog.getByLabelText("Automation title"), "Weekly digest v2");
+  await userEvent.click(dialog.getByRole("button", { name: "Save automation" }));
+  await vi.waitFor(() => {
+    expect(mockState.updateTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        timerId: "weekly",
+        title: "Weekly digest v2",
+        promptHint: "Summarize the week",
+        schedule: { type: "fixed_time", timeOfDay: "04:30", weekdays: [1, 3, 5] },
+        cancelOnEventKey: null,
+      },
+    });
+  });
+  expect(mockState.createTimer).not.toHaveBeenCalled();
+  expect(mockState.cancelTimer).not.toHaveBeenCalled();
+});
+
+it("pauses and resumes recurring automations with a switch and cancels a one-time automation with a button", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await renderTab({
+    ...base,
+    timers: [
+      base.timers[0]!,
+      makeTimer({
+        id: "timer-recurring-paused",
+        kind: "fixed_time",
+        title: "Daily Digest Check",
+        schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
+        enabled: false,
+        nextFireAt: null,
+      }),
+      makeTimer({
+        id: "timer-oneshot-active",
+        kind: "followup",
+        title: "Release Follow-Up",
+        schedule: { type: "once", runAt: "2099-11-28T16:00:00.000Z" },
+        nextFireAt: "2099-11-28T16:00:00.000Z",
+        lastFiredAt: null,
+      }),
+      makeTimer({
+        id: "timer-oneshot-fired",
+        kind: "followup",
+        title: "Fired Release Check",
+        schedule: { type: "once", runAt: "2026-11-28T12:00:00.000Z" },
+        enabled: false,
+        nextFireAt: null,
+        lastFiredAt: "2026-11-28T12:00:00.000Z",
+      }),
+      makeTimer({
+        id: "timer-oneshot-canceled",
+        kind: "followup",
+        title: "Canceled Follow-Up",
+        schedule: { type: "once", runAt: "2026-11-28T16:00:00.000Z" },
+        enabled: false,
+        nextFireAt: null,
+        lastFiredAt: null,
+      }),
+    ],
+  });
+
+  const timersSection = section(screen, "timers")!;
+  const row = (id: string) => timersSection.querySelector<HTMLElement>(`[data-timer-id="${id}"]`)!;
+
+  expect(timersSection.textContent).toContain("2 active");
+  expect(timersSection.textContent).toContain("1 paused");
+  expect(row("timer-active-1").textContent).toContain("Every 30 minutes");
+  expect(row("timer-active-1").textContent).toContain("cancel on: ci:green");
+  expect(row("timer-recurring-paused").dataset.timerStatus).toBe("paused");
+  expect(row("timer-recurring-paused").textContent).toContain("Daily at 9:00 AM (UTC) · Paused");
+  expect(row("timer-oneshot-active").textContent).toContain("Next run in");
+  expect(row("timer-oneshot-fired").dataset.timerStatus).toBe("fired");
+  expect(row("timer-oneshot-fired").textContent).toContain("Fired");
+  expect(row("timer-oneshot-canceled").dataset.timerStatus).toBe("canceled");
+  expect(row("timer-oneshot-canceled").textContent).toContain("Canceled");
+
+  // An ended one-time automation has nothing left to do.
+  expect(row("timer-oneshot-fired").querySelector("button")).toBeNull();
+  expect(row("timer-oneshot-canceled").querySelector("button")).toBeNull();
+  // A paused automation resumes but is not editable until it runs again.
+  expect(row("timer-recurring-paused").querySelector('[role="switch"]')).not.toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Edit automation Daily Digest Check" }).elements(),
+  ).toHaveLength(0);
+  // A one-time automation cannot resume once canceled, so it has no switch to flip back.
+  expect(row("timer-oneshot-active").querySelector('[role="switch"]')).toBeNull();
+
+  await userEvent.click(screen.getByRole("switch", { name: "Enable CI Watchdog" }));
+  expect(mockState.cancelTimer).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, timerId: "timer-active-1" },
+  });
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Cancel automation Release Follow-Up" }),
+  );
+  expect(mockState.cancelTimer).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, timerId: "timer-oneshot-active" },
+  });
+
+  // Paused filter shows only the resumable recurring automation.
+  await userEvent.click(screen.getByRole("button", { name: "Paused", exact: true }));
+  expect(timersSection.querySelectorAll("[data-timer-id]").length).toBe(1);
+  await userEvent.click(screen.getByRole("switch", { name: "Enable Daily Digest Check" }));
+  expect(mockState.resumeTimer).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, timerId: "timer-recurring-paused" },
+  });
+
+  // Ended filter shows fired and canceled one-time automations.
+  await userEvent.click(screen.getByRole("button", { name: "Ended", exact: true }));
+  expect(timersSection.querySelectorAll("[data-timer-id]").length).toBe(2);
+  expect(row("timer-oneshot-fired")).not.toBeNull();
+  expect(row("timer-oneshot-canceled")).not.toBeNull();
+});
+
+it("shows an empty state and locks every automation control without permission", async () => {
+  resetMocks();
+  mockState.allowed = false;
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+
+  {
+    await using screen = await renderTab({ ...base, timers: [] });
+    expect(section(screen, "timers")!.textContent).toContain("No scheduled automations");
+    await expect.element(screen.getByRole("button", { name: "New automation" })).toBeDisabled();
+  }
+
+  await using screen = await renderTab(base);
+  await expect.element(screen.getByRole("button", { name: "New automation" })).toBeDisabled();
+  await expect.element(screen.getByRole("switch", { name: "Enable CI Watchdog" })).toBeDisabled();
+  await expect
+    .element(screen.getByRole("button", { name: "Edit automation CI Watchdog" }))
+    .toBeDisabled();
+  await expect
+    .element(screen.getByRole("switch", { name: "Enable automatic dreaming" }))
+    .toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Dream Now" })).toBeDisabled();
+});
+
+it("renders the automation list from the German catalog, including plural schedule summaries", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const base = makeSnapshot();
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={{
+        ...base,
+        timers: [
+          base.timers[0]!,
+          makeTimer({
+            id: "hourly",
+            title: "Hourly sweep",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            nextFireAt: "2099-01-01T00:00:00.000Z",
+          }),
+        ],
+      }}
+    />,
+    { locale: "de" },
+  );
+
+  const timersSection = section(screen, "timers")!;
+  expect(timersSection.textContent).toContain("Geplante Automatisierungen");
+  expect(timersSection.textContent).toContain("Alle 30 Minuten");
+  expect(timersSection.textContent).toContain("Jede Stunde · Nächste Ausführung in ");
+  await expect
+    .element(screen.getByRole("button", { name: "Automatisierung CI Watchdog bearbeiten" }))
+    .toBeInTheDocument();
+  expect(section(screen, "advanced-settings")!.textContent).toContain("Erweiterte Einstellungen");
+});
+
+it("handles inherited dream model labels, expired breaker cooldowns, missing beforeRevision diffs, equal quiet hours, and server inboxCounts", async () => {
   resetMocks();
   await page.viewport(1280, 900);
 
-  // Return history missing beforeRevision (r1) so Finding #4 triggers unavailable state instead of an all-green diff.
+  // History missing beforeRevision (r1) must render the unavailable state, not an all-green diff.
   mockState.loadMemoryHistory.mockResolvedValue({
     _tag: "Success",
     value: {
@@ -475,7 +844,7 @@ it("handles inherited dream model labels, expired breaker cooldowns, missing bef
   });
 
   const base = makeSnapshot();
-  const snapshotWithOverrides: ProjectHubSnapshot = {
+  await using screen = await renderTab({
     ...base,
     config: {
       ...base.config!,
@@ -485,68 +854,37 @@ it("handles inherited dream model labels, expired breaker cooldowns, missing bef
       },
       attentionPolicy: {
         ...base.config!.attentionPolicy,
-        quietHours: {
-          enabled: true,
-          startHour: 22,
-          endHour: 22,
-        },
+        quietHours: { enabled: true, startHour: 22, endHour: 22 },
       },
     },
     circuitBreaker: {
       wakesInWindow: 20,
       maxWakesPerHour: 20,
       tripped: true,
-      // Already in the past -> UI must derive Healthy instead of getting stuck Paused.
+      // Already in the past, so the UI must derive Healthy instead of staying Paused.
       cooldownUntil: "2020-01-01T00:00:00.000Z",
     },
-    inboxCounts: {
-      pending: 3,
-      processing: 0,
-      completed: 45,
-      failed: 1,
-      superseded: 0,
-    },
-  };
+    inboxCounts: { pending: 3, processing: 0, completed: 45, failed: 1, superseded: 0 },
+  });
 
-  const container = document.createElement("div");
-  container.className = "flex h-[840px] w-[1120px] flex-col";
-  await using screen = await render(
-    <ProjectHubAutomationTab
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      workspaceRoot="/tmp/project"
-      snapshot={snapshotWithOverrides}
-    />,
-    { container },
-  );
+  expect(banner(screen, "circuit-breaker")).toBeNull();
+  await openAdvancedSettings(screen);
 
-  // Finding #3: Expired cooldown renders Healthy instead of Tripped (Paused).
-  const breakerSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="circuit-breaker"]',
-  )!;
+  const breakerSection = section(screen, "circuit-breaker")!;
   expect(breakerSection.textContent).toContain("Healthy");
   expect(breakerSection.textContent).not.toContain("Tripped (Paused)");
 
-  // Finding #2: Inherited Coordinator model is accurately shown when dream override is unset.
-  const dreamingSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="dreaming"]',
-  )!;
-  expect(dreamingSection.textContent).toContain("Inherit Coordinator model (codex/gpt-5.4)");
-  expect(dreamingSection.textContent).not.toContain("Deterministic (no LLM)");
+  const tuningSection = section(screen, "dreaming-tuning")!;
+  expect(tuningSection.textContent).toContain("Inherit Coordinator model (codex/gpt-5.4)");
+  expect(tuningSection.textContent).not.toContain("Deterministic (no LLM)");
 
-  // Finding #6: Enabled quiet hours with startHour === endHour displays validation error and blocks save.
-  const attentionSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="attention-policy"]',
-  )!;
-  expect(attentionSection.textContent).toContain(
+  expect(section(screen, "attention-policy")!.textContent).toContain(
     "Start and end hours must be different when quiet hours are enabled.",
   );
-  expect(
-    (screen.getByRole("button", { name: "Save Attention Policy" }).element() as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
+  await expect
+    .element(screen.getByRole("button", { name: "Save Attention Policy" }))
+    .toBeDisabled();
 
-  // Finding #4: Missing beforeRevision renders unavailable state instead of false all-green diff.
   const dreamCard = screen.container.querySelector<HTMLElement>(
     '[data-dream-run-id="dream-run-1"]',
   )!;
@@ -558,128 +896,21 @@ it("handles inherited dream model labels, expired breaker cooldowns, missing bef
     expect(dreamCard.textContent).not.toContain("+ # Project Memory Index");
   });
 
-  // Finding #5: Invalid timer inputs abort submission without calling createTimer.
-  await userEvent.click(screen.getByRole("button", { name: "New Timer" }));
-  await userEvent.type(screen.getByLabelText("Timer title"), "Invalid timer test");
-  const minutesInput = screen.getByLabelText("Timer minutes");
-  await userEvent.clear(minutesInput);
-  await userEvent.click(screen.getByRole("button", { name: "Schedule Timer" }));
-  expect(mockState.createTimer).not.toHaveBeenCalled();
-
-  await userEvent.type(minutesInput, "99999999999");
-  await userEvent.click(screen.getByRole("button", { name: "Schedule Timer" }));
-  expect(mockState.createTimer).not.toHaveBeenCalled();
-
-  // Finding #7: Inbox header and filter counts reflect authoritative server inboxCounts.
-  const inboxSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="inbox"]',
-  )!;
+  const inboxSection = section(screen, "inbox")!;
   expect(inboxSection.textContent).toContain("All (49)");
   expect(inboxSection.textContent).toContain("Pending (3)");
   expect(inboxSection.textContent).toContain("Completed (45)");
 });
 
-it("edits dream timers in place, keeping weekdays and an exact interval the form cannot show", async () => {
-  resetMocks();
-  await page.viewport(1280, 900);
-  const container = document.createElement("div");
-  container.className = "flex h-[840px] w-[1120px] flex-col";
-  const base = makeSnapshot();
-  const dreamTimer = (
-    id: string,
-    title: string,
-    schedule: ProjectHubSnapshot["timers"][number]["schedule"],
-  ) => ({
-    ...base.timers[0]!,
-    id,
-    kind: "dream" as const,
-    title,
-    promptHint: "",
-    cancelOnEventKey: null,
-    schedule,
-  });
-  const snapshot: ProjectHubSnapshot = {
-    ...base,
-    timers: [
-      dreamTimer("dream-weekly", "Weekly dream", {
-        type: "fixed_time",
-        timeOfDay: "03:00",
-        weekdays: [1, 3],
-        timezone: "Europe/Paris",
-      }),
-      dreamTimer("dream-interval", "Agent dream", { type: "interval", everyMs: 90_000 }),
-    ],
-  };
-
-  await using screen = await render(
-    <ProjectHubAutomationTab
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      workspaceRoot="/tmp/project"
-      snapshot={snapshot}
-    />,
-    { container },
-  );
-
-  await userEvent.click(screen.getByRole("button", { name: "Edit timer Agent dream" }));
-  await userEvent.click(screen.getByRole("button", { name: "Save Timer" }));
-  await vi.waitFor(() => {
-    expect(mockState.updateTimer).toHaveBeenCalledWith({
-      environmentId: ENV_ID,
-      input: {
-        projectId: PROJECT_ID,
-        timerId: "dream-interval",
-        title: "Agent dream",
-        promptHint: "",
-        schedule: { type: "interval", everyMs: 90_000 },
-        cancelOnEventKey: null,
-      },
-    });
-  });
-
-  await userEvent.click(screen.getByRole("button", { name: "Edit timer Weekly dream" }));
-  await userEvent.clear(screen.getByLabelText("Timer time of day"));
-  await userEvent.type(screen.getByLabelText("Timer time of day"), "04:30");
-  await userEvent.click(screen.getByRole("button", { name: "Save Timer" }));
-  await vi.waitFor(() => {
-    expect(mockState.updateTimer).toHaveBeenLastCalledWith({
-      environmentId: ENV_ID,
-      input: expect.objectContaining({
-        timerId: "dream-weekly",
-        schedule: {
-          type: "fixed_time",
-          timeOfDay: "04:30",
-          timezone: "Europe/Paris",
-          weekdays: [1, 3],
-        },
-      }),
-    });
-  });
-  expect(mockState.createTimer).not.toHaveBeenCalled();
-  expect(mockState.cancelTimer).not.toHaveBeenCalled();
-});
-
 it("displays Deterministic (no LLM) when neither dream override nor coordinator model is configured", async () => {
   resetMocks();
   await page.viewport(1280, 900);
-  const container = document.createElement("div");
-  container.className = "flex h-[840px] w-[1120px] flex-col";
+  await using screen = await renderTab(makeSnapshot());
+  await openAdvancedSettings(screen);
 
-  await using screen = await render(
-    <ProjectHubAutomationTab
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      workspaceRoot="/tmp/project"
-      snapshot={makeSnapshot()}
-    />,
-    { container },
-  );
-
-  const dreamingSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="dreaming"]',
-  )!;
-  expect(dreamingSection.textContent).toContain("Deterministic (no LLM)");
-  expect(dreamingSection.textContent).not.toContain("Inherit Coordinator model");
+  const tuningSection = section(screen, "dreaming-tuning")!;
+  expect(tuningSection.textContent).toContain("Deterministic (no LLM)");
+  expect(tuningSection.textContent).not.toContain("Inherit Coordinator model");
 });
 
 it("edits maxWakesPerHour with validation and renders tight-loop/consecutive-failure trip reasons with auto-resume ETA", async () => {
@@ -715,6 +946,7 @@ it("edits maxWakesPerHour with validation and renders tight-loop/consecutive-fai
     />,
     { container },
   );
+  await openAdvancedSettings(screen);
 
   const breakerSection = screen.container.querySelector<HTMLElement>(
     '[data-automation-section="circuit-breaker"]',
@@ -776,6 +1008,7 @@ it("renders consecutive wake failure trip reason and exact auto-resume ETA", asy
     />,
     { container },
   );
+  await openAdvancedSettings(screen);
 
   const breakerSection = screen.container.querySelector<HTMLElement>(
     '[data-automation-section="circuit-breaker"]',
@@ -785,16 +1018,23 @@ it("renders consecutive wake failure trip reason and exact auto-resume ETA", asy
   expect(breakerSection.textContent).toContain("Auto-resumes in");
 });
 
-it("displays live remaining cooldown time on an hour-old Automation tab and never shows 0 rapid repeated wakes", async () => {
+it("counts a tripped breaker's cooldown down live in the banner and never shows 0 rapid repeated wakes", async () => {
   resetMocks();
   await page.viewport(1280, 900);
   const startMs = Date.parse("2026-11-28T15:00:00.000Z");
   using _timers = fakeTimers({ now: startMs });
 
   const base = makeSnapshot();
-  const healthySnapshot: ProjectHubSnapshot = {
-    ...base,
-    circuitBreaker: {
+  const tab = (circuitBreaker: ProjectHubSnapshot["circuitBreaker"]) => (
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={{ ...base, circuitBreaker }}
+    />
+  );
+  await using screen = await render(
+    tab({
       wakesInWindow: 3,
       maxWakesPerHour: 50,
       tripped: false,
@@ -802,105 +1042,88 @@ it("displays live remaining cooldown time on an hour-old Automation tab and neve
       tripReason: null,
       consecutiveFailures: 0,
       rapidWakesInWindow: 0,
-    },
-  };
-
-  const container = document.createElement("div");
-  container.className = "flex h-[840px] w-[1120px] flex-col";
-  await using screen = await render(
-    <ProjectHubAutomationTab
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      workspaceRoot="/tmp/project"
-      snapshot={healthySnapshot}
-    />,
-    { container },
+    }),
   );
-
-  const breakerSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="circuit-breaker"]',
-  )!;
-  expect(breakerSection.textContent).toContain("Healthy");
+  expect(banner(screen, "circuit-breaker")).toBeNull();
 
   // Leave the Automation tab open for 1 full hour before a 5-minute tight-loop guard trips.
   await vi.advanceTimersByTimeAsync(60 * 60_000);
-
-  const trippedLaterSnapshot: ProjectHubSnapshot = {
-    ...base,
-    circuitBreaker: {
+  await screen.rerender(
+    tab({
       wakesInWindow: 8,
       maxWakesPerHour: 50,
       tripped: true,
       cooldownUntil: new Date(startMs + 65 * 60_000).toISOString(),
       tripReason: "tight_loop",
       consecutiveFailures: 0,
-      // Even if a snapshot reports 0 rapid wakes while tripped, UI must never display "0 rapid repeated wakes".
+      // A snapshot may report 0 rapid wakes while tripped; the UI must not print that.
       rapidWakesInWindow: 0,
-    },
-  };
-  await screen.rerender(
-    <ProjectHubAutomationTab
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      workspaceRoot="/tmp/project"
-      snapshot={trippedLaterSnapshot}
-    />,
+    }),
   );
 
-  expect(breakerSection.textContent).toContain("Tripped (Paused)");
-  expect(breakerSection.textContent).toContain("5 rapid repeated wakes");
-  expect(breakerSection.textContent).not.toContain("0 rapid repeated wakes");
-  expect(breakerSection.textContent).toContain("Auto-resumes in 5m");
-  expect(breakerSection.textContent).not.toContain("1h 5m");
+  const breakerBanner = banner(screen, "circuit-breaker")!;
+  expect(breakerBanner.textContent).toContain("Tripped (Paused)");
+  expect(breakerBanner.textContent).toContain("5 rapid repeated wakes");
+  expect(breakerBanner.textContent).not.toContain("0 rapid repeated wakes");
+  expect(breakerBanner.textContent).toContain("Auto-resumes in 5m");
+  expect(breakerBanner.textContent).not.toContain("1h 5m");
 
-  // Live countdown ticks down as time passes.
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(breakerSection.textContent).toContain("Auto-resumes in 4m");
+  expect(breakerBanner.textContent).toContain("Auto-resumes in 4m");
 
-  // Cooldown elapses -> automatically flips back to Healthy.
+  // Cooldown elapses and the banner goes away on its own.
   await vi.advanceTimersByTimeAsync(4 * 60_000);
-  expect(breakerSection.textContent).toContain("Healthy");
-  expect(breakerSection.textContent).not.toContain("Tripped (Paused)");
+  expect(banner(screen, "circuit-breaker")).toBeNull();
 });
 
-it("stays synced with Overview Do Not Disturb and exposes one-click Re-enable DND when paused", async () => {
+it("surfaces paused Do Not Disturb in a banner with one-click Re-enable DND, synced with the policy card", async () => {
   resetMocks();
   await page.viewport(1280, 900);
-  const futurePause = "2099-11-28T16:00:00.000Z";
   const baseSnapshot = makeSnapshot();
-  const pausedSnapshot: ProjectHubSnapshot = {
+  await using screen = await renderTab({
     ...baseSnapshot,
+    circuitBreaker: { wakesInWindow: 0, maxWakesPerHour: 50, tripped: false, cooldownUntil: null },
     config: {
       ...baseSnapshot.config!,
       attentionPolicy: {
         ...baseSnapshot.config!.attentionPolicy,
         dndEnabled: true,
-        dndPausedUntil: futurePause,
+        dndPausedUntil: "2099-11-28T16:00:00.000Z",
       },
     },
-  };
+  });
 
-  await using screen = await render(
-    <ProjectHubAutomationTab
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      workspaceRoot="/tmp/project"
-      snapshot={pausedSnapshot}
-    />,
-  );
-
-  await expect.element(screen.getByText("Paused for session")).toBeVisible();
-  await expect.element(screen.getByRole("switch", { name: "Do Not Disturb" })).toBeChecked();
-
+  expect(banner(screen, "attention-suppression")!.textContent).toContain("Paused for session");
   await userEvent.click(screen.getByRole("button", { name: "Re-enable DND" }));
   expect(mockState.updateConfig).toHaveBeenLastCalledWith({
     environmentId: ENV_ID,
     input: {
       projectId: PROJECT_ID,
-      attentionPolicy: {
-        dndPausedUntil: null,
-      },
+      attentionPolicy: { dndPausedUntil: null },
     },
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Configure" }));
+  await expect.element(screen.getByRole("switch", { name: "Do Not Disturb" })).toBeChecked();
+});
+
+it("turns active Do Not Disturb off from the banner", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const baseSnapshot = makeSnapshot();
+  await using screen = await renderTab({
+    ...baseSnapshot,
+    config: {
+      ...baseSnapshot.config!,
+      attentionPolicy: { ...baseSnapshot.config!.attentionPolicy, dndEnabled: true },
+    },
+  });
+
+  expect(banner(screen, "attention-suppression")!.textContent).toContain("DND active");
+  await userEvent.click(screen.getByRole("button", { name: "Turn off DND" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, attentionPolicy: { dndEnabled: false } },
   });
 });
 
@@ -932,6 +1155,7 @@ it("emits minimal field-only quietHours patches from Automation when editing a s
       snapshot={enabledQuietSnapshot}
     />,
   );
+  await openAdvancedSettings(screen);
 
   // Edit only timezone -> patch contains ONLY quietHours.timezone.
   const tzInput = screen.getByLabelText("Quiet hours timezone");
@@ -1066,115 +1290,6 @@ it("surfaces T-306 Dream code-drift counts, stale paths, rollups, proposals, and
   );
 });
 
-it("resumes paused recurring timers in place and distinguishes fired and canceled one-shot timers", async () => {
-  resetMocks();
-  await page.viewport(1280, 900);
-
-  const now = "2026-11-28T15:00:00.000Z";
-  const base = makeSnapshot();
-  const snapshotWithTimerStates: ProjectHubSnapshot = {
-    ...base,
-    timers: [
-      base.timers[0]!,
-      {
-        id: "timer-recurring-paused",
-        projectId: PROJECT_ID,
-        kind: "fixed_time",
-        title: "Daily Digest Check",
-        promptHint: "Review daily digest",
-        schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
-        cancelOnEventKey: null,
-        enabled: false,
-        nextFireAt: null,
-        lastFiredAt: "2026-11-28T09:00:00.000Z",
-        createdByThreadId: null,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: "timer-oneshot-fired",
-        projectId: PROJECT_ID,
-        kind: "followup",
-        title: "Fired Release Check",
-        promptHint: "Check release tag",
-        schedule: { type: "once", runAt: "2026-11-28T12:00:00.000Z" },
-        cancelOnEventKey: null,
-        enabled: false,
-        nextFireAt: null,
-        lastFiredAt: "2026-11-28T12:00:00.000Z",
-        createdByThreadId: null,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        id: "timer-oneshot-canceled",
-        projectId: PROJECT_ID,
-        kind: "followup",
-        title: "Canceled Follow-Up",
-        promptHint: "No longer needed",
-        schedule: { type: "once", runAt: "2026-11-28T16:00:00.000Z" },
-        cancelOnEventKey: null,
-        enabled: false,
-        nextFireAt: null,
-        lastFiredAt: null,
-        createdByThreadId: null,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ],
-  };
-
-  await using screen = await render(
-    <ProjectHubAutomationTab
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      workspaceRoot="/tmp/project"
-      snapshot={snapshotWithTimerStates}
-    />,
-  );
-
-  const timersSection = screen.container.querySelector<HTMLElement>(
-    '[data-automation-section="timers"]',
-  )!;
-  const pausedRow = timersSection.querySelector<HTMLElement>(
-    '[data-timer-id="timer-recurring-paused"]',
-  )!;
-  const firedRow = timersSection.querySelector<HTMLElement>(
-    '[data-timer-id="timer-oneshot-fired"]',
-  )!;
-  const canceledRow = timersSection.querySelector<HTMLElement>(
-    '[data-timer-id="timer-oneshot-canceled"]',
-  )!;
-
-  expect(pausedRow.dataset.timerStatus).toBe("paused");
-  expect(pausedRow.textContent).toContain("Paused");
-  expect(firedRow.dataset.timerStatus).toBe("fired");
-  expect(firedRow.textContent).toContain("Fired");
-  expect(canceledRow.dataset.timerStatus).toBe("canceled");
-  expect(canceledRow.textContent).toContain("Canceled");
-
-  // Only the paused recurring timer gets a Resume action.
-  expect(firedRow.querySelector("button")).toBeNull();
-  expect(canceledRow.querySelector("button")).toBeNull();
-
-  // Paused filter shows only the resumable recurring timer.
-  await userEvent.click(screen.getByRole("button", { name: "Paused", exact: true }));
-  expect(timersSection.querySelectorAll("[data-timer-id]").length).toBe(1);
-  expect(timersSection.querySelector('[data-timer-id="timer-recurring-paused"]')).not.toBeNull();
-
-  await userEvent.click(screen.getByRole("button", { name: "Resume timer Daily Digest Check" }));
-  expect(mockState.resumeTimer).toHaveBeenCalledWith({
-    environmentId: ENV_ID,
-    input: { projectId: PROJECT_ID, timerId: "timer-recurring-paused" },
-  });
-
-  // Ended filter shows fired and canceled one-shot timers.
-  await userEvent.click(screen.getByRole("button", { name: "Ended", exact: true }));
-  expect(timersSection.querySelectorAll("[data-timer-id]").length).toBe(2);
-  expect(timersSection.querySelector('[data-timer-id="timer-oneshot-fired"]')).not.toBeNull();
-  expect(timersSection.querySelector('[data-timer-id="timer-oneshot-canceled"]')).not.toBeNull();
-});
-
 it("shows a partial dream run as revertible, with localized Partial badge, archived worker transcript link, unread items, and stale requests", async () => {
   resetMocks();
   await page.viewport(1280, 900);
@@ -1277,6 +1392,7 @@ it("updates Review Policy maxRounds and escalateUnresolvedP1 via projectHubUpdat
       snapshot={snapshot}
     />,
   );
+  await openAdvancedSettings(screen);
 
   const section = screen.container.querySelector<HTMLElement>(
     '[data-automation-section="review-policy"]',

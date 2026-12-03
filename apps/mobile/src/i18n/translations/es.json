@@ -13638,5 +13638,99 @@
   "060ecb29fd0d4ee3": "Escalar P1 sin resolver: Sí",
   "091149341c7235e3": "Escalar P1 sin resolver: No",
   "5ad3e35f6dd0d8fd": "Política de revisión",
-  "5c77588de3c63b79": "Máximo de rondas de revisión"
+  "5c77588de3c63b79": "Máximo de rondas de revisión",
+  "b7ea7dfbb8ca647c": "Do",
+  "eaa3e59bdbab5a0c": "Lu",
+  "e18b319fd0e2ab91": "Ma",
+  "83474bc01c31f7d2": "Mi",
+  "4998003903fcb08c": "Ju",
+  "a362363cc4ed0814": "Vi",
+  "3f459a0b99bccb51": "Sá",
+  "1bc5212e4df4064f": "Minutos",
+  "78f804c0f3536a32": "Horas",
+  "7c63639a78d1bc70": "Días",
+  "344bb6306c4d7995": "Introduce una hora válida en formato de 24 horas HH:MM (00:00-23:59).",
+  "3ffc6621ac443972": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
+  "20a99d0f692d28eb": "Introduce un número entero positivo.",
+  "a9f6bb6cfc59b04f": "Introduce un intervalo entre 1 minuto y 365 días.",
+  "e31347e7e0575fbd": "Elige una fecha y hora válidas.",
+  "0c57506e06262de1": ["Una vez · ", ["date"], ", ", ["time"]],
+  "570d580b8a127160": ["Una vez · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada segundo",
+        "other": ["Cada ", ["count"], " segundos"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada día",
+        "other": ["Cada ", ["count"], " días"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada hora",
+        "other": ["Cada ", ["count"], " horas"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Cada minuto",
+        "other": ["Cada ", ["count"], " minutos"]
+      }
+    ]
+  ],
+  "4e7b49ab6a090d02": ["Diariamente a las ", ["time"], " (", ["timezone"], ")"],
+  "6b3d4217064fa954": ["Diariamente a las ", ["time"]],
+  "69843f780a3f1cfd": ["Entre semana a las ", ["time"], " (", ["timezone"], ")"],
+  "9b383f94f8f2773c": ["Entre semana a las ", ["time"]],
+  "62723042cb28da6d": [["days"], " a las ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "ahora",
+  "91c0fe1419e4a850": "en menos de un minuto",
+  "7137f6f0bd5b92f5": ["en ", ["minutes"], " min"],
+  "936c65bff36ec794": "Editar automatización",
+  "71b21096ae0610c2": "Nueva automatización",
+  "e8ea4f99127da6c0": "Título",
+  "e64427f3006d2892": "Título de la automatización",
+  "925c352ecf4348cf": "p. ej., Triaje diario de PR",
+  "2b980b9b19de9754": "Instrucciones del prompt",
+  "0533b2778b3d5f64": "Instrucciones de la automatización",
+  "b2f4d8623ca2cf56": "¿Qué debe comprobar o hacer el coordinador cuando se ejecute?",
+  "7cb7a07456c31d26": "Días",
+  "7b0060b15834c6aa": "Zona horaria",
+  "5042f6bdf471006d": "Ejecutar cada",
+  "e64d2e2f117fc86f": "Cantidad del intervalo",
+  "559801dda8aafb58": "Guardar automatización",
+  "23cc7e0ba76b3ae0": "Crear automatización",
+  "b2ca78e944d7f42b": "No se pudo actualizar la automatización",
+  "b2f4df5e799596eb": "No se pudo programar la automatización",
+  "4d1b35d9d91d0385": "No se pudo actualizar la automatización",
+  "b9906b10cd3bc252": "En pausa",
+  "444f3419015e31c6": ["Próxima ejecución ", ["when"]],
+  "ee29435a561b86a5": "No programada",
+  "fd93c79c0cfab684": ["Editar automatización ", ["title"]],
+  "8c60eabc1cf8a0de": ["Cancelar automatización ", ["title"]],
+  "9eef6c4b1c023fee": ["Activar ", ["title"]],
+  "339949d9edb7107b": "Automatizaciones programadas",
+  "53725c37920083e5": "Nueva",
+  "285e645e9534a304": "Programa comprobaciones periódicas, resúmenes diarios o seguimientos puntuales para este proyecto.",
+  "a0cbcaba91f8f8e6": "Configuración avanzada",
+  "e4f9da8032780cbe": [["mode"], " · Máx. ", ["rounds"], " rondas de revisión"],
+  "02dafe1ec9a9f053": "Configuración avanzada"
 }

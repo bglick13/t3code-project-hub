@@ -13353,9 +13353,6 @@
   "14c2d945a0e982fa": "Samla ihop sammandrag enligt schema och visa viktiga aviseringar direkt.",
   "652d47018014fd73": "Aktiva",
   "450526496bb89856": "Proaktiva uppdateringar med fullständiga sammandrag och aviseringar.",
-  "62d664a0868844b6": "Ange ett positivt heltal minuter",
-  "2dda785721bad650": ["Ange ett värde mellan 1 och ", ["max"], " minuter"],
-  "11cf24c731e0fb83": "Ange en giltig 24-timmarstid i formatet HH:MM (00:00–23:59)",
   "3ffc6621ac443972": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
   "db1ce23d34a34c76": "Kretsbrytare återställd och inkorgstömning återupptagen",
   "a8b4e5dc27eda700": "Kretsbrytarens räknare återställda",
@@ -13367,7 +13364,6 @@
   "38ad0abf7ecb0b77": "Det gick inte att återaktivera tyst läge",
   "b04dd85f5de3a61b": "Aviseringspolicy sparad",
   "9c773eb42ae1fd5b": "Det gick inte att spara aviseringspolicyn",
-  "1286bfe76a913713": "Dreaming-konfiguration sparad",
   "97010d239d3faf07": "Det gick inte att spara Dreaming-konfigurationen",
   "6b55a04ace56ff83": "Dream startat",
   "6a1e79e5eef395d2": "Dream-konsolidering slutförd",
@@ -13376,12 +13372,9 @@
   "865bec3b2ce7ac23": "Dream-körning återställd",
   "a504c425f8efccb2": "Det gick inte att återställa Dream-körningen",
   "b6bd6c6a8af0f95e": "Enter a timer title",
-  "44f412e7fc235f4b": "Timern har uppdaterats",
   "0072b743aee7b111": "Timer scheduled",
-  "a733a9eedb577286": "Det gick inte att uppdatera timern",
   "9dc58478b2379d89": "Failed to schedule timer",
   "b456c25d6eed0282": "Timer canceled",
-  "8112e105eb48493a": "Det gick inte att avbryta timern",
   "cc47fa9d599cddfe": "Timer återupptagen",
   "124c838b8b9dda47": "Det gick inte att återuppta timern",
   "dc43882444a31f59": "Koordinatorns kretsbrytare",
@@ -13397,9 +13390,7 @@
   "99474203555c6a24": "Slut för tysta timmar",
   "ad8313efc30d50cb": "Serverns lokala tid",
   "8ecb08b54b32a97e": "Tidszon för tysta timmar",
-  "737e6ba5fccf2c34": "Dreaming-konsolidering",
   "9449d6bea43435c1": "Aktivera automatisk Dreaming",
-  "ee8ba6da3ce185cc": "HH:MM",
   "4c6ddbacbe90678e": "Tid för nattlig Dreaming",
   "d23d8eb0c2e77d0b": "Dream-konsolideringsmodell",
   "a2b56880e2672be8": ["Ärv Coordinator-modell (", ["model"], ")"],
@@ -13449,22 +13440,11 @@
       }
     ]
   ],
-  "bdad817db710aff2": "Timers och uppföljningar",
-  "a9ef36152081ef44": "Timertyp",
-  "31d3add6f384ad78": "Dream-schematyp",
   "eec4ea934cd52a1a": "HH:MM (t.ex. 09:00)",
-  "09b66064db41d174": "Tidpunkt för timer",
-  "5ee4f8079b3d0000": "Timerns tidszon",
   "27bd0ec116f2a4d9": "Delay (minutes)",
   "4a2af93c64861169": "Every (minutes)",
-  "fb4494dc6b30536d": "Timerminuter",
   "08f78663b471fdb0": "Timer title (e.g. Check CI status)",
-  "54eedf2b99b061ea": "Timertitel",
-  "3e1556ccb0170240": "Prompttips till koordinatorn när denna timer utlöses...",
-  "d3f34f5586ff7a94": "Prompttips för timer",
   "a205dd5538d9ede1": "Optional cancel-on-event key",
-  "a4b82a801a10e317": "Avbrytningsnyckel för timer",
-  "4c6cac9e40b64cd5": ["Redigera timern ", ["title"]],
   "8868307d661e9e41": ["Cancel timer ", ["title"]],
   "c521c306cdcb57ca": ["Återuppta timer ", ["title"]],
   "1cac1faef54406b3": "Inspektör för händelseinkorg",
@@ -13556,20 +13536,6 @@
   "9c515a6bc4a70118": "Max antal väckningar per timme",
   "ece5e10bd5b5769d": "Saving...",
   "25fef3f6a083f905": "Spara gräns",
-  "c724f31a7726caf4": [
-    "Enter a whole number between ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "and ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "dbb4ff03c1d122cd": "Återställning rensar räknaren och bearbetar väntande inkorgshändelser.",
   "678918d30b5f4f5f": "Återställning rensar den rullande väckningsräknaren omedelbart.",
   "ea94ae41527b3c14": "Återställer...",
@@ -13602,15 +13568,11 @@
   "744896cd5eef85b6": "Start- och sluttid måste vara olika när tysta timmar är aktiverat.",
   "5790f6be26474bf2": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
   "ad10648d3923e8c1": "Spara aviseringspolicy",
-  "1f87feb7965deb92": "Dreaming-konsolidering",
   "a64cd4ce499fb678": "Aktiverad",
   "76d7b2b49a31ef72": "Endast manuellt",
-  "8e3c93527e6c15a0": "Sammanfattar nya episodiska anteckningar, slutförda uppgifter och artefakter till kompakt projektminne under viloperioder.",
   "25b4cbe3dded2340": "Konsoliderar...",
   "13341d6210633dfb": "Kör Dream nu",
   "79e456aa8f756eb4": "Automatisk Dreaming",
-  "f8c41e391f5b9abd": "Kör konsolidering när projektet är inaktivt och tillräckligt många händelser har samlats, och en gång per natt vid tiden nedan.",
-  "06bcb54b3e79a75a": "Nattlig Dreaming",
   "aac27d2c442111c5": [
     "Consolidates once a day. Next:",
     " ",
@@ -13642,7 +13604,6 @@
     }
   ],
   "81f1bf8f79eb661e": "Inga Dream-körningar registrerade än.",
-  "a2e459dd3a830301": "Spara Dream-konfiguration",
   "29a9d15b623f5703": "Senaste Dream-körningar",
   "f60261c5756afafd": "Inga Dream-körningar än. Klicka på Kör Dream nu för att konsolidera projektminnet.",
   "6f936f363b5bc5f6": [
@@ -13662,7 +13623,6 @@
   "6184b95b13171ea1": "Diff är inte tillgänglig (historisk revision ligger utanför det hämtade fönstret).",
   "2f8838b84b125ae6": "Revisionsögonblicksbild är inte tillgänglig för diff-förhandsvisning.",
   "53b3e17094324bdc": "Inga textändringar.",
-  "1c585caf1e525169": "Timers och uppföljningar",
   "0d7c368663b8725b": [
     {
       "i": 1,
@@ -13677,31 +13637,16 @@
     },
     " paused"
   ],
-  "0c281775b6057b14": "Ny timer",
   "147625522dd82266": "One-shot Follow-up",
   "b414bfb5ac3b8bf3": "Interval Timer",
   "98fd8afa6a35c4f2": "Daily Fixed Time",
-  "bbf07cdc23e5cee3": "Schemalagd Dream",
-  "a8c29b7d1c4f42b3": "Upprepande intervall",
   "87eb6a8014aada39": "Scheduling...",
-  "3d837b5cd2d329ba": "Spara timer",
   "3ca7107e3cc64515": "Schedule Timer",
-  "3ef1c5a9359f6303": "Inga timers konfigurerade. Schemalägg en uppföljning, intervallkontroll eller Dream-körning.",
-  "afdc3e82bb3e1de8": "Inga timers matchar detta filter.",
-  "2543655df54b5176": "Aktiv",
   "6e1cf7870eb5af9c": "Pausad",
   "6b3da3099e86889f": "Utlöst",
   "671ef13d4a629883": "Avbruten",
   "3aec0ccdb11adc2c": [
     "Next:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "3ed92a602cfbf70e": [
-    "Last fired:",
     " ",
     {
       "i": 1,
@@ -23646,18 +23591,175 @@
   "4a2fe3d4d83d8831": "Granskningspolicy",
   "b15d3069c1bac988": "Begränsar automatiserade granskningsrundor per uppgift eller PR och markerar sista rundan enbart för verifiering av blockerare.",
   "5c77588de3c63b79": "Max antal granskningsrundor",
-  "3dfe7a8d410047cc": [
-    "Ange ett heltal mellan 1 och ",
+  "076bce29e8ebd535": "Eskalera olösta P1",
+  "9a819e2983e52bc4": "Skickar en uppmärksamhetsavisering i utkorgen om P0/P1-blockerare kvarstår vid gränsen.",
+  "7b1dbc8703f3af45": "Spara granskningspolicy",
+  "e2310ae53851727a": "+1 granskningsrunda beviljad",
+  "7614b8609aeeaf4c": ["Runda ", ["round"], "/", ["max"]],
+  "84e609914dce649f": "+1 runda",
+  "1bc5212e4df4064f": "Minuter",
+  "78f804c0f3536a32": "Timmar",
+  "7c63639a78d1bc70": "Dagar",
+  "344bb6306c4d7995": "Ange en giltig 24-timmarstid i formatet HH:MM (00:00–23:59).",
+  "20a99d0f692d28eb": "Ange ett positivt heltal.",
+  "a9f6bb6cfc59b04f": "Ange ett intervall mellan 1 minut och 365 dagar.",
+  "e31347e7e0575fbd": "Välj ett giltigt datum och en giltig tid.",
+  "0c57506e06262de1": ["En gång · ", ["date"], " kl. ", ["time"]],
+  "570d580b8a127160": ["En gång · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje sekund",
+        "other": ["Med ", ["count"], " sekunders intervall"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje dag",
+        "other": ["Med ", ["count"], " dagars intervall"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje timme",
+        "other": ["Med ", ["count"], " timmars intervall"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Varje minut",
+        "other": ["Med ", ["count"], " minuters intervall"]
+      }
+    ]
+  ],
+  "69843f780a3f1cfd": ["Vardagar kl. ", ["time"], " (", ["timezone"], ")"],
+  "62723042cb28da6d": [["days"], " kl. ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "nu",
+  "936c65bff36ec794": "Redigera automatisering",
+  "71b21096ae0610c2": "Ny automatisering",
+  "925c352ecf4348cf": "t.ex. Daglig PR-triage",
+  "e64427f3006d2892": "Automatiseringens titel",
+  "b2f4d8623ca2cf56": "Vad ska koordinatorn kontrollera eller göra när detta körs?",
+  "0533b2778b3d5f64": "Instruktioner för automatiseringen",
+  "899d31d864e8a9d3": "Körtid",
+  "7b0060b15834c6aa": "Tidszon",
+  "e64d2e2f117fc86f": "Intervallvärde",
+  "79c9709e46a90a89": "Intervallenhet",
+  "2686ef28bcdf0d60": "Datum och tid för körning",
+  "92c5aa2a715f6286": "Valfri händelsenyckel (t.ex. ci:green)",
+  "5527e23f7ac3ac26": "Avbryt vid händelsenyckel",
+  "31ab636a5eb437ef": [
+    ["mode"],
+    " · ",
+    ["wakes"],
+    " väckningar/tim · Max ",
+    ["rounds"],
+    " granskningsrundor"
+  ],
+  "7d92208385ad5c7d": "Stör ej avstängt",
+  "4b765859d1a5b8e0": "Dreaming-finjustering sparad",
+  "7103eb8f10e084a0": "Det gick inte att spara Dreaming-finjusteringen",
+  "d869f24c860d7def": "Automatiseringen har uppdaterats",
+  "1051919d4a54046f": "Automatiseringen har schemalagts",
+  "4d1b35d9d91d0385": "Det gick inte att uppdatera automatiseringen",
+  "b2f4df5e799596eb": "Det gick inte att schemalägga automatiseringen",
+  "0e9d4d10715df80a": "Schemalagda automatiseringar",
+  "fd93c79c0cfab684": ["Redigera automatiseringen ", ["title"]],
+  "8c60eabc1cf8a0de": ["Avbryt automatiseringen ", ["title"]],
+  "9ecf0da5320f5019": "Dreaming",
+  "a0cbcaba91f8f8e6": "Avancerade inställningar",
+  "3b5b5ab8e6048ca7": "Dreaming-finjustering",
+  "a3a723281a00ebf9": "Schemalägg koordinatorn att köras automatiskt vid en fast tid, med ett återkommande intervall eller en gång vid ett valt datum.",
+  "3ac8ed47fe50bd34": "Titel",
+  "9b6fd602a9cf6395": "Promptinstruktioner",
+  "f152b5cb1155577c": "Tidszon",
+  "d46a5c1810ce27f2": "Varje dag",
+  "be9b5a886465ea6f": "Vardagar",
+  "77b6d56f08971f6e": [
+    "Förhandsvisning av schema:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "0a131fb19dc5a7e5": "Avbryt vid händelsenyckel (valfritt)",
+  "ac25d21a9043084d": "Spara automatisering",
+  "d1141fb888d0b4c6": "Skapa automatisering",
+  "c86cbdf8889a91b9": "Konfigurera",
+  "d98da5abc327815b": [
+    "Undertryckning av aviseringar är pausad till",
+    " ",
     {
       "i": 1,
       "v": "v"
     },
     "."
   ],
-  "076bce29e8ebd535": "Eskalera olösta P1",
-  "9a819e2983e52bc4": "Skickar en uppmärksamhetsavisering i utkorgen om P0/P1-blockerare kvarstår vid gränsen.",
-  "7b1dbc8703f3af45": "Spara granskningspolicy",
-  "e2310ae53851727a": "+1 granskningsrunda beviljad",
-  "7614b8609aeeaf4c": ["Runda ", ["round"], "/", ["max"]],
-  "84e609914dce649f": "+1 runda"
+  "61c1b30f3e6ce810": "Undertryckning av aviseringar är tillfälligt pausad för den här sessionen.",
+  "e5d99ab0223b271a": "Icke-brådskande koordinatoraviseringar undertrycks för närvarande.",
+  "87d569da3fb75af0": "Stäng av Stör ej",
+  "339949d9edb7107b": "Schemalagda automatiseringar",
+  "43555442634d50a3": "Ny automatisering",
+  "5aaacdf7f890a834": "Inga schemalagda automatiseringar",
+  "285e645e9534a304": "Schemalägg återkommande kontroller, dagliga sammanfattningar eller enstaka uppföljningar för det här projektet.",
+  "56d7732f87112619": "Inga automatiseringar matchar detta filter.",
+  "29b1a9d73ed46bfa": "Dream",
+  "8fcb938fd26de17f": "Inte schemalagd",
+  "64f9a50a4862294d": "Dreaming",
+  "2e33f87cbe0cbd0b": "Sammanfattar nya episodiska anteckningar, slutförda uppgifter och artefakter till kompakt projektminne.",
+  "1784d33616dff098": "Nattligt schema",
+  "61c42a668c107159": "Spara tid",
+  "02dafe1ec9a9f053": "Avancerade inställningar",
+  "d95c0ec500affcbd": "Dölj",
+  "85dce58cc95211df": "Visa",
+  "85c9e4c96020167a": [
+    "Ange ett heltal mellan",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " och",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "5e24141c2ddf6a3a": [
+    "Ange ett heltal mellan 1 och",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "ae4777ed8ab95bfc": "Dreaming-finjustering",
+  "d3b539c83855e943": "Konfigurera vilotrösklar, minsta antal händelser och valfri modellåsidosättning för minneskonsolidering.",
+  "3a30363409dcc839": "Spara Dream-finjustering",
+  "9165f76829cf41be": [
+    "Nästa körning",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ]
 }

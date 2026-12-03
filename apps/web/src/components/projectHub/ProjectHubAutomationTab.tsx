@@ -1,4 +1,25 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  AUTOMATION_ALL_WEEKDAYS,
+  AUTOMATION_BUSINESS_WEEKDAYS,
+  AUTOMATION_INTERVAL_UNIT_LABELS,
+  AUTOMATION_WEEKDAY_ORDER,
+  AUTOMATION_WEEKDAY_SHORT_LABELS,
+  automationTimerKindForMode,
+  buildAutomationScheduleFromDraft,
+  createEmptyAutomationDraft,
+  formatAutomationScheduleError,
+  formatAutomationScheduleSummary,
+  formatAutomationWeekdayShort,
+  formatNextFireRelative,
+  isEveryDaySelection,
+  isSystemManagedHubTimer,
+  isWeekdaysSelection,
+  timerToAutomationDraft,
+  type AutomationEditorDraft,
+  type AutomationIntervalUnit,
+  type AutomationScheduleMode,
+} from "@t3tools/client-runtime/project-hub-automation-schedule";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   buildQuietHoursPatch,
@@ -24,14 +45,15 @@ import {
   type ProjectHubDreamConfigPatch,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
-  type ProjectHubTimerKind,
+  type ProjectHubTimerSchedule,
   type ProjectId,
   type ProjectInboxEventStatus,
   type ProjectMemoryRevision,
 } from "@t3tools/contracts";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { msg, type Msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
+import { msg, type Msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import {
   BellIcon,
   ChevronDownIcon,
@@ -44,15 +66,17 @@ import {
   PlayIcon,
   PlusIcon,
   RotateCcwIcon,
+  Settings2Icon,
   ShieldAlertIcon,
   ShieldCheckIcon,
-  Trash2Icon,
+  XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useNowAfter } from "../../hooks/useDeadline";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
   providerInstanceEntriesFor,
@@ -76,15 +100,27 @@ import {
 } from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
+import { Label } from "../ui/label";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
-  buildValidatedTimerSchedule,
   DEFAULT_ATTENTION_POLICY,
   formatCircuitBreakerAutoResumeEta,
   formatCoordinatorModelLabel,
@@ -93,25 +129,21 @@ import {
   isCircuitBreakerActivelyTripped,
   isQuietHoursRangeValid,
   isValidTimeOfDay,
-  MAX_TIMER_MINUTES,
   parseMaxWakesPerHourDraft,
   resolveDreamRevisionDiff,
   resolveInboxStatusCounts,
   serializeAttentionPolicy,
   totalInboxCount,
   type MemoryDiffLine,
-  type TimerScheduleValidationError,
 } from "./projectHubAutomationLogic";
 import {
   dreamRunStatusBadgeVariant,
   formatHubTimestamp,
-  formatTimerSchedule,
   inboxStatusBadgeVariant,
 } from "./projectHubUtils";
 
 type InboxStatusFilter = "all" | ProjectInboxEventStatus;
 type TimerStatusFilter = "all" | "active" | "paused" | "ended";
-type DreamScheduleKind = "interval" | "fixed_time";
 
 const INBOX_STATUS_FILTERS: ReadonlyArray<{
   readonly value: InboxStatusFilter;
@@ -210,6 +242,8 @@ const TIMER_STATUS_FILTERS: ReadonlyArray<{
   { value: "ended", label: msg({ context: "timer status filter" })`Ended` },
 ];
 
+const INTERVAL_UNITS: ReadonlyArray<AutomationIntervalUnit> = ["minutes", "hours", "days"];
+
 const ATTENTION_MODES: ReadonlyArray<{
   readonly value: ProjectHubAttentionMode;
   readonly label: string | Msg;
@@ -257,17 +291,12 @@ interface DreamDiffState {
   readonly entries: ReadonlyArray<DreamRevisionDiffEntry>;
 }
 
-function serializeDreamConfig(dreamConfig: ProjectHubDreamConfigPatch): string {
+function serializeDreamTuning(dreamConfig: ProjectHubDreamConfigPatch): string {
   return JSON.stringify({
-    enabled: dreamConfig.enabled,
     modelSelection: dreamConfig.modelSelection,
     idleMinutes: dreamConfig.idleMinutes,
     minEvents: dreamConfig.minEvents,
   });
-}
-
-function formatIntervalMinutes(everyMs: number): string {
-  return String(Math.round(everyMs / 60_000));
 }
 
 function parseBoundedInt(raw: string, min: number, max: number): number | null {
@@ -276,6 +305,12 @@ function parseBoundedInt(raw: string, min: number, max: number): number | null {
   const parsed = Number.parseInt(trimmed, 10);
   if (!Number.isFinite(parsed) || parsed < min || parsed > max) return null;
   return parsed;
+}
+
+function AutomationNextFireLabel({ value }: { readonly value: string }) {
+  const resolveMessage = useMessages();
+  const nowMinute = useNowMinute();
+  return <>{formatNextFireRelative(value, Date.parse(`${nowMinute}:00.000Z`), resolveMessage)}</>;
 }
 
 function CircuitBreakerTrippedNotice({
@@ -338,6 +373,358 @@ function CircuitBreakerTrippedNotice({
   );
 }
 
+function AutomationEditorDialog({
+  editingTimer,
+  defaultTimeZone,
+  timestampFormat,
+  canSave,
+  saving,
+  onClose,
+  onSave,
+}: {
+  readonly editingTimer: ProjectHubTimer | null;
+  readonly defaultTimeZone: string;
+  readonly timestampFormat: TimestampFormat;
+  readonly canSave: boolean;
+  readonly saving: boolean;
+  readonly onClose: () => void;
+  readonly onSave: (payload: {
+    readonly editingTimer: ProjectHubTimer | null;
+    readonly mode: AutomationScheduleMode;
+    readonly title: string;
+    readonly promptHint: string;
+    readonly schedule: ProjectHubTimerSchedule;
+    readonly cancelOnEventKey: string;
+  }) => Promise<void>;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const locale = useLocale();
+  const [draft, setDraft] = useState<AutomationEditorDraft>(() =>
+    editingTimer !== null
+      ? timerToAutomationDraft(editingTimer)
+      : createEmptyAutomationDraft({ defaultTimeZone }),
+  );
+
+  const scheduleResult = buildAutomationScheduleFromDraft(draft);
+  const trimmedTitle = draft.title.trim();
+  const canSubmit = canSave && !saving && trimmedTitle.length > 0 && scheduleResult.ok;
+
+  const handleSubmit = async () => {
+    if (!canSubmit || !scheduleResult.ok) return;
+    await onSave({
+      editingTimer,
+      mode: draft.mode,
+      title: trimmedTitle,
+      promptHint: draft.promptHint.trim(),
+      schedule: scheduleResult.schedule,
+      cancelOnEventKey: draft.cancelOnEventKey.trim(),
+    });
+  };
+
+  return (
+    <Dialog
+      open
+      disablePointerDismissal
+      onOpenChange={(open) => {
+        if (!open && !saving) onClose();
+      }}
+    >
+      <DialogPopup className="max-w-xl">
+        <DialogHeader>
+          <DialogTitle>
+            {editingTimer !== null ? gt`Edit automation` : gt`New automation`}
+          </DialogTitle>
+          <DialogDescription>
+            <T>
+              Schedule the coordinator to run automatically at a fixed time, on a repeating
+              interval, or once at a chosen date.
+            </T>
+          </DialogDescription>
+        </DialogHeader>
+
+        <DialogPanel>
+          <fieldset disabled={saving} className="min-w-0 space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="hub-automation-title">
+                <T>Title</T>
+              </Label>
+              <Input
+                id="hub-automation-title"
+                value={draft.title}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, title: event.target.value }))
+                }
+                placeholder={gt`e.g. Daily PR triage`}
+                aria-label={gt`Automation title`}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="hub-automation-prompt">
+                <T>Prompt instructions</T>
+              </Label>
+              <Textarea
+                id="hub-automation-prompt"
+                rows={3}
+                value={draft.promptHint}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, promptHint: event.target.value }))
+                }
+                placeholder={gt`What should the coordinator check or do when this runs?`}
+                aria-label={gt`Automation instructions`}
+              />
+            </div>
+
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label>
+                  <T>Schedule</T>
+                </Label>
+                <ToggleGroup
+                  aria-label={gt`Schedule type`}
+                  value={[draft.mode]}
+                  onValueChange={(values) => {
+                    const mode = values[0];
+                    if (mode === "fixed_time" || mode === "interval" || mode === "once") {
+                      setDraft((current) => ({ ...current, mode }));
+                    }
+                  }}
+                >
+                  <Toggle value="fixed_time">
+                    <T>At a time</T>
+                  </Toggle>
+                  <Toggle value="interval">
+                    <T>Every interval</T>
+                  </Toggle>
+                  <Toggle value="once">
+                    <T>Once</T>
+                  </Toggle>
+                </ToggleGroup>
+              </div>
+
+              {draft.mode === "fixed_time" ? (
+                <div className="space-y-3 rounded-md border border-border/70 bg-background/60 p-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="hub-automation-time">
+                        <T>Run at</T>
+                      </Label>
+                      <Input
+                        id="hub-automation-time"
+                        type="time"
+                        nativeInput
+                        value={draft.timeOfDay}
+                        onChange={(event) =>
+                          setDraft((current) => ({ ...current, timeOfDay: event.target.value }))
+                        }
+                        aria-label={gt`Run time`}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="hub-automation-timezone">
+                        <T>Timezone</T>
+                      </Label>
+                      <Input
+                        id="hub-automation-timezone"
+                        value={draft.timezone}
+                        onChange={(event) =>
+                          setDraft((current) => ({ ...current, timezone: event.target.value }))
+                        }
+                        placeholder={defaultTimeZone || gt`Server local`}
+                        aria-label={gt`Timezone`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label>
+                        <T>Days</T>
+                      </Label>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isEveryDaySelection(draft.weekdays) ? "secondary" : "ghost"}
+                          onClick={() =>
+                            setDraft((current) => ({
+                              ...current,
+                              weekdays: [...AUTOMATION_ALL_WEEKDAYS],
+                            }))
+                          }
+                        >
+                          <T>Every day</T>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant={isWeekdaysSelection(draft.weekdays) ? "secondary" : "ghost"}
+                          onClick={() =>
+                            setDraft((current) => ({
+                              ...current,
+                              weekdays: [...AUTOMATION_BUSINESS_WEEKDAYS],
+                            }))
+                          }
+                        >
+                          <T>Weekdays</T>
+                        </Button>
+                      </div>
+                    </div>
+
+                    <ToggleGroup
+                      multiple
+                      variant="outline"
+                      size="sm"
+                      aria-label={gt`Days to run`}
+                      value={draft.weekdays.map(String)}
+                      onValueChange={(values) => {
+                        if (values.length === 0) return;
+                        setDraft((current) => ({ ...current, weekdays: values.map(Number) }));
+                      }}
+                    >
+                      {AUTOMATION_WEEKDAY_ORDER.map((day) => (
+                        <Toggle
+                          key={day}
+                          value={String(day)}
+                          aria-label={formatAutomationWeekdayShort(day, locale)}
+                        >
+                          {resolveMessage(AUTOMATION_WEEKDAY_SHORT_LABELS[day])}
+                        </Toggle>
+                      ))}
+                    </ToggleGroup>
+                  </div>
+                </div>
+              ) : draft.mode === "interval" ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-background/60 p-3">
+                  <Label htmlFor="hub-automation-interval-value">
+                    <T>Run every</T>
+                  </Label>
+                  <div className="w-24">
+                    <Input
+                      id="hub-automation-interval-value"
+                      type="number"
+                      nativeInput
+                      min={1}
+                      value={draft.intervalValue}
+                      onChange={(event) =>
+                        setDraft((current) => ({
+                          ...current,
+                          intervalValue: event.target.value,
+                        }))
+                      }
+                      aria-label={gt`Interval count`}
+                    />
+                  </div>
+                  <div className="w-32">
+                    <Select
+                      value={draft.intervalUnit}
+                      onValueChange={(value) => {
+                        if (value === "minutes" || value === "hours" || value === "days") {
+                          setDraft((current) => ({ ...current, intervalUnit: value }));
+                        }
+                      }}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt`Interval unit`}>
+                        <SelectValue>
+                          {resolveMessage(AUTOMATION_INTERVAL_UNIT_LABELS[draft.intervalUnit])}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {INTERVAL_UNITS.map((unit) => (
+                          <SelectItem key={unit} value={unit}>
+                            {resolveMessage(AUTOMATION_INTERVAL_UNIT_LABELS[unit])}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-background/60 p-3">
+                  <Label htmlFor="hub-automation-run-at">
+                    <T>Run on</T>
+                  </Label>
+                  <div className="w-56">
+                    <Input
+                      id="hub-automation-run-at"
+                      type="datetime-local"
+                      nativeInput
+                      value={draft.runAtLocal}
+                      onChange={(event) =>
+                        setDraft((current) => ({ ...current, runAtLocal: event.target.value }))
+                      }
+                      aria-label={gt`Run date and time`}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {scheduleResult.ok ? (
+                <div
+                  data-automation-schedule-preview="true"
+                  className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+                >
+                  <ClockIcon className="size-3.5 shrink-0" />
+                  <span>
+                    <T>
+                      Schedule preview:{" "}
+                      <Var>
+                        <strong className="font-medium text-foreground">
+                          {formatAutomationScheduleSummary(scheduleResult.schedule, {
+                            timestampFormat,
+                            locale,
+                            resolve: resolveMessage,
+                          })}
+                        </strong>
+                      </Var>
+                    </T>
+                  </span>
+                </div>
+              ) : (
+                <p className="text-xs text-destructive-foreground" role="alert">
+                  {formatAutomationScheduleError(scheduleResult.error, resolveMessage)}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="hub-automation-cancel-key">
+                <T>Cancel on event key (optional)</T>
+              </Label>
+              <Input
+                id="hub-automation-cancel-key"
+                size="sm"
+                value={draft.cancelOnEventKey}
+                onChange={(event) =>
+                  setDraft((current) => ({ ...current, cancelOnEventKey: event.target.value }))
+                }
+                placeholder={gt`Optional event key (e.g. ci:green)`}
+                aria-label={gt`Cancel on event key`}
+              />
+            </div>
+          </fieldset>
+        </DialogPanel>
+
+        <DialogFooter>
+          <DialogClose render={<Button variant="outline" size="sm" disabled={saving} />}>
+            <T>Cancel</T>
+          </DialogClose>
+          <Button size="sm" disabled={!canSubmit} onClick={() => void handleSubmit()}>
+            {saving ? (
+              <T>Saving...</T>
+            ) : editingTimer !== null ? (
+              <T>Save automation</T>
+            ) : (
+              <T>Create automation</T>
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
 export function ProjectHubAutomationTab({
   environmentId,
   projectId,
@@ -351,7 +738,9 @@ export function ProjectHubAutomationTab({
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const locale = useLocale();
   const navigate = useNavigate();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
 
   const config = snapshot.config;
   const breaker = snapshot.circuitBreaker;
@@ -422,6 +811,8 @@ export function ProjectHubAutomationTab({
           model: providerEntries[0].models[0]?.slug ?? "",
         }
       : null);
+
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [resettingBreaker, setResettingBreaker] = useState(false);
   const breakerCooldownMs =
@@ -556,15 +947,15 @@ export function ProjectHubAutomationTab({
   }, [policyNowMs, serverAttention, snapshot.serverTimeZone]);
 
   const serverDream = config?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
-  const serverDreamKey = serializeDreamConfig(serverDream);
-  const [syncedDreamKey, setSyncedDreamKey] = useState(serverDreamKey);
-  const [dreamEnabled, setDreamEnabled] = useState(serverDream.enabled);
+  const serverDreamTuningKey = serializeDreamTuning(serverDream);
+  const [syncedDreamTuningKey, setSyncedDreamTuningKey] = useState(serverDreamTuningKey);
   const [dreamModelSelection, setDreamModelSelection] = useState<ModelSelection | null>(
     serverDream.modelSelection,
   );
   const [dreamIdleDraft, setDreamIdleDraft] = useState(String(serverDream.idleMinutes));
   const [dreamMinEventsDraft, setDreamMinEventsDraft] = useState(String(serverDream.minEvents));
-  const [savingDreamConfig, setSavingDreamConfig] = useState(false);
+  const [savingDreaming, setSavingDreaming] = useState(false);
+  const [savingDreamTuning, setSavingDreamTuning] = useState(false);
   const [triggeringDream, setTriggeringDream] = useState(false);
   const [expandedDreamIds, setExpandedDreamIds] = useState<ReadonlySet<string>>(() => new Set());
   const [dreamDiffsById, setDreamDiffsById] = useState<ReadonlyMap<string, DreamDiffState>>(
@@ -573,9 +964,8 @@ export function ProjectHubAutomationTab({
   const [pendingRevertRun, setPendingRevertRun] = useState<ProjectDreamRun | null>(null);
   const [revertingDreamId, setRevertingDreamId] = useState<string | null>(null);
 
-  if (syncedDreamKey !== serverDreamKey) {
-    setSyncedDreamKey(serverDreamKey);
-    setDreamEnabled(serverDream.enabled);
+  if (syncedDreamTuningKey !== serverDreamTuningKey) {
+    setSyncedDreamTuningKey(serverDreamTuningKey);
     setDreamModelSelection(serverDream.modelSelection);
     setDreamIdleDraft(String(serverDream.idleMinutes));
     setDreamMinEventsDraft(String(serverDream.minEvents));
@@ -583,7 +973,7 @@ export function ProjectHubAutomationTab({
 
   const nightlyDreamTimer =
     snapshot.timers.find((timer) => timer.id === snapshot.nightlyDreamTimerId) ?? null;
-  const inheritedTimeZone = serverAttention.quietHours?.timezone ?? snapshot.serverTimeZone;
+  const inheritedTimeZone = serverAttention.quietHours?.timezone ?? snapshot.serverTimeZone ?? "";
   const serverNightlyTime =
     nightlyDreamTimer?.schedule.type === "fixed_time"
       ? nightlyDreamTimer.schedule.timeOfDay
@@ -600,17 +990,10 @@ export function ProjectHubAutomationTab({
   }
 
   const [timerFilter, setTimerFilter] = useState<TimerStatusFilter>("all");
-  const [showTimerForm, setShowTimerForm] = useState(false);
-  const [timerKind, setTimerKind] = useState<ProjectHubTimerKind>("followup");
-  const [dreamScheduleKind, setDreamScheduleKind] = useState<DreamScheduleKind>("interval");
-  const [timerTitle, setTimerTitle] = useState("");
-  const [timerPromptHint, setTimerPromptHint] = useState("");
-  const [timerMinutes, setTimerMinutes] = useState("30");
-  const [timerTimeOfDay, setTimerTimeOfDay] = useState("09:00");
-  const [timerTimezone, setTimerTimezone] = useState("");
-  const [editingTimer, setEditingTimer] = useState<ProjectHubTimer | null>(null);
-  const [timerCancelKey, setTimerCancelKey] = useState("");
-  const [creatingTimer, setCreatingTimer] = useState(false);
+  const [editorState, setEditorState] = useState<{
+    readonly editingTimer: ProjectHubTimer | null;
+  } | null>(null);
+  const [savingTimer, setSavingTimer] = useState(false);
   const [busyTimerId, setBusyTimerId] = useState<string | null>(null);
 
   const [inboxFilter, setInboxFilter] = useState<InboxStatusFilter>("all");
@@ -676,27 +1059,25 @@ export function ProjectHubAutomationTab({
 
   const attentionDirty = attentionPatch !== null ? Object.keys(attentionPatch).length > 0 : true;
 
+  const nightlyTimeValid = isValidTimeOfDay(nightlyTimeDraft);
+  const nightlyDirty = nightlyTimeDraft !== serverNightlyTime;
+
   const parsedDreamIdle = parseBoundedInt(dreamIdleDraft, 1, MAX_ATTENTION_WINDOW_MINUTES);
   const parsedDreamMinEvents = parseBoundedInt(dreamMinEventsDraft, 1, 10_000);
-  const dreamValid =
-    parsedDreamIdle !== null && parsedDreamMinEvents !== null && isValidTimeOfDay(nightlyTimeDraft);
-
-  // lastDreamAt is the server's watermark: shown, never sent back.
-  const dreamDraftConfig: ProjectHubDreamConfigPatch | null =
+  const dreamTuningValid = parsedDreamIdle !== null && parsedDreamMinEvents !== null;
+  const dreamTuningDraft: ProjectHubDreamConfigPatch | null =
     parsedDreamIdle !== null && parsedDreamMinEvents !== null
       ? {
-          enabled: dreamEnabled,
+          enabled: serverDream.enabled,
           modelSelection: dreamModelSelection,
           idleMinutes: parsedDreamIdle,
           minEvents: parsedDreamMinEvents,
         }
       : null;
-
-  const nightlyTimeValid = isValidTimeOfDay(nightlyTimeDraft);
-  const nightlyDirty = nightlyTimeValid && nightlyTimeDraft.trim() !== serverNightlyTime;
-  const dreamConfigDirty =
-    dreamDraftConfig !== null ? serializeDreamConfig(dreamDraftConfig) !== serverDreamKey : true;
-  const dreamDirty = dreamConfigDirty || nightlyDirty;
+  const dreamTuningDirty =
+    dreamTuningDraft !== null
+      ? serializeDreamTuning(dreamTuningDraft) !== serverDreamTuningKey
+      : true;
 
   const coordinatorModelSelection = config?.coordinatorModelSelection ?? null;
   const inheritedCoordinatorModelLabel = coordinatorModelSelection
@@ -717,7 +1098,10 @@ export function ProjectHubAutomationTab({
       )
     : null;
 
-  // The nightly dream's timer is edited in the Dreaming section, not listed with the others.
+  const latestDreamRun = snapshot.recentDreamRuns[0];
+  const latestDreamDiagnostics = latestDreamRun?.diagnostics;
+
+  // The nightly dream's timer is managed in the Dreaming card, not listed with custom automations.
   const listedTimers = snapshot.timers.filter((t) => t.id !== nightlyDreamTimer?.id);
   const activeTimersCount = listedTimers.filter((t) => t.enabled).length;
   const pausedTimersCount = listedTimers.filter(
@@ -742,30 +1126,12 @@ export function ProjectHubAutomationTab({
       ? snapshot.recentInbox
       : snapshot.recentInbox.filter((ev) => ev.status === inboxFilter);
 
-  const timerSchedulePreview = buildValidatedTimerSchedule({
-    kind: timerKind,
-    dreamScheduleKind,
-    minutesRaw: timerMinutes,
-    timeOfDayRaw: timerTimeOfDay,
-    timezoneRaw: timerTimezone,
-    nowMs: 0,
-  });
-
-  const formatTimerScheduleError = (error: TimerScheduleValidationError): string => {
-    switch (error) {
-      case "invalid_minutes":
-        return gt`Enter a positive whole number of minutes`;
-      case "minutes_out_of_range":
-        return gt`Enter a value between 1 and ${{ max: MAX_TIMER_MINUTES }} minutes`;
-      case "invalid_time_of_day":
-        return gt`Enter a valid 24-hour time in HH:MM format (00:00-23:59)`;
-      case "invalid_timezone":
-        return gt`Enter a valid IANA timezone (for example, America/New_York or UTC).`;
-    }
-  };
-
   const selectedAttentionModeMeta =
     ATTENTION_MODES.find((entry) => entry.value === attentionMode) ?? ATTENTION_MODES[1]!;
+  const serverAttentionModeMeta =
+    ATTENTION_MODES.find((entry) => entry.value === serverAttention.mode) ?? ATTENTION_MODES[1]!;
+
+  const advancedSummary = gt`${{ mode: resolveMessage(serverAttentionModeMeta.label) }} · ${{ wakes: serverMaxWakes }} wakes/hr · Max ${{ rounds: serverReviewPolicy.maxRounds }} review rounds`;
 
   const handleResetBreaker = async () => {
     if (!canResetBreaker) return;
@@ -874,6 +1240,33 @@ export function ProjectHubAutomationTab({
     }
   };
 
+  const handleDisableDndFromBanner = async () => {
+    if (!config || !canUpdateConfig) return;
+    setResumingSuppression(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        attentionPolicy: {
+          dndEnabled: false,
+        },
+      },
+    });
+    setResumingSuppression(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Do Not Disturb turned off`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to update attention policy`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
   const handleSaveAttentionPolicy = async () => {
     if (
       !config ||
@@ -906,27 +1299,61 @@ export function ProjectHubAutomationTab({
     }
   };
 
-  const handleSaveDreamConfig = async () => {
-    if (!config || !canUpdateConfig || dreamDraftConfig === null) return;
-    setSavingDreamConfig(true);
+  const handleSaveDreaming = async (change: {
+    readonly enabled?: boolean;
+    readonly nightlyDreamTime?: string;
+  }) => {
+    if (!config || !canUpdateConfig) return;
+    setSavingDreaming(true);
     const result = await updateConfig({
       environmentId,
       input: {
         projectId,
-        ...(dreamConfigDirty ? { dreamConfig: dreamDraftConfig } : {}),
-        ...(nightlyDirty ? { nightlyDreamTime: nightlyTimeDraft.trim() } : {}),
+        ...(change.enabled !== undefined
+          ? {
+              dreamConfig: {
+                enabled: change.enabled,
+                modelSelection: serverDream.modelSelection,
+                idleMinutes: serverDream.idleMinutes,
+                minEvents: serverDream.minEvents,
+              },
+            }
+          : {}),
+        ...(change.nightlyDreamTime !== undefined
+          ? { nightlyDreamTime: change.nightlyDreamTime }
+          : {}),
       },
     });
-    setSavingDreamConfig(false);
+    setSavingDreaming(false);
+    if (result._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to save dreaming configuration`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleSaveDreamTuning = async () => {
+    if (!config || !canUpdateConfig || dreamTuningDraft === null || !dreamTuningDirty) return;
+    setSavingDreamTuning(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        dreamConfig: dreamTuningDraft,
+      },
+    });
+    setSavingDreamTuning(false);
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: gt`Dreaming configuration saved`,
+        title: gt`Dreaming tuning saved`,
       });
     } else {
       toastManager.add({
         type: "error",
-        title: gt`Failed to save dreaming configuration`,
+        title: gt`Failed to save dreaming tuning`,
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -1067,144 +1494,70 @@ export function ProjectHubAutomationTab({
     }
   };
 
-  const closeTimerForm = () => {
-    setTimerTitle("");
-    setTimerPromptHint("");
-    setTimerCancelKey("");
-    setTimerTimezone("");
-    setEditingTimer(null);
-    setShowTimerForm(false);
-  };
+  const handleSaveAutomation = async (payload: {
+    readonly editingTimer: ProjectHubTimer | null;
+    readonly mode: AutomationScheduleMode;
+    readonly title: string;
+    readonly promptHint: string;
+    readonly schedule: ProjectHubTimerSchedule;
+    readonly cancelOnEventKey: string;
+  }) => {
+    const isEdit = payload.editingTimer !== null;
+    if (isEdit ? !canUpdateTimer : !canCreateTimer) return;
 
-  const handleCreateTimer = async () => {
-    if (editingTimer === null ? !canCreateTimer : !canUpdateTimer) return;
-    const trimmedTitle = timerTitle.trim();
-    if (!trimmedTitle) {
-      toastManager.add({ type: "error", title: gt`Enter a timer title` });
-      return;
-    }
-
-    const builtSchedule = buildValidatedTimerSchedule({
-      kind: timerKind,
-      dreamScheduleKind,
-      minutesRaw: timerMinutes,
-      timeOfDayRaw: timerTimeOfDay,
-      timezoneRaw: timerTimezone,
-    });
-    if (!builtSchedule.ok) {
-      toastManager.add({
-        type: "error",
-        title: formatTimerScheduleError(builtSchedule.error),
-      });
-      return;
-    }
-
-    const editedSchedule = editingTimer?.schedule;
-    // Weekdays have no form field, and the minutes field rounds, so an edit keeps what it can't show.
-    const schedule =
-      builtSchedule.schedule.type === "fixed_time" &&
-      editedSchedule?.type === "fixed_time" &&
-      editedSchedule.weekdays !== undefined
-        ? { ...builtSchedule.schedule, weekdays: editedSchedule.weekdays }
-        : builtSchedule.schedule.type === "interval" &&
-            editedSchedule?.type === "interval" &&
-            timerMinutes === formatIntervalMinutes(editedSchedule.everyMs)
-          ? editedSchedule
-          : builtSchedule.schedule;
-    const promptHint = timerPromptHint.trim();
-    const cancelOnEventKey = timerCancelKey.trim();
-
-    setCreatingTimer(true);
+    setSavingTimer(true);
     const result =
-      editingTimer === null
+      payload.editingTimer === null
         ? await createTimer({
             environmentId,
             input: {
               projectId,
-              kind: timerKind,
-              title: trimmedTitle,
-              promptHint,
-              schedule,
-              ...(cancelOnEventKey ? { cancelOnEventKey } : {}),
+              kind: automationTimerKindForMode(payload.mode),
+              title: payload.title,
+              promptHint: payload.promptHint,
+              schedule: payload.schedule,
+              ...(payload.cancelOnEventKey ? { cancelOnEventKey: payload.cancelOnEventKey } : {}),
             },
           })
         : await updateTimer({
             environmentId,
             input: {
               projectId,
-              timerId: editingTimer.id,
-              title: trimmedTitle,
-              promptHint,
-              schedule,
-              cancelOnEventKey: cancelOnEventKey || null,
+              timerId: payload.editingTimer.id,
+              title: payload.title,
+              promptHint: payload.promptHint,
+              schedule: payload.schedule,
+              cancelOnEventKey: payload.cancelOnEventKey || null,
             },
           });
-    setCreatingTimer(false);
+    setSavingTimer(false);
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: editingTimer !== null ? gt`Timer updated` : gt`Timer scheduled`,
+        title: isEdit ? gt`Automation updated` : gt`Automation scheduled`,
       });
-      closeTimerForm();
+      setEditorState(null);
     } else {
       toastManager.add({
         type: "error",
-        title: editingTimer !== null ? gt`Failed to update timer` : gt`Failed to schedule timer`,
+        title: isEdit ? gt`Failed to update automation` : gt`Failed to schedule automation`,
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
   };
 
-  const handleEditTimer = (timer: ProjectHubTimer) => {
-    setEditingTimer(timer);
-    setTimerKind(timer.kind);
-    setTimerTitle(timer.title);
-    setTimerPromptHint(timer.promptHint);
-    setTimerCancelKey(timer.cancelOnEventKey ?? "");
-    if (timer.schedule.type === "fixed_time") {
-      setDreamScheduleKind("fixed_time");
-      setTimerTimeOfDay(timer.schedule.timeOfDay);
-      setTimerTimezone(timer.schedule.timezone ?? "");
-    } else if (timer.schedule.type === "interval") {
-      setDreamScheduleKind("interval");
-      setTimerMinutes(formatIntervalMinutes(timer.schedule.everyMs));
-    }
-    setShowTimerForm(true);
-  };
-
-  const handleCancelTimer = async (timerId: string) => {
-    if (!canCancelTimer) return;
-    setBusyTimerId(timerId);
-    const result = await cancelTimer({
-      environmentId,
-      input: { projectId, timerId },
-    });
+  const handleSetTimerEnabled = async (timer: ProjectHubTimer, enabled: boolean) => {
+    if (enabled ? !canResumeTimer : !canCancelTimer) return;
+    setBusyTimerId(timer.id);
+    const input = { projectId, timerId: timer.id };
+    const result = enabled
+      ? await resumeTimer({ environmentId, input })
+      : await cancelTimer({ environmentId, input });
     setBusyTimerId(null);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Timer canceled` });
-    } else {
+    if (result._tag !== "Success") {
       toastManager.add({
         type: "error",
-        title: gt`Failed to cancel timer`,
-        description: formatEnvironmentQueryError(result.cause, resolveMessage),
-      });
-    }
-  };
-
-  const handleResumeTimer = async (timerId: string) => {
-    if (!canResumeTimer) return;
-    setBusyTimerId(timerId);
-    const result = await resumeTimer({
-      environmentId,
-      input: { projectId, timerId },
-    });
-    setBusyTimerId(null);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Timer resumed` });
-    } else {
-      toastManager.add({
-        type: "error",
-        title: gt`Failed to resume timer`,
+        title: gt`Could not update automation`,
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -1222,533 +1575,338 @@ export function ProjectHubAutomationTab({
     });
   };
 
-  const timerUsesFixedTime =
-    timerKind === "fixed_time" || (timerKind === "dream" && dreamScheduleKind === "fixed_time");
-
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
-          {/* Circuit Breaker Card */}
-          <section
-            aria-label={gt`Coordinator Circuit Breaker`}
-            data-automation-section="circuit-breaker"
-            className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4"
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-6">
+        {/* Critical Runtime Banners: surfaced near top even while Advanced settings is collapsed */}
+        {breakerTripped ? (
+          <div
+            role="alert"
+            data-automation-banner="circuit-breaker"
+            className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/8 p-4"
           >
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {breakerTripped ? (
-                    <ShieldAlertIcon className="size-4 text-destructive-foreground" />
-                  ) : (
-                    <ShieldCheckIcon className="size-4 text-muted-foreground" />
-                  )}
-                  <h2 className="text-sm font-semibold text-foreground">
-                    <T>Coordinator Circuit Breaker</T>
-                  </h2>
-                </div>
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <ShieldAlertIcon className="mt-0.5 size-4 shrink-0 text-destructive-foreground" />
+              <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={breakerTripped ? "destructive" : "success"} size="sm">
-                    {breakerTripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
+                  <span className="text-sm font-semibold text-foreground">
+                    <T>Coordinator Circuit Breaker</T>
+                  </span>
+                  <Badge variant="destructive" size="sm">
+                    <T>Tripped (Paused)</T>
                   </Badge>
-                  {breakerTripped && breaker.tripReason === "tight_loop" ? (
+                  {breaker.tripReason === "tight_loop" ? (
                     <Badge variant="warning" size="sm">
                       <T>Tight-loop guard</T>
                     </Badge>
                   ) : null}
-                  {breakerTripped && breaker.tripReason === "consecutive_failures" ? (
+                  {breaker.tripReason === "consecutive_failures" ? (
                     <Badge variant="warning" size="sm">
                       <T>Consecutive failures</T>
                     </Badge>
                   ) : null}
-                </div>
-              </div>
-
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  Caps autonomous coordinator wakeups per rolling hour to prevent runaway loops.
-                </T>
-              </p>
-
-              <div className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-background p-3">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-muted-foreground">
-                    <T>Hourly wakeup budget</T>
-                  </span>
-                  <span className="font-mono font-medium tabular-nums text-foreground">
+                  <span className="font-mono text-xs tabular-nums text-muted-foreground">
                     {breaker.wakesInWindow} / {breaker.maxWakesPerHour}
                   </span>
                 </div>
-                <div
-                  className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-                  role="progressbar"
-                  aria-label={gt`Hourly wakeup usage`}
-                  aria-valuenow={breaker.wakesInWindow}
-                  aria-valuemin={0}
-                  aria-valuemax={breaker.maxWakesPerHour}
-                >
-                  <div
-                    className={
-                      breakerTripped
-                        ? "h-full rounded-full bg-destructive transition-[width]"
-                        : wakeRatioPercent >= 75
-                          ? "h-full rounded-full bg-warning transition-[width]"
-                          : "h-full rounded-full bg-primary transition-[width]"
-                    }
-                    style={{ width: `${wakeRatioPercent}%` }}
-                  />
-                </div>
-                {breakerTripped ? (
-                  <CircuitBreakerTrippedNotice breaker={breaker} statusNowMs={breakerStatusNowMs} />
-                ) : (
-                  <p className="pt-1 text-xs text-muted-foreground">
-                    <T>
-                      <Var>{Math.max(0, breaker.maxWakesPerHour - breaker.wakesInWindow)}</Var>{" "}
-                      autonomous wakes remaining in the current window.
-                    </T>
-                  </p>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="automation-max-wakes-per-hour"
-                  className="text-xs font-medium text-foreground"
-                >
-                  <T>Max wakes per hour</T>
-                </label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="automation-max-wakes-per-hour"
-                    size="sm"
-                    type="number"
-                    min={MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR}
-                    max={MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR}
-                    value={maxWakesDraft}
-                    disabled={!canUpdateConfig || config === null}
-                    onChange={(event) => setMaxWakesDraft(event.target.value)}
-                    aria-label={gt`Max wakes per hour`}
-                  />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={
-                      savingMaxWakes ||
-                      !canUpdateConfig ||
-                      config === null ||
-                      parsedMaxWakes === null ||
-                      !maxWakesDirty
-                    }
-                    onClick={() => void handleSaveMaxWakes()}
-                  >
-                    {savingMaxWakes ? <T>Saving...</T> : <T>Save Limit</T>}
-                  </Button>
-                </div>
-                {parsedMaxWakes === null ? (
-                  <p className="text-xs text-destructive-foreground">
-                    <T>
-                      Enter a whole number between <Var>{MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR}</Var>{" "}
-                      and <Var>{MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR}</Var>.
-                    </T>
-                  </p>
-                ) : null}
+                <CircuitBreakerTrippedNotice breaker={breaker} statusNowMs={breakerStatusNowMs} />
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-              <span className="text-xs text-muted-foreground">
-                {breakerTripped ? (
-                  <T>Reset clears the window counter and drains pending inbox events.</T>
-                ) : (
-                  <T>Reset clears the rolling wakeup counter immediately.</T>
-                )}
-              </span>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <Button size="xs" variant="outline" onClick={() => setAdvancedOpen(true)}>
+                <T>Configure</T>
+              </Button>
               <Button
-                size="sm"
-                variant={breakerTripped ? "default" : "outline"}
-                disabled={
-                  resettingBreaker ||
-                  !canResetBreaker ||
-                  config === null ||
-                  (!breakerTripped &&
-                    breaker.wakesInWindow === 0 &&
-                    (breaker.consecutiveFailures ?? 0) === 0 &&
-                    (breaker.rapidWakesInWindow ?? 0) === 0)
-                }
+                size="xs"
+                variant="default"
+                disabled={resettingBreaker || !canResetBreaker || config === null}
                 onClick={() => void handleResetBreaker()}
               >
                 <RotateCcwIcon />
                 {resettingBreaker ? <T>Resetting...</T> : <T>Reset & Resume Now</T>}
               </Button>
             </div>
-          </section>
+          </div>
+        ) : null}
 
-          {/* Attention Policy Card */}
-          <section
-            aria-label={gt`Attention Policy`}
-            data-automation-section="attention-policy"
-            className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4"
+        {attentionSuppression.paused || attentionSuppression.suppressed ? (
+          <div
+            role="status"
+            data-automation-banner="attention-suppression"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning/8 px-4 py-3"
           >
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <BellIcon className="size-4 text-muted-foreground" />
-                  <h2 className="text-sm font-semibold text-foreground">
-                    <T>Attention Policy</T>
-                  </h2>
-                </div>
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <BellIcon className="size-4 shrink-0 text-warning-foreground" />
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-xs">
                 {attentionSuppression.paused ? (
-                  <div className="flex items-center gap-1.5">
+                  <>
                     <Badge variant="info" size="sm">
                       <T>Paused for session</T>
                     </Badge>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={resumingSuppression || !canUpdateConfig || config === null}
-                      onClick={() => void handleResumeSuppression()}
-                    >
-                      {attentionSuppression.pausedReason === "quiet_hours" ? (
-                        <T>Re-enable Quiet Hours</T>
+                    <span className="text-muted-foreground">
+                      {attentionSuppression.pausedUntil ? (
+                        <T>
+                          Alert suppression is paused until{" "}
+                          <Var>
+                            {formatHubTimestamp(attentionSuppression.pausedUntil, resolveMessage)}
+                          </Var>
+                          .
+                        </T>
                       ) : (
-                        <T>Re-enable DND</T>
+                        <T>Alert suppression is temporarily paused for this session.</T>
                       )}
-                    </Button>
-                  </div>
-                ) : attentionSuppression.suppressed ? (
-                  <Badge variant="warning" size="sm">
-                    {attentionSuppression.activeReason === "quiet_hours" ? (
-                      <T>Quiet hours active</T>
-                    ) : (
-                      <T>DND active</T>
-                    )}
-                  </Badge>
-                ) : null}
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="automation-attention-mode"
-                  className="text-xs font-medium text-foreground"
-                >
-                  <T>Notification Mode</T>
-                </label>
-                <Select
-                  value={attentionMode}
-                  onValueChange={(value) => {
-                    if (value === "quiet" || value === "balanced" || value === "active") {
-                      setAttentionMode(value);
-                    }
-                  }}
-                  disabled={!canUpdateConfig || config === null}
-                >
-                  <SelectTrigger
-                    id="automation-attention-mode"
-                    size="sm"
-                    aria-label={gt`Attention mode`}
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {ATTENTION_MODES.map((entry) => (
-                      <SelectItem key={entry.value} value={entry.value}>
-                        {resolveMessage(entry.label)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  {resolveMessage(selectedAttentionModeMeta.description)}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="automation-digest-interval"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    <T>Digest interval (minutes)</T>
-                  </label>
-                  <Input
-                    id="automation-digest-interval"
-                    size="sm"
-                    type="number"
-                    min={1}
-                    max={MAX_ATTENTION_WINDOW_MINUTES}
-                    value={digestIntervalDraft}
-                    disabled={!canUpdateConfig || config === null}
-                    onChange={(event) => setDigestIntervalDraft(event.target.value)}
-                    aria-label={gt`Digest interval minutes`}
-                  />
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="automation-dedupe-window"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    <T>Dedupe window (minutes)</T>
-                  </label>
-                  <Input
-                    id="automation-dedupe-window"
-                    size="sm"
-                    type="number"
-                    min={1}
-                    max={MAX_ATTENTION_WINDOW_MINUTES}
-                    value={dedupeWindowDraft}
-                    disabled={!canUpdateConfig || config === null}
-                    onChange={(event) => setDedupeWindowDraft(event.target.value)}
-                    aria-label={gt`Dedupe window minutes`}
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background p-3">
-                <div className="flex flex-col gap-0.5">
-                  <span className="text-xs font-medium text-foreground">
-                    <T>Do Not Disturb</T>
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {attentionSuppression.paused && attentionSuppression.pausedUntil ? (
-                      <T>
-                        Paused for this session until{" "}
-                        <Var>
-                          {formatHubTimestamp(attentionSuppression.pausedUntil, resolveMessage)}
-                        </Var>
-                        .
-                      </T>
-                    ) : (
-                      <T>Defer non-urgent alerts until turned off or paused on visit.</T>
-                    )}
-                  </span>
-                </div>
-                <Switch
-                  checked={dndEnabled}
-                  disabled={!canUpdateConfig || config === null}
-                  onCheckedChange={(checked) => setDndEnabled(Boolean(checked))}
-                  aria-label={gt`Do Not Disturb`}
-                />
-              </div>
-
-              <div className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex flex-col gap-0.5">
-                    <span className="text-xs font-medium text-foreground">
-                      <T>Quiet hours</T>
                     </span>
-                    <span className="text-xs text-muted-foreground">
-                      <T>Defer non-urgent alerts until quiet hours end.</T>
+                  </>
+                ) : (
+                  <>
+                    <Badge variant="warning" size="sm">
+                      {attentionSuppression.activeReason === "quiet_hours" ? (
+                        <T>Quiet hours active</T>
+                      ) : (
+                        <T>DND active</T>
+                      )}
+                    </Badge>
+                    <span className="text-muted-foreground">
+                      <T>Non-urgent coordinator alerts are currently suppressed.</T>
                     </span>
-                  </div>
-                  <Switch
-                    checked={quietHoursEnabled}
-                    disabled={!canUpdateConfig || config === null}
-                    onCheckedChange={(checked) => setQuietHoursEnabled(Boolean(checked))}
-                    aria-label={gt`Enable quiet hours`}
-                  />
-                </div>
-
-                {quietHoursEnabled ? (
-                  <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-3">
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs text-muted-foreground">
-                        <T>Start hour</T>
-                      </span>
-                      <Select
-                        value={String(quietStartHour)}
-                        onValueChange={(value) => {
-                          if (value !== null) setQuietStartHour(Number.parseInt(value, 10));
-                        }}
-                        disabled={!canUpdateConfig || config === null}
-                      >
-                        <SelectTrigger size="sm" aria-label={gt`Quiet hours start`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {QUIET_HOURS_OPTIONS.map((hour) => (
-                            <SelectItem key={hour} value={String(hour)}>
-                              {formatHourLabel(hour)}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs text-muted-foreground">
-                        <T>End hour</T>
-                      </span>
-                      <Select
-                        value={String(quietEndHour)}
-                        onValueChange={(value) => {
-                          if (value !== null) setQuietEndHour(Number.parseInt(value, 10));
-                        }}
-                        disabled={!canUpdateConfig || config === null}
-                      >
-                        <SelectTrigger size="sm" aria-label={gt`Quiet hours end`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectPopup>
-                          {QUIET_HOURS_OPTIONS.map((hour) => (
-                            <SelectItem key={hour} value={String(hour)}>
-                              {formatHourLabel(hour)}
-                            </SelectItem>
-                          ))}
-                        </SelectPopup>
-                      </Select>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <span className="text-xs text-muted-foreground">
-                        <T>Timezone (optional)</T>
-                      </span>
-                      <Input
-                        size="sm"
-                        value={quietTimezoneDraft}
-                        disabled={!canUpdateConfig || config === null}
-                        onChange={(event) => setQuietTimezoneDraft(event.target.value)}
-                        placeholder={snapshot.serverTimeZone ?? gt`Server local`}
-                        aria-label={gt`Quiet hours timezone`}
-                      />
-                    </div>
-                  </div>
-                ) : null}
-                {!quietHoursRangeValid ? (
-                  <p className="text-xs text-destructive-foreground">
-                    <T>Start and end hours must be different when quiet hours are enabled.</T>
-                  </p>
-                ) : null}
-                {!timezoneValid ? (
-                  <p className="text-xs text-destructive-foreground">
-                    <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
-                  </p>
-                ) : null}
+                  </>
+                )}
               </div>
             </div>
-
-            <div className="flex justify-end border-t border-border/60 pt-3">
-              <Button
-                size="sm"
-                disabled={
-                  !attentionDirty ||
-                  !attentionValid ||
-                  savingAttention ||
-                  !canUpdateConfig ||
-                  config === null
-                }
-                onClick={() => void handleSaveAttentionPolicy()}
-              >
-                {savingAttention ? <T>Saving...</T> : <T>Save Attention Policy</T>}
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {attentionSuppression.paused ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={resumingSuppression || !canUpdateConfig || config === null}
+                  onClick={() => void handleResumeSuppression()}
+                >
+                  {attentionSuppression.pausedReason === "quiet_hours" ? (
+                    <T>Re-enable Quiet Hours</T>
+                  ) : (
+                    <T>Re-enable DND</T>
+                  )}
+                </Button>
+              ) : attentionSuppression.activeReason === "dnd" ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={resumingSuppression || !canUpdateConfig || config === null}
+                  onClick={() => void handleDisableDndFromBanner()}
+                >
+                  <T>Turn off DND</T>
+                </Button>
+              ) : null}
+              <Button size="xs" variant="ghost" onClick={() => setAdvancedOpen(true)}>
+                <T>Configure</T>
               </Button>
             </div>
-          </section>
-        </div>
+          </div>
+        ) : null}
 
-        {/* Review Policy Card */}
+        {/* Surface 1 (Primary): Scheduled Automations */}
         <section
-          aria-label={gt`Review Policy`}
-          data-automation-section="review-policy"
-          className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4"
+          aria-label={gt`Scheduled Automations`}
+          data-automation-section="timers"
+          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-col gap-0.5">
-              <div className="flex items-center gap-2">
-                <ShieldCheckIcon className="size-4 text-muted-foreground" />
-                <h2 className="text-sm font-semibold text-foreground">
-                  <T>Review Policy</T>
-                </h2>
-                <Badge variant="outline" size="sm">
-                  {gt({
-                    context: "review policy max rounds badge",
-                  })`Max ${{ max: serverReviewPolicy.maxRounds }}`}
-                </Badge>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  Caps automated review rounds per task or PR and marks the final round for blocker
-                  verification only.
-                </T>
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="automation-max-review-rounds"
-                className="text-xs font-medium text-foreground"
-              >
-                <T>Max review rounds</T>
-              </label>
-              <Input
-                id="automation-max-review-rounds"
-                size="sm"
-                type="number"
-                min={1}
-                max={MAX_PROJECT_HUB_REVIEW_ROUNDS}
-                value={maxReviewRoundsDraft}
-                disabled={!canUpdateConfig || config === null}
-                onChange={(event) => setMaxReviewRoundsDraft(event.target.value)}
-                aria-label={gt`Max review rounds`}
-              />
-              {parsedMaxReviewRounds === null ? (
-                <p className="text-xs text-destructive-foreground">
+            <div className="flex flex-wrap items-center gap-2">
+              <ClockIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Scheduled Automations</T>
+              </h2>
+              {activeTimersCount > 0 ? (
+                <Badge variant="info" size="sm">
                   <T>
-                    Enter a whole number between 1 and <Var>{MAX_PROJECT_HUB_REVIEW_ROUNDS}</Var>.
+                    <Var>{activeTimersCount}</Var> active
                   </T>
-                </p>
+                </Badge>
+              ) : null}
+              {pausedTimersCount > 0 ? (
+                <Badge variant="secondary" size="sm">
+                  <T>
+                    <Var>{pausedTimersCount}</Var> paused
+                  </T>
+                </Badge>
               ) : null}
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-background/50 px-3 py-2">
-              <div className="flex flex-col gap-0.5">
-                <label
-                  htmlFor="automation-escalate-unresolved-p1"
-                  className="text-xs font-medium text-foreground"
-                >
-                  <T>Escalate unresolved P1</T>
-                </label>
-                <span className="text-xs text-muted-foreground">
-                  <T>Send an attention Outbox alert if P0/P1 blockers remain at the cap.</T>
-                </span>
-              </div>
-              <Switch
-                id="automation-escalate-unresolved-p1"
-                checked={escalateUnresolvedP1}
-                disabled={!canUpdateConfig || config === null}
-                onCheckedChange={(checked) => setEscalateUnresolvedP1(checked)}
-                aria-label={gt`Escalate unresolved P1`}
-              />
+            <div className="flex flex-wrap items-center gap-1.5">
+              {listedTimers.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1">
+                  {TIMER_STATUS_FILTERS.map((filter) => (
+                    <Button
+                      key={filter.value}
+                      size="micro"
+                      variant={timerFilter === filter.value ? "secondary" : "ghost"}
+                      onClick={() => setTimerFilter(filter.value)}
+                    >
+                      {resolveMessage(filter.label)}
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canCreateTimer || config === null}
+                onClick={() => setEditorState({ editingTimer: null })}
+              >
+                <PlusIcon />
+                <T>New automation</T>
+              </Button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-3">
-            <Button
-              size="sm"
-              disabled={
-                !reviewPolicyDirty ||
-                parsedMaxReviewRounds === null ||
-                savingReviewPolicy ||
-                !canUpdateConfig ||
-                config === null
-              }
-              onClick={() => void handleSaveReviewPolicy()}
-            >
-              {savingReviewPolicy ? <T>Saving...</T> : <T>Save Review Policy</T>}
-            </Button>
-          </div>
+          {listedTimers.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <ClockIcon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>No scheduled automations</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>
+                    Schedule recurring checks, daily summaries, or one-time follow-ups for this
+                    project.
+                  </T>
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : visibleTimers.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              <T>No automations match this filter.</T>
+            </p>
+          ) : (
+            <div className="divide-y divide-border/50 rounded-md border border-border/70 bg-background">
+              {visibleTimers.map((timer) => {
+                const status = projectHubTimerStatus(timer);
+                const isActive = status === "active";
+                const busy = busyTimerId === timer.id;
+                return (
+                  <div
+                    key={timer.id}
+                    data-timer-id={timer.id}
+                    data-timer-status={status}
+                    className="flex items-center justify-between gap-3 px-3.5 py-3"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={
+                            isActive
+                              ? "truncate text-sm font-medium text-foreground"
+                              : "truncate text-sm font-medium text-muted-foreground"
+                          }
+                        >
+                          {timer.title}
+                        </span>
+                        {timer.kind === "dream" ? (
+                          <Badge variant="outline" size="sm">
+                            <T context="automation kind">Dream</T>
+                          </Badge>
+                        ) : null}
+                        {timer.cancelOnEventKey ? (
+                          <Badge variant="outline" size="sm">
+                            <T>
+                              cancel on: <Var>{timer.cancelOnEventKey}</Var>
+                            </T>
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      <p className="text-xs text-muted-foreground">
+                        {formatAutomationScheduleSummary(timer.schedule, {
+                          timestampFormat,
+                          locale,
+                          resolve: resolveMessage,
+                        })}{" "}
+                        ·{" "}
+                        {isActive ? (
+                          timer.nextFireAt ? (
+                            <T>
+                              Next run{" "}
+                              <Var>
+                                <AutomationNextFireLabel value={timer.nextFireAt} />
+                              </Var>
+                            </T>
+                          ) : (
+                            <T>Not scheduled</T>
+                          )
+                        ) : status === "paused" ? (
+                          <T>Paused</T>
+                        ) : status === "fired" ? (
+                          <T>Fired</T>
+                        ) : (
+                          <T>Canceled</T>
+                        )}
+                      </p>
+
+                      {timer.promptHint.trim().length > 0 ? (
+                        <p className="line-clamp-1 text-xs text-muted-foreground">
+                          {timer.promptHint}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    {isActive || status === "paused" ? (
+                      <div className="flex shrink-0 items-center gap-2">
+                        {isActive && !isSystemManagedHubTimer(timer) ? (
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Edit automation ${{ title: timer.title }}`}
+                            disabled={!canUpdateTimer || busy}
+                            onClick={() => setEditorState({ editingTimer: timer })}
+                          >
+                            <PencilIcon />
+                          </Button>
+                        ) : null}
+                        {timer.schedule.type === "once" ? (
+                          // A canceled one-time automation cannot resume, so it gets no switch.
+                          <Button
+                            size="icon-xs"
+                            variant="ghost-destructive"
+                            aria-label={gt`Cancel automation ${{ title: timer.title }}`}
+                            disabled={!canCancelTimer || busy}
+                            onClick={() => void handleSetTimerEnabled(timer, false)}
+                          >
+                            <XIcon />
+                          </Button>
+                        ) : (
+                          <Switch
+                            checked={timer.enabled}
+                            disabled={busy || (timer.enabled ? !canCancelTimer : !canResumeTimer)}
+                            aria-label={gt`Enable ${{ title: timer.title }}`}
+                            onCheckedChange={(enabled) =>
+                              void handleSetTimerEnabled(timer, enabled)
+                            }
+                          />
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
-        {/* Dreaming Config & History Section */}
+        {/* Surface 2 (Compact): Dreaming */}
         <section
-          aria-label={gt`Dreaming Consolidation`}
+          aria-label={gt`Dreaming`}
           data-automation-section="dreaming"
-          className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4"
+          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center gap-2">
                 <MoonIcon className="size-4 text-muted-foreground" />
                 <h2 className="text-sm font-semibold text-foreground">
-                  <T>Dreaming Consolidation</T>
+                  <T>Dreaming</T>
                 </h2>
                 <Badge variant={serverDream.enabled ? "success" : "secondary"} size="sm">
                   {serverDream.enabled ? <T>Enabled</T> : <T>Manual only</T>}
@@ -1757,7 +1915,7 @@ export function ProjectHubAutomationTab({
               <p className="text-xs text-muted-foreground">
                 <T>
                   Distills recent episodic notes, completed tasks, and artifacts into compact
-                  project memory during idle windows.
+                  project memory.
                 </T>
               </p>
             </div>
@@ -1780,26 +1938,6 @@ export function ProjectHubAutomationTab({
                   <T>Automatic dreaming</T>
                 </span>
                 <span className="text-xs text-muted-foreground">
-                  <T>
-                    Run consolidation when the project is idle and enough events have accumulated,
-                    and once a night at the time below.
-                  </T>
-                </span>
-              </div>
-              <Switch
-                checked={dreamEnabled}
-                disabled={!canUpdateConfig || config === null}
-                onCheckedChange={(checked) => setDreamEnabled(Boolean(checked))}
-                aria-label={gt`Enable automatic dreaming`}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-xs font-medium text-foreground">
-                  <T>Nightly dream</T>
-                </span>
-                <span className="text-xs text-muted-foreground">
                   {nightlyDreamTimer?.enabled && nightlyDreamTimer.nextFireAt ? (
                     <T>
                       Consolidates once a day. Next:{" "}
@@ -1810,156 +1948,48 @@ export function ProjectHubAutomationTab({
                   )}
                 </span>
               </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  size="sm"
-                  className="w-20"
-                  value={nightlyTimeDraft}
-                  disabled={!canUpdateConfig || config === null}
-                  onChange={(event) => setNightlyTimeDraft(event.target.value)}
-                  placeholder={gt`HH:MM`}
-                  aria-label={gt`Nightly dream time of day`}
-                  aria-invalid={!nightlyTimeValid}
-                />
+              <Switch
+                checked={serverDream.enabled}
+                disabled={savingDreaming || !canUpdateConfig || config === null}
+                onCheckedChange={(enabled) => void handleSaveDreaming({ enabled })}
+                aria-label={gt`Enable automatic dreaming`}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <Label htmlFor="automation-nightly-dream-time">
+                  <T>Nightly schedule</T>
+                </Label>
+                <div className="w-32">
+                  <Input
+                    id="automation-nightly-dream-time"
+                    type="time"
+                    nativeInput
+                    size="sm"
+                    value={nightlyTimeDraft}
+                    disabled={savingDreaming || !canUpdateConfig || config === null}
+                    onChange={(event) => setNightlyTimeDraft(event.target.value)}
+                    aria-label={gt`Nightly dream time of day`}
+                    aria-invalid={!nightlyTimeValid}
+                  />
+                </div>
                 {nightlyTimeZone ? (
                   <span className="text-xs text-muted-foreground">{nightlyTimeZone}</span>
                 ) : null}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div className="flex flex-col gap-1">
-                <span className="text-xs font-medium text-foreground">
-                  <T>Consolidation model (optional)</T>
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {dreamPickerSelection && dreamModelOptionsByInstance ? (
-                    <>
-                      <ProviderModelPicker
-                        environmentId={environmentId}
-                        workspaceCwd={workspaceRoot ?? null}
-                        activeInstanceId={dreamPickerSelection.instanceId}
-                        model={dreamPickerSelection.model}
-                        lockedProvider={null}
-                        instanceEntries={providerEntries}
-                        modelOptionsByInstance={dreamModelOptionsByInstance}
-                        isComposerOwned={false}
-                        disabled={!canUpdateConfig || config === null}
-                        triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                        triggerAriaLabel={gt`Dream consolidation model`}
-                        {...(dreamModelSelection === null
-                          ? {
-                              triggerLabel:
-                                inheritedCoordinatorModelLabel !== null
-                                  ? gt`Inherit Coordinator model (${{ model: inheritedCoordinatorModelLabel }})`
-                                  : gt({ context: "dream model unset" })`Deterministic (no LLM)`,
-                            }
-                          : {})}
-                        onOpenProviderSetup={(instanceId) => {
-                          void navigate({
-                            to: "/settings/providers",
-                            search: { environmentId, instanceId },
-                          });
-                        }}
-                        onInstanceModelChange={(instanceId, model) => {
-                          const nextSelection = pickModelSelection(
-                            dreamModelSelection,
-                            instanceId,
-                            model,
-                          );
-                          setDreamModelSelection(nextSelection);
-                        }}
-                      />
-                      {dreamModelSelection !== null && dreamActiveProviderEntry !== null ? (
-                        <TraitsPicker
-                          provider={dreamActiveProviderEntry.driverKind}
-                          instanceId={dreamModelSelection.instanceId}
-                          models={dreamActiveProviderEntry.models}
-                          model={dreamModelSelection.model}
-                          modelOptions={dreamModelSelection.options ?? []}
-                          allowPromptInjectedEffort={false}
-                          disabled={!canUpdateConfig || config === null}
-                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                          onModelOptionsChange={(options) =>
-                            setDreamModelSelection(
-                              createModelSelection(
-                                dreamModelSelection.instanceId,
-                                dreamModelSelection.model,
-                                options,
-                              ),
-                            )
-                          }
-                        />
-                      ) : null}
-                      {dreamModelSelection !== null ? (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          disabled={!canUpdateConfig || config === null}
-                          aria-label={gt`Clear dream consolidation model`}
-                          onClick={() => setDreamModelSelection(null)}
-                        >
-                          <RotateCcwIcon />
-                          <T context="clear model override">Clear</T>
-                        </Button>
-                      ) : null}
-                    </>
-                  ) : inheritedCoordinatorModelLabel !== null ? (
-                    <span className="text-xs text-muted-foreground">
-                      <T>
-                        Inherit Coordinator model (<Var>{inheritedCoordinatorModelLabel}</Var>)
-                      </T>
-                    </span>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">
-                      <T>Deterministic (no LLM)</T>
-                    </span>
-                  )}
-                </div>
+                {nightlyDirty ? (
+                  <Button
+                    size="xs"
+                    disabled={
+                      !nightlyTimeValid || savingDreaming || !canUpdateConfig || config === null
+                    }
+                    onClick={() => void handleSaveDreaming({ nightlyDreamTime: nightlyTimeDraft })}
+                  >
+                    {savingDreaming ? <T>Saving...</T> : <T>Save time</T>}
+                  </Button>
+                ) : null}
               </div>
 
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="automation-dream-idle-minutes"
-                  className="text-xs font-medium text-foreground"
-                >
-                  <T>Idle window (minutes)</T>
-                </label>
-                <Input
-                  id="automation-dream-idle-minutes"
-                  size="sm"
-                  type="number"
-                  min={1}
-                  max={MAX_ATTENTION_WINDOW_MINUTES}
-                  value={dreamIdleDraft}
-                  disabled={!canUpdateConfig || config === null}
-                  onChange={(event) => setDreamIdleDraft(event.target.value)}
-                  aria-label={gt`Dream idle minutes`}
-                />
-              </div>
-
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="automation-dream-min-events"
-                  className="text-xs font-medium text-foreground"
-                >
-                  <T>Minimum completed events</T>
-                </label>
-                <Input
-                  id="automation-dream-min-events"
-                  size="sm"
-                  type="number"
-                  min={1}
-                  max={10000}
-                  value={dreamMinEventsDraft}
-                  disabled={!canUpdateConfig || config === null}
-                  onChange={(event) => setDreamMinEventsDraft(event.target.value)}
-                  aria-label={gt`Dream minimum events`}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted-foreground">
                   {serverDream.lastDreamAt ? (
@@ -1971,45 +2001,30 @@ export function ProjectHubAutomationTab({
                     <T>No dream runs recorded yet.</T>
                   )}
                 </span>
-                {snapshot.recentDreamRuns[0]?.diagnostics &&
-                snapshot.recentDreamRuns[0].diagnostics.codeDriftCount > 0 ? (
+                {latestDreamDiagnostics && latestDreamDiagnostics.codeDriftCount > 0 ? (
                   <Badge variant="warning" size="sm">
                     {gt`${plural(
-                      { count: snapshot.recentDreamRuns[0].diagnostics.codeDriftCount },
+                      { count: latestDreamDiagnostics.codeDriftCount },
                       {
-                        one: part`${{ count: snapshot.recentDreamRuns[0].diagnostics.codeDriftCount }} stale path`,
-                        other: part`${{ count: snapshot.recentDreamRuns[0].diagnostics.codeDriftCount }} stale paths`,
+                        one: part`${{ count: latestDreamDiagnostics.codeDriftCount }} stale path`,
+                        other: part`${{ count: latestDreamDiagnostics.codeDriftCount }} stale paths`,
                       },
                     )}`}
                   </Badge>
                 ) : null}
-                {snapshot.recentDreamRuns[0]?.status === "failed" &&
-                snapshot.recentDreamRuns[0].diagnostics?.error ? (
+                {latestDreamRun?.status === "failed" && latestDreamDiagnostics?.error ? (
                   <Badge variant="error" size="sm">
                     {formatDreamErrorCategory(
-                      snapshot.recentDreamRuns[0].diagnostics.error.category,
+                      latestDreamDiagnostics.error.category,
                       resolveMessage,
                     )}
                   </Badge>
                 ) : null}
               </div>
-              <Button
-                size="sm"
-                disabled={
-                  !dreamDirty ||
-                  !dreamValid ||
-                  savingDreamConfig ||
-                  !canUpdateConfig ||
-                  config === null
-                }
-                onClick={() => void handleSaveDreamConfig()}
-              >
-                {savingDreamConfig ? <T>Saving...</T> : <T>Save Dream Config</T>}
-              </Button>
             </div>
           </div>
 
-          {/* Recent Dream Runs Log */}
+          {/* Compact Recent Dream Runs */}
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2">
               <h3 className="text-xs font-semibold text-foreground">
@@ -2021,7 +2036,7 @@ export function ProjectHubAutomationTab({
             </div>
 
             {snapshot.recentDreamRuns.length === 0 ? (
-              <p className="py-4 text-center text-xs text-muted-foreground">
+              <p className="py-3 text-center text-xs text-muted-foreground">
                 <T>No dream runs yet. Click Dream Now to consolidate project memory.</T>
               </p>
             ) : (
@@ -2238,7 +2253,7 @@ export function ProjectHubAutomationTab({
                                   </span>
                                   <Badge variant="outline" size="sm">
                                     {entry.beforeRevision !== null
-                                      ? `r${entry.beforeRevision} → r${entry.afterRevision}`
+                                      ? `r${entry.beforeRevision} -> r${entry.afterRevision}`
                                       : `r${entry.afterRevision}`}
                                   </Badge>
                                 </div>
@@ -2292,468 +2307,908 @@ export function ProjectHubAutomationTab({
           </div>
         </section>
 
-        {/* Timers & Follow-Ups Manager */}
+        {/* Surface 3 (Collapsed by default): Advanced settings */}
         <section
-          aria-label={gt`Timers & Follow-Ups`}
-          data-automation-section="timers"
-          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+          aria-label={gt`Advanced settings`}
+          data-automation-section="advanced-settings"
+          className="rounded-lg border border-border bg-card"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <ClockIcon className="size-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold text-foreground">
-                <T>Timers & Follow-Ups</T>
-              </h2>
-              <Badge variant="info" size="sm">
-                <T>
-                  <Var>{activeTimersCount}</Var> active
-                </T>
-              </Badge>
-              {pausedTimersCount > 0 ? (
-                <Badge variant="secondary" size="sm">
-                  <T>
-                    <Var>{pausedTimersCount}</Var> paused
-                  </T>
-                </Badge>
-              ) : null}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {TIMER_STATUS_FILTERS.map((filter) => (
-                <Button
-                  key={filter.value}
-                  size="micro"
-                  variant={timerFilter === filter.value ? "secondary" : "ghost"}
-                  onClick={() => setTimerFilter(filter.value)}
-                >
-                  {resolveMessage(filter.label)}
-                </Button>
-              ))}
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!canCreateTimer || config === null}
-                onClick={() => (showTimerForm ? closeTimerForm() : setShowTimerForm(true))}
-              >
-                <PlusIcon />
-                {showTimerForm ? <T>Close</T> : <T>New Timer</T>}
-              </Button>
-            </div>
-          </div>
-
-          {showTimerForm ? (
-            <div className="flex flex-col gap-2.5 rounded-md border border-border bg-background p-3.5">
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                <Select
-                  value={timerKind}
-                  disabled={editingTimer !== null}
-                  onValueChange={(value) => {
-                    if (
-                      value === "followup" ||
-                      value === "interval" ||
-                      value === "fixed_time" ||
-                      value === "dream"
-                    ) {
-                      setTimerKind(value);
-                    }
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`Timer kind`}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="followup">
-                      <T>One-shot Follow-up</T>
-                    </SelectItem>
-                    <SelectItem value="interval">
-                      <T>Interval Timer</T>
-                    </SelectItem>
-                    <SelectItem value="fixed_time">
-                      <T>Daily Fixed Time</T>
-                    </SelectItem>
-                    <SelectItem value="dream">
-                      <T>Scheduled Dream</T>
-                    </SelectItem>
-                  </SelectPopup>
-                </Select>
-
-                {timerKind === "dream" ? (
-                  <Select
-                    value={dreamScheduleKind}
-                    onValueChange={(value) => {
-                      if (value === "interval" || value === "fixed_time") {
-                        setDreamScheduleKind(value);
-                      }
-                    }}
-                  >
-                    <SelectTrigger size="sm" aria-label={gt`Dream schedule type`}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      <SelectItem value="interval">
-                        <T>Repeating Interval</T>
-                      </SelectItem>
-                      <SelectItem value="fixed_time">
-                        <T>Daily Fixed Time</T>
-                      </SelectItem>
-                    </SelectPopup>
-                  </Select>
-                ) : null}
-
-                {timerUsesFixedTime ? (
-                  <>
-                    <Input
-                      size="sm"
-                      value={timerTimeOfDay}
-                      onChange={(event) => setTimerTimeOfDay(event.target.value)}
-                      placeholder={gt`HH:MM (e.g. 09:00)`}
-                      aria-label={gt`Timer time of day`}
-                    />
-                    <Input
-                      size="sm"
-                      value={timerTimezone}
-                      onChange={(event) => setTimerTimezone(event.target.value)}
-                      placeholder={
-                        serverAttention.quietHours?.timezone ??
-                        snapshot.serverTimeZone ??
-                        gt`Server local`
-                      }
-                      aria-label={gt`Timer timezone`}
-                    />
-                  </>
-                ) : (
-                  <Input
-                    size="sm"
-                    type="number"
-                    min={1}
-                    max={MAX_TIMER_MINUTES}
-                    value={timerMinutes}
-                    onChange={(event) => setTimerMinutes(event.target.value)}
-                    placeholder={
-                      timerKind === "followup" ? gt`Delay (minutes)` : gt`Every (minutes)`
-                    }
-                    aria-label={gt`Timer minutes`}
-                  />
-                )}
-              </div>
-              {!timerSchedulePreview.ok ? (
-                <p className="text-xs text-destructive-foreground">
-                  {formatTimerScheduleError(timerSchedulePreview.error)}
-                </p>
-              ) : null}
-
-              <Input
-                size="sm"
-                value={timerTitle}
-                onChange={(event) => setTimerTitle(event.target.value)}
-                placeholder={gt`Timer title (e.g. Check CI status)`}
-                aria-label={gt`Timer title`}
-              />
-              <Textarea
-                rows={2}
-                size="sm"
-                value={timerPromptHint}
-                onChange={(event) => setTimerPromptHint(event.target.value)}
-                placeholder={gt`Prompt hint for the coordinator when this timer fires...`}
-                aria-label={gt`Timer prompt hint`}
-              />
-              <Input
-                size="sm"
-                value={timerCancelKey}
-                onChange={(event) => setTimerCancelKey(event.target.value)}
-                placeholder={gt`Optional cancel-on-event key`}
-                aria-label={gt`Timer cancel key`}
-              />
-              <div className="flex justify-end gap-2">
-                <Button size="xs" variant="ghost" onClick={closeTimerForm}>
-                  <T>Cancel</T>
-                </Button>
-                <Button
-                  size="xs"
-                  disabled={
-                    creatingTimer ||
-                    !timerTitle.trim() ||
-                    (editingTimer === null ? !canCreateTimer : !canUpdateTimer)
-                  }
-                  onClick={() => void handleCreateTimer()}
-                >
-                  {creatingTimer ? (
-                    <T>Scheduling...</T>
-                  ) : editingTimer !== null ? (
-                    <T>Save Timer</T>
-                  ) : (
-                    <T>Schedule Timer</T>
-                  )}
-                </Button>
-              </div>
-            </div>
-          ) : null}
-
-          {visibleTimers.length === 0 ? (
-            <p className="py-4 text-center text-xs text-muted-foreground">
-              {listedTimers.length === 0 ? (
-                <T>No timers configured. Schedule a follow-up, interval check, or dream run.</T>
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            aria-controls="automation-advanced-panel"
+            data-automation-advanced-toggle="true"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-4 py-3.5 text-left transition-colors hover:bg-accent/40"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              {advancedOpen ? (
+                <ChevronDownIcon className="size-4 shrink-0 text-muted-foreground" />
               ) : (
-                <T>No timers match this filter.</T>
+                <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
               )}
-            </p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {visibleTimers.map((timer) => {
-                const status = projectHubTimerStatus(timer);
-                return (
-                  <div
-                    key={timer.id}
-                    data-timer-id={timer.id}
-                    data-timer-status={status}
-                    className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Settings2Icon className="size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-semibold text-foreground">
+                  <T>Advanced settings</T>
+                </div>
+                <p className="truncate text-xs text-muted-foreground">{advancedSummary}</p>
+              </div>
+            </div>
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {advancedOpen ? <T>Hide</T> : <T>Show</T>}
+            </span>
+          </button>
+
+          {advancedOpen ? (
+            <div
+              id="automation-advanced-panel"
+              className="flex flex-col gap-5 border-t border-border/60 p-4"
+            >
+              <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+                {/* Coordinator Circuit Breaker Card */}
+                <section
+                  aria-label={gt`Coordinator Circuit Breaker`}
+                  data-automation-section="circuit-breaker"
+                  className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-background p-4"
+                >
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {breakerTripped ? (
+                          <ShieldAlertIcon className="size-4 text-destructive-foreground" />
+                        ) : (
+                          <ShieldCheckIcon className="size-4 text-muted-foreground" />
+                        )}
+                        <h3 className="text-sm font-semibold text-foreground">
+                          <T>Coordinator Circuit Breaker</T>
+                        </h3>
+                      </div>
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
-                          {timer.kind}
+                        <Badge variant={breakerTripped ? "destructive" : "success"} size="sm">
+                          {breakerTripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
                         </Badge>
-                        <Badge variant={timer.enabled ? "success" : "outline"} size="sm">
-                          {status === "active" ? (
-                            <T>Active</T>
-                          ) : status === "paused" ? (
-                            <T>Paused</T>
-                          ) : status === "fired" ? (
-                            <T>Fired</T>
+                        {breakerTripped && breaker.tripReason === "tight_loop" ? (
+                          <Badge variant="warning" size="sm">
+                            <T>Tight-loop guard</T>
+                          </Badge>
+                        ) : null}
+                        {breakerTripped && breaker.tripReason === "consecutive_failures" ? (
+                          <Badge variant="warning" size="sm">
+                            <T>Consecutive failures</T>
+                          </Badge>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        Caps autonomous coordinator wakeups per rolling hour to prevent runaway
+                        loops.
+                      </T>
+                    </p>
+
+                    <div className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-card p-3">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-muted-foreground">
+                          <T>Hourly wakeup budget</T>
+                        </span>
+                        <span className="font-mono font-medium tabular-nums text-foreground">
+                          {breaker.wakesInWindow} / {breaker.maxWakesPerHour}
+                        </span>
+                      </div>
+                      <div
+                        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                        role="progressbar"
+                        aria-label={gt`Hourly wakeup usage`}
+                        aria-valuenow={breaker.wakesInWindow}
+                        aria-valuemin={0}
+                        aria-valuemax={breaker.maxWakesPerHour}
+                      >
+                        <div
+                          className={
+                            breakerTripped
+                              ? "h-full rounded-full bg-destructive transition-[width]"
+                              : wakeRatioPercent >= 75
+                                ? "h-full rounded-full bg-warning transition-[width]"
+                                : "h-full rounded-full bg-primary transition-[width]"
+                          }
+                          style={{ width: `${wakeRatioPercent}%` }}
+                        />
+                      </div>
+                      {breakerTripped ? (
+                        <CircuitBreakerTrippedNotice
+                          breaker={breaker}
+                          statusNowMs={breakerStatusNowMs}
+                        />
+                      ) : (
+                        <p className="pt-1 text-xs text-muted-foreground">
+                          <T>
+                            <Var>
+                              {Math.max(0, breaker.maxWakesPerHour - breaker.wakesInWindow)}
+                            </Var>{" "}
+                            autonomous wakes remaining in the current window.
+                          </T>
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label
+                        htmlFor="automation-max-wakes-per-hour"
+                        className="text-xs font-medium text-foreground"
+                      >
+                        <T>Max wakes per hour</T>
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <Input
+                          id="automation-max-wakes-per-hour"
+                          size="sm"
+                          type="number"
+                          min={MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR}
+                          max={MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR}
+                          value={maxWakesDraft}
+                          disabled={!canUpdateConfig || config === null}
+                          onChange={(event) => setMaxWakesDraft(event.target.value)}
+                          aria-label={gt`Max wakes per hour`}
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            savingMaxWakes ||
+                            !canUpdateConfig ||
+                            config === null ||
+                            parsedMaxWakes === null ||
+                            !maxWakesDirty
+                          }
+                          onClick={() => void handleSaveMaxWakes()}
+                        >
+                          {savingMaxWakes ? <T>Saving...</T> : <T>Save Limit</T>}
+                        </Button>
+                      </div>
+                      {parsedMaxWakes === null ? (
+                        <p className="text-xs text-destructive-foreground">
+                          <T>
+                            Enter a whole number between{" "}
+                            <Var>{MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR}</Var> and{" "}
+                            <Var>{MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR}</Var>.
+                          </T>
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                    <span className="text-xs text-muted-foreground">
+                      {breakerTripped ? (
+                        <T>Reset clears the window counter and drains pending inbox events.</T>
+                      ) : (
+                        <T>Reset clears the rolling wakeup counter immediately.</T>
+                      )}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant={breakerTripped ? "default" : "outline"}
+                      disabled={
+                        resettingBreaker ||
+                        !canResetBreaker ||
+                        config === null ||
+                        (!breakerTripped &&
+                          breaker.wakesInWindow === 0 &&
+                          (breaker.consecutiveFailures ?? 0) === 0 &&
+                          (breaker.rapidWakesInWindow ?? 0) === 0)
+                      }
+                      onClick={() => void handleResetBreaker()}
+                    >
+                      <RotateCcwIcon />
+                      {resettingBreaker ? <T>Resetting...</T> : <T>Reset & Resume Now</T>}
+                    </Button>
+                  </div>
+                </section>
+
+                {/* Attention Policy Card */}
+                <section
+                  aria-label={gt`Attention Policy`}
+                  data-automation-section="attention-policy"
+                  className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-background p-4"
+                >
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <BellIcon className="size-4 text-muted-foreground" />
+                        <h3 className="text-sm font-semibold text-foreground">
+                          <T>Attention Policy</T>
+                        </h3>
+                      </div>
+                      {attentionSuppression.paused ? (
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="info" size="sm">
+                            <T>Paused for session</T>
+                          </Badge>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={resumingSuppression || !canUpdateConfig || config === null}
+                            onClick={() => void handleResumeSuppression()}
+                          >
+                            {attentionSuppression.pausedReason === "quiet_hours" ? (
+                              <T>Re-enable Quiet Hours</T>
+                            ) : (
+                              <T>Re-enable DND</T>
+                            )}
+                          </Button>
+                        </div>
+                      ) : attentionSuppression.suppressed ? (
+                        <Badge variant="warning" size="sm">
+                          {attentionSuppression.activeReason === "quiet_hours" ? (
+                            <T>Quiet hours active</T>
                           ) : (
-                            <T>Canceled</T>
+                            <T>DND active</T>
                           )}
                         </Badge>
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {timer.title}
-                        </span>
-                      </div>
-                      {timer.promptHint ? (
-                        <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
                       ) : null}
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
-                        {timer.nextFireAt && timer.enabled ? (
-                          <span>
-                            <T>
-                              Next:{" "}
-                              <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
-                            </T>
-                          </span>
-                        ) : null}
-                        {timer.lastFiredAt ? (
-                          <span>
-                            <T>
-                              Last fired:{" "}
-                              <Var>{formatHubTimestamp(timer.lastFiredAt, resolveMessage)}</Var>
-                            </T>
-                          </span>
-                        ) : null}
-                        {timer.cancelOnEventKey ? (
-                          <Badge variant="outline" size="sm">
-                            <T>
-                              cancel on: <Var>{timer.cancelOnEventKey}</Var>
-                            </T>
-                          </Badge>
-                        ) : null}
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label
+                        htmlFor="automation-attention-mode"
+                        className="text-xs font-medium text-foreground"
+                      >
+                        <T>Notification Mode</T>
+                      </label>
+                      <Select
+                        value={attentionMode}
+                        onValueChange={(value) => {
+                          if (value === "quiet" || value === "balanced" || value === "active") {
+                            setAttentionMode(value);
+                          }
+                        }}
+                        disabled={!canUpdateConfig || config === null}
+                      >
+                        <SelectTrigger
+                          id="automation-attention-mode"
+                          size="sm"
+                          aria-label={gt`Attention mode`}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {ATTENTION_MODES.map((entry) => (
+                            <SelectItem key={entry.value} value={entry.value}>
+                              {resolveMessage(entry.label)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      <p className="text-xs text-muted-foreground">
+                        {resolveMessage(selectedAttentionModeMeta.description)}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="flex flex-col gap-1">
+                        <label
+                          htmlFor="automation-digest-interval"
+                          className="text-xs font-medium text-foreground"
+                        >
+                          <T>Digest interval (minutes)</T>
+                        </label>
+                        <Input
+                          id="automation-digest-interval"
+                          size="sm"
+                          type="number"
+                          min={1}
+                          max={MAX_ATTENTION_WINDOW_MINUTES}
+                          value={digestIntervalDraft}
+                          disabled={!canUpdateConfig || config === null}
+                          onChange={(event) => setDigestIntervalDraft(event.target.value)}
+                          aria-label={gt`Digest interval minutes`}
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <label
+                          htmlFor="automation-dedupe-window"
+                          className="text-xs font-medium text-foreground"
+                        >
+                          <T>Dedupe window (minutes)</T>
+                        </label>
+                        <Input
+                          id="automation-dedupe-window"
+                          size="sm"
+                          type="number"
+                          min={1}
+                          max={MAX_ATTENTION_WINDOW_MINUTES}
+                          value={dedupeWindowDraft}
+                          disabled={!canUpdateConfig || config === null}
+                          onChange={(event) => setDedupeWindowDraft(event.target.value)}
+                          aria-label={gt`Dedupe window minutes`}
+                        />
                       </div>
                     </div>
-                    {status === "active" ? (
-                      <div className="flex items-center gap-0.5">
-                        {timer.kind === "dream" && timer.schedule.type !== "once" ? (
-                          <Button
-                            size="icon-xs"
-                            variant="ghost"
-                            aria-label={gt`Edit timer ${{ title: timer.title }}`}
-                            disabled={!canUpdateTimer}
-                            onClick={() => handleEditTimer(timer)}
-                          >
-                            <PencilIcon />
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-destructive"
-                          aria-label={gt`Cancel timer ${{ title: timer.title }}`}
-                          disabled={busyTimerId === timer.id || !canCancelTimer}
-                          onClick={() => void handleCancelTimer(timer.id)}
-                        >
-                          <Trash2Icon />
-                        </Button>
+
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-card p-3">
+                      <div className="flex flex-col gap-0.5">
+                        <span className="text-xs font-medium text-foreground">
+                          <T>Do Not Disturb</T>
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {attentionSuppression.paused && attentionSuppression.pausedUntil ? (
+                            <T>
+                              Paused for this session until{" "}
+                              <Var>
+                                {formatHubTimestamp(
+                                  attentionSuppression.pausedUntil,
+                                  resolveMessage,
+                                )}
+                              </Var>
+                              .
+                            </T>
+                          ) : (
+                            <T>Defer non-urgent alerts until turned off or paused on visit.</T>
+                          )}
+                        </span>
                       </div>
-                    ) : status === "paused" ? (
-                      <div className="flex items-center gap-0.5">
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          aria-label={gt`Resume timer ${{ title: timer.title }}`}
-                          disabled={busyTimerId === timer.id || !canResumeTimer}
-                          onClick={() => void handleResumeTimer(timer.id)}
-                        >
-                          <PlayIcon />
-                          <T>Resume</T>
-                        </Button>
+                      <Switch
+                        checked={dndEnabled}
+                        disabled={!canUpdateConfig || config === null}
+                        onCheckedChange={(checked) => setDndEnabled(Boolean(checked))}
+                        aria-label={gt`Do Not Disturb`}
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-card p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-medium text-foreground">
+                            <T>Quiet hours</T>
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            <T>Defer non-urgent alerts until quiet hours end.</T>
+                          </span>
+                        </div>
+                        <Switch
+                          checked={quietHoursEnabled}
+                          disabled={!canUpdateConfig || config === null}
+                          onCheckedChange={(checked) => setQuietHoursEnabled(Boolean(checked))}
+                          aria-label={gt`Enable quiet hours`}
+                        />
                       </div>
+
+                      {quietHoursEnabled ? (
+                        <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-3">
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs text-muted-foreground">
+                              <T>Start hour</T>
+                            </span>
+                            <Select
+                              value={String(quietStartHour)}
+                              onValueChange={(value) => {
+                                if (value !== null) setQuietStartHour(Number.parseInt(value, 10));
+                              }}
+                              disabled={!canUpdateConfig || config === null}
+                            >
+                              <SelectTrigger size="sm" aria-label={gt`Quiet hours start`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectPopup>
+                                {QUIET_HOURS_OPTIONS.map((hour) => (
+                                  <SelectItem key={hour} value={String(hour)}>
+                                    {formatHourLabel(hour)}
+                                  </SelectItem>
+                                ))}
+                              </SelectPopup>
+                            </Select>
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs text-muted-foreground">
+                              <T>End hour</T>
+                            </span>
+                            <Select
+                              value={String(quietEndHour)}
+                              onValueChange={(value) => {
+                                if (value !== null) setQuietEndHour(Number.parseInt(value, 10));
+                              }}
+                              disabled={!canUpdateConfig || config === null}
+                            >
+                              <SelectTrigger size="sm" aria-label={gt`Quiet hours end`}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectPopup>
+                                {QUIET_HOURS_OPTIONS.map((hour) => (
+                                  <SelectItem key={hour} value={String(hour)}>
+                                    {formatHourLabel(hour)}
+                                  </SelectItem>
+                                ))}
+                              </SelectPopup>
+                            </Select>
+                          </div>
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs text-muted-foreground">
+                              <T>Timezone (optional)</T>
+                            </span>
+                            <Input
+                              size="sm"
+                              value={quietTimezoneDraft}
+                              disabled={!canUpdateConfig || config === null}
+                              onChange={(event) => setQuietTimezoneDraft(event.target.value)}
+                              placeholder={snapshot.serverTimeZone ?? gt`Server local`}
+                              aria-label={gt`Quiet hours timezone`}
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                      {!quietHoursRangeValid ? (
+                        <p className="text-xs text-destructive-foreground">
+                          <T>Start and end hours must be different when quiet hours are enabled.</T>
+                        </p>
+                      ) : null}
+                      {!timezoneValid ? (
+                        <p className="text-xs text-destructive-foreground">
+                          <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end border-t border-border/60 pt-3">
+                    <Button
+                      size="sm"
+                      disabled={
+                        !attentionDirty ||
+                        !attentionValid ||
+                        savingAttention ||
+                        !canUpdateConfig ||
+                        config === null
+                      }
+                      onClick={() => void handleSaveAttentionPolicy()}
+                    >
+                      {savingAttention ? <T>Saving...</T> : <T>Save Attention Policy</T>}
+                    </Button>
+                  </div>
+                </section>
+              </div>
+
+              {/* Review Policy Card */}
+              <section
+                aria-label={gt`Review Policy`}
+                data-automation-section="review-policy"
+                className="flex flex-col gap-4 rounded-lg border border-border bg-background p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheckIcon className="size-4 text-muted-foreground" />
+                      <h3 className="text-sm font-semibold text-foreground">
+                        <T>Review Policy</T>
+                      </h3>
+                      <Badge variant="outline" size="sm">
+                        {gt({
+                          context: "review policy max rounds badge",
+                        })`Max ${{ max: serverReviewPolicy.maxRounds }}`}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        Caps automated review rounds per task or PR and marks the final round for
+                        blocker verification only.
+                      </T>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <label
+                      htmlFor="automation-max-review-rounds"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      <T>Max review rounds</T>
+                    </label>
+                    <Input
+                      id="automation-max-review-rounds"
+                      size="sm"
+                      type="number"
+                      min={1}
+                      max={MAX_PROJECT_HUB_REVIEW_ROUNDS}
+                      value={maxReviewRoundsDraft}
+                      disabled={!canUpdateConfig || config === null}
+                      onChange={(event) => setMaxReviewRoundsDraft(event.target.value)}
+                      aria-label={gt`Max review rounds`}
+                    />
+                    {parsedMaxReviewRounds === null ? (
+                      <p className="text-xs text-destructive-foreground">
+                        <T>
+                          Enter a whole number between 1 and{" "}
+                          <Var>{MAX_PROJECT_HUB_REVIEW_ROUNDS}</Var>.
+                        </T>
+                      </p>
                     ) : null}
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
 
-        {/* Event Inbox Inspector */}
-        <section
-          aria-label={gt`Event Inbox Inspector`}
-          data-automation-section="inbox"
-          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <InboxIcon className="size-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold text-foreground">
-                <T>Event Inbox Inspector</T>
-              </h2>
-              <Badge variant="secondary" size="sm">
-                {totalInboxEvents}
-              </Badge>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1">
-              {INBOX_STATUS_FILTERS.map((filter) => {
-                const count = filter.value === "all" ? totalInboxEvents : inboxCounts[filter.value];
-                return (
-                  <Button
-                    key={filter.value}
-                    size="micro"
-                    variant={inboxFilter === filter.value ? "secondary" : "ghost"}
-                    onClick={() => setInboxFilter(filter.value)}
-                  >
-                    {resolveMessage(filter.label)} ({count})
-                  </Button>
-                );
-              })}
-            </div>
-          </div>
-
-          {visibleInboxEvents.length === 0 ? (
-            <p className="py-6 text-center text-xs text-muted-foreground">
-              {totalInboxEvents === 0 ? (
-                <T>No inbox events recorded yet.</T>
-              ) : inboxFilter !== "all" && inboxCounts[inboxFilter] > 0 ? (
-                <T>Events with this status are outside the recent snapshot window.</T>
-              ) : (
-                <T>No inbox events match this status filter.</T>
-              )}
-            </p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {visibleInboxEvents.map((event) => {
-                const isExpanded = expandedEventIds.has(event.id);
-                return (
-                  <div
-                    key={event.id}
-                    data-inbox-event-id={event.id}
-                    className="flex flex-col gap-2 rounded-md border border-border/70 bg-background px-3 py-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                        <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
-                          {event.status}
-                        </Badge>
-                        <span className="font-mono text-xs font-medium text-foreground">
-                          {event.kind}
-                        </span>
-                        <Badge variant="outline" size="sm">
-                          {event.sourceId
-                            ? `${event.sourceType}:${event.sourceId}`
-                            : event.sourceType}
-                        </Badge>
-                        <Badge variant="secondary" size="sm">
-                          {`P${event.priority}`}
-                        </Badge>
-                        {event.coalescedIntoBatchId ? (
-                          <Badge variant="info" size="sm" title={event.coalescedIntoBatchId}>
-                            {`batch:${event.coalescedIntoBatchId.slice(0, 8)}`}
-                          </Badge>
-                        ) : null}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        <span className="text-xs text-muted-foreground">
-                          {formatHubTimestamp(event.createdAt, resolveMessage)}
-                        </span>
-                        <Button
-                          size="micro"
-                          variant="ghost"
-                          onClick={() => handleToggleEventExpanded(event.id)}
-                        >
-                          {isExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
-                          <T>Details</T>
-                        </Button>
-                      </div>
+                  <div className="flex items-center justify-between gap-3 rounded-md border border-border/60 bg-card px-3 py-2">
+                    <div className="flex flex-col gap-0.5">
+                      <label
+                        htmlFor="automation-escalate-unresolved-p1"
+                        className="text-xs font-medium text-foreground"
+                      >
+                        <T>Escalate unresolved P1</T>
+                      </label>
+                      <span className="text-xs text-muted-foreground">
+                        <T>Send an attention Outbox alert if P0/P1 blockers remain at the cap.</T>
+                      </span>
                     </div>
+                    <Switch
+                      id="automation-escalate-unresolved-p1"
+                      checked={escalateUnresolvedP1}
+                      disabled={!canUpdateConfig || config === null}
+                      onCheckedChange={(checked) => setEscalateUnresolvedP1(checked)}
+                      aria-label={gt`Escalate unresolved P1`}
+                    />
+                  </div>
+                </div>
 
-                    {isExpanded ? (
-                      <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2 text-xs">
-                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
-                          {event.coalescedIntoBatchId ? (
-                            <span>
-                              <T>
-                                Batch ID:{" "}
-                                <Var>
-                                  <code className="font-mono text-foreground">
-                                    {event.coalescedIntoBatchId}
-                                  </code>
-                                </Var>
-                              </T>
-                            </span>
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-3">
+                  <Button
+                    size="sm"
+                    disabled={
+                      !reviewPolicyDirty ||
+                      parsedMaxReviewRounds === null ||
+                      savingReviewPolicy ||
+                      !canUpdateConfig ||
+                      config === null
+                    }
+                    onClick={() => void handleSaveReviewPolicy()}
+                  >
+                    {savingReviewPolicy ? <T>Saving...</T> : <T>Save Review Policy</T>}
+                  </Button>
+                </div>
+              </section>
+
+              {/* Dreaming Tuning Card */}
+              <section
+                aria-label={gt`Dreaming Tuning`}
+                data-automation-section="dreaming-tuning"
+                className="flex flex-col gap-4 rounded-lg border border-border bg-background p-4"
+              >
+                <div className="flex flex-col gap-0.5">
+                  <div className="flex items-center gap-2">
+                    <MoonIcon className="size-4 text-muted-foreground" />
+                    <h3 className="text-sm font-semibold text-foreground">
+                      <T>Dreaming Tuning</T>
+                    </h3>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Configure idle thresholds, event minimums, and optional model override for
+                      memory consolidation.
+                    </T>
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Consolidation model (optional)</T>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {dreamPickerSelection && dreamModelOptionsByInstance ? (
+                        <>
+                          <ProviderModelPicker
+                            environmentId={environmentId}
+                            workspaceCwd={workspaceRoot ?? null}
+                            activeInstanceId={dreamPickerSelection.instanceId}
+                            model={dreamPickerSelection.model}
+                            lockedProvider={null}
+                            instanceEntries={providerEntries}
+                            modelOptionsByInstance={dreamModelOptionsByInstance}
+                            isComposerOwned={false}
+                            disabled={!canUpdateConfig || config === null}
+                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                            triggerAriaLabel={gt`Dream consolidation model`}
+                            {...(dreamModelSelection === null
+                              ? {
+                                  triggerLabel:
+                                    inheritedCoordinatorModelLabel !== null
+                                      ? gt`Inherit Coordinator model (${{ model: inheritedCoordinatorModelLabel }})`
+                                      : gt({
+                                          context: "dream model unset",
+                                        })`Deterministic (no LLM)`,
+                                }
+                              : {})}
+                            onOpenProviderSetup={(instanceId) => {
+                              void navigate({
+                                to: "/settings/providers",
+                                search: { environmentId, instanceId },
+                              });
+                            }}
+                            onInstanceModelChange={(instanceId, model) => {
+                              const nextSelection = pickModelSelection(
+                                dreamModelSelection,
+                                instanceId,
+                                model,
+                              );
+                              setDreamModelSelection(nextSelection);
+                            }}
+                          />
+                          {dreamModelSelection !== null && dreamActiveProviderEntry !== null ? (
+                            <TraitsPicker
+                              provider={dreamActiveProviderEntry.driverKind}
+                              instanceId={dreamModelSelection.instanceId}
+                              models={dreamActiveProviderEntry.models}
+                              model={dreamModelSelection.model}
+                              modelOptions={dreamModelSelection.options ?? []}
+                              allowPromptInjectedEffort={false}
+                              disabled={!canUpdateConfig || config === null}
+                              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                              onModelOptionsChange={(options) =>
+                                setDreamModelSelection(
+                                  createModelSelection(
+                                    dreamModelSelection.instanceId,
+                                    dreamModelSelection.model,
+                                    options,
+                                  ),
+                                )
+                              }
+                            />
                           ) : null}
-                          {event.coordinatorRunId ? (
-                            <span>
-                              <T>
-                                Coordinator run:{" "}
-                                <Var>
-                                  <code className="font-mono text-foreground">
-                                    {event.coordinatorRunId}
-                                  </code>
-                                </Var>
-                              </T>
-                            </span>
+                          {dreamModelSelection !== null ? (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={!canUpdateConfig || config === null}
+                              aria-label={gt`Clear dream consolidation model`}
+                              onClick={() => setDreamModelSelection(null)}
+                            >
+                              <RotateCcwIcon />
+                              <T context="clear model override">Clear</T>
+                            </Button>
                           ) : null}
-                          {event.dedupeKey ? (
-                            <span>
-                              <T>
-                                Dedupe key:{" "}
-                                <Var>
-                                  <code className="font-mono text-foreground">
-                                    {event.dedupeKey}
-                                  </code>
-                                </Var>
-                              </T>
-                            </span>
-                          ) : null}
-                          {event.processedAt ? (
-                            <span>
-                              <T>
-                                Processed:{" "}
-                                <Var>{formatHubTimestamp(event.processedAt, resolveMessage)}</Var>
-                              </T>
-                            </span>
+                        </>
+                      ) : inheritedCoordinatorModelLabel !== null ? (
+                        <span className="text-xs text-muted-foreground">
+                          <T>
+                            Inherit Coordinator model (<Var>{inheritedCoordinatorModelLabel}</Var>)
+                          </T>
+                        </span>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">
+                          <T>Deterministic (no LLM)</T>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="automation-dream-idle-minutes"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      <T>Idle window (minutes)</T>
+                    </label>
+                    <Input
+                      id="automation-dream-idle-minutes"
+                      size="sm"
+                      type="number"
+                      min={1}
+                      max={MAX_ATTENTION_WINDOW_MINUTES}
+                      value={dreamIdleDraft}
+                      disabled={!canUpdateConfig || config === null}
+                      onChange={(event) => setDreamIdleDraft(event.target.value)}
+                      aria-label={gt`Dream idle minutes`}
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="automation-dream-min-events"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      <T>Minimum completed events</T>
+                    </label>
+                    <Input
+                      id="automation-dream-min-events"
+                      size="sm"
+                      type="number"
+                      min={1}
+                      max={10000}
+                      value={dreamMinEventsDraft}
+                      disabled={!canUpdateConfig || config === null}
+                      onChange={(event) => setDreamMinEventsDraft(event.target.value)}
+                      aria-label={gt`Dream minimum events`}
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-border/60 pt-3">
+                  <Button
+                    size="sm"
+                    disabled={
+                      !dreamTuningDirty ||
+                      !dreamTuningValid ||
+                      savingDreamTuning ||
+                      !canUpdateConfig ||
+                      config === null
+                    }
+                    onClick={() => void handleSaveDreamTuning()}
+                  >
+                    {savingDreamTuning ? <T>Saving...</T> : <T>Save Dream Tuning</T>}
+                  </Button>
+                </div>
+              </section>
+
+              {/* Event Inbox Inspector */}
+              <section
+                aria-label={gt`Event Inbox Inspector`}
+                data-automation-section="inbox"
+                className="flex flex-col gap-3 rounded-lg border border-border bg-background p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <InboxIcon className="size-4 text-muted-foreground" />
+                    <h3 className="text-sm font-semibold text-foreground">
+                      <T>Event Inbox Inspector</T>
+                    </h3>
+                    <Badge variant="secondary" size="sm">
+                      {totalInboxEvents}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    {INBOX_STATUS_FILTERS.map((filter) => {
+                      const count =
+                        filter.value === "all" ? totalInboxEvents : inboxCounts[filter.value];
+                      return (
+                        <Button
+                          key={filter.value}
+                          size="micro"
+                          variant={inboxFilter === filter.value ? "secondary" : "ghost"}
+                          onClick={() => setInboxFilter(filter.value)}
+                        >
+                          {resolveMessage(filter.label)} ({count})
+                        </Button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {visibleInboxEvents.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-muted-foreground">
+                    {totalInboxEvents === 0 ? (
+                      <T>No inbox events recorded yet.</T>
+                    ) : inboxFilter !== "all" && inboxCounts[inboxFilter] > 0 ? (
+                      <T>Events with this status are outside the recent snapshot window.</T>
+                    ) : (
+                      <T>No inbox events match this status filter.</T>
+                    )}
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {visibleInboxEvents.map((event) => {
+                      const isExpanded = expandedEventIds.has(event.id);
+                      return (
+                        <div
+                          key={event.id}
+                          data-inbox-event-id={event.id}
+                          className="flex flex-col gap-2 rounded-md border border-border/70 bg-card px-3 py-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                              <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
+                                {event.status}
+                              </Badge>
+                              <span className="font-mono text-xs font-medium text-foreground">
+                                {event.kind}
+                              </span>
+                              <Badge variant="outline" size="sm">
+                                {event.sourceId
+                                  ? `${event.sourceType}:${event.sourceId}`
+                                  : event.sourceType}
+                              </Badge>
+                              <Badge variant="secondary" size="sm">
+                                {`P${event.priority}`}
+                              </Badge>
+                              {event.coalescedIntoBatchId ? (
+                                <Badge variant="info" size="sm" title={event.coalescedIntoBatchId}>
+                                  {`batch:${event.coalescedIntoBatchId.slice(0, 8)}`}
+                                </Badge>
+                              ) : null}
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-2">
+                              <span className="text-xs text-muted-foreground">
+                                {formatHubTimestamp(event.createdAt, resolveMessage)}
+                              </span>
+                              <Button
+                                size="micro"
+                                variant="ghost"
+                                onClick={() => handleToggleEventExpanded(event.id)}
+                              >
+                                {isExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                                <T>Details</T>
+                              </Button>
+                            </div>
+                          </div>
+
+                          {isExpanded ? (
+                            <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2 text-xs">
+                              <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                                {event.coalescedIntoBatchId ? (
+                                  <span>
+                                    <T>
+                                      Batch ID:{" "}
+                                      <Var>
+                                        <code className="font-mono text-foreground">
+                                          {event.coalescedIntoBatchId}
+                                        </code>
+                                      </Var>
+                                    </T>
+                                  </span>
+                                ) : null}
+                                {event.coordinatorRunId ? (
+                                  <span>
+                                    <T>
+                                      Coordinator run:{" "}
+                                      <Var>
+                                        <code className="font-mono text-foreground">
+                                          {event.coordinatorRunId}
+                                        </code>
+                                      </Var>
+                                    </T>
+                                  </span>
+                                ) : null}
+                                {event.dedupeKey ? (
+                                  <span>
+                                    <T>
+                                      Dedupe key:{" "}
+                                      <Var>
+                                        <code className="font-mono text-foreground">
+                                          {event.dedupeKey}
+                                        </code>
+                                      </Var>
+                                    </T>
+                                  </span>
+                                ) : null}
+                                {event.processedAt ? (
+                                  <span>
+                                    <T>
+                                      Processed:{" "}
+                                      <Var>
+                                        {formatHubTimestamp(event.processedAt, resolveMessage)}
+                                      </Var>
+                                    </T>
+                                  </span>
+                                ) : null}
+                              </div>
+                              <pre className="max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono text-2xs text-foreground">
+                                {formatInboxPayloadPreview(event.payload)}
+                              </pre>
+                            </div>
                           ) : null}
                         </div>
-                        <pre className="max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono text-2xs text-foreground">
-                          {formatInboxPayloadPreview(event.payload)}
-                        </pre>
-                      </div>
-                    ) : null}
+                      );
+                    })}
                   </div>
-                );
-              })}
+                )}
+              </section>
             </div>
-          )}
+          ) : null}
         </section>
       </div>
+
+      {/* Rich Manual Schedule Editor Dialog */}
+      {editorState !== null ? (
+        <AutomationEditorDialog
+          key={editorState.editingTimer?.id ?? "new"}
+          editingTimer={editorState.editingTimer}
+          defaultTimeZone={inheritedTimeZone}
+          timestampFormat={timestampFormat}
+          canSave={editorState.editingTimer !== null ? canUpdateTimer : canCreateTimer}
+          saving={savingTimer}
+          onClose={() => setEditorState(null)}
+          onSave={handleSaveAutomation}
+        />
+      ) : null}
 
       {/* Revert Dream Run Confirmation Dialog */}
       <AlertDialog

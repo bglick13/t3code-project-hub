@@ -13672,5 +13672,99 @@
   "060ecb29fd0d4ee3": "Ungelöste P1 eskalieren: Ein",
   "091149341c7235e3": "Ungelöste P1 eskalieren: Aus",
   "5ad3e35f6dd0d8fd": "Review-Richtlinie",
-  "5c77588de3c63b79": "Maximale Review-Runden"
+  "5c77588de3c63b79": "Maximale Review-Runden",
+  "b7ea7dfbb8ca647c": "So",
+  "eaa3e59bdbab5a0c": "Mo",
+  "e18b319fd0e2ab91": "Di",
+  "83474bc01c31f7d2": "Mi",
+  "4998003903fcb08c": "Do",
+  "a362363cc4ed0814": "Fr",
+  "3f459a0b99bccb51": "Sa",
+  "1bc5212e4df4064f": "Minuten",
+  "78f804c0f3536a32": "Stunden",
+  "7c63639a78d1bc70": "Tage",
+  "344bb6306c4d7995": "Geben Sie eine gültige 24-Stunden-Zeit im Format HH:MM ein (00:00–23:59).",
+  "3ffc6621ac443972": "Gültige IANA-Zeitzone eingeben (z. B. America/New_York oder UTC).",
+  "20a99d0f692d28eb": "Geben Sie eine positive ganze Zahl ein.",
+  "a9f6bb6cfc59b04f": "Geben Sie ein Intervall zwischen 1 Minute und 365 Tagen ein.",
+  "e31347e7e0575fbd": "Wählen Sie ein gültiges Datum und eine gültige Uhrzeit.",
+  "0c57506e06262de1": ["Einmal · ", ["date"], " um ", ["time"]],
+  "570d580b8a127160": ["Einmal · ", ["when"]],
+  "f0dc72d44eabad5a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Jede Sekunde",
+        "other": ["Alle ", ["count"], " Sekunden"]
+      }
+    ]
+  ],
+  "a011fa1f980ae4d5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Jeden Tag",
+        "other": ["Alle ", ["count"], " Tage"]
+      }
+    ]
+  ],
+  "c0c4e7d003a740f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Jede Stunde",
+        "other": ["Alle ", ["count"], " Stunden"]
+      }
+    ]
+  ],
+  "e057f123111a678b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Jede Minute",
+        "other": ["Alle ", ["count"], " Minuten"]
+      }
+    ]
+  ],
+  "4e7b49ab6a090d02": ["Täglich um ", ["time"], " (", ["timezone"], ")"],
+  "6b3d4217064fa954": ["Täglich um ", ["time"]],
+  "69843f780a3f1cfd": ["Werktags um ", ["time"], " (", ["timezone"], ")"],
+  "9b383f94f8f2773c": ["Werktags um ", ["time"]],
+  "62723042cb28da6d": [["days"], " um ", ["time"], " (", ["timezone"], ")"],
+  "82bf27cf6ad60b15": "jetzt fällig",
+  "91c0fe1419e4a850": "in weniger als einer Minute",
+  "7137f6f0bd5b92f5": ["in ", ["minutes"], " Min."],
+  "936c65bff36ec794": "Automatisierung bearbeiten",
+  "71b21096ae0610c2": "Neue Automatisierung",
+  "e8ea4f99127da6c0": "Titel",
+  "e64427f3006d2892": "Titel der Automatisierung",
+  "925c352ecf4348cf": "z. B. Tägliche PR-Triage",
+  "2b980b9b19de9754": "Prompt-Anweisungen",
+  "0533b2778b3d5f64": "Anweisungen für die Automatisierung",
+  "b2f4d8623ca2cf56": "Was soll der Koordinator bei der Ausführung prüfen oder erledigen?",
+  "7cb7a07456c31d26": "Tage",
+  "7b0060b15834c6aa": "Zeitzone",
+  "5042f6bdf471006d": "Ausführen alle",
+  "e64d2e2f117fc86f": "Intervallwert",
+  "559801dda8aafb58": "Automatisierung speichern",
+  "23cc7e0ba76b3ae0": "Automatisierung erstellen",
+  "b2ca78e944d7f42b": "Automatisierung konnte nicht aktualisiert werden",
+  "b2f4df5e799596eb": "Automatisierung konnte nicht geplant werden",
+  "4d1b35d9d91d0385": "Automatisierung konnte nicht aktualisiert werden",
+  "b9906b10cd3bc252": "Pausiert",
+  "444f3419015e31c6": ["Nächste Ausführung ", ["when"]],
+  "ee29435a561b86a5": "Nicht geplant",
+  "fd93c79c0cfab684": ["Automatisierung ", ["title"], " bearbeiten"],
+  "8c60eabc1cf8a0de": ["Automatisierung ", ["title"], " abbrechen"],
+  "9eef6c4b1c023fee": [["title"], " aktivieren"],
+  "339949d9edb7107b": "Geplante Automatisierungen",
+  "53725c37920083e5": "Neu",
+  "285e645e9534a304": "Planen Sie wiederkehrende Prüfungen, tägliche Zusammenfassungen oder einmalige Nachfassaktionen für dieses Projekt.",
+  "a0cbcaba91f8f8e6": "Erweiterte Einstellungen",
+  "e4f9da8032780cbe": [["mode"], " · Max. ", ["rounds"], " Review-Runden"],
+  "02dafe1ec9a9f053": "Erweiterte Einstellungen"
 }
