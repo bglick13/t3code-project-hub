@@ -41,6 +41,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import { parseTaskPromptRole } from "../mcp/delegatedTaskModes.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1130,11 +1131,12 @@ export const layer: Layer.Layer<
           Effect.map(Fiber.join),
         ),
       startRootRun: Effect.fn("RunExecutionService.startRootRun")(function* (input) {
+        const isSubagent = input.appThread.lineage.relationshipToParent === "subagent";
         const rootTurnOrigin: ProviderUsageAnalytics.ProviderTurnOrigin = {
           createdBy: input.message.createdBy,
           creationSource: input.message.creationSource,
           scheduled: input.message.scheduledTaskId !== undefined,
-          subagent: input.appThread.lineage.relationshipToParent === "subagent",
+          subagent: isSubagent,
         };
         // Startup failure and stream shutdown can report the same attempt.
         const refreshAfterTurn = yield* Effect.cached(
@@ -1236,12 +1238,30 @@ export const layer: Layer.Layer<
         const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
         // Later root turns in one attempt are provider continuations, such as Codex goal turns.
         let firstRootProviderTurnId: ProviderTurnId | undefined;
+        const hubRole = ProviderUsageAnalytics.classifyHubRole(input.appThread);
+        let delegateRole: ProviderUsageAnalytics.DelegateRole | undefined;
+        if (isSubagent) {
+          const recordedRole = yield* turnAnalytics.getDelegateRole(input.appThread.id);
+          if (recordedRole !== undefined) {
+            delegateRole = recordedRole;
+          } else {
+            const parsedRole = parseTaskPromptRole(input.message.text);
+            if (parsedRole !== undefined) {
+              yield* turnAnalytics.recordDelegateRole(input.appThread.id, parsedRole);
+              delegateRole = parsedRole;
+            } else {
+              delegateRole = "general";
+            }
+          }
+        }
         const analyticsContext = {
           runId: input.run.id,
           modelSelection: input.modelSelection,
           runtimeMode: input.runtimePolicy.runtimeMode,
           interactionMode: input.runtimePolicy.interactionMode,
           origin: rootTurnOrigin,
+          hubRole,
+          ...(delegateRole === undefined ? {} : { delegateRole }),
           ...(input.run.restartContinuationOfRunId === undefined
             ? {}
             : { restartContinuation: true }),

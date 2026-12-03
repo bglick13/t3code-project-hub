@@ -9,11 +9,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
+import { parseTaskPromptRole } from "../mcp/delegatedTaskModes.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { crossProvider, providerDimensions } from "./ProviderDimensions.ts";
+import * as ProviderUsageAnalytics from "./ProviderUsageAnalytics.ts";
 
 type SubagentEvent = Extract<OrchestrationV2DomainEvent, { readonly type: "subagent.updated" }>;
 
@@ -28,6 +30,7 @@ const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const analytics = yield* AnalyticsService.AnalyticsService;
   const registry = yield* ProviderRegistry.ProviderRegistry;
+  const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
   // A task can be re-reported with the same final status; count it once per process.
   const reported = new Set<string>();
 
@@ -59,8 +62,14 @@ const make = Effect.gen(function* () {
               ),
             )
           : undefined;
+      const recordedRole =
+        task.childThreadId === null
+          ? undefined
+          : yield* turnAnalytics.getDelegateRole(task.childThreadId);
+      const delegateRole = recordedRole ?? parseTaskPromptRole(task.prompt) ?? "general";
       yield* analytics.record("mcp.delegated_task.finished", {
         status: task.status,
+        delegateRole,
         callerProvider: parentDimensions.provider,
         ...(parentDimensions.model === undefined ? {} : { callerModel: parentDimensions.model }),
         targetProvider: child.provider,

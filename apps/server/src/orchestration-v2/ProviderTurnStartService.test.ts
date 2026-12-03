@@ -1463,6 +1463,8 @@ function makeLocalCommandHarness(input: {
           runStarted: () => Effect.void,
           turnCompleted: () => Effect.void,
           runSettled: (report) => Effect.sync(() => void settledRuns.push(report.status)),
+          recordDelegateRole: () => Effect.void,
+          getDelegateRole: () => Effect.undefined,
         }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({
           resolve: resolveRuntimePolicy,

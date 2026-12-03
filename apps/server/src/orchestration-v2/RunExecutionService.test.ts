@@ -29,6 +29,7 @@ import {
   ServerSettingsError,
   ThreadId,
   TurnItemId,
+  withMessageSenderNote,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -59,6 +60,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
+import { taskPrompt } from "../mcp/delegatedTaskModes.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
@@ -1646,6 +1648,8 @@ it.effect("ingests new member threads of an owned child after the root turn term
                 ...current,
                 `settled:${input.runId}:${input.status}:children-running=${input.childrenRunning}`,
               ]),
+            recordDelegateRole: () => Effect.void,
+            getDelegateRole: () => Effect.undefined,
           }),
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
@@ -5357,4 +5361,322 @@ it.effect("drops a child's held text once the child is handed to another run", (
 
     assert.deepEqual(yield* Ref.get(staleWrites), []);
   }),
+);
+
+it.effect(
+  "attaches closed hubRole and delegateRole across root runs, multi-turn follow-ups, restart fallback, and native_child turns",
+  () =>
+    Effect.gen(function* () {
+      const store = new ProviderUsageAnalytics.DelegateRoleStore();
+      const startedContexts = yield* Ref.make<
+        ReadonlyArray<ProviderUsageAnalytics.ProviderTurnAnalyticsContext>
+      >([]);
+      const ingestedContexts = yield* Ref.make<
+        ReadonlyArray<
+          readonly [string, ProviderUsageAnalytics.ProviderTurnAnalyticsContext | undefined]
+        >
+      >([]);
+      const settledSignals = new Map<RunId, Deferred.Deferred<void>>();
+      const providerInstanceId = ProviderInstanceId.make("codex");
+
+      const layerTest = RunExecutionService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(ProviderUsageAnalytics.ProviderTurnAnalytics, {
+              runStarted: (input) =>
+                Ref.update(startedContexts, (current) => [...current, input.context]),
+              turnCompleted: () => Effect.void,
+              runSettled: (report) => {
+                const signal = settledSignals.get(report.runId);
+                return signal === undefined
+                  ? Effect.void
+                  : Deferred.succeed(signal, undefined).pipe(Effect.asVoid);
+              },
+              recordDelegateRole: (threadId, role) =>
+                Effect.sync(() => store.record(threadId, role)),
+              getDelegateRole: (threadId) => Effect.sync(() => store.get(threadId)),
+            }),
+            McpAppModelContext.layerEmpty,
+            PreviewAgentActivity.layer,
+            Layer.mock(CheckpointService.CheckpointServiceV2)({
+              captureBaseline: () => Effect.void,
+            }),
+            layerTurnItemPositionsTest,
+            mockEventSink({
+              write: () => Effect.succeed([]),
+              writeWithEffects: () => Effect.succeed([]),
+              writeIfRunCurrent: () => Effect.succeed({ committed: true, storedEvents: [] }),
+            }),
+            IdAllocator.layer,
+            ThreadCommandExecutor.layer,
+            Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+              ingestNormalized: (input) =>
+                Ref.update(ingestedContexts, (current) => [
+                  ...current,
+                  [input.event.type, input.analyticsContext] as const,
+                ]).pipe(Effect.as([])),
+            }),
+            ServerSettings.layerTest(),
+          ),
+        ),
+      );
+
+      const runScenario = (input: {
+        readonly key: string;
+        readonly appThread: OrchestrationV2AppThread;
+        readonly text: string;
+        readonly includeNativeChild?: boolean;
+      }) =>
+        Effect.gen(function* () {
+          const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
+          const runId = RunId.make(`run:${input.key}`);
+          const settled = yield* Deferred.make<void>();
+          settledSignals.set(runId, settled);
+          const attemptId = RunAttemptId.make(`attempt:${input.key}`);
+          const rootNodeId = NodeId.make(`node:${input.key}`);
+          const providerSessionId = ProviderSessionId.make(`provider-session:${input.key}`);
+          const providerThreadId = ProviderThreadId.make(`provider-thread:${input.key}`);
+          const rootProviderTurnId = ProviderTurnId.make(`provider-turn:${input.key}:root`);
+          const childThreadId = ThreadId.make(`thread:${input.key}:native`);
+          const childProviderThreadId = ProviderThreadId.make(
+            `provider-thread:${input.key}:native`,
+          );
+          const childProviderTurnId = ProviderTurnId.make(`provider-turn:${input.key}:native`);
+          const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [
+            {
+              type: "provider_turn.updated",
+              driver,
+              threadId: input.appThread.id,
+              providerTurn: {
+                id: rootProviderTurnId,
+                providerThreadId,
+                nodeId: rootNodeId,
+                runAttemptId: attemptId,
+                status: "completed",
+              },
+            } as ProviderAdapter.ProviderAdapterV2Event,
+            ...(input.includeNativeChild === true
+              ? [
+                  {
+                    type: "app_thread.created",
+                    driver,
+                    appThread: {
+                      id: childThreadId,
+                      lineage: {
+                        parentThreadId: input.appThread.id,
+                        relationshipToParent: "subagent",
+                        rootThreadId: input.appThread.lineage.rootThreadId,
+                      },
+                    },
+                  } as ProviderAdapter.ProviderAdapterV2Event,
+                  {
+                    type: "provider_thread.updated",
+                    driver,
+                    providerThread: {
+                      id: childProviderThreadId,
+                      appThreadId: childThreadId,
+                    },
+                  } as ProviderAdapter.ProviderAdapterV2Event,
+                  {
+                    type: "provider_turn.updated",
+                    driver,
+                    threadId: childThreadId,
+                    providerTurn: {
+                      id: childProviderTurnId,
+                      providerThreadId: childProviderThreadId,
+                      nodeId: NodeId.make(`node:${input.key}:native`),
+                      runAttemptId: null,
+                      status: "completed",
+                    },
+                  } as ProviderAdapter.ProviderAdapterV2Event,
+                ]
+              : []),
+            {
+              type: "turn.terminal",
+              driver,
+              providerThreadId,
+              providerTurnId: rootProviderTurnId,
+              runOrdinal: 1,
+              status: "completed",
+              failure: null,
+              threadDisposition: "reusable",
+            },
+          ];
+          yield* runExecution.startRootRun({
+            commandId: CommandId.make(`command:${input.key}`),
+            appThread: input.appThread,
+            providerSessionId,
+            session: {
+              events: Stream.fromIterable(events),
+              startTurn: () => Effect.void,
+            } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+            run: {
+              id: runId,
+              threadId: input.appThread.id,
+              ordinal: 1,
+              providerInstanceId,
+            } as OrchestrationV2Run,
+            rootNode: { id: rootNodeId } as OrchestrationV2ExecutionNode,
+            checkpointScope: {
+              id: CheckpointScopeId.make(`checkpoint:${input.key}`),
+            } as OrchestrationV2CheckpointScope,
+            providerThread: {
+              id: providerThreadId,
+              driver,
+            } as OrchestrationV2ProviderThread,
+            attempt: {
+              id: attemptId,
+              providerTurnId: rootProviderTurnId,
+              reason: "initial",
+            } as OrchestrationV2RunAttempt,
+            attemptId,
+            providerTurnOrdinal: 1,
+            message: {
+              messageId: MessageId.make(`message:${input.key}`),
+              text: input.text,
+              attachments: [],
+              createdBy:
+                input.appThread.lineage.relationshipToParent === "subagent" ? "agent" : "user",
+              creationSource:
+                input.appThread.lineage.relationshipToParent === "subagent" ? "mcp" : "web",
+            },
+            modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+            runtimePolicy: {
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: process.cwd(),
+              approvalPolicy: "never",
+              sandboxPolicy: {
+                type: "readOnly",
+                access: { type: "fullAccess" },
+                networkAccess: false,
+              },
+            },
+          });
+          yield* Deferred.await(settled);
+        });
+
+      const coordId = ThreadId.make("thread:project:mcp%3Ahub-1:coord");
+      const dreamId = ThreadId.make("thread:dream:run-1");
+      const regularId = ThreadId.make("thread:regular-1");
+      const recordedWorkerId = ThreadId.make("thread:delegated-task:recorded");
+      const restartedWorkerId = ThreadId.make("thread:delegated-task:restarted");
+      const nestedWorkerId = ThreadId.make("thread:delegated-task:nested");
+      const regularChildId = ThreadId.make("thread:delegated-task:regular-child");
+
+      // Simulate OrchestratorMcpService recording the role at delegation dispatch time.
+      store.record(recordedWorkerId, "research");
+
+      yield* Effect.gen(function* () {
+        // 1. Coordinator with native_child turn -> hubRole: "coordinator", no delegateRole.
+        yield* runScenario({
+          key: "coord",
+          appThread: rootAppThread(coordId),
+          text: "Plan sprint",
+          includeNativeChild: true,
+        });
+        // 2. Dream run -> hubRole: "dream", no delegateRole.
+        yield* runScenario({
+          key: "dream",
+          appThread: rootAppThread(dreamId),
+          text: "Consolidate memory",
+        });
+        // 3. Recorded Hub worker on follow-up turn (no prefix) + native_child -> keeps "research".
+        yield* runScenario({
+          key: "worker-followup",
+          appThread: {
+            id: recordedWorkerId,
+            lineage: {
+              parentThreadId: coordId,
+              relationshipToParent: "subagent",
+              rootThreadId: coordId,
+            },
+          } as OrchestrationV2AppThread,
+          text: "Follow-up via t3_thread_send without role prefix.",
+          includeNativeChild: true,
+        });
+        // 4. Restart fallback from taskPrompt wrapped in sender note -> parses "implementation" and caches it.
+        const wrappedPrompt = withMessageSenderNote(
+          {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: coordId,
+          },
+          taskPrompt({ task: "Implement feature", role: "implementation" }),
+        );
+        yield* runScenario({
+          key: "worker-restarted",
+          appThread: {
+            id: restartedWorkerId,
+            lineage: {
+              parentThreadId: coordId,
+              relationshipToParent: "subagent",
+              rootThreadId: coordId,
+            },
+          } as OrchestrationV2AppThread,
+          text: wrappedPrompt,
+        });
+        // 5. Follow-up after restart fallback uses cached "implementation".
+        yield* runScenario({
+          key: "worker-restarted-followup",
+          appThread: {
+            id: restartedWorkerId,
+            lineage: {
+              parentThreadId: coordId,
+              relationshipToParent: "subagent",
+              rootThreadId: coordId,
+            },
+          } as OrchestrationV2AppThread,
+          text: "Address review feedback.",
+        });
+        // 6. Nested Hub worker with no recorded role and no prefix -> hubRole: "worker", delegateRole: "general".
+        yield* runScenario({
+          key: "nested-worker-general",
+          appThread: {
+            id: nestedWorkerId,
+            lineage: {
+              parentThreadId: recordedWorkerId,
+              relationshipToParent: "subagent",
+              rootThreadId: coordId,
+            },
+          } as OrchestrationV2AppThread,
+          text: "Run a general helper check.",
+        });
+        // 7. Subagent of a regular thread -> hubRole: "regular", delegateRole: "test".
+        yield* runScenario({
+          key: "regular-subagent",
+          appThread: {
+            id: regularChildId,
+            lineage: {
+              parentThreadId: regularId,
+              relationshipToParent: "subagent",
+              rootThreadId: regularId,
+            },
+          } as OrchestrationV2AppThread,
+          text: taskPrompt({ task: "Write unit tests", role: "test" }),
+        });
+      }).pipe(Effect.provide(layerTest));
+
+      const started = yield* Ref.get(startedContexts);
+      assert.deepEqual(
+        started.map((ctx) => ({ hubRole: ctx.hubRole, delegateRole: ctx.delegateRole })),
+        [
+          { hubRole: "coordinator", delegateRole: undefined },
+          { hubRole: "dream", delegateRole: undefined },
+          { hubRole: "worker", delegateRole: "research" },
+          { hubRole: "worker", delegateRole: "implementation" },
+          { hubRole: "worker", delegateRole: "implementation" },
+          { hubRole: "worker", delegateRole: "general" },
+          { hubRole: "regular", delegateRole: "test" },
+        ],
+      );
+
+      const nativeChildTurns = (yield* Ref.get(ingestedContexts))
+        .filter(([, ctx]) => ctx?.segment === "native_child")
+        .map(([, ctx]) => ({ hubRole: ctx?.hubRole, delegateRole: ctx?.delegateRole }));
+      assert.deepEqual(nativeChildTurns, [
+        { hubRole: "coordinator", delegateRole: undefined },
+        { hubRole: "worker", delegateRole: "research" },
+      ]);
+    }),
 );

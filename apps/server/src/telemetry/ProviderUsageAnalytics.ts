@@ -7,12 +7,15 @@
 import type {
   ModelSelection,
   OrchestrationV2Actor,
+  OrchestrationV2AppThreadLineage,
   OrchestrationV2CreationSource,
   OrchestrationV2ProviderTurn,
   OrchestrationV2RunAttempt,
+  OrchestratorMcpTaskRole,
   ProviderInteractionMode,
   RunId,
   RuntimeMode,
+  ThreadId,
   TurnTokenUsage,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -50,12 +53,60 @@ export type ProviderTurnSegment =
   | "continuation"
   | "native_child";
 
+export type HubRole = "coordinator" | "dream" | "worker" | "regular";
+export type DelegateRole = OrchestratorMcpTaskRole;
+
+const HUB_COORDINATOR_THREAD_PREFIX = "thread:project:";
+const HUB_DREAM_THREAD_PREFIX = "thread:dream:";
+
+const REPORTED_HUB_ROLES: ReadonlyMap<string, HubRole> = new Map([
+  ["coordinator", "coordinator"],
+  ["dream", "dream"],
+  ["worker", "worker"],
+  ["regular", "regular"],
+]);
+
+const REPORTED_DELEGATE_ROLES: ReadonlyMap<string, DelegateRole> = new Map([
+  ["implementation", "implementation"],
+  ["research", "research"],
+  ["review", "review"],
+  ["design", "design"],
+  ["test", "test"],
+  ["general", "general"],
+]);
+
+/** Classify a thread into its closed-enum Hub role without retaining any thread IDs. */
+export function classifyHubRole(thread: {
+  readonly id: ThreadId;
+  readonly lineage: Pick<
+    OrchestrationV2AppThreadLineage,
+    "parentThreadId" | "relationshipToParent" | "rootThreadId"
+  >;
+}): HubRole {
+  const id = String(thread.id);
+  if (id.startsWith(HUB_COORDINATOR_THREAD_PREFIX)) return "coordinator";
+  if (id.startsWith(HUB_DREAM_THREAD_PREFIX)) return "dream";
+  if (thread.lineage.relationshipToParent === "subagent") {
+    const rootId = thread.lineage.rootThreadId;
+    const parentId = thread.lineage.parentThreadId;
+    if (
+      (typeof rootId === "string" && rootId.startsWith(HUB_COORDINATOR_THREAD_PREFIX)) ||
+      (typeof parentId === "string" && parentId.startsWith(HUB_COORDINATOR_THREAD_PREFIX))
+    ) {
+      return "worker";
+    }
+  }
+  return "regular";
+}
+
 export interface ProviderTurnAnalyticsContext {
   readonly runId?: RunId;
   readonly modelSelection: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
   readonly origin?: ProviderTurnOrigin;
+  readonly hubRole?: HubRole;
+  readonly delegateRole?: DelegateRole;
   readonly segment?: ProviderTurnSegment;
   readonly restartContinuation?: boolean;
 }
@@ -147,12 +198,20 @@ function selectionProperties(
   label: (model: string) => string,
 ) {
   const selection = context?.modelSelection;
+  const hubRole =
+    context?.hubRole === undefined ? undefined : REPORTED_HUB_ROLES.get(context.hubRole);
+  const delegateRole =
+    context?.delegateRole === undefined || context.origin?.subagent === false
+      ? undefined
+      : REPORTED_DELEGATE_ROLES.get(context.delegateRole);
   return defined({
     model: selection === undefined ? undefined : label(selection.model),
     effort: selection === undefined ? undefined : selectedEffort(selection),
     serviceTier: selection === undefined ? undefined : selectedServiceTier(selection),
     runtimeMode: context?.runtimeMode,
     interactionMode: context?.interactionMode,
+    hubRole,
+    delegateRole,
     ...context?.origin,
   });
 }
@@ -381,6 +440,42 @@ function evictOldest(collection: Map<RunId, unknown> | Set<RunId>) {
   if (oldest !== undefined) collection.delete(oldest);
 }
 
+const MAX_TRACKED_DELEGATE_ROLES = 2048;
+
+/** Bounded LRU map remembering each delegated subagent thread's closed-enum role across turns. */
+export class DelegateRoleStore {
+  private readonly roles = new Map<ThreadId, DelegateRole>();
+  private readonly maxSize: number;
+
+  constructor(maxSize = MAX_TRACKED_DELEGATE_ROLES) {
+    this.maxSize = maxSize;
+  }
+
+  record(threadId: ThreadId, role: DelegateRole): void {
+    const validated = REPORTED_DELEGATE_ROLES.get(role);
+    if (validated === undefined || this.maxSize <= 0) return;
+    this.roles.delete(threadId);
+    this.roles.set(threadId, validated);
+    if (this.roles.size > this.maxSize) {
+      const oldest = this.roles.keys().next().value;
+      if (oldest !== undefined) this.roles.delete(oldest);
+    }
+  }
+
+  get(threadId: ThreadId): DelegateRole | undefined {
+    const role = this.roles.get(threadId);
+    if (role !== undefined) {
+      this.roles.delete(threadId);
+      this.roles.set(threadId, role);
+    }
+    return role;
+  }
+
+  get size(): number {
+    return this.roles.size;
+  }
+}
+
 export class ProviderTurnAnalytics extends Context.Reference<{
   readonly runStarted: (input: {
     readonly runId: RunId;
@@ -389,11 +484,15 @@ export class ProviderTurnAnalytics extends Context.Reference<{
   }) => Effect.Effect<void>;
   readonly turnCompleted: (report: ProviderTurnReport) => Effect.Effect<void>;
   readonly runSettled: (report: RunSettledReport) => Effect.Effect<void>;
+  readonly recordDelegateRole: (threadId: ThreadId, role: DelegateRole) => Effect.Effect<void>;
+  readonly getDelegateRole: (threadId: ThreadId) => Effect.Effect<DelegateRole | undefined>;
 }>("t3/telemetry/ProviderTurnAnalytics", {
   defaultValue: () => ({
     runStarted: () => Effect.void,
     turnCompleted: () => Effect.void,
     runSettled: () => Effect.void,
+    recordDelegateRole: () => Effect.void,
+    getDelegateRole: () => Effect.undefined,
   }),
 }) {}
 
@@ -404,6 +503,7 @@ export const layer = Layer.effect(
     const firstTurn = yield* FirstTurnTracker.FirstTurnTracker;
     const registry = yield* ProviderRegistry.ProviderRegistry;
     const ledger = new RequestUsageLedger();
+    const delegateRoles = new DelegateRoleStore();
     const labeler = Effect.map(
       registry.getProviders,
       (providers): ModelLabeler =>
@@ -439,6 +539,13 @@ export const layer = Layer.effect(
           });
         }
       }),
+      recordDelegateRole: Effect.fn("ProviderTurnAnalytics.recordDelegateRole")(
+        (threadId: ThreadId, role: DelegateRole) =>
+          Effect.sync(() => delegateRoles.record(threadId, role)),
+      ),
+      getDelegateRole: Effect.fn("ProviderTurnAnalytics.getDelegateRole")((threadId: ThreadId) =>
+        Effect.sync(() => delegateRoles.get(threadId)),
+      ),
     };
   }),
 );

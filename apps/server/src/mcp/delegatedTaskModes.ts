@@ -4,6 +4,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpInteractionMode,
   type OrchestratorMcpRuntimeMode,
+  type OrchestratorMcpTaskRole,
   type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
@@ -148,9 +149,27 @@ export const providerOptionDescriptors = (
 ): ReadonlyArray<ProviderOptionDescriptor> =>
   provider?.models.flatMap((model) => model.capabilities?.optionDescriptors ?? []) ?? [];
 
+const NON_GENERAL_TASK_ROLES: ReadonlyMap<string, OrchestratorMcpTaskRole> = new Map([
+  ["implementation", "implementation"],
+  ["research", "research"],
+  ["review", "review"],
+  ["design", "design"],
+  ["test", "test"],
+]);
+
+const LEADING_SENDER_NOTE_PATTERN = /^\[T3 Code: [^\n]+\]\n\n/;
+const TASK_PROMPT_ROLE_PATTERN = /^Act as the ([a-z]+) sub-agent for this task\.\n\n/;
+
 /** The task as its child receives it, with the role the caller asked for. */
 export function taskPrompt(input: OrchestratorMcpDelegateTaskInput): string {
   return input.role === undefined || input.role === "general"
     ? input.task
     : `Act as the ${input.role} sub-agent for this task.\n\n${input.task}`;
+}
+
+/** Extract the role written by `taskPrompt`, tolerating a leading sender note banner. */
+export function parseTaskPromptRole(prompt: string): OrchestratorMcpTaskRole | undefined {
+  const body = prompt.replace(LEADING_SENDER_NOTE_PATTERN, "");
+  const match = TASK_PROMPT_ROLE_PATTERN.exec(body);
+  return match?.[1] === undefined ? undefined : NON_GENERAL_TASK_ROLES.get(match[1]);
 }

@@ -4,6 +4,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RunId,
+  ThreadId,
   type OrchestrationV2ProviderTurn,
   type ServerProvider,
   type TurnTokenUsage,
@@ -17,10 +18,14 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 import {
+  DelegateRoleStore,
   ProviderTurnAnalytics,
   RequestUsageLedger,
+  classifyHubRole,
   layer,
   providerTurnProperties,
+  type DelegateRole,
+  type HubRole,
   type ProviderTurnAnalyticsContext,
   type ProviderTurnSegment,
 } from "./ProviderUsageAnalytics.ts";
@@ -363,5 +368,233 @@ describe("provider usage reporting", () => {
     expect(tier({ id: "serviceTier", value: "/home/me/secret" })).toBeUndefined();
     expect(tier({ id: "fastMode", value: true })).toBe("fast");
     expect(tier({ id: "fastMode", value: false })).toBe("standard");
+  });
+
+  it("classifies coordinator, dream, direct/nested Hub worker, and regular threads into closed hubRole values", () => {
+    const coordinatorId = ThreadId.make("thread:project:mcp%3Aproj-1:coord-1");
+    const dreamId = ThreadId.make("thread:dream:run-1");
+    const regularId = ThreadId.make("thread:regular-1");
+    const workerId = ThreadId.make("thread:delegated-task:worker-1");
+    const nestedWorkerId = ThreadId.make("thread:delegated-task:worker-2");
+    const regularSubagentId = ThreadId.make("thread:delegated-task:regular-child");
+
+    expect(
+      classifyHubRole({
+        id: coordinatorId,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: coordinatorId },
+      }),
+    ).toBe("coordinator");
+    expect(
+      classifyHubRole({
+        id: dreamId,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: dreamId },
+      }),
+    ).toBe("dream");
+    expect(
+      classifyHubRole({
+        id: workerId,
+        lineage: {
+          parentThreadId: coordinatorId,
+          relationshipToParent: "subagent",
+          rootThreadId: coordinatorId,
+        },
+      }),
+    ).toBe("worker");
+    expect(
+      classifyHubRole({
+        id: nestedWorkerId,
+        lineage: {
+          parentThreadId: workerId,
+          relationshipToParent: "subagent",
+          rootThreadId: coordinatorId,
+        },
+      }),
+    ).toBe("worker");
+    expect(
+      classifyHubRole({
+        id: regularId,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: regularId },
+      }),
+    ).toBe("regular");
+    expect(
+      classifyHubRole({
+        id: regularSubagentId,
+        lineage: {
+          parentThreadId: regularId,
+          relationshipToParent: "subagent",
+          rootThreadId: regularId,
+        },
+      }),
+    ).toBe("regular");
+    // A fork of a coordinator is not a delegated subagent worker.
+    expect(
+      classifyHubRole({
+        id: ThreadId.make("thread:forked-coord"),
+        lineage: {
+          parentThreadId: coordinatorId,
+          relationshipToParent: "fork",
+          rootThreadId: coordinatorId,
+        },
+      }),
+    ).toBe("regular");
+  });
+
+  it.effect(
+    "emits closed-enum hubRole and delegateRole on turn and request events, omitting delegateRole on non-subagents",
+    () => {
+      const recorded: Array<readonly [string, Record<string, unknown>]> = [];
+      const layerTest = layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(AnalyticsService.AnalyticsService)({
+              record: (event, properties) =>
+                Effect.sync(() => {
+                  recorded.push([event, properties as Record<string, unknown>]);
+                  return true;
+                }),
+            }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed(providers),
+            }),
+          ),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const analytics = yield* ProviderTurnAnalytics;
+
+        // Delegated Hub worker with explicit delegateRole + native child turn.
+        const workerContext: ProviderTurnAnalyticsContext = {
+          ...context("run-worker", "initial"),
+          origin: { createdBy: "agent", creationSource: "mcp", scheduled: false, subagent: true },
+          hubRole: "worker",
+          delegateRole: "implementation",
+        };
+        yield* analytics.runStarted({
+          runId: RunId.make("run-worker"),
+          driver: "codex",
+          context: workerContext,
+        });
+        yield* analytics.turnCompleted({
+          driver: "codex",
+          context: workerContext,
+          providerTurn: turn("worker-root", complete(100, 20)),
+        });
+        yield* analytics.turnCompleted({
+          driver: "codex",
+          context: {
+            ...workerContext,
+            origin: {
+              createdBy: "agent",
+              creationSource: "provider",
+              scheduled: false,
+              subagent: true,
+            },
+            segment: "native_child",
+          },
+          providerTurn: turn("worker-native-child", complete(15, 5)),
+        });
+        yield* analytics.runSettled(settled("run-worker"));
+
+        // Non-subagent coordinator: hubRole emitted, delegateRole omitted even if passed.
+        const coordContext: ProviderTurnAnalyticsContext = {
+          ...context("run-coord", "initial"),
+          origin: { createdBy: "user", creationSource: "web", scheduled: false, subagent: false },
+          hubRole: "coordinator",
+          delegateRole: "review",
+        };
+        yield* analytics.runStarted({
+          runId: RunId.make("run-coord"),
+          driver: "codex",
+          context: coordContext,
+        });
+        yield* analytics.turnCompleted({
+          driver: "codex",
+          context: coordContext,
+          providerTurn: turn("coord-root", complete(40, 10)),
+        });
+        yield* analytics.runSettled(settled("run-coord"));
+
+        // Closed-enum guard strips unexpected runtime values.
+        const forged = providerTurnProperties(
+          {
+            driver: "codex",
+            context: {
+              ...workerContext,
+              hubRole: "secret-project-name" as HubRole,
+              delegateRole: "custom-freeform-role" as DelegateRole,
+            },
+            providerTurn: turn("forged", complete(1, 1)),
+          },
+          label,
+        );
+        expect(forged).not.toHaveProperty("hubRole");
+        expect(forged).not.toHaveProperty("delegateRole");
+
+        const turnEvents = recorded
+          .filter(([event]) => event === "provider.turn.completed")
+          .map(([, props]) => props);
+        const requestEvents = recorded
+          .filter(([event]) => event === "provider.request.completed")
+          .map(([, props]) => props);
+
+        expect(turnEvents[0]).toMatchObject({
+          reportVersion: 2,
+          hubRole: "worker",
+          delegateRole: "implementation",
+        });
+        expect(turnEvents[1]).toMatchObject({
+          reportVersion: 2,
+          segment: "native_child",
+          hubRole: "worker",
+          delegateRole: "implementation",
+        });
+        expect(requestEvents[0]).toMatchObject({
+          reportVersion: 2,
+          hubRole: "worker",
+          delegateRole: "implementation",
+        });
+
+        expect(turnEvents[2]).toMatchObject({
+          reportVersion: 2,
+          hubRole: "coordinator",
+        });
+        expect(turnEvents[2]).not.toHaveProperty("delegateRole");
+        expect(requestEvents[1]).toMatchObject({
+          reportVersion: 2,
+          hubRole: "coordinator",
+        });
+        expect(requestEvents[1]).not.toHaveProperty("delegateRole");
+
+        // Layer exposes recordDelegateRole / getDelegateRole including "general".
+        const workerThreadId = ThreadId.make("thread:delegated-task:general-1");
+        yield* analytics.recordDelegateRole(workerThreadId, "general");
+        expect(yield* analytics.getDelegateRole(workerThreadId)).toBe("general");
+        expect(yield* analytics.getDelegateRole(ThreadId.make("thread:unknown"))).toBeUndefined();
+      }).pipe(Effect.provide(layerTest));
+    },
+  );
+
+  it("bounds DelegateRoleStore size with LRU eviction and rejects non-enum roles", () => {
+    const store = new DelegateRoleStore(2);
+    const t1 = ThreadId.make("thread:1");
+    const t2 = ThreadId.make("thread:2");
+    const t3 = ThreadId.make("thread:3");
+
+    store.record(t1, "implementation");
+    store.record(t2, "review");
+    // Touch t1 so t2 becomes least-recently used.
+    expect(store.get(t1)).toBe("implementation");
+    store.record(t3, "general");
+
+    expect(store.size).toBe(2);
+    expect(store.get(t1)).toBe("implementation");
+    expect(store.get(t2)).toBeUndefined();
+    expect(store.get(t3)).toBe("general");
+
+    // Non-enum values are ignored and do not evict valid entries.
+    store.record(ThreadId.make("thread:bad"), "not-a-role" as DelegateRole);
+    expect(store.size).toBe(2);
+    expect(store.get(ThreadId.make("thread:bad"))).toBeUndefined();
   });
 });

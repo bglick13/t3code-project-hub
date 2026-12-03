@@ -361,6 +361,8 @@ it.effect("records accepted billed turn usage once without billing the context w
         recorded.push(report);
       }),
     runSettled: () => Effect.void,
+    recordDelegateRole: () => Effect.void,
+    getDelegateRole: () => Effect.undefined,
   });
   return Effect.gen(function* () {
     const now = yield* DateTime.now;
