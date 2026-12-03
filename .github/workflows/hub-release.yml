@@ -1361,6 +1361,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-bundle/assets
+          rm -f release-bundle/curated-notes.flag
           changelog_notes="$(node scripts/projectHub/release-changelog.ts release-notes --tag "$TAG")"
           {
             node scripts/projectHub/brand-overlay.ts release-notes
@@ -1374,6 +1375,7 @@ jobs:
               fi
             fi
             if [[ -n "$changelog_notes" ]]; then
+              touch release-bundle/curated-notes.flag
               echo
               printf '%s\n' "$changelog_notes"
             fi
@@ -1486,7 +1488,10 @@ jobs:
             gh release upload "$TAG" "${assets[@]}" --clobber
             gh release edit "$TAG" --notes-file release-bundle/notes.md
           else
-            flags=(--draft --title "B3 Project Hub $TAG" --notes-file release-bundle/notes.md --generate-notes)
+            flags=(--draft --title "B3 Project Hub $TAG" --notes-file release-bundle/notes.md)
+            if [[ ! -f release-bundle/curated-notes.flag ]]; then
+              flags+=(--generate-notes)
+            fi
             if [[ "$CHANNEL" == "stable" ]]; then flags+=(--verify-tag); else flags+=(--target "$REF" --prerelease); fi
             gh release create "$TAG" "${flags[@]}" "${assets[@]}"
             state=draft

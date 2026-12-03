@@ -23,13 +23,13 @@ Each release attaches `t3-<version>-linux-{x64,arm64}.tar.gz`, `t3-<version>-dar
 
 `HUB_CHANGELOG.md` at the repo root is the single source of truth for both `b3hub.dev/changelog` and GitHub Release notes (which also feed the desktop app's Update dialog).
 
-1. Edit [`HUB_CHANGELOG.md`](../../HUB_CHANGELOG.md): add plain-English bullets under `## Unreleased` (using `### New`, `### Improved`, or `### Fixed`), or stamp a dated section (`## <tag> — YYYY-MM-DD`) once the release tag is known.
+1. Edit [`HUB_CHANGELOG.md`](../../HUB_CHANGELOG.md): add plain-English bullets under `## Unreleased` (using `### New`, `### Improved`, or `### Fixed`), or stamp a dated section (`## <tag> — YYYY-MM-DD`) at the top (newest-first) once the release tag is known.
 2. Regenerate the static page and verify it passes validation:
    ```bash
    vp run --filter @t3tools/hub-web changelog:build
    node scripts/projectHub/release-changelog.ts validate
    ```
-3. Run `.github/workflows/hub-release.yml` as usual—its `assemble` job extracts the matching `<tag>` section (falling back to non-empty `## Unreleased` when cutting a nightly before stamping the run number) and embeds the notes plus a `https://b3hub.dev/changelog` link into `release-bundle/notes.md`.
+3. Run `.github/workflows/hub-release.yml` as usual—its `assemble` job extracts the matching `<tag>` section (falling back to non-empty `## Unreleased` for nightly builds before stamping the run number) and embeds the curated notes plus a `https://b3hub.dev/changelog` link into `release-bundle/notes.md`. When curated notes are present, `publish` omits `--generate-notes` so GitHub's generated PR list does not crowd curated highlights out of the desktop Update dialog; if no curated notes are found, `publish` falls back to `--generate-notes`.
 4. Deploy `.github/workflows/hub-web-deploy.yml` alongside `hub-release.yml` so `b3hub.dev/changelog` reflects the newly stamped release. (`infra/hub-web` tests enforce that `landing/changelog/index.html` matches `HUB_CHANGELOG.md` byte-for-byte.)
 
 ## Public flip checklist

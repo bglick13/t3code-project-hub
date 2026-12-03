@@ -49,8 +49,6 @@ describe("parseHubChangelog & validateHubChangelog", () => {
     expect(result.errors).toEqual([]);
     expect(result.changelog.title).toBe("B3 Project Hub Changelog");
     expect(result.changelog.releases.length).toBeGreaterThanOrEqual(11);
-    expect(result.changelog.releases[0]?.tag).toBe("v0.1.13-nightly.20261203.23");
-    expect(result.changelog.unreleased).toEqual({ summary: null, sections: [] });
   });
 
   it("parses em-dash and double-hyphen headings, wrapped bullets, and channel badges", () => {
@@ -324,6 +322,37 @@ Full changelog: https://b3hub.dev/changelog#v0.1.13-nightly.20261203.23`,
 - Unstamped nightly feature.
 
 Full changelog: https://b3hub.dev/changelog`);
+
+    // Unstamped stable tags must not inherit nightly Unreleased notes.
+    expect(
+      formatGitHubReleaseNotes(parsed.changelog, {
+        tag: "v0.1.13-hub.99",
+      }),
+    ).toBe("");
+  });
+
+  it("rejects out-of-order release dates and unsafe URLs with control chars or scheme-only https:", () => {
+    const outOfOrder = parseHubChangelog(`# B3 Project Hub Changelog
+
+## v0.1.13-nightly.20261203.23 — 2026-12-03
+
+### Fixed
+
+- Older entry first.
+
+## v0.1.13-nightly.20261204.24 — 2026-12-04
+
+### New
+
+- Newer entry appended below.
+`);
+    expect(outOfOrder.errors.some((error) => error.includes("newest-first"))).toBe(true);
+
+    expect(isSafeChangelogUrl("https://b3hub.dev/changelog")).toBe(true);
+    expect(isSafeChangelogUrl("/start")).toBe(true);
+    expect(isSafeChangelogUrl("https:example.org")).toBe(false);
+    expect(isSafeChangelogUrl("\nhttps://b3hub.dev/start")).toBe(false);
+    expect(isSafeChangelogUrl("\r/start")).toBe(false);
   });
 
   it("returns empty string when neither the tag nor Unreleased has entries", () => {
@@ -398,17 +427,51 @@ describe("release-changelog CLI", () => {
     expect(fallback.stdout).toContain("- Ready for next nightly.");
     expect(fallback.stdout).toContain("Full changelog: https://b3hub.dev/changelog\n");
 
+    const fileWithoutUnreleased = makeTempChangelog(`# B3 Project Hub Changelog
+
+## Unreleased
+
+<!-- placeholder -->
+
+## v0.1.13-hub.1 — 2026-12-03
+
+### Fixed
+
+- Stamped fix.
+`);
+
     const empty = runCli([
       "release-notes",
       "--tag",
       "v0.1.13-nightly.20261204.99",
       "--file",
-      REPO_CHANGELOG,
+      fileWithoutUnreleased,
     ]);
     expect(empty.status).toBe(0);
     expect(empty.stdout).toBe("");
 
-    const missingTag = runCli(["release-notes", "--file", REPO_CHANGELOG]);
+    const malformedFile = makeTempChangelog(`# B3 Project Hub Changelog
+
+## v0.1.13-nightly.20261203.23 — 2026-12-03
+
+Summary line.
+
+### Fixes
+
+- Typo in heading name.
+`);
+    const malformed = runCli([
+      "release-notes",
+      "--tag",
+      "v0.1.13-nightly.20261203.23",
+      "--file",
+      malformedFile,
+    ]);
+    expect(malformed.status).toBe(0);
+    expect(malformed.stdout).toBe("");
+    expect(malformed.stderr).toContain("warning:");
+
+    const missingTag = runCli(["release-notes", "--file", fileWithoutUnreleased]);
     expect(missingTag.status).toBe(2);
   });
 });

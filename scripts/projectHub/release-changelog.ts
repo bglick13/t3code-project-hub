@@ -80,16 +80,22 @@ export function isValidIsoDate(value: string): boolean {
 }
 
 export function isSafeChangelogUrl(rawUrl: string): boolean {
+  if (/[\u0000-\u001F\u007F]/u.test(rawUrl)) {
+    return false;
+  }
   const url = rawUrl.trim();
-  if (url.length === 0 || /[\s\u0000-\u001F\u007F]/u.test(url)) {
+  if (url.length === 0 || /\s/u.test(url)) {
     return false;
   }
   if (url.startsWith("/")) {
     return !url.startsWith("//") && !url.startsWith("/\\");
   }
+  if (!url.startsWith("https://")) {
+    return false;
+  }
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:";
+    return parsed.protocol === "https:" && parsed.hostname.length > 0;
   } catch {
     return false;
   }
@@ -492,9 +498,16 @@ export function parseHubChangelog(markdown: string): ParseHubChangelogResult {
     }
 
     const tag = section.tag!;
+    const date = section.date!;
+    const previous = releases[releases.length - 1];
+    if (previous && date > previous.date) {
+      errors.push(
+        `Line ${section.line}: release "${tag}" (${date}) must appear before older release "${previous.tag}" (${previous.date}) so releases stay newest-first.`,
+      );
+    }
     releases.push({
       tag,
-      date: section.date!,
+      date,
       channel: deriveReleaseChannel(tag),
       summary,
       sections,
@@ -585,7 +598,11 @@ export function formatGitHubReleaseNotes(
   if (matched && hasReleaseBody(matched)) {
     return formatEntryMarkdown(matched, baseSiteUrl, `${baseSiteUrl}/changelog#${matched.tag}`);
   }
-  if (changelog.unreleased && hasReleaseBody(changelog.unreleased)) {
+  if (
+    deriveReleaseChannel(options.tag) === "nightly" &&
+    changelog.unreleased &&
+    hasReleaseBody(changelog.unreleased)
+  ) {
     return formatEntryMarkdown(changelog.unreleased, baseSiteUrl, `${baseSiteUrl}/changelog`);
   }
   return "";
@@ -687,6 +704,7 @@ function main(argv: ReadonlyArray<string>): number {
     for (const error of result.errors) {
       console.error(`release-changelog: warning: ${error}`);
     }
+    return 0;
   }
   const notes = formatGitHubReleaseNotes(result.changelog, {
     tag: args.tag,
