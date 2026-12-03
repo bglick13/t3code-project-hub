@@ -56,7 +56,7 @@ const EXPLICIT_BRANCH_PATTERNS: ReadonlyArray<RegExp> = [
 ];
 
 const GIT_DIFF_RANGE_REGEX =
-  /\b([a-zA-Z0-9._~^/-]{2,120})\.{2,3}([a-zA-Z0-9._/-]{3,120})(?=$|[^a-zA-Z0-9._/-])/g;
+  /\b([a-zA-Z0-9._~^/-]{1,119}[a-zA-Z0-9_~^/-])\.{2,3}([a-zA-Z0-9_/-][a-zA-Z0-9._/-]{2,119})(?=$|[^a-zA-Z0-9._/-])/g;
 
 interface ExtractedPrRef {
   readonly number: number;

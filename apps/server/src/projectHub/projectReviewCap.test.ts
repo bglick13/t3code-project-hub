@@ -181,6 +181,19 @@ describe("projectReviewCap", () => {
     expect(diffR1.scopeKey).toBe("target:t3-auth-cleanup");
     expect(diffR2.scopeKey).toBe(diffR1.scopeKey);
 
+    const tripleDotMain = resolveReviewScope({
+      tasks: [],
+      title: "R1 check feature",
+      taskPrompt: "Review git diff main...feature for issues.",
+    });
+    const tripleDotSha = resolveReviewScope({
+      tasks: [],
+      title: "R2 verify fixes",
+      taskPrompt: "Review git diff 1234abc...feature after fixes.",
+    });
+    expect(tripleDotMain.scopeKey).toBe("target:feature");
+    expect(tripleDotSha.scopeKey).toBe("target:feature");
+
     // Raw commit SHA ranges fall back to normalized title instead of using the SHA as scope.
     const shaRange = resolveReviewScope({
       tasks: [],
