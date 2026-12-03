@@ -215,7 +215,7 @@ it.effect(
         SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
       `;
         expect(migrations.map((m) => Number(m.version))).toEqual([
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
         ]);
 
         const columns = yield* db.sql<{ readonly name: string }>`
@@ -695,15 +695,16 @@ it.effect(
         });
 
         // Pre-dispatch rotation defers while active run is in progress -> drainProjectNow MUST return false
-        // and leave ALL pending inbox rows untouched without waking the old session!
+        // and leave ALL pending inbox rows untouched without waking the old session or caching a manual deferral.
         const deferredDrain = yield* runtime.drainProjectNow(projectId);
         expect(deferredDrain).toBe(false);
-        expect(rotation.hasDeferredRotation(projectId)).toBe(true);
+        expect(rotation.hasDeferredRotation(projectId)).toBe(false);
         expect(harness.resets).toHaveLength(0);
         expect(harness.wakes).toHaveLength(0);
         expect(yield* inbox.countPending(projectId)).toBe(2);
 
-        // Manual rotation during an active turn ALSO defers without interrupting or draining events.
+        // Manual rotation during an active turn ALSO defers without interrupting or draining events,
+        // and DOES record in deferredRotations so it runs once the active run settles.
         const deferredResult = yield* hub.rotateCoordinator({
           projectId,
           reason: "Refresh before next batch",
@@ -711,6 +712,7 @@ it.effect(
         expect(deferredResult.rotated).toBe(false);
         expect(deferredResult.deferred).toBe(true);
         expect(deferredResult.pendingInboxCount).toBe(2);
+        expect(rotation.hasDeferredRotation(projectId)).toBe(true);
         expect(yield* runtime.drainProjectNow(projectId)).toBe(false);
         expect(harness.wakes).toHaveLength(0);
         expect(yield* inbox.countPending(projectId)).toBe(2);
@@ -4044,3 +4046,478 @@ it("rotation and Memory request guards share the Open User Requests (Pinned Acro
     ),
   ).toBe(true);
 });
+
+it.effect(
+  "does not double-rotate across a queued fresh-context boot run or mislabel automatic threshold deferral as manual",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-no-double-rotate");
+      const coordinatorThreadId = ThreadId.make("thread-coord-no-double-rotate");
+      const baseMs = Date.parse("2026-12-03T16:00:00.000Z");
+      const t0 = DateTime.makeUnsafe(baseMs);
+      const t40 = DateTime.makeUnsafe(baseMs + 40 * 60_000);
+      const t41Iso = "2026-12-03T16:41:00.000Z";
+      const t41 = DateTime.makeUnsafe(t41Iso);
+      const t42 = DateTime.makeUnsafe("2026-12-03T16:42:00.000Z");
+      const t43Iso = "2026-12-03T16:43:00.000Z";
+      const t43 = DateTime.makeUnsafe(t43Iso);
+
+      type MutableRun = {
+        id: RunId;
+        ordinal: number;
+        status: OrchestrationV2Run["status"];
+        freshContext: boolean;
+        userMessageId: MessageId;
+        modelSelection: ModelSelection;
+        requestedAt: DateTime.Utc;
+        startedAt: DateTime.Utc | null;
+        completedAt: DateTime.Utc | null;
+      };
+
+      const runs: Array<MutableRun> = Array.from({ length: 40 }, (_, index) => {
+        const ordinal = index + 1;
+        const ts = DateTime.makeUnsafe(baseMs + ordinal * 60_000);
+        const isLast = ordinal === 40;
+        return {
+          id: RunId.make(`run-${ordinal}`),
+          ordinal,
+          status: isLast ? "running" : "completed",
+          freshContext: false,
+          userMessageId: MessageId.make(`msg-${ordinal}`),
+          modelSelection: codexAstra,
+          requestedAt: ts,
+          startedAt: ts,
+          completedAt: isLast ? null : ts,
+        };
+      });
+      const turnItems: Array<Record<string, unknown>> = [];
+      let activeRunId: RunId | null = RunId.make("run-40");
+      const sentRotations: Array<{ readonly text: string; readonly messageId: MessageId }> = [];
+
+      const mockProjectionLayer = Layer.mergeAll(
+        NodeCrypto.layer,
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: (threadId) =>
+            Effect.succeed(
+              threadId === coordinatorThreadId
+                ? ({
+                    id: coordinatorThreadId,
+                    projectId,
+                    title: "Project Coordinator",
+                    deletedAt: null,
+                    activeRunId,
+                  } as unknown as OrchestrationV2ThreadShell)
+                : null,
+            ),
+          getThreadProjection: () =>
+            Effect.succeed({
+              thread: { id: coordinatorThreadId, projectId, createdAt: t0 },
+              runs,
+              messages: [],
+              turnItems,
+            } as unknown as OrchestrationV2ThreadProjection),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: (input) => {
+            sentRotations.push({ text: input.text, messageId: input.messageId });
+            const nextOrdinal = runs.length + 1;
+            const bootRun: MutableRun = {
+              id: RunId.make(`run-boot-${nextOrdinal}`),
+              ordinal: nextOrdinal,
+              status: "queued",
+              freshContext: input.freshContext === true,
+              userMessageId: input.messageId,
+              modelSelection: codexAstra,
+              requestedAt: t41,
+              startedAt: null,
+              completedAt: null,
+            };
+            runs.push(bootRun);
+            return Effect.succeed({
+              run: bootRun,
+            } as unknown as ThreadManagementService.ThreadManagementSendResult);
+          },
+        }),
+      );
+
+      const env = Layer.unwrap(
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-rotation-no-double-rotate");
+          return Layer.mergeAll(
+            ProjectHubLayer.layerTest(rootDir),
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ).pipe(Layer.provide(mockProjectionLayer));
+        }),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const port = yield* ProjectCoordinatorRotationService.CoordinatorSessionRotationPort;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Prevent back-to-back rotation race",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId });
+
+        // 1. At 40/40 turns with an active run, maybeRotateProject defers WITHOUT planting deferredRotations.
+        const deferred = yield* rotation.maybeRotateProject(projectId, DateTime.formatIso(t40));
+        expect(deferred?.rotated).toBe(false);
+        expect(deferred?.deferred).toBe(true);
+        expect(deferred?.reason).toContain("40/40 turns");
+        expect(rotation.hasDeferredRotation(projectId)).toBe(false);
+        expect(sentRotations).toHaveLength(0);
+
+        // 2. Active run settles -> Rotation #1 launches with trigger: max_turns (not manual)
+        //    and enqueues a queued freshContext: true boot run.
+        runs[39]!.status = "completed";
+        runs[39]!.completedAt = t40;
+        activeRunId = null;
+
+        const firstRotation = yield* rotation.maybeRotateProject(projectId, t41Iso);
+        expect(firstRotation?.rotated).toBe(true);
+        expect(firstRotation?.deferred).toBe(false);
+        expect(firstRotation?.rotationCount).toBe(1);
+        expect(firstRotation?.runId).toBe(RunId.make("run-boot-41"));
+        expect(sentRotations).toHaveLength(1);
+        expect(sentRotations[0]?.text).toContain("trigger: max_turns");
+        expect(sentRotations[0]?.text).not.toContain("trigger: manual");
+        expect(rotation.hasDeferredRotation(projectId)).toBe(false);
+
+        // 3. While the boot run is still queued, inspectSession treats it as an in-flight boundary reset
+        //    so a concurrent drain/sweep sees 0 turns and neither defers nor triggers Rotation #2.
+        const queuedStats = yield* port.inspectSession({ projectId, coordinatorThreadId });
+        expect(queuedStats.turnsSinceBoundary).toBe(0);
+        expect(queuedStats.hasActiveRun).toBe(true);
+        expect(queuedStats.sessionStartedAt).toBe(t41Iso);
+        expect(queuedStats.recentMessages).toEqual([]);
+
+        const duringQueuedWindow = yield* rotation.maybeRotateProject(projectId, t41Iso);
+        expect(duringQueuedWindow).toBeNull();
+        expect(rotation.hasDeferredRotation(projectId)).toBe(false);
+        expect(sentRotations).toHaveLength(1);
+
+        // 4. Boot run runs and completes -> maybeRotateProject sees 0 turns and does NOT rotate again.
+        const bootRun = runs[40]!;
+        bootRun.status = "completed";
+        bootRun.startedAt = t42;
+        bootRun.completedAt = t43;
+
+        const settledStats = yield* port.inspectSession({ projectId, coordinatorThreadId });
+        expect(settledStats.turnsSinceBoundary).toBe(0);
+        expect(settledStats.hasActiveRun).toBe(false);
+
+        const afterBootSettled = yield* rotation.maybeRotateProject(projectId, t43Iso);
+        expect(afterBootSettled).toBeNull();
+        expect(sentRotations).toHaveLength(1);
+
+        // 5. Verify a queued scheduled freshContext run does NOT falsely reset turnsSinceBoundary.
+        const scheduledBootRun: MutableRun = {
+          id: RunId.make("run-scheduled-42"),
+          ordinal: 42,
+          status: "queued",
+          freshContext: true,
+          userMessageId: MessageId.make("msg-scheduled-42"),
+          modelSelection: codexAstra,
+          requestedAt: t43,
+          startedAt: null,
+          completedAt: null,
+        };
+        const normalSessionRun: MutableRun = {
+          id: RunId.make("run-session-41b"),
+          ordinal: 42,
+          status: "completed",
+          freshContext: false,
+          userMessageId: MessageId.make("msg-session-41b"),
+          modelSelection: codexAstra,
+          requestedAt: t43,
+          startedAt: t43,
+          completedAt: t43,
+        };
+        scheduledBootRun.ordinal = 43;
+        runs.push(normalSessionRun, scheduledBootRun);
+        turnItems.push({
+          type: "user_message",
+          runId: scheduledBootRun.id,
+          messageId: scheduledBootRun.userMessageId,
+          ordinal: 1,
+          text: "Scheduled check-in",
+          scheduledTaskId: "sched-1",
+        });
+
+        const withScheduledQueued = yield* port.inspectSession({ projectId, coordinatorThreadId });
+        expect(withScheduledQueued.turnsSinceBoundary).toBe(1);
+        expect(withScheduledQueued.hasActiveRun).toBe(true);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
+);
+
+it.effect(
+  "manual rotateCoordinator during an active run still defers, runs once with trigger manual after settlement, and does not double-rotate",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-manual-defer-once");
+      const coordinatorThreadId = ThreadId.make("thread-coord-manual-defer-once");
+      const t0 = DateTime.makeUnsafe("2026-12-03T16:00:00.000Z");
+      const t1Iso = "2026-12-03T16:05:00.000Z";
+      const t1 = DateTime.makeUnsafe(t1Iso);
+      const t2 = DateTime.makeUnsafe("2026-12-03T16:06:00.000Z");
+
+      type MutableRun = {
+        id: RunId;
+        ordinal: number;
+        status: OrchestrationV2Run["status"];
+        freshContext: boolean;
+        userMessageId: MessageId;
+        modelSelection: ModelSelection;
+        requestedAt: DateTime.Utc;
+        startedAt: DateTime.Utc | null;
+        completedAt: DateTime.Utc | null;
+      };
+
+      const runs: Array<MutableRun> = [
+        {
+          id: RunId.make("run-active-1"),
+          ordinal: 1,
+          status: "running",
+          freshContext: false,
+          userMessageId: MessageId.make("msg-1"),
+          modelSelection: codexAstra,
+          requestedAt: t0,
+          startedAt: t0,
+          completedAt: null,
+        },
+      ];
+      let activeRunId: RunId | null = RunId.make("run-active-1");
+      const sentRotations: Array<{ readonly text: string }> = [];
+
+      const mockProjectionLayer = Layer.mergeAll(
+        NodeCrypto.layer,
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: (threadId) =>
+            Effect.succeed(
+              threadId === coordinatorThreadId
+                ? ({
+                    id: coordinatorThreadId,
+                    projectId,
+                    title: "Project Coordinator",
+                    deletedAt: null,
+                    activeRunId,
+                  } as unknown as OrchestrationV2ThreadShell)
+                : null,
+            ),
+          getThreadProjection: () =>
+            Effect.succeed({
+              thread: { id: coordinatorThreadId, projectId, createdAt: t0 },
+              runs,
+              messages: [],
+              turnItems: [],
+            } as unknown as OrchestrationV2ThreadProjection),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: (input) => {
+            sentRotations.push({ text: input.text });
+            const bootRun: MutableRun = {
+              id: RunId.make(`run-manual-boot-${runs.length + 1}`),
+              ordinal: runs.length + 1,
+              status: "queued",
+              freshContext: input.freshContext === true,
+              userMessageId: input.messageId,
+              modelSelection: codexAstra,
+              requestedAt: t1,
+              startedAt: null,
+              completedAt: null,
+            };
+            runs.push(bootRun);
+            return Effect.succeed({
+              run: bootRun,
+            } as unknown as ThreadManagementService.ThreadManagementSendResult);
+          },
+        }),
+      );
+
+      const env = Layer.unwrap(
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-rotation-manual-defer-once");
+          return ProjectHubLayer.layerTest(rootDir).pipe(Layer.provide(mockProjectionLayer));
+        }),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Preserve manual deferred rotation",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId });
+
+        const deferred = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Operator requested fresh session",
+          nowIso: t1Iso,
+        });
+        expect(deferred.rotated).toBe(false);
+        expect(deferred.deferred).toBe(true);
+        expect(rotation.hasDeferredRotation(projectId)).toBe(true);
+
+        // Active run settles -> deferred manual rotation executes once with trigger: manual.
+        runs[0]!.status = "completed";
+        runs[0]!.completedAt = t1;
+        activeRunId = null;
+
+        const rotated = yield* rotation.maybeRotateProject(projectId, t1Iso);
+        expect(rotated?.rotated).toBe(true);
+        expect(rotated?.rotationCount).toBe(1);
+        expect(rotation.hasDeferredRotation(projectId)).toBe(false);
+        expect(sentRotations).toHaveLength(1);
+        expect(sentRotations[0]?.text).toContain("trigger: manual");
+        expect(sentRotations[0]?.text).toContain("Operator requested fresh session");
+
+        // Neither during the queued boot window nor after the boot run settles does a second rotation fire.
+        expect(yield* rotation.maybeRotateProject(projectId, t1Iso)).toBeNull();
+        runs[1]!.status = "completed";
+        runs[1]!.startedAt = t1;
+        runs[1]!.completedAt = t2;
+        expect(yield* rotation.maybeRotateProject(projectId, DateTime.formatIso(t2))).toBeNull();
+        expect(sentRotations).toHaveLength(1);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
+);
+
+it.effect(
+  "ProjectHubRuntime skips immediate drain when turn settlement launches a rotation boot run and drains pending inbox after the boot run settles",
+  () =>
+    Effect.gen(function* () {
+      const domainEvents = yield* Queue.unbounded<{
+        readonly type: "run.updated";
+        readonly threadId: ThreadId;
+        readonly payload: { readonly id: RunId; readonly status: "completed" };
+      }>();
+      const wakeGate = yield* Deferred.make<void>();
+      const resetGate = yield* Deferred.make<void>();
+
+      const projectId = ProjectId.make("proj-runtime-skip-boot-drain");
+      const coordinatorThreadId = ThreadId.make("thread-coord-runtime-skip-boot-drain");
+      const harness: MockRotationHarness = {
+        stats: {
+          turnsSinceBoundary: 40,
+          hasActiveRun: true,
+          sessionStartedAt: "2026-12-03T15:00:00.000Z",
+        },
+        resets: [],
+        wakes: [],
+        timeline: [],
+        onReset: () => Deferred.succeed(resetGate, undefined).pipe(Effect.asVoid),
+        onWake: () => Deferred.succeed(wakeGate, undefined).pipe(Effect.asVoid),
+      };
+
+      const orchestratorLayer = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.fromQueue(
+            domainEvents,
+          ) as unknown as Orchestrator.OrchestratorV2["Service"]["streamDomainEvents"],
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: (threadId) =>
+            Effect.succeed(
+              threadId === coordinatorThreadId
+                ? ({
+                    id: coordinatorThreadId,
+                    projectId,
+                    title: "Project Coordinator",
+                    deletedAt: null,
+                    activeRunId: null,
+                  } as unknown as OrchestrationV2ThreadShell)
+                : null,
+            ),
+        }),
+      );
+
+      const env = makeTestEnv("runtime-skip-boot-drain", harness).pipe(
+        Layer.provide(orchestratorLayer),
+      );
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Do not drain during rotation boot",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId, inboxCoalesceMs: 60_000 });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* runtime.start();
+            yield* Effect.yieldNow;
+
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: "task-wait-for-boot",
+              payload: { case: "drain-after-boot-settles" },
+            });
+
+            // 1. Coordinator's 40th turn settles -> maybeRotateProject launches boot run (rotated: true, runId != null).
+            //    Runtime MUST NOT call scheduleDrain(projectId, 0) immediately while the boot run is in flight.
+            harness.stats = { ...harness.stats, hasActiveRun: false };
+            yield* Queue.offer(domainEvents, {
+              type: "run.updated",
+              threadId: coordinatorThreadId,
+              payload: { id: RunId.make("run-40"), status: "completed" },
+            });
+            yield* Deferred.await(resetGate);
+            yield* Effect.yieldNow;
+            yield* TestClock.adjust(Duration.millis(50));
+            yield* Effect.yieldNow;
+
+            expect(harness.resets).toHaveLength(1);
+            expect(harness.wakes).toHaveLength(0);
+            expect(yield* inbox.countPending(projectId)).toBe(1);
+            expect(rotation.hasDeferredRotation(projectId)).toBe(false);
+
+            // 2. Boot run settles -> maybeRotateProject sees 0 turns (no second rotation)
+            //    and Runtime drains the held pending inbox event cleanly.
+            yield* Queue.offer(domainEvents, {
+              type: "run.updated",
+              threadId: coordinatorThreadId,
+              payload: { id: RunId.make("rot-run-1"), status: "completed" },
+            });
+            yield* Deferred.await(wakeGate);
+
+            expect(harness.resets).toHaveLength(1);
+            expect(harness.wakes).toHaveLength(1);
+            expect(harness.wakes[0]?.prompt).toContain("drain-after-boot-settles");
+            expect(yield* inbox.countPending(projectId)).toBe(0);
+          }),
+        );
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
+);

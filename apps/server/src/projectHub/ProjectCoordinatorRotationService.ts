@@ -30,7 +30,10 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
-import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
+import {
+  contextBoundaryOrdinal,
+  isScheduledFreshRun,
+} from "../orchestration-v2/contextBoundary.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -512,13 +515,28 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
           activeRuns.length > 0 &&
           activeRuns.every((run) => run.status === "queued");
         const boundary = contextBoundaryOrdinal(projection);
-        const postBoundaryRuns = projection.runs.filter(
-          (run) =>
-            run.ordinal >= boundary &&
-            run.status !== "queued" &&
-            run.status !== "cancelled" &&
-            run.status !== "rolled_back",
-        );
+        let latestQueuedFreshRun: OrchestrationV2Run | undefined;
+        for (const run of projection.runs) {
+          if (
+            run.freshContext === true &&
+            run.status === "queued" &&
+            run.ordinal > boundary &&
+            !isScheduledFreshRun(run, projection.turnItems) &&
+            (latestQueuedFreshRun === undefined || run.ordinal > latestQueuedFreshRun.ordinal)
+          ) {
+            latestQueuedFreshRun = run;
+          }
+        }
+        const postBoundaryRuns =
+          latestQueuedFreshRun !== undefined
+            ? []
+            : projection.runs.filter(
+                (run) =>
+                  run.ordinal >= boundary &&
+                  run.status !== "queued" &&
+                  run.status !== "cancelled" &&
+                  run.status !== "rolled_back",
+              );
         const sessionRuns = postBoundaryRuns.filter(
           (run) => !isRotationBootRun(run, projection.turnItems),
         );
@@ -531,9 +549,11 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
             ? projection.runs.find((run) => run.ordinal === boundary)
             : (sessionRuns[0] ?? projection.runs[0]);
         const sessionStartedAt =
-          boundaryRun !== undefined
-            ? DateTime.formatIso(boundaryRun.startedAt ?? boundaryRun.requestedAt)
-            : DateTime.formatIso(projection.thread.createdAt);
+          latestQueuedFreshRun !== undefined
+            ? DateTime.formatIso(latestQueuedFreshRun.requestedAt)
+            : boundaryRun !== undefined
+              ? DateTime.formatIso(boundaryRun.startedAt ?? boundaryRun.requestedAt)
+              : DateTime.formatIso(projection.thread.createdAt);
 
         const pendingMessageId =
           input.pendingAttemptId != null && input.pendingAttemptId.trim().length > 0
@@ -554,11 +574,10 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
           hasActiveRun,
           onlyQueuedRunsActive,
           sessionStartedAt,
-          recentMessages: extractOutgoingConversationTurns(
-            projection,
-            conversationRunIds,
-            boundary,
-          ),
+          recentMessages:
+            latestQueuedFreshRun !== undefined
+              ? []
+              : extractOutgoingConversationTurns(projection, conversationRunIds, boundary),
           completedAttemptRunId: completedAttemptRun?.id ?? null,
           completedAttemptModelSelection: completedAttemptRun?.modelSelection ?? null,
         };
@@ -1944,12 +1963,6 @@ const make = Effect.gen(function* () {
         }
 
         if (stats.hasActiveRun) {
-          if (deferred === undefined && drift === null) {
-            deferredRotations.set(projectId, {
-              reason: evaluation.reason,
-              requestedAt: currentIso,
-            });
-          }
           // A queued turn may be held behind the failed provider's usage limit, so say why.
           if (sessionState.fallbackRequest !== null && stats.onlyQueuedRunsActive === true) {
             yield* publishSwitchWaitingOnQueue(projectId, sessionState.fallbackRequest.runId).pipe(

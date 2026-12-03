@@ -6018,7 +6018,10 @@ const make = Effect.gen(function* () {
                 const rotated = yield* rotationService
                   .maybeRotateProject(shell.projectId)
                   .pipe(Effect.orElseSucceed(() => null));
-                if (rotated?.deferred !== true) {
+                if (
+                  rotated?.deferred !== true &&
+                  !(rotated?.rotated === true && rotated.runId !== null)
+                ) {
                   const pendingCount = yield* inboxService
                     .countPending(shell.projectId)
                     .pipe(Effect.orElseSucceed(() => 0));
