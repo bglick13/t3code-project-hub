@@ -61,6 +61,33 @@ function isChangelogCategory(value: string): value is ChangelogCategory {
   return CATEGORY_SET.has(value);
 }
 
+const NIGHTLY_TAG_KEY_RE =
+  /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.(\d{8})\.([0-9]+)$/u;
+const STABLE_TAG_KEY_RE =
+  /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-hub\.([1-9][0-9]*)$/u;
+
+function compareNumericTuples(a: ReadonlyArray<number>, b: ReadonlyArray<number>): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const diff = a[i]! - b[i]!;
+    if (diff !== 0) return diff;
+  }
+  return a.length - b.length;
+}
+
+function compareSameChannelReleaseTags(a: string, b: string): number {
+  const nightlyA = NIGHTLY_TAG_KEY_RE.exec(a);
+  const nightlyB = NIGHTLY_TAG_KEY_RE.exec(b);
+  if (nightlyA && nightlyB) {
+    return compareNumericTuples(nightlyA.slice(1).map(Number), nightlyB.slice(1).map(Number));
+  }
+  const stableA = STABLE_TAG_KEY_RE.exec(a);
+  const stableB = STABLE_TAG_KEY_RE.exec(b);
+  if (stableA && stableB) {
+    return compareNumericTuples(stableA.slice(1).map(Number), stableB.slice(1).map(Number));
+  }
+  return 0;
+}
+
 export function deriveReleaseChannel(tag: string): ReleaseChannel {
   return /-nightly\./u.test(tag) ? "nightly" : "stable";
 }
@@ -500,7 +527,11 @@ export function parseHubChangelog(markdown: string): ParseHubChangelogResult {
     const tag = section.tag!;
     const date = section.date!;
     const previous = releases[releases.length - 1];
-    if (previous && date > previous.date) {
+    if (
+      previous &&
+      (date > previous.date ||
+        (date === previous.date && compareSameChannelReleaseTags(tag, previous.tag) > 0))
+    ) {
       errors.push(
         `Line ${section.line}: release "${tag}" (${date}) must appear before older release "${previous.tag}" (${previous.date}) so releases stay newest-first.`,
       );
@@ -603,7 +634,11 @@ export function formatGitHubReleaseNotes(
     changelog.unreleased &&
     hasReleaseBody(changelog.unreleased)
   ) {
-    return formatEntryMarkdown(changelog.unreleased, baseSiteUrl, `${baseSiteUrl}/changelog`);
+    return formatEntryMarkdown(
+      changelog.unreleased,
+      baseSiteUrl,
+      `${baseSiteUrl}/changelog#${encodeURIComponent(options.tag)}`,
+    );
   }
   return "";
 }

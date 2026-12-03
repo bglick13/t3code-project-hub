@@ -321,7 +321,7 @@ Full changelog: https://b3hub.dev/changelog#v0.1.13-nightly.20261203.23`,
 
 - Unstamped nightly feature.
 
-Full changelog: https://b3hub.dev/changelog`);
+Full changelog: https://b3hub.dev/changelog#v0.1.13-nightly.20261204.24`);
 
     // Unstamped stable tags must not inherit nightly Unreleased notes.
     expect(
@@ -347,6 +347,22 @@ Full changelog: https://b3hub.dev/changelog`);
 - Newer entry appended below.
 `);
     expect(outOfOrder.errors.some((error) => error.includes("newest-first"))).toBe(true);
+
+    const sameDayOutOfOrder = parseHubChangelog(`# B3 Project Hub Changelog
+
+## v0.1.13-nightly.20261203.23 — 2026-12-03
+
+### Fixed
+
+- Earlier same-day nightly first.
+
+## v0.1.13-nightly.20261203.24 — 2026-12-03
+
+### New
+
+- Newer same-day nightly appended below.
+`);
+    expect(sameDayOutOfOrder.errors.some((error) => error.includes("newest-first"))).toBe(true);
 
     expect(isSafeChangelogUrl("https://b3hub.dev/changelog")).toBe(true);
     expect(isSafeChangelogUrl("/start")).toBe(true);
@@ -425,7 +441,9 @@ describe("release-changelog CLI", () => {
     ]);
     expect(fallback.status).toBe(0);
     expect(fallback.stdout).toContain("- Ready for next nightly.");
-    expect(fallback.stdout).toContain("Full changelog: https://b3hub.dev/changelog\n");
+    expect(fallback.stdout).toContain(
+      "Full changelog: https://b3hub.dev/changelog#v0.1.13-nightly.20261204.99\n",
+    );
 
     const fileWithoutUnreleased = makeTempChangelog(`# B3 Project Hub Changelog
 
