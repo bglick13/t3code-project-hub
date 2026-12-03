@@ -286,9 +286,9 @@ export function ProjectHubBoardTab({
   const canUpdateTasks = useAtomValue(
     serverEnvironment.projectHubBoardUpdateTask.permissionAtom(environmentId),
   );
-  const canGrantReviewRound = useAtomValue(
-    serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId),
-  );
+  const canGrantReviewRound =
+    useAtomValue(serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId)) &&
+    snapshot.supportsReviewRoundGrant === true;
   const baseMaxReviewRounds =
     snapshot.config?.reviewPolicy.maxRounds ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds;
   const canPost = useAtomValue(serverEnvironment.projectHubBoardPost.permissionAtom(environmentId));

@@ -3033,13 +3033,26 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         let delegatedTask = input.task;
-        if (input.role === "review" && Option.isSome(projectHubOpt)) {
-          const parent = yield* loadCallerRecords(scope.thread.threadId, []);
-          delegatedTask = yield* consumeReviewRoundForTask(
-            parent.thread.projectId,
-            title,
-            input.task,
-          );
+        if (
+          input.role === "review" &&
+          input.isolation !== "worktree" &&
+          Option.isSome(projectHubOpt)
+        ) {
+          const isRemoteRetry =
+            input.clientRequestId !== undefined &&
+            (yield* threadManagement.hasReceipt(
+              CommandId.make(
+                `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(input.clientRequestId)}`,
+              ),
+            ));
+          if (!isRemoteRetry) {
+            const parent = yield* loadCallerRecords(scope.thread.threadId, []);
+            delegatedTask = yield* consumeReviewRoundForTask(
+              parent.thread.projectId,
+              title,
+              input.task,
+            );
+          }
         }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {

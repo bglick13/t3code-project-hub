@@ -451,84 +451,129 @@ describe("OrchestratorMcpService review round circuit breaker", () => {
     ),
   );
 
-  it.effect("enforces review cap and injects final-round banner on remote delegateTask path", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-remote-cap-" });
-        const remoteTasks = yield* Ref.make<ReadonlyArray<string>>([]);
-        const remoteSubagent = makeSubagent(hubProjectId, true);
+  it.effect(
+    "enforces review cap on remote delegateTask, skips retry double-count at cap, and does not charge remote worktree rejections",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-remote-cap-" });
+          const remoteTasks = yield* Ref.make<ReadonlyArray<string>>([]);
+          const seenRemoteReceipts = new Set<string>();
+          const remoteSubagent = makeSubagent(hubProjectId, true);
 
-        const deps = Layer.mergeAll(
-          ProjectHubLayer.layerTest(rootDir).pipe(
-            Layer.provideMerge(NodeServices.layer),
-            Layer.provideMerge(NodeCrypto.layer),
-          ),
-          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
-          Layer.mock(GitVcsDriver.GitVcsDriver)({}),
-          Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () =>
-              Effect.succeed(makeParentProjection(hubProjectId, [remoteSubagent])),
-            dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
-          }),
-          ServerSettings.layerTest(),
-          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
-          Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
-          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-          Layer.mock(SecretRequests.SecretRequests)({}),
-          Layer.mock(RemoteDelegation.RemoteDelegation)({
-            delegate: (_scope, input) =>
-              Ref.update(remoteTasks, (items) => [...items, input.task]).pipe(
-                Effect.as({ taskId: subagentNodeId }),
-              ),
-          }),
-          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
-        );
+          const deps = Layer.mergeAll(
+            ProjectHubLayer.layerTest(rootDir).pipe(
+              Layer.provideMerge(NodeServices.layer),
+              Layer.provideMerge(NodeCrypto.layer),
+            ),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              hasReceipt: (commandId) => Effect.succeed(seenRemoteReceipts.has(commandId)),
+              getThreadRecords: () =>
+                Effect.succeed(makeParentProjection(hubProjectId, [remoteSubagent])),
+              dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+            }),
+            ServerSettings.layerTest(),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+            Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              delegate: (scope, input) => {
+                if (input.isolation === "worktree") {
+                  return Effect.fail({
+                    _tag: "OrchestratorMcpFailure",
+                    code: "invalid_request",
+                    message: "Remote worktree isolation is unsupported.",
+                  } as never);
+                }
+                if (input.clientRequestId !== undefined) {
+                  seenRemoteReceipts.add(
+                    `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(input.clientRequestId)}`,
+                  );
+                }
+                return Ref.update(remoteTasks, (items) => [...items, input.task]).pipe(
+                  Effect.as({ taskId: subagentNodeId }),
+                );
+              },
+            }),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+          );
 
-        const layer = OrchestratorMcpService.layer.pipe(Layer.provideMerge(deps));
-        yield* Effect.gen(function* () {
-          const hub = yield* ProjectHubService.ProjectHubService;
-          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-          yield* hub.enable({
-            projectId: hubProjectId,
-            goal: "Remote review cap",
-            createCoordinatorThread: false,
-          });
-          const scope = makeScope(parentThreadId);
+          const layer = OrchestratorMcpService.layer.pipe(Layer.provideMerge(deps));
+          yield* Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+            yield* hub.enable({
+              projectId: hubProjectId,
+              goal: "Remote review cap",
+              createCoordinatorThread: false,
+            });
+            const scope = makeScope(parentThreadId);
 
-          yield* mcp.delegateTask(scope, {
-            title: "Review PR #501 (R1)",
-            task: "Remote review round 1",
-            role: "review",
-            target: { environmentId: remoteEnvId },
-            mode: "async",
-          });
-          yield* mcp.delegateTask(scope, {
-            title: "Review PR #501 (R2)",
-            task: "Remote review round 2",
-            role: "review",
-            target: { environmentId: remoteEnvId },
-            mode: "async",
-          });
-          const err = yield* mcp
-            .delegateTask(scope, {
-              title: "Review PR #501 (R3)",
-              task: "Remote review round 3",
+            // Unsupported remote worktree call must fail without consuming R1.
+            const worktreeErr = yield* mcp
+              .delegateTask(scope, {
+                title: "Review PR #501 (R1)",
+                task: "Remote worktree attempt",
+                role: "review",
+                isolation: "worktree",
+                target: { environmentId: remoteEnvId },
+                mode: "async",
+              })
+              .pipe(Effect.flip);
+            expect(worktreeErr.code).toBe("invalid_request");
+
+            yield* mcp.delegateTask(scope, {
+              title: "Review PR #501 (R1)",
+              task: "Remote review round 1",
               role: "review",
               target: { environmentId: remoteEnvId },
               mode: "async",
-            })
-            .pipe(Effect.flip);
+              clientRequestId: "remote-r1",
+            });
+            yield* mcp.delegateTask(scope, {
+              title: "Review PR #501 (R2)",
+              task: "Remote review round 2",
+              role: "review",
+              target: { environmentId: remoteEnvId },
+              mode: "async",
+              clientRequestId: "remote-r2",
+            });
 
-          expect(err.code).toBe("review_round_cap_exceeded");
-          const sent = yield* Ref.get(remoteTasks);
-          expect(sent).toHaveLength(2);
-          expect(sent[0]).toContain("[Project Hub Review - Round 1/2 (Full Review):");
-          expect(sent[1]).toContain(
-            "[Project Hub Review - Final Round R2/2 (Blocker Verification Only):",
-          );
-        }).pipe(Effect.provide(layer));
-      }).pipe(Effect.provide(NodeServices.layer)),
-    ),
+            // Retrying already-accepted remote R2 at cap replays cleanly without cap error.
+            yield* mcp.delegateTask(scope, {
+              title: "Review PR #501 (R2)",
+              task: "Remote review round 2",
+              role: "review",
+              target: { environmentId: remoteEnvId },
+              mode: "async",
+              clientRequestId: "remote-r2",
+            });
+
+            // A fresh R3 call is still rejected at cap (2/2).
+            const err = yield* mcp
+              .delegateTask(scope, {
+                title: "Review PR #501 (R3)",
+                task: "Remote review round 3",
+                role: "review",
+                target: { environmentId: remoteEnvId },
+                mode: "async",
+                clientRequestId: "remote-r3",
+              })
+              .pipe(Effect.flip);
+
+            expect(err.code).toBe("review_round_cap_exceeded");
+            const sent = yield* Ref.get(remoteTasks);
+            expect(sent).toHaveLength(3);
+            expect(sent[0]).toContain("[Project Hub Review - Round 1/2 (Full Review):");
+            expect(sent[1]).toContain(
+              "[Project Hub Review - Final Round R2/2 (Blocker Verification Only):",
+            );
+          }).pipe(Effect.provide(layer));
+        }).pipe(Effect.provide(NodeServices.layer)),
+      ),
   );
 });

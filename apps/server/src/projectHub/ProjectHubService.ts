@@ -3357,6 +3357,7 @@ const make = Effect.gen(function* () {
               scopeLabel: resolved.scopeLabel,
               dispatchedCount: current,
               effectiveCap,
+              escalateUnresolvedP1: reviewPolicy.escalateUnresolvedP1,
             });
           }
 
@@ -3585,6 +3586,7 @@ const make = Effect.gen(function* () {
         ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
         guardsOutboxAnswerRevision: true,
         supportsOutboxCustomAnswer: true,
+        supportsReviewRoundGrant: true,
         revision,
       };
     }
@@ -3663,6 +3665,7 @@ const make = Effect.gen(function* () {
       ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
       guardsOutboxAnswerRevision: true,
       supportsOutboxCustomAnswer: true,
+      supportsReviewRoundGrant: true,
       boardGroomingSummary,
       revision,
     };

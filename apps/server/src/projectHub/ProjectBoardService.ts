@@ -268,10 +268,15 @@ const landIntentMismatch = (
   return null;
 };
 
+interface TaskReviewRoundState {
+  readonly dispatchedCount: number;
+  readonly bonusRounds: number;
+}
+
 const decodeTask = (
   row: TaskRow,
   dependsOn: ReadonlyArray<string>,
-  reviewBonusRounds = 0,
+  reviewState?: TaskReviewRoundState,
 ): ProjectBoardTask => ({
   id: row.id,
   projectId: row.project_id as ProjectId,
@@ -290,8 +295,11 @@ const decodeTask = (
   linkedPrUrl: row.linked_pr_url,
   linkedBranch: row.linked_branch,
   targetEnvironmentId: (row.target_environment_id ?? null) as EnvironmentId | null,
-  reviewRound: normalizeReviewRound(row.review_round),
-  reviewBonusRounds: normalizeReviewRound(reviewBonusRounds),
+  reviewRound: Math.max(
+    normalizeReviewRound(row.review_round),
+    normalizeReviewRound(reviewState?.dispatchedCount),
+  ),
+  reviewBonusRounds: normalizeReviewRound(reviewState?.bonusRounds),
   ...(row.review_json == null
     ? {}
     : { review: decodeJson<ProjectBoardTaskReview>(row.review_json) }),
@@ -582,47 +590,64 @@ const make = Effect.gen(function* () {
     return map;
   });
 
-  const loadReviewBonusMap = Effect.fn("ProjectBoardService.loadReviewBonusMap")(function* (
-    projectId: ProjectId,
-    taskIds: ReadonlyArray<string>,
-  ) {
-    const map = new Map<string, number>();
-    if (taskIds.length === 0) return map;
-    const rows = yield* db.sql<{
-      readonly scope_key: string;
-      readonly bonus_rounds: number;
-    }>`
-      SELECT scope_key, bonus_rounds
-      FROM hub_review_rounds
-      WHERE project_id = ${projectId}
-        AND scope_key LIKE 'task:%'
-    `;
-    const idSet = new Set(taskIds);
-    for (const row of rows) {
-      const taskId = row.scope_key.slice("task:".length);
-      if (idSet.has(taskId)) {
-        map.set(taskId, normalizeReviewRound(Number(row.bonus_rounds)));
+  const loadReviewRoundStateMap = Effect.fn("ProjectBoardService.loadReviewRoundStateMap")(
+    function* (projectId: ProjectId, taskIds: ReadonlyArray<string>) {
+      const map = new Map<string, TaskReviewRoundState>();
+      if (taskIds.length === 0) return map;
+      const rows = yield* db.sql<{
+        readonly scope_key: string;
+        readonly dispatched_count: number;
+        readonly bonus_rounds: number;
+      }>`
+        SELECT scope_key, dispatched_count, bonus_rounds
+        FROM hub_review_rounds
+        WHERE project_id = ${projectId}
+          AND scope_key LIKE 'task:%'
+      `;
+      const idSet = new Set(taskIds);
+      for (const row of rows) {
+        const taskId = row.scope_key.slice("task:".length);
+        if (idSet.has(taskId)) {
+          map.set(taskId, {
+            dispatchedCount: normalizeReviewRound(Number(row.dispatched_count)),
+            bonusRounds: normalizeReviewRound(Number(row.bonus_rounds)),
+          });
+        }
       }
-    }
-    return map;
-  });
+      return map;
+    },
+  );
+
+  const loadDispatchedReviewCount = (projectId: ProjectId, taskId: string) =>
+    db.sql<{ readonly dispatched_count: number }>`
+      SELECT dispatched_count
+      FROM hub_review_rounds
+      WHERE project_id = ${projectId} AND scope_key = ${`task:${taskId}`}
+      LIMIT 1
+    `.pipe(Effect.map((rows) => normalizeReviewRound(Number(rows[0]?.dispatched_count ?? 0))));
 
   const hydrateTaskRow = Effect.fn("ProjectBoardService.hydrateTaskRow")(function* (row: TaskRow) {
-    const [deps, bonusRows] = yield* Effect.all([
+    const [deps, roundRows] = yield* Effect.all([
       db.sql<{ readonly depends_on_task_id: string }>`
         SELECT depends_on_task_id FROM hub_task_deps WHERE task_id = ${row.id}
       `,
-      db.sql<{ readonly bonus_rounds: number }>`
-        SELECT bonus_rounds
+      db.sql<{ readonly dispatched_count: number; readonly bonus_rounds: number }>`
+        SELECT dispatched_count, bonus_rounds
         FROM hub_review_rounds
         WHERE project_id = ${row.project_id} AND scope_key = ${`task:${row.id}`}
         LIMIT 1
       `,
     ]);
+    const roundRow = roundRows[0];
     return decodeTask(
       row,
       deps.map((d) => d.depends_on_task_id),
-      Number(bonusRows[0]?.bonus_rounds ?? 0),
+      roundRow === undefined
+        ? undefined
+        : {
+            dispatchedCount: normalizeReviewRound(Number(roundRow.dispatched_count)),
+            bonusRounds: normalizeReviewRound(Number(roundRow.bonus_rounds)),
+          },
     );
   });
 
@@ -1132,16 +1157,16 @@ const make = Effect.gen(function* () {
       ),
     );
     const taskIds = rows.map((r) => r.id);
-    const [depsMap, bonusMap] = yield* Effect.all([
+    const [depsMap, reviewStateMap] = yield* Effect.all([
       loadDepsMap(taskIds),
-      loadReviewBonusMap(projectId, taskIds),
+      loadReviewRoundStateMap(projectId, taskIds),
     ]).pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "board.listTasks.deps", cause }),
       ),
     );
     return rows
-      .map((row) => decodeTask(row, depsMap.get(row.id) ?? [], bonusMap.get(row.id) ?? 0))
+      .map((row) => decodeTask(row, depsMap.get(row.id) ?? [], reviewStateMap.get(row.id)))
       .filter((task) => {
         if (options?.status !== undefined && task.status !== options.status) return false;
         if (options?.channelId !== undefined && task.channelId !== options.channelId) return false;
@@ -1215,9 +1240,9 @@ const make = Effect.gen(function* () {
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     const pageTaskIds = pageRows.map((r) => r.id);
-    const [depsMap, bonusMap] = yield* Effect.all([
+    const [depsMap, reviewStateMap] = yield* Effect.all([
       loadDepsMap(pageTaskIds),
-      loadReviewBonusMap(projectId, pageTaskIds),
+      loadReviewRoundStateMap(projectId, pageTaskIds),
     ]).pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "board.listTasks.deps", cause }),
@@ -1226,7 +1251,7 @@ const make = Effect.gen(function* () {
     const lastRow = pageRows[pageRows.length - 1];
     return {
       tasks: pageRows.map((row) =>
-        decodeTask(row, depsMap.get(row.id) ?? [], bonusMap.get(row.id) ?? 0),
+        decodeTask(row, depsMap.get(row.id) ?? [], reviewStateMap.get(row.id)),
       ),
       nextCursor:
         hasMore && lastRow !== undefined
@@ -1464,10 +1489,16 @@ const make = Effect.gen(function* () {
             input.targetEnvironmentId !== undefined
               ? input.targetEnvironmentId
               : existing.target_environment_id;
-          const nextReviewRound =
+          const dispatchedReviewCount = yield* loadDispatchedReviewCount(
+            input.projectId,
+            existing.id,
+          );
+          const nextReviewRound = Math.max(
             input.reviewRound !== undefined
               ? normalizeReviewRound(input.reviewRound)
-              : normalizeReviewRound(existing.review_round);
+              : normalizeReviewRound(existing.review_round),
+            dispatchedReviewCount,
+          );
           const clearLease = nextStatus !== "claimed";
           const review = decodeReview(existing);
           if (
@@ -1949,10 +1980,16 @@ const make = Effect.gen(function* () {
               : Array.from(new Set(input.resultArtifactIds));
           const linkedPrUrl =
             input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
-          const nextReviewRound =
+          const dispatchedReviewCount = yield* loadDispatchedReviewCount(
+            input.projectId,
+            existing.id,
+          );
+          const nextReviewRound = Math.max(
             input.reviewRound !== undefined
               ? normalizeReviewRound(input.reviewRound)
-              : normalizeReviewRound(existing.review_round);
+              : normalizeReviewRound(existing.review_round),
+            dispatchedReviewCount,
+          );
           const currentReview = decodeReview(existing);
 
           if (existing.status === "claimed" && currentReview !== null && input.land === undefined) {

@@ -1948,11 +1948,11 @@ it("gates the Groom Board badge by suggestion count and permission, and previews
   });
 });
 
-it("renders Round N/M badges and +1 round override button at review cap", async () => {
+it("renders Round N/M badges and +1 round override button at review cap when host supports it", async () => {
   boardPermissions.allowed = true;
   mockGrantReviewRound.mockClear();
   const base = makeSearchSnapshot();
-  const atCapSnapshot: ProjectHubSnapshot = {
+  const legacyAtCapSnapshot: ProjectHubSnapshot = {
     ...base,
     config: {
       ...base.config!,
@@ -1967,7 +1967,28 @@ it("renders Round N/M badges and +1 round override button at review cap", async 
     ],
   };
 
+  // Older host omitting supportsReviewRoundGrant still shows Round 2/2 but hides +1 round.
   await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={legacyAtCapSnapshot}
+    />,
+  );
+  await expect.element(screen.getByText("Round 2/2", { exact: true }).first()).toBeVisible();
+  expect(
+    Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "+1 round",
+    ),
+  ).toBeUndefined();
+
+  // Host advertising supportsReviewRoundGrant: true shows +1 round at cap.
+  const atCapSnapshot: ProjectHubSnapshot = {
+    ...legacyAtCapSnapshot,
+    supportsReviewRoundGrant: true,
+  };
+  await screen.rerender(
     <ProjectHubBoardTab
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
@@ -1976,7 +1997,6 @@ it("renders Round N/M badges and +1 round override button at review cap", async 
     />,
   );
 
-  await expect.element(screen.getByText("Round 2/2", { exact: true }).first()).toBeVisible();
   const grantButton = screen.getByRole("button", { name: "+1 round" }).first();
   await expect.element(grantButton).toBeVisible();
   await userEvent.click(grantButton);

@@ -11691,7 +11691,7 @@ it.effect(
         });
         expect((yield* board.getTask(projectId, task.id)).reviewRound).toBe(2);
 
-        // R3 rejected with actionable ProjectHubReviewRoundCapError.
+        // R3 rejected with actionable ProjectHubReviewRoundCapError (escalateUnresolvedP1: true).
         const capErr = yield* hub
           .consumeReviewRound({
             projectId,
@@ -11703,6 +11703,69 @@ it.effect(
         expect(capErr.message).toContain("ReviewRoundCapExceeded: 2/2 review rounds used");
         expect(capErr.message).toContain(`task #${task.seq}`);
         expect(capErr.message).toContain("project_hub notify_user");
+
+        // When escalateUnresolvedP1 is false, cap error tells Coordinator to record in #reviews instead of Outbox.
+        yield* hub.updateConfig({
+          projectId,
+          reviewPolicy: { escalateUnresolvedP1: false },
+        });
+        const capErrNoEscalate = yield* hub
+          .consumeReviewRound({
+            projectId,
+            title: `Review #${task.seq} (R3 Codex)`,
+            taskPrompt: "One more pass without escalation",
+          })
+          .pipe(Effect.flip);
+        expect(capErrNoEscalate._tag).toBe("ProjectHubReviewRoundCapError");
+        expect(capErrNoEscalate.message).toContain("record unresolved P0/P1 status in #reviews");
+        expect(capErrNoEscalate.message).not.toContain("project_hub notify_user");
+        yield* hub.updateConfig({
+          projectId,
+          reviewPolicy: { escalateUnresolvedP1: true },
+        });
+
+        // Stale worker redelivery / updateTask with reviewRound: 1 after 2 dispatched reviews must not lower task.reviewRound.
+        const workerForDelivery = ThreadId.make("thread-worker-stale-redelivery");
+        const claimed = yield* board.claimTask({
+          projectId,
+          taskId: task.id,
+          claimedByThreadId: workerForDelivery,
+        });
+        const delivered = yield* board.completeTask({
+          projectId,
+          taskId: task.id,
+          leaseToken: claimed!.leaseToken,
+          linkedBranch: "t3/t133-lean-review-cap",
+          headSha: "1111111",
+          reviewRound: 1,
+          actorThreadId: workerForDelivery,
+          actorEnvironmentId: EnvironmentId.make("env-local"),
+        });
+        expect(delivered.task.reviewRound).toBe(2);
+        const redelivered = yield* board.completeTask({
+          projectId,
+          taskId: task.id,
+          deliveryId: delivered.task.review!.deliveryId,
+          headSha: "2222222",
+          reviewRound: 1,
+          actorThreadId: workerForDelivery,
+          actorEnvironmentId: EnvironmentId.make("env-local"),
+        });
+        expect(redelivered.task.reviewRound).toBe(2);
+        expect((yield* board.getTask(projectId, task.id)).reviewRound).toBe(2);
+        const loweredAttempt = yield* board.updateTask({
+          projectId,
+          taskId: task.id,
+          status: "ready",
+          reviewRound: 0,
+          force: true,
+        });
+        expect(loweredAttempt.reviewRound).toBe(2);
+
+        // Snapshot advertises supportsReviewRoundGrant: true for clients.
+        const snapshot = yield* hub.getSnapshot(projectId);
+        expect(snapshot.supportsReviewRoundGrant).toBe(true);
+        expect(snapshot.tasks.find((t) => t.id === task.id)?.reviewRound).toBe(2);
 
         // Human grants +1 round via grantReviewRound; Board task reflects reviewBonusRounds = 1.
         const granted = yield* hub.grantReviewRound({

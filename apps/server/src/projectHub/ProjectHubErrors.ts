@@ -80,13 +80,17 @@ export class ProjectHubReviewRoundCapError extends Schema.TaggedError<ProjectHub
     scopeLabel: Schema.String,
     dispatchedCount: Schema.Number,
     effectiveCap: Schema.Number,
+    escalateUnresolvedP1: Schema.Boolean,
   },
 ) {
   override get message(): string {
+    const escalationGuidance = this.escalateUnresolvedP1
+      ? `If concrete P0/P1 blockers remain, escalate via project_hub notify_user (level: "attention", with options) so the user can grant +1 round on the Board or adjust Max review rounds in Hub settings.`
+      : `If concrete P0/P1 blockers remain, record unresolved P0/P1 status in #reviews (the user can grant +1 round on the Board or raise Max review rounds in Hub settings).`;
     return (
       `ReviewRoundCapExceeded: ${this.dispatchedCount}/${this.effectiveCap} review rounds used for ${this.scopeLabel}. ` +
       `If 0 P0/P1 blockers remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline remaining P2s in #reviews). ` +
-      `If concrete P0/P1 blockers remain, escalate via project_hub notify_user (level: "attention", with options) so the user can grant +1 round on the Board or adjust Max review rounds in Hub settings.`
+      escalationGuidance
     );
   }
 }

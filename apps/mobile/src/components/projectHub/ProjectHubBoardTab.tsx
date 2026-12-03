@@ -187,9 +187,9 @@ export function ProjectHubBoardTab(props: {
   const canGroomBoard = useAtomValue(
     serverEnvironment.projectHubBoardGroomApply.permissionAtom(environmentId),
   );
-  const canGrantReviewRound = useAtomValue(
-    serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId),
-  );
+  const canGrantReviewRound =
+    useAtomValue(serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId)) &&
+    snapshot.supportsReviewRoundGrant === true;
   const baseMaxReviewRounds =
     snapshot.config?.reviewPolicy.maxRounds ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds;
   const groomSuggestionCount = resolveBoardGroomingBadgeCount(snapshot);

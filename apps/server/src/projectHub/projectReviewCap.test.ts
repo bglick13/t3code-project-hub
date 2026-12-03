@@ -49,6 +49,39 @@ describe("projectReviewCap", () => {
       taskId: null,
       taskReviewRound: 0,
     });
+
+    // Round/pass/attempt markers like "Round #2" must NOT match Board task #2.
+    const tasksWithSeq2: ReadonlyArray<ReviewScopeTask> = [
+      ...tasks,
+      makeTask({ id: "t-2", seq: 2, status: "claimed" }),
+    ];
+    for (const marker of ["Round #2", "R #2", "Pass #2", "Attempt #2"]) {
+      const resolved = resolveReviewScope({
+        tasks: tasksWithSeq2,
+        title: `Review PR #123 - ${marker}`,
+        taskPrompt: "Verify changes on PR #123.",
+      });
+      expect(resolved).toEqual({
+        scopeKey: "pr:123",
+        scopeLabel: "PR #123",
+        taskId: null,
+        taskReviewRound: 0,
+      });
+    }
+
+    // "Review for #2" still matches Board task #2 (word boundary prevents "for" from matching "r").
+    expect(
+      resolveReviewScope({
+        tasks: tasksWithSeq2,
+        title: "Review for #2",
+        taskPrompt: "Inspect changes.",
+      }),
+    ).toEqual({
+      scopeKey: "task:t-2",
+      scopeLabel: "task #2",
+      taskId: "t-2",
+      taskReviewRound: 0,
+    });
   });
 
   it("resolves Tier 1b by linkedPrUrl and Tier 1c by linkedBranch preferring active tasks and longer branches", () => {
@@ -93,6 +126,20 @@ describe("projectReviewCap", () => {
       taskReviewRound: 1,
     });
 
+    // Different repo with same PR number must NOT match org/repo/pull/88.
+    expect(
+      resolveReviewScope({
+        tasks,
+        title: "Code review for PR #88",
+        taskPrompt: "Please inspect https://github.com/org/other-repo/pull/88",
+      }),
+    ).toEqual({
+      scopeKey: "pr:88",
+      scopeLabel: "PR #88",
+      taskId: null,
+      taskReviewRound: 0,
+    });
+
     expect(
       resolveReviewScope({
         tasks,
@@ -107,7 +154,7 @@ describe("projectReviewCap", () => {
     });
   });
 
-  it("collapses Tier 3 fallback scopes across round markers, re-review prefixes, and commit SHAs", () => {
+  it("collapses Tier 3 fallback scopes across round markers, re-review prefixes, commit SHAs, and unquoted git diff ranges", () => {
     const r1 = resolveReviewScope({
       tasks: [],
       title: "Review Auth Refactor (R1) deadbeef12",
@@ -120,9 +167,30 @@ describe("projectReviewCap", () => {
     });
     expect(r1.scopeKey).toBe("target:auth-refactor");
     expect(r2.scopeKey).toBe(r1.scopeKey);
+
+    const diffR1 = resolveReviewScope({
+      tasks: [],
+      title: "R1 review auth cleanup",
+      taskPrompt: "Inspect git diff fork/main..t3/auth-cleanup for regressions.",
+    });
+    const diffR2 = resolveReviewScope({
+      tasks: [],
+      title: "R2 verify fixes for auth cleanup",
+      taskPrompt: "Inspect git diff fork/main..t3/auth-cleanup after fixes.",
+    });
+    expect(diffR1.scopeKey).toBe("target:t3-auth-cleanup");
+    expect(diffR2.scopeKey).toBe(diffR1.scopeKey);
+
+    // Raw commit SHA ranges fall back to normalized title instead of using the SHA as scope.
+    const shaRange = resolveReviewScope({
+      tasks: [],
+      title: "Review Auth Refactor (R1)",
+      taskPrompt: "Inspect git diff 1234abc..deadbeef.",
+    });
+    expect(shaRange.scopeKey).toBe("target:auth-refactor");
   });
 
-  it("prepends Full Review on R1/non-final rounds and Blocker Verification Only on final rounds without double-prefixing", () => {
+  it("prepends stage banners, replaces stale banners on reused prompts, and calibrates 1/1 single-pass wording", () => {
     const prompt = "Review the branch diff.";
     const r1 = prependReviewRoundBanner(prompt, {
       roundNumber: 1,
@@ -151,12 +219,36 @@ describe("projectReviewCap", () => {
       prependReviewRoundBanner(r2, { roundNumber: 2, effectiveCap: 2, isFinalRound: true }),
     ).toBe(r2);
 
-    // Single-round cap (1/1) uses Full Review since there are no prior fixes to verify.
+    // Reusing an R1 prompt on R2 replaces the stale R1 banner with R2 (no stale header or stacking).
+    const r1ReusedForR2 = prependReviewRoundBanner(r1, {
+      roundNumber: 2,
+      effectiveCap: 2,
+      isFinalRound: true,
+    });
+    expect(r1ReusedForR2).toBe(r2);
+    expect(r1ReusedForR2).not.toContain("Round 1/2");
+
+    // Reusing an R2 prompt on granted R3 replaces R2/2 with R3/3 cleanly.
+    const r2ReusedForR3 = prependReviewRoundBanner(r2, {
+      roundNumber: 3,
+      effectiveCap: 3,
+      isFinalRound: true,
+    });
+    expect(r2ReusedForR3).toContain(
+      "[Project Hub Review - Final Round R3/3 (Blocker Verification Only):",
+    );
+    expect(r2ReusedForR3).not.toContain("Final Round R2/2");
+
+    // Single-round cap (1/1) uses single-pass final-round wording (strict rubric + blocker-only threshold, no "Verify prior fixes").
     const singleRound = prependReviewRoundBanner(prompt, {
       roundNumber: 1,
       effectiveCap: 1,
       isFinalRound: true,
     });
-    expect(singleRound).toContain("[Project Hub Review - Round 1/1 (Full Review):");
+    expect(singleRound).toContain(
+      "[Project Hub Review - Final Round R1/1 (Single-Pass Review): Classify findings strictly as P1",
+    );
+    expect(singleRound).toContain("Only REQUEST_CHANGES for concrete P0/P1 bugs");
+    expect(singleRound).not.toContain("Verify prior fixes");
   });
 });
