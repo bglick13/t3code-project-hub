@@ -5,6 +5,11 @@ import { forkNoticeText, FORK_PRODUCT_NAME } from "@t3tools/shared/forkNotice";
 import { buildT3ProjectFileJsonSchema } from "@t3tools/shared/t3ProjectFile";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  parseHubChangelog,
+  validateHubChangelog,
+} from "../../../scripts/projectHub/release-changelog.ts";
+import { renderChangelogDocument, renderChangelogHtml } from "../scripts/build-changelog.ts";
 import { LANDING_ASSETS_CONFIG, LANDING_HEADERS } from "./landingAssets.ts";
 
 const readText = (relativePath: string) =>
@@ -19,8 +24,10 @@ const plainText = (html: string) =>
 
 const landing = readText("../landing/index.html");
 const startPage = readText("../landing/start/index.html");
+const changelogPage = readText("../landing/changelog/index.html");
 const privacyPage = readText("../landing/privacy-policy/index.html");
 const legalPage = readText("../landing/legal/index.html");
+const hubChangelogMarkdown = readText("../../../HUB_CHANGELOG.md");
 const alchemyConfig = readText("../alchemy.run.ts");
 const brand = JSON.parse(readText("../../../brand/brand.json")) as {
   readonly urls: { readonly releases: string; readonly repository: string };
@@ -223,5 +230,105 @@ describe("b3hub.dev static asset routing config", () => {
       readonly $schema?: string;
     };
     expect(rootProjectFile.$schema).toBe("https://b3hub.dev/schema/t3.json");
+  });
+});
+
+describe("b3hub.dev /changelog page", () => {
+  const text = plainText(changelogPage);
+
+  it("validates HUB_CHANGELOG.md and keeps landing/changelog/index.html byte-for-byte in sync", () => {
+    expect(validateHubChangelog(hubChangelogMarkdown)).toEqual([]);
+    expect(changelogPage).toBe(renderChangelogHtml(hubChangelogMarkdown));
+  });
+
+  it("includes fork attribution, strict CSP compatibility, light/dark tokens, and no t3.codes or Unreleased leak", () => {
+    expect(changelogPage).toContain(`<title>Changelog — ${FORK_PRODUCT_NAME}</title>`);
+    expect(text).toContain(forkNoticeText());
+    expect(changelogPage).toContain("color-scheme: light dark");
+    expect(changelogPage).toContain("@media (prefers-color-scheme: dark)");
+    expect(changelogPage).not.toMatch(/<script\b/iu);
+    expect(changelogPage).not.toMatch(/<link\b[^>]+rel=["']stylesheet["']/iu);
+    expect(changelogPage).not.toMatch(/<img\b/iu);
+    expect(changelogPage).not.toContain("t3.codes");
+    expect(text).not.toMatch(/\bUnreleased\b/iu);
+
+    const parsed = parseHubChangelog(hubChangelogMarkdown);
+    for (const release of parsed.changelog.releases) {
+      expect(changelogPage).toContain(`id="${release.tag}"`);
+      expect(changelogPage).toContain(`href="#${release.tag}"`);
+      expect(changelogPage).toContain(`href="${brand.urls.releases}/tag/${release.tag}"`);
+      expect(changelogPage).toContain(`datetime="${release.date}"`);
+    }
+  });
+
+  it("omits ## Unreleased entries from the rendered public page", () => {
+    const synthetic = `# B3 Project Hub Changelog
+
+## Unreleased
+
+Secret unshipped summary.
+
+### New
+
+- Secret unshipped feature.
+
+## v0.1.13-hub.1 — 2026-12-03
+
+Public stable release.
+
+### Fixed
+
+- Public fix.
+`;
+    const html = renderChangelogHtml(synthetic);
+    expect(html).not.toContain("Secret unshipped");
+    expect(html).not.toContain("Unreleased");
+    expect(html).toContain("Public stable release.");
+    expect(html).toContain("badge-stable");
+    expect(html).toContain(">Stable<");
+  });
+
+  it("links to /changelog from /, /start, /legal, and /privacy-policy", () => {
+    expect(landing).toContain('href="/changelog"');
+    expect(startPage).toContain('href="/changelog"');
+    expect(legalPage).toContain('href="/changelog"');
+    expect(privacyPage).toContain('href="/changelog"');
+    expect(changelogPage).toContain('href="/start"');
+    expect(changelogPage).toContain('href="https://app.b3hub.dev"');
+    expect(changelogPage).toContain(`href="${brand.urls.repository}"`);
+  });
+
+  it("escapes malicious HTML and rejects unsafe javascript: or data: links", () => {
+    const withHtmlPayload = `# B3 Project Hub Changelog
+
+## v0.1.13-hub.1 — 2026-12-03
+
+Summary with <script>alert(1)</script> and <img src=x onerror=alert(1)>.
+
+### Fixed
+
+- Escapes **<script>boom()</script>** and \`<svg onload=1>\`.
+`;
+    const rendered = renderChangelogHtml(withHtmlPayload);
+    expect(rendered).not.toMatch(/<script\b/iu);
+    expect(rendered).not.toMatch(/<img\b/iu);
+    expect(rendered).not.toMatch(/<svg\b/iu);
+    expect(rendered).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(rendered).toContain("&lt;img src=x onerror=alert(1)&gt;");
+
+    const withUnsafeLinks = `# B3 Project Hub Changelog
+
+## v0.1.13-hub.1 — 2026-12-03
+
+### Fixed
+
+- Bad [js](javascript:alert(1)) and [data](data:text/html,xss).
+`;
+    expect(() => renderChangelogHtml(withUnsafeLinks)).toThrow(/disallowed link URL/u);
+
+    const parsedUnsafe = parseHubChangelog(withUnsafeLinks);
+    const renderedFallback = renderChangelogDocument(parsedUnsafe.changelog);
+    expect(renderedFallback).not.toContain('href="javascript:');
+    expect(renderedFallback).not.toContain('href="data:');
   });
 });

@@ -1,0 +1,210 @@
+# B3 Project Hub Changelog
+
+Release notes for [B3 Project Hub](https://b3hub.dev). Download installers and CLI archives from [GitHub Releases](https://github.com/bglick13/t3code-project-hub/releases).
+
+## Unreleased
+
+<!--
+Add user-facing entries under ### New, ### Improved, or ### Fixed before cutting a release.
+When you stamp a release, move these bullets into a new section:
+  ## v<version> — YYYY-MM-DD
+Then run:
+  vp run --filter @t3tools/hub-web changelog:build
+-->
+
+## v0.1.13-nightly.20261203.23 — 2026-12-03
+
+Usage analytics now distinguishes Project Hub Coordinator, worker, and delegated agent runs for clearer visibility into multi-agent token usage.
+
+### Improved
+
+- Token usage analytics now tag runs by Project Hub role (Coordinator, dream worker, or board worker) and delegated agent role, making multi-agent usage trends easier to inspect.
+
+## v0.1.13-nightly.20261203.22 — 2026-12-03
+
+Redesigned Project Hub Automation settings with a visual schedule editor, plus leaner automated review loops with a configurable review-round cap.
+
+### New
+
+- **Redesigned Automation tab**: Edit recurring Project Hub schedules with a rich manual schedule editor and collapsible advanced settings.
+- **Review round cap**: Automated Board review loops now enforce a lean default cap on review rounds, with an explicit human-only override when you want extra review passes.
+
+### Improved
+
+- Updated Coordinator, reviewer, and worker instructions for tighter, more focused review loops.
+
+### Fixed
+
+- Saving changes in the Automation tab now sends only edited fields and preserves existing schedule times.
+- Prevented back-to-back double Coordinator rotations during queued startup recovery and fixed schedule attribution for queued runs.
+- Fixed git triple-dot diff range handling when a base ref ends with a trailing dot.
+
+## v0.1.13-nightly.20261202.21 — 2026-12-02
+
+Easier Project Hub onboarding across the UI, smoother SSH pairing with devboxes already running upstream T3 Code, and automatic agent feedback enabled by default in packaged releases.
+
+### New
+
+- **Project Hub entry points everywhere**: Enable or open Project Hub from the right-hand project panel, Project Settings, the Command Palette (`Cmd+K`), or the sidebar folder menu's orbit icon.
+- **Self-project Hub bootstrap**: Local Full-access threads can now bootstrap a Project Hub for their own unconfigured project in one turn with `bootstrap_project`.
+- **Automatic agent feedback**: Packaged B3 Project Hub releases now default **Agent feedback** to **Automatic** in **Settings → Labs** so agents report B3 Project Hub friction to our own analytics project (never T3), with one-click opt-out to **When I ask** or **Off**.
+
+### Improved
+
+- SSH environment setup now pairs cleanly with an existing upstream `t3` server on a remote devbox and shows a one-command upgrade hint to switch it to B3 Project Hub.
+- Updated the [Get Started guide](/start) Step 5 to cover the new Project Hub entry points and self-project bootstrap flow.
+
+## v0.1.13-nightly.20261202.20 — 2026-12-02
+
+Expanded artifact review view with signed open-in-browser previews, plus Clerk-backed user admission for the B3 Relay.
+
+### New
+
+- **Expanded artifact view & browser preview**: Expand Project Hub artifacts into a larger stage for focused review or open HTML artifacts directly in your browser using signed preview links.
+- **Clerk-backed relay admission**: The B3 Relay now supports approving users through Clerk alongside the static allowlist.
+
+### Fixed
+
+- Plain HTML artifact previews now support in-page `#anchor` navigation inside isolated frames.
+
+## v0.1.13-nightly.20261202.19 — 2026-12-02
+
+Rebased B3 Project Hub onto the latest upstream T3 Code release, bringing new chat, composer, image annotation, localization, and performance improvements.
+
+### New
+
+- **Cite text from proposed plans**: Highlight and cite specific parts of a proposed plan directly into your chat reply.
+- **Arrows and text in image annotations**: Mark up image attachments with arrows and text callouts before sending them to an agent.
+- **Reference other projects as folders**: Mention folders from other projects directly in the composer.
+- **Devin Desktop support**: Open projects directly in Devin Desktop from the Open-in menu.
+
+### Improved
+
+- Switching threads in the sidebar no longer re-renders unaffected sidebar rows.
+- Folding files during large mobile code reviews no longer freezes the UI, and server command projection reads stay bounded without compaction.
+- Upgraded localization to General Translation v12 across the app and Project Hub relative timestamps and schedules.
+
+### Fixed
+
+- Restored missing worktrees automatically before queuing fresh-context or structured-output turns.
+- Fixed thread search for older settled threads, fractional-zoom crashes on expanded tool lists, and middle-clicking file links in chat.
+
+## v0.1.13-nightly.20261201.16 — 2026-12-01
+
+Unified single-flavor B3 Project Hub builds, structured Facts vs. Laws memory with habit probation, custom project icons in Hub views, and paginated Board and Outbox histories.
+
+### New
+
+- **Facts vs. Laws memory & habit probation**: Project Hub memory now separates durable project facts from behavioral laws, placing provisional habits on probation before promoting them.
+- **Custom project icons & quick rename**: Hub views show custom project icons and let you rename projects or change icons right from the Hub UI.
+- **Board and Outbox pagination**: Long Board and Outbox histories now use cursor pagination with exact unread counts.
+
+### Improved
+
+- Collapsed release builds into a single B3 Project Hub app flavor with `b3hub.dev` defaults in source, and removed remaining upstream T3 links and UI references.
+- Added onboarding funnel, Project Hub, client session, and MCP error-code telemetry events sent exclusively to B3 Project Hub's own analytics project.
+
+### Fixed
+
+- Locked unattended read-only dream runs to strict read-only mode and rejected interactive prompts so background dreams never stall.
+- Improved Outbox refresh retries and Board pagination reconciliation after reconnects.
+
+## v0.1.13-nightly.20261201.15 — 2026-12-01
+
+Reliability fixes for Project Hub background dreaming.
+
+### Fixed
+
+- Deferred archiving completed dream threads until the final `dream_finish` turn fully settles, preventing premature teardown or lost dream wrap-up.
+- Improved dream stop retry handling and cleanup when a background dream reaches its time cap.
+
+## v0.1.13-nightly.20261201.14 — 2026-12-01
+
+Major Project Hub update adding agentic dreaming, a decluttered Board UI, Coordinator model selection, multi-project repository support, clean Hub turn-off, cloud MCP setup, and the coworker Get Started guide.
+
+### New
+
+- **Agentic dreaming**: Background dream runs now execute as a dedicated worker that updates Project Hub memory through revision-checked tools.
+- **Coordinator model picker**: Choose which model runs your Project Hub Coordinator from Hub settings while preserving composer switches.
+- **Multiple projects per repository**: Create and manage multiple independent projects backed by the same git repository.
+- **Decluttered Board UI**: Filter Board items with faceted labels, switch between Tasks and Posts views, follow linked posts, and sort tasks cleanly.
+- **Clean Hub turn-off**: Disable Project Hub cleanly as a first-class reverse state, canceling any active dream run safely.
+- **Expandable Outbox & custom replies**: Expand Outbox briefs inline, collapse or dismiss the Coordinator banner, and answer Outbox questions with a free-form "Other" reply.
+- **Cloud MCP Hub setup**: External MCP clients such as Claude.ai can now configure and bootstrap a Project Hub over MCP.
+- **Get Started guide**: Published the step-by-step onboarding guide at [b3hub.dev/start](/start).
+
+### Improved
+
+- New Project Hubs now start with default models and full-memory Dreaming enabled automatically.
+- Recurring timers can be resumed in place and archived artifacts can be restored without recreating them.
+- In-review Board tasks now track updated branch commits and review rounds across review cycles.
+- CLI install scripts (`install.sh` and `install.ps1`) and desktop SSH setup now install and update the CLI directly from B3 Project Hub releases.
+- Hosted sign-in, auth return URLs, and nightly approvals now default to [app.b3hub.dev](https://app.b3hub.dev).
+
+### Fixed
+
+- Fixed the Memory tab so Markdown renders cleanly and fills the available pane height.
+- Marked truncated Hub feedback and instructions with MCP read references so agents do not miss clipped details.
+- Guarded unsupported CLI platforms in install scripts and validated explicit version overrides early.
+
+## v0.1.13-nightly.20261130.13 — 2026-11-30
+
+Launched `b3hub.dev` and `app.b3hub.dev`, enabled desktop self-updates from B3 Project Hub releases, and added resizable Hub panes, sidebar Hub ordering, push-button Outbox replies, and safe Hub handoff exports.
+
+### New
+
+- **Hosted web app & landing site**: Launched [b3hub.dev](https://b3hub.dev) and the hosted web client at [app.b3hub.dev](https://app.b3hub.dev) on Cloudflare.
+- **Desktop self-updates**: The Apple Silicon macOS desktop app now checks for and installs updates directly from B3 Project Hub's GitHub Releases.
+- **User-ordered Project Hubs sidebar**: All enabled Project Hubs appear in a dedicated sidebar section that you can reorder.
+- **Resizable Hub split panes**: Drag Hub split panes to resize them and keep your preferred widths across sessions.
+- **Push-button Outbox answers**: Reply to Project Hub Outbox questions directly from lettered push notification buttons on mobile.
+- **In-review Board state**: Branch-based Board work now stays in **In review** until explicitly landed on the trunk branch.
+- **Safe Hub handoff export**: `export --handoff` tombstones the source Hub so migrating a Project Hub to another server never runs two Coordinators at once.
+- **Relay user allowlist**: Added allowlist gating on the B3 Relay so only approved users can connect.
+
+### Improved
+
+- Hardened interactive artifact frames with a `Connection-Allowlist` shell and trusted live-data gating.
+- Packaged releases send product analytics exclusively to B3 Project Hub's own PostHog project and never send analytics or feedback to T3.
+- Servers opened on copied state now leave inherited work paused instead of resuming or modifying the original server's runs.
+
+### Fixed
+
+- Fixed fixed-time recurring timers to fire at the configured time of day in their target timezone and edit cleanly in place.
+- Fixed agent sign-in approval links to open [app.b3hub.dev](https://app.b3hub.dev) instead of the upstream hosted app.
+- Fixed artifact comment and reply inputs to automatically take focus when opened.
+
+## v0.1.13-nightly.20261130.11 — 2026-11-30
+
+Connected B3 Project Hub builds to the self-hosted B3 Relay (`relay.b3hub.dev`) and added live Coordinator activity tracking across linked devices. (Re-cut as `v0.1.13-nightly.20261130.12` with no code changes.)
+
+### New
+
+- **Self-hosted B3 Relay support**: Desktop, CLI, and iOS TestFlight builds now route remote access through our self-hosted relay (`relay.b3hub.dev`) with strict build-time checks against upstream endpoints.
+- **Live Coordinator activity over relay**: Each Project Hub now publishes a single consolidated Coordinator activity row across linked devices.
+
+### Improved
+
+- Standardized `main` as the fork trunk branch and added configurable iOS marketing versions for CI TestFlight releases.
+
+### Fixed
+
+- Fixed Coordinator relay activity ordering, mid-pass event capture, restart and relink recovery, and duplicate alert suppression.
+
+## v0.1.13-nightly.20261129.9 — 2026-11-29
+
+First automated CI nightly release of B3 Project Hub for Apple Silicon macOS, Linux devbox servers, and iOS TestFlight.
+
+### New
+
+- **Automated B3 Project Hub release train**: Added GitHub Actions builds for signed and notarized Apple Silicon macOS `.dmg` installers, Linux `x64`/`arm64` CLI archives, and iOS TestFlight builds.
+- **One-tap Outbox question choices**: Project Hub Outbox decisions now support structured clickable choices that sync across sessions and export/import bundles.
+
+### Improved
+
+- Outbox attention alerts now surface through local notifications, catch up after reconnects, and clear automatically once answered on another device.
+- Coordinator model changes now rotate cleanly from durable state and alert with a fallback option if a run fails.
+
+### Fixed
+
+- Fixed wrapped Outbox choice buttons inside narrow Hub panes so choices read left to right and retain a visible selected badge.

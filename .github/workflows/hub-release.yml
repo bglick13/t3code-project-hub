@@ -1271,6 +1271,7 @@ jobs:
       CHANNEL: ${{ needs.plan.outputs.channel }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
       REF: ${{ needs.plan.outputs.ref }}
+      TAG: ${{ needs.plan.outputs.tag }}
       IOS_RESULT: ${{ needs.ios.result }}
     steps:
       - name: Checkout
@@ -1278,6 +1279,7 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.ref }}
           sparse-checkout: |
+            HUB_CHANGELOG.md
             apps/desktop/package.json
             apps/server/src/persistence/Migrations/
             brand/
@@ -1359,6 +1361,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-bundle/assets
+          changelog_notes="$(node scripts/projectHub/release-changelog.ts release-notes --tag "$TAG")"
           {
             node scripts/projectHub/brand-overlay.ts release-notes
             echo
@@ -1369,6 +1372,10 @@ jobs:
               if [[ "$PUBLISH" == "true" && "$IOS_RESULT" == "success" ]]; then
                 echo "The TestFlight build from this run was accepted by App Store Connect."
               fi
+            fi
+            if [[ -n "$changelog_notes" ]]; then
+              echo
+              printf '%s\n' "$changelog_notes"
             fi
           } > release-bundle/notes.md
           tee -a "$GITHUB_STEP_SUMMARY" < release-bundle/notes.md

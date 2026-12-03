@@ -19,6 +19,19 @@ Each release attaches `t3-<version>-linux-{x64,arm64}.tar.gz`, `t3-<version>-dar
 - Hub releases publish Linux `x64`/`arm64` CLI archives and a Developer ID signed, notarized Apple Silicon macOS (`darwin-arm64`) CLI archive (built in `desktop_mac` using the same signing and notary credentials as the DMG), so Apple Silicon Macs can install the CLI via `scripts/install.sh` and act as SSH hosts for Hub desktops. Intel Macs (`darwin-x64`, where Node SEA is unsupported) and Windows (`win32-*`) remain unsupported for Hub CLI archives—Intel Mac users can run a server from source or use `https://app.b3hub.dev`, and Windows users can use `https://app.b3hub.dev`.
 - `scripts/install.sh` and `scripts/install.ps1` default to this repository's releases (`T3CODE_CHANNEL=stable` resolves `v<upstream>-hub.<N>`; `T3CODE_VERSION` and `T3CODE_RELEASE_BASE_URL` override as upstream). `install.sh` supports Linux (`x64`/`arm64`) and Apple Silicon macOS (`darwin-arm64`) and fails early on Intel Macs (`darwin-x64`); without `T3CODE_RELEASE_BASE_URL`, `install.ps1` fails early on Windows with `https://app.b3hub.dev` instead of failing with a 404.
 
+## Changelog (`b3hub.dev/changelog`)
+
+`HUB_CHANGELOG.md` at the repo root is the single source of truth for both `b3hub.dev/changelog` and GitHub Release notes (which also feed the desktop app's Update dialog).
+
+1. Edit [`HUB_CHANGELOG.md`](../../HUB_CHANGELOG.md): add plain-English bullets under `## Unreleased` (using `### New`, `### Improved`, or `### Fixed`), or stamp a dated section (`## <tag> — YYYY-MM-DD`) once the release tag is known.
+2. Regenerate the static page and verify it passes validation:
+   ```bash
+   vp run --filter @t3tools/hub-web changelog:build
+   node scripts/projectHub/release-changelog.ts validate
+   ```
+3. Run `.github/workflows/hub-release.yml` as usual—its `assemble` job extracts the matching `<tag>` section (falling back to non-empty `## Unreleased` when cutting a nightly before stamping the run number) and embeds the notes plus a `https://b3hub.dev/changelog` link into `release-bundle/notes.md`.
+4. Deploy `.github/workflows/hub-web-deploy.yml` alongside `hub-release.yml` so `b3hub.dev/changelog` reflects the newly stamped release. (`infra/hub-web` tests enforce that `landing/changelog/index.html` matches `HUB_CHANGELOG.md` byte-for-byte.)
+
 ## Public flip checklist
 
 - [ ] Publish a nightly after this change and install it by hand once. Builds before it have updates turned off at build time and ship no feed file, so they never update themselves.

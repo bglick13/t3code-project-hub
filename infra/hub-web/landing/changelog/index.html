@@ -1,0 +1,796 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Changelog — B3 Project Hub</title>
+    <meta
+      name="description"
+      content="Human-readable release notes for B3 Project Hub across macOS desktop, remote Linux devboxes, the hosted web app, and iOS TestFlight."
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fafaf9;
+        --surface: #f5f5f4;
+        --fg: #1c1917;
+        --muted: #57534e;
+        --accent: #0f766e;
+        --accent-fg: #ffffff;
+        --accent-soft: #f0fdfa;
+        --accent-border: #99f6e4;
+        --nightly-bg: #fffbeb;
+        --nightly-border: #fde68a;
+        --nightly-fg: #92400e;
+        --line: #e7e5e4;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0c0a09;
+          --surface: #1c1917;
+          --fg: #f5f5f4;
+          --muted: #a8a29e;
+          --accent: #2dd4bf;
+          --accent-fg: #042f2e;
+          --accent-soft: #042f2e;
+          --accent-border: #115e59;
+          --nightly-bg: #1c1608;
+          --nightly-border: #78350f;
+          --nightly-fg: #fcd34d;
+          --line: #292524;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          16px/1.65 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+      }
+      .skip-link {
+        position: absolute;
+        left: -9999px;
+      }
+      .skip-link:focus {
+        left: 1rem;
+        top: 1rem;
+        z-index: 10;
+        padding: 0.45rem 0.75rem;
+        border-radius: 0.4rem;
+        background: var(--accent);
+        color: var(--accent-fg);
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .page {
+        max-width: 46rem;
+        margin: 0 auto;
+        padding: 1.5rem 1.25rem 4rem;
+      }
+      header.topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding-bottom: 1.25rem;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 2.5rem;
+        font-size: 0.925rem;
+      }
+      .brand-link {
+        color: var(--fg);
+        text-decoration: none;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+      .topbar-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem;
+      }
+      .topbar-links a {
+        color: var(--muted);
+        text-decoration: none;
+        font-weight: 500;
+      }
+      .topbar-links a[aria-current="page"] {
+        color: var(--fg);
+        font-weight: 600;
+      }
+      .topbar-links a:hover,
+      .brand-link:hover {
+        color: var(--accent);
+      }
+      a {
+        color: var(--accent);
+        text-underline-offset: 0.18em;
+      }
+      a:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+        border-radius: 0.25rem;
+      }
+      h1 {
+        margin: 0;
+        font-size: 2.25rem;
+        line-height: 1.18;
+        letter-spacing: -0.025em;
+      }
+      .notice {
+        margin: 0.55rem 0 1.25rem;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+      .lead {
+        margin: 0 0 1.5rem;
+        font-size: 1.05rem;
+      }
+      .release-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem 1rem;
+        padding: 0.85rem 1rem;
+        margin: 0 0 2.25rem;
+        border: 1px solid var(--line);
+        border-radius: 0.65rem;
+        background: var(--surface);
+        font-size: 0.92rem;
+      }
+      .release-bar-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.55rem;
+      }
+      .release-bar-label {
+        color: var(--muted);
+        font-weight: 500;
+      }
+      .release-bar-tag {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .release-bar-tag:hover {
+        text-decoration: underline;
+      }
+      .release-bar time {
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+      .release-bar-link {
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .release-bar-link:hover {
+        text-decoration: underline;
+      }
+      .releases {
+        display: flex;
+        flex-direction: column;
+        gap: 1.5rem;
+      }
+      .release {
+        padding: 1.35rem 1.4rem;
+        border: 1px solid var(--line);
+        border-radius: 0.75rem;
+        background: var(--surface);
+        scroll-margin-top: 1.25rem;
+      }
+      .release:target {
+        border-color: var(--accent);
+      }
+      .release-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 0.5rem 1rem;
+        padding-bottom: 0.85rem;
+        border-bottom: 1px solid var(--line);
+      }
+      .release-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.6rem;
+      }
+      .release h2 {
+        margin: 0;
+        font-size: 1.15rem;
+        line-height: 1.3;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        letter-spacing: -0.015em;
+        display: inline-flex;
+        align-items: baseline;
+        gap: 0.35rem;
+      }
+      .release-tag {
+        color: var(--fg);
+        text-decoration: none;
+      }
+      .release-tag:hover {
+        color: var(--accent);
+      }
+      .permalink {
+        color: var(--muted);
+        text-decoration: none;
+        font-weight: 500;
+        opacity: 0.65;
+      }
+      .permalink:hover,
+      .permalink:focus-visible {
+        color: var(--accent);
+        opacity: 1;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.12rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        line-height: 1.4;
+        letter-spacing: 0.01em;
+      }
+      .badge-stable {
+        background: var(--accent-soft);
+        border: 1px solid var(--accent-border);
+        color: var(--accent);
+      }
+      .badge-nightly {
+        background: var(--nightly-bg);
+        border: 1px solid var(--nightly-border);
+        color: var(--nightly-fg);
+      }
+      .release-date {
+        color: var(--muted);
+        font-size: 0.9rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .release-summary {
+        margin: 0.95rem 0 0;
+        color: var(--fg);
+      }
+      .category-group {
+        margin-top: 1.1rem;
+      }
+      .category {
+        display: inline-block;
+        margin: 0 0 0.5rem;
+        padding: 0.1rem 0.5rem;
+        border-radius: 0.35rem;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        font-size: 0.76rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+      .category-new {
+        color: var(--accent);
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+      }
+      .category-improved {
+        color: var(--fg);
+      }
+      .category-fixed {
+        color: var(--muted);
+      }
+      ul.changes {
+        margin: 0;
+        padding-left: 1.25rem;
+      }
+      ul.changes li {
+        margin-bottom: 0.45rem;
+      }
+      ul.changes li:last-child {
+        margin-bottom: 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875em;
+        padding: 0.1rem 0.34rem;
+        border-radius: 0.3rem;
+        background: var(--bg);
+        border: 1px solid var(--line);
+      }
+      .release-footer {
+        margin-top: 1.15rem;
+        padding-top: 0.8rem;
+        border-top: 1px solid var(--line);
+        font-size: 0.875rem;
+      }
+      .release-footer a {
+        text-decoration: none;
+        font-weight: 500;
+      }
+      .release-footer a:hover {
+        text-decoration: underline;
+      }
+      footer {
+        margin-top: 3.25rem;
+        border-top: 1px solid var(--line);
+        padding-top: 1.25rem;
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+      footer p {
+        margin: 0 0 0.5rem;
+      }
+      footer p:last-child {
+        margin-bottom: 0;
+      }
+      @media (max-width: 600px) {
+        .page {
+          padding: 1.1rem 1rem 3rem;
+        }
+        h1 {
+          font-size: 1.85rem;
+        }
+        .release {
+          padding: 1.1rem 1rem;
+        }
+        .release h2 {
+          font-size: 1rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <a class="skip-link" href="#releases">Skip to releases</a>
+    <div class="page">
+      <header class="topbar">
+        <a class="brand-link" href="/">← B3 Project Hub</a>
+        <nav class="topbar-links" aria-label="Quick links">
+          <a href="/start">Get started</a>
+          <a href="/changelog" aria-current="page">Changelog</a>
+          <a href="https://app.b3hub.dev">Web app</a>
+          <a href="https://github.com/bglick13/t3code-project-hub">GitHub</a>
+        </nav>
+      </header>
+
+      <!-- Generated from HUB_CHANGELOG.md; run `vp run --filter @t3tools/hub-web changelog:build`. -->
+      <!-- prettier-ignore -->
+      <main id="releases">
+        <h1>Changelog</h1>
+        <p class="notice">An unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.</p>
+        <p class="lead">
+          Human-readable release notes for B3 Project Hub across macOS desktop, remote Linux
+          devboxes, the hosted web app, and iOS TestFlight.
+        </p>
+
+        <div class="release-bar">
+          <div class="release-bar-meta">
+            <span class="release-bar-label">Latest release</span>
+            <a class="release-bar-tag" href="#v0.1.13-nightly.20261203.23">v0.1.13-nightly.20261203.23</a>
+            <span class="badge badge-nightly">Nightly</span>
+            <time datetime="2026-12-03">Dec 3, 2026</time>
+          </div>
+          <a class="release-bar-link" href="https://github.com/bglick13/t3code-project-hub/releases">All GitHub Releases →</a>
+        </div>
+
+        <div class="releases">
+          <article class="release" id="v0.1.13-nightly.20261203.23">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261203.23">v0.1.13-nightly.20261203.23</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261203.23" aria-label="Permalink to v0.1.13-nightly.20261203.23">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-03">Dec 3, 2026</time>
+            </header>
+            <p class="release-summary">Usage analytics now distinguishes Project Hub Coordinator, worker, and delegated agent runs for clearer visibility into multi-agent token usage.</p>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>Token usage analytics now tag runs by Project Hub role (Coordinator, dream worker, or board worker) and delegated agent role, making multi-agent usage trends easier to inspect.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261203.23">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261203.22">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261203.22">v0.1.13-nightly.20261203.22</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261203.22" aria-label="Permalink to v0.1.13-nightly.20261203.22">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-03">Dec 3, 2026</time>
+            </header>
+            <p class="release-summary">Redesigned Project Hub Automation settings with a visual schedule editor, plus leaner automated review loops with a configurable review-round cap.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Redesigned Automation tab</strong>: Edit recurring Project Hub schedules with a rich manual schedule editor and collapsible advanced settings.</li>
+                <li><strong>Review round cap</strong>: Automated Board review loops now enforce a lean default cap on review rounds, with an explicit human-only override when you want extra review passes.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>Updated Coordinator, reviewer, and worker instructions for tighter, more focused review loops.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Saving changes in the Automation tab now sends only edited fields and preserves existing schedule times.</li>
+                <li>Prevented back-to-back double Coordinator rotations during queued startup recovery and fixed schedule attribution for queued runs.</li>
+                <li>Fixed git triple-dot diff range handling when a base ref ends with a trailing dot.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261203.22">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261202.21">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261202.21">v0.1.13-nightly.20261202.21</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261202.21" aria-label="Permalink to v0.1.13-nightly.20261202.21">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-02">Dec 2, 2026</time>
+            </header>
+            <p class="release-summary">Easier Project Hub onboarding across the UI, smoother SSH pairing with devboxes already running upstream T3 Code, and automatic agent feedback enabled by default in packaged releases.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Project Hub entry points everywhere</strong>: Enable or open Project Hub from the right-hand project panel, Project Settings, the Command Palette (<code>Cmd+K</code>), or the sidebar folder menu&#39;s orbit icon.</li>
+                <li><strong>Self-project Hub bootstrap</strong>: Local Full-access threads can now bootstrap a Project Hub for their own unconfigured project in one turn with <code>bootstrap_project</code>.</li>
+                <li><strong>Automatic agent feedback</strong>: Packaged B3 Project Hub releases now default <strong>Agent feedback</strong> to <strong>Automatic</strong> in <strong>Settings → Labs</strong> so agents report B3 Project Hub friction to our own analytics project (never T3), with one-click opt-out to <strong>When I ask</strong> or <strong>Off</strong>.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>SSH environment setup now pairs cleanly with an existing upstream <code>t3</code> server on a remote devbox and shows a one-command upgrade hint to switch it to B3 Project Hub.</li>
+                <li>Updated the <a href="/start">Get Started guide</a> Step 5 to cover the new Project Hub entry points and self-project bootstrap flow.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261202.21">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261202.20">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261202.20">v0.1.13-nightly.20261202.20</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261202.20" aria-label="Permalink to v0.1.13-nightly.20261202.20">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-02">Dec 2, 2026</time>
+            </header>
+            <p class="release-summary">Expanded artifact review view with signed open-in-browser previews, plus Clerk-backed user admission for the B3 Relay.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Expanded artifact view &amp; browser preview</strong>: Expand Project Hub artifacts into a larger stage for focused review or open HTML artifacts directly in your browser using signed preview links.</li>
+                <li><strong>Clerk-backed relay admission</strong>: The B3 Relay now supports approving users through Clerk alongside the static allowlist.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Plain HTML artifact previews now support in-page <code>#anchor</code> navigation inside isolated frames.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261202.20">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261202.19">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261202.19">v0.1.13-nightly.20261202.19</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261202.19" aria-label="Permalink to v0.1.13-nightly.20261202.19">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-02">Dec 2, 2026</time>
+            </header>
+            <p class="release-summary">Rebased B3 Project Hub onto the latest upstream T3 Code release, bringing new chat, composer, image annotation, localization, and performance improvements.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Cite text from proposed plans</strong>: Highlight and cite specific parts of a proposed plan directly into your chat reply.</li>
+                <li><strong>Arrows and text in image annotations</strong>: Mark up image attachments with arrows and text callouts before sending them to an agent.</li>
+                <li><strong>Reference other projects as folders</strong>: Mention folders from other projects directly in the composer.</li>
+                <li><strong>Devin Desktop support</strong>: Open projects directly in Devin Desktop from the Open-in menu.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>Switching threads in the sidebar no longer re-renders unaffected sidebar rows.</li>
+                <li>Folding files during large mobile code reviews no longer freezes the UI, and server command projection reads stay bounded without compaction.</li>
+                <li>Upgraded localization to General Translation v12 across the app and Project Hub relative timestamps and schedules.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Restored missing worktrees automatically before queuing fresh-context or structured-output turns.</li>
+                <li>Fixed thread search for older settled threads, fractional-zoom crashes on expanded tool lists, and middle-clicking file links in chat.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261202.19">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261201.16">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261201.16">v0.1.13-nightly.20261201.16</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261201.16" aria-label="Permalink to v0.1.13-nightly.20261201.16">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-01">Dec 1, 2026</time>
+            </header>
+            <p class="release-summary">Unified single-flavor B3 Project Hub builds, structured Facts vs. Laws memory with habit probation, custom project icons in Hub views, and paginated Board and Outbox histories.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Facts vs. Laws memory &amp; habit probation</strong>: Project Hub memory now separates durable project facts from behavioral laws, placing provisional habits on probation before promoting them.</li>
+                <li><strong>Custom project icons &amp; quick rename</strong>: Hub views show custom project icons and let you rename projects or change icons right from the Hub UI.</li>
+                <li><strong>Board and Outbox pagination</strong>: Long Board and Outbox histories now use cursor pagination with exact unread counts.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>Collapsed release builds into a single B3 Project Hub app flavor with <code>b3hub.dev</code> defaults in source, and removed remaining upstream T3 links and UI references.</li>
+                <li>Added onboarding funnel, Project Hub, client session, and MCP error-code telemetry events sent exclusively to B3 Project Hub&#39;s own analytics project.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Locked unattended read-only dream runs to strict read-only mode and rejected interactive prompts so background dreams never stall.</li>
+                <li>Improved Outbox refresh retries and Board pagination reconciliation after reconnects.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261201.16">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261201.15">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261201.15">v0.1.13-nightly.20261201.15</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261201.15" aria-label="Permalink to v0.1.13-nightly.20261201.15">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-01">Dec 1, 2026</time>
+            </header>
+            <p class="release-summary">Reliability fixes for Project Hub background dreaming.</p>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Deferred archiving completed dream threads until the final <code>dream_finish</code> turn fully settles, preventing premature teardown or lost dream wrap-up.</li>
+                <li>Improved dream stop retry handling and cleanup when a background dream reaches its time cap.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261201.15">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261201.14">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261201.14">v0.1.13-nightly.20261201.14</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261201.14" aria-label="Permalink to v0.1.13-nightly.20261201.14">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-01">Dec 1, 2026</time>
+            </header>
+            <p class="release-summary">Major Project Hub update adding agentic dreaming, a decluttered Board UI, Coordinator model selection, multi-project repository support, clean Hub turn-off, cloud MCP setup, and the coworker Get Started guide.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Agentic dreaming</strong>: Background dream runs now execute as a dedicated worker that updates Project Hub memory through revision-checked tools.</li>
+                <li><strong>Coordinator model picker</strong>: Choose which model runs your Project Hub Coordinator from Hub settings while preserving composer switches.</li>
+                <li><strong>Multiple projects per repository</strong>: Create and manage multiple independent projects backed by the same git repository.</li>
+                <li><strong>Decluttered Board UI</strong>: Filter Board items with faceted labels, switch between Tasks and Posts views, follow linked posts, and sort tasks cleanly.</li>
+                <li><strong>Clean Hub turn-off</strong>: Disable Project Hub cleanly as a first-class reverse state, canceling any active dream run safely.</li>
+                <li><strong>Expandable Outbox &amp; custom replies</strong>: Expand Outbox briefs inline, collapse or dismiss the Coordinator banner, and answer Outbox questions with a free-form &quot;Other&quot; reply.</li>
+                <li><strong>Cloud MCP Hub setup</strong>: External MCP clients such as Claude.ai can now configure and bootstrap a Project Hub over MCP.</li>
+                <li><strong>Get Started guide</strong>: Published the step-by-step onboarding guide at <a href="/start">b3hub.dev/start</a>.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>New Project Hubs now start with default models and full-memory Dreaming enabled automatically.</li>
+                <li>Recurring timers can be resumed in place and archived artifacts can be restored without recreating them.</li>
+                <li>In-review Board tasks now track updated branch commits and review rounds across review cycles.</li>
+                <li>CLI install scripts (<code>install.sh</code> and <code>install.ps1</code>) and desktop SSH setup now install and update the CLI directly from B3 Project Hub releases.</li>
+                <li>Hosted sign-in, auth return URLs, and nightly approvals now default to <a href="https://app.b3hub.dev">app.b3hub.dev</a>.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Fixed the Memory tab so Markdown renders cleanly and fills the available pane height.</li>
+                <li>Marked truncated Hub feedback and instructions with MCP read references so agents do not miss clipped details.</li>
+                <li>Guarded unsupported CLI platforms in install scripts and validated explicit version overrides early.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261201.14">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261130.13">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261130.13">v0.1.13-nightly.20261130.13</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261130.13" aria-label="Permalink to v0.1.13-nightly.20261130.13">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-11-30">Nov 30, 2026</time>
+            </header>
+            <p class="release-summary">Launched <code>b3hub.dev</code> and <code>app.b3hub.dev</code>, enabled desktop self-updates from B3 Project Hub releases, and added resizable Hub panes, sidebar Hub ordering, push-button Outbox replies, and safe Hub handoff exports.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Hosted web app &amp; landing site</strong>: Launched <a href="https://b3hub.dev">b3hub.dev</a> and the hosted web client at <a href="https://app.b3hub.dev">app.b3hub.dev</a> on Cloudflare.</li>
+                <li><strong>Desktop self-updates</strong>: The Apple Silicon macOS desktop app now checks for and installs updates directly from B3 Project Hub&#39;s GitHub Releases.</li>
+                <li><strong>User-ordered Project Hubs sidebar</strong>: All enabled Project Hubs appear in a dedicated sidebar section that you can reorder.</li>
+                <li><strong>Resizable Hub split panes</strong>: Drag Hub split panes to resize them and keep your preferred widths across sessions.</li>
+                <li><strong>Push-button Outbox answers</strong>: Reply to Project Hub Outbox questions directly from lettered push notification buttons on mobile.</li>
+                <li><strong>In-review Board state</strong>: Branch-based Board work now stays in <strong>In review</strong> until explicitly landed on the trunk branch.</li>
+                <li><strong>Safe Hub handoff export</strong>: <code>export --handoff</code> tombstones the source Hub so migrating a Project Hub to another server never runs two Coordinators at once.</li>
+                <li><strong>Relay user allowlist</strong>: Added allowlist gating on the B3 Relay so only approved users can connect.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>Hardened interactive artifact frames with a <code>Connection-Allowlist</code> shell and trusted live-data gating.</li>
+                <li>Packaged releases send product analytics exclusively to B3 Project Hub&#39;s own PostHog project and never send analytics or feedback to T3.</li>
+                <li>Servers opened on copied state now leave inherited work paused instead of resuming or modifying the original server&#39;s runs.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Fixed fixed-time recurring timers to fire at the configured time of day in their target timezone and edit cleanly in place.</li>
+                <li>Fixed agent sign-in approval links to open <a href="https://app.b3hub.dev">app.b3hub.dev</a> instead of the upstream hosted app.</li>
+                <li>Fixed artifact comment and reply inputs to automatically take focus when opened.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261130.13">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261130.11">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261130.11">v0.1.13-nightly.20261130.11</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261130.11" aria-label="Permalink to v0.1.13-nightly.20261130.11">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-11-30">Nov 30, 2026</time>
+            </header>
+            <p class="release-summary">Connected B3 Project Hub builds to the self-hosted B3 Relay (<code>relay.b3hub.dev</code>) and added live Coordinator activity tracking across linked devices. (Re-cut as <code>v0.1.13-nightly.20261130.12</code> with no code changes.)</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Self-hosted B3 Relay support</strong>: Desktop, CLI, and iOS TestFlight builds now route remote access through our self-hosted relay (<code>relay.b3hub.dev</code>) with strict build-time checks against upstream endpoints.</li>
+                <li><strong>Live Coordinator activity over relay</strong>: Each Project Hub now publishes a single consolidated Coordinator activity row across linked devices.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>Standardized <code>main</code> as the fork trunk branch and added configurable iOS marketing versions for CI TestFlight releases.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Fixed Coordinator relay activity ordering, mid-pass event capture, restart and relink recovery, and duplicate alert suppression.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261130.11">View release on GitHub →</a>
+            </div>
+          </article>
+
+          <article class="release" id="v0.1.13-nightly.20261129.9">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261129.9">v0.1.13-nightly.20261129.9</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261129.9" aria-label="Permalink to v0.1.13-nightly.20261129.9">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-11-29">Nov 29, 2026</time>
+            </header>
+            <p class="release-summary">First automated CI nightly release of B3 Project Hub for Apple Silicon macOS, Linux devbox servers, and iOS TestFlight.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Automated B3 Project Hub release train</strong>: Added GitHub Actions builds for signed and notarized Apple Silicon macOS <code>.dmg</code> installers, Linux <code>x64</code>/<code>arm64</code> CLI archives, and iOS TestFlight builds.</li>
+                <li><strong>One-tap Outbox question choices</strong>: Project Hub Outbox decisions now support structured clickable choices that sync across sessions and export/import bundles.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li>Outbox attention alerts now surface through local notifications, catch up after reconnects, and clear automatically once answered on another device.</li>
+                <li>Coordinator model changes now rotate cleanly from durable state and alert with a fallback option if a run fails.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li>Fixed wrapped Outbox choice buttons inside narrow Hub panes so choices read left to right and retain a visible selected badge.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/bglick13/t3code-project-hub/releases/tag/v0.1.13-nightly.20261129.9">View release on GitHub →</a>
+            </div>
+          </article>
+        </div>
+      </main>
+
+      <footer>
+        <p>
+          B3 Project Hub is open source under the MIT License. It is not an official T3 Code
+          product.
+        </p>
+        <p>
+          <a href="/">Home</a> · <a href="/start">Get started</a> ·
+          <a href="https://app.b3hub.dev">Web app</a> ·
+          <a href="https://github.com/bglick13/t3code-project-hub/releases">Releases</a> ·
+          <a href="/privacy-policy">Privacy</a> · <a href="/legal">Legal</a> ·
+          <a href="https://github.com/bglick13/t3code-project-hub">GitHub</a>
+        </p>
+      </footer>
+    </div>
+  </body>
+</html>
