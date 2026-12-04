@@ -578,13 +578,17 @@ export const validateModelOptions = (
 const HUB_WORKER_MODEL_PREFERENCES_NOTE =
   "Omit `target` on `delegate_task` to use the Hub's configured model for `role` (`review` -> review; other/omitted roles -> implementation); only pass `target` to explicitly override.";
 
-function toWorkerModelTarget(selection: ModelSelection): OrchestratorMcpWorkerModelTarget {
+function toWorkerModelTarget(
+  selection: ModelSelection,
+  options?: { readonly preserveEmptyOptions?: boolean },
+): OrchestratorMcpWorkerModelTarget {
+  const includeOptions =
+    selection.options !== undefined &&
+    (options?.preserveEmptyOptions === true || selection.options.length > 0);
   return {
     providerInstanceId: selection.instanceId,
     model: selection.model,
-    ...(selection.options !== undefined && selection.options.length > 0
-      ? { options: [...selection.options] }
-      : {}),
+    ...(includeOptions ? { options: [...selection.options!] } : {}),
   };
 }
 
@@ -3027,10 +3031,18 @@ const make = Effect.gen(function* () {
           ? {
               ...(hubWorkerPrefs.implementation === null
                 ? {}
-                : { implementation: toWorkerModelTarget(hubWorkerPrefs.implementation) }),
+                : {
+                    implementation: toWorkerModelTarget(hubWorkerPrefs.implementation, {
+                      preserveEmptyOptions: true,
+                    }),
+                  }),
               ...(hubWorkerPrefs.review === null
                 ? {}
-                : { review: toWorkerModelTarget(hubWorkerPrefs.review) }),
+                : {
+                    review: toWorkerModelTarget(hubWorkerPrefs.review, {
+                      preserveEmptyOptions: true,
+                    }),
+                  }),
               note: HUB_WORKER_MODEL_PREFERENCES_NOTE,
             }
           : undefined;
@@ -3374,107 +3386,112 @@ const make = Effect.gen(function* () {
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
-      const { taskResult, acceptedRole } = yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          // ThreadManagementService.dispatch is the chokepoint for this command
-          // type's own enablement check, using the same command id and its
-          // receipt-replay exemption, so no separate assert runs here.
-          const result = yield* threadManagement
-            .dispatch({
-              type: "delegated_task.request",
-              createdBy: "agent",
-              creationSource: "mcp",
-              commandId,
-              parentThreadId: scope.thread.threadId,
-              parentRunId: parentRun.id,
-              parentNodeId,
-              task: taskPrompt({ ...input, task: delegatedTask }),
-              ...(title === undefined ? {} : { title }),
-              modelSelection: target.modelSelection,
-              runtimeMode,
-              interactionMode,
-              ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
-              // Async delegations wake the parent on every child terminal; wait
-              // delegations deliver through the blocking tool call until `awaitTask`
-              // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
-            })
-            .pipe(
-              Effect.mapError((error) =>
-                error._tag === "ThreadManagementProviderInstanceDisabledError"
-                  ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
-              ),
+      const { taskResult, acceptedRole, acceptedModelSelection } =
+        yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            // ThreadManagementService.dispatch is the chokepoint for this command
+            // type's own enablement check, using the same command id and its
+            // receipt-replay exemption, so no separate assert runs here.
+            const result = yield* threadManagement
+              .dispatch({
+                type: "delegated_task.request",
+                createdBy: "agent",
+                creationSource: "mcp",
+                commandId,
+                parentThreadId: scope.thread.threadId,
+                parentRunId: parentRun.id,
+                parentNodeId,
+                task: taskPrompt({ ...input, task: delegatedTask }),
+                ...(title === undefined ? {} : { title }),
+                modelSelection: target.modelSelection,
+                runtimeMode,
+                interactionMode,
+                ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+                // Async delegations wake the parent on every child terminal; wait
+                // delegations deliver through the blocking tool call until `awaitTask`
+                // gives up the wait (timeout, cancelled call) and upgrades the wake.
+                completionWake: input.mode === "wait" ? "settled_only" : "always",
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  error._tag === "ThreadManagementProviderInstanceDisabledError"
+                    ? threadManagementFailure(error)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
+                ),
+              );
+            const taskEvent = result.storedEvents.find(
+              (stored) =>
+                stored.event.type === "subagent.updated" &&
+                stored.event.payload.origin === "app_owned",
             );
-          const taskEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "subagent.updated" &&
-              stored.event.payload.origin === "app_owned",
-          );
-          if (taskEvent?.event.type !== "subagent.updated") {
-            return yield* failure(
-              "orchestration_error",
-              "Delegated task command did not produce a task projection.",
-            );
-          }
-          const taskId = taskEvent.event.payload.id;
-          const childThreadId = taskEvent.event.payload.childThreadId;
-          const acceptedRole = isRetryOfAcceptedDelegation
-            ? (parseTaskPromptRole(taskEvent.event.payload.prompt) ?? "general")
-            : effectiveRole;
-          if (childThreadId !== null) {
-            const existingRole = yield* turnAnalytics.getDelegateRole(childThreadId);
-            if (existingRole === undefined) {
-              yield* turnAnalytics.recordDelegateRole(childThreadId, acceptedRole);
+            if (taskEvent?.event.type !== "subagent.updated") {
+              return yield* failure(
+                "orchestration_error",
+                "Delegated task command did not produce a task projection.",
+              );
             }
-          }
-          const childRunEvent = result.storedEvents.find(
-            (stored) =>
-              stored.event.type === "run.created" && stored.event.threadId === childThreadId,
-          );
-          if (
-            childThreadId !== null &&
-            childRunEvent?.event.type === "run.created" &&
-            childRunEvent.event.payload.workspacePreparation !== undefined
-          ) {
-            yield* threadLaunch.prepareRun({
-              commandId,
-              threadId: childThreadId,
-              runId: childRunEvent.event.payload.id,
-            });
-          }
-          const taskResult = yield* input.mode === "wait"
-            ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
-            : restore(readTask(scope, taskId, false, true));
-          return { taskResult, acceptedRole };
-        }),
-      );
-      if (hasExplicitModelTarget && taskResult.model !== null) {
+            const taskId = taskEvent.event.payload.id;
+            const childThreadId = taskEvent.event.payload.childThreadId;
+            const acceptedRole = isRetryOfAcceptedDelegation
+              ? (parseTaskPromptRole(taskEvent.event.payload.prompt) ?? "general")
+              : effectiveRole;
+            if (childThreadId !== null) {
+              const existingRole = yield* turnAnalytics.getDelegateRole(childThreadId);
+              if (existingRole === undefined) {
+                yield* turnAnalytics.recordDelegateRole(childThreadId, acceptedRole);
+              }
+            }
+            const childRunEvent = result.storedEvents.find(
+              (stored) =>
+                stored.event.type === "run.created" && stored.event.threadId === childThreadId,
+            );
+            if (
+              childThreadId !== null &&
+              childRunEvent?.event.type === "run.created" &&
+              childRunEvent.event.payload.workspacePreparation !== undefined
+            ) {
+              yield* threadLaunch.prepareRun({
+                commandId,
+                threadId: childThreadId,
+                runId: childRunEvent.event.payload.id,
+              });
+            }
+            const taskResult = yield* input.mode === "wait"
+              ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
+              : restore(readTask(scope, taskId, false, true));
+            const acceptedModelSelection: ModelSelection | null =
+              taskEvent.event.payload.modelSelection ??
+              (taskResult.model === null
+                ? null
+                : {
+                    instanceId: taskResult.providerInstanceId,
+                    model: taskResult.model,
+                    ...(taskResult.options !== undefined ? { options: taskResult.options } : {}),
+                  });
+            return { taskResult, acceptedRole, acceptedModelSelection };
+          }),
+        );
+      if (hasExplicitModelTarget && acceptedModelSelection !== null) {
         const acceptedConfiguredPreference =
           hubWorkerPrefs?.[acceptedRole === "review" ? "review" : "implementation"] ?? null;
         if (acceptedConfiguredPreference !== null) {
-          const acceptedSelection: ModelSelection = {
-            instanceId: taskResult.providerInstanceId,
-            model: taskResult.model,
-            ...(taskResult.options !== undefined && taskResult.options.length > 0
-              ? { options: taskResult.options }
-              : {}),
-          };
           const latestProviders = yield* loadProviders;
           const differsFromPreference =
-            acceptedSelection.instanceId !== acceptedConfiguredPreference.instanceId ||
-            canonicalModelSlug(latestProviders, cwd, acceptedSelection) !==
+            acceptedModelSelection.instanceId !== acceptedConfiguredPreference.instanceId ||
+            canonicalModelSlug(latestProviders, cwd, acceptedModelSelection) !==
               canonicalModelSlug(latestProviders, cwd, acceptedConfiguredPreference);
           if (differsFromPreference) {
             return {
               ...taskResult,
               preferenceOverride: {
                 role: acceptedRole,
-                configured: toWorkerModelTarget(acceptedConfiguredPreference),
-                requested: toWorkerModelTarget(acceptedSelection),
+                configured: toWorkerModelTarget(acceptedConfiguredPreference, {
+                  preserveEmptyOptions: true,
+                }),
+                requested: toWorkerModelTarget(acceptedModelSelection),
               },
             };
           }
