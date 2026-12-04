@@ -84,11 +84,26 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 const ProjectCreateTool = Tool.make("t3_project_create", {
   ...shared,
   description:
-    "Register a project folder; existing folders can be added again with a distinct `title`. `createWorkspaceRootIfMissing` creates it. No `workspaceRoot`: makes a git repo from `title` with README, icon, first commit (`commitError` on failure). Clone first with `t3_project_clone`.",
+    "Register a project folder (`workspaceRoot`), or omit it to create a managed git repo from `title` (takes only `title`; README, icon, first commit, `commitError` on failure). Existing folders can be added again with a distinct `title`. Set `defaultModelSelection` afterwards with `t3_project_update`. Clone first with `t3_project_clone`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    ...ProjectCreatePayload.fields,
-    workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot),
+    title: ProjectCreatePayload.fields.title,
+    workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot).annotate({
+      description:
+        "Folder path (`createWorkspaceRootIfMissing: true` to create). Omit for a managed git repo.",
+    }),
+    createWorkspaceRootIfMissing: Schema.optional(Schema.Boolean).annotate({
+      description: "Create missing folder. Requires `workspaceRoot`.",
+    }),
+    defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)).annotate({
+      description: "Not set on create; use `t3_project_update`.",
+    }),
+    scripts: Schema.optional(ProjectCreatePayload.fields.scripts).annotate({
+      description: "Requires `workspaceRoot`; else use `t3_project_update`.",
+    }),
+    trackedFolders: Schema.optional(ProjectCreatePayload.fields.trackedFolders).annotate({
+      description: "Requires `workspaceRoot`; else use `t3_project_update`.",
+    }),
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
   dependencies: [...shared.dependencies, ManagedProjectFolders.ManagedProjectFolders],

@@ -1414,6 +1414,7 @@ it.effect(
       user,
       state: "COMMENT",
       submitted_at: "2026-09-12T00:00:00Z",
+      commit_id: "cafe1234",
       html_url: "https://forgejo.test/maria/project/pulls/2#issuecomment-37",
       comments_count: 1,
     };
@@ -1477,6 +1478,8 @@ it.effect(
           },
         ],
       );
+      const reviewEntry = activity.comments[1];
+      assert.strictEqual(reviewEntry?.commitId, "cafe1234");
       const inlineComment = activity.comments[2];
       assert.ok(inlineComment);
       assert.deepStrictEqual(activity.reviewThreads[0]?.comments, [inlineComment]);

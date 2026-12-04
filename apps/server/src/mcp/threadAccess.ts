@@ -34,32 +34,33 @@ const delegatedTaskPrefix = "thread:delegated-task:";
 
 const launchHash = /^[0-9a-f]{64}$/;
 
-const suggestedThreadId = (threadId: ThreadId) => {
-  if (launchHash.test(threadId)) return ThreadId.make(`mcp:launch:${threadId}`);
-  if (!threadId.startsWith(delegatedTaskPrefix)) return ThreadId.make(`mcp:${threadId}`);
-  const rest = threadId.slice(delegatedTaskPrefix.length);
-  // encodeURIComponent throws on lone surrogates, which a JSON string can carry.
-  if (!rest.isWellFormed()) return null;
-  const encoded = encodeURIComponent(rest);
-  return encoded === rest ? null : ThreadId.make(`${delegatedTaskPrefix}${encoded}`);
+const suggestedThreadIds = (threadId: ThreadId): ReadonlyArray<ThreadId> => {
+  if (launchHash.test(threadId)) return [ThreadId.make(`mcp:launch:${threadId}`)];
+  if (threadId.startsWith(delegatedTaskPrefix)) {
+    const rest = threadId.slice(delegatedTaskPrefix.length);
+    // encodeURIComponent throws on lone surrogates, which a JSON string can carry.
+    if (!rest.isWellFormed()) return [];
+    const encoded = encodeURIComponent(rest);
+    return encoded === rest ? [] : [ThreadId.make(`${delegatedTaskPrefix}${encoded}`)];
+  }
+  const candidates: Array<ThreadId> = [ThreadId.make(`mcp:${threadId}`)];
+  if (threadId.startsWith("command:") && threadId.isWellFormed()) {
+    candidates.push(ThreadId.make(`${delegatedTaskPrefix}${encodeURIComponent(threadId)}`));
+  }
+  return candidates;
 };
 
-// A pasted link (bare, Markdown, or hosted) names its thread; only this environment's can be read here.
-const candidateThreadIds = (
+// A pasted link (bare, Markdown, or hosted) names its thread and environment.
+const parsedThreadLinkRefs = (
   threadId: ThreadId,
   environmentId: EnvironmentId,
   hostedAppUrl?: string,
 ) => {
-  if (!hasThreadLinks(threadId, hostedAppUrl)) {
-    const suggested = suggestedThreadId(threadId);
-    return suggested === null ? [] : [suggested];
-  }
+  if (!hasThreadLinks(threadId, hostedAppUrl)) return null;
   const link = parseThreadLinkHref(threadId, hostedAppUrl);
-  const refs =
-    link === null
-      ? threadLinkRefs(threadId, environmentId, hostedAppUrl)
-      : threadLinkCandidates(link, environmentId);
-  return refs.filter((ref) => ref.environmentId === environmentId).map((ref) => ref.threadId);
+  return link === null
+    ? threadLinkRefs(threadId, environmentId, hostedAppUrl)
+    : threadLinkCandidates(link, environmentId);
 };
 
 /**
@@ -74,36 +75,49 @@ export const threadNotFound = Effect.fn("OrchestratorMcpService.threadNotFound")
   threadId: ThreadId,
   message: string,
 ) {
+  const linkRefs = parsedThreadLinkRefs(threadId, scope.environmentId, scope.client?.hostedAppUrl);
+  const candidates =
+    linkRefs === null
+      ? suggestedThreadIds(threadId)
+      : linkRefs
+          .filter((ref) => ref.environmentId === scope.environmentId)
+          .map((ref) => ref.threadId);
   let suggested: ThreadId | null = null;
-  for (const candidate of candidateThreadIds(
-    threadId,
-    scope.environmentId,
-    scope.client?.hostedAppUrl,
-  )) {
+  for (const candidate of candidates) {
     const shell = yield* threads.getThreadShell(candidate).pipe(Effect.orElseSucceed(() => null));
     if (shell !== null && shell.deletedAt === null) {
       suggested = candidate;
       break;
     }
   }
-  if (suggested !== null && hasThreadLinks(threadId)) {
+  if (suggested !== null && linkRefs !== null) {
     return yield* new OrchestratorMcpFailure({
       code: "thread_not_found",
       message: `\`${threadId}\` is a thread link, not a thread id. Pass \`${suggested}\` instead.`,
     });
   }
-  const mcpHint = suggested === null ? "" : ` Did you mean \`${suggested}\`?`;
   const caller =
     scope.thread === undefined
       ? null
       : yield* threads.getThreadShell(scope.thread.threadId).pipe(Effect.orElseSucceed(() => null));
   // A peer link's caller would be pointed at this machine's links, and a fenced one may not use them.
-  const linksHint =
-    scope.linkedEnvironments === false ||
-    scope.client?.linked === true ||
-    fencingLinkOrigin({ scope, caller: caller ?? undefined }) !== undefined
-      ? ""
-      : " Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one.";
+  const canUseLinks =
+    scope.linkedEnvironments !== false &&
+    scope.client?.linked !== true &&
+    fencingLinkOrigin({ scope, caller: caller ?? undefined }) === undefined;
+  const remoteLinkRef = linkRefs?.find((ref) => ref.environmentId !== scope.environmentId);
+  if (remoteLinkRef !== undefined) {
+    return yield* new OrchestratorMcpFailure({
+      code: "thread_not_found",
+      message: canUseLinks
+        ? `\`${threadId}\` is a thread link for environment \`${remoteLinkRef.environmentId}\`, not this environment. Find linked environments with \`t3_environment_links\` and pass \`environmentId: "${remoteLinkRef.environmentId}"\` with \`threadId: "${remoteLinkRef.threadId}"\`.`
+        : `\`${threadId}\` is a thread link for another environment, not this environment.`,
+    });
+  }
+  const mcpHint = suggested === null ? "" : ` Did you mean \`${suggested}\`?`;
+  const linksHint = canUseLinks
+    ? " Thread ids belong to one environment: for a thread on a linked one, find it with `t3_environment_links` and pass its `environmentId` to a tool that takes one."
+    : "";
   return yield* new OrchestratorMcpFailure({
     code: "thread_not_found",
     message: `${message}${mcpHint}${linksHint}`,

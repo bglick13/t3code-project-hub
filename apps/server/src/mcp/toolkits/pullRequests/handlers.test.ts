@@ -5,6 +5,7 @@ import {
   ThreadId,
   type OrchestrationV2ServerCommand as OrchestrationCommand,
   PullRequestOperationError,
+  PullRequestUnavailableError,
   type OrchestrationProjectShell,
   type PullRequestActionInput,
   type PullRequestDiffResult,
@@ -27,7 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { McpSchema, type Tool } from "effect/ai";
+import { McpSchema, Tool } from "effect/ai";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 
 import * as GitManager from "../../../git/GitManager.ts";
@@ -2392,4 +2393,221 @@ describe("source control tools", () => {
       expect(unknown.message).toContain("No reviewer named nobody");
     }),
   );
+
+  it.effect(
+    "reads non-empty top-level PR review bodies via include=['reviews'], filters empty approvals, and pages cleanly",
+    () =>
+      Effect.gen(function* () {
+        const longBody = "Out-of-diff finding: " + "x".repeat(20_000);
+        const reviewActivity: PullRequestActivity = {
+          comments: [
+            {
+              id: "issue-1",
+              kind: "issue-comment",
+              author: { login: "alice", name: null, avatarUrl: null },
+              body: "Ordinary PR comment",
+              createdAt: "2026-12-04T01:00:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#issuecomment-1",
+              path: null,
+              reviewState: null,
+            },
+            {
+              id: "PRR_empty",
+              kind: "review",
+              author: { login: "lgtm-user", name: null, avatarUrl: null },
+              body: "   ",
+              createdAt: "2026-12-04T02:00:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-10",
+              path: null,
+              reviewState: "APPROVED",
+              commitId: "sha-empty",
+            },
+            {
+              id: "PRR_findings_1",
+              kind: "review",
+              author: { login: "macroscope", name: null, avatarUrl: null },
+              body: longBody,
+              createdAt: "2026-12-04T03:00:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-11",
+              path: null,
+              reviewState: "COMMENTED",
+              commitId: "sha-111",
+            },
+            {
+              id: "inline-1",
+              kind: "review-comment",
+              author: { login: "macroscope", name: null, avatarUrl: null },
+              body: "Inline diff remark",
+              createdAt: "2026-12-04T03:01:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#discussion_r1",
+              path: "a.ts",
+              reviewState: null,
+            },
+            {
+              id: "PRR_findings_2",
+              kind: "review",
+              author: { login: "reviewer", name: null, avatarUrl: null },
+              body: "Second review summary: " + "y".repeat(20_000),
+              createdAt: "2026-12-04T03:45:00Z",
+              url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-12",
+              path: null,
+              reviewState: "CHANGES_REQUESTED",
+            },
+          ],
+          commentCount: 5,
+          commentsTruncated: false,
+          reviewThreads: [reviewThread("open-thread", false)],
+          commits: [],
+        };
+        let commentsTruncated = false;
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            detail: () => Effect.succeed(detail),
+            activity: () => Effect.sync(() => ({ ...reviewActivity, commentsTruncated })),
+          },
+        });
+
+        const first = yield* harness.call("pull_request_read", { include: ["reviews"] });
+        expect(first.conversation?.reviewThreads).toBeUndefined();
+        expect(first.conversation?.comments).toBeUndefined();
+        expect(first.conversation?.truncated).toBe(false);
+        expect(first.conversation?.reviews).toEqual([
+          {
+            id: "PRR_findings_1",
+            author: "macroscope",
+            body: longBody,
+            state: "COMMENTED",
+            submittedAt: "2026-12-04T03:00:00Z",
+            commitId: "sha-111",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-11",
+          },
+        ]);
+        expect(first.conversation?.nextCursor).toEqual(expect.any(String));
+
+        const second = yield* harness.call("pull_request_read", {
+          cursor: first.conversation!.nextCursor!,
+        });
+        expect(second.conversation?.reviewThreads).toBeUndefined();
+        expect(second.conversation?.comments).toBeUndefined();
+        expect(second.conversation?.reviews).toEqual([
+          {
+            id: "PRR_findings_2",
+            author: "reviewer",
+            body: "Second review summary: " + "y".repeat(20_000),
+            state: "CHANGES_REQUESTED",
+            submittedAt: "2026-12-04T03:45:00Z",
+            commitId: null,
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-12",
+          },
+        ]);
+        expect(second.conversation?.nextCursor).toBeNull();
+
+        commentsTruncated = true;
+        const truncatedRead = yield* harness.call("pull_request_read", { include: ["reviews"] });
+        expect(truncatedRead.conversation?.truncated).toBe(true);
+      }),
+  );
+
+  it.effect("returns empty reviews cleanly when no non-empty top-level reviews exist", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: {
+          detail: () => Effect.succeed(detail),
+          activity: () => Effect.succeed(activity),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", { include: ["reviews"] });
+      expect(result.conversation).toEqual({
+        reviews: [],
+        truncated: false,
+        nextCursor: null,
+      });
+    }),
+  );
+
+  it.effect(
+    "surfaces actionable errors on pull_request_read, pull_request_create, and pull_request_update",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          thread: branchThread,
+          pullRequests: {
+            detail: () =>
+              Effect.fail(
+                new PullRequestUnavailableError({
+                  reason: "cli-unauthenticated",
+                  cause: { detail: "Run `gh auth login` to authenticate with GitHub." },
+                }),
+              ),
+            update: () => Effect.void,
+            setLabels: () =>
+              Effect.fail(
+                new PullRequestOperationError({
+                  operation: "setLabels",
+                  detail: "403 Resource not accessible by integration",
+                }),
+              ),
+          },
+          git: {
+            createPullRequest: (input) =>
+              Effect.succeed({
+                status: "created" as const,
+                url: "https://github.com/t3tools/t3code/pull/99",
+                number: 99,
+                baseBranch: "main",
+                headBranch: "tools",
+                title: input.title,
+              }),
+          },
+        });
+
+        // repository without number is rejected clearly rather than silently ignored.
+        const repoOnly = yield* harness
+          .call("pull_request_read", { repository: "t3tools/t3code" })
+          .pipe(Effect.flip);
+        expect(repoOnly._tag).toBe("PullRequestForgeError");
+        expect(repoOnly.message).toContain("repository");
+        expect(repoOnly.message).toContain("number");
+
+        // Underlying auth cause detail is surfaced rather than hidden.
+        const authError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(authError._tag).toBe("PullRequestForgeError");
+        expect(authError.message).toContain("gh auth login");
+
+        // pull_request_create accepts omitted body (defaults to empty string).
+        const created = yield* harness.call("pull_request_create", { title: "Quick fix" });
+        expect(created).toMatchObject({ number: 99, created: true });
+
+        // pull_request_update reports already-applied fields when a later mutation fails.
+        const partial = yield* harness
+          .call("pull_request_update", { title: "Updated", addLabels: ["bug"] })
+          .pipe(Effect.flip);
+        expect(partial._tag).toBe("PullRequestForgeError");
+        expect(partial.message).toContain("Updated title");
+        expect(partial.message).toContain("addLabels");
+        expect(partial.message).toContain("403 Resource not accessible by integration");
+
+        // Missing project remote does not tell ThreadPullRequestInput callers to pass url/host.
+        const noRemote = yield* makeHarness({
+          project: { ...makeProject(), repositoryIdentity: null },
+        });
+        const missingRepo = yield* noRemote
+          .call("pull_request_read", { number: 42 })
+          .pipe(Effect.flip);
+        expect(missingRepo._tag).toBe("PullRequestForgeError");
+        expect(missingRepo.message).toContain("repository");
+        expect(missingRepo.message).not.toContain("url");
+      }),
+  );
+
+  it("documents the reviews section in pull_request_read schema", () => {
+    const schema = Tool.getJsonSchema(PullRequestsToolkit.tools.pull_request_read) as {
+      readonly description?: string;
+      readonly properties: Readonly<Record<string, { readonly description?: string }>>;
+    };
+    expect(schema.properties["include"]?.description).toContain("reviews");
+    expect(schema.properties["repository"]?.description).toContain("number");
+  });
 });

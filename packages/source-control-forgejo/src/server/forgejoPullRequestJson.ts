@@ -101,6 +101,7 @@ export const ForgejoReview = Schema.Struct({
   state: Schema.String,
   dismissed: Schema.optional(Schema.Boolean),
   submitted_at: Schema.String,
+  commit_id: Schema.optional(Schema.NullOr(Schema.String)),
   html_url: Schema.optional(Schema.String),
   comments_count: Schema.Int,
 });
@@ -191,6 +192,7 @@ export function forgejoComment(comment: typeof ForgejoComment.Type): PullRequest
 }
 
 export function forgejoReview(review: typeof ForgejoReview.Type): PullRequestComment {
+  const commitId = review.commit_id?.trim() || null;
   return {
     id: `review:${review.id}`,
     kind: "review",
@@ -207,6 +209,7 @@ export function forgejoReview(review: typeof ForgejoReview.Type): PullRequestCom
           : review.state === "COMMENT"
             ? "COMMENTED"
             : review.state,
+    ...(commitId === null ? {} : { commitId }),
   };
 }
 

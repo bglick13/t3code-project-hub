@@ -512,6 +512,7 @@ describe("pull request detail decoding", () => {
                   lastEditedAt: null,
                   url: "https://github.com/r",
                   isMinimized: false,
+                  commit: null,
                   author: null,
                   submittedAt: null,
                   ...review,
@@ -859,6 +860,35 @@ describe("pull request detail decoding", () => {
       expect(detail.comments.map((comment) => comment.id)).toContain("r6");
     },
   );
+
+  it("preserves review commitId when present and omits it when null", () => {
+    const detail = expectSuccess(
+      activity({
+        reviews: [
+          {
+            id: "r-with-commit",
+            body: "Found an issue",
+            state: "COMMENTED",
+            submittedAt: "2026-07-07T00:00:00Z",
+            commit: { oid: "deadbeef1234" },
+          },
+          {
+            id: "r-no-commit",
+            body: "No commit attached",
+            state: "COMMENTED",
+            submittedAt: "2026-07-08T00:00:00Z",
+            commit: null,
+          },
+        ],
+      }),
+    );
+
+    expect(detail.comments).toMatchObject([
+      { id: "r-with-commit", kind: "review", commitId: "deadbeef1234" },
+      { id: "r-no-commit", kind: "review" },
+    ]);
+    expect(detail.comments[1]).not.toHaveProperty("commitId");
+  });
 });
 
 describe("review thread decoding", () => {

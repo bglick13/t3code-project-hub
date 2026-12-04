@@ -196,11 +196,16 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
   description:
-    "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
+    "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `query`: 2–200 chars. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    ...OrchestrationSearchThreadsInput.fields,
-    projectId: Schema.optional(ProjectId),
+    query: Schema.String.annotate({ description: "2–200 chars." }).pipe(
+      Schema.decodeTo(OrchestrationSearchThreadsInput.fields.query),
+    ),
+    limit: Schema.optional(clampedPositiveInt(50)).annotate({ description: "Max 50." }),
+    projectId: Schema.optional(ProjectId).annotate({
+      description: "One project, else yours, else all outside a thread.",
+    }),
   }),
   success: Schema.Struct({
     currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),

@@ -28,6 +28,7 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -53,16 +54,47 @@ import { newCommandId, readCaller, resolveProjectId, unavailable } from "../../t
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isWorkspaceRootNotExists = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
+const isWorkspaceRootNotDirectory = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
+const isWorkspaceRootCreateFailed = Schema.is(WorkspacePaths.WorkspaceRootCreateFailedError);
+const isWorkspaceRootStatFailed = Schema.is(WorkspacePaths.WorkspaceRootStatFailedError);
 
-function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") return unavailable();
+function projectFailure(
+  error: Project.ProjectServiceError,
+  options?: { readonly allowCreateIfMissing?: boolean },
+) {
+  if (error._tag === "ProjectOperationError") {
+    if (error.operation === "normalize-workspace") {
+      if (isWorkspaceRootNotExists(error.cause)) {
+        return new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `${error.cause.message}. Pass an existing directory${
+            options?.allowCreateIfMissing ? " or set `createWorkspaceRootIfMissing: true`" : ""
+          }.`,
+        });
+      }
+      if (isWorkspaceRootNotDirectory(error.cause)) {
+        return new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `${error.cause.message}. Pass a directory path.`,
+        });
+      }
+      if (isWorkspaceRootCreateFailed(error.cause) || isWorkspaceRootStatFailed(error.cause)) {
+        return new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: error.cause.message,
+        });
+      }
+    }
+    return unavailable();
+  }
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
       : error._tag === "ProjectNotFoundError"
         ? "The project was not found."
         : error._tag === "ProjectConflictError"
-          ? "The workspace is already registered to a project."
+          ? `The workspace "${error.workspaceRoot}" is already registered to project ${error.conflictingProjectId}.`
           : "The project is not empty; force=true is required to delete it.";
   return new OrchestratorMcpFailure({ code: "invalid_request", message });
 }
@@ -668,16 +700,20 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const projects = yield* Project.ProjectService;
         if (workspaceRoot === undefined) {
           // Only updates record model defaults; reject defaults that creation would silently drop.
-          if (
-            (input.scripts?.length ?? 0) > 0 ||
-            (input.trackedFolders?.length ?? 0) > 0 ||
-            input.createWorkspaceRootIfMissing !== undefined ||
-            (input.defaultModelSelection !== undefined && input.defaultModelSelection !== null)
-          )
+          const disallowed = [
+            ...((input.scripts?.length ?? 0) > 0 ? ["scripts"] : []),
+            ...((input.trackedFolders?.length ?? 0) > 0 ? ["trackedFolders"] : []),
+            ...(input.createWorkspaceRootIfMissing !== undefined
+              ? ["createWorkspaceRootIfMissing"]
+              : []),
+            ...(input.defaultModelSelection !== undefined && input.defaultModelSelection !== null
+              ? ["defaultModelSelection"]
+              : []),
+          ];
+          if (disallowed.length > 0)
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
-              message:
-                "A project started from its title takes only a title; set scripts or defaultModelSelection afterwards with t3_project_update.",
+              message: `Creating a managed project without \`workspaceRoot\` accepts only \`title\` (cannot set ${disallowed.map((field) => `\`${field}\``).join(", ")}). Pass \`workspaceRoot\` or set scripts, trackedFolders, and defaultModelSelection afterwards with t3_project_update.`,
             });
           const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
           const created = yield* folders
@@ -716,7 +752,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const commandId = yield* newCommandId();
         const created = yield* projects
           .create({ ...input, workspaceRoot, commandId, projectId: ProjectId.make(commandId) })
-          .pipe(Effect.mapError(projectFailure));
+          .pipe(Effect.mapError((error) => projectFailure(error, { allowCreateIfMissing: true })));
         return (yield* withSavedProjectSettingsAfterCreate)(created);
       }),
     // Linked work may bring the repository it works in.

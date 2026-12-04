@@ -41,6 +41,8 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
+import { Tool } from "effect/ai";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SourceControlProviderRegistry from "../../../sourceControl/SourceControlProviderRegistry.ts";
@@ -1670,6 +1672,97 @@ it.effect("a project update or create that is refused tells the agent why", () =
         trackedFolders: [{ path: "/repos/api", name: "api" }],
       })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
-    expect(dropped.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+    expect(dropped.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("`trackedFolders`"),
+    });
+
+    const missingRootFlag = yield* toolkit
+      .handle("t3_project_create", {
+        title: "Wrapper",
+        createWorkspaceRootIfMissing: true,
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(missingRootFlag.at(-1)?.result).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("`createWorkspaceRootIfMissing`"),
+    });
   }),
 );
+
+it.effect(
+  "surfaces clear invalid_request errors for missing, file, and conflicting workspaceRoot on t3_project_create",
+  () =>
+    Effect.gen(function* () {
+      const harness = clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+      let nextError: Project.ProjectServiceError = new Project.ProjectOperationError({
+        operation: "normalize-workspace",
+        workspaceRoot: "/missing/folder",
+        cause: new WorkspacePaths.WorkspaceRootNotExistsError({
+          workspaceRoot: "/missing/folder",
+          normalizedWorkspaceRoot: "/missing/folder",
+        }),
+      });
+      const dependencies = Layer.mergeAll(
+        harness.dependencies,
+        Layer.mock(Project.ProjectService)({
+          create: () => Effect.fail(nextError),
+        }),
+      );
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+
+      const missing = yield* toolkit
+        .handle("t3_project_create", { title: "Missing", workspaceRoot: "/missing/folder" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(missing.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("createWorkspaceRootIfMissing: true"),
+      });
+
+      nextError = new Project.ProjectOperationError({
+        operation: "normalize-workspace",
+        workspaceRoot: "/tmp/file.txt",
+        cause: new WorkspacePaths.WorkspaceRootNotDirectoryError({
+          workspaceRoot: "/tmp/file.txt",
+          normalizedWorkspaceRoot: "/tmp/file.txt",
+        }),
+      });
+      const notDir = yield* toolkit
+        .handle("t3_project_create", { title: "File", workspaceRoot: "/tmp/file.txt" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(notDir.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("not a directory"),
+      });
+
+      nextError = new Project.ProjectConflictError({
+        projectId: ProjectId.make("project-new"),
+        workspaceRoot: "/repos/acme",
+        conflictingProjectId: ProjectId.make("project-existing"),
+      });
+      const conflict = yield* toolkit
+        .handle("t3_project_create", { title: "Acme", workspaceRoot: "/repos/acme" })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(conflict.at(-1)?.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("project-existing"),
+      });
+    }),
+);
+
+it("documents t3_project_create workspaceRoot and update-only parameter rules", () => {
+  const schema = Tool.getJsonSchema(ProjectToolkit.tools.t3_project_create) as {
+    readonly properties: Readonly<Record<string, { readonly description?: string }>>;
+  };
+  expect(schema.properties["workspaceRoot"]?.description).toContain("createWorkspaceRootIfMissing");
+  expect(schema.properties["createWorkspaceRootIfMissing"]?.description).toContain("workspaceRoot");
+  expect(schema.properties["defaultModelSelection"]?.description).toContain("t3_project_update");
+  expect(schema.properties["scripts"]?.description).toContain("workspaceRoot");
+  expect(schema.properties["trackedFolders"]?.description).toContain("workspaceRoot");
+});

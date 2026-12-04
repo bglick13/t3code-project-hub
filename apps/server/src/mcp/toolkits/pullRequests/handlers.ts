@@ -79,6 +79,7 @@ const ReadCursor = Schema.Union([
   // Null marks a list the read did not ask for.
   Schema.Struct({
     threads: Schema.NullOr(NonNegativeInt),
+    reviews: Schema.optional(Schema.NullOr(NonNegativeInt)),
     comments: Schema.NullOr(NonNegativeInt),
     includeResolved: Schema.Boolean,
   }),
@@ -121,27 +122,42 @@ const THREAD_COMMENT_PAGES = 4;
 /** Diff pages searched for review comment lines; a PR past this is too big to review by line. */
 const REVIEW_DIFF_PAGES = 10;
 
+const topLevelReviews = (activity: PullRequestActivity) =>
+  activity.comments.filter(
+    (comment) => comment.kind === "review" && comment.body.trim().length > 0,
+  );
+
 function conversationPage(
   activity: PullRequestActivity,
-  start: { readonly threads: number | null; readonly comments: number | null },
+  start: {
+    readonly threads: number | null;
+    readonly reviews: number | null;
+    readonly comments: number | null;
+  },
   includeResolved: boolean,
 ) {
   // Offsets index the unfiltered lists, whose order resolving a thread does not change.
   const { reviewThreads, comments } = activity;
+  const reviews = start.reviews === null ? [] : topLevelReviews(activity);
   const pageThreads: Array<PullRequestReviewThread> = [];
+  const pageReviews: Array<PullRequestActivity["comments"][number]> = [];
   const pageComments: Array<PullRequestActivity["comments"][number]> = [];
   let size = 0;
   let thread = start.threads === null ? null : Math.min(start.threads, reviewThreads.length);
+  let review = start.reviews === null ? null : Math.min(start.reviews, reviews.length);
   let comment = start.comments === null ? null : Math.min(start.comments, comments.length);
   const fits = (item: unknown) => {
     const next = size + JSON.stringify(item).length;
-    if (next > CONVERSATION_PAGE_CHARS && pageThreads.length + pageComments.length > 0) {
+    if (
+      next > CONVERSATION_PAGE_CHARS &&
+      pageThreads.length + pageReviews.length + pageComments.length > 0
+    ) {
       return false;
     }
     size = next;
     return true;
   };
-  // Review threads come first: they hold the feedback an agent acts on.
+  // Review threads and top-level review bodies come first: they hold the feedback an agent acts on.
   while (thread !== null && thread < reviewThreads.length) {
     const next = reviewThreads[thread]!;
     if (includeResolved || !next.isResolved) {
@@ -152,15 +168,22 @@ function conversationPage(
   }
   const threadsDone = thread === null || thread === reviewThreads.length;
   if (threadsDone) {
+    while (review !== null && review < reviews.length && fits(reviews[review])) {
+      pageReviews.push(reviews[review++]!);
+    }
+  }
+  const reviewsDone = threadsDone && (review === null || review === reviews.length);
+  if (reviewsDone) {
     while (comment !== null && comment < comments.length && fits(comments[comment])) {
       pageComments.push(comments[comment++]!);
     }
   }
-  const done = threadsDone && (comment === null || comment === comments.length);
+  const done = reviewsDone && (comment === null || comment === comments.length);
   return {
     threads: pageThreads,
+    reviews: pageReviews,
     comments: pageComments,
-    next: done ? null : { threads: thread, comments: comment, includeResolved },
+    next: done ? null : { threads: thread, reviews: review, comments: comment, includeResolved },
   };
 }
 
@@ -502,8 +525,43 @@ const make = Effect.gen(function* () {
     handle: (params: P) => Effect.Effect<A, E, R>,
   ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
+  const actionableErrorDetail = (error: unknown): string | undefined => {
+    if (typeof error !== "object" || error === null) return undefined;
+    const message =
+      "message" in error && typeof error.message === "string" && error.message.trim().length > 0
+        ? error.message.trim()
+        : undefined;
+    if (
+      "_tag" in error &&
+      error._tag === "PullRequestUnavailableError" &&
+      (!("requirement" in error) || error.requirement === undefined) &&
+      "cause" in error &&
+      typeof error.cause === "object" &&
+      error.cause !== null
+    ) {
+      const causeDetail =
+        "detail" in error.cause &&
+        typeof error.cause.detail === "string" &&
+        error.cause.detail.trim().length > 0
+          ? error.cause.detail.trim()
+          : "message" in error.cause &&
+              typeof error.cause.message === "string" &&
+              error.cause.message.trim().length > 0
+            ? error.cause.message.trim()
+            : undefined;
+      if (causeDetail !== undefined && message !== undefined && !message.includes(causeDetail)) {
+        return `${message} ${causeDetail}`;
+      }
+      return causeDetail ?? message;
+    }
+    return message;
+  };
+
   const forgeFailure = (error: { readonly message: string }) =>
-    new PullRequestForgeError({ detail: error.message, cause: error });
+    new PullRequestForgeError({
+      detail: actionableErrorDetail(error) ?? error.message,
+      cause: error,
+    });
 
   // Layers below the target are pinned to the heads read here; the host refuses if any moved.
   const stackMergeScope = Effect.fnUntraced(function* (
@@ -605,6 +663,12 @@ const make = Effect.gen(function* () {
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
+    if (input.repository !== undefined && input.number === undefined) {
+      return yield* new PullRequestForgeError({
+        detail:
+          "Passing `repository` requires `number` (positive PR number). Omit both to target this thread's branch PR.",
+      });
+    }
     const thread = yield* requireThread(PullRequestForgeError, undefined);
     const project = yield* projectOf(thread, PullRequestForgeError);
     if (project === undefined) {
@@ -632,7 +696,31 @@ const make = Effect.gen(function* () {
           ? null
           : { number: branchPullRequest.number, repository: branchPullRequest.repository };
     if (named === null) return yield* new PullRequestBranchHasNoneError();
-    const target = yield* resolveTarget(named, project);
+    const target = yield* resolveTarget(named, project).pipe(
+      Effect.catchTags({
+        PullRequestTargetIncompleteError: () =>
+          Effect.fail(
+            new PullRequestForgeError({
+              detail:
+                "This thread's project has no recognised repository remote. Pass `repository` (as `owner/repo`) along with `number`.",
+            }),
+          ),
+        PullRequestHostRequiredError: () =>
+          Effect.fail(
+            new PullRequestForgeError({
+              detail:
+                "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the project.",
+            }),
+          ),
+        PullRequestUrlUnavailableError: () =>
+          Effect.fail(
+            new PullRequestForgeError({
+              detail:
+                "This thread's project is on a host without a supported pull request provider.",
+            }),
+          ),
+      }),
+    );
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
@@ -698,15 +786,24 @@ const make = Effect.gen(function* () {
       { concurrency: "unbounded" },
     ).pipe(Effect.mapError(forgeFailure));
     const wantsThreads = wants("threads");
+    const wantsReviews = wants("reviews");
     const wantsComments = wants("comments");
     const page =
-      wantsThreads || wantsComments
+      wantsThreads || wantsReviews || wantsComments
         ? Option.some(
             conversationPage(
               activity,
               cursor !== undefined && "threads" in cursor
-                ? cursor
-                : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
+                ? {
+                    threads: cursor.threads,
+                    reviews: cursor.reviews ?? null,
+                    comments: cursor.comments,
+                  }
+                : {
+                    threads: wantsThreads ? 0 : null,
+                    reviews: wantsReviews ? 0 : null,
+                    comments: wantsComments ? 0 : null,
+                  },
               includeResolved,
             ),
           )
@@ -755,6 +852,19 @@ const make = Effect.gen(function* () {
                     })),
                   }
                 : {}),
+              ...(wantsReviews
+                ? {
+                    reviews: page.value.reviews.map((review) => ({
+                      id: review.id,
+                      author: review.author?.login ?? null,
+                      body: review.body,
+                      state: review.reviewState,
+                      submittedAt: review.createdAt,
+                      commitId: review.commitId ?? null,
+                      url: review.url,
+                    })),
+                  }
+                : {}),
               ...(wantsComments
                 ? {
                     comments: page.value.comments.map((comment) => ({
@@ -769,7 +879,7 @@ const make = Effect.gen(function* () {
                   }
                 : {}),
               truncated:
-                (wantsComments && activity.commentsTruncated) ||
+                ((wantsComments || wantsReviews) && activity.commentsTruncated) ||
                 (wantsThreads && activity.reviewThreadsTruncated === true),
               nextCursor: page.value.next === null ? null : readCursors.encode(page.value.next),
             },
@@ -1088,6 +1198,7 @@ const make = Effect.gen(function* () {
               ? ["diff"]
               : [
                   ...(cursor.threads === null ? [] : (["threads"] as const)),
+                  ...(cursor.reviews == null ? [] : (["reviews"] as const)),
                   ...(cursor.comments === null ? [] : (["comments"] as const)),
                 ];
         const includeResolved =
@@ -1166,7 +1277,7 @@ const make = Effect.gen(function* () {
               headBranch: input.head,
               projectId: project.id,
               title: input.title,
-              body: input.body,
+              body: input.body ?? "",
               baseBranch: input.base,
               draft: input.draft,
               private: input.private,
@@ -1179,7 +1290,7 @@ const make = Effect.gen(function* () {
                   ? error
                   : isPullRequestNotOpened(error)
                     ? new PullRequestForgeError({
-                        detail: `${error.message} ${error.cause.message}`,
+                        detail: `${error.message} ${actionableErrorDetail(error.cause) ?? error.cause.message}`,
                         cause: error,
                       })
                     : forgeFailure(error),
@@ -1290,6 +1401,17 @@ const make = Effect.gen(function* () {
           });
         }
         const { target, ref } = yield* locate(input);
+        const completed: Array<string> = [];
+        const updateFailure = (step: string) => (error: { readonly message: string }) => {
+          const detail = actionableErrorDetail(error) ?? error.message;
+          return new PullRequestForgeError({
+            detail:
+              completed.length === 0
+                ? detail
+                : `Updated ${completed.join(", ")}, but updating ${step} failed: ${detail}`,
+            cause: error,
+          });
+        };
         if (input.title !== undefined || input.body !== undefined) {
           yield* pullRequests
             .update({
@@ -1297,35 +1419,46 @@ const make = Effect.gen(function* () {
               ...(input.title === undefined ? {} : { title: input.title }),
               ...(input.body === undefined ? {} : { body: input.body }),
             })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(updateFailure("title/body")));
+          completed.push(
+            input.title !== undefined && input.body !== undefined
+              ? "title and body"
+              : input.title !== undefined
+                ? "title"
+                : "body",
+          );
         }
-        for (const [labels, applied] of [
-          [input.addLabels, true],
-          [input.removeLabels, false],
+        for (const [labels, applied, step] of [
+          [input.addLabels, true, "addLabels"],
+          [input.removeLabels, false, "removeLabels"],
         ] as const) {
           if (labels !== undefined) {
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
-              .pipe(Effect.mapError(forgeFailure));
+              .pipe(Effect.mapError(updateFailure(step)));
+            completed.push(step);
           }
         }
         if (input.requestReviewers !== undefined) {
           const reviewers = yield* Effect.forEach(input.requestReviewers, (name) =>
             reviewerNamed(ref, name),
-          );
+          ).pipe(Effect.mapError(updateFailure("requestReviewers")));
           yield* pullRequests
             .requestReviewers({ ...ref, reviewers, requested: true })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(updateFailure("requestReviewers")));
+          completed.push("requestReviewers");
         }
         if (input.ready !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(updateFailure("ready")));
+          completed.push("ready");
         }
         if (input.state !== undefined) {
           yield* pullRequests
             .runAction({ ...ref, action: input.state === "closed" ? "close" : "reopen" })
-            .pipe(Effect.mapError(forgeFailure));
+            .pipe(Effect.mapError(updateFailure("state")));
+          completed.push("state");
         }
         return identityOf(target);
       }),

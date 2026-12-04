@@ -144,7 +144,17 @@ export class PullRequestForgeError extends Schema.TaggedError<PullRequestForgeEr
   { detail: Schema.optional(Schema.String), cause: Schema.optional(Schema.Defect()) },
 ) {
   override get message(): string {
-    return this.detail ?? "Could not read this thread's project.";
+    if (this.detail !== undefined && this.detail.trim().length > 0) return this.detail;
+    if (
+      typeof this.cause === "object" &&
+      this.cause !== null &&
+      "message" in this.cause &&
+      typeof this.cause.message === "string" &&
+      this.cause.message.trim().length > 0
+    ) {
+      return this.cause.message;
+    }
+    return "Could not read this thread's project.";
   }
 }
 
@@ -499,8 +509,12 @@ const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
 
 export const ThreadPullRequestInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
-  number: Schema.optional(PositiveInt.annotate({ description: "Default: the branch's PR." })),
-  repository: Schema.optional(TrimmedNonEmptyString),
+  number: Schema.optional(PositiveInt).annotate({
+    description: "PR number. Default: branch's PR.",
+  }),
+  repository: Schema.optional(TrimmedNonEmptyString).annotate({
+    description: "`owner/repo` without host. Requires `number`.",
+  }),
 });
 export type ThreadPullRequestInput = typeof ThreadPullRequestInput.Type;
 
@@ -508,6 +522,7 @@ export const PullRequestReadSection = Schema.Literals([
   "body",
   "checks",
   "threads",
+  "reviews",
   "comments",
   "diff",
 ]);
@@ -560,6 +575,19 @@ export const ReadPullRequestResult = Schema.Struct({
             isOutdated: Schema.Boolean,
             comments: Schema.Array(ReadComment),
             moreComments: Schema.Boolean,
+          }),
+        ),
+      ),
+      reviews: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            author: Schema.NullOr(Schema.String),
+            body: Schema.String,
+            state: Schema.NullOr(Schema.String),
+            submittedAt: Schema.String,
+            commitId: Schema.NullOr(Schema.String),
+            url: Schema.NullOr(Schema.String),
           }),
         ),
       ),
@@ -639,13 +667,16 @@ const ReadPullRequestTool = Tool.make("pull_request_read", {
   description: "Read a PR's state and check counts. `include` adds detail.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
-    include: Schema.optional(
-      Schema.Array(PullRequestReadSection).annotate({
-        description: "threads: unresolved review threads.",
-      }),
-    ),
-    includeResolved: Schema.optional(Schema.Boolean),
-    cursor: Schema.optional(TrimmedNonEmptyString),
+    include: Schema.optional(Schema.Array(PullRequestReadSection)).annotate({
+      description:
+        "threads: unresolved inline threads; reviews: non-empty top-level PR review bodies (bot/reviewer summaries); comments: conversation timeline; body; checks; diff.",
+    }),
+    includeResolved: Schema.optional(Schema.Boolean).annotate({
+      description: "With `threads`: include resolved ones.",
+    }),
+    cursor: Schema.optional(TrimmedNonEmptyString).annotate({
+      description: "nextCursor from the last page.",
+    }),
   }),
   success: ReadPullRequestResult,
   failure: PullRequestToolError,
@@ -691,14 +722,14 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     head: Schema.optional(TrimmedNonEmptyString),
     title: TrimmedNonEmptyString,
-    body: Schema.String,
+    body: Schema.optional(Schema.String).annotate({ description: "Default: empty." }),
     base: Schema.optional(TrimmedNonEmptyString),
     draft: Schema.optional(Schema.Boolean),
     private: Schema.optional(Schema.Boolean).annotate({
       description:
         "Visible to writers only; the branch never reaches origin. Fails on a host without private PRs.",
     }),
-    labels: Schema.optional(UpdateNames),
+    labels: Schema.optional(UpdateNames).annotate({ description: "1–25 label names." }),
   }),
   success: CreatePullRequestResult,
   failure: PullRequestToolError,
@@ -713,18 +744,18 @@ const CreatePullRequestTool = Tool.make("pull_request_create", {
 
 const UpdatePullRequestTool = Tool.make("pull_request_update", {
   description:
-    "Edit a PR's title, body, labels, or reviewers, close or reopen it, or set ready (false: back to draft).",
+    "Edit a PR's title, body, labels, or reviewers, close/reopen, or set `ready` (false: draft). Pass at least one field; base branch cannot change here.",
   parameters: Schema.Struct({
     ...ThreadPullRequestInput.fields,
     title: Schema.optional(TrimmedNonEmptyString),
     body: Schema.optional(Schema.String),
-    ready: Schema.optional(Schema.Boolean),
+    ready: Schema.optional(Schema.Boolean).annotate({ description: "true: ready; false: draft." }),
     state: Schema.optional(Schema.Literals(["open", "closed"])),
     addLabels: Schema.optional(UpdateNames),
     removeLabels: Schema.optional(UpdateNames),
-    requestReviewers: Schema.optional(
-      UpdateNames.annotate({ description: "Logins, or org/team for a team." }),
-    ),
+    requestReviewers: Schema.optional(UpdateNames).annotate({
+      description: "Logins, or org/team for a team.",
+    }),
   }),
   success: Schema.Struct(PullRequestIdentity),
   failure: PullRequestToolError,
