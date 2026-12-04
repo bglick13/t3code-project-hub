@@ -1742,10 +1742,18 @@ const makeHandlers = (
             };
           }
           if (isDreamThread && dreamRunId === null) {
+            const partialDreamId =
+              threadId !== null
+                ? yield* hub.dreams
+                    .runningDreamForThread(projectId, threadId, { allowPartial: true })
+                    .pipe(Effect.mapError(mapDomainError))
+                : null;
             return yield* new OrchestratorMcpFailure({
               code: "capability_denied",
               message:
-                "This dream run is no longer active; memory writes from this dream worker are closed.",
+                partialDreamId !== null
+                  ? "This dream run is settled as partial; ordinary memory writes from this dream worker are closed. Call `project_memory dream_finish` to finalize it (read-only Hub actions remain available)."
+                  : "This dream run is no longer active; memory writes from this dream worker are closed (read-only Hub actions remain available).",
             });
           }
           const isDreamCaller = isDreamThread || dreamRunId !== null;
@@ -3421,6 +3429,28 @@ const makeHandlers = (
               };
             }
             if (input.action === "update_config") {
+              const unsupportedFields: Array<string> = [];
+              const hints: Array<string> = [];
+              if (input.goal !== undefined) unsupportedFields.push("goal");
+              if (input.allowCrossProjectMessages !== undefined) {
+                unsupportedFields.push("allowCrossProjectMessages");
+              }
+              if (input.goal !== undefined || input.allowCrossProjectMessages !== undefined) {
+                hints.push(
+                  "change `goal` or `allowCrossProjectMessages` on an existing Hub in Project Hub Overview settings in the UI",
+                );
+              }
+              if (input.instructions !== undefined) unsupportedFields.push("instructions");
+              if (input.memory !== undefined) unsupportedFields.push("memory");
+              if (input.instructions !== undefined || input.memory !== undefined) {
+                hints.push("edit memory/instruction files via `project_memory`");
+              }
+              if (unsupportedFields.length > 0) {
+                const fieldList = unsupportedFields.map((field) => `\`${field}\``).join(", ");
+                return yield* invalid(
+                  `\`project_hub update_config\` does not support ${fieldList} (${hints.join("; ")}). Supported fields: \`coordinatorModelSelection\`, \`workerModelPreferences\`, \`dreamConfig\`, \`nightlyDreamTime\` (HH:MM), \`attentionPolicy\`.`,
+                );
+              }
               const patch = {
                 ...(input.coordinatorModelSelection === undefined
                   ? {}
@@ -3437,18 +3467,8 @@ const makeHandlers = (
                   : { attentionPolicy: input.attentionPolicy }),
               };
               if (Object.keys(patch).length === 0) {
-                const hints: Array<string> = [];
-                if (input.goal !== undefined || input.allowCrossProjectMessages !== undefined) {
-                  hints.push(
-                    "change `goal` or `allowCrossProjectMessages` on an existing Hub in Project Hub Overview settings in the UI",
-                  );
-                }
-                if (input.instructions !== undefined || input.memory !== undefined) {
-                  hints.push("edit memory/instruction files via `project_memory`");
-                }
-                const extraHint = hints.length > 0 ? ` (${hints.join("; ")}.)` : "";
                 return yield* invalid(
-                  `\`project_hub update_config\` needs at least one of \`coordinatorModelSelection\`, \`workerModelPreferences\`, \`dreamConfig\`, \`nightlyDreamTime\` (HH:MM), or \`attentionPolicy\`.${extraHint}`,
+                  "`project_hub update_config` needs at least one of `coordinatorModelSelection`, `workerModelPreferences`, `dreamConfig`, `nightlyDreamTime` (HH:MM), or `attentionPolicy`.",
                 );
               }
               return {

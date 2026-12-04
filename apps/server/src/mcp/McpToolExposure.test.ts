@@ -166,27 +166,44 @@ it.effect(
           "task issue linear delegate thread",
           { mode },
         );
-        expect(incidentResults[0]?.name).toBe("project_board");
+        const incidentBoard = incidentResults.find((tool) => tool.name === "project_board");
+        expect(incidentBoard).toBeDefined();
         if (mode === "deferred-proxy") {
-          expect(incidentResults[0]?.inputSchema).toBeDefined();
+          expect(incidentBoard?.inputSchema).toBeDefined();
           expect(
             Buffer.byteLength(JSON.stringify({ tools: incidentResults }), "utf8"),
           ).toBeLessThanOrEqual(8_000);
         }
 
         const taskResults = yield* exposure.search(`session-${mode}`, "task", { mode });
-        expect(taskResults[0]?.name).toBe("project_board");
+        const taskBoard = taskResults.find((tool) => tool.name === "project_board");
+        expect(taskBoard).toBeDefined();
         if (mode === "deferred-proxy") {
-          expect(taskResults[0]?.inputSchema).toBeDefined();
           expect(
             Buffer.byteLength(JSON.stringify({ tools: taskResults }), "utf8"),
           ).toBeLessThanOrEqual(8_000);
         }
 
-        const tasksResults = yield* exposure.search(`session-${mode}`, "tasks", { mode });
-        expect(tasksResults[0]?.name).toBe("project_board");
+        const scheduledTaskResults = yield* exposure.search(`session-${mode}`, "scheduled task", {
+          mode,
+        });
+        expect(scheduledTaskResults[0]?.name).not.toBe("project_board");
+        const scheduleTask = scheduledTaskResults.find((tool) => tool.name === "schedule_task");
+        expect(scheduleTask).toBeDefined();
         if (mode === "deferred-proxy") {
-          expect(tasksResults[0]?.inputSchema).toBeDefined();
+          expect(scheduleTask?.inputSchema).toBeDefined();
+        }
+
+        const linearIssueResults = yield* exposure.search(`session-${mode}`, "linear issue", {
+          mode,
+        });
+        expect(linearIssueResults[0]?.name).not.toBe("project_board");
+
+        const tasksResults = yield* exposure.search(`session-${mode}`, "tasks", { mode });
+        const tasksBoard = tasksResults.find((tool) => tool.name === "project_board");
+        expect(tasksBoard).toBeDefined();
+        if (mode === "deferred-proxy") {
+          expect(tasksBoard?.inputSchema).toBeDefined();
         }
 
         const boardResults = yield* exposure.search(`session-${mode}`, "board", { mode });

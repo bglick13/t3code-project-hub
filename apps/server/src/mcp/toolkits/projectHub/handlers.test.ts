@@ -5922,6 +5922,17 @@ it.effect(
           expect(failureOf(memoryOnUpdateConfig).message).toContain("project_memory");
           expect(failureOf(memoryOnUpdateConfig).message).not.toContain("bootstrap_project");
 
+          const mixedUpdateConfig = yield* run("project_hub", {
+            action: "update_config",
+            nightlyDreamTime: "04:00",
+            goal: "Should fail closed instead of silently discarding",
+            allowCrossProjectMessages: true,
+          });
+          expect(failureOf(mixedUpdateConfig).code).toBe("invalid_request");
+          expect(failureOf(mixedUpdateConfig).message).toContain("goal");
+          expect(failureOf(mixedUpdateConfig).message).toContain("allowCrossProjectMessages");
+          expect(failureOf(mixedUpdateConfig).message).toContain("Project Hub Overview");
+
           const missingMsgTarget = yield* run("project_hub", {
             action: "message_project",
             body: "Hello",

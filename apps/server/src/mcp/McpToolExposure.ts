@@ -98,8 +98,8 @@ const score = (
   let total = 0;
   for (const term of terms) {
     if (term === name) total += 100;
-    else if (keywords?.includes(term)) total += name.includes(term) ? 6 : 5;
     else if (name.includes(term)) total += 3;
+    else if (keywords?.includes(term)) total += 2;
     else if (description.includes(term)) total += 1;
   }
   return total;
