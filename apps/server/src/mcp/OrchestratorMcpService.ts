@@ -24,7 +24,6 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpDelegateTaskResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
-  type OrchestratorMcpPreferenceOverride,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
   type OrchestratorMcpDeleteScheduledTaskResult,
@@ -600,6 +599,12 @@ function mergeTargetOptions(
   return [...base.filter((selection) => !overrideIds.has(selection.id)), ...override];
 }
 
+function canonicalProviderModelSlug(provider: ServerProvider, model: string): string {
+  const suffixed = antigravitySuffixedModel(provider, model);
+  const effectiveModel = suffixed?.model ?? model;
+  return advertisedModel(provider, effectiveModel)?.slug ?? effectiveModel;
+}
+
 function canonicalModelSlug(
   providers: ReadonlyArray<ServerProvider>,
   cwd: string | undefined,
@@ -608,10 +613,9 @@ function canonicalModelSlug(
   const provider = withWorkspaceModels(providers, cwd).find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
-  if (provider === undefined) return selection.model;
-  const suffixed = antigravitySuffixedModel(provider, selection.model);
-  const effectiveModel = suffixed?.model ?? selection.model;
-  return advertisedModel(provider, effectiveModel)?.slug ?? effectiveModel;
+  return provider === undefined
+    ? selection.model
+    : canonicalProviderModelSlug(provider, selection.model);
 }
 
 function taskStatusForRun(
@@ -1868,6 +1872,8 @@ const make = Effect.gen(function* () {
     readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    /** Set false when an explicit option set (e.g. saved Hub preference) replaces parent options. */
+    readonly inheritParentOptions?: boolean;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
@@ -1980,6 +1986,7 @@ const make = Effect.gen(function* () {
     }
 
     const inheritsOptions =
+      input.inheritParentOptions !== false &&
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
@@ -3060,12 +3067,15 @@ const make = Effect.gen(function* () {
               (favorite) =>
                 favorite.provider === provider.instanceId && favorite.model === model.slug,
             );
-          const isHubPreferred = (model: ServerProviderModel) =>
-            hubWorkerPrefs !== null &&
-            ((hubWorkerPrefs.implementation?.instanceId === provider.instanceId &&
-              hubWorkerPrefs.implementation.model === model.slug) ||
-              (hubWorkerPrefs.review?.instanceId === provider.instanceId &&
-                hubWorkerPrefs.review.model === model.slug));
+          const hubPreferredSlugs = new Set(
+            [hubWorkerPrefs?.implementation, hubWorkerPrefs?.review]
+              .filter(
+                (pref): pref is ModelSelection =>
+                  pref != null && pref.instanceId === provider.instanceId,
+              )
+              .map((pref) => canonicalProviderModelSlug(provider, pref.model)),
+          );
+          const isHubPreferred = (model: ServerProviderModel) => hubPreferredSlugs.has(model.slug);
           const { listed, omitted } = listCapabilityModels({
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
@@ -3196,88 +3206,81 @@ const make = Effect.gen(function* () {
         input.target?.providerInstanceId !== undefined ||
         input.target?.driverKind !== undefined;
 
+      // Check caller mode ceilings before trying implicit Hub preferences so escalations reject immediately.
+      yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+      const interactionMode = yield* resolveInteractionMode(
+        parent.thread.interactionMode,
+        input.interactionMode,
+      );
+
       let target: ResolvedTarget;
+      let runtimeMode: RuntimeMode;
       if (!hasExplicitModelTarget && configuredPreference !== null) {
-        const enabledForProject =
-          isRetryOfAcceptedDelegation ||
-          (yield* threadManagement
-            .isProviderInstanceEnabledForProject({
-              projectId: parent.thread.projectId,
-              instanceId: configuredPreference.instanceId,
-            })
-            .pipe(Effect.orElseSucceed(() => false)));
-        if (!enabledForProject) {
+        const preferredAttempt = yield* Effect.gen(function* () {
+          const enabledForProject =
+            isRetryOfAcceptedDelegation ||
+            (yield* threadManagement
+              .isProviderInstanceEnabledForProject({
+                projectId: parent.thread.projectId,
+                instanceId: configuredPreference.instanceId,
+              })
+              .pipe(Effect.orElseSucceed(() => false)));
+          if (!enabledForProject) {
+            return yield* failure("provider_unavailable", "provider_disabled_for_project");
+          }
+          const mergedOptions = mergeTargetOptions(
+            configuredPreference.options,
+            input.target?.options,
+          );
+          const preferredTarget: OrchestratorMcpTarget = {
+            ...input.target,
+            providerInstanceId: configuredPreference.instanceId,
+            model: configuredPreference.model,
+            ...(mergedOptions === undefined ? {} : { options: mergedOptions }),
+          };
+          const resolvedTarget = yield* resolveTargetRechecking({
+            parent,
+            target: preferredTarget,
+            providers,
+            cwd,
+            inheritParentOptions: configuredPreference.options === undefined,
+            skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+            skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+          });
+          const resolvedRuntimeMode = yield* resolveRuntimeMode(
+            parent.thread.runtimeMode,
+            input.runtimeMode,
+            resolvedTarget,
+          );
+          return { target: resolvedTarget, runtimeMode: resolvedRuntimeMode };
+        }).pipe(Effect.result);
+
+        if (Result.isSuccess(preferredAttempt)) {
+          target = preferredAttempt.success.target;
+          runtimeMode = preferredAttempt.success.runtimeMode;
+        } else {
           yield* Effect.logWarning("orchestrator-mcp.delegate-task.hub-preference-fallback", {
             projectId: parent.thread.projectId,
             role: effectiveRole,
             slot: preferredSlot,
             preferredInstanceId: configuredPreference.instanceId,
             preferredModel: configuredPreference.model,
-            reason: "provider_disabled_for_project",
+            code: preferredAttempt.failure.code,
+            reason: preferredAttempt.failure.message,
           });
           target = yield* resolveTargetRechecking({
             parent,
             target: input.target,
-            providers,
+            providers: yield* loadProviders,
             cwd,
             skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
             skipAgentModeRefusal: isRetryOfAcceptedDelegation,
           });
-        } else {
-          const preferredTarget: OrchestratorMcpTarget = {
-            providerInstanceId: configuredPreference.instanceId,
-            model: configuredPreference.model,
-            ...(configuredPreference.options !== undefined &&
-            configuredPreference.options.length > 0
-              ? { options: configuredPreference.options }
-              : {}),
-          };
-          const preferredResult = yield* resolveTargetRechecking({
-            parent,
-            target: preferredTarget,
-            providers,
-            cwd,
-            skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-            skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-          }).pipe(Effect.result);
-          if (Result.isFailure(preferredResult)) {
-            yield* Effect.logWarning("orchestrator-mcp.delegate-task.hub-preference-fallback", {
-              projectId: parent.thread.projectId,
-              role: effectiveRole,
-              slot: preferredSlot,
-              preferredInstanceId: configuredPreference.instanceId,
-              preferredModel: configuredPreference.model,
-              code: preferredResult.failure.code,
-              reason: preferredResult.failure.message,
-            });
-            target = yield* resolveTargetRechecking({
-              parent,
-              target: input.target,
-              providers,
-              cwd,
-              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-            });
-          } else if (input.target?.options !== undefined) {
-            target = yield* resolveTargetRechecking({
-              parent,
-              target: {
-                ...input.target,
-                providerInstanceId: preferredResult.success.modelSelection.instanceId,
-                model: preferredResult.success.modelSelection.model,
-                options: mergeTargetOptions(
-                  preferredResult.success.modelSelection.options,
-                  input.target.options,
-                ),
-              },
-              providers: yield* loadProviders,
-              cwd,
-              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-            });
-          } else {
-            target = preferredResult.success;
-          }
+          runtimeMode = yield* resolveRuntimeMode(
+            parent.thread.runtimeMode,
+            input.runtimeMode,
+            target,
+          );
         }
       } else {
         target = yield* resolveTargetRechecking({
@@ -3288,32 +3291,12 @@ const make = Effect.gen(function* () {
           skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
           skipAgentModeRefusal: isRetryOfAcceptedDelegation,
         });
+        runtimeMode = yield* resolveRuntimeMode(
+          parent.thread.runtimeMode,
+          input.runtimeMode,
+          target,
+        );
       }
-
-      let preferenceOverride: OrchestratorMcpPreferenceOverride | undefined;
-      if (hasExplicitModelTarget && configuredPreference !== null) {
-        const latestProviders = yield* loadProviders;
-        const differsFromPreference =
-          target.modelSelection.instanceId !== configuredPreference.instanceId ||
-          canonicalModelSlug(latestProviders, cwd, target.modelSelection) !==
-            canonicalModelSlug(latestProviders, cwd, configuredPreference);
-        if (differsFromPreference) {
-          preferenceOverride = {
-            role: effectiveRole,
-            configured: toWorkerModelTarget(configuredPreference),
-            requested: toWorkerModelTarget(target.modelSelection),
-          };
-        }
-      }
-      const runtimeMode = yield* resolveRuntimeMode(
-        parent.thread.runtimeMode,
-        input.runtimeMode,
-        target,
-      );
-      const interactionMode = yield* resolveInteractionMode(
-        parent.thread.interactionMode,
-        input.interactionMode,
-      );
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       if (
         input.isolation === "worktree" &&
@@ -3391,7 +3374,7 @@ const make = Effect.gen(function* () {
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
-      return yield* Effect.uninterruptibleMask((restore) =>
+      const { taskResult, acceptedRole } = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
@@ -3439,13 +3422,13 @@ const make = Effect.gen(function* () {
           }
           const taskId = taskEvent.event.payload.id;
           const childThreadId = taskEvent.event.payload.childThreadId;
+          const acceptedRole = isRetryOfAcceptedDelegation
+            ? (parseTaskPromptRole(taskEvent.event.payload.prompt) ?? "general")
+            : effectiveRole;
           if (childThreadId !== null) {
             const existingRole = yield* turnAnalytics.getDelegateRole(childThreadId);
             if (existingRole === undefined) {
-              const role = isRetryOfAcceptedDelegation
-                ? (parseTaskPromptRole(taskEvent.event.payload.prompt) ?? "general")
-                : (input.role ?? "general");
-              yield* turnAnalytics.recordDelegateRole(childThreadId, role);
+              yield* turnAnalytics.recordDelegateRole(childThreadId, acceptedRole);
             }
           }
           const childRunEvent = result.storedEvents.find(
@@ -3466,11 +3449,38 @@ const make = Effect.gen(function* () {
           const taskResult = yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
-          return preferenceOverride === undefined
-            ? taskResult
-            : { ...taskResult, preferenceOverride };
+          return { taskResult, acceptedRole };
         }),
       );
+      if (hasExplicitModelTarget && taskResult.model !== null) {
+        const acceptedConfiguredPreference =
+          hubWorkerPrefs?.[acceptedRole === "review" ? "review" : "implementation"] ?? null;
+        if (acceptedConfiguredPreference !== null) {
+          const acceptedSelection: ModelSelection = {
+            instanceId: taskResult.providerInstanceId,
+            model: taskResult.model,
+            ...(taskResult.options !== undefined && taskResult.options.length > 0
+              ? { options: taskResult.options }
+              : {}),
+          };
+          const latestProviders = yield* loadProviders;
+          const differsFromPreference =
+            acceptedSelection.instanceId !== acceptedConfiguredPreference.instanceId ||
+            canonicalModelSlug(latestProviders, cwd, acceptedSelection) !==
+              canonicalModelSlug(latestProviders, cwd, acceptedConfiguredPreference);
+          if (differsFromPreference) {
+            return {
+              ...taskResult,
+              preferenceOverride: {
+                role: acceptedRole,
+                configured: toWorkerModelTarget(acceptedConfiguredPreference),
+                requested: toWorkerModelTarget(acceptedSelection),
+              },
+            };
+          }
+        }
+      }
+      return taskResult;
     }),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");

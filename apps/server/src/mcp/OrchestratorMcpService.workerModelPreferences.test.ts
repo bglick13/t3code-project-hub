@@ -14,6 +14,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type ProjectHubConfig,
   type ProjectHubWorkerModelPreferences,
+  type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -212,11 +213,14 @@ interface HarnessOptions {
   readonly omitHubService?: boolean;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly disabledForProject?: ReadonlySet<ProviderInstanceId>;
+  readonly parentSelection?: ModelSelection;
+  readonly parentRuntimeMode?: RuntimeMode;
 }
 
 const makeHarness = (options: HarnessOptions = {}) =>
   Effect.gen(function* () {
     const dispatchedSelections = yield* Ref.make<ReadonlyArray<ModelSelection>>([]);
+    const dispatchedRuntimeModes = yield* Ref.make<ReadonlyArray<RuntimeMode>>([]);
     const remoteCalls = yield* Ref.make<
       ReadonlyArray<
         OrchestratorMcpDelegateTaskInput & {
@@ -228,10 +232,15 @@ const makeHarness = (options: HarnessOptions = {}) =>
     >([]);
     const subagents = new Map<NodeId, OrchestrationV2Subagent>();
     const childSelections = new Map<ThreadId, ModelSelection>();
+    const receipts = new Map<string, unknown>();
     let seq = 0;
 
-    const providers = options.providers ?? makeProviders();
+    const providersRef = yield* Ref.make<ReadonlyArray<ServerProvider>>(
+      options.providers ?? makeProviders(),
+    );
     const disabledForProject = options.disabledForProject ?? new Set<ProviderInstanceId>();
+    const effectiveParentSelection = options.parentSelection ?? parentSelection;
+    const effectiveParentRuntimeMode = options.parentRuntimeMode ?? "full-access";
 
     const makeParentProjection = (): OrchestrationV2ThreadProjection =>
       ({
@@ -239,15 +248,15 @@ const makeHarness = (options: HarnessOptions = {}) =>
           id: parentThreadId,
           projectId,
           title: "Coordinator",
-          modelSelection: parentSelection,
-          runtimeMode: "full-access",
+          modelSelection: effectiveParentSelection,
+          runtimeMode: effectiveParentRuntimeMode,
           interactionMode: "default",
           branch: "main",
           worktreePath: null,
           activeProviderThreadId: null,
           archivedAt: null,
           deletedAt: null,
-          providerInstanceId: claudeInstanceId,
+          providerInstanceId: effectiveParentSelection.instanceId,
           lineage: {
             parentThreadId: null,
             relationshipToParent: null,
@@ -263,12 +272,12 @@ const makeHarness = (options: HarnessOptions = {}) =>
             id: parentRunId,
             threadId: parentThreadId,
             rootNodeId: parentNodeId,
-            providerInstanceId: claudeInstanceId,
-            runtimeMode: "full-access",
+            providerInstanceId: effectiveParentSelection.instanceId,
+            runtimeMode: effectiveParentRuntimeMode,
             interactionMode: "default",
             ordinal: 1,
             status: "running",
-            modelSelection: parentSelection,
+            modelSelection: effectiveParentSelection,
             requestedAt: now,
             startedAt: now,
             completedAt: null,
@@ -311,13 +320,13 @@ const makeHarness = (options: HarnessOptions = {}) =>
           Layer.mock(GitVcsDriver.GitVcsDriver)({}),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            hasReceipt: () => Effect.succeed(false),
+            hasReceipt: (commandId) => Effect.succeed(receipts.has(String(commandId))),
             assertProviderInstanceEnabled: () => Effect.void,
             getThreadShell: () => Effect.succeed(makeParentProjection().thread as never),
             getThreadRecords: (threadId) =>
               Effect.sync(() => {
                 if (threadId === parentThreadId) return makeParentProjection();
-                const childSelection = childSelections.get(threadId) ?? parentSelection;
+                const childSelection = childSelections.get(threadId) ?? effectiveParentSelection;
                 return {
                   ...makeParentProjection(),
                   thread: {
@@ -343,8 +352,14 @@ const makeHarness = (options: HarnessOptions = {}) =>
                   readonly commandId: string;
                   readonly task: string;
                   readonly modelSelection: ModelSelection;
+                  readonly runtimeMode: RuntimeMode;
                 };
+                const existing = receipts.get(String(req.commandId));
+                if (existing !== undefined) {
+                  return existing as never;
+                }
                 yield* Ref.update(dispatchedSelections, (list) => [...list, req.modelSelection]);
+                yield* Ref.update(dispatchedRuntimeModes, (list) => [...list, req.runtimeMode]);
                 const childId = ThreadId.make(`thread:delegated-task:child-${++seq}`);
                 const taskId = NodeId.make(`node:subagent-${seq}`);
                 childSelections.set(childId, req.modelSelection);
@@ -367,7 +382,7 @@ const makeHarness = (options: HarnessOptions = {}) =>
                   updatedAt: now,
                 } as unknown as OrchestrationV2Subagent;
                 subagents.set(taskId, subagent);
-                return {
+                const response = {
                   storedEvents: [
                     {
                       sequence: seq,
@@ -375,17 +390,22 @@ const makeHarness = (options: HarnessOptions = {}) =>
                       event: { type: "subagent.updated", payload: subagent },
                     },
                   ],
-                } as never;
+                };
+                receipts.set(String(req.commandId), response);
+                return response as never;
               }),
             delegatedTaskResultPending: () => Effect.succeed(false),
           }),
           ServerSettings.layerTest(),
           Layer.mock(ProviderRegistry.ProviderRegistry)({
-            getProviders: Effect.succeed(providers),
-            refreshInstance: () => Effect.succeed(providers),
+            getProviders: Ref.get(providersRef),
+            refreshInstance: () => Ref.get(providersRef),
           }),
           Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-            list: () => Effect.succeed(providers.map((provider) => provider.instanceId)),
+            list: () =>
+              Ref.get(providersRef).pipe(
+                Effect.map((list) => list.map((provider) => provider.instanceId)),
+              ),
           }),
           Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
           Layer.mock(SecretRequests.SecretRequests)({}),
@@ -408,7 +428,7 @@ const makeHarness = (options: HarnessOptions = {}) =>
                   },
                   driver: ProviderDriverKind.make("claudeAgent"),
                   providerInstanceId: claudeInstanceId,
-                  model: input.target.model ?? parentSelection.model,
+                  model: input.target.model ?? effectiveParentSelection.model,
                   prompt: input.task,
                   title: "Remote Child",
                   status: "running",
@@ -427,7 +447,7 @@ const makeHarness = (options: HarnessOptions = {}) =>
       ),
     );
 
-    return { layer, dispatchedSelections, remoteCalls };
+    return { layer, dispatchedSelections, dispatchedRuntimeModes, remoteCalls, providersRef };
   });
 
 describe("OrchestratorMcpService Hub workerModelPreferences", () => {
@@ -827,6 +847,415 @@ describe("OrchestratorMcpService Hub workerModelPreferences", () => {
           const caps = yield* service.capabilities(makeScope());
           expect(caps.workerModelPreferences).toBeUndefined();
         }).pipe(Effect.provide(nonHubHarness.layer));
+      }),
+  );
+
+  it.effect(
+    "falls back to inherited target when options-only target is incompatible with implicit Hub provider",
+    () =>
+      Effect.gen(function* () {
+        const codexParent: ModelSelection = {
+          instanceId: codexInstanceId,
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        };
+        const harness = yield* makeHarness({
+          parentSelection: codexParent,
+          hubConfig: makeHubConfig({
+            implementation: implPreference,
+            review: null,
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const scope = makeScope({
+            thread: {
+              threadId: parentThreadId,
+              providerSessionId: "provider-session-hub-prefs",
+              providerInstanceId: codexInstanceId,
+            },
+          });
+
+          // Codex option `reasoningEffort` is invalid on Hub's Antigravity target -> falls back to inherited Codex.
+          const fallback = yield* service.delegateTask(scope, {
+            task: "Investigate with high reasoning",
+            role: "implementation",
+            target: { options: [{ id: "reasoningEffort", value: "high" }] },
+          });
+          expect(fallback.providerInstanceId).toBe(codexInstanceId);
+          expect(fallback.model).toBe("gpt-6.2-sol");
+          expect(fallback.options).toEqual([{ id: "reasoningEffort", value: "high" }]);
+          expect(fallback.preferenceOverride).toBeUndefined();
+
+          // An option invalid on both the implicit Hub target and the inherited provider still rejects.
+          const invalid = yield* service
+            .delegateTask(scope, {
+              task: "Use bogus option",
+              role: "implementation",
+              target: { options: [{ id: "nonexistentOption", value: "x" }] },
+            })
+            .pipe(Effect.flip);
+          expect(invalid.code).toBe("invalid_request");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "falls back to inherited provider when implicit Hub provider lacks explicit runtimeMode, while rejecting explicit incompatible targets and mode escalations",
+    () =>
+      Effect.gen(function* () {
+        const opencodeInstanceId = ProviderInstanceId.make("opencode");
+        const piInstanceId = ProviderInstanceId.make("pi");
+        const modeProviders = [
+          {
+            instanceId: opencodeInstanceId,
+            driver: ProviderDriverKind.make("opencode"),
+            displayName: "OpenCode",
+            enabled: true,
+            installed: true,
+            version: null,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-03T12:00:00.000Z",
+            supportedRuntimeModes: ["approval-required", "auto", "full-access"],
+            models: [
+              { slug: "opencode-pro", name: "OpenCode Pro", isCustom: false, capabilities: null },
+            ],
+          },
+          {
+            instanceId: piInstanceId,
+            driver: ProviderDriverKind.make("pi"),
+            displayName: "Pi",
+            enabled: true,
+            installed: true,
+            version: null,
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-03T12:00:00.000Z",
+            supportedRuntimeModes: ["approval-required", "full-access"],
+            models: [{ slug: "pi-fast", name: "Pi Fast", isCustom: false, capabilities: null }],
+          },
+        ] as unknown as ReadonlyArray<ServerProvider>;
+
+        const harness = yield* makeHarness({
+          providers: modeProviders,
+          parentSelection: { instanceId: opencodeInstanceId, model: "opencode-pro" },
+          parentRuntimeMode: "auto",
+          hubConfig: makeHubConfig({
+            implementation: { instanceId: piInstanceId, model: "pi-fast" },
+            review: null,
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const scope = makeScope({
+            thread: {
+              threadId: parentThreadId,
+              providerSessionId: "provider-session-hub-prefs",
+              providerInstanceId: opencodeInstanceId,
+            },
+          });
+
+          // Implicit Hub target (Pi) lacks `auto` -> falls back cleanly to inherited OpenCode in `auto`.
+          const fallback = yield* service.delegateTask(scope, {
+            task: "Run in auto mode",
+            role: "implementation",
+            runtimeMode: "auto",
+          });
+          expect(fallback.providerInstanceId).toBe(opencodeInstanceId);
+          expect(fallback.model).toBe("opencode-pro");
+          expect(fallback.preferenceOverride).toBeUndefined();
+          expect(yield* Ref.get(harness.dispatchedRuntimeModes)).toEqual(["auto"]);
+
+          // Explicitly naming Pi with `runtimeMode: "auto"` still rejects.
+          const explicitRejected = yield* service
+            .delegateTask(scope, {
+              task: "Explicit Pi in auto mode",
+              role: "implementation",
+              runtimeMode: "auto",
+              target: { providerInstanceId: piInstanceId, model: "pi-fast" },
+            })
+            .pipe(Effect.flip);
+          expect(explicitRejected.code).toBe("invalid_request");
+
+          // Escalating above the parent's `auto` ceiling rejects immediately even though Hub prefers Pi (which supports `full-access`).
+          const escalated = yield* service
+            .delegateTask(scope, {
+              task: "Escalate mode",
+              role: "implementation",
+              runtimeMode: "full-access",
+            })
+            .pipe(Effect.flip);
+          expect(escalated.code).toBe("runtime_mode_escalation_denied");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "merges saved Hub options with caller target.options before validation and preserves explicit empty options",
+    () =>
+      Effect.gen(function* () {
+        // (a) Caller passing options: [] or replacing a stale saved Hub option repairs it without falling back.
+        const stalePrefHarness = yield* makeHarness({
+          hubConfig: makeHubConfig({
+            implementation: {
+              instanceId: antigravityInstanceId,
+              model: "gemini-4-neon",
+              options: [{ id: "removed_legacy_option", value: "old" }],
+            },
+            review: {
+              instanceId: codexInstanceId,
+              model: "gpt-6.2-sol",
+              options: [{ id: "reasoningEffort", value: "removed_tier" }],
+            },
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const scope = makeScope();
+
+          const clearedStale = yield* service.delegateTask(scope, {
+            task: "Clear stale Hub option",
+            role: "implementation",
+            target: { options: [] },
+          });
+          expect(clearedStale.providerInstanceId).toBe(antigravityInstanceId);
+          expect(clearedStale.model).toBe("gemini-4-neon");
+          expect(clearedStale.options).toEqual([]);
+
+          const replacedStale = yield* service.delegateTask(scope, {
+            task: "Replace stale Hub option value",
+            role: "review",
+            target: { options: [{ id: "reasoningEffort", value: "high" }] },
+          });
+          expect(replacedStale.providerInstanceId).toBe(codexInstanceId);
+          expect(replacedStale.model).toBe("gpt-6.2-sol");
+          expect(replacedStale.options).toEqual([{ id: "reasoningEffort", value: "high" }]);
+        }).pipe(Effect.provide(stalePrefHarness.layer));
+
+        // (b) Saved Hub options: [] clears inherited parent options when provider/model match.
+        const antigravityParent: ModelSelection = {
+          instanceId: antigravityInstanceId,
+          model: "gemini-4-neon",
+          options: [
+            { id: "thought_level", value: "high" },
+            { id: "fastMode", value: true },
+          ],
+        };
+        const clearParentOptionsHarness = yield* makeHarness({
+          parentSelection: antigravityParent,
+          hubConfig: makeHubConfig({
+            implementation: {
+              instanceId: antigravityInstanceId,
+              model: "gemini-4-neon",
+              options: [],
+            },
+            review: null,
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const scope = makeScope({
+            thread: {
+              threadId: parentThreadId,
+              providerSessionId: "provider-session-hub-prefs",
+              providerInstanceId: antigravityInstanceId,
+            },
+          });
+
+          const cleared = yield* service.delegateTask(scope, {
+            task: "Respect Hub explicit empty options",
+            role: "implementation",
+          });
+          expect(cleared.providerInstanceId).toBe(antigravityInstanceId);
+          expect(cleared.model).toBe("gemini-4-neon");
+          expect(cleared.options).toEqual([]);
+
+          // Caller override on top of Hub's explicit empty options still does not leak parent options.
+          const overridden = yield* service.delegateTask(scope, {
+            task: "Override one option without inheriting parent fastMode",
+            role: "implementation",
+            target: { options: [{ id: "thought_level", value: "medium" }] },
+          });
+          expect(overridden.providerInstanceId).toBe(antigravityInstanceId);
+          expect(overridden.model).toBe("gemini-4-neon");
+          expect(overridden.options).toEqual([{ id: "thought_level", value: "medium" }]);
+        }).pipe(Effect.provide(clearParentOptionsHarness.layer));
+      }),
+  );
+
+  it.effect(
+    "computes preferenceOverride from the accepted child on clientRequestId replays even after provider health changes",
+    () =>
+      Effect.gen(function* () {
+        const codexPrimaryId = ProviderInstanceId.make("codex-primary");
+        const codexBackupId = ProviderInstanceId.make("codex-backup");
+        const makeReplayProviders = (primaryHealthy: boolean): ReadonlyArray<ServerProvider> =>
+          [
+            ...makeProviders().filter((provider) => provider.instanceId !== codexInstanceId),
+            {
+              instanceId: codexPrimaryId,
+              driver: ProviderDriverKind.make("codex"),
+              displayName: "Codex Primary",
+              enabled: true,
+              installed: true,
+              version: null,
+              status: primaryHealthy ? "ready" : "error",
+              message: primaryHealthy ? undefined : "temporarily unhealthy",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-12-03T12:00:00.000Z",
+              models: [
+                { slug: "gpt-6.2-sol", name: "GPT-6.2 Sol", isCustom: false, capabilities: null },
+              ],
+            },
+            {
+              instanceId: codexBackupId,
+              driver: ProviderDriverKind.make("codex"),
+              displayName: "Codex Backup",
+              enabled: true,
+              installed: true,
+              version: null,
+              status: "ready",
+              auth: { status: "authenticated" },
+              checkedAt: "2026-12-03T12:00:00.000Z",
+              models: [
+                { slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", isCustom: false, capabilities: null },
+              ],
+            },
+          ] as unknown as ReadonlyArray<ServerProvider>;
+
+        const harness = yield* makeHarness({
+          providers: makeReplayProviders(true),
+          hubConfig: makeHubConfig({
+            implementation: implPreference,
+            review: { instanceId: codexPrimaryId, model: "gpt-6.2-sol" },
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const scope = makeScope();
+
+          // Call 1 (review): driverKind "codex" resolves to codex-primary, matching review preference.
+          const firstMatch = yield* service.delegateTask(scope, {
+            task: "Review via codex driver",
+            role: "review",
+            clientRequestId: "replay-match",
+            target: { driverKind: ProviderDriverKind.make("codex") },
+          });
+          expect(firstMatch.providerInstanceId).toBe(codexPrimaryId);
+          expect(firstMatch.preferenceOverride).toBeUndefined();
+
+          // Call 1 (implementation): driverKind "codex" resolves to codex-primary, overriding antigravity preference.
+          const firstOverride = yield* service.delegateTask(scope, {
+            task: "Implement via codex driver",
+            role: "implementation",
+            clientRequestId: "replay-override",
+            target: { driverKind: ProviderDriverKind.make("codex") },
+          });
+          expect(firstOverride.providerInstanceId).toBe(codexPrimaryId);
+          expect(firstOverride.preferenceOverride?.requested).toEqual({
+            providerInstanceId: codexPrimaryId,
+            model: "gpt-6.2-sol",
+          });
+
+          // Provider health flips: codex-primary goes unhealthy so fresh driver resolution picks codex-backup.
+          yield* Ref.set(harness.providersRef, makeReplayProviders(false));
+
+          // Replay of the matching call must still omit preferenceOverride rather than naming codex-backup.
+          const replayedMatch = yield* service.delegateTask(scope, {
+            task: "Review via codex driver",
+            role: "review",
+            clientRequestId: "replay-match",
+            target: { driverKind: ProviderDriverKind.make("codex") },
+          });
+          expect(replayedMatch.taskId).toBe(firstMatch.taskId);
+          expect(replayedMatch.providerInstanceId).toBe(codexPrimaryId);
+          expect(replayedMatch.preferenceOverride).toBeUndefined();
+
+          // Replay of the overriding call must still report the accepted codex-primary child, not codex-backup.
+          const replayedOverride = yield* service.delegateTask(scope, {
+            task: "Implement via codex driver",
+            role: "implementation",
+            clientRequestId: "replay-override",
+            target: { driverKind: ProviderDriverKind.make("codex") },
+          });
+          expect(replayedOverride.taskId).toBe(firstOverride.taskId);
+          expect(replayedOverride.providerInstanceId).toBe(codexPrimaryId);
+          expect(replayedOverride.preferenceOverride?.requested).toEqual({
+            providerInstanceId: codexPrimaryId,
+            model: "gpt-6.2-sol",
+          });
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "pins Hub-preferred models in large catalogs via canonical slug matching (aliases and legacy Antigravity suffixes)",
+    () =>
+      Effect.gen(function* () {
+        const fillerModels = Array.from({ length: 9 }, (_, index) => ({
+          slug: `filler-model-${index + 1}`,
+          name: `Filler Model ${index + 1}`,
+          isCustom: false,
+          capabilities: null,
+        }));
+        const largeAntigravityModels = [
+          ...fillerModels,
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            aliases: ["neon-latest"],
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking",
+                  type: "select",
+                  role: "reasoning",
+                  options: [{ id: "high", label: "High" }],
+                },
+              ],
+            },
+          },
+          {
+            slug: "gemini-4-review",
+            name: "Gemini 4 Review",
+            isCustom: false,
+            aliases: ["review-alias"],
+            capabilities: null,
+          },
+        ];
+
+        const harness = yield* makeHarness({
+          providers: makeProviders({ antigravityModels: largeAntigravityModels }),
+          hubConfig: makeHubConfig({
+            implementation: {
+              instanceId: antigravityInstanceId,
+              model: "gemini-4-neon-high",
+            },
+            review: {
+              instanceId: antigravityInstanceId,
+              model: "review-alias",
+            },
+          }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const caps = yield* service.capabilities(makeScope());
+          const ag = caps.providers.find(
+            (provider) => provider.providerInstanceId === antigravityInstanceId,
+          );
+          expect(ag?.omittedModels).toBeGreaterThan(0);
+          expect(ag?.models.map((model) => model.id)).toContain("gemini-4-neon");
+          expect(ag?.models.map((model) => model.id)).toContain("gemini-4-review");
+        }).pipe(Effect.provide(harness.layer));
       }),
   );
 });
