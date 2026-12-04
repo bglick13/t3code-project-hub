@@ -434,7 +434,7 @@ describe("embedded ThreadFeed suspension, insets, and scroll-to-top ownership", 
       const embeddedHeaderSpacer = container.querySelector("[data-style='{\"height\":0}']");
       expect(embeddedHeaderSpacer).not.toBeNull();
 
-      // Standalone feed (no override) preserves inherited native column inset (116).
+      // Standalone feed (no override) preserves inherited native column inset on iOS (116); Android uses 0.
       await act(async () => {
         root.render(
           createElement(
@@ -447,11 +447,18 @@ describe("embedded ThreadFeed suspension, insets, and scroll-to-top ownership", 
         );
       });
 
-      expect(capturedListProps?.scrollIndicatorInsets).toEqual({ top: 116, bottom: 0 });
+      const expectedStandaloneTopInset =
+        process.env.T3_MOBILE_TEST_PLATFORM === "android" ? 0 : 116;
+      expect(capturedListProps?.scrollIndicatorInsets).toEqual({
+        top: expectedStandaloneTopInset,
+        bottom: 0,
+      });
       expect((capturedListProps?.anchoredEndSpace as { anchorOffset?: number })?.anchorOffset).toBe(
-        132,
+        expectedStandaloneTopInset + 16,
       );
-      const standaloneHeaderSpacer = container.querySelector("[data-style='{\"height\":116}']");
+      const standaloneHeaderSpacer = container.querySelector(
+        `[data-style='{"height":${expectedStandaloneTopInset}}']`,
+      );
       expect(standaloneHeaderSpacer).not.toBeNull();
     } finally {
       act(() => root.unmount());
@@ -459,17 +466,21 @@ describe("embedded ThreadFeed suspension, insets, and scroll-to-top ownership", 
     }
   });
 
-  it("blurs the composer and dismisses the keyboard when suspended transitions false -> true without clearing draft or scroll state", async () => {
+  it("blurs the composer, dismisses the keyboard, and blocks deferred focus once suspended without clearing draft or scroll state", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const blurSpy = vi.fn();
+    const focusCheckRef: { current: (() => boolean) | null } = { current: null };
 
     function Harness(props: { readonly suspended: boolean }) {
       const [draft] = useState("keep this draft");
       const [scrollOffset] = useState(1420);
-      useDismissKeyboardOnSuspend({
+      const checkFocus = useDismissKeyboardOnSuspend({
         suspended: props.suspended,
         onBlurInput: blurSpy,
       });
+      useEffect(() => {
+        focusCheckRef.current = checkFocus;
+      }, [checkFocus]);
       return createElement("div", {
         "data-testid": "harness",
         "data-draft": draft,
@@ -486,12 +497,18 @@ describe("embedded ThreadFeed suspension, insets, and scroll-to-top ownership", 
       });
       expect(blurSpy).not.toHaveBeenCalled();
       expect(keyboardDismissSpy).not.toHaveBeenCalled();
+      expect(focusCheckRef.current?.()).toBe(true);
+
+      // Capture the callback before a pane switch (simulating an in-flight queued-message edit).
+      const checkBeforeSwitch = focusCheckRef.current;
+      expect(checkBeforeSwitch).not.toBeNull();
 
       await act(async () => {
         root.render(createElement(Harness, { suspended: true }));
       });
       expect(blurSpy).toHaveBeenCalledTimes(1);
       expect(keyboardDismissSpy).toHaveBeenCalledTimes(1);
+      expect(checkBeforeSwitch?.()).toBe(false);
       expect(container.querySelector('[data-testid="harness"]')?.getAttribute("data-draft")).toBe(
         "keep this draft",
       );
@@ -499,12 +516,13 @@ describe("embedded ThreadFeed suspension, insets, and scroll-to-top ownership", 
         "1420",
       );
 
-      // Returning to visible must not spuriously dismiss again.
+      // Returning to visible re-enables focus without spuriously dismissing again.
       await act(async () => {
         root.render(createElement(Harness, { suspended: false }));
       });
       expect(blurSpy).toHaveBeenCalledTimes(1);
       expect(keyboardDismissSpy).toHaveBeenCalledTimes(1);
+      expect(checkBeforeSwitch?.()).toBe(true);
     } finally {
       act(() => root.unmount());
       vi.unstubAllGlobals();

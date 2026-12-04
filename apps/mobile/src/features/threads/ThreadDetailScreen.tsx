@@ -551,14 +551,20 @@ function ThreadDetailBody(
   const agentsSegment = resolveSubagentPillSegment(turnSubagents, messages);
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
   const composerEditorRef = props.draftMode?.editorRef ?? defaultComposerEditorRef;
+  const canFocusComposer = useDismissKeyboardOnSuspend({
+    suspended: props.suspended,
+    onBlurInput: () => composerEditorRef.current?.blur(),
+  });
   const isProviderSubagent = isProviderNativeSubagentThread(props.selectedThread.source);
   const editingRunId = props.queuedRunEdit?.runId ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the composer editor on the next animation frame when a queued run edit starts
   useEffect(() => {
-    if (editingRunId === null) return;
-    const frame = requestAnimationFrame(() => composerEditorRef.current?.focus());
+    if (editingRunId === null || !canFocusComposer()) return;
+    const frame = requestAnimationFrame(() => {
+      if (canFocusComposer()) composerEditorRef.current?.focus();
+    });
     return () => cancelAnimationFrame(frame);
-  }, [editingRunId, composerEditorRef]);
+  }, [editingRunId, composerEditorRef, canFocusComposer]);
   const listRef = useRef<LegendListRef>(null);
   const feedTouchStartRef = useRef<{ pageX: number; pageY: number } | null>(null);
   // Aborted when this thread's body unmounts, so async work started for it
@@ -1209,10 +1215,6 @@ function ThreadDetailBody(
   const userInputCardTop = useSharedValue(0);
   const composerPopoverHeight = useSharedValue(0);
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
-  useDismissKeyboardOnSuspend({
-    suspended: props.suspended,
-    onBlurInput: () => composerEditorRef.current?.blur(),
-  });
   const reduceMotion = useReducedMotion();
   const floatingCoverageTarget = showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0;
   const floatingControlCoverage = useDerivedValue(
@@ -1452,6 +1454,7 @@ function ThreadDetailBody(
     if (
       edited.value &&
       !scope.aborted &&
+      canFocusComposer() &&
       selectedThreadKey === scopedThreadKey(message.environmentId, message.threadId)
     ) {
       composerEditorRef.current?.focus();
@@ -1486,7 +1489,7 @@ function ThreadDetailBody(
       return;
     }
     insertComposerDraftText(props.composerDraftKey, value, target);
-    composerEditorRef.current?.focus();
+    if (canFocusComposer()) composerEditorRef.current?.focus();
   };
 
   const handleUseArtifactTemplate = (template: CodexArtifactTemplate) => {
@@ -1495,6 +1498,7 @@ function ThreadDetailBody(
     const nextDraft = appendCodexArtifactTemplateUsePrompt(draftMessage, template);
     if (nextDraft !== draftMessage) props.onChangeDraftMessage(nextDraft);
     requestAnimationFrame(() => {
+      if (!canFocusComposer()) return;
       composerEditorRef.current?.focus();
       composerEditorRef.current?.setSelection({ start: nextDraft.length, end: nextDraft.length });
     });
