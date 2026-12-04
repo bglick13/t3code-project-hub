@@ -199,6 +199,7 @@ it.effect(
         expect(JSON.stringify(published?.result)).toContain(
           "A dream worker may only use project_memory",
         );
+        expect(JSON.stringify(published?.result)).toContain("read-only Hub actions remain");
         expect(JSON.stringify(published?.result)).toContain("dream_finish");
 
         const decisions = yield* hub.memory.read(projectId, "decisions.md");
@@ -272,6 +273,31 @@ it.effect(
         expect(finished.failed, finished.body).toBe(false);
         expect(finished.body).toContain('"status":"completed"');
         expect(finished.body).toContain("decisions.md");
+
+        // After finishing, dream worker retains read-only Hub actions, and denials do not send
+        // it back to dream_finish or trigger_dream.
+        const [postDreamRead] = yield* toolkit
+          .handle("project_board", { action: "list_tasks" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(postDreamRead?.isFailure).toBe(false);
+
+        const [postDreamBoardWrite] = yield* toolkit
+          .handle("project_board", { action: "post", body: "After dream finished" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(postDreamBoardWrite?.isFailure).toBe(true);
+        expect(JSON.stringify(postDreamBoardWrite?.result)).toContain("no longer active");
+        expect(JSON.stringify(postDreamBoardWrite?.result)).not.toContain("dream_finish");
+
+        const postDreamInputs = yield* call({ action: "dream_inputs" });
+        expect(postDreamInputs.failed).toBe(true);
+        expect(postDreamInputs.body).toContain("no longer active");
+        expect(postDreamInputs.body).not.toContain("trigger_dream");
+        expect(postDreamInputs.body).not.toContain("dream_finish");
+
+        const postDreamFinish = yield* call({ action: "dream_finish", summary: "Retry" });
+        expect(postDreamFinish.failed).toBe(true);
+        expect(postDreamFinish.body).toContain("no longer active");
+        expect(postDreamFinish.body).not.toContain("trigger_dream");
         const habitsAfterDream = yield* hub.listProvisionalHabits(projectId);
         expect(habitsAfterDream.some((h) => h.title === "Verify i18n catalogs")).toBe(true);
         const i18nHabit = habitsAfterDream.find((h) => h.title === "Verify i18n catalogs")!;
@@ -5638,11 +5664,44 @@ it.effect(
           expect(failureOf(crossSeqMiss).message).toContain("UUID or Board number");
           expect(failureOf(crossSeqMiss).message).toContain("list_tasks");
 
-          // Invalid numbers (#0, 0) and missing UUIDs also explain accepted formats.
-          for (const badRef of ["#0", "0", "00000000-0000-4000-8000-000000000000"]) {
+          // Invalid numbers (#0, 0, leading-zero #01, 01) and missing UUIDs are rejected consistently.
+          for (const badRef of ["#0", "0", "#01", "01", "00000000-0000-4000-8000-000000000000"]) {
             const miss = yield* run("project_board", { action: "get_task", taskId: badRef });
             expect(failureOf(miss).code).toBe("invalid_request");
             expect(failureOf(miss).message).toContain("UUID or Board number");
+          }
+
+          // Leading-zero task refs are rejected consistently across dependsOn, notify_peer, and notify_user.
+          for (const leadingZeroRef of ["#01", "01"]) {
+            const badDep = yield* run("project_board", {
+              action: "create_task",
+              title: "Leading zero dep",
+              dependsOn: [leadingZeroRef],
+            });
+            expect(failureOf(badDep).code).toBe("invalid_request");
+            expect(failureOf(badDep).message).toContain("no leading zeros");
+
+            const badPeerTarget = yield* run(
+              "project_board",
+              {
+                action: "notify_peer",
+                targetTaskId: leadingZeroRef,
+                body: "Ping",
+              },
+              workerA,
+            );
+            expect(failureOf(badPeerTarget).code).toBe("invalid_request");
+            expect(failureOf(badPeerTarget).message).toContain("no leading zeros");
+
+            const badRelatedTask = yield* run("project_hub", {
+              action: "notify_user",
+              level: "attention",
+              title: "Leading zero relatedTaskId",
+              body: "Should reject instead of storing verbatim.",
+              relatedTaskId: leadingZeroRef,
+            });
+            expect(failureOf(badRelatedTask).code).toBe("invalid_request");
+            expect(failureOf(badRelatedTask).message).toContain("no leading zeros");
           }
 
           // 2. create_task dependsOn resolves #1; post & read_channel resolve #1 / 1.
@@ -5839,8 +5898,29 @@ it.effect(
             goal: "Wrong action for goal",
           });
           expect(failureOf(goalOnUpdateConfig).code).toBe("invalid_request");
-          expect(failureOf(goalOnUpdateConfig).message).toContain("bootstrap_project");
+          expect(failureOf(goalOnUpdateConfig).message).toContain("Project Hub Overview");
+          expect(failureOf(goalOnUpdateConfig).message).not.toContain("bootstrap_project");
           expect(failureOf(goalOnUpdateConfig).message).toContain("nightlyDreamTime");
+
+          const crossProjectFlagOnUpdateConfig = yield* run("project_hub", {
+            action: "update_config",
+            allowCrossProjectMessages: true,
+          });
+          expect(failureOf(crossProjectFlagOnUpdateConfig).code).toBe("invalid_request");
+          expect(failureOf(crossProjectFlagOnUpdateConfig).message).toContain(
+            "Project Hub Overview",
+          );
+          expect(failureOf(crossProjectFlagOnUpdateConfig).message).not.toContain(
+            "bootstrap_project",
+          );
+
+          const memoryOnUpdateConfig = yield* run("project_hub", {
+            action: "update_config",
+            memory: "Updated memory",
+          });
+          expect(failureOf(memoryOnUpdateConfig).code).toBe("invalid_request");
+          expect(failureOf(memoryOnUpdateConfig).message).toContain("project_memory");
+          expect(failureOf(memoryOnUpdateConfig).message).not.toContain("bootstrap_project");
 
           const missingMsgTarget = yield* run("project_hub", {
             action: "message_project",

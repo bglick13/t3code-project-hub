@@ -70,15 +70,31 @@ const invalid = (message: string) =>
 
 const TASK_DISCUSSION_POST_LIMIT = 20;
 const BOARD_TASK_SEQ_RE = /^#?([1-9][0-9]*)$/;
+const INVALID_BOARD_TASK_REF_RE = /^#?0[0-9]*$|^#/;
 const TIMER_SCHEDULE_SHAPE =
   '{ type: "once", runAt } | { type: "interval", everyMs } | { type: "fixed_time", timeOfDay: "HH:MM", weekdays?, timezone? }';
 
-const parseBoardTaskSeq = (raw: string): number | null => {
-  const match = BOARD_TASK_SEQ_RE.exec(raw.trim());
-  if (match === null) return null;
-  const seq = Number(match[1]);
-  return Number.isSafeInteger(seq) && seq >= 1 ? seq : null;
+type ParsedTaskRef =
+  | { readonly kind: "seq"; readonly seq: number }
+  | { readonly kind: "id"; readonly id: string }
+  | { readonly kind: "invalid" };
+
+const parseExplicitTaskRef = (raw: string): ParsedTaskRef => {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return { kind: "invalid" };
+  const match = BOARD_TASK_SEQ_RE.exec(trimmed);
+  if (match !== null) {
+    const seq = Number(match[1]);
+    return Number.isSafeInteger(seq) && seq >= 1 ? { kind: "seq", seq } : { kind: "invalid" };
+  }
+  if (INVALID_BOARD_TASK_REF_RE.test(trimmed)) {
+    return { kind: "invalid" };
+  }
+  return { kind: "id", id: trimmed };
 };
+
+const formatInvalidTaskRefMessage = (rawRef: string) =>
+  `Invalid task reference '${rawRef}' (pass a task UUID or Board number like '#12' / '12' with no leading zeros; use \`project_board\` \`list_tasks\` to inspect active tasks).`;
 
 const formatTaskNotFoundMessage = (rawRef: string) =>
   `Task '${rawRef}' not found in this Project Hub (pass a task UUID or Board number like '#12' / '12'; use \`project_board\` \`list_tasks\` to inspect active tasks).`;
@@ -126,10 +142,13 @@ const resolveBoardTaskId = Effect.fn("ProjectHubMcp.resolveBoardTaskId")(functio
   rawTaskRef: string,
 ) {
   const trimmed = rawTaskRef.trim();
-  const seq = parseBoardTaskSeq(trimmed);
-  if (seq === null) return trimmed;
+  const parsed = parseExplicitTaskRef(trimmed);
+  if (parsed.kind === "invalid") {
+    return yield* invalid(formatInvalidTaskRefMessage(trimmed));
+  }
+  if (parsed.kind === "id") return parsed.id;
   const task = yield* hub.board
-    .getTaskBySeq(projectId, seq)
+    .getTaskBySeq(projectId, parsed.seq)
     .pipe(
       Effect.mapError((error) =>
         error._tag === "ProjectHubNotFoundError"
@@ -146,9 +165,14 @@ const resolveBoardTask = Effect.fn("ProjectHubMcp.resolveBoardTask")(function* (
   rawTaskRef: string,
 ) {
   const trimmed = rawTaskRef.trim();
-  const seq = parseBoardTaskSeq(trimmed);
+  const parsed = parseExplicitTaskRef(trimmed);
+  if (parsed.kind === "invalid") {
+    return yield* invalid(formatInvalidTaskRefMessage(trimmed));
+  }
   const lookup =
-    seq !== null ? hub.board.getTaskBySeq(projectId, seq) : hub.board.getTask(projectId, trimmed);
+    parsed.kind === "seq"
+      ? hub.board.getTaskBySeq(projectId, parsed.seq)
+      : hub.board.getTask(projectId, parsed.id);
   return yield* lookup.pipe(
     Effect.mapError((error) =>
       error._tag === "ProjectHubNotFoundError"
@@ -287,12 +311,38 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     mode !== "read" &&
     threadId !== null &&
     (yield* hub.dreams.isDreamThread(threadId).pipe(Effect.mapError(mapDomainError)));
-  // A dream worker may only change memory; every other Hub write is refused.
+  // A dream worker may only change memory while its dream is active; every other Hub write is refused.
   if (mode === "write" && isDreamThread) {
+    const runningDreamId =
+      threadId === null
+        ? null
+        : yield* hub.dreams
+            .runningDreamForThread(targetProjectId, threadId)
+            .pipe(Effect.mapError(mapDomainError));
+    if (runningDreamId !== null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "A dream worker may only use project_memory for writes (board, artifact, and hub control writes are disabled during dreams; read-only Hub actions remain available). Use `project_memory` (including `dream_finish` with `proposedTasks` or `proposedHabits`) instead.",
+      });
+    }
+    const partialDreamId =
+      threadId === null
+        ? null
+        : yield* hub.dreams
+            .runningDreamForThread(targetProjectId, threadId, { allowPartial: true })
+            .pipe(Effect.mapError(mapDomainError));
+    if (partialDreamId !== null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "Board, artifact, and hub control writes are disabled for dream workers (read-only Hub actions remain available). This dream run is settled as partial; call `project_memory dream_finish` to finalize it.",
+      });
+    }
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message:
-        "A dream worker may only use project_memory (board, artifact, and hub control writes are disabled during dreams). Use `project_memory` (including `dream_finish` with `proposedTasks` or `proposedHabits`) instead.",
+        "Board, artifact, and hub control writes are disabled for dream workers, and this dream run is no longer active (only read-only Hub actions remain available).",
     });
   }
   const isPeerLinked =
@@ -441,6 +491,20 @@ const actsForUser = (caller: Caller) =>
   caller.caller === undefined &&
   caller.scope.client?.senderThread === undefined &&
   !isUnboundLegacyPeer(caller);
+
+const hasHubControl = (access: {
+  readonly caller: Caller;
+  readonly isCoordinator: boolean;
+  readonly reachedFromOtherHub: boolean;
+}) => {
+  if (access.isCoordinator || access.reachedFromOtherHub) return true;
+  if (!actsForUser(access.caller)) return false;
+  const broadest = access.caller.scope.runtimeModeCeiling ?? "full-access";
+  return (
+    runtimeModeRank(access.caller.limits.runtimeMode) >= runtimeModeRank(broadest) &&
+    access.caller.limits.interactionMode === "default"
+  );
+};
 
 /** Who may change a Hub's settings or schedule its Coordinator's work. */
 const assertHubControl = Effect.fn("ProjectHubMcp.assertHubControl")(function* (
@@ -803,18 +867,29 @@ interface ArtifactSource {
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-const sourcePathDenialReason = Effect.fn("ProjectHubMcp.sourcePathDenialReason")(function* (
-  caller: Caller,
-) {
+interface SourcePathDenial {
+  readonly reason: string;
+  readonly allowUploadAlternative: boolean;
+}
+
+const sourcePathDenial = Effect.fn("ProjectHubMcp.sourcePathDenial")(function* (caller: Caller) {
   if (
     callerLinkOrigin(caller) !== undefined ||
     caller.scope.client?.linked === true ||
     caller.scope.projectHubRemoteOnly === true
   ) {
-    return "this call comes from a linked/remote session rather than a local thread on this machine";
+    return {
+      reason:
+        "this call comes from a linked/remote session rather than a local thread on this machine",
+      allowUploadAlternative: false,
+    } satisfies SourcePathDenial;
   }
   if (caller.caller === undefined) {
-    return "this caller is an outside MCP client rather than a local Project Hub Coordinator thread";
+    return {
+      reason:
+        "this caller is an outside MCP client rather than a local Project Hub Coordinator thread",
+      allowUploadAlternative: true,
+    } satisfies SourcePathDenial;
   }
   const runtimeMode = effectiveRuntimeMode(caller);
   const interactionMode = caller.limits.interactionMode;
@@ -825,18 +900,26 @@ const sourcePathDenialReason = Effect.fn("ProjectHubMcp.sourcePathDenialReason")
   const isOwnCoordinator =
     ownConfig !== null && ownConfig.enabled && ownConfig.coordinatorThreadId === caller.caller.id;
   if (!isOwnCoordinator) {
-    return "this thread is not its project's Project Hub Coordinator";
+    return {
+      reason: "this thread is not its project's Project Hub Coordinator",
+      allowUploadAlternative: true,
+    } satisfies SourcePathDenial;
   }
   if (runtimeMode !== "full-access" || interactionMode !== "default") {
-    return `this Coordinator is limited to ${runtimeMode}/${interactionMode} instead of full-access/default mode`;
+    return {
+      reason: `this Coordinator is limited to ${runtimeMode}/${interactionMode} instead of full-access/default mode`,
+      allowUploadAlternative: true,
+    } satisfies SourcePathDenial;
   }
   return null;
 });
 
-const sourcePathDenied = (field: string, reason: string) =>
+const sourcePathDenied = (field: string, denial: SourcePathDenial) =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
-    message: `${field}: \`sourcePath\` reads a local file on this machine and is restricted to a local Project Hub Coordinator at full-access/default mode (${reason}). Pass inline \`content\` instead, or upload the file with \`t3_attachment_prepare_upload\` and pass \`attachmentId\`.`,
+    message: denial.allowUploadAlternative
+      ? `${field}: \`sourcePath\` reads a local file on this machine and is restricted to a local Project Hub Coordinator at full-access/default mode (${denial.reason}). Pass inline \`content\` instead, or upload the file with \`t3_attachment_prepare_upload\` and pass \`attachmentId\`.`
+      : `${field}: \`sourcePath\` reads a local file on this machine and is restricted to a local Project Hub Coordinator at full-access/default mode (${denial.reason}). Pass inline \`content\` instead.`,
   });
 
 const NONBLOCK_READ_FLAGS = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0);
@@ -1099,12 +1182,12 @@ const resolveArtifactContentResult = Effect.fn("ProjectHubMcp.resolveArtifactCon
     }
 
     const sourcePath = source.sourcePath!;
-    const sourcePathReason = yield* sourcePathDenialReason(caller);
-    if (sourcePathReason !== null) {
+    const denial = yield* sourcePathDenial(caller);
+    if (denial !== null) {
       return {
         ok: false,
         missing: false,
-        error: sourcePathDenied(field, sourcePathReason),
+        error: sourcePathDenied(field, denial),
       };
     }
     if (!files.path.isAbsolute(sourcePath)) {
@@ -1189,9 +1272,9 @@ const prevalidateBootstrapArtifacts = Effect.fn("ProjectHubMcp.prevalidateBootst
           return yield* pendingUploadInUse(field, artifact.attachmentId);
         }
       } else if (artifact.sourcePath !== undefined) {
-        const sourcePathReason = yield* sourcePathDenialReason(caller);
-        if (sourcePathReason !== null) {
-          return yield* sourcePathDenied(field, sourcePathReason);
+        const denial = yield* sourcePathDenial(caller);
+        if (denial !== null) {
+          return yield* sourcePathDenied(field, denial);
         }
         if (!files.path.isAbsolute(artifact.sourcePath)) {
           return yield* invalid(
@@ -1600,9 +1683,27 @@ const makeHandlers = (
                   .pipe(Effect.mapError(mapDomainError));
           if (input.action === "dream_inputs" || input.action === "dream_finish") {
             if (dreamRunId === null) {
+              if (isDreamThread) {
+                const partialDreamId =
+                  input.action === "dream_inputs" && threadId !== null
+                    ? yield* hub.dreams
+                        .runningDreamForThread(projectId, threadId, { allowPartial: true })
+                        .pipe(Effect.mapError(mapDomainError))
+                    : null;
+                return yield* new OrchestratorMcpFailure({
+                  code: "capability_denied",
+                  message:
+                    partialDreamId !== null
+                      ? "Only a running dream's worker thread can call `project_memory dream_inputs`. This dream run is settled as partial; call `project_memory dream_finish` to finalize it."
+                      : `This dream run is no longer active; \`project_memory ${input.action}\` is closed for this dream worker (only read-only Hub actions remain available).`,
+                });
+              }
+              const alternative = hasHubControl({ caller, isCoordinator, reachedFromOtherHub })
+                ? "Use regular `project_memory` actions here, or start a separate dream worker run with `project_hub trigger_dream`."
+                : "Use regular `project_memory` actions instead.";
               return yield* new OrchestratorMcpFailure({
                 code: "capability_denied",
-                message: `Only a running dream's worker thread can call \`project_memory ${input.action}\` (this caller is not attached to an active dream run). Trigger a dream with \`project_hub trigger_dream\` or use regular \`project_memory\` actions instead.`,
+                message: `Only a running dream's worker thread can call \`project_memory ${input.action}\` (this caller is not a dream worker). ${alternative}`,
               });
             }
             if (input.action === "dream_inputs") {
@@ -2295,19 +2396,22 @@ const makeHandlers = (
                 "Use `project_board` `post` with `@coordinator` to notify the Coordinator.",
               );
             }
-            const targetTaskSeqFromId =
-              input.targetTaskId === undefined ? null : parseBoardTaskSeq(input.targetTaskId);
+            let targetTaskMention: string | undefined;
+            if (input.targetTaskId !== undefined) {
+              const parsedTargetTask = parseExplicitTaskRef(input.targetTaskId);
+              if (parsedTargetTask.kind === "invalid") {
+                return yield* invalid(formatInvalidTaskRefMessage(input.targetTaskId.trim()));
+              }
+              targetTaskMention =
+                parsedTargetTask.kind === "seq"
+                  ? `task:#${parsedTargetTask.seq}`
+                  : `task:${parsedTargetTask.id}`;
+            }
             const rawMentions: string[] = [
               ...(input.mentions ?? []),
               ...(input.targetThreadId !== undefined ? [input.targetThreadId] : []),
               ...(input.targetTaskSeq !== undefined ? [`task:#${input.targetTaskSeq}`] : []),
-              ...(input.targetTaskId !== undefined
-                ? [
-                    targetTaskSeqFromId !== null
-                      ? `task:#${targetTaskSeqFromId}`
-                      : `task:${input.targetTaskId}`,
-                  ]
-                : []),
+              ...(targetTaskMention !== undefined ? [targetTaskMention] : []),
             ];
             if (!hasPotentialPeerMentions(rawMentions)) {
               return yield* invalid(
@@ -3333,15 +3437,18 @@ const makeHandlers = (
                   : { attentionPolicy: input.attentionPolicy }),
               };
               if (Object.keys(patch).length === 0) {
-                const bootstrapOnlyHint =
-                  input.goal !== undefined ||
-                  input.instructions !== undefined ||
-                  input.memory !== undefined ||
-                  input.allowCrossProjectMessages !== undefined
-                    ? " (`goal`, `instructions`, `memory`, and `allowCrossProjectMessages` are `bootstrap_project` fields; edit memory files via `project_memory`.)"
-                    : "";
+                const hints: Array<string> = [];
+                if (input.goal !== undefined || input.allowCrossProjectMessages !== undefined) {
+                  hints.push(
+                    "change `goal` or `allowCrossProjectMessages` on an existing Hub in Project Hub Overview settings in the UI",
+                  );
+                }
+                if (input.instructions !== undefined || input.memory !== undefined) {
+                  hints.push("edit memory/instruction files via `project_memory`");
+                }
+                const extraHint = hints.length > 0 ? ` (${hints.join("; ")}.)` : "";
                 return yield* invalid(
-                  `\`project_hub update_config\` needs at least one of \`coordinatorModelSelection\`, \`workerModelPreferences\`, \`dreamConfig\`, \`nightlyDreamTime\` (HH:MM), or \`attentionPolicy\`.${bootstrapOnlyHint}`,
+                  `\`project_hub update_config\` needs at least one of \`coordinatorModelSelection\`, \`workerModelPreferences\`, \`dreamConfig\`, \`nightlyDreamTime\` (HH:MM), or \`attentionPolicy\`.${extraHint}`,
                 );
               }
               return {

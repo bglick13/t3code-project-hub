@@ -2389,7 +2389,7 @@ it.effect(
           denied(clientSourcePath, "capability_denied", "Pass inline `content`");
           denied(clientSourcePath, "capability_denied", "attachmentId");
 
-          // 5. sourcePath from linked/remote session names linked/remote + inline content + attachmentId.
+          // 5. sourcePath from linked/remote session recommends inline content ONLY (no local upload hint).
           const linkedFullClient: McpInvocationContext.McpInvocationScope = {
             ...fullClient,
             client: {
@@ -2404,6 +2404,27 @@ it.effect(
           });
           denied(linkedSourcePath, "capability_denied", "linked/remote session");
           denied(linkedSourcePath, "capability_denied", "Pass inline `content`");
+          expect(JSON.stringify(linkedSourcePath.result)).not.toContain(
+            "t3_attachment_prepare_upload",
+          );
+          expect(JSON.stringify(linkedSourcePath.result)).not.toContain("attachmentId");
+
+          // 5b. Local outside MCP client bootstrapping with sourcePath still recommends inline content or upload.
+          const unconfiguredProj = ProjectId.make("proj-unconfigured-bootstrap");
+          const clientBootstrapSourcePath = yield* call(fullClient, "project_hub", {
+            action: "bootstrap_project",
+            projectId: unconfiguredProj,
+            artifacts: [
+              {
+                slug: "boot-doc",
+                title: "Boot Doc",
+                kind: "markdown",
+                sourcePath: localFile,
+              },
+            ],
+          });
+          denied(clientBootstrapSourcePath, "capability_denied", "outside MCP client");
+          denied(clientBootstrapSourcePath, "capability_denied", "t3_attachment_prepare_upload");
 
           // 6. Pending upload owned by another caller explains ownership and alternatives.
           const uploadId = yield* storeUpload(
@@ -2433,12 +2454,21 @@ it.effect(
           denied(coordCrossBoard, "capability_denied", "Omit `projectId`");
           denied(coordCrossBoard, "capability_denied", "project_hub message_project");
 
-          // 9. Non-dream worker calling dream_inputs explains active dream requirement and alternative.
+          // 9. Ordinary worker calling dream_inputs is NOT pointed at trigger_dream (lacks Hub control).
           const nonDreamInputs = yield* call(threadScope(workerA), "project_memory", {
             action: "dream_inputs",
           });
           denied(nonDreamInputs, "capability_denied", "Only a running dream");
-          denied(nonDreamInputs, "capability_denied", "project_hub trigger_dream");
+          denied(nonDreamInputs, "capability_denied", "regular `project_memory`");
+          expect(JSON.stringify(nonDreamInputs.result)).not.toContain("trigger_dream");
+
+          // 9b. Hub Coordinator calling dream_inputs may be told about triggering a separate dream run.
+          const coordDreamInputs = yield* call(threadScope(coordA), "project_memory", {
+            action: "dream_inputs",
+          });
+          denied(coordDreamInputs, "capability_denied", "Only a running dream");
+          denied(coordDreamInputs, "capability_denied", "separate dream worker run");
+          denied(coordDreamInputs, "capability_denied", "project_hub trigger_dream");
 
           // 10. Tool descriptions accurately document sourcePath & optional resolve_comment resolved.
           expect(ProjectHubToolkit.tools.project_artifact.description).toContain(

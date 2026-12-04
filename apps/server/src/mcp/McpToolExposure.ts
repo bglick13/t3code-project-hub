@@ -18,6 +18,7 @@ const PROXY_DIRECT_TOOLS: ReadonlySet<string> = new Set([...DIRECT_TOOLS, TOOL_C
 const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
+const MAX_COMPACT_DESCRIPTION_CHARS = 160;
 // Sessions that ended are never reported here, so keep only the newest.
 const MAX_SESSIONS = 256;
 
@@ -92,14 +93,12 @@ const score = (
   terms: ReadonlyArray<string>,
 ) => {
   const name = tool.name.toLowerCase();
-  const nameTokens = name.split("_").filter(Boolean);
   const description = tool.description.toLowerCase();
   const keywords = TOOL_SEARCH_KEYWORDS[name];
   let total = 0;
   for (const term of terms) {
     if (term === name) total += 100;
-    else if (nameTokens.includes(term)) total += 6;
-    else if (keywords?.includes(term)) total += 5;
+    else if (keywords?.includes(term)) total += name.includes(term) ? 6 : 5;
     else if (name.includes(term)) total += 3;
     else if (description.includes(term)) total += 1;
   }
@@ -113,6 +112,11 @@ const utf8Bytes = (value: unknown): number => {
     return Number.POSITIVE_INFINITY;
   }
 };
+
+const compactDescription = (description: string): string =>
+  description.length <= MAX_COMPACT_DESCRIPTION_CHARS
+    ? description
+    : `${description.slice(0, MAX_COMPACT_DESCRIPTION_CHARS - 1).trimEnd()}…`;
 
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
@@ -158,29 +162,54 @@ export const make = (
         .slice(0, MAX_RESULTS)
         .map((match) => match.tool);
       if (options?.mode === "deferred-proxy") {
+        // Reserve compact entries for every ranked match first so large schemas never evict
+        // lower-ranked matches from discovery, then attach full schemas in rank order.
         const results: Array<ListedTool> = [];
         for (const tool of found) {
-          const withSchema: ListedTool = {
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-          };
-          if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
-            results.push(withSchema);
-            continue;
-          }
           const compact: ListedTool = { name: tool.name, description: tool.description };
           if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
             results.push(compact);
             continue;
           }
-          if (results.length === 0) {
-            results.push({
-              name: tool.name,
-              description: `${tool.description.slice(0, 200)} (Truncated: exceeds response budget.)`,
-            });
+          const truncated: ListedTool = {
+            name: tool.name,
+            description: `${tool.description.slice(0, 200)} (Truncated: exceeds response budget.)`,
+          };
+          if (
+            results.length === 0 ||
+            utf8Bytes({ tools: [...results, truncated] }) <= MAX_PROXY_SCHEMA_BYTES
+          ) {
+            results.push(truncated);
+            continue;
           }
           break;
+        }
+        for (let i = 0; i < results.length; i += 1) {
+          const tool = found[i]!;
+          const withSchema: ListedTool = {
+            name: results[i]!.name,
+            description: results[i]!.description,
+            inputSchema: tool.inputSchema,
+          };
+          const candidate = results.with(i, withSchema);
+          if (utf8Bytes({ tools: candidate }) <= MAX_PROXY_SCHEMA_BYTES) {
+            results[i] = withSchema;
+            continue;
+          }
+          // If the top match's schema misses the cap only due to verbose peer descriptions,
+          // shorten peer descriptions instead of dropping peers or the top schema.
+          if (i === 0) {
+            const tightened = candidate.map((entry, idx) =>
+              idx === 0
+                ? entry
+                : { name: entry.name, description: compactDescription(entry.description) },
+            );
+            if (utf8Bytes({ tools: tightened }) <= MAX_PROXY_SCHEMA_BYTES) {
+              for (let j = 0; j < tightened.length; j += 1) {
+                results[j] = tightened[j]!;
+              }
+            }
+          }
         }
         return results;
       }
