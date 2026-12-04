@@ -1,4 +1,4 @@
-import { GuestMessageId, ScheduledTaskId } from "@t3tools/contracts";
+import { GuestMessageId, NodeId, ScheduledTaskId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -17,6 +17,7 @@ import {
   isCoordinatorBackgroundGroupExpanded,
   isCoordinatorThreadViewMode,
   parseCoordinatorAutomatedPrompt,
+  parseDelegatedTaskNotification,
   toggleCoordinatorBackgroundGroupExpansion,
   workItemNotifiesUser,
   type CoordinatorWorkItemLike,
@@ -86,7 +87,7 @@ describe("projectHubCoordinatorThread", () => {
         false,
       ]);
       expect(parsed.summaryLines).toEqual([
-        "Which default view?: Option A: default to All activity",
+        "Option A: default to All activity · Which default view?",
         "Ben: @coordinator please prioritize #140",
         "#138 Mobile coordinator scroll stability",
         "Daily PR triage",
@@ -158,9 +159,32 @@ describe("projectHubCoordinatorThread", () => {
       expect(parsed?.kind).toBe("inbox_batch");
       if (parsed?.kind !== "inbox_batch") return;
       expect(parsed.summaryLines).toEqual([
-        "Release plan?: Ship v2.1. Hold v2.2",
-        "Which build?: v2.1 (Recommended). Fast path",
+        "Ship v2.1. Hold v2.2 · Release plan?",
+        "v2.1 (Recommended). Fast path · Which build?",
       ]);
+    });
+
+    it("keeps the user's Outbox answer intact at the front when the question exceeds the preview budget", () => {
+      const longQuestion =
+        "Before we cut the v2.4 release candidate and publish the signed desktop, web, and mobile binaries to production channels, which rollout strategy should we use?";
+      expect(longQuestion.length).toBeGreaterThan(120);
+      const prompt = [
+        "<project_inbox_batch>",
+        "You have 1 coalesced project event to process:",
+        "",
+        `- [user_message] (source=user, at=2026-12-04T12:00:00Z): Outbox answer for messageId=msg-long: the user chose "Canary 10% first" (optionId=opt_canary). Question: ${JSON.stringify(longQuestion)}`,
+        "</project_inbox_batch>",
+      ].join("\n");
+
+      const parsed = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
+        text: prompt,
+      });
+      expect(parsed?.kind).toBe("inbox_batch");
+      if (parsed?.kind !== "inbox_batch") return;
+      expect(parsed.summaryLines[0]).toMatch(/^Canary 10% first · Before we cut/);
+      expect(parsed.summaryLines[0]!.length).toBeLessThanOrEqual(120);
     });
 
     it("parses <project_coordinator_session_rotation> prompts", () => {
@@ -257,6 +281,36 @@ describe("projectHubCoordinatorThread", () => {
       expect(pluralTerminal?.kind).toBe("delegated_task_wake");
       if (pluralTerminal?.kind === "delegated_task_wake") {
         expect(pluralTerminal.taskCount).toBe(2);
+      }
+
+      // Quoted, indented, fenced, or inline-body headings must NOT inflate delegated task count.
+      const quotedBodyBatch = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...AGENT_SERVER_PROVENANCE,
+        text: [
+          "Delegated task task-1 (Audit parser) in child thread thread-1 [completed]:",
+          "Found examples in the logs:",
+          "Delegated task task-no-blank [completed]:",
+          "  Delegated task task-indented [completed]:",
+          "> Delegated task task-blockquote [completed]:",
+          "",
+          "```",
+          "Delegated task task-fenced [completed]:",
+          "```",
+          "",
+          "Delegated task task-inline-text [completed]: should not count as a header",
+          "",
+          "Delegated task task-2 (Run verification) in child thread thread-2 [completed]:",
+          "All green.",
+        ].join("\n"),
+      });
+      expect(quotedBodyBatch?.kind).toBe("delegated_task_wake");
+      if (quotedBodyBatch?.kind === "delegated_task_wake") {
+        expect(quotedBodyBatch.taskCount).toBe(2);
+        expect(quotedBodyBatch.summaryLines).toEqual([
+          "Audit parser [completed]",
+          "Run verification [completed]",
+        ]);
       }
 
       // A human talking about a failed delegated task must NOT be treated as an automated wakeup.
@@ -572,6 +626,81 @@ describe("projectHubCoordinatorThread", () => {
       });
       expect(scheduled.visibility).toBe("background");
       expect(scheduled.reason).toBe("scheduled_automation");
+
+      const sentUserMessageQuietInbox = classifyCoordinatorTurn({
+        id: "m-inbox-sent-msg",
+        userMessage: {
+          role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
+          text: [
+            "<project_inbox_batch>",
+            "You have 1 coalesced project event to process:",
+            '- [timer_fired] (source=timer:t-1, at=2026-12-04T12:00:00Z): {"title":"Heartbeat"}',
+            "</project_inbox_batch>",
+          ].join("\n"),
+        },
+        hasSentUserMessage: true,
+      });
+      expect(sentUserMessageQuietInbox.visibility).toBe("for_me");
+      expect(sentUserMessageQuietInbox.reason).toBe("sent_user_message");
+    });
+
+    it("classifies structured delegated_task notifications and accounts for them in background breakdowns", () => {
+      const delegatedNotification = {
+        source: {
+          kind: "delegated_task" as const,
+          taskIds: [NodeId.make("node:delegated-task:1"), NodeId.make("node:delegated-task:2")],
+        },
+        outcome: "completed" as const,
+        summary: "2 delegated tasks finished: Build web, Build mobile",
+      };
+      const parsed = parseDelegatedTaskNotification(delegatedNotification);
+      expect(parsed?.kind).toBe("delegated_task_wake");
+      expect(parsed?.taskCount).toBe(2);
+      expect(parsed?.summaryLines).toEqual(["2 delegated tasks finished: Build web, Build mobile"]);
+
+      const turns = classifyCoordinatorTurns([
+        {
+          id: "u-human",
+          runId: "run-human",
+          userMessage: { role: "user", createdBy: "user", text: "Kick off builds" },
+          entryIds: ["u-human", "a-human"],
+        },
+        {
+          id: "notif-steered",
+          runId: "run-human",
+          delegatedNotification,
+          entryIds: ["notif-steered", "a-steered"],
+        },
+        {
+          id: "notif-quiet",
+          runId: "run-bg-wake",
+          delegatedNotification,
+          entryIds: ["notif-quiet", "a-bg-wake"],
+        },
+        {
+          id: "notif-sent-msg",
+          runId: "run-sent-msg",
+          delegatedNotification,
+          hasSentUserMessage: true,
+          entryIds: ["notif-sent-msg", "sent-1", "a-sent-msg"],
+        },
+      ]);
+
+      expect(turns.map((turn) => [turn.id, turn.visibility, turn.reason])).toEqual([
+        ["u-human", "for_me", "human_message"],
+        ["notif-steered", "for_me", "steered_for_me_run"],
+        ["notif-quiet", "background", "delegated_task_wake"],
+        ["notif-sent-msg", "for_me", "sent_user_message"],
+      ]);
+
+      const groups = extractCoordinatorBackgroundGroups(turns);
+      expect(groups).toHaveLength(1);
+      expect(groups[0]!.eventCount).toBe(2);
+      expect(groups[0]!.breakdown).toEqual([{ category: "delegated_wake", count: 2 }]);
+      expect(formatCoordinatorBackgroundGroupBreakdown(groups[0]!.breakdown)).toBe(
+        "2 worker wakeups",
+      );
     });
 
     it("carries For me visibility across steered quiet inbox batches in the same human run", () => {

@@ -65,6 +65,7 @@ import {
   isOrchestrationV2WorkActive,
   type MessageId,
   type OrchestrationV2IdleCompaction,
+  type OrchestrationV2Notification,
   type WorktreeSetupSnapshot,
   type OrchestrationV2ProjectedTurnItem,
   type RunAttemptId,
@@ -2516,9 +2517,13 @@ export function deriveMessagesTimelineRows(
           getAnchorTurnId: (row) =>
             row.kind === "message" && row.message.role === "user"
               ? row.message.id
-              : row.kind === "context-compaction"
+              : row.kind === "work" &&
+                  row.groupedEntries.length === 1 &&
+                  delegatedTaskNotificationFromWorkEntry(row.groupedEntries[0]!) !== null
                 ? row.id
-                : null,
+                : row.kind === "context-compaction"
+                  ? row.id
+                  : null,
           isTrailingPinnedRow: (row) =>
             row.kind === "working" || row.kind === "thinking" || row.kind === "work-live",
           createGroupRow: ({ group, expanded, memberRows }): MessagesTimelineRow => {
@@ -2577,6 +2582,16 @@ function coordinatorEntryRunId(entry: TimelineEntry): RunId | null {
   }
 }
 
+function delegatedTaskNotificationFromWorkEntry(
+  workEntry: WorkLogEntry,
+): OrchestrationV2Notification | null {
+  const item = workEntry.structuredPayload ?? workEntry.projectedItem?.item;
+  if (item?.type !== "notification" || item.source.kind !== "delegated_task") {
+    return null;
+  }
+  return item;
+}
+
 function classifyWebTimelineCoordinatorTurns(input: {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
   readonly pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId> | undefined;
@@ -2593,10 +2608,12 @@ function classifyWebTimelineCoordinatorTurns(input: {
     runId: RunId | null;
     runIds: Set<RunId>;
     isSteer: boolean;
-    userMessage: ChatMessage;
+    userMessage?: ChatMessage | undefined;
+    delegatedNotification?: OrchestrationV2Notification | undefined;
     workItems: Array<CoordinatorWorkItemLike>;
     entryIds: Array<string>;
     hasPendingUserAction: boolean;
+    hasSentUserMessage: boolean;
     hasStreamingMessage: boolean;
     hasInProgressWork: boolean;
   }> = [];
@@ -2616,8 +2633,32 @@ function classifyWebTimelineCoordinatorTurns(input: {
         workItems: [],
         entryIds: [entry.id, entry.message.id],
         hasPendingUserAction: false,
+        hasSentUserMessage: false,
         hasStreamingMessage: false,
         hasInProgressWork: false,
+      };
+      inputs.push(current);
+      continue;
+    }
+    const delegatedNotification =
+      entry.kind === "work" ? delegatedTaskNotificationFromWorkEntry(entry.entry) : null;
+    if (delegatedNotification !== null && entry.kind === "work") {
+      const entryRunId = entry.entry.runId ?? null;
+      const runIds = new Set<RunId>();
+      if (entryRunId !== null) runIds.add(entryRunId);
+      current = {
+        id: entry.id,
+        createdAt: entry.createdAt,
+        runId: entryRunId,
+        runIds,
+        isSteer: false,
+        delegatedNotification,
+        workItems: [],
+        entryIds: [entry.id],
+        hasPendingUserAction: false,
+        hasSentUserMessage: false,
+        hasStreamingMessage: false,
+        hasInProgressWork: entry.entry.toolLifecycleStatus === "inProgress",
       };
       inputs.push(current);
       continue;
@@ -2634,6 +2675,8 @@ function classifyWebTimelineCoordinatorTurns(input: {
       if (entry.message.streaming) {
         current.hasStreamingMessage = true;
       }
+    } else if (entry.kind === "sent-message") {
+      current.hasSentUserMessage = true;
     } else if (entry.kind === "work") {
       current.workItems.push(entry.entry);
       if (entry.entry.toolLifecycleStatus === "inProgress") {
@@ -2662,9 +2705,11 @@ function classifyWebTimelineCoordinatorTurns(input: {
       runId: turn.runId,
       isSteer: turn.isSteer,
       userMessage: turn.userMessage,
+      delegatedNotification: turn.delegatedNotification,
       workItems: turn.workItems,
       entryIds: turn.entryIds,
       hasPendingUserAction: turn.hasPendingUserAction,
+      hasSentUserMessage: turn.hasSentUserMessage,
       isActive,
     };
   });

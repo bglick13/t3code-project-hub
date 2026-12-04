@@ -2,6 +2,7 @@ import type {
   GuestMessageAttribution,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
+  OrchestrationV2Notification,
   OrchestrationV2TurnItem,
   ScheduledTaskId,
 } from "@t3tools/contracts";
@@ -124,6 +125,7 @@ export type CoordinatorTurnReason =
   | "guest_message"
   | "inbox_human_input"
   | "coordinator_notified_user"
+  | "sent_user_message"
   | "active_turn"
   | "steered_for_me_run"
   | "inbox_background"
@@ -151,18 +153,22 @@ export interface CoordinatorBackgroundBreakdownEntry {
 }
 
 export interface CoordinatorTurnClassificationInput {
-  /** Stable identifier for the turn (typically the initiating user message ID). */
+  /** Stable identifier for the turn (typically the initiating user message or notification ID). */
   readonly id: string;
   readonly createdAt?: string | null | undefined;
   readonly runId?: string | null | undefined;
   /** True when this prompt steered an active run (`steer` or `promoted_queued_to_steer`). */
   readonly isSteer?: boolean | undefined;
-  readonly userMessage: CoordinatorPromptInput;
+  readonly userMessage?: CoordinatorPromptInput | undefined;
+  /** Structured delegated-task completion notification that initiated this run. */
+  readonly delegatedNotification?: OrchestrationV2Notification | undefined;
   readonly workItems?: ReadonlyArray<CoordinatorWorkItemLike> | undefined;
   /** Entry IDs belonging to this turn (for Thread Find / jump-to-message lookup). */
   readonly entryIds?: ReadonlyArray<string> | undefined;
   /** Keep visible when a turn currently requires human approval or user input. */
   readonly hasPendingUserAction?: boolean | undefined;
+  /** Keep visible when a turn explicitly sent a message to the user via `send_to_user`. */
+  readonly hasSentUserMessage?: boolean | undefined;
   /** Keep visible while this turn or its run is actively streaming/running. */
   readonly isActive?: boolean | undefined;
 }
@@ -203,11 +209,12 @@ const ROTATION_HEADER_RE = /rotation #(\d+),\s*trigger:\s*([^,)]+),\s*reason:\s*
 const ROTATION_PENDING_INBOX_RE = /(\d+) pending inbox events? remain queued/i;
 
 const DELEGATED_TASK_STRUCTURED_LINE_RE =
-  /^Delegated task\s+(\S+?)(?:\s+\((.+)\))?(?:\s+in child thread\s+[^\s)]+)?\s+(?:\[(completed|failed|cancelled|interrupted)\]|(reached a terminal state))(?::(?:\s*(.*))?|\.\s+Use task_status with taskId\s+\S+\s+to read the result\.)$/i;
+  /^Delegated task\s+([A-Za-z0-9][A-Za-z0-9:._-]*)(?:\s+\((.+)\))?(?:\s+in child thread\s+[^\s)]+)?\s+(?:\[(completed|failed|cancelled|interrupted)\]|(reached a terminal state))(?::|\.\s+Use task_status with taskId\s+\S+\s+to read the result\.)$/i;
 const DELEGATED_TASK_TERMINAL_LINE_RE =
   /^Delegated tasks?\s+(.+?)\s+reached (?:a )?terminal states?\./i;
 const DELEGATED_TASK_QUESTION_LINE_RE =
-  /^Delegated task\s+(\S+)\s+(?:asked a question|is blocked on a question)/i;
+  /^Delegated task\s+([A-Za-z0-9][A-Za-z0-9:._-]*)\s+(?:asked a question|is blocked on a question)/i;
+const MARKDOWN_CODE_FENCE_RE = /^\s*(?:`{3,}|~{3,})/;
 
 const MAX_SUMMARY_LINE_CHARS = 120;
 
@@ -417,7 +424,7 @@ function buildInboxEventSummaryLine(input: {
       const decodedChoice = tryParseJsonStringLiteral(rawChoice) ?? rawChoice;
       const question = match[3] ? tryParseJsonStringLiteral(match[3]) : null;
       if (question && decodedChoice) {
-        return clipText(`${question}: ${decodedChoice}`);
+        return clipText(`${decodedChoice} · ${question}`);
       }
       if (decodedChoice) {
         return clipText(decodedChoice);
@@ -627,14 +634,27 @@ function parseDelegatedTaskWakePrompt(
   const items: Array<ParsedDelegatedTaskWakeItem> = [];
   const summaryLines: Array<string> = [];
   const statuses: Array<string> = [];
+  const seenTaskIds = new Set<string>();
   let structuredMatches = 0;
+  let inCodeFence = false;
 
-  for (const line of lines) {
-    const lineTrimmed = line.trim();
-    const structured = DELEGATED_TASK_STRUCTURED_LINE_RE.exec(lineTrimmed);
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const rawLine = lines[lineIndex]!;
+    if (MARKDOWN_CODE_FENCE_RE.test(rawLine)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) continue;
+    // Server joins delegated task blocks with `\n\n` at column 0; ignore quoted/indented body lines.
+    const atBlockBoundary = lineIndex === 0 || lines[lineIndex - 1]!.trim().length === 0;
+    if (!atBlockBoundary) continue;
+    const lineCandidate = rawLine.trimEnd();
+    const structured = DELEGATED_TASK_STRUCTURED_LINE_RE.exec(lineCandidate);
     if (structured) {
-      structuredMatches += 1;
       const taskId = structured[1] ?? "";
+      if (taskId.length > 0 && seenTaskIds.has(taskId)) continue;
+      if (taskId.length > 0) seenTaskIds.add(taskId);
+      structuredMatches += 1;
       const title = structured[2]?.trim() ?? "";
       const status = structured[3]?.toLowerCase() ?? "terminal";
       statuses.push(status);
@@ -646,7 +666,7 @@ function parseDelegatedTaskWakePrompt(
       items.push({ id: `wake:${structuredMatches}:${taskId || label}`, summaryLine });
       continue;
     }
-    const terminal = DELEGATED_TASK_TERMINAL_LINE_RE.exec(lineTrimmed);
+    const terminal = DELEGATED_TASK_TERMINAL_LINE_RE.exec(lineCandidate);
     if (terminal) {
       const taskIds = (terminal[1] ?? "")
         .split(",")
@@ -657,18 +677,21 @@ function parseDelegatedTaskWakePrompt(
       for (let idx = 0; idx < count; idx += 1) {
         statuses.push("terminal");
       }
-      const summaryLine = clipText(lineTrimmed);
+      const summaryLine = clipText(lineCandidate);
       summaryLines.push(summaryLine);
       items.push({ id: `wake:${structuredMatches}:terminal`, summaryLine });
       continue;
     }
-    const question = DELEGATED_TASK_QUESTION_LINE_RE.exec(lineTrimmed);
+    const question = DELEGATED_TASK_QUESTION_LINE_RE.exec(lineCandidate);
     if (question) {
+      const taskId = question[1] ?? "";
+      if (taskId.length > 0 && seenTaskIds.has(taskId)) continue;
+      if (taskId.length > 0) seenTaskIds.add(taskId);
       structuredMatches += 1;
       statuses.push("question");
-      const summaryLine = clipText(lineTrimmed);
+      const summaryLine = clipText(lineCandidate);
       summaryLines.push(summaryLine);
-      items.push({ id: `wake:${structuredMatches}:${question[1] ?? "question"}`, summaryLine });
+      items.push({ id: `wake:${structuredMatches}:${taskId || "question"}`, summaryLine });
     }
   }
 
@@ -693,6 +716,36 @@ function parseDelegatedTaskWakePrompt(
     items,
     summaryLines,
     rawBody: input.text,
+  };
+}
+
+/** Parses a structured delegated-task completion notification into a wake prompt summary. */
+export function parseDelegatedTaskNotification(
+  notification: OrchestrationV2Notification,
+): ParsedDelegatedTaskWakePrompt | null {
+  if (notification.source.kind !== "delegated_task") return null;
+  const taskIds = notification.source.taskIds;
+  const taskCount = Math.max(1, taskIds.length);
+  const summaryLine = clipText(notification.summary);
+  const summaryLines = summaryLine.length > 0 ? [summaryLine] : [];
+  const statuses = Array.from({ length: taskCount }, () => notification.outcome);
+  const items: Array<ParsedDelegatedTaskWakeItem> =
+    taskIds.length > 0
+      ? taskIds.map((taskId, index) => ({
+          id: `wake:${index + 1}:${taskId}`,
+          summaryLine: summaryLine || taskId,
+        }))
+      : summaryLine.length > 0
+        ? [{ id: "wake:1:delegated_task", summaryLine }]
+        : [];
+  return {
+    kind: "delegated_task_wake",
+    taskCount,
+    statuses,
+    hasHumanInput: false,
+    items,
+    summaryLines,
+    rawBody: notification.detail?.trim() || notification.summary,
   };
 }
 
@@ -809,10 +862,17 @@ export function workItemNotifiesUser(item: CoordinatorWorkItemLike): boolean {
 export function classifyCoordinatorTurn(
   input: CoordinatorTurnClassificationInput,
 ): ClassifiedCoordinatorTurn {
-  const presentation = resolveUserMessagePresentation(input.userMessage);
-  const parsedPrompt = parseCoordinatorAutomatedPrompt(input.userMessage);
+  const presentation =
+    input.userMessage !== undefined ? resolveUserMessagePresentation(input.userMessage) : null;
+  const parsedPrompt =
+    input.delegatedNotification !== undefined
+      ? parseDelegatedTaskNotification(input.delegatedNotification)
+      : input.userMessage !== undefined
+        ? parseCoordinatorAutomatedPrompt(input.userMessage)
+        : null;
   const notifiedUser =
     input.hasPendingUserAction === true || (input.workItems?.some(workItemNotifiesUser) ?? false);
+  const sentUserMessage = input.hasSentUserMessage === true;
   const isActive = input.isActive === true;
   const entryIds = input.entryIds ?? [input.id];
   const createdAt = input.createdAt ?? null;
@@ -836,6 +896,17 @@ export function classifyCoordinatorTurn(
           createdAt,
           visibility: "for_me",
           reason: "coordinator_notified_user",
+          parsedPrompt,
+          notifiedUser,
+          entryIds,
+        };
+      }
+      if (sentUserMessage) {
+        return {
+          id: input.id,
+          createdAt,
+          visibility: "for_me",
+          reason: "sent_user_message",
           parsedPrompt,
           notifiedUser,
           entryIds,
@@ -875,6 +946,18 @@ export function classifyCoordinatorTurn(
       };
     }
 
+    if (sentUserMessage) {
+      return {
+        id: input.id,
+        createdAt,
+        visibility: "for_me",
+        reason: "sent_user_message",
+        parsedPrompt,
+        notifiedUser,
+        entryIds,
+      };
+    }
+
     if (isActive) {
       return {
         id: input.id,
@@ -898,16 +981,36 @@ export function classifyCoordinatorTurn(
     };
   }
 
+  if (presentation === null) {
+    return {
+      id: input.id,
+      createdAt,
+      visibility: notifiedUser || sentUserMessage || isActive ? "for_me" : "background",
+      reason: notifiedUser
+        ? "coordinator_notified_user"
+        : sentUserMessage
+          ? "sent_user_message"
+          : isActive
+            ? "active_turn"
+            : "agent_message",
+      parsedPrompt: null,
+      notifiedUser,
+      entryIds,
+    };
+  }
+
   if (presentation.attribution === "automation") {
     return {
       id: input.id,
       createdAt,
-      visibility: notifiedUser || isActive ? "for_me" : "background",
+      visibility: notifiedUser || sentUserMessage || isActive ? "for_me" : "background",
       reason: notifiedUser
         ? "coordinator_notified_user"
-        : isActive
-          ? "active_turn"
-          : "scheduled_automation",
+        : sentUserMessage
+          ? "sent_user_message"
+          : isActive
+            ? "active_turn"
+            : "scheduled_automation",
       parsedPrompt: null,
       notifiedUser,
       entryIds,
@@ -917,17 +1020,19 @@ export function classifyCoordinatorTurn(
   if (
     presentation.attribution === "agent" ||
     presentation.attribution === "t3code" ||
-    hasServerAutomatedProvenance(input.userMessage)
+    (input.userMessage !== undefined && hasServerAutomatedProvenance(input.userMessage))
   ) {
     return {
       id: input.id,
       createdAt,
-      visibility: notifiedUser || isActive ? "for_me" : "background",
+      visibility: notifiedUser || sentUserMessage || isActive ? "for_me" : "background",
       reason: notifiedUser
         ? "coordinator_notified_user"
-        : isActive
-          ? "active_turn"
-          : "agent_message",
+        : sentUserMessage
+          ? "sent_user_message"
+          : isActive
+            ? "active_turn"
+            : "agent_message",
       parsedPrompt: null,
       notifiedUser,
       entryIds,

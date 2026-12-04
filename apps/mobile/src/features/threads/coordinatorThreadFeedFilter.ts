@@ -1,9 +1,10 @@
-import type { RunId } from "@t3tools/contracts";
+import type { OrchestrationV2Notification, RunId } from "@t3tools/contracts";
 import {
   classifyCoordinatorTurns,
   collapseCoordinatorBackgroundRows,
   extractCoordinatorBackgroundGroups,
   findCoordinatorBackgroundGroupIdForEntry,
+  parseCoordinatorAutomatedPrompt,
   type ClassifiedCoordinatorTurn,
   type CoordinatorThreadViewMode,
   type CoordinatorTurnClassificationInput,
@@ -30,6 +31,38 @@ function mobileMessageIsSteer(message: ThreadFeedMessage): boolean {
   return message.inputIntent === "steer" || message.inputIntent === "promoted_queued_to_steer";
 }
 
+function delegatedTaskNotificationFromFeedEntry(
+  entry: ThreadFeedRow,
+): OrchestrationV2Notification | null {
+  if (entry.type !== "activity-group") return null;
+  for (const activity of entry.activities) {
+    const item = activity.projectedItem.item;
+    if (item.type === "notification" && item.source.kind === "delegated_task") {
+      return item;
+    }
+  }
+  return null;
+}
+
+export function coordinatorAutomatedPromptRowIdForMessage(
+  feed: ReadonlyArray<ThreadFeedEntry>,
+  messageId: string | null | undefined,
+): string | null {
+  if (!messageId) return null;
+  const entry = feed.find(
+    (candidate) =>
+      candidate.type === "message" &&
+      candidate.message.role === "user" &&
+      candidate.message.id === messageId,
+  );
+  if (entry?.type !== "message" || entry.message.attachments.length > 0) {
+    return null;
+  }
+  return parseCoordinatorAutomatedPrompt(entry.message) !== null
+    ? `coordinator-prompt:${entry.message.id}`
+    : null;
+}
+
 export function classifyMobileFeedCoordinatorTurns(
   feed: ReadonlyArray<ThreadFeedEntry>,
   options?: {
@@ -45,10 +78,12 @@ export function classifyMobileFeedCoordinatorTurns(
     runId: RunId | null;
     runIds: Set<RunId>;
     isSteer: boolean;
-    userMessage: ThreadFeedMessage;
+    userMessage?: ThreadFeedMessage | undefined;
+    delegatedNotification?: OrchestrationV2Notification | undefined;
     workItems: Array<CoordinatorWorkItemLike>;
     entryIds: Array<string>;
     hasPendingUserAction: boolean;
+    hasSentUserMessage: boolean;
     hasStreamingMessage: boolean;
     hasInProgressActivity: boolean;
   }> = [];
@@ -68,8 +103,39 @@ export function classifyMobileFeedCoordinatorTurns(
         workItems: [],
         entryIds: [entry.id, entry.message.id],
         hasPendingUserAction: false,
+        hasSentUserMessage: false,
         hasStreamingMessage: false,
         hasInProgressActivity: false,
+      };
+      inputs.push(current);
+      continue;
+    }
+    const delegatedNotification = delegatedTaskNotificationFromFeedEntry(entry);
+    if (delegatedNotification !== null && entry.type === "activity-group") {
+      const entryRunId = entry.runId ?? null;
+      const runIds = new Set<RunId>();
+      if (entryRunId !== null) runIds.add(entryRunId);
+      const entryIds = [entry.id];
+      let hasInProgressActivity = false;
+      for (const activity of entry.activities) {
+        if (activity.id !== entry.id) entryIds.push(activity.id);
+        if (activity.live === true || activity.lifecycleStatus === "inProgress") {
+          hasInProgressActivity = true;
+        }
+      }
+      current = {
+        id: entry.id,
+        createdAt: entry.createdAt,
+        runId: entryRunId,
+        runIds,
+        isSteer: false,
+        delegatedNotification,
+        workItems: [],
+        entryIds,
+        hasPendingUserAction: false,
+        hasSentUserMessage: false,
+        hasStreamingMessage: false,
+        hasInProgressActivity,
       };
       inputs.push(current);
       continue;
@@ -86,6 +152,8 @@ export function classifyMobileFeedCoordinatorTurns(
       if (entry.message.streaming) {
         current.hasStreamingMessage = true;
       }
+    } else if (entry.type === "sent-message") {
+      current.hasSentUserMessage = true;
     } else if (entry.type === "activity-group") {
       for (const activity of entry.activities) {
         if (activity.live === true || activity.lifecycleStatus === "inProgress") {
@@ -112,9 +180,11 @@ export function classifyMobileFeedCoordinatorTurns(
       runId: turn.runId,
       isSteer: turn.isSteer,
       userMessage: turn.userMessage,
+      delegatedNotification: turn.delegatedNotification,
       workItems: turn.workItems,
       entryIds: turn.entryIds,
       hasPendingUserAction: turn.hasPendingUserAction,
+      hasSentUserMessage: turn.hasSentUserMessage,
       isActive,
     };
   });
@@ -172,7 +242,11 @@ export function applyCoordinatorFilterToThreadFeed(input: {
     turns,
     expandedGroupIds: input.expandedGroupIds ?? EMPTY_STRING_SET,
     getAnchorTurnId: (row) =>
-      row.type === "message" && row.message.role === "user" ? row.message.id : null,
+      row.type === "message" && row.message.role === "user"
+        ? row.message.id
+        : delegatedTaskNotificationFromFeedEntry(row) !== null
+          ? row.id
+          : null,
     isTrailingPinnedRow: (row) =>
       row.type === "guest-pending" ||
       row.type === "pending-fold" ||

@@ -679,9 +679,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // The marker stops the O(entries) fold lookup once the entry is found, since
   // the href stays in the URL after the citation settles.
   const [citationExpandedFor, setCitationExpandedFor] = useState<string | null>(null);
+  const [citationExpandedBackgroundGroupFor, setCitationExpandedBackgroundGroupFor] = useState<
+    string | null
+  >(null);
   // Back/Forward can restore an earlier activation key, so the marker clears
   // between activations and a revisit opens the fold again.
   if (!citationRequest && citationExpandedFor !== null) setCitationExpandedFor(null);
+  if (!citationRequest && citationExpandedBackgroundGroupFor !== null) {
+    setCitationExpandedBackgroundGroupFor(null);
+  }
   const citationExpansionKey = citationRequest
     ? `${citationRequest.key}:${coordinatorViewMode ?? ""}`
     : null;
@@ -740,6 +746,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           ? backgroundGroupByEntryId.get(citedEntry.message.id)
           : undefined);
       if (citedBackgroundGroupId) {
+        setCitationExpandedBackgroundGroupFor(citationExpansionKey);
         if (!paintedExpandedBackgroundGroupIds.has(citedBackgroundGroupId)) {
           paintedExpandedBackgroundGroupIds = new Set(paintedExpandedBackgroundGroupIds).add(
             citedBackgroundGroupId,
@@ -898,6 +905,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [timelineViewportElement, setTimelineViewportElement] = useState<HTMLDivElement | null>(
     null,
   );
+  const citationPhase = citationRequest
+    ? resolveCitationPhase({
+        history: citationHistory,
+        messageId: citationRequest.citation.messageId,
+        entries: timelineEntries,
+        rows,
+      })
+    : null;
   const {
     target: readyCitationRequest,
     positioning: citationPositioning,
@@ -905,17 +920,34 @@ const ConversationTimeline = memo(function ConversationTimeline({
     alwaysRender: citationAlwaysRender,
   } = useAssistantCitationTarget({
     request: citationRequest,
-    phase: citationRequest
-      ? resolveCitationPhase({
-          history: citationHistory,
-          messageId: citationRequest.citation.messageId,
-          entries: timelineEntries,
-          rows,
-        })
-      : null,
+    phase: citationPhase,
     viewport: timelineViewportElement,
     onManualNavigation: navigateTimeline,
   });
+  // If an active background turn settles and collapses while this citation is active, reopen its
+  // group once so the citation can still land without overriding a later manual collapse.
+  if (
+    citationRequest &&
+    citationExpansionKey !== null &&
+    citationExpandedBackgroundGroupFor !== citationExpansionKey &&
+    citationPhase?._tag === "expanding" &&
+    coordinatorViewMode === "for_me"
+  ) {
+    const collapsedBackgroundGroup = rows.find(
+      (row): row is Extract<MessagesTimelineRow, { kind: "coordinator-background-group" }> =>
+        row.kind === "coordinator-background-group" &&
+        !row.expanded &&
+        row.memberEntryIds.includes(citationRequest.citation.messageId),
+    );
+    if (collapsedBackgroundGroup !== undefined) {
+      setCitationExpandedBackgroundGroupFor(citationExpansionKey);
+      setExpandedCoordinatorBackgroundGroupIds((previous) =>
+        previous.has(collapsedBackgroundGroup.groupId)
+          ? previous
+          : new Set(previous).add(collapsedBackgroundGroup.groupId),
+      );
+    }
+  }
   const [findListReady, setFindListReady] = useState(false);
   const handleListLoad = () => {
     onCitationListLoad();

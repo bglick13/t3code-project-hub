@@ -378,15 +378,6 @@ function CoordinatorAutomatedMessageRow({
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
-  const [revealedCitationKey, setRevealedCitationKey] = useState<string | null>(null);
-  const citationKey =
-    ctx.citationRequest?.citation.messageId === row.message.id ? ctx.citationRequest.key : null;
-  if (citationKey === null && revealedCitationKey !== null) {
-    setRevealedCitationKey(null);
-  } else if (citationKey !== null && citationKey !== revealedCitationKey) {
-    setRevealedCitationKey(citationKey);
-    if (!expanded) setExpanded(true);
-  }
   const revealRef = findRevealRef(() => setExpanded(true));
   const label = formatCoordinatorPromptCardLabel(parsed, m);
   const summary = formatCoordinatorPromptCardSummary(parsed, m);

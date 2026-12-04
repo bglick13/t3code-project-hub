@@ -5737,4 +5737,242 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
     expect(rows.map((row) => row.id)).toContain("u-human-paste");
     expect(rows.map((row) => row.id)).toContain("a-human-paste");
   });
+
+  it("collapses quiet structured delegated_task notification runs while preserving active, steered, notify_user, and send_to_user runs", () => {
+    const delegatedNotificationEntry = (
+      id: string,
+      runId: RunId,
+      taskIds: ReadonlyArray<NodeId>,
+      summary: string,
+      createdAt: string,
+    ): TimelineEntry => {
+      const now = DateTime.makeUnsafe(createdAt);
+      const item: OrchestrationV2TurnItem = {
+        id: TurnItemId.make(id),
+        threadId: ThreadId.make("thread-coord"),
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "notification",
+        source: { kind: "delegated_task", taskIds },
+        outcome: "completed",
+        summary,
+      };
+      return {
+        kind: "work",
+        id,
+        createdAt,
+        entry: {
+          id,
+          createdAt,
+          runId,
+          label: summary,
+          tone: "info",
+          itemType: "notification",
+          structuredPayload: item,
+          projectedItem: {
+            position: 1,
+            visibility: "local",
+            sourceThreadId: ThreadId.make("thread-coord"),
+            sourceItemId: TurnItemId.make(id),
+            item,
+          },
+        },
+      };
+    };
+
+    const humanRunId = RunId.make("run-human");
+    const quietWakeRunId = RunId.make("run-wake-quiet");
+    const notifyWakeRunId = RunId.make("run-wake-notify");
+    const sentMsgWakeRunId = RunId.make("run-wake-sent");
+    const activeWakeRunId = RunId.make("run-wake-active");
+
+    const timelineEntries: ReadonlyArray<TimelineEntry> = [
+      messageEntry("u-human", "user", "Run all checks", "2026-12-04T10:00:00Z", humanRunId, {
+        createdBy: "user",
+        creationSource: "web",
+      }),
+      messageEntry("a-human", "assistant", "Spawned workers.", "2026-12-04T10:00:05Z", humanRunId),
+      // Steered into human run -> stays visible in For me.
+      delegatedNotificationEntry(
+        "notif-steered",
+        humanRunId,
+        [NodeId.make("node:delegated-task:steer")],
+        'Delegated task "Quick lint" finished',
+        "2026-12-04T10:00:06Z",
+      ),
+      messageEntry(
+        "a-steered",
+        "assistant",
+        "Quick lint passed.",
+        "2026-12-04T10:00:08Z",
+        humanRunId,
+      ),
+      // Quiet delegated completion in its own settled run -> collapses in For me.
+      delegatedNotificationEntry(
+        "notif-quiet",
+        quietWakeRunId,
+        [NodeId.make("node:delegated-task:1"), NodeId.make("node:delegated-task:2")],
+        "2 delegated tasks finished: Web build, Mobile build",
+        "2026-12-04T10:05:00Z",
+      ),
+      messageEntry(
+        "a-quiet",
+        "assistant",
+        "Updated board silently.",
+        "2026-12-04T10:05:05Z",
+        quietWakeRunId,
+      ),
+      // Delegated completion that calls project_hub notify_user -> stays visible.
+      delegatedNotificationEntry(
+        "notif-notify",
+        notifyWakeRunId,
+        [NodeId.make("node:delegated-task:3")],
+        'Delegated task "Security scan" finished',
+        "2026-12-04T10:06:00Z",
+      ),
+      {
+        kind: "work",
+        id: "w-notify",
+        createdAt: "2026-12-04T10:06:02Z",
+        entry: {
+          id: "w-notify",
+          createdAt: "2026-12-04T10:06:02Z",
+          label: "project_hub",
+          tone: "tool",
+          runId: notifyWakeRunId,
+          toolTitle: "project_hub",
+          toolData: {
+            toolName: "project_hub",
+            input: { action: "notify_user", title: "Scan alert", body: "Please inspect" },
+          },
+        },
+      },
+      messageEntry(
+        "a-notify",
+        "assistant",
+        "Notified in Outbox.",
+        "2026-12-04T10:06:05Z",
+        notifyWakeRunId,
+      ),
+      // Delegated completion that uses send_to_user -> stays visible.
+      delegatedNotificationEntry(
+        "notif-sent",
+        sentMsgWakeRunId,
+        [NodeId.make("node:delegated-task:4")],
+        'Delegated task "Draft release notes" finished',
+        "2026-12-04T10:07:00Z",
+      ),
+      {
+        kind: "sent-message",
+        id: "sent-msg-1",
+        createdAt: "2026-12-04T10:07:02Z",
+        runId: sentMsgWakeRunId,
+        text: "Here are the draft release notes.",
+      },
+      messageEntry(
+        "a-sent",
+        "assistant",
+        "Shared notes above.",
+        "2026-12-04T10:07:05Z",
+        sentMsgWakeRunId,
+      ),
+      // Active delegated completion -> stays visible while running.
+      delegatedNotificationEntry(
+        "notif-active",
+        activeWakeRunId,
+        [NodeId.make("node:delegated-task:5")],
+        'Delegated task "E2E suite" finished',
+        "2026-12-04T10:08:00Z",
+      ),
+      messageEntry(
+        "a-active",
+        "assistant",
+        "Reviewing E2E logs...",
+        "2026-12-04T10:08:02Z",
+        activeWakeRunId,
+        { streaming: true },
+      ),
+    ];
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun: {
+        runId: activeWakeRunId,
+        status: "running",
+        startedAt: "2026-12-04T10:08:00Z",
+        completedAt: null,
+      },
+      runningRunId: activeWakeRunId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+
+    const rowIds = rows.map((row) => row.id);
+    expect(rowIds).toContain("u-human");
+    expect(rowIds).toContain("notif-steered");
+    expect(rowIds).toContain("a-steered");
+    expect(rowIds).toContain("coordinator-bg-group:notif-quiet");
+    expect(rowIds).not.toContain("notif-quiet");
+    expect(rowIds).not.toContain("a-quiet");
+    expect(rowIds).toContain("notif-notify");
+    expect(rowIds).toContain("a-notify");
+    expect(rowIds).toContain("notif-sent");
+    expect(rowIds).toContain("sent-msg-1");
+    expect(rowIds).toContain("a-sent");
+    expect(rowIds).toContain("notif-active");
+    expect(rowIds).toContain("a-active");
+
+    expect(rows.find((row) => row.kind === "coordinator-background-group")).toMatchObject({
+      groupId: "coordinator-bg-group:notif-quiet",
+      turnCount: 1,
+      eventCount: 2,
+      breakdown: [{ category: "delegated_wake", count: 2 }],
+    });
+  });
+
+  it("preserves quiet inbox runs in For me mode when they send a message via send_to_user", () => {
+    const sentRunId = RunId.make("run-inbox-sent");
+    const timelineEntries: ReadonlyArray<TimelineEntry> = [
+      messageEntry(
+        "u-inbox-sent",
+        "user",
+        makeInbox("timer_fired", '{"title":"Daily summary"}'),
+        "2026-12-04T10:00:00Z",
+        sentRunId,
+        serverSystem,
+      ),
+      {
+        kind: "sent-message",
+        id: "sent-daily-1",
+        createdAt: "2026-12-04T10:00:02Z",
+        runId: sentRunId,
+        text: "Daily status digest ready for review.",
+      },
+      messageEntry("a-inbox-sent", "assistant", "Done.", "2026-12-04T10:00:05Z", sentRunId),
+    ];
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+    expect(rows.some((row) => row.kind === "coordinator-background-group")).toBe(false);
+    expect(rows.map((row) => row.id)).toContain("u-inbox-sent");
+    expect(rows.map((row) => row.id)).toContain("sent-daily-1");
+    expect(rows.map((row) => row.id)).toContain("a-inbox-sent");
+  });
 });

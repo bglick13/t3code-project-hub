@@ -12599,4 +12599,267 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepEqual(queryTransactions, [null]);
       }),
   );
+
+  it.effect(
+    "preserves project_hub notify_user tool calls across 151+ work-item history deferral while still deferring unrelated project_hub actions",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const projectId = ProjectId.make("project:notify-user-defer");
+        const threadId = ThreadId.make("thread:notify-user-defer");
+        const runId = RunId.make("run:notify-user-defer:1");
+        const providerThreadId = ProviderThreadId.make("provider-thread:notify-user-defer:1");
+        const now = DateTime.makeUnsafe("2026-12-04T12:00:00.000Z");
+
+        yield* store.apply({
+          id: EventId.make("event:notify-user-defer:create"),
+          type: "thread.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            createdBy: "system",
+            creationSource: "server",
+            id: threadId,
+            projectId,
+            title: "Coordinator",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThreadId,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("event:notify-user-defer:run"),
+          type: "run.created",
+          threadId,
+          runId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId,
+            userMessageId: MessageId.make("msg:notify-user-defer:user"),
+            rootNodeId: NodeId.make("node:notify-user-defer:root"),
+            activeAttemptId: null,
+            status: "completed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+
+        const baseItem = (ordinal: number) => ({
+          id: TurnItemId.make(`turn-item:notify-user-defer:${ordinal}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed" as const,
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        });
+
+        yield* store.apply({
+          id: EventId.make("event:notify-user-defer:human-user"),
+          type: "turn-item.updated",
+          threadId,
+          driver,
+          occurredAt: now,
+          payload: {
+            ...baseItem(0),
+            runId: null,
+            type: "user_message",
+            messageId: MessageId.make("msg:notify-user-defer:human"),
+            inputIntent: "turn_start",
+            text: "Watch the release",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+        });
+
+        yield* store.apply({
+          id: EventId.make("event:notify-user-defer:user"),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          driver,
+          occurredAt: now,
+          payload: {
+            ...baseItem(1),
+            type: "user_message",
+            messageId: MessageId.make("msg:notify-user-defer:user"),
+            inputIntent: "turn_start",
+            text: "<project_inbox_batch>\nYou have 1 coalesced project event.\n</project_inbox_batch>",
+            attachments: [],
+            createdBy: "system",
+            creationSource: "server",
+          },
+        });
+
+        const directNotifyOrdinal = 40;
+        const deferredNotifyOrdinal = 80;
+        const codeModeNotifyOrdinal = 100;
+        const statusActionOrdinal = 120;
+        const listTimersActionOrdinal = 121;
+
+        for (let ordinal = 2; ordinal <= 160; ordinal += 1) {
+          let payload: OrchestrationV2TurnItem;
+          if (ordinal === directNotifyOrdinal) {
+            payload = {
+              ...baseItem(ordinal),
+              type: "dynamic_tool",
+              toolName: "mcp__t3-code__project_hub",
+              input: { action: "notify_user", title: "Decision needed", body: "Choose A or B" },
+              output: { outboxMessage: { id: "outbox-1" } },
+            };
+          } else if (ordinal === deferredNotifyOrdinal) {
+            payload = {
+              ...baseItem(ordinal),
+              type: "dynamic_tool",
+              toolName: "mcp__t3-code__tool_call",
+              input: {
+                name: "project_hub",
+                arguments: { action: "notify_user", title: "Deploy ready", body: "Approve" },
+              },
+            };
+          } else if (ordinal === codeModeNotifyOrdinal) {
+            payload = {
+              ...baseItem(ordinal),
+              type: "dynamic_tool",
+              toolName: "execute",
+              input: { code: "project_hub({ action: 'notify_user' })" },
+              output: JSON.stringify({ outboxMessage: { id: "outbox-2" } }),
+            };
+          } else if (ordinal === statusActionOrdinal) {
+            payload = {
+              ...baseItem(ordinal),
+              type: "dynamic_tool",
+              toolName: "mcp__t3-code__project_hub",
+              input: { action: "status" },
+              output: { tasks: [] },
+            };
+          } else if (ordinal === listTimersActionOrdinal) {
+            payload = {
+              ...baseItem(ordinal),
+              type: "dynamic_tool",
+              toolName: "mcp__t3-code__tool_call",
+              input: { name: "project_hub", arguments: { action: "list_timers" } },
+              output: { timers: [] },
+            };
+          } else {
+            payload = {
+              ...baseItem(ordinal),
+              type: "command_execution",
+              input: `echo step-${ordinal}`,
+              output: "ok",
+              exitCode: 0,
+            };
+          }
+          yield* store.apply({
+            id: EventId.make(`event:notify-user-defer:item:${ordinal}`),
+            type: "turn-item.updated",
+            threadId,
+            runId,
+            driver,
+            occurredAt: now,
+            payload,
+          });
+        }
+
+        yield* store.apply({
+          id: EventId.make("event:notify-user-defer:assistant"),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          driver,
+          occurredAt: now,
+          payload: {
+            ...baseItem(161),
+            type: "assistant_message",
+            messageId: MessageId.make("msg:notify-user-defer:assistant"),
+            text: "Notified you in Outbox.",
+            streaming: false,
+          },
+        });
+
+        const window = yield* store.getThreadSnapshotWindow(threadId, {
+          rowLimit: 50,
+          userTurnLimit: 5,
+          deferWork: true,
+        });
+        const visibleOrdinals = new Set(
+          window.projection.visibleTurnItems.map((row) => row.item.ordinal),
+        );
+        // The 156 deferrable work items collapse behind ordinal 2's deferredWork anchor.
+        assert.isDefined(
+          window.projection.visibleTurnItems.find((row) => row.item.ordinal === 2)?.item
+            .deferredWork,
+        );
+        // All three notify_user forms stay inline and un-deferred.
+        for (const preservedOrdinal of [
+          directNotifyOrdinal,
+          deferredNotifyOrdinal,
+          codeModeNotifyOrdinal,
+        ]) {
+          assert.isTrue(visibleOrdinals.has(preservedOrdinal));
+          assert.isUndefined(
+            window.projection.visibleTurnItems.find((row) => row.item.ordinal === preservedOrdinal)
+              ?.item.deferredWork,
+          );
+        }
+        // Unrelated project_hub actions (`status`, `list_timers`) defer normally with other work.
+        assert.isFalse(visibleOrdinals.has(statusActionOrdinal));
+        assert.isFalse(visibleOrdinals.has(listTimersActionOrdinal));
+
+        const cursor = encodeThreadHistoryCursor({
+          snapshotSequence: 0,
+          sourceThreadId: threadId,
+          sourceItemId: "turn-item:notify-user-defer:161",
+          position: 161,
+        });
+        const page = yield* store.getThreadHistoryPage(
+          threadId,
+          cursor,
+          undefined,
+          false,
+          "deferred",
+        );
+        const pageOrdinals = new Set(page.items.map((row) => row.item.ordinal));
+        assert.isTrue(pageOrdinals.has(directNotifyOrdinal));
+        assert.isTrue(pageOrdinals.has(deferredNotifyOrdinal));
+        assert.isTrue(pageOrdinals.has(codeModeNotifyOrdinal));
+        assert.isFalse(pageOrdinals.has(statusActionOrdinal));
+        assert.isFalse(pageOrdinals.has(listTimersActionOrdinal));
+      }),
+  );
 });

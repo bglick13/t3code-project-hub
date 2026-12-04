@@ -1,5 +1,6 @@
 import {
   MessageId,
+  NodeId,
   RunId,
   ThreadId,
   type OrchestrationV2TurnItem,
@@ -10,6 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 import type { ThreadFeedEntry, ThreadFeedMessage } from "../../lib/threadActivity";
 import {
   applyCoordinatorFilterToThreadFeed,
+  coordinatorAutomatedPromptRowIdForMessage,
   findMobileCoordinatorBackgroundGroupIdForMessage,
 } from "./coordinatorThreadFeedFilter";
 import type { ThreadFeedRow } from "./pending-thread-feed";
@@ -350,5 +352,208 @@ describe("coordinatorThreadFeedFilter", () => {
     });
     expect(filtered).toHaveLength(1);
     expect(filtered[0]?.id).toBe("coordinator-bg-group:u-bg-only");
+  });
+
+  it("collapses quiet structured delegated_task notification runs while preserving active, steered, notify_user, and send_to_user runs", () => {
+    const delegatedNotificationEntry = (
+      id: string,
+      runId: RunId,
+      taskIds: ReadonlyArray<NodeId>,
+      summary: string,
+      createdAt: string,
+    ): ThreadFeedEntry => {
+      const item = {
+        type: "notification",
+        id,
+        runId,
+        source: { kind: "delegated_task", taskIds },
+        outcome: "completed",
+        summary,
+      } as unknown as OrchestrationV2TurnItem;
+      return {
+        type: "activity-group",
+        id,
+        createdAt,
+        runId,
+        activities: [
+          {
+            id,
+            createdAt,
+            runId,
+            attemptId: null,
+            summary,
+            detail: null,
+            canExpand: false,
+            fetchesDetail: false,
+            getFullDetail: () => null,
+            getCopyText: () => summary,
+            icon: "agent",
+            logo: null,
+            toolLike: false,
+            prominent: false,
+            status: "success",
+            lifecycleStatus: "completed",
+            workEntry: {
+              id,
+              createdAt,
+              label: summary,
+              tone: "info",
+              itemType: "notification",
+              structuredPayload: item,
+            },
+            projectedItem: {
+              position: 1,
+              visibility: "local",
+              sourceThreadId: THREAD_ID,
+              sourceItemId: id as never,
+              item,
+            },
+          },
+        ],
+      };
+    };
+
+    const humanRunId = RunId.make("run-mobile-human");
+    const quietWakeRunId = RunId.make("run-mobile-wake-quiet");
+    const notifyWakeRunId = RunId.make("run-mobile-wake-notify");
+    const sentWakeRunId = RunId.make("run-mobile-wake-sent");
+    const activeWakeRunId = RunId.make("run-mobile-wake-active");
+
+    const rawFeed: ReadonlyArray<ThreadFeedEntry> = [
+      userEntry("u-human", "Kick off checks", {
+        createdBy: "user",
+        creationSource: "mobile",
+        runId: humanRunId,
+      }),
+      assistantEntry("a-human", "Started workers.", { runId: humanRunId }),
+      // Steered into the human run -> stays visible.
+      delegatedNotificationEntry(
+        "notif-steered",
+        humanRunId,
+        [NodeId.make("node:delegated-task:steer")],
+        'Delegated task "Lint" finished',
+        "2026-12-04T12:00:10Z",
+      ),
+      assistantEntry("a-steered", "Lint passed.", { runId: humanRunId }),
+      // Quiet delegated completion in its own run -> collapses in For me.
+      delegatedNotificationEntry(
+        "notif-quiet",
+        quietWakeRunId,
+        [NodeId.make("node:delegated-task:1"), NodeId.make("node:delegated-task:2")],
+        "2 delegated tasks finished: Build web, Build mobile",
+        "2026-12-04T12:02:00Z",
+      ),
+      assistantEntry("a-quiet", "Logged silently.", { runId: quietWakeRunId }),
+      // Delegated completion calling notify_user -> stays visible.
+      delegatedNotificationEntry(
+        "notif-notify",
+        notifyWakeRunId,
+        [NodeId.make("node:delegated-task:3")],
+        'Delegated task "Audit" finished',
+        "2026-12-04T12:03:00Z",
+      ),
+      notifyUserActivityEntry("w-notify"),
+      assistantEntry("a-notify", "Alerted in Outbox.", { runId: notifyWakeRunId }),
+      // Delegated completion using send_to_user -> stays visible.
+      delegatedNotificationEntry(
+        "notif-sent",
+        sentWakeRunId,
+        [NodeId.make("node:delegated-task:4")],
+        'Delegated task "Draft notes" finished',
+        "2026-12-04T12:04:00Z",
+      ),
+      {
+        type: "sent-message",
+        id: "sent-msg-1",
+        createdAt: "2026-12-04T12:04:02Z",
+        runId: sentWakeRunId,
+        text: "Release notes draft ready.",
+      },
+      assistantEntry("a-sent", "Sent above.", { runId: sentWakeRunId }),
+      // Active delegated completion -> stays visible while running.
+      delegatedNotificationEntry(
+        "notif-active",
+        activeWakeRunId,
+        [NodeId.make("node:delegated-task:5")],
+        'Delegated task "E2E" finished',
+        "2026-12-04T12:05:00Z",
+      ),
+      assistantEntry("a-active", "Checking E2E...", { runId: activeWakeRunId, streaming: true }),
+    ];
+
+    const filtered = applyCoordinatorFilterToThreadFeed({
+      rawFeed,
+      presentedFeed: rawFeed,
+      viewMode: "for_me",
+      expandedGroupIds: new Set(),
+      unsettledRunId: activeWakeRunId,
+    });
+
+    const ids = filtered.map((row) => row.id);
+    expect(ids).toContain("u-human");
+    expect(ids).toContain("notif-steered");
+    expect(ids).toContain("a-steered");
+    expect(ids).toContain("coordinator-bg-group:notif-quiet");
+    expect(ids).not.toContain("notif-quiet");
+    expect(ids).not.toContain("a-quiet");
+    expect(ids).toContain("notif-notify");
+    expect(ids).toContain("a-notify");
+    expect(ids).toContain("notif-sent");
+    expect(ids).toContain("sent-msg-1");
+    expect(ids).toContain("a-sent");
+    expect(ids).toContain("notif-active");
+    expect(ids).toContain("a-active");
+
+    const groupRow = filtered.find((row) => row.type === "coordinator-background-group");
+    expect(groupRow).toMatchObject({
+      groupId: "coordinator-bg-group:notif-quiet",
+      turnCount: 1,
+      eventCount: 2,
+      breakdown: [{ category: "delegated_wake", count: 2 }],
+    });
+  });
+
+  it("preserves quiet inbox runs in For me mode when they emit a sent-message row", () => {
+    const sentRunId = RunId.make("run-mobile-inbox-sent");
+    const rawFeed: ReadonlyArray<ThreadFeedEntry> = [
+      userEntry("u-inbox-sent", bgInbox("timer_fired", '{"title":"Digest"}'), {
+        ...SERVER_SYSTEM,
+        runId: sentRunId,
+      }),
+      {
+        type: "sent-message",
+        id: "sent-digest-1",
+        createdAt: "2026-12-04T12:00:02Z",
+        runId: sentRunId,
+        text: "Morning digest ready.",
+      },
+      assistantEntry("a-inbox-sent", "Sent digest.", { runId: sentRunId }),
+    ];
+
+    const filtered = applyCoordinatorFilterToThreadFeed({
+      rawFeed,
+      presentedFeed: rawFeed,
+      viewMode: "for_me",
+      expandedGroupIds: new Set(),
+    });
+    expect(filtered.map((row) => row.id)).toEqual([
+      "u-inbox-sent",
+      "sent-digest-1",
+      "a-inbox-sent",
+    ]);
+  });
+
+  it("resolves folded Coordinator automated prompt row IDs for jump-to-message expansion", () => {
+    const rawFeed: ReadonlyArray<ThreadFeedEntry> = [
+      userEntry("u-human", "Hello", { createdBy: "user", creationSource: "mobile" }),
+      userEntry("u-inbox", bgInbox("timer_fired", '{"title":"Heartbeat"}'), {
+        ...SERVER_SYSTEM,
+      }),
+    ];
+    expect(coordinatorAutomatedPromptRowIdForMessage(rawFeed, "u-inbox")).toBe(
+      "coordinator-prompt:u-inbox",
+    );
+    expect(coordinatorAutomatedPromptRowIdForMessage(rawFeed, "u-human")).toBeNull();
+    expect(coordinatorAutomatedPromptRowIdForMessage(rawFeed, "missing")).toBeNull();
   });
 });

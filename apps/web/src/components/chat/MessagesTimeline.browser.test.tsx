@@ -4189,3 +4189,140 @@ it("never folds Coordinator prompt tags in ordinary threads or when pasted by a 
   expect(screen.container.querySelector("[data-coordinator-prompt-kind]")).toBeNull();
   expect(screen.container.textContent).toContain("ORDINARY_VISIBLE_TEXT");
 });
+
+it("reopens a Coordinator background group if the cited turn settles and collapses mid-navigation", async () => {
+  const bgRunId = RunId.make("run-coord-settle-mid-cite");
+  const inboxText = [
+    "<project_inbox_batch>",
+    "You have 1 coalesced project event to process:",
+    '- [timer_fired] (source=timer:t-1, at=2026-12-04T12:01:00Z): {"title":"Heartbeat"}',
+    "</project_inbox_batch>",
+  ].join("\n");
+
+  const makeEntries = (
+    streaming: boolean,
+  ): ComponentProps<typeof MessagesTimeline>["timelineEntries"] => [
+    {
+      kind: "message",
+      id: "coord-human-mid",
+      createdAt: "2026-12-04T12:00:00Z",
+      message: {
+        id: MessageId.make("coord-human-mid"),
+        role: "user",
+        text: "Watch the deploy.",
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: "2026-12-04T12:00:00Z",
+        updatedAt: "2026-12-04T12:00:00Z",
+        runId: RunId.make("run-human-mid"),
+        streaming: false,
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-bg-mid-user",
+      createdAt: "2026-12-04T12:01:00Z",
+      message: {
+        id: MessageId.make("coord-bg-mid-user"),
+        role: "user",
+        text: inboxText,
+        createdBy: "system",
+        creationSource: "server",
+        createdAt: "2026-12-04T12:01:00Z",
+        updatedAt: "2026-12-04T12:01:00Z",
+        runId: bgRunId,
+        streaming: false,
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-bg-mid-reply",
+      createdAt: "2026-12-04T12:01:05Z",
+      message: {
+        id: MessageId.make("coord-bg-mid-reply"),
+        role: "assistant",
+        text: "Deploy heartbeat checked and green.",
+        createdAt: "2026-12-04T12:01:05Z",
+        updatedAt: "2026-12-04T12:01:05Z",
+        runId: bgRunId,
+        streaming,
+      },
+    },
+  ];
+
+  const citationRequest = {
+    key: "cite-settle-mid-nav",
+    citation: {
+      version: 1 as const,
+      environmentId: ENVIRONMENT_ID,
+      threadId: ThreadId.make("thread-coord-mid"),
+      messageId: MessageId.make("coord-bg-mid-reply"),
+      text: "Deploy heartbeat checked and green.",
+      start: 0,
+      end: 35,
+      prefix: "",
+      suffix: "",
+    },
+  };
+
+  const sharedProps = {
+    ...baseProps(),
+    routeThreadKey: `${ENVIRONMENT_ID}:thread-coord-mid`,
+    liveFollowEnabled: false,
+    isCoordinatorThread: true,
+    coordinatorViewMode: "for_me" as const,
+    citationRequest,
+  };
+
+  // Render 1: citation activates while the turn is still streaming (not yet collapsed into a
+  // background group) and before citationHistory finishes loading.
+  await using screen = await renderElement(
+    <MessagesTimeline
+      {...sharedProps}
+      timelineEntries={makeEntries(true)}
+      isWorking
+      runningRunId={bgRunId}
+      latestRun={{
+        runId: bgRunId,
+        status: "running",
+        startedAt: "2026-12-04T12:01:00Z",
+        completedAt: null,
+      }}
+      citationHistory={{ _tag: "loading" }}
+    />,
+  );
+  expect(screen.container.querySelector("[aria-expanded][data-coordinator-bg-pill]")).toBeNull();
+
+  // Render 2: before positioning finishes, the background turn settles into a collapsed group.
+  // The same citation activation must reopen the group and land on the cited message.
+  await screen.rerender(
+    <MessagesTimeline
+      {...sharedProps}
+      timelineEntries={makeEntries(false)}
+      isWorking={false}
+      runningRunId={null}
+      latestRun={{
+        runId: bgRunId,
+        status: "completed",
+        startedAt: "2026-12-04T12:01:00Z",
+        completedAt: "2026-12-04T12:01:05Z",
+      }}
+      citationHistory={{ _tag: "found" }}
+    />,
+  );
+
+  await vi.waitFor(() => {
+    const highlighted = document.querySelector("[data-citation-highlighted]");
+    expect(highlighted?.textContent).toContain("Deploy heartbeat checked and green.");
+  });
+
+  const pill = screen.getByRole("button", { name: /1 background update/ });
+  expect(pill.element()).toHaveAttribute("aria-expanded", "true");
+
+  // After landing, the user can still manually collapse the group.
+  await pill.click();
+  expect(pill.element()).toHaveAttribute("aria-expanded", "false");
+  await vi.waitFor(() =>
+    expect(screen.container.textContent).not.toContain("Deploy heartbeat checked and green."),
+  );
+});

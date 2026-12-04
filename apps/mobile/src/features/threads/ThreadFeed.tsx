@@ -300,6 +300,7 @@ import {
 } from "./pending-thread-feed";
 import {
   applyCoordinatorFilterToThreadFeed,
+  coordinatorAutomatedPromptRowIdForMessage,
   findMobileCoordinatorBackgroundGroupIdForMessage,
 } from "./coordinatorThreadFeedFilter";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
@@ -3496,6 +3497,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     readonly expandedTurnIds: ReadonlySet<RunId>;
     readonly expandedBackgroundGroupIds: ReadonlySet<string>;
     readonly revealedMessageId: MessageId | null;
+    readonly revealedCoordinatorPromptRowId: string | null;
   }>({
     copiedRowId: null,
     expandedWorkGroups: {},
@@ -3503,6 +3505,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     expandedTurnIds: new Set(),
     expandedBackgroundGroupIds: new Set(),
     revealedMessageId: null,
+    revealedCoordinatorPromptRowId: null,
   });
   const {
     copiedRowId,
@@ -3511,6 +3514,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     expandedTurnIds,
     expandedBackgroundGroupIds,
     revealedMessageId,
+    revealedCoordinatorPromptRowId,
   } = interactionState;
   const markdownLinkRequest = useRef<AbortController | null>(null);
   const onInlinePlaybackStart = () => {
@@ -4228,6 +4232,30 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     jumpBackgroundGroupId && !expandedBackgroundGroupIds.has(jumpBackgroundGroupId)
       ? new Set(expandedBackgroundGroupIds).add(jumpBackgroundGroupId)
       : expandedBackgroundGroupIds;
+  const jumpCoordinatorPromptRowId =
+    jumpReady && isCoordinatorThread
+      ? coordinatorAutomatedPromptRowIdForMessage(props.feed, jumpToMessageId)
+      : null;
+  if (!jumpToMessageId && revealedCoordinatorPromptRowId !== null) {
+    setInteractionState((current) => ({ ...current, revealedCoordinatorPromptRowId: null }));
+  } else if (
+    jumpCoordinatorPromptRowId !== null &&
+    revealedCoordinatorPromptRowId !== jumpCoordinatorPromptRowId
+  ) {
+    setInteractionState((current) => ({
+      ...current,
+      revealedCoordinatorPromptRowId: jumpCoordinatorPromptRowId,
+      expandedWorkRows: current.expandedWorkRows[jumpCoordinatorPromptRowId]
+        ? current.expandedWorkRows
+        : { ...current.expandedWorkRows, [jumpCoordinatorPromptRowId]: true },
+    }));
+  }
+  const visibleExpandedWorkRows =
+    jumpCoordinatorPromptRowId !== null &&
+    revealedCoordinatorPromptRowId !== jumpCoordinatorPromptRowId &&
+    !expandedWorkRows[jumpCoordinatorPromptRowId]
+      ? { ...expandedWorkRows, [jumpCoordinatorPromptRowId]: true }
+      : expandedWorkRows;
   const presentedFeed = applyCoordinatorFilterToThreadFeed({
     rawFeed: props.feed,
     presentedFeed: basePresentedFeed,
@@ -4675,7 +4703,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onCiteAssistantText: props.onCiteAssistantText,
             threadId: props.threadId,
             copiedRowId,
-            expandedWorkRows,
+            expandedWorkRows: visibleExpandedWorkRows,
             workRowSizing,
             workGroupScrollPositions,
             terminalAssistantMessageIds,

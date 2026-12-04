@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import { act, createElement, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -9,10 +9,25 @@ let listMountCount = 0;
 let mockedColumnTopInset = 116;
 
 vi.mock("react-native", () => {
-  const View = ({ children, style }: { children?: ReactNode; style?: Record<string, unknown> }) =>
+  const View = ({
+    children,
+    style,
+    accessibilityState,
+  }: {
+    children?: ReactNode;
+    style?: Record<string, unknown>;
+    accessibilityState?: { expanded?: boolean };
+  }) =>
     createElement(
       "div",
-      { "data-rn": "view", "data-style": style ? JSON.stringify(style) : undefined },
+      {
+        "data-rn": "view",
+        "data-style": style ? JSON.stringify(style) : undefined,
+        "data-expanded":
+          accessibilityState?.expanded !== undefined
+            ? String(accessibilityState.expanded)
+            : undefined,
+      },
       children,
     );
   const Text = ({ children }: { children?: ReactNode }) => createElement("span", null, children);
@@ -201,7 +216,10 @@ vi.mock("./SecretRequestCard", () => ({}));
 vi.mock("./LinkRequestCard", () => ({ LinkRequestCard: () => null }));
 vi.mock("./worktree-setup-card", () => ({}));
 vi.mock("./CopyTextButton", () => ({ CopyTextButton: () => null }));
-vi.mock("./thread-work-log", () => ({ THREAD_DISCLOSURE_TRANSITION_MS: 100 }));
+vi.mock("./thread-work-log", () => ({
+  THREAD_DISCLOSURE_TRANSITION_MS: 100,
+  ThreadDisclosureChevron: () => null,
+}));
 vi.mock("./CollapsibleUserMessageBody", () => ({
   CollapsibleUserMessageBody: (props: { children: ReactNode }) => props.children,
 }));
@@ -525,6 +543,128 @@ describe("embedded ThreadFeed suspension, insets, and scroll-to-top ownership", 
       expect(checkBeforeSwitch?.()).toBe(true);
     } finally {
       act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("expands both the background group and the folded Coordinator prompt card when jumpToMessageId targets it", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const inboxMessageId = MessageId.make("coord-bg-inbox-1");
+    const inboxRunId = RunId.make("run-coord-bg-inbox-1");
+    const inboxPromptText = [
+      "<project_inbox_batch>",
+      "You have 1 coalesced project event to process:",
+      '- [timer_fired] (source=timer:t-1, at=2026-12-04T12:01:00Z): {"title":"JUMP_REVEAL_TIMER_TITLE"}',
+      "</project_inbox_batch>",
+    ].join("\n");
+
+    const feed: Parameters<typeof ThreadFeed>[0]["feed"] = [
+      {
+        type: "message",
+        id: "coord-human-1",
+        createdAt: "2026-12-04T12:00:00Z",
+        message: {
+          id: MessageId.make("coord-human-1"),
+          role: "user",
+          text: "Keep watching the build.",
+          attachments: [],
+          runId: RunId.make("run-coord-human-1"),
+          streaming: false,
+          createdBy: "user",
+          creationSource: "mobile",
+          visibility: "local",
+          sourceThreadId: THREAD_ID,
+          createdAt: "2026-12-04T12:00:00Z",
+          updatedAt: "2026-12-04T12:00:00Z",
+        },
+      },
+      {
+        type: "message",
+        id: inboxMessageId,
+        createdAt: "2026-12-04T12:01:00Z",
+        message: {
+          id: inboxMessageId,
+          role: "user",
+          text: inboxPromptText,
+          attachments: [],
+          runId: inboxRunId,
+          streaming: false,
+          createdBy: "system",
+          creationSource: "server",
+          visibility: "local",
+          sourceThreadId: THREAD_ID,
+          createdAt: "2026-12-04T12:01:00Z",
+          updatedAt: "2026-12-04T12:01:00Z",
+        },
+      },
+      {
+        type: "message",
+        id: "coord-bg-reply-1",
+        createdAt: "2026-12-04T12:01:05Z",
+        message: {
+          id: MessageId.make("coord-bg-reply-1"),
+          role: "assistant",
+          text: "Checked timer silently.",
+          attachments: [],
+          runId: inboxRunId,
+          streaming: false,
+          visibility: "local",
+          sourceThreadId: THREAD_ID,
+          createdAt: "2026-12-04T12:01:05Z",
+          updatedAt: "2026-12-04T12:01:05Z",
+        },
+      },
+    ];
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const rowContainer = document.createElement("div");
+    const rowRoot = createRoot(rowContainer);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(
+            ThreadFeed,
+            makeBaseFeedProps({
+              feed,
+              coordinatorViewMode: "for_me",
+              jumpToMessageId: inboxMessageId,
+            }),
+          ),
+        );
+      });
+
+      // Simulate LegendList's onReady so jumpReady becomes true.
+      const onReady = capturedListProps?.onReady as (() => void) | undefined;
+      expect(onReady).toBeTypeOf("function");
+      await act(async () => {
+        onReady?.();
+      });
+
+      const data = capturedListProps?.data as ReadonlyArray<{ id: string; type: string }>;
+      const renderItem = capturedListProps?.renderItem as (info: {
+        item: unknown;
+        index: number;
+      }) => ReactNode;
+
+      // Both the background group AND the target folded prompt row are present in data.
+      expect(data.some((row) => row.type === "coordinator-background-group")).toBe(true);
+      const targetIndex = data.findIndex((row) => row.id === inboxMessageId);
+      expect(targetIndex).toBeGreaterThanOrEqual(0);
+
+      await act(async () => {
+        rowRoot.render(renderItem({ item: data[targetIndex], index: targetIndex }));
+      });
+
+      const toggle = rowContainer.querySelector('[data-expanded="true"]');
+      expect(toggle).not.toBeNull();
+      expect(rowContainer.textContent).toContain("JUMP_REVEAL_TIMER_TITLE");
+    } finally {
+      act(() => {
+        rowRoot.unmount();
+        root.unmount();
+      });
       vi.unstubAllGlobals();
     }
   });

@@ -2435,8 +2435,71 @@ const INLINE_WORK_OUTPUT = new RegExp(
 const TOOL_NAME_PREFIX = /"toolName":"/i;
 const INLINE_TOOL_NAME = /(?:delegate.task|send.to.user)"/is;
 
-const isInlineWorkOutput = (payloadJson: string) => {
+const normalizeDynamicToolBaseName = (rawName: string): string => {
+  const trimmed = rawName.trim().toLowerCase();
+  const mcpMatch = /^mcp__[^_].*?__(.+)$/.exec(trimmed);
+  if (mcpMatch?.[1]) return mcpMatch[1];
+  const sepIdx = Math.max(
+    trimmed.lastIndexOf("."),
+    trimmed.lastIndexOf(":"),
+    trimmed.lastIndexOf("/"),
+  );
+  const afterSep = sepIdx >= 0 ? trimmed.slice(sepIdx + 1) : trimmed;
+  if (afterSep === "project_hub" || afterSep === "tool_call") return afterSep;
+  if (afterSep.endsWith("_project_hub")) return "project_hub";
+  if (afterSep.endsWith("_tool_call")) return "tool_call";
+  return afterSep;
+};
+
+const parseUnknownRecord = (value: unknown): Readonly<Record<string, unknown>> | null => {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith("{")) return null;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as Readonly<Record<string, unknown>>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Readonly<Record<string, unknown>>)
+    : null;
+};
+
+const isProjectHubNotifyUserDynamicTool = (
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>,
+): boolean => {
+  if (!item.toolName) return false;
+  const baseName = normalizeDynamicToolBaseName(item.toolName);
+  const inputRecord = parseUnknownRecord(item.input);
+  if (baseName === "project_hub") {
+    if (inputRecord?.action === "notify_user") return true;
+    const nested = parseUnknownRecord(
+      inputRecord?.arguments ?? inputRecord?.args ?? inputRecord?.input,
+    );
+    if (nested?.action === "notify_user") return true;
+  } else if (baseName === "tool_call") {
+    const wrappedName = typeof inputRecord?.name === "string" ? inputRecord.name : null;
+    if (wrappedName && normalizeDynamicToolBaseName(wrappedName) === "project_hub") {
+      const wrappedArgs = parseUnknownRecord(
+        inputRecord?.arguments ?? inputRecord?.args ?? inputRecord?.input,
+      );
+      if (wrappedArgs?.action === "notify_user") return true;
+    }
+  }
+  const outputRecord = parseUnknownRecord(item.output);
+  return outputRecord !== null && "outboxMessage" in outputRecord;
+};
+
+const isInlineWorkOutput = (
+  payloadJson: string,
+  item?: Extract<OrchestrationV2TurnItem, { readonly type: "dynamic_tool" }>,
+) => {
   if (INLINE_WORK_OUTPUT.test(payloadJson)) return true;
+  if (item !== undefined && isProjectHubNotifyUserDynamicTool(item)) return true;
   const toolName = TOOL_NAME_PREFIX.exec(payloadJson);
   return (
     toolName !== null &&
@@ -3303,7 +3366,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${event.payload.status},
                 ${updatedAt},
                 ${payloadJson},
-                ${event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson) ? 1 : 0}
+                ${event.payload.type === "dynamic_tool" && isInlineWorkOutput(payloadJson, event.payload) ? 1 : 0}
               )
               ON CONFLICT(turn_item_id)
               DO UPDATE SET
