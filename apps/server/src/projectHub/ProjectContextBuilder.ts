@@ -561,7 +561,7 @@ const make = Effect.gen(function* () {
       ? PROJECT_COORDINATOR_ROLE
       : claimedByThisThread.length > 0
         ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Favor the smallest clean change that solves the task (YAGNI); on review-fix passes, raise objections in \`#reviews\` or handoff if a finding adds disproportionate complexity or conflicts with the task's threat model. Publish durable outputs to \`project_artifact\` and update \`project_memory\` with reusable findings when warranted, then finish via \`project_board\` \`complete_task\`.`
-        : "Role: Project Thread. Shared memory, artifacts, and coordination board are available via `project_memory`, `project_artifact`, and `project_board` MCP tools.";
+        : "Role: Project Thread. Use `project_board` to create/track Board tasks and post updates, `project_memory` for shared memory, `project_artifact` for artifacts, and `project_hub` for Hub controls.";
 
     // Validate target environment IDs before applying the 6-task cap so invalid/oversized
     // target IDs never consume candidate slots and hide valid tasks ranked 7+.

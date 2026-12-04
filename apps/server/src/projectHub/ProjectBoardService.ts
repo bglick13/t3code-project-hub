@@ -431,6 +431,10 @@ export class ProjectBoardService extends Context.Service<
       projectId: ProjectId,
       taskId: string,
     ) => Effect.Effect<ProjectBoardTask, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly getTaskBySeq: (
+      projectId: ProjectId,
+      seq: number,
+    ) => Effect.Effect<ProjectBoardTask, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly updateTask: (input: {
       readonly projectId: ProjectId;
       readonly taskId: string;
@@ -1140,6 +1144,27 @@ const make = Effect.gen(function* () {
     return yield* hydrateTaskRow(row).pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "board.getTask.deps", cause }),
+      ),
+    );
+  });
+
+  const getTaskBySeq: ProjectBoardService["Service"]["getTaskBySeq"] = Effect.fn(
+    "ProjectBoardService.getTaskBySeq",
+  )(function* (projectId, seq) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks WHERE project_id = ${projectId} AND seq = ${seq} LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.getTaskBySeq", cause }),
+      ),
+    );
+    const row = rows[0];
+    if (row === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: `#${seq}` });
+    }
+    return yield* hydrateTaskRow(row).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.getTaskBySeq.deps", cause }),
       ),
     );
   });
@@ -3180,6 +3205,7 @@ const make = Effect.gen(function* () {
     listTasks,
     listTasksPage,
     getTask,
+    getTaskBySeq,
     updateTask,
     claimTask,
     renewLease,

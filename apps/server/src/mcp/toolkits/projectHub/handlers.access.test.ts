@@ -2318,3 +2318,137 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "project_artifact and sibling Hub capability_denied errors explain caller reason and working alternatives",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-denied-clarity-" });
+        const localFile = path.join(rootDir, "report.md");
+        yield* fs.writeFileString(localFile, "# Local Report\n");
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({
+            projectId: projA,
+            goal: "Hub A",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+          yield* hub.enable({
+            projectId: projB,
+            goal: "Hub B",
+            createCoordinatorThread: false,
+          });
+
+          const publish = (scope: McpInvocationContext.McpInvocationScope, extra: object) =>
+            call(scope, "project_artifact", {
+              action: "publish",
+              slug: "clarity-doc",
+              title: "Clarity Doc",
+              kind: "markdown",
+              ...extra,
+            });
+
+          // 1. sourcePath from worker thread names non-Coordinator reason + inline content + attachmentId.
+          const workerSourcePath = yield* publish(threadScope(workerA), { sourcePath: localFile });
+          denied(
+            workerSourcePath,
+            "capability_denied",
+            "not its project's Project Hub Coordinator",
+          );
+          denied(workerSourcePath, "capability_denied", "Pass inline `content`");
+          denied(workerSourcePath, "capability_denied", "attachmentId");
+
+          // 2. sourcePath from auto-mode Coordinator names auto/default + full-access/default + alternatives.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordAAuto });
+          const autoCoordSourcePath = yield* publish(threadScope(coordAAuto), {
+            sourcePath: localFile,
+          });
+          denied(autoCoordSourcePath, "capability_denied", "auto/default");
+          denied(autoCoordSourcePath, "capability_denied", "Pass inline `content`");
+
+          // 3. sourcePath from plan-mode Coordinator names full-access/plan + full-access/default + alternatives.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordAPlan });
+          const planCoordSourcePath = yield* publish(threadScope(coordAPlan), {
+            sourcePath: localFile,
+          });
+          denied(planCoordSourcePath, "capability_denied", "full-access/plan");
+          denied(planCoordSourcePath, "capability_denied", "Pass inline `content`");
+
+          // 4. sourcePath from outside MCP client names outside MCP client + inline content + attachmentId.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+          const clientSourcePath = yield* publish(fullClient, {
+            projectId: projA,
+            sourcePath: localFile,
+          });
+          denied(clientSourcePath, "capability_denied", "outside MCP client");
+          denied(clientSourcePath, "capability_denied", "Pass inline `content`");
+          denied(clientSourcePath, "capability_denied", "attachmentId");
+
+          // 5. sourcePath from linked/remote session names linked/remote + inline content + attachmentId.
+          const linkedFullClient: McpInvocationContext.McpInvocationScope = {
+            ...fullClient,
+            client: {
+              ...fullClient.client!,
+              linked: true,
+              peerEnvironmentId: EnvironmentId.make("env-remote-peer"),
+            },
+          };
+          const linkedSourcePath = yield* publish(linkedFullClient, {
+            projectId: projA,
+            sourcePath: localFile,
+          });
+          denied(linkedSourcePath, "capability_denied", "linked/remote session");
+          denied(linkedSourcePath, "capability_denied", "Pass inline `content`");
+
+          // 6. Pending upload owned by another caller explains ownership and alternatives.
+          const uploadId = yield* storeUpload(
+            fullClient,
+            "owned.md",
+            new TextEncoder().encode("# Owned\n"),
+          );
+          const foreignUpload = yield* publish(threadScope(workerA), { attachmentId: uploadId });
+          denied(foreignUpload, "capability_denied", "not owned by this caller");
+          denied(foreignUpload, "capability_denied", "t3_attachment_prepare_upload");
+          denied(foreignUpload, "capability_denied", "inline `content`");
+
+          // 7. Cross-project projectId from worker explains omitting projectId.
+          const workerCrossProject = yield* publish(threadScope(workerA), {
+            projectId: projB,
+            content: "# Cross",
+          });
+          denied(workerCrossProject, "capability_denied", "not a Coordinator");
+          denied(workerCrossProject, "capability_denied", "Omit `projectId`");
+
+          // 8. Cross-project Board mutation from Coordinator explains omitting projectId or using message_project.
+          const coordCrossBoard = yield* call(threadScope(coordA), "project_board", {
+            action: "post",
+            projectId: projB,
+            body: "Direct cross-board write",
+          });
+          denied(coordCrossBoard, "capability_denied", "Omit `projectId`");
+          denied(coordCrossBoard, "capability_denied", "project_hub message_project");
+
+          // 9. Non-dream worker calling dream_inputs explains active dream requirement and alternative.
+          const nonDreamInputs = yield* call(threadScope(workerA), "project_memory", {
+            action: "dream_inputs",
+          });
+          denied(nonDreamInputs, "capability_denied", "Only a running dream");
+          denied(nonDreamInputs, "capability_denied", "project_hub trigger_dream");
+
+          // 10. Tool descriptions accurately document sourcePath & optional resolve_comment resolved.
+          expect(ProjectHubToolkit.tools.project_artifact.description).toContain(
+            "local full-access/default Coordinator only",
+          );
+          expect(ProjectHubToolkit.tools.project_artifact.description).toContain(
+            "resolve_comment (anchorId, resolved?)",
+          );
+          expect(ProjectHubToolkit.tools.project_board.description).toContain('"#12" / "12"');
+        }).pipe(Effect.provide(makeEnv(rootDir)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

@@ -76,7 +76,8 @@ export const PROJECT_HUB_READ_ACTIONS = [
 ] as const;
 
 // A thread reaches its own project's Hub; see resolveCallerProject in handlers.ts.
-const HUB_ACCESS = "Uses caller's Hub; full-access Coordinators/MCP clients may pass projectId.";
+const HUB_ACCESS =
+  "Omit projectId for own Hub; full-access/default Coordinators or MCP clients may pass projectId.";
 
 const ArtifactFileFields = {
   attachmentId: Schema.optional(TrimmedNonEmptyString),
@@ -96,7 +97,15 @@ const sharedDeps = [
 ] as const;
 
 const ProjectMemoryTool = Tool.make("project_memory", {
-  description: `Project Hub memory (INSTRUCTIONS.md laws, facts/*.md facts, provisional habits). Actions: list, read (relPath=MEMORY.md, offset/limit/section), search (query), history (relPath), list_habits (includeClosed?), edit (relPath, oldStr, newStr, expectedRevision), append (relPath, text), write (relPath, content, summary?, pinned?, expectedRevision?), revert (relPath, targetRevision), close_request (requestId, evidence), reopen_request (requestId), propose_habit (title, ruleText, rationale?), keep_habit|dismiss_habit|restore_habit (habitId), prune_stale_habits, dream_inputs (limit?), dream_finish (summary, proposedTasks?, proposedHabits?). ${HUB_ACCESS}`,
+  description: [
+    "Project Hub memory (INSTRUCTIONS.md laws, facts/*.md facts, provisional habits).",
+    "Actions: list, read (relPath=MEMORY.md, offset/limit/section), search (query, limit?), history (relPath?=MEMORY.md, limit?), list_habits (includeClosed?),",
+    "edit (relPath, oldStr, newStr, expectedRevision), append (relPath, text), write (relPath, content, summary?, pinned?, expectedRevision?), revert (relPath, targetRevision),",
+    "close_request (requestId, evidence), reopen_request (requestId), propose_habit (title, ruleText, rationale?),",
+    "keep_habit|dismiss_habit|restore_habit (habitId; Coordinator/client), prune_stale_habits (Coordinator/client),",
+    "dream_inputs (limit?, offset?; dream worker), dream_finish (summary, proposedTasks?, proposedHabits?; dream worker).",
+    HUB_ACCESS,
+  ].join(" "),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -197,7 +206,13 @@ const ProjectMemoryTool = Tool.make("project_memory", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectArtifactTool = Tool.make("project_artifact", {
-  description: `Project Hub versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?, includeArchived?, archivedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content|attachmentId|sourcePath, summary?, tags?, pinned?, changeNote?; attachmentId: ≤10 MB text via t3_attachment_prepare_upload; sourcePath: abs path, local full-access Coordinator only), pin (artifactId, pinned), archive (artifactId, archived?), restore (artifactId), list_comments (artifactId, includeResolved?), reply_comment (anchorId, body, mentions?), resolve_comment (anchorId, resolved). ${HUB_ACCESS}`,
+  description: [
+    "Project Hub versioned artifacts.",
+    "Actions: list (kind?, tag?, pinnedOnly?, includeArchived?, archivedOnly?), read (artifactIdOrSlug, version?), history (artifactId),",
+    "publish (slug, title, kind, one of content|attachmentId|sourcePath, mimeType?, summary?, tags?, pinned?, changeNote?; attachmentId: ≤10 MB UTF-8 from t3_attachment_prepare_upload; sourcePath: abs path, local full-access/default Coordinator only; others use content or attachmentId),",
+    "pin (artifactId, pinned), archive (artifactId, archived?), restore (artifactId), list_comments (artifactId, includeResolved?), reply_comment (anchorId, body, mentions?), resolve_comment (anchorId, resolved?).",
+    HUB_ACCESS,
+  ].join(" "),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -251,7 +266,15 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectBoardTool = Tool.make("project_board", {
-  description: `Project Hub board. Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel (channelId?|taskId?|postId?, cursor?, limit?), get_post (postId), list_peers, notify_peer (peer alert; skips Coordinator), create_task, list_tasks (status?, label?, channelId?, cursor?, limit?), get_task (taskId, cursor?, limit?), claim_task, renew_lease, release_lease, update_task, complete_task (linkedBranch + headSha waits in review; fix: deliveryId + headSha, reviewRound?; merged: land: true, deliveryId), fail_task. Threads use own Hub; MCP clients may pass projectId; full-access Coordinators may read other boards.`,
+  description: [
+    'Project Hub board for tasks and channels. taskId and dependsOn accept a UUID or "#12" / "12".',
+    'Actions: channels, create_channel (name, description?), post (body, channelId?|channelName?, taskId?, mentions?: ["task:#12","<threadId>"]),',
+    "read_channel (channelId?|taskId?|postId?, cursor?, limit?), get_post (postId), list_peers (limit?), notify_peer (body + target; skips Coordinator),",
+    "create_task (title, dependsOn?, ...), list_tasks (status?, label?, channelId?, cursor?, limit?), get_task (taskId, cursor?, limit?),",
+    "claim_task (taskId?, labels?, leaseMs?), renew_lease (taskId, leaseToken, leaseMs?), release_lease (taskId, leaseToken?), update_task (taskId, ...),",
+    "complete_task (taskId; linkedBranch + headSha waits in review; fix: deliveryId + headSha, reviewRound?; merged: land: true, deliveryId), fail_task (taskId).",
+    "Threads omit projectId; MCP clients may pass projectId; full-access/default Coordinators may read other boards (cross-project writes via project_hub message_project).",
+  ].join(" "),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -273,7 +296,11 @@ const ProjectBoardTool = Tool.make("project_board", {
     postId: Schema.optional(TrimmedNonEmptyString),
     name: Schema.optional(TrimmedNonEmptyString),
     description: Schema.optional(Schema.String),
-    taskId: Schema.optional(TrimmedNonEmptyString),
+    taskId: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: 'Task UUID or visible Board number like "#12" / "12".',
+      }),
+    ),
     targetThreadId: Schema.optional(ThreadId),
     targetTaskId: Schema.optional(TrimmedNonEmptyString),
     targetTaskSeq: Schema.optional(PositiveInt),
@@ -282,7 +309,11 @@ const ProjectBoardTool = Tool.make("project_board", {
     priority: Schema.optional(NonNegativeInt),
     labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     label: Schema.optional(TrimmedNonEmptyString),
-    dependsOn: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    dependsOn: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString).annotate({
+        description: 'Dependency task UUIDs or Board numbers like "#12".',
+      }),
+    ),
     leaseToken: Schema.optional(TrimmedNonEmptyString),
     leaseMs: Schema.optional(PositiveInt),
     resultSummary: Schema.optional(Schema.String),
@@ -328,8 +359,16 @@ const ProjectBoardTool = Tool.make("project_board", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
-  description:
-    "Project Hub controls. Hub timers live only here via schedule_timer (not schedule_task/cron/OS). Access: reads like project_memory; list_hubs: Hub-enabled thread or MCP client; mutations: Hub Coordinator or full-access Coordinator/MCP client; bootstrap_project: full-access Coordinator/MCP client, or local full-access non-plan thread for own unconfigured project; message_project: Coordinators. Actions: status, list_timers, list_outbox (cursor/limit/filters), list_dreams, list_hubs, schedule_timer, update_timer (edits in place), cancel_timer, resume_timer, notify_user (level: silent|digest|attention|urgent; options?: 2-6 {id,label,recommended?} for attention|urgent decisions (user_message payload.outboxAnswer)), trigger_dream, update_config (omitted fields unchanged; nightlyDreamTime HH:MM), start_coordinator, disable (keeps data), bootstrap_project (no-Hub only), message_project.",
+  description: [
+    "Project Hub controls. Hub timers live only here via schedule_timer (not schedule_task/cron/OS).",
+    "Access: reads like project_memory; list_hubs: Hub thread or MCP client; mutations: Hub Coordinator or full-access/default Coordinator/MCP client; bootstrap_project: full-access/default Coordinator/MCP client or local full-access/default thread for own unconfigured project; message_project: default-mode Coordinators.",
+    "Actions: status (inboxEventId?), list_timers, list_outbox (messageId?, status?, level?, unreadOnly?, cursor?, limit?), list_dreams (limit?), list_hubs (includeLinkedEnvironments?),",
+    'schedule_timer (title, promptHint, schedule: {type:"once",runAt}|{type:"interval",everyMs}|{type:"fixed_time",timeOfDay:"HH:MM",weekdays?,timezone?}, kind?, cancelOnEventKey?),',
+    "update_timer (timerId + title|promptHint|schedule|cancelOnEventKey; active only), cancel_timer (timerId), resume_timer (timerId; paused recurring only),",
+    "notify_user (title, body, level?: silent|digest|attention|urgent, relatedTaskId?, options?: 2-6 {id,label,recommended?} for attention|urgent decisions),",
+    "trigger_dream (reason?), update_config (coordinatorModelSelection|workerModelPreferences|dreamConfig|nightlyDreamTime HH:MM|attentionPolicy),",
+    "start_coordinator, disable (keeps data), bootstrap_project (unconfigured only; projectId|targetProjectId unless self-bootstrap), message_project (targetProjectId, body, hopCount?).",
+  ].join(" "),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -356,14 +395,23 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     kind: Schema.optional(ProjectHubTimerKind),
     title: Schema.optional(TrimmedNonEmptyString),
     promptHint: Schema.optional(Schema.String),
-    schedule: Schema.optional(ProjectHubTimerSchedule),
+    schedule: Schema.optional(
+      ProjectHubTimerSchedule.annotate({
+        description:
+          '{ type: "once", runAt } | { type: "interval", everyMs } | { type: "fixed_time", timeOfDay: "HH:MM", weekdays?, timezone? }.',
+      }),
+    ),
     cancelOnEventKey: Schema.optional(Schema.NullOr(Schema.String)),
     level: Schema.optional(ProjectOutboxLevel),
     status: Schema.optional(ProjectOutboxStatus),
     unreadOnly: Schema.optional(Schema.Boolean),
     body: Schema.optional(Schema.String),
     dedupeKey: Schema.optional(Schema.NullOr(Schema.String)),
-    relatedTaskId: Schema.optional(Schema.NullOr(Schema.String)),
+    relatedTaskId: Schema.optional(
+      Schema.NullOr(Schema.String).annotate({
+        description: 'Related Board task UUID or Board number like "#12".',
+      }),
+    ),
     relatedArtifactId: Schema.optional(Schema.NullOr(Schema.String)),
     options: Schema.optional(Schema.Array(ProjectOutboxOption)),
     reason: Schema.optional(Schema.String),

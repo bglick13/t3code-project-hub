@@ -199,6 +199,7 @@ it.effect(
         expect(JSON.stringify(published?.result)).toContain(
           "A dream worker may only use project_memory",
         );
+        expect(JSON.stringify(published?.result)).toContain("dream_finish");
 
         const decisions = yield* hub.memory.read(projectId, "decisions.md");
         const edited = yield* call({
@@ -5513,6 +5514,368 @@ it.effect(
           expect(directMsg.outbox?.map((m) => m.id)).toEqual(["mcp-ob-001"]);
           expect(directMsg.totalCount).toBe(1);
           expect(directMsg.unreadCount).toBe(105);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "project_board resolves #seq and seq task references with strict project isolation, and project_hub/project_memory invalid_request errors name fields and shapes",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-ergonomics-" });
+        const envId = EnvironmentId.make("env-ergonomics");
+        const projA = ProjectId.make("proj-ergonomics-a");
+        const projB = ProjectId.make("proj-ergonomics-b");
+        const coordA = ThreadId.make("thread-ergonomics-coord-a");
+        const workerA = ThreadId.make("thread-ergonomics-worker-a");
+        const coordB = ThreadId.make("thread-ergonomics-coord-b");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordA,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordA),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Coord A",
+            },
+          ],
+          [
+            workerA,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerA),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Worker A",
+            },
+          ],
+          [
+            coordB,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordB),
+              projectId: projB,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Coord B",
+            },
+          ],
+        ]);
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+        });
+        const env = projectHubHandlersLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(ProjectHubLayer.layerTest(rootDir), mockThreads, NodeCrypto.layer),
+          ),
+        );
+
+        const scopeFor = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+          environmentId: envId,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: `test:${threadId}`,
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const toolkit = yield* ProjectHubToolkit;
+          yield* hub.enable({ projectId: projA, goal: "Proj A", createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+          yield* hub.enable({ projectId: projB, goal: "Proj B", createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId: projB, coordinatorThreadId: coordB });
+
+          const run = (
+            tool: "project_board" | "project_hub" | "project_memory",
+            params: Record<string, unknown>,
+            actor = coordA,
+          ) =>
+            toolkit.handle(tool, params as never).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((items) => items[0]!),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(actor)),
+            );
+
+          // Create #1 in projA and #1, #2 in projB.
+          const taskA1 = yield* hub.board.createTask({ projectId: projA, title: "Proj A Task 1" });
+          const taskB1 = yield* hub.board.createTask({ projectId: projB, title: "Proj B Task 1" });
+          const taskB2 = yield* hub.board.createTask({ projectId: projB, title: "Proj B Task 2" });
+          expect(taskA1.seq).toBe(1);
+          expect(taskB1.seq).toBe(1);
+          expect(taskB2.seq).toBe(2);
+
+          // 1. get_task resolves #1 and 1 strictly within projA (never leaks projB's #1 or #2).
+          const byHash = yield* run("project_board", { action: "get_task", taskId: "#1" });
+          expect(byHash.isFailure).toBe(false);
+          expect((byHash.result as { readonly task?: { readonly id: string } }).task?.id).toBe(
+            taskA1.id,
+          );
+
+          const byBare = yield* run("project_board", { action: "get_task", taskId: "1" });
+          expect(byBare.isFailure).toBe(false);
+          expect((byBare.result as { readonly task?: { readonly id: string } }).task?.id).toBe(
+            taskA1.id,
+          );
+
+          const failureOf = (res: { readonly isFailure: boolean; readonly result: unknown }) => {
+            expect(res.isFailure, JSON.stringify(res.result)).toBe(true);
+            return res.result as { readonly code: string; readonly message: string };
+          };
+
+          // #2 exists in projB, NOT in projA -> must fail with accepted-format hint.
+          const crossSeqMiss = yield* run("project_board", { action: "get_task", taskId: "#2" });
+          expect(failureOf(crossSeqMiss).code).toBe("invalid_request");
+          expect(failureOf(crossSeqMiss).message).toContain("Task '#2' not found");
+          expect(failureOf(crossSeqMiss).message).toContain("UUID or Board number");
+          expect(failureOf(crossSeqMiss).message).toContain("list_tasks");
+
+          // Invalid numbers (#0, 0) and missing UUIDs also explain accepted formats.
+          for (const badRef of ["#0", "0", "00000000-0000-4000-8000-000000000000"]) {
+            const miss = yield* run("project_board", { action: "get_task", taskId: badRef });
+            expect(failureOf(miss).code).toBe("invalid_request");
+            expect(failureOf(miss).message).toContain("UUID or Board number");
+          }
+
+          // 2. create_task dependsOn resolves #1; post & read_channel resolve #1 / 1.
+          const depCreated = yield* run("project_board", {
+            action: "create_task",
+            title: "Proj A Task 2",
+            dependsOn: ["#1"],
+          });
+          expect(depCreated.isFailure).toBe(false);
+          const taskA2 = (
+            depCreated.result as {
+              readonly task: {
+                readonly id: string;
+                readonly seq: number;
+                readonly dependsOn: ReadonlyArray<string>;
+              };
+            }
+          ).task;
+          expect(taskA2.seq).toBe(2);
+          expect(taskA2.dependsOn).toEqual([taskA1.id]);
+
+          const postBySeq = yield* run(
+            "project_board",
+            { action: "post", taskId: "#1", body: "Posted via #1" },
+            workerA,
+          );
+          expect(postBySeq.isFailure).toBe(false);
+          const readByBareSeq = yield* run(
+            "project_board",
+            { action: "read_channel", taskId: "1" },
+            workerA,
+          );
+          expect(readByBareSeq.isFailure).toBe(false);
+          expect(
+            (readByBareSeq.result as { readonly posts?: ReadonlyArray<{ readonly body: string }> })
+              .posts?.[0]?.body,
+          ).toBe("Posted via #1");
+
+          // 3. claim_task, renew_lease, update_task, release_lease, complete_task, fail_task all resolve #seq / seq.
+          const claimBySeq = yield* run(
+            "project_board",
+            { action: "claim_task", taskId: "#1" },
+            workerA,
+          );
+          expect(claimBySeq.isFailure).toBe(false);
+          const leaseToken = (
+            claimBySeq.result as { readonly claim: { readonly leaseToken: string } }
+          ).claim.leaseToken;
+
+          const renewBySeq = yield* run(
+            "project_board",
+            { action: "renew_lease", taskId: "1", leaseToken },
+            workerA,
+          );
+          expect(renewBySeq.isFailure).toBe(false);
+
+          const updateBySeq = yield* run(
+            "project_board",
+            { action: "update_task", taskId: "#1", leaseToken, priority: 10 },
+            workerA,
+          );
+          expect(updateBySeq.isFailure).toBe(false);
+          expect(
+            (updateBySeq.result as { readonly task: { readonly priority: number } }).task.priority,
+          ).toBe(10);
+
+          const releaseBySeq = yield* run(
+            "project_board",
+            { action: "release_lease", taskId: "1", leaseToken },
+            workerA,
+          );
+          expect(releaseBySeq.isFailure).toBe(false);
+
+          const reclaimBySeq = yield* run(
+            "project_board",
+            { action: "claim_task", taskId: "1" },
+            workerA,
+          );
+          expect(reclaimBySeq.isFailure).toBe(false);
+          const lease2 = (
+            reclaimBySeq.result as { readonly claim: { readonly leaseToken: string } }
+          ).claim.leaseToken;
+
+          const completeBySeq = yield* run(
+            "project_board",
+            { action: "complete_task", taskId: "#1", leaseToken: lease2, resultSummary: "Done" },
+            workerA,
+          );
+          expect(completeBySeq.isFailure).toBe(false);
+          expect(
+            (completeBySeq.result as { readonly task: { readonly status: string } }).task.status,
+          ).toBe("completed");
+
+          // Completing #1 unblocked #2; claim and fail #2 via bare seq "2".
+          const claimA2 = yield* run(
+            "project_board",
+            { action: "claim_task", taskId: "2" },
+            workerA,
+          );
+          expect(claimA2.isFailure).toBe(false);
+          const leaseA2 = (claimA2.result as { readonly claim: { readonly leaseToken: string } })
+            .claim.leaseToken;
+          const failA2 = yield* run(
+            "project_board",
+            { action: "fail_task", taskId: "#2", leaseToken: leaseA2, resultSummary: "Blocked" },
+            workerA,
+          );
+          expect(failA2.isFailure).toBe(false);
+          expect(
+            (failA2.result as { readonly task: { readonly status: string } }).task.status,
+          ).toBe("failed");
+
+          // 4. project_hub notify_user resolves relatedTaskId "#1" to UUID.
+          const notifyWithSeq = yield* run("project_hub", {
+            action: "notify_user",
+            level: "attention",
+            title: "Task #1 complete",
+            body: "All checks passed.",
+            relatedTaskId: "#1",
+          });
+          expect(notifyWithSeq.isFailure).toBe(false);
+          expect(
+            (
+              notifyWithSeq.result as {
+                readonly outboxMessage: { readonly relatedTaskId: string | null };
+              }
+            ).outboxMessage.relatedTaskId,
+          ).toBe(taskA1.id);
+
+          // 5. project_hub and project_memory invalid_request clarity checks.
+          const missingSchedule = yield* run("project_hub", {
+            action: "schedule_timer",
+            title: "Follow up",
+            promptHint: "Check status",
+          });
+          expect(failureOf(missingSchedule).code).toBe("invalid_request");
+          expect(failureOf(missingSchedule).message).toContain("project_hub schedule_timer");
+          expect(failureOf(missingSchedule).message).toContain("schedule");
+          expect(failureOf(missingSchedule).message).toContain("fixed_time");
+
+          const createdTimer = yield* run("project_hub", {
+            action: "schedule_timer",
+            title: "Recurring check",
+            promptHint: "Check",
+            schedule: { type: "interval", everyMs: 60_000 },
+          });
+          expect(createdTimer.isFailure).toBe(false);
+          const timerId = (createdTimer.result as { readonly timer: { readonly id: string } }).timer
+            .id;
+
+          const emptyTimerUpdate = yield* run("project_hub", {
+            action: "update_timer",
+            timerId,
+          });
+          expect(failureOf(emptyTimerUpdate).code).toBe("invalid_request");
+          expect(failureOf(emptyTimerUpdate).message).toContain("project_hub update_timer");
+          expect(failureOf(emptyTimerUpdate).message).toContain("promptHint");
+
+          yield* run("project_hub", { action: "cancel_timer", timerId });
+          const pausedTimerUpdate = yield* run("project_hub", {
+            action: "update_timer",
+            timerId,
+            title: "Updated paused",
+          });
+          expect(failureOf(pausedTimerUpdate).code).toBe("invalid_request");
+          expect(failureOf(pausedTimerUpdate).message).toContain("resume_timer");
+
+          const digestWithOptions = yield* run("project_hub", {
+            action: "notify_user",
+            level: "digest",
+            title: "Pick one",
+            body: "Choose A or B",
+            options: [
+              { id: "a", label: "Option A" },
+              { id: "b", label: "Option B" },
+            ],
+          });
+          expect(failureOf(digestWithOptions).code).toBe("invalid_request");
+          expect(failureOf(digestWithOptions).message).toContain("attention");
+          expect(failureOf(digestWithOptions).message).toContain("urgent");
+
+          const oneOption = yield* run("project_hub", {
+            action: "notify_user",
+            level: "attention",
+            title: "Pick one",
+            body: "Only one option",
+            options: [{ id: "a", label: "Option A" }],
+          });
+          expect(failureOf(oneOption).code).toBe("invalid_request");
+          expect(failureOf(oneOption).message).toContain("2-6");
+
+          const goalOnUpdateConfig = yield* run("project_hub", {
+            action: "update_config",
+            goal: "Wrong action for goal",
+          });
+          expect(failureOf(goalOnUpdateConfig).code).toBe("invalid_request");
+          expect(failureOf(goalOnUpdateConfig).message).toContain("bootstrap_project");
+          expect(failureOf(goalOnUpdateConfig).message).toContain("nightlyDreamTime");
+
+          const missingMsgTarget = yield* run("project_hub", {
+            action: "message_project",
+            body: "Hello",
+          });
+          expect(failureOf(missingMsgTarget).code).toBe("invalid_request");
+          expect(failureOf(missingMsgTarget).message).toContain("project_hub message_project");
+          expect(failureOf(missingMsgTarget).message).toContain("targetProjectId");
+
+          const missingBootstrapProj = yield* run("project_hub", {
+            action: "bootstrap_project",
+          });
+          expect(failureOf(missingBootstrapProj).code).toBe("invalid_request");
+          expect(failureOf(missingBootstrapProj).message).toContain(
+            "project_hub bootstrap_project",
+          );
+          expect(failureOf(missingBootstrapProj).message).toContain("projectId");
+
+          const appendWithRev = yield* run("project_memory", {
+            action: "append",
+            relPath: "MEMORY.md",
+            text: "line",
+            expectedRevision: 1,
+          });
+          expect(failureOf(appendWithRev).code).toBe("invalid_request");
+          expect(failureOf(appendWithRev).message).toContain("`edit` and `write`");
+
+          const revertWithRev = yield* run("project_memory", {
+            action: "revert",
+            relPath: "MEMORY.md",
+            targetRevision: 1,
+            expectedRevision: 1,
+          });
+          expect(failureOf(revertWithRev).code).toBe("invalid_request");
+          expect(failureOf(revertWithRev).message).toContain("`edit` and `write`");
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

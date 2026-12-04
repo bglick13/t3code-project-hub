@@ -69,15 +69,39 @@ const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
 const TASK_DISCUSSION_POST_LIMIT = 20;
+const BOARD_TASK_SEQ_RE = /^#?([1-9][0-9]*)$/;
+const TIMER_SCHEDULE_SHAPE =
+  '{ type: "once", runAt } | { type: "interval", everyMs } | { type: "fixed_time", timeOfDay: "HH:MM", weekdays?, timezone? }';
 
-const required = <A>(value: A | undefined, name: string) =>
+const parseBoardTaskSeq = (raw: string): number | null => {
+  const match = BOARD_TASK_SEQ_RE.exec(raw.trim());
+  if (match === null) return null;
+  const seq = Number(match[1]);
+  return Number.isSafeInteger(seq) && seq >= 1 ? seq : null;
+};
+
+const formatTaskNotFoundMessage = (rawRef: string) =>
+  `Task '${rawRef}' not found in this Project Hub (pass a task UUID or Board number like '#12' / '12'; use \`project_board\` \`list_tasks\` to inspect active tasks).`;
+
+const required = <A>(
+  value: A | undefined,
+  name: string,
+  context?: { readonly action?: string; readonly detail?: string },
+) =>
   value === undefined
-    ? Effect.fail(invalid(`This action needs \`${name}\`.`))
+    ? Effect.fail(
+        invalid(
+          `${context?.action ? `\`${context.action}\`` : "This action"} requires \`${name}\`${context?.detail ? ` (${context.detail})` : ""}.`,
+        ),
+      )
     : Effect.succeed(value);
 
 const mapDomainError = (error: ProjectHubDomainError): OrchestratorMcpFailure => {
   switch (error._tag) {
     case "ProjectHubNotFoundError":
+      if (error.entity === "BoardTask") {
+        return invalid(formatTaskNotFoundMessage(error.id));
+      }
       return new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
     case "ProjectHubConflictError":
     case "ProjectHubClaimLostError":
@@ -95,6 +119,44 @@ const mapDomainError = (error: ProjectHubDomainError): OrchestratorMcpFailure =>
       return new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
   }
 };
+
+const resolveBoardTaskId = Effect.fn("ProjectHubMcp.resolveBoardTaskId")(function* (
+  hub: ProjectHubService.ProjectHubService["Service"],
+  projectId: ProjectId,
+  rawTaskRef: string,
+) {
+  const trimmed = rawTaskRef.trim();
+  const seq = parseBoardTaskSeq(trimmed);
+  if (seq === null) return trimmed;
+  const task = yield* hub.board
+    .getTaskBySeq(projectId, seq)
+    .pipe(
+      Effect.mapError((error) =>
+        error._tag === "ProjectHubNotFoundError"
+          ? invalid(formatTaskNotFoundMessage(trimmed))
+          : mapDomainError(error),
+      ),
+    );
+  return task.id;
+});
+
+const resolveBoardTask = Effect.fn("ProjectHubMcp.resolveBoardTask")(function* (
+  hub: ProjectHubService.ProjectHubService["Service"],
+  projectId: ProjectId,
+  rawTaskRef: string,
+) {
+  const trimmed = rawTaskRef.trim();
+  const seq = parseBoardTaskSeq(trimmed);
+  const lookup =
+    seq !== null ? hub.board.getTaskBySeq(projectId, seq) : hub.board.getTask(projectId, trimmed);
+  return yield* lookup.pipe(
+    Effect.mapError((error) =>
+      error._tag === "ProjectHubNotFoundError"
+        ? invalid(formatTaskNotFoundMessage(trimmed))
+        : mapDomainError(error),
+    ),
+  );
+});
 
 const isIn = <T extends string>(list: ReadonlyArray<T>, value: string): value is T =>
   (list as ReadonlyArray<string>).includes(value);
@@ -116,7 +178,7 @@ const assertPeerWriteCeiling = (caller: Caller) =>
     ? Effect.fail(
         new OrchestratorMcpFailure({
           code: "capability_denied",
-          message: `Changing this environment's Project Hub over a linked environment requires full-access/default mode, but this forwarded call is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}.`,
+          message: `Changing this environment's Project Hub over a linked environment requires full-access/default mode, but this forwarded call is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}. Call from a full-access/default caller over a full-access peer link, or use read-only Hub actions.`,
         }),
       )
     : Effect.void;
@@ -191,13 +253,13 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
       if (!isOwnCoordinator) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
-          message: `This thread may use only its own project's Hub ('${ownProjectId}'), not '${projectId}': only a Coordinator at full access can reach another project's Hub. Ask your Coordinator instead.`,
+          message: `This thread is not a Coordinator and may use only its own project's Hub ('${ownProjectId}'), not '${projectId}' (cross-project Hub access requires a full-access/default Coordinator). Omit \`projectId\` to target your own Hub. Ask your Coordinator for cross-project access.`,
         });
       }
       if (options?.otherHubs === "refused") {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
-          message: `Board changes on another project's Hub go through its Coordinator: use \`project_hub message_project\` with targetProjectId '${projectId}'.`,
+          message: `Board mutations on another project's Hub ('${projectId}') are not allowed directly; changes go through its Coordinator. Omit \`projectId\` to write to your own Board ('${ownProjectId}'), or use \`project_hub message_project\` with targetProjectId '${projectId}'.`,
         });
       }
       yield* assertBroadestAccess(caller, `reach another project's Hub ('${projectId}')`);
@@ -229,7 +291,8 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
   if (mode === "write" && isDreamThread) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: "A dream worker may only use project_memory.",
+      message:
+        "A dream worker may only use project_memory (board, artifact, and hub control writes are disabled during dreams). Use `project_memory` (including `dream_finish` with `proposedTasks` or `proposedHabits`) instead.",
     });
   }
   const isPeerLinked =
@@ -421,7 +484,7 @@ const assertSelfBootstrapModes = (caller: Caller) => {
     return Effect.fail(
       new OrchestratorMcpFailure({
         code: "capability_denied",
-        message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this thread is limited to ${runtimeMode}/${caller.limits.interactionMode}.`,
+        message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this thread is limited to ${runtimeMode}/${caller.limits.interactionMode}. Switch this thread to full-access/default mode, or run \`bootstrap_project\` from a full-access Coordinator or MCP client.`,
       }),
     );
   }
@@ -506,7 +569,7 @@ const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProje
       if (caller.limits.interactionMode !== "default") {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
-          message: `\`project_hub ${action}\` requires default interaction mode, but this Coordinator is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}.`,
+          message: `\`project_hub ${action}\` requires default interaction mode, but this Coordinator is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}. Switch out of plan mode to run \`project_hub ${action}\`.`,
         });
       }
       if (action === "bootstrap_project") {
@@ -514,7 +577,7 @@ const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProje
         if (runtimeMode !== "full-access" || caller.limits.runtimeMode !== "full-access") {
           return yield* new OrchestratorMcpFailure({
             code: "capability_denied",
-            message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this Coordinator is limited to ${runtimeMode}/${caller.limits.interactionMode}.`,
+            message: `\`project_hub bootstrap_project\` requires full-access/default mode, but this Coordinator is limited to ${runtimeMode}/${caller.limits.interactionMode}. Switch this Coordinator to full-access/default mode or use a full-access MCP client.`,
           });
         }
       }
@@ -740,25 +803,41 @@ interface ArtifactSource {
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-const canReadSourcePath = Effect.fn("ProjectHubMcp.canReadSourcePath")(function* (caller: Caller) {
+const sourcePathDenialReason = Effect.fn("ProjectHubMcp.sourcePathDenialReason")(function* (
+  caller: Caller,
+) {
   if (
-    caller.caller === undefined ||
     callerLinkOrigin(caller) !== undefined ||
     caller.scope.client?.linked === true ||
-    caller.scope.projectHubRemoteOnly === true ||
-    effectiveRuntimeMode(caller) !== "full-access" ||
-    caller.limits.interactionMode !== "default"
+    caller.scope.projectHubRemoteOnly === true
   ) {
-    return false;
+    return "this call comes from a linked/remote session rather than a local thread on this machine";
   }
+  if (caller.caller === undefined) {
+    return "this caller is an outside MCP client rather than a local Project Hub Coordinator thread";
+  }
+  const runtimeMode = effectiveRuntimeMode(caller);
+  const interactionMode = caller.limits.interactionMode;
   const hub = yield* ProjectHubService.ProjectHubService;
   const ownConfig = yield* hub
     .getConfig(caller.caller.projectId)
     .pipe(Effect.mapError(mapDomainError));
-  return (
-    ownConfig !== null && ownConfig.enabled && ownConfig.coordinatorThreadId === caller.caller.id
-  );
+  const isOwnCoordinator =
+    ownConfig !== null && ownConfig.enabled && ownConfig.coordinatorThreadId === caller.caller.id;
+  if (!isOwnCoordinator) {
+    return "this thread is not its project's Project Hub Coordinator";
+  }
+  if (runtimeMode !== "full-access" || interactionMode !== "default") {
+    return `this Coordinator is limited to ${runtimeMode}/${interactionMode} instead of full-access/default mode`;
+  }
+  return null;
 });
+
+const sourcePathDenied = (field: string, reason: string) =>
+  new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message: `${field}: \`sourcePath\` reads a local file on this machine and is restricted to a local Project Hub Coordinator at full-access/default mode (${reason}). Pass inline \`content\` instead, or upload the file with \`t3_attachment_prepare_upload\` and pass \`attachmentId\`.`,
+  });
 
 const NONBLOCK_READ_FLAGS = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0);
 
@@ -906,7 +985,7 @@ const decodeArtifactUtf8 = (
 const pendingUploadOwnershipDenied = (field: string, attachmentId: string) =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
-    message: `${field}: pending upload '${attachmentId}' is not owned by this caller.`,
+    message: `${field}: pending upload '${attachmentId}' is not owned by this caller (each upload is bound to the thread or client that called \`t3_attachment_prepare_upload\`). Prepare a new upload from this caller or pass inline \`content\` instead.`,
   });
 
 const pendingUploadInUse = (field: string, attachmentId: string) =>
@@ -1020,14 +1099,12 @@ const resolveArtifactContentResult = Effect.fn("ProjectHubMcp.resolveArtifactCon
     }
 
     const sourcePath = source.sourcePath!;
-    if (!(yield* canReadSourcePath(caller))) {
+    const sourcePathReason = yield* sourcePathDenialReason(caller);
+    if (sourcePathReason !== null) {
       return {
         ok: false,
         missing: false,
-        error: new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message: `${field}: \`sourcePath\` reads a file on this machine, so only a Project Hub Coordinator running here at full-access/default mode may pass it. Upload the file with \`t3_attachment_prepare_upload\` and pass \`attachmentId\` instead.`,
-        }),
+        error: sourcePathDenied(field, sourcePathReason),
       };
     }
     if (!files.path.isAbsolute(sourcePath)) {
@@ -1112,11 +1189,9 @@ const prevalidateBootstrapArtifacts = Effect.fn("ProjectHubMcp.prevalidateBootst
           return yield* pendingUploadInUse(field, artifact.attachmentId);
         }
       } else if (artifact.sourcePath !== undefined) {
-        if (!(yield* canReadSourcePath(caller))) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: `${field}: \`sourcePath\` reads a file on this machine, so only a Project Hub Coordinator running here at full-access/default mode may pass it. Upload the file with \`t3_attachment_prepare_upload\` and pass \`attachmentId\` instead.`,
-          });
+        const sourcePathReason = yield* sourcePathDenialReason(caller);
+        if (sourcePathReason !== null) {
+          return yield* sourcePathDenied(field, sourcePathReason);
         }
         if (!files.path.isAbsolute(artifact.sourcePath)) {
           return yield* invalid(
@@ -1287,6 +1362,10 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
       const targetProjectId = yield* required(
         input.targetProjectId ?? input.projectId,
         "projectId",
+        {
+          action: "project_hub bootstrap_project",
+          detail: "or `targetProjectId` naming the unconfigured project to initialize",
+        },
       );
       const hasDedupeKey =
         input.dedupeKey !== undefined &&
@@ -1416,8 +1495,9 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
     const targetProjectId = yield* required(
       input.targetProjectId ?? input.projectId,
       "targetProjectId",
+      { action: "project_hub message_project" },
     );
-    const body = yield* required(input.body, "body");
+    const body = yield* required(input.body, "body", { action: "project_hub message_project" });
     const hopCount = yield* resolveCrossProjectHopCount({
       auth,
       requestedHopCount: input.hopCount,
@@ -1462,7 +1542,7 @@ const makeHandlers = (
           };
         }
         if (input.action === "search") {
-          const query = yield* required(input.query, "query");
+          const query = yield* required(input.query, "query", { action: "project_memory search" });
           return {
             hits: yield* hub.memory
               .search(projectId, query, input.limit)
@@ -1522,7 +1602,7 @@ const makeHandlers = (
             if (dreamRunId === null) {
               return yield* new OrchestratorMcpFailure({
                 code: "capability_denied",
-                message: `Only a running dream's worker thread can call ${input.action}.`,
+                message: `Only a running dream's worker thread can call \`project_memory ${input.action}\` (this caller is not attached to an active dream run). Trigger a dream with \`project_hub trigger_dream\` or use regular \`project_memory\` actions instead.`,
               });
             }
             if (input.action === "dream_inputs") {
@@ -1551,7 +1631,9 @@ const makeHandlers = (
                 .finishDream({
                   projectId,
                   dreamRunId,
-                  summary: yield* required(input.summary, "summary"),
+                  summary: yield* required(input.summary, "summary", {
+                    action: "project_memory dream_finish",
+                  }),
                   proposedTasks: input.proposedTasks,
                   proposedHabits: input.proposedHabits,
                 })
@@ -1584,8 +1666,12 @@ const makeHandlers = (
               habit: yield* hub
                 .proposeProvisionalHabit({
                   projectId,
-                  title: yield* required(input.title, "title"),
-                  ruleText: yield* required(input.ruleText, "ruleText"),
+                  title: yield* required(input.title, "title", {
+                    action: "project_memory propose_habit",
+                  }),
+                  ruleText: yield* required(input.ruleText, "ruleText", {
+                    action: "project_memory propose_habit",
+                  }),
                   rationale: input.rationale,
                   source,
                   sourceModelKey,
@@ -1602,7 +1688,7 @@ const makeHandlers = (
             if (isDreamCaller) {
               return yield* new OrchestratorMcpFailure({
                 code: "capability_denied",
-                message: `Dream workers cannot call \`project_memory ${input.action}\`: reviewing provisional habits requires human or Coordinator control.`,
+                message: `Dream workers cannot call \`project_memory ${input.action}\`: reviewing provisional habits requires human or Coordinator control. Propose habits via \`propose_habit\` or \`dream_finish\` \`proposedHabits\` instead.`,
               });
             }
             yield* assertHubControl(
@@ -1619,7 +1705,9 @@ const makeHandlers = (
                 habits: result.habits,
               };
             }
-            const habitId = yield* required(input.habitId, "habitId");
+            const habitId = yield* required(input.habitId, "habitId", {
+              action: `project_memory ${input.action}`,
+            });
             if (input.action === "keep_habit") {
               return {
                 habit: yield* hub
@@ -1651,8 +1739,12 @@ const makeHandlers = (
               file: yield* hub.memory
                 .closeRequest({
                   projectId,
-                  requestId: yield* required(input.requestId, "requestId"),
-                  evidence: yield* required(input.evidence, "evidence"),
+                  requestId: yield* required(input.requestId, "requestId", {
+                    action: "project_memory close_request",
+                  }),
+                  evidence: yield* required(input.evidence, "evidence", {
+                    action: "project_memory close_request",
+                  }),
                   ...actor,
                 })
                 .pipe(Effect.mapError(mapDomainError)),
@@ -1663,22 +1755,33 @@ const makeHandlers = (
               file: yield* hub.memory
                 .reopenRequest({
                   projectId,
-                  requestId: yield* required(input.requestId, "requestId"),
+                  requestId: yield* required(input.requestId, "requestId", {
+                    action: "project_memory reopen_request",
+                  }),
                   ...actor,
                 })
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
-          const relPath = yield* required(input.relPath, "relPath");
+          const relPath = yield* required(input.relPath, "relPath", {
+            action: `project_memory ${input.action}`,
+          });
           if (input.action === "edit") {
             return {
               file: yield* hub.memory
                 .edit({
                   projectId,
                   relPath,
-                  oldStr: yield* required(input.oldStr, "oldStr"),
-                  newStr: yield* required(input.newStr, "newStr"),
-                  expectedRevision: yield* required(input.expectedRevision, "expectedRevision"),
+                  oldStr: yield* required(input.oldStr, "oldStr", {
+                    action: "project_memory edit",
+                  }),
+                  newStr: yield* required(input.newStr, "newStr", {
+                    action: "project_memory edit",
+                  }),
+                  expectedRevision: yield* required(input.expectedRevision, "expectedRevision", {
+                    action: "project_memory edit",
+                    detail: "current file revision from `project_memory read`",
+                  }),
                   ...reason,
                   ...actor,
                 })
@@ -1688,10 +1791,12 @@ const makeHandlers = (
           if (input.action === "append") {
             if (input.expectedRevision !== undefined) {
               return yield* invalid(
-                "`expectedRevision` is only supported for `write`, not `append`.",
+                "`expectedRevision` is only supported for `edit` and `write`, not `append`.",
               );
             }
-            const text = yield* required(input.text, "text");
+            const text = yield* required(input.text, "text", {
+              action: "project_memory append",
+            });
             return {
               file: yield* hub.memory
                 .append({ projectId, relPath, text, ...reason, ...actor })
@@ -1701,17 +1806,22 @@ const makeHandlers = (
           if (input.action === "revert") {
             if (input.expectedRevision !== undefined) {
               return yield* invalid(
-                "`expectedRevision` is only supported for `write`, not `revert`.",
+                "`expectedRevision` is only supported for `edit` and `write`, not `revert`.",
               );
             }
-            const targetRevision = yield* required(input.targetRevision, "targetRevision");
+            const targetRevision = yield* required(input.targetRevision, "targetRevision", {
+              action: "project_memory revert",
+              detail: "positive integer revision from `project_memory history`",
+            });
             return {
               file: yield* hub.memory
                 .revert({ projectId, relPath, targetRevision, ...reason, ...actor })
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
-          const content = yield* required(input.content, "content");
+          const content = yield* required(input.content, "content", {
+            action: "project_memory write",
+          });
           return {
             file: yield* hub.memory
               .write({
@@ -1758,6 +1868,7 @@ const makeHandlers = (
           const artifactId = yield* required(
             input.artifactId ?? input.artifactIdOrSlug,
             "artifactId",
+            { action: "project_artifact history" },
           );
           return {
             versions: yield* hub.artifacts
@@ -1769,6 +1880,7 @@ const makeHandlers = (
           const artifactId = yield* required(
             input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
             "artifactId",
+            { action: "project_artifact list_comments" },
           );
           return {
             comments: yield* hub
@@ -1781,6 +1893,7 @@ const makeHandlers = (
         const key = yield* required(
           input.artifactIdOrSlug ?? input.slug ?? input.artifactId,
           "artifactIdOrSlug",
+          { action: "project_artifact read" },
         );
         return {
           content: yield* hub.artifacts
@@ -1808,8 +1921,12 @@ const makeHandlers = (
             const artifactId = yield* required(
               input.artifactId ?? input.artifactIdOrSlug,
               "artifactId",
+              { action: "project_artifact pin" },
             );
-            const pinned = yield* required(input.pinned, "pinned");
+            const pinned = yield* required(input.pinned, "pinned", {
+              action: "project_artifact pin",
+              detail: "boolean",
+            });
             return {
               artifact: yield* hub.artifacts
                 .pin(projectId, artifactId, pinned)
@@ -1820,6 +1937,7 @@ const makeHandlers = (
             const artifactId = yield* required(
               input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
               "artifactId",
+              { action: "project_artifact archive" },
             );
             const archived = input.archived ?? true;
             return {
@@ -1832,6 +1950,7 @@ const makeHandlers = (
             const artifactId = yield* required(
               input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
               "artifactId",
+              { action: "project_artifact restore" },
             );
             return {
               artifact: yield* hub.artifacts
@@ -1840,8 +1959,12 @@ const makeHandlers = (
             };
           }
           if (input.action === "reply_comment") {
-            const anchorId = yield* required(input.anchorId, "anchorId");
-            const body = yield* required(input.body, "body");
+            const anchorId = yield* required(input.anchorId, "anchorId", {
+              action: "project_artifact reply_comment",
+            });
+            const body = yield* required(input.body, "body", {
+              action: "project_artifact reply_comment",
+            });
             const extractedMentions = extractBoardMentions(body, input.mentions);
             if (hasPotentialPeerMentions(extractedMentions)) {
               const [tasks, nowMs, remoteProbe] = yield* Effect.all([
@@ -1893,7 +2016,9 @@ const makeHandlers = (
             };
           }
           if (input.action === "resolve_comment") {
-            const anchorId = yield* required(input.anchorId, "anchorId");
+            const anchorId = yield* required(input.anchorId, "anchorId", {
+              action: "project_artifact resolve_comment",
+            });
             const resolved = input.resolved ?? true;
             return {
               comment: yield* hub
@@ -1906,9 +2031,14 @@ const makeHandlers = (
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
-          const slug = yield* required(input.slug, "slug");
-          const title = yield* required(input.title, "title");
-          const kind = yield* required(input.kind, "kind");
+          const slug = yield* required(input.slug, "slug", { action: "project_artifact publish" });
+          const title = yield* required(input.title, "title", {
+            action: "project_artifact publish",
+          });
+          const kind = yield* required(input.kind, "kind", {
+            action: "project_artifact publish",
+            detail: "markdown | html | json | code_ref | image | file_ref",
+          });
           return yield* Effect.acquireUseRelease(
             resolveArtifactContent(
               files,
@@ -1967,11 +2097,15 @@ const makeHandlers = (
           };
         }
         if (input.action === "read_channel") {
+          const resolvedTaskId =
+            input.taskId === undefined
+              ? undefined
+              : yield* resolveBoardTaskId(hub, projectId, input.taskId);
           const page = yield* hub.board
             .listPostsPage(projectId, {
               ...(input.postId === undefined ? {} : { postId: input.postId }),
               ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
-              ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+              ...(resolvedTaskId === undefined ? {} : { taskId: resolvedTaskId }),
               ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
               ...(input.limit === undefined ? {} : { limit: input.limit }),
             })
@@ -1984,7 +2118,9 @@ const makeHandlers = (
           };
         }
         if (input.action === "get_post") {
-          const postId = yield* required(input.postId, "postId");
+          const postId = yield* required(input.postId, "postId", {
+            action: "project_board get_post",
+          });
           return {
             post: yield* hub.board.getPost(projectId, postId).pipe(Effect.mapError(mapDomainError)),
           };
@@ -2001,10 +2137,11 @@ const makeHandlers = (
           };
         }
         if (input.action === "get_task") {
-          const taskId = yield* required(input.taskId, "taskId");
-          const task = yield* hub.board
-            .getTask(projectId, taskId)
-            .pipe(Effect.mapError(mapDomainError));
+          const rawTaskId = yield* required(input.taskId, "taskId", {
+            action: "project_board get_task",
+            detail: "task UUID or Board number like '#12' / '12'",
+          });
+          const task = yield* resolveBoardTask(hub, projectId, rawTaskId);
           const postPage = yield* hub.board
             .listPostsPage(projectId, {
               taskId: task.id,
@@ -2054,7 +2191,9 @@ const makeHandlers = (
             isCoordinator,
           } = yield* resolveCallerProject(input.projectId, "write", { otherHubs: "refused" });
           if (input.action === "create_channel") {
-            const name = yield* required(input.name, "name");
+            const name = yield* required(input.name, "name", {
+              action: "project_board create_channel",
+            });
             return {
               channel: yield* hub.board
                 .createChannel({
@@ -2066,7 +2205,11 @@ const makeHandlers = (
             };
           }
           if (input.action === "post") {
-            const body = yield* required(input.body, "body");
+            const body = yield* required(input.body, "body", { action: "project_board post" });
+            const resolvedTaskId =
+              input.taskId === undefined
+                ? undefined
+                : yield* resolveBoardTaskId(hub, projectId, input.taskId);
             const extractedMentions = extractBoardMentions(body, input.mentions);
             if (hasPotentialPeerMentions(extractedMentions)) {
               const [tasks, nowMs, remoteProbe] = yield* Effect.all([
@@ -2101,7 +2244,7 @@ const makeHandlers = (
                   projectId,
                   ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
                   ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
-                  ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                  ...(resolvedTaskId === undefined ? {} : { taskId: resolvedTaskId }),
                   authorKind: boardAuthor,
                   authorThreadId: effectiveThreadId,
                   authorLabel,
@@ -2122,7 +2265,9 @@ const makeHandlers = (
             };
           }
           if (input.action === "notify_peer") {
-            const body = yield* required(input.body, "body");
+            const body = yield* required(input.body, "body", {
+              action: "project_board notify_peer",
+            });
             const targetEnvExplicitlyRemote =
               input.targetEnvironmentId != null &&
               input.targetEnvironmentId !== caller.scope.environmentId;
@@ -2150,11 +2295,19 @@ const makeHandlers = (
                 "Use `project_board` `post` with `@coordinator` to notify the Coordinator.",
               );
             }
+            const targetTaskSeqFromId =
+              input.targetTaskId === undefined ? null : parseBoardTaskSeq(input.targetTaskId);
             const rawMentions: string[] = [
               ...(input.mentions ?? []),
               ...(input.targetThreadId !== undefined ? [input.targetThreadId] : []),
               ...(input.targetTaskSeq !== undefined ? [`task:#${input.targetTaskSeq}`] : []),
-              ...(input.targetTaskId !== undefined ? [`task:${input.targetTaskId}`] : []),
+              ...(input.targetTaskId !== undefined
+                ? [
+                    targetTaskSeqFromId !== null
+                      ? `task:#${targetTaskSeqFromId}`
+                      : `task:${input.targetTaskId}`,
+                  ]
+                : []),
             ];
             if (!hasPotentialPeerMentions(rawMentions)) {
               return yield* invalid(
@@ -2235,12 +2388,16 @@ const makeHandlers = (
               environmentId: target.peer.targetEnvironmentId,
               ...(target.task !== null ? { taskId: target.task.id } : {}),
             }));
+            const resolvedPostTaskId =
+              input.taskId === undefined
+                ? undefined
+                : yield* resolveBoardTaskId(hub, projectId, input.taskId);
             const created = yield* hub.board
               .post({
                 projectId,
                 ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
                 ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
-                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                ...(resolvedPostTaskId === undefined ? {} : { taskId: resolvedPostTaskId }),
                 authorKind: boardAuthor,
                 authorThreadId: effectiveThreadId,
                 authorLabel,
@@ -2262,7 +2419,15 @@ const makeHandlers = (
             };
           }
           if (input.action === "create_task") {
-            const title = yield* required(input.title, "title");
+            const title = yield* required(input.title, "title", {
+              action: "project_board create_task",
+            });
+            const resolvedDependsOn =
+              input.dependsOn === undefined
+                ? undefined
+                : yield* Effect.forEach(input.dependsOn, (depId) =>
+                    resolveBoardTaskId(hub, projectId, depId),
+                  );
             return {
               task: yield* hub.board
                 .createTask({
@@ -2272,7 +2437,7 @@ const makeHandlers = (
                   ...(input.description === undefined ? {} : { description: input.description }),
                   ...(input.priority === undefined ? {} : { priority: input.priority }),
                   ...(input.labels === undefined ? {} : { labels: input.labels }),
-                  ...(input.dependsOn === undefined ? {} : { dependsOn: input.dependsOn }),
+                  ...(resolvedDependsOn === undefined ? {} : { dependsOn: resolvedDependsOn }),
                   ...(input.targetEnvironmentId === undefined
                     ? {}
                     : { targetEnvironmentId: input.targetEnvironmentId }),
@@ -2282,10 +2447,14 @@ const makeHandlers = (
             };
           }
           if (input.action === "claim_task") {
+            const resolvedTaskId =
+              input.taskId === undefined
+                ? undefined
+                : yield* resolveBoardTaskId(hub, projectId, input.taskId);
             const claim = yield* hub.board
               .claimTask({
                 projectId,
-                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                ...(resolvedTaskId === undefined ? {} : { taskId: resolvedTaskId }),
                 ...(input.labels === undefined ? {} : { labels: input.labels }),
                 claimedByThreadId: effectiveThreadId,
                 claimedByEnvironmentId: authorEnvironmentId,
@@ -2322,8 +2491,15 @@ const makeHandlers = (
             };
           }
           if (input.action === "renew_lease") {
-            const taskId = yield* required(input.taskId, "taskId");
-            const leaseToken = yield* required(input.leaseToken, "leaseToken");
+            const rawTaskId = yield* required(input.taskId, "taskId", {
+              action: "project_board renew_lease",
+              detail: "task UUID or Board number like '#12' / '12'",
+            });
+            const taskId = yield* resolveBoardTaskId(hub, projectId, rawTaskId);
+            const leaseToken = yield* required(input.leaseToken, "leaseToken", {
+              action: "project_board renew_lease",
+              detail: "from `claim_task`",
+            });
             return {
               claim: yield* hub.board
                 .renewLease({
@@ -2336,7 +2512,11 @@ const makeHandlers = (
             };
           }
           if (input.action === "release_lease") {
-            const taskId = yield* required(input.taskId, "taskId");
+            const rawTaskId = yield* required(input.taskId, "taskId", {
+              action: "project_board release_lease",
+              detail: "task UUID or Board number like '#12' / '12'",
+            });
+            const taskId = yield* resolveBoardTaskId(hub, projectId, rawTaskId);
             return {
               task: yield* hub.board
                 .releaseLease({
@@ -2349,7 +2529,11 @@ const makeHandlers = (
             };
           }
           if (input.action === "update_task") {
-            const taskId = yield* required(input.taskId, "taskId");
+            const rawTaskId = yield* required(input.taskId, "taskId", {
+              action: "project_board update_task",
+              detail: "task UUID or Board number like '#12' / '12'",
+            });
+            const taskId = yield* resolveBoardTaskId(hub, projectId, rawTaskId);
             return {
               task: yield* hub.board
                 .updateTask({
@@ -2373,7 +2557,11 @@ const makeHandlers = (
             };
           }
           if (input.action === "complete_task") {
-            const taskId = yield* required(input.taskId, "taskId");
+            const rawTaskId = yield* required(input.taskId, "taskId", {
+              action: "project_board complete_task",
+              detail: "task UUID or Board number like '#12' / '12'",
+            });
+            const taskId = yield* resolveBoardTaskId(hub, projectId, rawTaskId);
             if (input.land === true && input.deliveryId === undefined) {
               return yield* invalid(
                 "Landing needs the delivery you reviewed: `land: true, deliveryId: <task.review.deliveryId>`.",
@@ -2414,7 +2602,11 @@ const makeHandlers = (
               unblockedTasks: result.unblockedTasks,
             };
           }
-          const taskId = yield* required(input.taskId, "taskId");
+          const rawTaskId = yield* required(input.taskId, "taskId", {
+            action: "project_board fail_task",
+            detail: "task UUID or Board number like '#12' / '12'",
+          });
+          const taskId = yield* resolveBoardTaskId(hub, projectId, rawTaskId);
           return {
             task: yield* hub.board
               .failTask({
@@ -2582,7 +2774,7 @@ const makeHandlers = (
                   return yield* new OrchestratorMcpFailure({
                     code: "capability_denied",
                     message:
-                      "A non-Coordinator thread may only bootstrap its own local project's Hub, not a remote environment.",
+                      "A non-Coordinator thread may only bootstrap its own local project's Hub, not a remote environment. Omit `targetEnvironmentId` to bootstrap this project, or run from a full-access Coordinator or MCP client.",
                   });
                 }
                 if (
@@ -2591,13 +2783,13 @@ const makeHandlers = (
                 ) {
                   return yield* new OrchestratorMcpFailure({
                     code: "capability_denied",
-                    message: `This thread may only bootstrap its own project's Hub ('${auth.sourceProjectId}'), not '${input.targetProjectId}'.`,
+                    message: `This non-Coordinator thread may only bootstrap its own project's Hub ('${auth.sourceProjectId}'), not '${input.targetProjectId}'. Omit \`targetProjectId\` to bootstrap this project, or run from a full-access Coordinator or MCP client.`,
                   });
                 }
                 if (input.projectId !== undefined && input.projectId !== auth.sourceProjectId) {
                   return yield* new OrchestratorMcpFailure({
                     code: "capability_denied",
-                    message: `This thread may only bootstrap its own project's Hub ('${auth.sourceProjectId}'), not '${input.projectId}'.`,
+                    message: `This non-Coordinator thread may only bootstrap its own project's Hub ('${auth.sourceProjectId}'), not '${input.projectId}'. Omit \`projectId\` to bootstrap this project, or run from a full-access Coordinator or MCP client.`,
                   });
                 }
               }
@@ -2762,7 +2954,10 @@ const makeHandlers = (
               const targetProjectId =
                 auth.kind === "self-bootstrap"
                   ? auth.sourceProjectId
-                  : yield* required(input.targetProjectId ?? input.projectId, "projectId");
+                  : yield* required(input.targetProjectId ?? input.projectId, "projectId", {
+                      action: "project_hub bootstrap_project",
+                      detail: "or `targetProjectId` naming the unconfigured project to initialize",
+                    });
               // An MCP client or self-bootstrapping thread is not a cross-project source Hub.
               const source =
                 auth.kind === "client"
@@ -2937,8 +3132,11 @@ const makeHandlers = (
               const targetProjectId = yield* required(
                 input.targetProjectId ?? input.projectId,
                 "targetProjectId",
+                { action: "project_hub message_project" },
               );
-              const body = yield* required(input.body, "body");
+              const body = yield* required(input.body, "body", {
+                action: "project_hub message_project",
+              });
               const hopCount = yield* resolveCrossProjectHopCount({
                 auth,
                 requestedHopCount: input.hopCount,
@@ -3038,9 +3236,16 @@ const makeHandlers = (
             }
             if (input.action === "schedule_timer") {
               const kind = input.kind ?? "followup";
-              const title = yield* required(input.title, "title");
-              const promptHint = yield* required(input.promptHint, "promptHint");
-              const schedule = yield* required(input.schedule, "schedule");
+              const title = yield* required(input.title, "title", {
+                action: "project_hub schedule_timer",
+              });
+              const promptHint = yield* required(input.promptHint, "promptHint", {
+                action: "project_hub schedule_timer",
+              });
+              const schedule = yield* required(input.schedule, "schedule", {
+                action: "project_hub schedule_timer",
+                detail: TIMER_SCHEDULE_SHAPE,
+              });
               return {
                 timer: yield* hub.timers
                   .create({
@@ -3058,7 +3263,19 @@ const makeHandlers = (
               };
             }
             if (input.action === "update_timer") {
-              const timerId = yield* required(input.timerId, "timerId");
+              const timerId = yield* required(input.timerId, "timerId", {
+                action: "project_hub update_timer",
+              });
+              if (
+                input.title === undefined &&
+                input.promptHint === undefined &&
+                input.schedule === undefined &&
+                input.cancelOnEventKey === undefined
+              ) {
+                return yield* invalid(
+                  `\`project_hub update_timer\` requires at least one field to update: \`title\`, \`promptHint\`, \`schedule\` (${TIMER_SCHEDULE_SHAPE}), or \`cancelOnEventKey\`.`,
+                );
+              }
               return {
                 timer: yield* hub.timers
                   .update({
@@ -3069,18 +3286,30 @@ const makeHandlers = (
                     schedule: input.schedule,
                     cancelOnEventKey: input.cancelOnEventKey,
                   })
-                  .pipe(Effect.mapError(mapDomainError)),
+                  .pipe(
+                    Effect.mapError((error) =>
+                      error._tag === "ProjectHubNotFoundError"
+                        ? invalid(
+                            `Active timer '${timerId}' was not found in this Project Hub (\`update_timer\` only edits active timers; inspect timers with \`list_timers\` or call \`resume_timer\` first for a paused recurring timer).`,
+                          )
+                        : mapDomainError(error),
+                    ),
+                  ),
               };
             }
             if (input.action === "cancel_timer") {
-              const timerId = yield* required(input.timerId, "timerId");
+              const timerId = yield* required(input.timerId, "timerId", {
+                action: "project_hub cancel_timer",
+              });
               yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
               return {
                 timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
               };
             }
             if (input.action === "resume_timer") {
-              const timerId = yield* required(input.timerId, "timerId");
+              const timerId = yield* required(input.timerId, "timerId", {
+                action: "project_hub resume_timer",
+              });
               return {
                 timer: yield* hub.timers
                   .resume(projectId, timerId)
@@ -3104,8 +3333,15 @@ const makeHandlers = (
                   : { attentionPolicy: input.attentionPolicy }),
               };
               if (Object.keys(patch).length === 0) {
+                const bootstrapOnlyHint =
+                  input.goal !== undefined ||
+                  input.instructions !== undefined ||
+                  input.memory !== undefined ||
+                  input.allowCrossProjectMessages !== undefined
+                    ? " (`goal`, `instructions`, `memory`, and `allowCrossProjectMessages` are `bootstrap_project` fields; edit memory files via `project_memory`.)"
+                    : "";
                 return yield* invalid(
-                  "`update_config` needs at least one of coordinatorModelSelection, workerModelPreferences, dreamConfig, nightlyDreamTime, attentionPolicy.",
+                  `\`project_hub update_config\` needs at least one of \`coordinatorModelSelection\`, \`workerModelPreferences\`, \`dreamConfig\`, \`nightlyDreamTime\` (HH:MM), or \`attentionPolicy\`.${bootstrapOnlyHint}`,
                 );
               }
               return {
@@ -3125,18 +3361,32 @@ const makeHandlers = (
               };
             }
             const level = input.level ?? "attention";
-            const title = yield* required(input.title, "title");
-            const body = yield* required(input.body, "body");
+            const title = yield* required(input.title, "title", {
+              action: "project_hub notify_user",
+            });
+            const body = yield* required(input.body, "body", {
+              action: "project_hub notify_user",
+            });
             const options = input.options ?? [];
             if (input.options !== undefined) {
               const problem = outboxOptionsProblem(options);
-              if (problem !== null) return yield* invalid(`\`options\`: ${problem}.`);
+              if (problem !== null) {
+                return yield* invalid(
+                  `\`project_hub notify_user\` invalid \`options\`: ${problem} (expected 2-6 \`{ id, label, recommended? }\` items with unique ids and at most one \`recommended: true\`).`,
+                );
+              }
               if (level !== "attention" && level !== "urgent") {
                 return yield* invalid(
-                  "`options` need level `attention` or `urgent`; digest and silent messages are not shown as questions.",
+                  `\`project_hub notify_user\`: \`options\` require \`level: "attention"\` or \`"urgent"\` (got \`"${level}"\`); digest and silent messages are not shown as questions.`,
                 );
               }
             }
+            const resolvedRelatedTaskId =
+              input.relatedTaskId === undefined ||
+              input.relatedTaskId === null ||
+              input.relatedTaskId.trim().length === 0
+                ? input.relatedTaskId
+                : yield* resolveBoardTaskId(hub, projectId, input.relatedTaskId);
             return {
               outboxMessage: yield* hub.outbox
                 .publish({
@@ -3145,9 +3395,9 @@ const makeHandlers = (
                   title,
                   body,
                   ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
-                  ...(input.relatedTaskId === undefined
+                  ...(resolvedRelatedTaskId === undefined
                     ? {}
-                    : { relatedTaskId: input.relatedTaskId }),
+                    : { relatedTaskId: resolvedRelatedTaskId }),
                   ...(input.relatedArtifactId === undefined
                     ? {}
                     : { relatedArtifactId: input.relatedArtifactId }),

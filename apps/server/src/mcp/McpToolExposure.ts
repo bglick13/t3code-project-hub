@@ -51,15 +51,55 @@ export class McpToolExposure extends Context.Service<
   }
 >()("t3/mcp/McpToolExposure") {}
 
+const TOOL_SEARCH_KEYWORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
+  project_board: [
+    "board",
+    "task",
+    "tasks",
+    "todo",
+    "todos",
+    "ticket",
+    "tickets",
+    "issue",
+    "issues",
+    "backlog",
+    "kanban",
+    "channel",
+    "channels",
+    "peer",
+    "peers",
+    "hub",
+  ],
+  project_hub: [
+    "hub",
+    "coordinator",
+    "timer",
+    "timers",
+    "outbox",
+    "notify",
+    "notification",
+    "notifications",
+    "dream",
+    "dreams",
+    "bootstrap",
+  ],
+  project_memory: ["memory", "memories", "instructions", "facts", "habit", "habits", "hub"],
+  project_artifact: ["artifact", "artifacts", "doc", "docs", "spec", "hub"],
+};
+
 const score = (
   tool: Pick<SearchableTool, "name" | "description">,
   terms: ReadonlyArray<string>,
 ) => {
   const name = tool.name.toLowerCase();
+  const nameTokens = name.split("_").filter(Boolean);
   const description = tool.description.toLowerCase();
+  const keywords = TOOL_SEARCH_KEYWORDS[name];
   let total = 0;
   for (const term of terms) {
     if (term === name) total += 100;
+    else if (nameTokens.includes(term)) total += 6;
+    else if (keywords?.includes(term)) total += 5;
     else if (name.includes(term)) total += 3;
     else if (description.includes(term)) total += 1;
   }
@@ -91,10 +131,14 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
-      const terms = query
-        .toLowerCase()
-        .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
+      const terms = Array.from(
+        new Set(
+          query
+            .toLowerCase()
+            .split(/[^a-z0-9_]+/u)
+            .filter(Boolean),
+        ),
+      );
       if (
         options?.mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
