@@ -217,6 +217,63 @@ it.effect.each([
   }),
 );
 
+it.effect(
+  "propagates reviewThreadsTruncated when Bitbucket comments read fails or truncates while keeping reviewsTruncated false",
+  () =>
+    Effect.gen(function* () {
+      const pullRequest = Result.getOrThrow(
+        decodePullRequestJson(`{
+      "id": 1, "title": "Activity", "state": "OPEN",
+      "source": { "branch": { "name": "feature" } },
+      "destination": { "branch": { "name": "main" } },
+      "created_on": "2026-09-16T00:00:00Z", "updated_on": "2026-09-16T00:00:00Z",
+      "links": { "html": { "href": "https://bitbucket.org/acme/web/pull-requests/1" } }
+    }`),
+      );
+      let mode: "ok" | "truncated" | "failed" = "ok";
+      const provider = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(BitbucketPullRequestApi.BitbucketPullRequestApi)({
+            getPullRequest: () => Effect.succeed(pullRequest),
+            listComments: () =>
+              mode === "failed"
+                ? Effect.fail(
+                    new BitbucketApi.BitbucketResponseError({
+                      operation: "request",
+                      status: 500,
+                      responseBodyLength: 0,
+                    }),
+                  )
+                : Effect.succeed({
+                    comments: [],
+                    threads: [],
+                    truncated: mode === "truncated",
+                  }),
+            listCommits: () => Effect.succeed([]),
+          }),
+        ),
+      );
+      const input = { cwd: "/repo", repository: "acme/web", host: "bitbucket.org", number: 1 };
+
+      const ok = yield* provider.getChangeRequestActivity(input);
+      expect(ok.commentsTruncated).toBe(false);
+      expect(ok.reviewsTruncated).toBe(false);
+      expect(ok.reviewThreadsTruncated).toBe(false);
+
+      mode = "truncated";
+      const truncated = yield* provider.getChangeRequestActivity(input);
+      expect(truncated.commentsTruncated).toBe(true);
+      expect(truncated.reviewsTruncated).toBe(false);
+      expect(truncated.reviewThreadsTruncated).toBe(true);
+
+      mode = "failed";
+      const failed = yield* provider.getChangeRequestActivity(input);
+      expect(failed.commentsTruncated).toBe(true);
+      expect(failed.reviewsTruncated).toBe(false);
+      expect(failed.reviewThreadsTruncated).toBe(true);
+    }),
+);
+
 it.effect("serves only Bitbucket Cloud hosts unless an API base url is configured", () =>
   Effect.gen(function* () {
     const servedHosts = (env: Record<string, string>) =>

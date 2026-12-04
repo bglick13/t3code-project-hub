@@ -643,3 +643,39 @@ describe("what one diff slice spends", () => {
     }),
   );
 });
+
+describe("activity truncation", () => {
+  it.effect("keeps reviewsTruncated false even when listThreads fails or truncates", () =>
+    Effect.gen(function* () {
+      let failThreads = false;
+      const provider = yield* make.pipe(
+        Effect.provide(
+          Layer.mock(AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli)({
+            getPullRequest: () => Effect.succeed(PULL_REQUEST),
+            listThreads: () =>
+              failThreads
+                ? Effect.fail(
+                    new AzureDevOpsPullRequestCli.AzureDevOpsPullRequestReadError({
+                      command: "az",
+                      cwd: "/w",
+                      operation: "listThreads",
+                      cause: "unavailable",
+                    }),
+                  )
+                : Effect.succeed([]),
+          }),
+        ),
+      );
+      const input = { cwd: "/w", repository: "acme/web", host: "dev.azure.com", number: 7 };
+
+      const untruncated = yield* provider.getChangeRequestActivity(input);
+      expect(untruncated.commentsTruncated).toBe(false);
+      expect(untruncated.reviewsTruncated).toBe(false);
+
+      failThreads = true;
+      const failed = yield* provider.getChangeRequestActivity(input);
+      expect(failed.commentsTruncated).toBe(true);
+      expect(failed.reviewsTruncated).toBe(false);
+    }),
+  );
+});

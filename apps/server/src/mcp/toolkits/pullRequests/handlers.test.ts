@@ -2555,6 +2555,79 @@ describe("source control tools", () => {
         expect(legacyCommentPage.conversation?.reviews).toBeUndefined();
         expect(legacyCommentPage.conversation?.comments?.length).toBeGreaterThan(0);
 
+        // Legacy numeric review cursors keep provider order across pages even when same-timestamp
+        // reviews have IDs that sort differently from provider order (never skipping or repeating).
+        currentComments = [
+          {
+            id: "PRR_z_first_in_provider",
+            kind: "review",
+            author: { login: "bot-z", name: null, avatarUrl: null },
+            body: "Provider first same timestamp: " + "a".repeat(20_000),
+            createdAt: "2026-12-04T04:00:00Z",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-20",
+            path: null,
+            reviewState: "COMMENTED",
+          },
+          {
+            id: "PRR_a_second_in_provider",
+            kind: "review",
+            author: { login: "bot-a", name: null, avatarUrl: null },
+            body: "Provider second same timestamp: " + "b".repeat(20_000),
+            createdAt: "2026-12-04T04:00:00Z",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-21",
+            path: null,
+            reviewState: "COMMENTED",
+          },
+          {
+            id: "PRR_m_third_in_provider",
+            kind: "review",
+            author: { login: "bot-m", name: null, avatarUrl: null },
+            body: "Provider third later timestamp: " + "c".repeat(20_000),
+            createdAt: "2026-12-04T04:05:00Z",
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-22",
+            path: null,
+            reviewState: "CHANGES_REQUESTED",
+          },
+        ];
+        const legacyNumericCursor = Base64Url.encode(
+          JSON.stringify({ threads: null, reviews: 1, comments: null, includeResolved: false }),
+        );
+        const legacyReviewPage2 = yield* harness.call("pull_request_read", {
+          cursor: legacyNumericCursor,
+        });
+        expect(legacyReviewPage2.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_a_second_in_provider",
+        ]);
+        expect(legacyReviewPage2.conversation?.nextCursor).toEqual(expect.any(String));
+        const legacyReviewPage3 = yield* harness.call("pull_request_read", {
+          cursor: legacyReviewPage2.conversation!.nextCursor!,
+        });
+        expect(legacyReviewPage3.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_m_third_in_provider",
+        ]);
+        expect(legacyReviewPage3.conversation?.nextCursor).toBeNull();
+
+        // Fresh reads still start keyset pagination sorted by (createdAt, id).
+        const freshSortedPage1 = yield* harness.call("pull_request_read", {
+          include: ["reviews"],
+        });
+        expect(freshSortedPage1.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_a_second_in_provider",
+        ]);
+        const freshSortedPage2 = yield* harness.call("pull_request_read", {
+          cursor: freshSortedPage1.conversation!.nextCursor!,
+        });
+        expect(freshSortedPage2.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_z_first_in_provider",
+        ]);
+        const freshSortedPage3 = yield* harness.call("pull_request_read", {
+          cursor: freshSortedPage2.conversation!.nextCursor!,
+        });
+        expect(freshSortedPage3.conversation?.reviews?.map((review) => review.id)).toEqual([
+          "PRR_m_third_in_provider",
+        ]);
+        expect(freshSortedPage3.conversation?.nextCursor).toBeNull();
+
         // Issue-comment or inline-thread truncation must not falsely mark a reviews-only read truncated,
         // while preserving unresolvedThreads / unresolvedThreadsTruncated accurately.
         commentsTruncated = true;
@@ -2597,11 +2670,12 @@ describe("source control tools", () => {
     "surfaces actionable errors on pull_request_read, pull_request_create, and pull_request_update without leaking credentials",
     () =>
       Effect.gen(function* () {
-        let nextDetailError: PullRequestUnavailableError = new PullRequestUnavailableError({
-          reason: "cli-unauthenticated",
-          provider: SourceControlProviderKind.make("github"),
-          cause: { detail: "HTTP 401 Authorization: Bearer ghp_SECRET_DETAIL_TOKEN_999" },
-        });
+        let nextDetailError: PullRequestUnavailableError | PullRequestOperationError =
+          new PullRequestUnavailableError({
+            reason: "cli-unauthenticated",
+            provider: SourceControlProviderKind.make("github"),
+            cause: { detail: "HTTP 401 Authorization: Bearer ghp_SECRET_DETAIL_TOKEN_999" },
+          });
         const harness = yield* makeHarness({
           thread: branchThread,
           pullRequests: {
@@ -2611,7 +2685,9 @@ describe("source control tools", () => {
               Effect.fail(
                 new PullRequestOperationError({
                   operation: "setLabels",
-                  detail: "403 Resource not accessible by integration",
+                  detail:
+                    "403 Resource not accessible by integration (token ghp_OP_DETAIL_SECRET_555)",
+                  cause: new Error("upstream body Bearer ghp_OP_CAUSE_SECRET_666"),
                 }),
               ),
           },
@@ -2665,18 +2741,47 @@ describe("source control tools", () => {
         expect(genericAuthError.message).not.toContain("SECRET_GENERIC_DETAIL_111");
         expect(genericAuthError.message).not.toContain("SECRET_GENERIC_MSG_222");
 
+        // PullRequestOperationError NEVER echoes raw upstream response text or nested causes.
+        nextDetailError = new PullRequestOperationError({
+          operation: "detail",
+          detail: "HTTP 500 echoed Authorization: Bearer cafe_SECRET_OP_DETAIL_777",
+          cause: { detail: "Bearer cafe_SECRET_OP_CAUSE_888" },
+        });
+        const opFailure = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(opFailure._tag).toBe("PullRequestForgeError");
+        expect(opFailure.message).toContain('Pull request operation "detail" failed on the forge');
+        expect(opFailure.message).not.toContain("cafe_SECRET_OP_DETAIL_777");
+        expect(opFailure.message).not.toContain("cafe_SECRET_OP_CAUSE_888");
+
+        nextDetailError = new PullRequestOperationError({
+          operation: "detail",
+          reason: "not-found",
+          detail: "HTTP 404 echoed token cafe_SECRET_NOTFOUND_999",
+          cause: new Error("nested cafe_SECRET_NOTFOUND_CAUSE_000"),
+        });
+        const notFoundFailure = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(notFoundFailure._tag).toBe("PullRequestForgeError");
+        expect(notFoundFailure.message).toContain(
+          "Pull request or repository was not found on the forge.",
+        );
+        expect(notFoundFailure.message).not.toContain("cafe_SECRET_NOTFOUND_999");
+        expect(notFoundFailure.message).not.toContain("cafe_SECRET_NOTFOUND_CAUSE_000");
+
         // pull_request_create accepts omitted body (defaults to empty string).
         const created = yield* harness.call("pull_request_create", { title: "Quick fix" });
         expect(created).toMatchObject({ number: 99, created: true });
 
-        // pull_request_update reports already-applied fields when a later mutation fails.
+        // pull_request_update reports already-applied fields when a later mutation fails,
+        // using server-authored error text without echoing raw upstream operation detail.
         const partial = yield* harness
           .call("pull_request_update", { title: "Updated", addLabels: ["bug"] })
           .pipe(Effect.flip);
         expect(partial._tag).toBe("PullRequestForgeError");
         expect(partial.message).toContain("Updated title");
         expect(partial.message).toContain("addLabels");
-        expect(partial.message).toContain("403 Resource not accessible by integration");
+        expect(partial.message).toContain('Pull request operation "setLabels" failed on the forge');
+        expect(partial.message).not.toContain("ghp_OP_DETAIL_SECRET_555");
+        expect(partial.message).not.toContain("ghp_OP_CAUSE_SECRET_666");
 
         // First-step failure still names the failed step, and multi-label removeLabels warns about partial batch removals.
         const multiRemove = yield* harness
@@ -2685,7 +2790,10 @@ describe("source control tools", () => {
         expect(multiRemove._tag).toBe("PullRequestForgeError");
         expect(multiRemove.message).toContain("removeLabels");
         expect(multiRemove.message).toContain("re-read PR labels");
-        expect(multiRemove.message).toContain("403 Resource not accessible by integration");
+        expect(multiRemove.message).toContain(
+          'Pull request operation "setLabels" failed on the forge',
+        );
+        expect(multiRemove.message).not.toContain("ghp_OP_DETAIL_SECRET_555");
 
         const singleRemove = yield* harness
           .call("pull_request_update", { removeLabels: ["wip"] })
@@ -2694,10 +2802,17 @@ describe("source control tools", () => {
         expect(singleRemove.message).toContain("removeLabels");
         expect(singleRemove.message).not.toContain("re-read PR labels");
 
-        // Missing project remote tells the caller to configure a git remote rather than recommending an impossible retry.
+        // Missing project remote tells the caller to configure a git remote rather than recommending an impossible retry,
+        // including on default reads with no number and no branch PR.
         const noRemote = yield* makeHarness({
           project: { ...makeProject(), repositoryIdentity: null },
         });
+        const missingRemoteDefault = yield* noRemote
+          .call("pull_request_read", {})
+          .pipe(Effect.flip);
+        expect(missingRemoteDefault._tag).toBe("PullRequestForgeError");
+        expect(missingRemoteDefault.message).toContain("Configure a supported git remote");
+
         const missingRemote = yield* noRemote
           .call("pull_request_read", { number: 42 })
           .pipe(Effect.flip);
@@ -2711,6 +2826,27 @@ describe("source control tools", () => {
           .pipe(Effect.flip);
         expect(missingRemoteWithRepo._tag).toBe("PullRequestForgeError");
         expect(missingRemoteWithRepo.message).toContain("Configure a supported git remote");
+
+        // Unsupported host on default read reports unsupported provider rather than asking for a PR number.
+        const unsupportedHost = yield* makeHarness({
+          project: {
+            ...makeProject(),
+            repositoryIdentity: {
+              canonicalKey: "git.example.com/acme/repo",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://git.example.com/acme/repo.git",
+              },
+              provider: SourceControlProviderKind.make("unknown"),
+            },
+          },
+        });
+        const unsupportedDefault = yield* unsupportedHost
+          .call("pull_request_read", {})
+          .pipe(Effect.flip);
+        expect(unsupportedDefault._tag).toBe("PullRequestForgeError");
+        expect(unsupportedDefault.message).toContain("without a supported pull request provider");
 
         // Known host without a default repository slug recommends passing repository + number.
         const hostOnly = yield* makeHarness({

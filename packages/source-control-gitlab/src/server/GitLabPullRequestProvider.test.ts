@@ -1158,12 +1158,41 @@ describe("optional activity reads", () => {
         comments: [{ ...comment, reactions: [] }],
         commentCount: 1,
         commentsTruncated: true,
+        reviewsTruncated: false,
+        reviewThreadsTruncated: true,
         reviewThreads: [],
         overviewThreads: [],
         reactions: [],
         commits: [commit],
       });
     }),
+  );
+
+  it.effect(
+    "reports reviewsTruncated: false independently when notes or discussions are truncated",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* make.pipe(
+          Effect.provide(
+            Layer.mock(GitLabPullRequestCli.GitLabPullRequestCli)({
+              ...reads,
+              listNotes: () => Effect.succeed({ comments: [comment], truncated: true }),
+              listDiscussions: () =>
+                Effect.succeed({
+                  threads: [],
+                  diffRefsByThreadId: new Map(),
+                  overviewFindingIds: [],
+                  truncated: false,
+                }),
+            }),
+          ),
+        );
+
+        const activity = yield* provider.getChangeRequestActivity(reference);
+        expect(activity.commentsTruncated).toBe(true);
+        expect(activity.reviewsTruncated).toBe(false);
+        expect(activity.reviewThreadsTruncated).toBe(false);
+      }),
   );
 
   it.effect("flags comments by bot authors as bots, in the conversation and in threads", () =>

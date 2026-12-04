@@ -149,10 +149,13 @@ const compareReviewOrder = (
       ? -1
       : 1;
 
+const topLevelReviewsInProviderOrder = (activity: PullRequestActivity) =>
+  activity.comments.filter(
+    (comment) => comment.kind === "review" && comment.body.trim().length > 0,
+  );
+
 const topLevelReviews = (activity: PullRequestActivity) =>
-  activity.comments
-    .filter((comment) => comment.kind === "review" && comment.body.trim().length > 0)
-    .toSorted(compareReviewOrder);
+  topLevelReviewsInProviderOrder(activity).toSorted(compareReviewOrder);
 
 function conversationPage(
   activity: PullRequestActivity,
@@ -166,21 +169,31 @@ function conversationPage(
   // Offsets index the unfiltered lists, whose order resolving a thread does not change.
   // Reviews resume from the last delivered (submittedAt, id) watermark so clearing an
   // earlier review body between pages cannot shift indices and skip an unread review.
+  // Legacy positive numeric cursors stay in provider order so mid-chain pages never reorder.
   const { reviewThreads, comments } = activity;
   const reviewStart = start.reviews;
-  const allReviews = reviewStart === null ? [] : topLevelReviews(activity);
+  const legacyReviewOffset =
+    typeof reviewStart === "number" && reviewStart > 0 ? reviewStart : null;
   const remainingReviews =
     reviewStart === null
       ? []
-      : typeof reviewStart === "number"
-        ? allReviews.slice(Math.min(reviewStart, allReviews.length))
-        : allReviews.filter(
-            (review) =>
-              compareReviewOrder(review, {
-                createdAt: reviewStart.submittedAt ?? "",
-                id: reviewStart.id,
-              }) > 0,
-          );
+      : legacyReviewOffset !== null
+        ? (() => {
+            const rawReviews = topLevelReviewsInProviderOrder(activity);
+            return rawReviews.slice(Math.min(legacyReviewOffset, rawReviews.length));
+          })()
+        : (() => {
+            const sortedReviews = topLevelReviews(activity);
+            return typeof reviewStart === "number"
+              ? sortedReviews
+              : sortedReviews.filter(
+                  (review) =>
+                    compareReviewOrder(review, {
+                      createdAt: reviewStart.submittedAt ?? "",
+                      id: reviewStart.id,
+                    }) > 0,
+                );
+          })();
   const pageThreads: Array<PullRequestReviewThread> = [];
   const pageReviews: Array<PullRequestActivity["comments"][number]> = [];
   const pageComments: Array<PullRequestActivity["comments"][number]> = [];
@@ -214,7 +227,10 @@ function conversationPage(
     while (reviewIndex < remainingReviews.length && fits(remainingReviews[reviewIndex])) {
       const delivered = remainingReviews[reviewIndex++]!;
       pageReviews.push(delivered);
-      nextReview = { submittedAt: delivered.createdAt, id: delivered.id };
+      nextReview =
+        legacyReviewOffset !== null
+          ? legacyReviewOffset + pageReviews.length
+          : { submittedAt: delivered.createdAt, id: delivered.id };
     }
   }
   const reviewsDone =
@@ -566,9 +582,6 @@ const make = Effect.gen(function* () {
     number: target.number,
   });
 
-  const guideFailureDetail = (error: { readonly message: string }) =>
-    "detail" in error && typeof error.detail === "string" ? error.detail : error.message;
-
   const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
     handle: (params: P) => Effect.Effect<A, E, R>,
   ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
@@ -620,7 +633,7 @@ const make = Effect.gen(function* () {
     },
   };
 
-  // Never copy raw upstream `cause` details (e.g. HTTP 401 bodies) to MCP callers.
+  // Never copy raw upstream forge response text or nested causes to MCP callers.
   const actionableErrorDetail = (error: unknown): string | undefined => {
     if (typeof error !== "object" || error === null) return undefined;
     if ("_tag" in error && error._tag === "PullRequestUnavailableError") {
@@ -642,12 +655,31 @@ const make = Effect.gen(function* () {
           : "This host has no working credentials on the T3 Code server. Re-authenticate the provider CLI or check Settings → Source control & issues.";
       }
     }
+    if ("_tag" in error && error._tag === "PullRequestOperationError") {
+      const reason = "reason" in error && typeof error.reason === "string" ? error.reason : null;
+      if (reason === "not-found") {
+        return "Pull request or repository was not found on the forge.";
+      }
+      const operation =
+        "operation" in error &&
+        typeof error.operation === "string" &&
+        error.operation.trim().length > 0
+          ? error.operation.trim()
+          : undefined;
+      return operation === undefined
+        ? "Pull request operation failed on the forge. Check repository permissions and PR state, then retry."
+        : `Pull request operation "${operation}" failed on the forge. Check repository permissions and PR state, then retry.`;
+    }
     return "message" in error &&
       typeof error.message === "string" &&
       error.message.trim().length > 0
       ? error.message.trim()
       : undefined;
   };
+
+  const guideFailureDetail = (error: { readonly message: string }) =>
+    actionableErrorDetail(error) ??
+    ("detail" in error && typeof error.detail === "string" ? error.detail : error.message);
 
   const forgeFailure = (error: { readonly message: string }) =>
     new PullRequestForgeError({
@@ -787,8 +819,21 @@ const make = Effect.gen(function* () {
         : branchPullRequest === null
           ? null
           : { number: branchPullRequest.number, repository: branchPullRequest.repository };
-    if (named === null) return yield* new PullRequestBranchHasNoneError();
     const projectHost = projectHostAndProvider(project);
+    if (named === null) {
+      if (projectHost.host === null) {
+        return yield* new PullRequestForgeError({
+          detail:
+            "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the workspace.",
+        });
+      }
+      if (projectHost.kind === null || projectHost.kind === "unknown") {
+        return yield* new PullRequestForgeError({
+          detail: "This thread's project is on a host without a supported pull request provider.",
+        });
+      }
+      return yield* new PullRequestBranchHasNoneError();
+    }
     const target = yield* resolveTarget(named, project).pipe(
       Effect.catchTags({
         PullRequestTargetIncompleteError: () =>

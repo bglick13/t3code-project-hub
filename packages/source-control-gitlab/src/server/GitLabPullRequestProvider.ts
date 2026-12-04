@@ -480,6 +480,8 @@ export const make = Effect.gen(function* () {
               })),
               commentCount: notes.comments.length,
               commentsTruncated: notes.truncated || discussions.truncated,
+              reviewsTruncated: false,
+              reviewThreadsTruncated: discussions.truncated,
               reviewThreads: discussions.threads.flatMap((thread) =>
                 thread.path === null
                   ? []

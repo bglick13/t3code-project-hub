@@ -513,6 +513,7 @@ export const make = Effect.gen(function* () {
               comments: conversation.comments,
               commentCount: conversation.comments.length,
               commentsTruncated: conversation.truncated,
+              reviewsTruncated: false,
               reviewThreads: [],
               commits: [],
             })),
