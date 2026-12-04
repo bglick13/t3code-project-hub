@@ -78,6 +78,7 @@ export interface CoordinatorBackgroundGroupFeedEntry {
   readonly eventCount: number;
   readonly breakdown: ReadonlyArray<CoordinatorBackgroundBreakdownEntry>;
   readonly expanded: boolean;
+  readonly memberTurnIds: ReadonlyArray<string>;
   readonly historyEndOrdinal?: number | undefined;
 }
 
@@ -97,7 +98,11 @@ export function createThreadFeedGrouping() {
   const ungrouped = resolveUserMessageGrouping(undefined, undefined, undefined);
   return (
     feed: ReadonlyArray<ThreadFeedRow>,
-    options: { readonly workflowOpeningMessageId?: string; readonly setupAnchorIndex?: number },
+    options: {
+      readonly workflowOpeningMessageId?: string;
+      readonly setupAnchorIndex?: number;
+      readonly isCoordinatorThread?: boolean;
+    },
   ): ReadonlyArray<GroupedThreadFeedRow> => {
     const groupingMessage = (index: number) => {
       const entry = feed[index];
@@ -105,7 +110,10 @@ export function createThreadFeedGrouping() {
         entry.message.role === "user" &&
         !isCompactionCommandFeedEntry(entry) &&
         entry.message.id !== options.workflowOpeningMessageId &&
-        parseCoordinatorAutomatedPrompt(entry.message) === null
+        (options.isCoordinatorThread !== true ||
+          entry.message.attachments.length > 0 ||
+          (entry.pendingMessage?.attachments.length ?? 0) > 0 ||
+          parseCoordinatorAutomatedPrompt(entry.message) === null)
         ? entry.message
         : undefined;
     };

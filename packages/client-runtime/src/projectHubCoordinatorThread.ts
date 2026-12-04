@@ -76,11 +76,17 @@ export interface ParsedSessionRotationPrompt {
   readonly rawBody: string;
 }
 
+export interface ParsedDelegatedTaskWakeItem {
+  readonly id: string;
+  readonly summaryLine: string;
+}
+
 export interface ParsedDelegatedTaskWakePrompt {
   readonly kind: "delegated_task_wake";
   readonly taskCount: number;
   readonly statuses: ReadonlyArray<string>;
   readonly hasHumanInput: false;
+  readonly items: ReadonlyArray<ParsedDelegatedTaskWakeItem>;
   readonly summaryLines: ReadonlyArray<string>;
   readonly rawBody: string;
 }
@@ -94,6 +100,7 @@ export interface CoordinatorPromptInput {
   readonly id?: string;
   readonly role: string;
   readonly text: string;
+  readonly attachments?: ReadonlyArray<unknown> | undefined;
   readonly createdBy?: OrchestrationV2Actor;
   readonly creationSource?: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId | undefined;
@@ -117,6 +124,8 @@ export type CoordinatorTurnReason =
   | "guest_message"
   | "inbox_human_input"
   | "coordinator_notified_user"
+  | "active_turn"
+  | "steered_for_me_run"
   | "inbox_background"
   | "session_rotation"
   | "delegated_task_wake"
@@ -145,12 +154,17 @@ export interface CoordinatorTurnClassificationInput {
   /** Stable identifier for the turn (typically the initiating user message ID). */
   readonly id: string;
   readonly createdAt?: string | null | undefined;
+  readonly runId?: string | null | undefined;
+  /** True when this prompt steered an active run (`steer` or `promoted_queued_to_steer`). */
+  readonly isSteer?: boolean | undefined;
   readonly userMessage: CoordinatorPromptInput;
   readonly workItems?: ReadonlyArray<CoordinatorWorkItemLike> | undefined;
   /** Entry IDs belonging to this turn (for Thread Find / jump-to-message lookup). */
   readonly entryIds?: ReadonlyArray<string> | undefined;
   /** Keep visible when a turn currently requires human approval or user input. */
   readonly hasPendingUserAction?: boolean | undefined;
+  /** Keep visible while this turn or its run is actively streaming/running. */
+  readonly isActive?: boolean | undefined;
 }
 
 export interface ClassifiedCoordinatorTurn {
@@ -182,14 +196,14 @@ const INBOX_HEADER_COUNT_RE = /You have (\d+) coalesced project events?/i;
 const INBOX_EVENT_LINE_RE = /^- \[([a-z0-9_]+)\]\s+\(([^)]*)\):\s*(.*)$/i;
 const INBOX_OMITTED_LINE_RE = /^- \.\.\.\s+\((\d+) more lower-priority events? omitted/i;
 const OUTBOX_ANSWER_CHOSE_RE =
-  /Outbox answer for messageId=[^:]+:\s*the user (?:chose|picked)\s+(.+?)\.(?:\s+.*?Question:\s*("(?:\\.|[^"\\])*"))?/i;
+  /Outbox answer for messageId=[^:]+:\s*the user (?:chose|picked)\s+(?:Other \(custom reply\):\s*("(?:\\.|[^"\\])*")|("(?:\\.|[^"\\])*")(?:\s*\(optionId=[^)]+\))?)(?:[.,]|$)(?:[\s\S]*?\bQuestion:\s*("(?:\\.|[^"\\])*"))?/i;
 const CROSS_PROJECT_SUBJECT_RE = /^subject=("(?:\\.|[^"\\])*")\s*\|\s*(.*)$/;
 
 const ROTATION_HEADER_RE = /rotation #(\d+),\s*trigger:\s*([^,)]+),\s*reason:\s*([^)]+)\)/i;
 const ROTATION_PENDING_INBOX_RE = /(\d+) pending inbox events? remain queued/i;
 
 const DELEGATED_TASK_STRUCTURED_LINE_RE =
-  /^Delegated task\s+(\S+?)(?:\s+\(([^)]+)\))?(?:\s+in child thread\s+\S+)?\s+\[(completed|failed|cancelled|interrupted)\](?::\s*(.*))?$/i;
+  /^Delegated task\s+(\S+?)(?:\s+\((.+)\))?(?:\s+in child thread\s+[^\s)]+)?\s+(?:\[(completed|failed|cancelled|interrupted)\]|(reached a terminal state))(?::(?:\s*(.*))?|\.\s+Use task_status with taskId\s+\S+\s+to read the result\.)$/i;
 const DELEGATED_TASK_TERMINAL_LINE_RE =
   /^Delegated tasks?\s+(.+?)\s+reached (?:a )?terminal states?\./i;
 const DELEGATED_TASK_QUESTION_LINE_RE =
@@ -305,6 +319,26 @@ function extractSourceType(metaMap: ReadonlyMap<string, string>): string | null 
   return sourceType.trim().toLowerCase() || null;
 }
 
+function hasClosedTagEnvelope(raw: string, openTag: string, closeTag: string): boolean {
+  const trimmed = raw.trim();
+  return (
+    trimmed.length >= openTag.length + closeTag.length &&
+    trimmed.startsWith(openTag) &&
+    trimmed.endsWith(closeTag)
+  );
+}
+
+function hasServerAutomatedProvenance(input: CoordinatorPromptInput): boolean {
+  if (input.context?.guest !== undefined) return false;
+  if (input.createdBy === "system") {
+    return input.creationSource === undefined || input.creationSource === "server";
+  }
+  if (input.createdBy === "agent") {
+    return input.creationSource === "server";
+  }
+  return false;
+}
+
 function unwrapTaggedBody(raw: string, openTag: string, closeTag: string): string {
   const trimmed = raw.trim();
   const afterOpen = trimmed.startsWith(openTag) ? trimmed.slice(openTag.length) : trimmed;
@@ -379,14 +413,9 @@ function buildInboxEventSummaryLine(input: {
   if (category === "outbox_answer") {
     const match = OUTBOX_ANSWER_CHOSE_RE.exec(bodyRaw);
     if (match) {
-      const rawChoice = match[1]?.trim() ?? "";
-      const cleanedChoice = rawChoice
-        .replace(/\s*\(optionId=[^)]+\)\s*$/i, "")
-        .replace(/^Other \(custom reply\):\s*/i, "");
-      const decodedChoice = cleanedChoice.startsWith('"')
-        ? (tryParseJsonStringLiteral(cleanedChoice) ?? cleanedChoice)
-        : cleanedChoice;
-      const question = match[2] ? tryParseJsonStringLiteral(match[2]) : null;
+      const rawChoice = match[1] ?? match[2] ?? "";
+      const decodedChoice = tryParseJsonStringLiteral(rawChoice) ?? rawChoice;
+      const question = match[3] ? tryParseJsonStringLiteral(match[3]) : null;
       if (question && decodedChoice) {
         return clipText(`${question}: ${decodedChoice}`);
       }
@@ -579,60 +608,81 @@ function parseSessionRotationPrompt(rawBody: string): ParsedSessionRotationPromp
 
 function parseDelegatedTaskWakePrompt(
   input: CoordinatorPromptInput,
-  attribution: ReturnType<typeof resolveUserMessagePresentation>["attribution"],
+  hasServerProvenance: boolean,
 ): ParsedDelegatedTaskWakePrompt | null {
+  const isAutomatedByMetadata =
+    input.delegatedCompletion !== undefined &&
+    input.delegatedCompletion !== null &&
+    input.createdBy !== "user";
+  if (!hasServerProvenance && !isAutomatedByMetadata) {
+    return null;
+  }
+
   const trimmed = input.text.trim();
   if (!/^Delegated tasks?\b/i.test(trimmed)) {
     return null;
   }
 
   const lines = trimmed.split(/\r?\n/);
+  const items: Array<ParsedDelegatedTaskWakeItem> = [];
   const summaryLines: Array<string> = [];
   const statuses: Array<string> = [];
   let structuredMatches = 0;
 
   for (const line of lines) {
-    const structured = DELEGATED_TASK_STRUCTURED_LINE_RE.exec(line.trim());
+    const lineTrimmed = line.trim();
+    const structured = DELEGATED_TASK_STRUCTURED_LINE_RE.exec(lineTrimmed);
     if (structured) {
       structuredMatches += 1;
       const taskId = structured[1] ?? "";
       const title = structured[2]?.trim() ?? "";
-      const status = structured[3]?.toLowerCase() ?? "completed";
+      const status = structured[3]?.toLowerCase() ?? "terminal";
       statuses.push(status);
       const label = title || taskId;
-      summaryLines.push(clipText(`${label} [${status}]`));
+      const summaryLine = structured[3]
+        ? clipText(`${label} [${status}]`)
+        : clipText(`${label} reached a terminal state`);
+      summaryLines.push(summaryLine);
+      items.push({ id: `wake:${structuredMatches}:${taskId || label}`, summaryLine });
       continue;
     }
-    const terminal = DELEGATED_TASK_TERMINAL_LINE_RE.exec(line.trim());
+    const terminal = DELEGATED_TASK_TERMINAL_LINE_RE.exec(lineTrimmed);
     if (terminal) {
-      structuredMatches += 1;
-      statuses.push("completed");
-      summaryLines.push(clipText(line.trim()));
+      const taskIds = (terminal[1] ?? "")
+        .split(",")
+        .map((partId) => partId.trim())
+        .filter((partId) => partId.length > 0);
+      const count = Math.max(1, taskIds.length);
+      structuredMatches += count;
+      for (let idx = 0; idx < count; idx += 1) {
+        statuses.push("terminal");
+      }
+      const summaryLine = clipText(lineTrimmed);
+      summaryLines.push(summaryLine);
+      items.push({ id: `wake:${structuredMatches}:terminal`, summaryLine });
       continue;
     }
-    const question = DELEGATED_TASK_QUESTION_LINE_RE.exec(line.trim());
-    if (
-      question &&
-      (attribution === "t3code" || attribution === "agent" || input.delegatedCompletion != null)
-    ) {
+    const question = DELEGATED_TASK_QUESTION_LINE_RE.exec(lineTrimmed);
+    if (question) {
       structuredMatches += 1;
       statuses.push("question");
-      summaryLines.push(clipText(line.trim()));
+      const summaryLine = clipText(lineTrimmed);
+      summaryLines.push(summaryLine);
+      items.push({ id: `wake:${structuredMatches}:${question[1] ?? "question"}`, summaryLine });
     }
   }
 
-  const isAutomatedByMetadata =
-    input.delegatedCompletion !== undefined && input.delegatedCompletion !== null;
-  const isAutomatedByAttribution = attribution === "t3code" || attribution === "agent";
-
-  // Avoid misclassifying human prose like "Delegated task #20 failed. Retry it..."
-  if (structuredMatches === 0 && !isAutomatedByMetadata && !isAutomatedByAttribution) {
+  if (structuredMatches === 0 && !isAutomatedByMetadata) {
     return null;
   }
 
   if (summaryLines.length === 0) {
     const firstLine = lines[0]?.trim();
-    if (firstLine) summaryLines.push(clipText(firstLine));
+    if (firstLine) {
+      const summaryLine = clipText(firstLine);
+      summaryLines.push(summaryLine);
+      items.push({ id: "wake:1:fallback", summaryLine });
+    }
   }
 
   return {
@@ -640,6 +690,7 @@ function parseDelegatedTaskWakePrompt(
     taskCount: Math.max(1, structuredMatches),
     statuses,
     hasHumanInput: false,
+    items,
     summaryLines,
     rawBody: input.text,
   };
@@ -650,27 +701,26 @@ export function parseCoordinatorAutomatedPrompt(
   input: CoordinatorPromptInput,
 ): ParsedCoordinatorAutomatedPrompt | null {
   if (input.role !== "user") return null;
+  if ((input.attachments?.length ?? 0) > 0) return null;
   const presentation = resolveUserMessagePresentation(input);
   if (presentation.attribution === "guest") return null;
 
-  const trimmed = input.text.trimStart();
+  const serverProvenance = hasServerAutomatedProvenance(input);
   if (
-    trimmed.startsWith(INBOX_BATCH_OPEN_TAG) ||
-    (input.id?.startsWith("message:project-hub:inbox:") === true &&
-      trimmed.includes(INBOX_BATCH_OPEN_TAG))
+    serverProvenance &&
+    hasClosedTagEnvelope(input.text, INBOX_BATCH_OPEN_TAG, INBOX_BATCH_CLOSE_TAG)
   ) {
     return parseInboxBatchPrompt(input.text);
   }
 
   if (
-    trimmed.startsWith(SESSION_ROTATION_OPEN_TAG) ||
-    (input.id?.startsWith("project-hub-rotation-msg:") === true &&
-      trimmed.includes(SESSION_ROTATION_OPEN_TAG))
+    serverProvenance &&
+    hasClosedTagEnvelope(input.text, SESSION_ROTATION_OPEN_TAG, SESSION_ROTATION_CLOSE_TAG)
   ) {
     return parseSessionRotationPrompt(input.text);
   }
 
-  return parseDelegatedTaskWakePrompt(input, presentation.attribution);
+  return parseDelegatedTaskWakePrompt(input, serverProvenance);
 }
 
 function normalizeToolBaseName(rawName: string): string {
@@ -763,6 +813,7 @@ export function classifyCoordinatorTurn(
   const parsedPrompt = parseCoordinatorAutomatedPrompt(input.userMessage);
   const notifiedUser =
     input.hasPendingUserAction === true || (input.workItems?.some(workItemNotifiesUser) ?? false);
+  const isActive = input.isActive === true;
   const entryIds = input.entryIds ?? [input.id];
   const createdAt = input.createdAt ?? null;
 
@@ -785,6 +836,17 @@ export function classifyCoordinatorTurn(
           createdAt,
           visibility: "for_me",
           reason: "coordinator_notified_user",
+          parsedPrompt,
+          notifiedUser,
+          entryIds,
+        };
+      }
+      if (isActive) {
+        return {
+          id: input.id,
+          createdAt,
+          visibility: "for_me",
+          reason: "active_turn",
           parsedPrompt,
           notifiedUser,
           entryIds,
@@ -813,6 +875,18 @@ export function classifyCoordinatorTurn(
       };
     }
 
+    if (isActive) {
+      return {
+        id: input.id,
+        createdAt,
+        visibility: "for_me",
+        reason: "active_turn",
+        parsedPrompt,
+        notifiedUser,
+        entryIds,
+      };
+    }
+
     return {
       id: input.id,
       createdAt,
@@ -828,20 +902,32 @@ export function classifyCoordinatorTurn(
     return {
       id: input.id,
       createdAt,
-      visibility: notifiedUser ? "for_me" : "background",
-      reason: notifiedUser ? "coordinator_notified_user" : "scheduled_automation",
+      visibility: notifiedUser || isActive ? "for_me" : "background",
+      reason: notifiedUser
+        ? "coordinator_notified_user"
+        : isActive
+          ? "active_turn"
+          : "scheduled_automation",
       parsedPrompt: null,
       notifiedUser,
       entryIds,
     };
   }
 
-  if (presentation.attribution === "agent" || presentation.attribution === "t3code") {
+  if (
+    presentation.attribution === "agent" ||
+    presentation.attribution === "t3code" ||
+    hasServerAutomatedProvenance(input.userMessage)
+  ) {
     return {
       id: input.id,
       createdAt,
-      visibility: notifiedUser ? "for_me" : "background",
-      reason: notifiedUser ? "coordinator_notified_user" : "agent_message",
+      visibility: notifiedUser || isActive ? "for_me" : "background",
+      reason: notifiedUser
+        ? "coordinator_notified_user"
+        : isActive
+          ? "active_turn"
+          : "agent_message",
       parsedPrompt: null,
       notifiedUser,
       entryIds,
@@ -862,7 +948,44 @@ export function classifyCoordinatorTurn(
 export function classifyCoordinatorTurns(
   turns: ReadonlyArray<CoordinatorTurnClassificationInput>,
 ): ReadonlyArray<ClassifiedCoordinatorTurn> {
-  return turns.map(classifyCoordinatorTurn);
+  const classified = turns.map(classifyCoordinatorTurn);
+  const forMeRunIds = new Set<string>();
+  const results: Array<ClassifiedCoordinatorTurn> = [];
+
+  for (let index = 0; index < turns.length; index += 1) {
+    const input = turns[index]!;
+    let turn = classified[index]!;
+    const runId = input.runId ?? null;
+    const previous = results[index - 1];
+    const previousRunId = index > 0 ? (turns[index - 1]?.runId ?? null) : null;
+
+    // Keep steered automated prompts (e.g. a quiet inbox batch steered mid-turn) inside a
+    // user-facing run visible so they never steal and collapse the assistant's reply to the user.
+    const inheritsForMe =
+      turn.visibility === "background" &&
+      ((runId !== null && forMeRunIds.has(runId)) ||
+        (input.isSteer === true &&
+          previous !== undefined &&
+          previous.visibility === "for_me" &&
+          previous.reason !== "active_turn" &&
+          (runId === null || previousRunId === null || runId === previousRunId)));
+
+    if (inheritsForMe) {
+      turn = {
+        ...turn,
+        visibility: "for_me",
+        reason: "steered_for_me_run",
+      };
+    }
+
+    if (runId !== null && turn.visibility === "for_me" && turn.reason !== "active_turn") {
+      forMeRunIds.add(runId);
+    }
+
+    results.push(turn);
+  }
+
+  return results;
 }
 
 function inboxCategoryToBreakdownCategory(
@@ -898,10 +1021,41 @@ function inboxCategoryToBreakdownCategory(
   }
 }
 
+export function coordinatorBackgroundGroupId(anchorTurnId: string): string {
+  return `coordinator-bg-group:${anchorTurnId}`;
+}
+
+export function isCoordinatorBackgroundGroupExpanded(
+  group: Pick<CoordinatorBackgroundTurnGroup, "id" | "turnIds">,
+  expandedGroupIds: ReadonlySet<string>,
+): boolean {
+  if (expandedGroupIds.has(group.id)) return true;
+  return group.turnIds.some((turnId) => expandedGroupIds.has(coordinatorBackgroundGroupId(turnId)));
+}
+
+export function toggleCoordinatorBackgroundGroupExpansion(
+  existing: ReadonlySet<string>,
+  groupId: string,
+  turnIds?: ReadonlyArray<string>,
+): Set<string> {
+  const next = new Set(existing);
+  const keys =
+    turnIds && turnIds.length > 0
+      ? [groupId, ...turnIds.map(coordinatorBackgroundGroupId)]
+      : [groupId];
+  if (keys.some((key) => next.has(key))) {
+    for (const key of keys) next.delete(key);
+  } else {
+    next.add(groupId);
+  }
+  return next;
+}
+
 function buildBackgroundGroup(
   turns: ReadonlyArray<ClassifiedCoordinatorTurn>,
 ): CoordinatorBackgroundTurnGroup {
   const firstTurn = turns[0]!;
+  const lastTurn = turns[turns.length - 1]!;
   const counts = new Map<CoordinatorBackgroundBreakdownCategory, number>();
   let eventCount = 0;
 
@@ -943,7 +1097,8 @@ function buildBackgroundGroup(
     .sort((left, right) => right.count - left.count);
 
   return {
-    id: `coordinator-bg-group:${firstTurn.id}`,
+    // Anchor to the newest turn so prepending older history preserves the row key and open state.
+    id: coordinatorBackgroundGroupId(lastTurn.id),
     turnIds: turns.map((turn) => turn.id),
     entryIds: turns.flatMap((turn) => turn.entryIds),
     turnCount: turns.length,
@@ -1046,7 +1201,7 @@ export function collapseCoordinatorBackgroundRows<Row, GroupRow>(input: {
 
   const flushActiveGroup = () => {
     if (activeGroup === null) return;
-    const expanded = input.expandedGroupIds.has(activeGroup.id);
+    const expanded = isCoordinatorBackgroundGroupExpanded(activeGroup, input.expandedGroupIds);
     output.push(
       input.createGroupRow({
         group: activeGroup,

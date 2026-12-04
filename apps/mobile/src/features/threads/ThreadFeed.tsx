@@ -72,9 +72,9 @@ import {
   formatCoordinatorPromptCardLabel,
   formatCoordinatorPromptCardSummary,
   parseCoordinatorAutomatedPrompt,
+  toggleCoordinatorBackgroundGroupExpansion,
   type CoordinatorThreadViewMode,
-  type ParsedInboxBatchPrompt,
-  type ParsedSessionRotationPrompt,
+  type ParsedCoordinatorAutomatedPrompt,
 } from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -454,6 +454,7 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly isCoordinatorThread?: boolean;
   readonly coordinatorViewMode?: CoordinatorThreadViewMode;
 }
 
@@ -1889,10 +1890,10 @@ function ThreadAutomationMessageRow(props: {
   );
 }
 
-/** Folded bubble for Coordinator `<project_inbox_batch>` and session rotation prompts. */
+/** Folded bubble for Coordinator inbox batches, session rotations, and delegated wakeups. */
 function ThreadCoordinatorAutomatedMessageRow(props: {
   readonly environmentId: EnvironmentId;
-  readonly parsed: ParsedInboxBatchPrompt | ParsedSessionRotationPrompt;
+  readonly parsed: ParsedCoordinatorAutomatedPrompt;
   readonly context: OrchestrationMessageContext | undefined;
   readonly timestampLabel: string;
   readonly expanded: boolean;
@@ -1911,6 +1912,12 @@ function ThreadCoordinatorAutomatedMessageRow(props: {
   const m = useMessages();
   const label = formatCoordinatorPromptCardLabel(props.parsed, m);
   const summary = formatCoordinatorPromptCardSummary(props.parsed, m);
+  const symbolName: AppSymbolName =
+    props.parsed.kind === "inbox_batch"
+      ? "tray.and.arrow.down"
+      : props.parsed.kind === "session_rotation"
+        ? "arrow.clockwise"
+        : "robot";
 
   return (
     <View className="mb-3 items-end">
@@ -1937,7 +1944,7 @@ function ThreadCoordinatorAutomatedMessageRow(props: {
           }}
         >
           <SymbolView
-            name={props.parsed.kind === "inbox_batch" ? "tray.and.arrow.down" : "arrow.clockwise"}
+            name={symbolName}
             size={14}
             weight="medium"
             tintColorClassName="accent-user-bubble-foreground-muted"
@@ -1970,6 +1977,18 @@ function ThreadCoordinatorAutomatedMessageRow(props: {
                       {event.summaryLine}
                     </Text>
                   ))}
+              </View>
+            ) : props.parsed.kind === "delegated_task_wake" && props.parsed.items.length > 1 ? (
+              <View className="mb-2 gap-1 border-t border-border-subtle pt-2">
+                {props.parsed.items.slice(0, 6).map((item) => (
+                  <Text
+                    key={item.id}
+                    numberOfLines={1}
+                    className="text-xs text-user-bubble-foreground-muted"
+                  >
+                    {item.summaryLine}
+                  </Text>
+                ))}
               </View>
             ) : null}
             <MarkdownImageAvailableWidthContext value={props.contentMaxWidth}>
@@ -2007,7 +2026,7 @@ function ThreadCoordinatorAutomatedMessageRow(props: {
 function ThreadCoordinatorBackgroundGroupRow(props: {
   readonly entry: CoordinatorBackgroundGroupFeedEntry;
   readonly iconColor: ColorValue;
-  readonly onToggle: (groupId: string) => void;
+  readonly onToggle: (groupId: string, memberTurnIds?: ReadonlyArray<string>) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -2029,7 +2048,7 @@ function ThreadCoordinatorBackgroundGroupRow(props: {
         hitSlop={6}
         onPress={() => {
           void Haptics.selectionAsync();
-          props.onToggle(props.entry.groupId);
+          props.onToggle(props.entry.groupId, props.entry.memberTurnIds);
         }}
         className="max-w-[90%] flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-card px-3 py-1.5 active:opacity-75"
       >
@@ -2235,7 +2254,11 @@ function renderFeedEntry(
     readonly onToggleToolRow: (rowId: string, anchorKey: string, groupId?: string) => void;
     readonly onToggleUserMessage: (rowId: string, anchorKey: string) => void;
     readonly onToggleTurnFold: (runId: RunId) => void;
-    readonly onToggleBackgroundGroup: (groupId: string) => void;
+    readonly onToggleBackgroundGroup: (
+      groupId: string,
+      memberTurnIds?: ReadonlyArray<string>,
+    ) => void;
+    readonly isCoordinatorThread: boolean;
     readonly onPressPreview: (source: FilePreviewSource) => void;
     readonly onPlaybackStart: () => void;
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
@@ -2584,13 +2607,13 @@ function renderFeedEntry(
         />
       );
     }
-    const parsedCoordinatorPrompt = isUser ? parseCoordinatorAutomatedPrompt(message) : null;
-    if (
-      isUser &&
-      parsedCoordinatorPrompt !== null &&
-      (parsedCoordinatorPrompt.kind === "inbox_batch" ||
-        parsedCoordinatorPrompt.kind === "session_rotation")
-    ) {
+    const hasAnyAttachments =
+      attachments.length > 0 || (entry.pendingMessage?.attachments.length ?? 0) > 0;
+    const parsedCoordinatorPrompt =
+      isUser && props.isCoordinatorThread && !hasAnyAttachments
+        ? parseCoordinatorAutomatedPrompt(message)
+        : null;
+    if (isUser && parsedCoordinatorPrompt !== null) {
       const rowId = `coordinator-prompt:${message.id}`;
       return (
         <ThreadCoordinatorAutomatedMessageRow
@@ -4066,6 +4089,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     />
   );
   const reviewCommentColors = useReviewCommentColors();
+  const isCoordinatorThread = props.isCoordinatorThread ?? props.coordinatorViewMode !== undefined;
   const unsettledTurnId = threadFeedRunIsUnsettled(props.latestRun) ? props.latestRun.runId : null;
   const compactionLabelsByEntryId = useMemo(
     () => threadFeedCompactionLabels(props.feed, m),
@@ -4103,6 +4127,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     contentWidth,
     skills: props.skills,
     workflowOpening,
+    isCoordinatorThread,
   };
   const reportHeaderMaterialVisibility = (visible: boolean) => {
     if (headerMaterialVisibleRef.current === visible) {
@@ -4186,7 +4211,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const jumpBackgroundGroupId =
     jumpReady && props.coordinatorViewMode === "for_me"
-      ? findMobileCoordinatorBackgroundGroupIdForMessage(props.feed, jumpToMessageId)
+      ? findMobileCoordinatorBackgroundGroupIdForMessage(props.feed, jumpToMessageId, {
+          unsettledRunId: unsettledTurnId,
+          runlessWorkActive: props.runlessWorkActive,
+        })
       : null;
   if (jumpBackgroundGroupId && !expandedBackgroundGroupIds.has(jumpBackgroundGroupId)) {
     setInteractionState((current) => ({
@@ -4205,7 +4233,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     presentedFeed: basePresentedFeed,
     viewMode: props.coordinatorViewMode,
     expandedGroupIds: visibleExpandedBackgroundGroupIds,
-    revealedMessageId,
+    unsettledRunId: unsettledTurnId,
+    runlessWorkActive: props.runlessWorkActive,
   });
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
@@ -4239,6 +4268,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const groupedFeed = groupFeed(presentedFeed, {
     workflowOpeningMessageId: workflowOpening?.messageId,
     setupAnchorIndex: props.worktreeSetup || props.preparingWorktree ? setupAnchorIndex : undefined,
+    isCoordinatorThread,
   });
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
     row.type === "guest-pending" || row.type === "pending-fold"
@@ -4504,17 +4534,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     });
   };
 
-  const onToggleBackgroundGroup = (groupId: string) => {
+  const onToggleBackgroundGroup = (groupId: string, memberTurnIds?: ReadonlyArray<string>) => {
     preserveDisclosurePosition(groupId);
-    setInteractionState((current) => {
-      const next = new Set(current.expandedBackgroundGroupIds);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      return { ...current, expandedBackgroundGroupIds: next };
-    });
+    setInteractionState((current) => ({
+      ...current,
+      expandedBackgroundGroupIds: toggleCoordinatorBackgroundGroupExpansion(
+        current.expandedBackgroundGroupIds,
+        groupId,
+        memberTurnIds,
+      ),
+    }));
   };
 
   const onPressPreview = (source: FilePreviewSource) => {
@@ -4660,6 +4689,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onToggleUserMessage,
             onToggleTurnFold,
             onToggleBackgroundGroup,
+            isCoordinatorThread,
             onPressPreview,
             onPlaybackStart: onInlinePlaybackStart,
             markdownLinkHandlers,
@@ -4763,13 +4793,14 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               ) {
                 return "message:assistant-progress";
               }
-              if (entry.message.role === "user") {
+              if (
+                isCoordinatorThread &&
+                entry.message.role === "user" &&
+                entry.message.attachments.length === 0 &&
+                (entry.pendingMessage?.attachments.length ?? 0) === 0
+              ) {
                 const parsedCoordinator = parseCoordinatorAutomatedPrompt(entry.message);
-                if (
-                  parsedCoordinator !== null &&
-                  (parsedCoordinator.kind === "inbox_batch" ||
-                    parsedCoordinator.kind === "session_rotation")
-                ) {
+                if (parsedCoordinator !== null) {
                   return "message:coordinator-prompt";
                 }
               }

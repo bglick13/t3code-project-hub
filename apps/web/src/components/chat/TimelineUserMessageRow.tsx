@@ -17,8 +17,7 @@ import {
   formatCoordinatorPromptCardLabel,
   formatCoordinatorPromptCardSummary,
   parseCoordinatorAutomatedPrompt,
-  type ParsedInboxBatchPrompt,
-  type ParsedSessionRotationPrompt,
+  type ParsedCoordinatorAutomatedPrompt,
 } from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
@@ -43,6 +42,7 @@ import {
 import ChatMarkdown from "../ChatMarkdown";
 import {
   ArrowRightIcon,
+  BotIcon,
   CalendarClockIcon,
   ChevronDownIcon,
   DownloadIcon,
@@ -291,7 +291,11 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
 
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
-  const parsedCoordinatorPrompt = parseCoordinatorAutomatedPrompt(row.message);
+  const hasAttachments = (row.message.attachments?.length ?? 0) > 0;
+  const parsedCoordinatorPrompt =
+    ctx.isCoordinatorThread && !hasAttachments
+      ? parseCoordinatorAutomatedPrompt(row.message)
+      : null;
   if (ctx.workflowOpening?.messageId === row.message.id) {
     return (
       <WorkflowOpeningBlock
@@ -311,11 +315,7 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
       />
     );
   }
-  if (
-    parsedCoordinatorPrompt !== null &&
-    (parsedCoordinatorPrompt.kind === "inbox_batch" ||
-      parsedCoordinatorPrompt.kind === "session_rotation")
-  ) {
+  if (parsedCoordinatorPrompt !== null) {
     return <CoordinatorAutomatedMessageRow row={row} parsed={parsedCoordinatorPrompt} />;
   }
   if (resolveUserMessagePresentation(row.message).attribution === "automation") {
@@ -367,28 +367,47 @@ function ThreadMovedRow(props: {
   );
 }
 
-/** Coordinator inbox batches and session rotations carry verbose machine XML; fold to a compact summary card. */
+/** Coordinator inbox batches, rotations, and delegated wakeups fold to a compact summary card. */
 function CoordinatorAutomatedMessageRow({
   row,
   parsed,
 }: {
   readonly row: Extract<TimelineRow, { kind: "message" }>;
-  readonly parsed: ParsedInboxBatchPrompt | ParsedSessionRotationPrompt;
+  readonly parsed: ParsedCoordinatorAutomatedPrompt;
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
   const [expanded, setExpanded] = useState(false);
+  const [revealedCitationKey, setRevealedCitationKey] = useState<string | null>(null);
+  const citationKey =
+    ctx.citationRequest?.citation.messageId === row.message.id ? ctx.citationRequest.key : null;
+  if (citationKey === null && revealedCitationKey !== null) {
+    setRevealedCitationKey(null);
+  } else if (citationKey !== null && citationKey !== revealedCitationKey) {
+    setRevealedCitationKey(citationKey);
+    if (!expanded) setExpanded(true);
+  }
   const revealRef = findRevealRef(() => setExpanded(true));
   const label = formatCoordinatorPromptCardLabel(parsed, m);
   const summary = formatCoordinatorPromptCardSummary(parsed, m);
   const bodyMounted = expanded || ctx.findActive;
+  const attribution =
+    parsed.kind === "inbox_batch"
+      ? "project-inbox-batch"
+      : parsed.kind === "session_rotation"
+        ? "project-session-rotation"
+        : "delegated-task-wake";
+  const icon =
+    parsed.kind === "inbox_batch"
+      ? InboxIcon
+      : parsed.kind === "session_rotation"
+        ? RotateCwIcon
+        : BotIcon;
 
   return (
     <div
       className="group flex flex-col items-end gap-1"
-      data-user-message-attribution={
-        parsed.kind === "inbox_batch" ? "project-inbox-batch" : "project-session-rotation"
-      }
+      data-user-message-attribution={attribution}
       data-coordinator-prompt-kind={parsed.kind}
     >
       <div
@@ -401,7 +420,7 @@ function CoordinatorAutomatedMessageRow({
       >
         <MessageAuthorHeading>{label}</MessageAuthorHeading>
         <FoldedMessageHeader
-          icon={parsed.kind === "inbox_batch" ? InboxIcon : RotateCwIcon}
+          icon={icon}
           label={label}
           fitLabel
           summary={summary}
@@ -421,6 +440,18 @@ function CoordinatorAutomatedMessageRow({
                   {event.summaryLine}
                 </li>
               ))}
+          </ul>
+        ) : null}
+        {expanded && parsed.kind === "delegated_task_wake" && parsed.items.length > 1 ? (
+          <ul
+            className="mx-3 mb-2 flex flex-col gap-1 border-t border-border/50 pt-2 text-xs text-muted-foreground"
+            data-coordinator-wakeup-summary-lines="true"
+          >
+            {parsed.items.slice(0, 6).map((item) => (
+              <li key={item.id} className="truncate">
+                {item.summaryLine}
+              </li>
+            ))}
           </ul>
         ) : null}
         {bodyMounted ? (

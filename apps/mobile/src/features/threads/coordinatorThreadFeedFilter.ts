@@ -1,3 +1,4 @@
+import type { RunId } from "@t3tools/contracts";
 import {
   classifyCoordinatorTurns,
   collapseCoordinatorBackgroundRows,
@@ -11,6 +12,7 @@ import {
 
 import {
   feedEntryHistoryEndOrdinal,
+  LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
   type ThreadFeedMessage,
 } from "../../lib/threadActivity";
@@ -18,46 +20,77 @@ import type { CoordinatorBackgroundGroupFeedEntry, ThreadFeedRow } from "./pendi
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
+function mobileFeedEntryRunId(entry: ThreadFeedEntry): RunId | null {
+  if (entry.type === "message") return entry.message.runId;
+  if ("runId" in entry) return entry.runId ?? null;
+  return null;
+}
+
+function mobileMessageIsSteer(message: ThreadFeedMessage): boolean {
+  return message.inputIntent === "steer" || message.inputIntent === "promoted_queued_to_steer";
+}
+
 export function classifyMobileFeedCoordinatorTurns(
   feed: ReadonlyArray<ThreadFeedEntry>,
-  revealedMessageId?: string | null,
+  options?: {
+    readonly unsettledRunId?: RunId | null;
+    readonly runlessWorkActive?: boolean;
+  },
 ): ReadonlyArray<ClassifiedCoordinatorTurn> {
+  const unsettledRunId = options?.unsettledRunId ?? null;
+  const runlessWorkActive = options?.runlessWorkActive === true;
   const inputs: Array<{
     id: string;
     createdAt: string | null;
+    runId: RunId | null;
+    runIds: Set<RunId>;
+    isSteer: boolean;
     userMessage: ThreadFeedMessage;
     workItems: Array<CoordinatorWorkItemLike>;
     entryIds: Array<string>;
     hasPendingUserAction: boolean;
+    hasStreamingMessage: boolean;
+    hasInProgressActivity: boolean;
   }> = [];
   let current: (typeof inputs)[number] | null = null;
 
   for (const entry of feed) {
     if (entry.type === "message" && entry.message.role === "user") {
+      const runIds = new Set<RunId>();
+      if (entry.message.runId !== null) runIds.add(entry.message.runId);
       current = {
         id: entry.message.id,
         createdAt: entry.createdAt,
+        runId: entry.message.runId,
+        runIds,
+        isSteer: mobileMessageIsSteer(entry.message),
         userMessage: entry.message,
         workItems: [],
         entryIds: [entry.id, entry.message.id],
-        hasPendingUserAction: revealedMessageId != null && entry.message.id === revealedMessageId,
+        hasPendingUserAction: false,
+        hasStreamingMessage: false,
+        hasInProgressActivity: false,
       };
       inputs.push(current);
       continue;
     }
     if (current === null) continue;
     current.entryIds.push(entry.id);
+    const entryRunId = mobileFeedEntryRunId(entry);
+    if (entryRunId !== null) {
+      current.runIds.add(entryRunId);
+      if (current.runId === null) current.runId = entryRunId;
+    }
     if (entry.type === "message") {
       if (entry.message.id !== entry.id) current.entryIds.push(entry.message.id);
-      if (revealedMessageId != null && entry.message.id === revealedMessageId) {
-        current.hasPendingUserAction = true;
-      }
-    } else if (entry.type === "sent-message") {
-      if (revealedMessageId != null && entry.id === revealedMessageId) {
-        current.hasPendingUserAction = true;
+      if (entry.message.streaming) {
+        current.hasStreamingMessage = true;
       }
     } else if (entry.type === "activity-group") {
       for (const activity of entry.activities) {
+        if (activity.live === true || activity.lifecycleStatus === "inProgress") {
+          current.hasInProgressActivity = true;
+        }
         current.workItems.push({
           ...activity.workEntry,
           projectedItem: activity.projectedItem,
@@ -66,15 +99,54 @@ export function classifyMobileFeedCoordinatorTurns(
     }
   }
 
-  return classifyCoordinatorTurns(inputs as ReadonlyArray<CoordinatorTurnClassificationInput>);
+  let anyTurnMatchedActive = false;
+  const classificationInputs: Array<CoordinatorTurnClassificationInput> = inputs.map((turn) => {
+    const isActive =
+      turn.hasStreamingMessage ||
+      (unsettledRunId !== null && turn.runIds.has(unsettledRunId)) ||
+      ((unsettledRunId !== null || runlessWorkActive) && turn.hasInProgressActivity);
+    if (isActive) anyTurnMatchedActive = true;
+    return {
+      id: turn.id,
+      createdAt: turn.createdAt,
+      runId: turn.runId,
+      isSteer: turn.isSteer,
+      userMessage: turn.userMessage,
+      workItems: turn.workItems,
+      entryIds: turn.entryIds,
+      hasPendingUserAction: turn.hasPendingUserAction,
+      isActive,
+    };
+  });
+
+  if (
+    !anyTurnMatchedActive &&
+    (runlessWorkActive || unsettledRunId !== null) &&
+    inputs.length > 0
+  ) {
+    const lastIndex = inputs.length - 1;
+    const lastTurn = inputs[lastIndex]!;
+    if (runlessWorkActive || lastTurn.runIds.size === 0) {
+      classificationInputs[lastIndex] = {
+        ...classificationInputs[lastIndex]!,
+        isActive: true,
+      };
+    }
+  }
+
+  return classifyCoordinatorTurns(classificationInputs);
 }
 
 export function findMobileCoordinatorBackgroundGroupIdForMessage(
   feed: ReadonlyArray<ThreadFeedEntry>,
   messageId: string | null | undefined,
+  options?: {
+    readonly unsettledRunId?: RunId | null;
+    readonly runlessWorkActive?: boolean;
+  },
 ): string | null {
   if (!messageId) return null;
-  const turns = classifyMobileFeedCoordinatorTurns(feed);
+  const turns = classifyMobileFeedCoordinatorTurns(feed, options);
   const groups = extractCoordinatorBackgroundGroups(turns);
   return findCoordinatorBackgroundGroupIdForEntry(groups, messageId);
 }
@@ -84,20 +156,28 @@ export function applyCoordinatorFilterToThreadFeed(input: {
   readonly presentedFeed: ReadonlyArray<ThreadFeedRow>;
   readonly viewMode: CoordinatorThreadViewMode | undefined;
   readonly expandedGroupIds: ReadonlySet<string>;
-  readonly revealedMessageId?: string | null;
+  readonly unsettledRunId?: RunId | null;
+  readonly runlessWorkActive?: boolean;
 }): ReadonlyArray<ThreadFeedRow> {
   if (input.viewMode !== "for_me") {
     return input.presentedFeed;
   }
 
-  const turns = classifyMobileFeedCoordinatorTurns(input.rawFeed, input.revealedMessageId);
+  const turns = classifyMobileFeedCoordinatorTurns(input.rawFeed, {
+    unsettledRunId: input.unsettledRunId,
+    runlessWorkActive: input.runlessWorkActive,
+  });
   return collapseCoordinatorBackgroundRows<ThreadFeedRow, CoordinatorBackgroundGroupFeedEntry>({
     rows: input.presentedFeed,
     turns,
     expandedGroupIds: input.expandedGroupIds ?? EMPTY_STRING_SET,
     getAnchorTurnId: (row) =>
       row.type === "message" && row.message.role === "user" ? row.message.id : null,
-    isTrailingPinnedRow: (row) => row.type === "guest-pending",
+    isTrailingPinnedRow: (row) =>
+      row.type === "guest-pending" ||
+      row.type === "pending-fold" ||
+      row.id === LIVE_ACTIVITY_ROW_ID ||
+      (row.type === "run-fold" && row.workingSince !== undefined),
     createGroupRow: ({ group, expanded, memberRows }) => {
       const historyEndOrdinal = memberRows
         .map((row) =>
@@ -117,6 +197,7 @@ export function applyCoordinatorFilterToThreadFeed(input: {
         eventCount: group.eventCount,
         breakdown: group.breakdown,
         expanded,
+        memberTurnIds: group.turnIds,
         ...(historyEndOrdinal === undefined ? {} : { historyEndOrdinal }),
       };
     },

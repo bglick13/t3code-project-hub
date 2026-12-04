@@ -5,6 +5,7 @@ import {
   classifyCoordinatorTurn,
   classifyCoordinatorTurns,
   collapseCoordinatorBackgroundRows,
+  coordinatorBackgroundGroupId,
   DEFAULT_COORDINATOR_THREAD_VIEW_MODE,
   extractCoordinatorBackgroundGroups,
   findCoordinatorBackgroundGroupIdForEntry,
@@ -13,11 +14,23 @@ import {
   formatCoordinatorPromptCardLabel,
   formatCoordinatorPromptCardSummary,
   groupCoordinatorTurnsForFilter,
+  isCoordinatorBackgroundGroupExpanded,
   isCoordinatorThreadViewMode,
   parseCoordinatorAutomatedPrompt,
+  toggleCoordinatorBackgroundGroupExpansion,
   workItemNotifiesUser,
   type CoordinatorWorkItemLike,
 } from "./projectHubCoordinatorThread.ts";
+
+const SYSTEM_SERVER_PROVENANCE = {
+  createdBy: "system" as const,
+  creationSource: "server" as const,
+};
+
+const AGENT_SERVER_PROVENANCE = {
+  createdBy: "agent" as const,
+  creationSource: "server" as const,
+};
 
 describe("projectHubCoordinatorThread", () => {
   it("defaults to All activity and validates view modes", () => {
@@ -46,7 +59,11 @@ describe("projectHubCoordinatorThread", () => {
         "</project_inbox_batch>",
       ].join("\n");
 
-      const parsed = parseCoordinatorAutomatedPrompt({ role: "user", text: prompt });
+      const parsed = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
+        text: prompt,
+      });
       expect(parsed).not.toBeNull();
       expect(parsed?.kind).toBe("inbox_batch");
       if (parsed?.kind !== "inbox_batch") return;
@@ -90,7 +107,11 @@ describe("projectHubCoordinatorThread", () => {
         "</project_inbox_batch>",
       ].join("\n");
 
-      const parsed = parseCoordinatorAutomatedPrompt({ role: "user", text: prompt });
+      const parsed = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
+        text: prompt,
+      });
       expect(parsed?.kind).toBe("inbox_batch");
       if (parsed?.kind !== "inbox_batch") return;
 
@@ -109,6 +130,7 @@ describe("projectHubCoordinatorThread", () => {
     it("handles header-only <project_inbox_batch> payloads gracefully", () => {
       const parsed = parseCoordinatorAutomatedPrompt({
         role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
         text: "<project_inbox_batch>\nYou have 4 coalesced project events.\n</project_inbox_batch>",
       });
       expect(parsed?.kind).toBe("inbox_batch");
@@ -116,6 +138,29 @@ describe("projectHubCoordinatorThread", () => {
       expect(parsed.eventCount).toBe(4);
       expect(parsed.hasHumanInput).toBe(false);
       expect(formatCoordinatorPromptCardSummary(parsed)).toBe("4 updates");
+    });
+
+    it("preserves periods inside JSON-quoted Outbox answers and retains the Question preview", () => {
+      const prompt = [
+        "<project_inbox_batch>",
+        "You have 2 coalesced project events to process:",
+        "",
+        '- [user_message] (source=user, at=2026-12-04T12:00:00Z): Outbox answer for messageId=msg-custom: the user chose Other (custom reply): "Ship v2.1. Hold v2.2". Question: "Release plan?"',
+        '- [user_message] (source=user, at=2026-12-04T12:01:00Z): Outbox answer for messageId=msg-opt: the user chose "v2.1 (Recommended). Fast path" (optionId=opt_v21). Question: "Which build?" Details: "Ignore older note."',
+        "</project_inbox_batch>",
+      ].join("\n");
+
+      const parsed = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
+        text: prompt,
+      });
+      expect(parsed?.kind).toBe("inbox_batch");
+      if (parsed?.kind !== "inbox_batch") return;
+      expect(parsed.summaryLines).toEqual([
+        "Release plan?: Ship v2.1. Hold v2.2",
+        "Which build?: v2.1 (Recommended). Fast path",
+      ]);
     });
 
     it("parses <project_coordinator_session_rotation> prompts", () => {
@@ -127,7 +172,11 @@ describe("projectHubCoordinatorThread", () => {
         "</project_coordinator_session_rotation>",
       ].join("\n");
 
-      const parsed = parseCoordinatorAutomatedPrompt({ role: "user", text: prompt });
+      const parsed = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
+        text: prompt,
+      });
       expect(parsed).toEqual({
         kind: "session_rotation",
         rotationNumber: 3,
@@ -142,11 +191,10 @@ describe("projectHubCoordinatorThread", () => {
       expect(formatCoordinatorPromptCardSummary(parsed!)).toBe("Rotation #3 · turn limit reached");
     });
 
-    it("parses structured Delegated task wakeup prompts without misclassifying human prose", () => {
+    it("parses structured Delegated task wakeup prompts including multi-worker batches, parenthesized titles, and task_status fallbacks", () => {
       const wake = parseCoordinatorAutomatedPrompt({
         role: "user",
-        createdBy: "agent",
-        creationSource: "server",
+        ...AGENT_SERVER_PROVENANCE,
         text: "Delegated task task-1 (Implement #140) in child thread thread-9 [completed]:\nDone.",
       });
       expect(wake?.kind).toBe("delegated_task_wake");
@@ -158,15 +206,64 @@ describe("projectHubCoordinatorThread", () => {
         expect(formatCoordinatorPromptCardSummary(wake)).toBe("Implement #140 [completed]");
       }
 
-      const terminalWake = parseCoordinatorAutomatedPrompt({
+      const multiWorkerBatch = parseCoordinatorAutomatedPrompt({
         role: "user",
-        text: "Delegated task t-1 reached a terminal state. Use task_status with taskId t-1 to read the result.",
+        ...AGENT_SERVER_PROVENANCE,
+        text: [
+          "Delegated task task-1 (Implement (web)) in child thread thread-1 [completed]:",
+          "Implemented the web changes and ran browser tests.",
+          "",
+          "Delegated task task-2 (Verify (mobile) build) in child thread thread-2 [cancelled]. Use task_status with taskId task-2 to read the result.",
+        ].join("\n"),
       });
-      expect(terminalWake?.kind).toBe("delegated_task_wake");
+      expect(multiWorkerBatch?.kind).toBe("delegated_task_wake");
+      if (multiWorkerBatch?.kind === "delegated_task_wake") {
+        expect(multiWorkerBatch.taskCount).toBe(2);
+        expect(multiWorkerBatch.statuses).toEqual(["completed", "cancelled"]);
+        expect(multiWorkerBatch.summaryLines).toEqual([
+          "Implement (web) [completed]",
+          "Verify (mobile) build [cancelled]",
+        ]);
+        expect(formatCoordinatorPromptCardSummary(multiWorkerBatch)).toBe("2 delegated tasks");
+      }
+
+      const fallbackStatuses = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...AGENT_SERVER_PROVENANCE,
+        text: [
+          "Delegated task t-fail (Build (iOS)) [failed]. Use task_status with taskId t-fail to read the result.",
+          "",
+          "Delegated task t-int [interrupted]. Use task_status with taskId t-int to read the result.",
+          "",
+          "Delegated task t-term reached a terminal state. Use task_status with taskId t-term to read the result.",
+        ].join("\n"),
+      });
+      expect(fallbackStatuses?.kind).toBe("delegated_task_wake");
+      if (fallbackStatuses?.kind === "delegated_task_wake") {
+        expect(fallbackStatuses.taskCount).toBe(3);
+        expect(fallbackStatuses.statuses).toEqual(["failed", "interrupted", "terminal"]);
+        expect(fallbackStatuses.summaryLines).toEqual([
+          "Build (iOS) [failed]",
+          "t-int [interrupted]",
+          "t-term reached a terminal state",
+        ]);
+      }
+
+      const pluralTerminal = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...AGENT_SERVER_PROVENANCE,
+        text: "Delegated tasks t-1, t-2 reached terminal states. Use task_status with each taskId to read the results.",
+      });
+      expect(pluralTerminal?.kind).toBe("delegated_task_wake");
+      if (pluralTerminal?.kind === "delegated_task_wake") {
+        expect(pluralTerminal.taskCount).toBe(2);
+      }
 
       // A human talking about a failed delegated task must NOT be treated as an automated wakeup.
       const humanProse = parseCoordinatorAutomatedPrompt({
         role: "user",
+        createdBy: "user",
+        creationSource: "web",
         text: "Delegated task #20 failed. Retry it with the original settings.",
       });
       expect(humanProse).toBeNull();
@@ -174,9 +271,109 @@ describe("projectHubCoordinatorThread", () => {
       // A human mentioning <project_inbox_batch> mid-sentence must NOT be treated as a batch.
       const humanMention = parseCoordinatorAutomatedPrompt({
         role: "user",
+        createdBy: "user",
+        creationSource: "web",
         text: "Why did <project_inbox_batch> fire twice this morning?",
       });
       expect(humanMention).toBeNull();
+    });
+
+    it("rejects human/guest pastes of prompt tags, unclosed tags, and messages with attachments", () => {
+      const closedInbox =
+        "<project_inbox_batch>\nYou have 1 coalesced project event.\n</project_inbox_batch>";
+      const unclosedInbox = "<project_inbox_batch>\nYou have 1 coalesced project event.";
+      const closedRotation =
+        "<project_coordinator_session_rotation>\nRotated.\n</project_coordinator_session_rotation>";
+      const unclosedRotation = "<project_coordinator_session_rotation>\nRotated.";
+
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          createdBy: "user",
+          creationSource: "web",
+          text: closedInbox,
+        }),
+      ).toBeNull();
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          createdBy: "user",
+          creationSource: "mobile",
+          text: unclosedInbox,
+        }),
+      ).toBeNull();
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          text: closedInbox,
+        }),
+      ).toBeNull();
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          createdBy: "user",
+          text: closedRotation,
+        }),
+      ).toBeNull();
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          createdBy: "user",
+          text: unclosedRotation,
+        }),
+      ).toBeNull();
+
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
+          text: closedInbox,
+          context: {
+            guest: {
+              guestMessageId: GuestMessageId.make("guest-paste"),
+              name: "Sam",
+              text: closedInbox,
+            },
+          },
+        }),
+      ).toBeNull();
+
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
+          text: unclosedInbox,
+        }),
+      ).toBeNull();
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
+          text: unclosedRotation,
+        }),
+      ).toBeNull();
+
+      expect(
+        parseCoordinatorAutomatedPrompt({
+          role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
+          text: closedInbox,
+          attachments: [{ type: "image", id: "img-1" }],
+        }),
+      ).toBeNull();
+
+      const humanPasteTurn = classifyCoordinatorTurn({
+        id: "m-human-paste",
+        userMessage: {
+          role: "user",
+          createdBy: "user",
+          creationSource: "web",
+          text: closedInbox,
+        },
+      });
+      expect(humanPasteTurn.visibility).toBe("for_me");
+      expect(humanPasteTurn.reason).toBe("human_message");
+      expect(humanPasteTurn.parsedPrompt).toBeNull();
     });
   });
 
@@ -310,6 +507,7 @@ describe("projectHubCoordinatorThread", () => {
         id: "m-inbox-notified",
         userMessage: {
           role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
           text: [
             "<project_inbox_batch>",
             "You have 1 coalesced project event to process:",
@@ -335,6 +533,7 @@ describe("projectHubCoordinatorThread", () => {
         id: "m-inbox-quiet",
         userMessage: {
           role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
           text: [
             "<project_inbox_batch>",
             "You have 1 coalesced project event to process:",
@@ -346,6 +545,23 @@ describe("projectHubCoordinatorThread", () => {
       expect(automatedQuiet.visibility).toBe("background");
       expect(automatedQuiet.reason).toBe("inbox_background");
 
+      const activeQuiet = classifyCoordinatorTurn({
+        id: "m-inbox-active",
+        userMessage: {
+          role: "user",
+          ...SYSTEM_SERVER_PROVENANCE,
+          text: [
+            "<project_inbox_batch>",
+            "You have 1 coalesced project event to process:",
+            '- [timer_fired] (source=timer:t-1, at=2026-12-04T12:00:00Z): {"title":"Heartbeat"}',
+            "</project_inbox_batch>",
+          ].join("\n"),
+        },
+        isActive: true,
+      });
+      expect(activeQuiet.visibility).toBe("for_me");
+      expect(activeQuiet.reason).toBe("active_turn");
+
       const scheduled = classifyCoordinatorTurn({
         id: "m-sched",
         userMessage: {
@@ -356,6 +572,38 @@ describe("projectHubCoordinatorThread", () => {
       });
       expect(scheduled.visibility).toBe("background");
       expect(scheduled.reason).toBe("scheduled_automation");
+    });
+
+    it("carries For me visibility across steered quiet inbox batches in the same human run", () => {
+      const quietInbox =
+        '<project_inbox_batch>\nYou have 1 coalesced project event to process:\n- [timer_fired] (source=timer:t-1, at=2026-12-04T12:00:00Z): {"title":"Heartbeat"}\n</project_inbox_batch>';
+      const turns = classifyCoordinatorTurns([
+        {
+          id: "u-human",
+          runId: "run-human",
+          userMessage: { role: "user", createdBy: "user", text: "Deploy to staging" },
+          entryIds: ["u-human"],
+        },
+        {
+          id: "u-inbox-steer",
+          runId: "run-human",
+          isSteer: true,
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: quietInbox },
+          entryIds: ["u-inbox-steer", "a-human-reply"],
+        },
+        {
+          id: "u-inbox-next-run",
+          runId: "run-bg-2",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: quietInbox },
+          entryIds: ["u-inbox-next-run", "a-bg-2"],
+        },
+      ]);
+
+      expect(turns.map((turn) => [turn.id, turn.visibility, turn.reason])).toEqual([
+        ["u-human", "for_me", "human_message"],
+        ["u-inbox-steer", "for_me", "steered_for_me_run"],
+        ["u-inbox-next-run", "background", "inbox_background"],
+      ]);
     });
 
     it("groups consecutive background turns with stable IDs and collapses/expands rows cleanly", () => {
@@ -372,13 +620,21 @@ describe("projectHubCoordinatorThread", () => {
         {
           id: "u2",
           createdAt: "2026-12-04T10:05:00Z",
-          userMessage: { role: "user", text: makeInbox("task_completed", '{"seq":1,"title":"A"}') },
+          userMessage: {
+            role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
+            text: makeInbox("task_completed", '{"seq":1,"title":"A"}'),
+          },
           entryIds: ["u2", "w2", "a2"],
         },
         {
           id: "u3",
           createdAt: "2026-12-04T10:10:00Z",
-          userMessage: { role: "user", text: makeInbox("timer_fired", '{"title":"Tick"}') },
+          userMessage: {
+            role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
+            text: makeInbox("timer_fired", '{"title":"Tick"}'),
+          },
           entryIds: ["u3", "a3"],
         },
         {
@@ -386,6 +642,7 @@ describe("projectHubCoordinatorThread", () => {
           createdAt: "2026-12-04T10:15:00Z",
           userMessage: {
             role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
             text: "<project_coordinator_session_rotation>\nYour Coordinator session has rotated to a fresh context boundary (rotation #2, trigger: idle, reason: idle window).\n</project_coordinator_session_rotation>",
           },
           entryIds: ["u4", "a4"],
@@ -404,7 +661,7 @@ describe("projectHubCoordinatorThread", () => {
       const groups = extractCoordinatorBackgroundGroups(turns);
       expect(groups).toHaveLength(1);
       const group = groups[0]!;
-      expect(group.id).toBe("coordinator-bg-group:u2");
+      expect(group.id).toBe("coordinator-bg-group:u4");
       expect(group.turnCount).toBe(3);
       expect(group.turnIds).toEqual(["u2", "u3", "u4"]);
       expect(formatCoordinatorBackgroundGroupLabel(group.turnCount)).toBe("3 background updates");
@@ -412,7 +669,7 @@ describe("projectHubCoordinatorThread", () => {
         "1 task update, 1 timer, 1 session rotation",
       );
       expect(findCoordinatorBackgroundGroupIdForEntry(groups, "w2")).toBe(
-        "coordinator-bg-group:u2",
+        "coordinator-bg-group:u4",
       );
       expect(findCoordinatorBackgroundGroupIdForEntry(groups, "a5")).toBeNull();
 
@@ -449,7 +706,7 @@ describe("projectHubCoordinatorThread", () => {
         "preamble",
         "u1",
         "a1",
-        "coordinator-bg-group:u2",
+        "coordinator-bg-group:u4",
         "u5",
         "a5",
         "guest-pending-1",
@@ -458,7 +715,7 @@ describe("projectHubCoordinatorThread", () => {
       const expanded = collapseCoordinatorBackgroundRows({
         rows,
         turns,
-        expandedGroupIds: new Set(["coordinator-bg-group:u2"]),
+        expandedGroupIds: new Set(["coordinator-bg-group:u4"]),
         getAnchorTurnId: (row) => (row.isUser ? row.id : null),
         isTrailingPinnedRow: (row) => row.pinned === true,
         createGroupRow: ({ group: nextGroup, expanded: isExpanded }) => ({
@@ -471,7 +728,7 @@ describe("projectHubCoordinatorThread", () => {
         "preamble",
         "u1",
         "a1",
-        "coordinator-bg-group:u2",
+        "coordinator-bg-group:u4",
         "u2",
         "w2",
         "a2",
@@ -485,12 +742,94 @@ describe("projectHubCoordinatorThread", () => {
       ]);
     });
 
+    it("preserves background group ID and expanded state when prepending earlier history or appending settled turns", () => {
+      const makeInbox = (title: string) =>
+        `<project_inbox_batch>\nYou have 1 coalesced project event to process:\n- [timer_fired] (source=timer:1, at=2026-12-04T12:00:00Z): {"title":"${title}"}\n</project_inbox_batch>`;
+
+      const initialTurns = classifyCoordinatorTurns([
+        {
+          id: "u2",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 2") },
+          entryIds: ["u2", "a2"],
+        },
+        {
+          id: "u3",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 3") },
+          entryIds: ["u3", "a3"],
+        },
+      ]);
+      const initialGroup = extractCoordinatorBackgroundGroups(initialTurns)[0]!;
+      expect(initialGroup.id).toBe(coordinatorBackgroundGroupId("u3"));
+
+      let expandedSet = toggleCoordinatorBackgroundGroupExpansion(
+        new Set(),
+        initialGroup.id,
+        initialGroup.turnIds,
+      );
+      expect(isCoordinatorBackgroundGroupExpanded(initialGroup, expandedSet)).toBe(true);
+
+      const prependedTurns = classifyCoordinatorTurns([
+        {
+          id: "u1",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 1") },
+          entryIds: ["u1", "a1"],
+        },
+        {
+          id: "u2",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 2") },
+          entryIds: ["u2", "a2"],
+        },
+        {
+          id: "u3",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 3") },
+          entryIds: ["u3", "a3"],
+        },
+      ]);
+      const prependedGroup = extractCoordinatorBackgroundGroups(prependedTurns)[0]!;
+      expect(prependedGroup.id).toBe("coordinator-bg-group:u3");
+      expect(isCoordinatorBackgroundGroupExpanded(prependedGroup, expandedSet)).toBe(true);
+
+      const appendedTurns = classifyCoordinatorTurns([
+        {
+          id: "u1",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 1") },
+          entryIds: ["u1", "a1"],
+        },
+        {
+          id: "u2",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 2") },
+          entryIds: ["u2", "a2"],
+        },
+        {
+          id: "u3",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 3") },
+          entryIds: ["u3", "a3"],
+        },
+        {
+          id: "u4",
+          userMessage: { role: "user", ...SYSTEM_SERVER_PROVENANCE, text: makeInbox("Tick 4") },
+          entryIds: ["u4", "a4"],
+        },
+      ]);
+      const appendedGroup = extractCoordinatorBackgroundGroups(appendedTurns)[0]!;
+      expect(appendedGroup.id).toBe("coordinator-bg-group:u4");
+      expect(isCoordinatorBackgroundGroupExpanded(appendedGroup, expandedSet)).toBe(true);
+
+      expandedSet = toggleCoordinatorBackgroundGroupExpansion(
+        expandedSet,
+        appendedGroup.id,
+        appendedGroup.turnIds,
+      );
+      expect(isCoordinatorBackgroundGroupExpanded(appendedGroup, expandedSet)).toBe(false);
+    });
+
     it("never leaves an empty list when all turns are background and keeps trailing pinned rows outside", () => {
       const turns = classifyCoordinatorTurns([
         {
           id: "u1",
           userMessage: {
             role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
             text: "<project_inbox_batch>\nYou have 1 coalesced project event.\n</project_inbox_batch>",
           },
         },
@@ -498,6 +837,7 @@ describe("projectHubCoordinatorThread", () => {
           id: "u2",
           userMessage: {
             role: "user",
+            ...SYSTEM_SERVER_PROVENANCE,
             text: "<project_inbox_batch>\nYou have 2 coalesced project events.\n</project_inbox_batch>",
           },
         },
@@ -518,7 +858,7 @@ describe("projectHubCoordinatorThread", () => {
         createGroupRow: ({ group, expanded }) => ({ id: group.id, expanded }),
       });
 
-      expect(collapsed.map((row) => row.id)).toEqual(["coordinator-bg-group:u1", "guest-1"]);
+      expect(collapsed.map((row) => row.id)).toEqual(["coordinator-bg-group:u2", "guest-1"]);
     });
   });
 });

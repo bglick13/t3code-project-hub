@@ -653,6 +653,7 @@ type MessagesTimelineRowContent =
       eventCount: number;
       breakdown: ReadonlyArray<CoordinatorBackgroundBreakdownEntry>;
       expanded: boolean;
+      memberTurnIds: ReadonlyArray<string>;
       memberEntryIds: ReadonlyArray<string>;
     }
   | {
@@ -2498,15 +2499,19 @@ export function deriveMessagesTimelineRows(
   const baseResult = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
+  const isCoordinatorThread = input.coordinatorViewMode !== undefined;
   const result =
     input.coordinatorViewMode === "for_me"
       ? collapseCoordinatorBackgroundRows({
           rows: baseResult,
-          turns: classifyWebTimelineCoordinatorTurns(
-            input.timelineEntries,
-            input.pendingApprovalRequestIds,
-            input.revealedMessageId,
-          ),
+          turns: classifyWebTimelineCoordinatorTurns({
+            timelineEntries: input.timelineEntries,
+            pendingApprovalRequestIds: input.pendingApprovalRequestIds,
+            latestRun: input.latestRun,
+            runningRunId: input.runningRunId,
+            isWorking: input.isWorking,
+            runlessWorkActive: input.runlessWorkActive,
+          }),
           expandedGroupIds: input.expandedCoordinatorBackgroundGroupIds ?? EMPTY_STRING_SET,
           getAnchorTurnId: (row) =>
             row.kind === "message" && row.message.role === "user"
@@ -2514,6 +2519,8 @@ export function deriveMessagesTimelineRows(
               : row.kind === "context-compaction"
                 ? row.id
                 : null,
+          isTrailingPinnedRow: (row) =>
+            row.kind === "working" || row.kind === "thinking" || row.kind === "work-live",
           createGroupRow: ({ group, expanded, memberRows }): MessagesTimelineRow => {
             const historyEndOrdinal = memberRows
               .map(timelineRowHistoryEndOrdinal)
@@ -2527,6 +2534,7 @@ export function deriveMessagesTimelineRows(
               eventCount: group.eventCount,
               breakdown: group.breakdown,
               expanded,
+              memberTurnIds: group.turnIds,
               memberEntryIds: group.entryIds,
               ...(historyEndOrdinal === undefined ? {} : { historyEndOrdinal }),
             };
@@ -2537,10 +2545,10 @@ export function deriveMessagesTimelineRows(
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
     }
-    if (!timelineRowIsOwnUserMessage(row)) return row;
+    if (!timelineRowIsOwnUserMessage(row, isCoordinatorThread)) return row;
     const previous = result[index - 1];
-    const groupedWithNext = timelineRowIsOwnUserMessage(result[index + 1]);
-    const groupedWithPrevious = timelineRowIsOwnUserMessage(previous);
+    const groupedWithNext = timelineRowIsOwnUserMessage(result[index + 1], isCoordinatorThread);
+    const groupedWithPrevious = timelineRowIsOwnUserMessage(previous, isCoordinatorThread);
     const continuesSteer =
       groupedWithPrevious && messageIsSteer(row.message) && messageIsSteer(previous.message);
     if (!groupedWithNext && !groupedWithPrevious) return row;
@@ -2550,70 +2558,145 @@ export function deriveMessagesTimelineRows(
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
-function classifyWebTimelineCoordinatorTurns(
-  timelineEntries: ReadonlyArray<TimelineEntry>,
-  pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>,
-  revealedMessageId?: MessageId | null,
-): ReadonlyArray<ClassifiedCoordinatorTurn> {
+function coordinatorEntryRunId(entry: TimelineEntry): RunId | null {
+  switch (entry.kind) {
+    case "message":
+      return entry.message.runId;
+    case "work":
+      return entry.entry.runId ?? null;
+    case "proposed-plan":
+      return entry.proposedPlan.runId;
+    case "html-render":
+    case "sent-message":
+    case "mcp-app":
+      return entry.runId;
+    case "event":
+      return entry.projectedItem.item.runId;
+    default:
+      return null;
+  }
+}
+
+function classifyWebTimelineCoordinatorTurns(input: {
+  readonly timelineEntries: ReadonlyArray<TimelineEntry>;
+  readonly pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId> | undefined;
+  readonly latestRun?: TimelineLatestRun | null | undefined;
+  readonly runningRunId?: RunId | null | undefined;
+  readonly isWorking?: boolean | undefined;
+  readonly runlessWorkActive?: boolean | undefined;
+}): ReadonlyArray<ClassifiedCoordinatorTurn> {
+  const unsettledRunId = deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null);
+  const isWorking = input.isWorking === true;
   const inputs: Array<{
     id: string;
     createdAt: string | null;
+    runId: RunId | null;
+    runIds: Set<RunId>;
+    isSteer: boolean;
     userMessage: ChatMessage;
     workItems: Array<CoordinatorWorkItemLike>;
     entryIds: Array<string>;
     hasPendingUserAction: boolean;
+    hasStreamingMessage: boolean;
+    hasInProgressWork: boolean;
   }> = [];
   let current: (typeof inputs)[number] | null = null;
 
-  for (const entry of timelineEntries) {
+  for (const entry of input.timelineEntries) {
     if (entry.kind === "message" && entry.message.role === "user") {
+      const runIds = new Set<RunId>();
+      if (entry.message.runId !== null) runIds.add(entry.message.runId);
       current = {
         id: entry.message.id,
         createdAt: entry.createdAt,
+        runId: entry.message.runId,
+        runIds,
+        isSteer: messageIsSteer(entry.message),
         userMessage: entry.message,
         workItems: [],
         entryIds: [entry.id, entry.message.id],
-        hasPendingUserAction: revealedMessageId != null && entry.message.id === revealedMessageId,
+        hasPendingUserAction: false,
+        hasStreamingMessage: false,
+        hasInProgressWork: false,
       };
       inputs.push(current);
       continue;
     }
     if (current === null) continue;
     current.entryIds.push(entry.id);
+    const entryRunId = coordinatorEntryRunId(entry);
+    if (entryRunId !== null) {
+      current.runIds.add(entryRunId);
+      if (current.runId === null) current.runId = entryRunId;
+    }
     if (entry.kind === "message") {
       if (entry.message.id !== entry.id) current.entryIds.push(entry.message.id);
-      if (revealedMessageId != null && entry.message.id === revealedMessageId) {
-        current.hasPendingUserAction = true;
-      }
-    } else if (entry.kind === "proposed-plan" || entry.kind === "sent-message") {
-      if (revealedMessageId != null && entry.id === revealedMessageId) {
-        current.hasPendingUserAction = true;
+      if (entry.message.streaming) {
+        current.hasStreamingMessage = true;
       }
     } else if (entry.kind === "work") {
       current.workItems.push(entry.entry);
+      if (entry.entry.toolLifecycleStatus === "inProgress") {
+        current.hasInProgressWork = true;
+      }
       const item = entry.entry.projectedItem?.item;
       if (
         item?.type === "approval_request" &&
-        pendingApprovalRequestIds?.has(item.requestId) === true
+        input.pendingApprovalRequestIds?.has(item.requestId) === true
       ) {
         current.hasPendingUserAction = true;
       }
     }
   }
 
-  return classifyCoordinatorTurns(inputs as ReadonlyArray<CoordinatorTurnClassificationInput>);
+  let anyTurnMatchedActive = false;
+  const classificationInputs: Array<CoordinatorTurnClassificationInput> = inputs.map((turn) => {
+    const isActive =
+      turn.hasStreamingMessage ||
+      (unsettledRunId !== null && turn.runIds.has(unsettledRunId)) ||
+      (isWorking && turn.hasInProgressWork);
+    if (isActive) anyTurnMatchedActive = true;
+    return {
+      id: turn.id,
+      createdAt: turn.createdAt,
+      runId: turn.runId,
+      isSteer: turn.isSteer,
+      userMessage: turn.userMessage,
+      workItems: turn.workItems,
+      entryIds: turn.entryIds,
+      hasPendingUserAction: turn.hasPendingUserAction,
+      isActive,
+    };
+  });
+
+  if (
+    !anyTurnMatchedActive &&
+    isWorking &&
+    input.latestRun?.turnEnded !== true &&
+    classificationInputs.length > 0
+  ) {
+    const lastIndex = classificationInputs.length - 1;
+    const lastTurn = inputs[lastIndex]!;
+    if (input.runlessWorkActive === true || unsettledRunId === null || lastTurn.runIds.size === 0) {
+      classificationInputs[lastIndex] = {
+        ...classificationInputs[lastIndex]!,
+        isActive: true,
+      };
+    }
+  }
+
+  return classifyCoordinatorTurns(classificationInputs);
 }
 
 export function coordinatorBackgroundGroupIdsByEntryId(input: {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
-  readonly pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>;
-  readonly revealedMessageId?: MessageId | null;
+  readonly pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId> | undefined;
+  readonly latestRun?: TimelineLatestRun | null | undefined;
+  readonly runningRunId?: RunId | null | undefined;
+  readonly isWorking?: boolean | undefined;
+  readonly runlessWorkActive?: boolean | undefined;
 }): ReadonlyMap<string, string> {
-  const turns = classifyWebTimelineCoordinatorTurns(
-    input.timelineEntries,
-    input.pendingApprovalRequestIds,
-    input.revealedMessageId,
-  );
+  const turns = classifyWebTimelineCoordinatorTurns(input);
   const groups = extractCoordinatorBackgroundGroups(turns);
   const byEntryId = new Map<string, string>();
   for (const group of groups) {
@@ -2626,12 +2709,15 @@ export function coordinatorBackgroundGroupIdsByEntryId(input: {
 
 function timelineRowIsOwnUserMessage(
   row: MessagesTimelineRow | undefined,
+  isCoordinatorThread: boolean,
 ): row is Extract<MessagesTimelineRow, { kind: "message" }> {
   return (
     row?.kind === "message" &&
     row.message.role === "user" &&
     resolveUserMessagePresentation(row.message).attribution === null &&
-    parseCoordinatorAutomatedPrompt(row.message) === null
+    (!isCoordinatorThread ||
+      (row.message.attachments?.length ?? 0) > 0 ||
+      parseCoordinatorAutomatedPrompt(row.message) === null)
   );
 }
 

@@ -2,6 +2,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import {
   formatCoordinatorBackgroundGroupBreakdown,
   formatCoordinatorBackgroundGroupLabel,
+  toggleCoordinatorBackgroundGroupExpansion,
   type CoordinatorThreadViewMode,
 } from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -364,6 +365,7 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  isCoordinatorThread?: boolean;
   coordinatorViewMode?: CoordinatorThreadViewMode;
 }
 
@@ -460,8 +462,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  isCoordinatorThread: isCoordinatorThreadProp,
   coordinatorViewMode,
 }: MessagesTimelineProps) {
+  const isCoordinatorThread = isCoordinatorThreadProp ?? coordinatorViewMode !== undefined;
   const gt = useGT();
   const canvas = useChatCanvas();
   const contentInsetEndAdjustment = resolveTimelineEndInset(composerInsetEnd, canvas);
@@ -576,17 +580,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return next;
     });
   };
-  const onToggleCoordinatorBackgroundGroup = (groupId: string) => {
+  const onToggleCoordinatorBackgroundGroup = (
+    groupId: string,
+    memberTurnIds?: ReadonlyArray<string>,
+  ) => {
     preserveDisclosurePosition(groupId, true);
-    setExpandedCoordinatorBackgroundGroupIds((existing) => {
-      const next = new Set(existing);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
-      }
-      return next;
-    });
+    setExpandedCoordinatorBackgroundGroupIds((existing) =>
+      toggleCoordinatorBackgroundGroupExpansion(existing, groupId, memberTurnIds),
+    );
   };
 
   // An interrupted run opens its fold; a newer run closes the previous run's.
@@ -656,6 +657,23 @@ const ConversationTimeline = memo(function ConversationTimeline({
       );
     }
   }
+  const isVisiblePendingApproval = (approval: PendingApproval) =>
+    !heldApprovalRequestIds?.has(approval.requestId);
+  const pendingApprovalRequestIds = new Set(
+    pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
+  );
+  const findBackgroundGroupIds =
+    coordinatorViewMode === "for_me" && findActive
+      ? coordinatorBackgroundGroupIdsByEntryId({
+          timelineEntries,
+          pendingApprovalRequestIds,
+          latestRun,
+          runningRunId,
+          isWorking,
+          runlessWorkActive,
+        })
+      : null;
+
   // A cited response folded inside a turn opens its fold once per activation;
   // the user can fold it again. Only a citation that can still land opens one.
   // The marker stops the O(entries) fold lookup once the entry is found, since
@@ -664,9 +682,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Back/Forward can restore an earlier activation key, so the marker clears
   // between activations and a revisit opens the fold again.
   if (!citationRequest && citationExpandedFor !== null) setCitationExpandedFor(null);
+  const citationExpansionKey = citationRequest
+    ? `${citationRequest.key}:${coordinatorViewMode ?? ""}`
+    : null;
   const citedEntry =
     citationRequest &&
-    citationExpandedFor !== citationRequest.key &&
+    citationExpandedFor !== citationExpansionKey &&
     citationHistory._tag !== "failed"
       ? timelineEntries.find(
           (entry) =>
@@ -677,7 +698,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               entry.id === citationRequest.citation.messageId),
         )
       : undefined;
-  if (citationRequest && citedEntry) {
+  if (citationRequest && citedEntry && citationExpansionKey !== null) {
     const citedRunId = (
       findFoldRunIds ??
       timelineTurnFoldRunIdsByEntryId({
@@ -690,7 +711,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         revealedMessageId,
       })
     ).get(citedEntry.id);
-    setCitationExpandedFor(citationRequest.key);
+    setCitationExpandedFor(citationExpansionKey);
     if (citedRunId) {
       setExpandedRunIds((previous) =>
         previous.has(citedRunId) ? previous : new Set(previous).add(citedRunId),
@@ -701,6 +722,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
       setExpandedAttemptIds((previous) =>
         previous.has(citedAttempt.id) ? previous : new Set(previous).add(citedAttempt.id),
       );
+    }
+    if (coordinatorViewMode === "for_me") {
+      const backgroundGroupByEntryId =
+        findBackgroundGroupIds ??
+        coordinatorBackgroundGroupIdsByEntryId({
+          timelineEntries,
+          pendingApprovalRequestIds,
+          latestRun,
+          runningRunId,
+          isWorking,
+          runlessWorkActive,
+        });
+      const citedBackgroundGroupId =
+        backgroundGroupByEntryId.get(citedEntry.id) ??
+        (citedEntry.kind === "message"
+          ? backgroundGroupByEntryId.get(citedEntry.message.id)
+          : undefined);
+      if (citedBackgroundGroupId) {
+        if (!paintedExpandedBackgroundGroupIds.has(citedBackgroundGroupId)) {
+          paintedExpandedBackgroundGroupIds = new Set(paintedExpandedBackgroundGroupIds).add(
+            citedBackgroundGroupId,
+          );
+        }
+        setExpandedCoordinatorBackgroundGroupIds((previous) =>
+          previous.has(citedBackgroundGroupId)
+            ? previous
+            : new Set(previous).add(citedBackgroundGroupId),
+        );
+      }
     }
   }
   const visibleExpandedRunIds =
@@ -725,19 +775,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? new Set(paintedExpandedAttemptIds).add(activeFindAttemptId)
       : paintedExpandedAttemptIds;
 
-  const isVisiblePendingApproval = (approval: PendingApproval) =>
-    !heldApprovalRequestIds?.has(approval.requestId);
-  const pendingApprovalRequestIds = new Set(
-    pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
-  );
-  const findBackgroundGroupIds =
-    coordinatorViewMode === "for_me" && findActive
-      ? coordinatorBackgroundGroupIdsByEntryId({
-          timelineEntries,
-          pendingApprovalRequestIds,
-          revealedMessageId,
-        })
-      : null;
   const activeFindBackgroundGroupId =
     findActive && activeFindMatch
       ? findBackgroundGroupIds?.get(activeFindMatch.entryId)
@@ -1176,6 +1213,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onToggleTurnFold,
     onToggleAttemptFold,
     onToggleCoordinatorBackgroundGroup,
+    isCoordinatorThread,
     onToggleWorkGroup,
     onToggleWorkEntry: (anchorKey) => preserveDisclosurePosition(anchorKey, true),
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
@@ -2010,7 +2048,7 @@ function CoordinatorBackgroundGroupTimelineRow({
         aria-expanded={row.expanded}
         data-scroll-anchor-ignore
         data-coordinator-background-group-id={row.groupId}
-        onClick={() => ctx.onToggleCoordinatorBackgroundGroup(row.groupId)}
+        onClick={() => ctx.onToggleCoordinatorBackgroundGroup(row.groupId, row.memberTurnIds)}
         className="inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
         <span className="shrink-0 font-medium text-foreground/80 tabular-nums">{label}</span>

@@ -3756,7 +3756,9 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                     : {})}
                   isWorking={isWorking}
-                  {...(isCoordinatorThread ? { coordinatorViewMode } : {})}
+                  {...(isCoordinatorThread
+                    ? { isCoordinatorThread: true, coordinatorViewMode }
+                    : {})}
                   runlessWorkActive={runlessWorkStartedAt !== null}
                   isCompacting={isCompacting}
                   awaitingUser={

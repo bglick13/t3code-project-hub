@@ -3939,9 +3939,11 @@ it("folds <project_inbox_batch> cards in All activity, reveals them on find, and
         id: MessageId.make("coord-inbox-1"),
         role: "user",
         text: inboxPrompt1,
+        createdBy: "system",
+        creationSource: "server",
         createdAt: CREATED_AT,
         updatedAt: CREATED_AT,
-        runId: null,
+        runId: RunId.make("coord-run-2"),
         streaming: false,
       },
     },
@@ -3967,9 +3969,11 @@ it("folds <project_inbox_batch> cards in All activity, reveals them on find, and
         id: MessageId.make("coord-rot-1"),
         role: "user",
         text: rotationPrompt,
+        createdBy: "system",
+        creationSource: "server",
         createdAt: CREATED_AT,
         updatedAt: CREATED_AT,
-        runId: null,
+        runId: RunId.make("coord-run-3"),
         streaming: false,
       },
     },
@@ -3987,40 +3991,54 @@ it("folds <project_inbox_batch> cards in All activity, reveals them on find, and
         runId: RunId.make("coord-run-3"),
       },
     },
+    {
+      kind: "message",
+      id: "coord-wake-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-wake-1"),
+        role: "user",
+        text: [
+          "Delegated task task-1 (Implement (web)) in child thread child-1 [completed]:",
+          "WAKE_NEEDLE_IN_FOLDED_CARD",
+          "",
+          "Delegated task task-2 (Check mobile) in child thread child-2 [cancelled]. Use task_status with taskId task-2 to read the result.",
+        ].join("\n"),
+        createdBy: "agent",
+        creationSource: "server",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        runId: RunId.make("coord-run-4"),
+        streaming: false,
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-wake-reply-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-wake-reply-1"),
+        role: "assistant",
+        text: "Processed worker batch.",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        streaming: false,
+        runId: RunId.make("coord-run-4"),
+      },
+    },
   ];
 
+  const sharedProps = {
+    ...baseProps(),
+    routeThreadKey: `${ENVIRONMENT_ID}:thread-coord`,
+    liveFollowEnabled: false,
+  };
   const renderMode = (props: Partial<ComponentProps<typeof MessagesTimeline>> = {}) => (
-    <MessagesTimeline
-      isWorking={false}
-      listRef={{ current: null }}
-      timelineEntries={entries}
-      latestRun={null}
-      turnDiffSummaries={[]}
-      routeThreadKey="env-1:thread-coord"
-      onOpenThread={vi.fn()}
-      supportsConversationRollback={false}
-      onRevertToTurnCount={vi.fn()}
-      isRevertingCheckpoint={false}
-      onImageExpand={vi.fn()}
-      activeThreadEnvironmentId={EnvironmentId.make("env-1")}
-      markdownCwd={undefined}
-      resolvedTheme="light"
-      timestampFormat="24-hour"
-      workspaceRoot={undefined}
-      runs={[]}
-      anchorMessageId={null}
-      onAnchorReady={vi.fn()}
-      onAnchorSizeChanged={vi.fn()}
-      contentInsetEndAdjustment={0}
-      onIsAtEndChange={vi.fn()}
-      liveFollowEnabled={false}
-      emptyPlaceholderInset={0}
-      {...props}
-    />
+    <MessagesTimeline {...sharedProps} timelineEntries={entries} {...props} />
   );
 
-  // 1. All activity mode: folded cards start collapsed and expand on 1 click.
-  await using screen = await render(renderMode({ coordinatorViewMode: "all" }));
+  // 1. All activity mode: folded cards (inbox, rotation, worker wakeup) start collapsed and expand on 1 click.
+  await using screen = await renderElement(renderMode({ coordinatorViewMode: "all" }));
   const inboxToggle = screen.getByRole("button", { name: /Project inbox/ });
   await expect.element(inboxToggle).toBeVisible();
   expect(inboxToggle.element()).toHaveAttribute("aria-expanded", "false");
@@ -4033,13 +4051,28 @@ it("folds <project_inbox_batch> cards in All activity, reveals them on find, and
   await inboxToggle.click();
   expect(inboxToggle.element()).toHaveAttribute("aria-expanded", "false");
 
-  // 2. Thread find mounts the hidden folded body so Cmd+F matches inside folded cards.
+  const wakeToggle = screen.getByRole("button", { name: /Worker wakeup/ });
+  await expect.element(wakeToggle).toBeVisible();
+  expect(wakeToggle.element()).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.textContent).not.toContain("WAKE_NEEDLE_IN_FOLDED_CARD");
+
+  await wakeToggle.click();
+  expect(wakeToggle.element()).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText(/WAKE_NEEDLE_IN_FOLDED_CARD/)).toBeVisible();
+
+  await wakeToggle.click();
+  expect(wakeToggle.element()).toHaveAttribute("aria-expanded", "false");
+
+  // 2. Thread find mounts the hidden folded bodies so Cmd+F matches inside folded cards.
   await screen.rerender(renderMode({ coordinatorViewMode: "all", findExpanded: true }));
-  await vi.waitFor(() => expect(screen.container.textContent).toContain("FIND_ME_IN_FOLDED_BATCH"));
+  await vi.waitFor(() => {
+    expect(screen.container.textContent).toContain("FIND_ME_IN_FOLDED_BATCH");
+    expect(screen.container.textContent).toContain("WAKE_NEEDLE_IN_FOLDED_CARD");
+  });
 
   // 3. For me mode: consecutive background turns collapse into an inline pill that expands/collapses in place.
   await screen.rerender(renderMode({ coordinatorViewMode: "for_me", findExpanded: false }));
-  const pill = screen.getByRole("button", { name: /2 background updates/ });
+  const pill = screen.getByRole("button", { name: /3 background updates/ });
   await expect.element(pill).toBeVisible();
   expect(pill.element()).toHaveAttribute("aria-expanded", "false");
   expect(screen.container.textContent).not.toContain("Logged background update.");
@@ -4054,4 +4087,105 @@ it("folds <project_inbox_batch> cards in All activity, reveals them on find, and
   await vi.waitFor(() =>
     expect(screen.container.textContent).not.toContain("Logged background update."),
   );
+
+  // 4. Citation navigation to a response inside a collapsed background group expands the group and highlights it.
+  await screen.rerender(
+    renderMode({
+      coordinatorViewMode: "for_me",
+      findExpanded: false,
+      citationHistory: { _tag: "found" },
+      citationRequest: {
+        key: "cite-coord-bg-1",
+        citation: {
+          version: 1,
+          environmentId: ENVIRONMENT_ID,
+          threadId: ThreadId.make("thread-coord"),
+          messageId: MessageId.make("coord-inbox-reply-1"),
+          text: "Logged background update.",
+          start: 0,
+          end: 25,
+          prefix: "",
+          suffix: "",
+        },
+      },
+    }),
+  );
+  await vi.waitFor(() => {
+    const highlighted = document.querySelector("[data-citation-highlighted]");
+    expect(highlighted?.textContent).toContain("Logged background update.");
+  });
+  expect(pill.element()).toHaveAttribute("aria-expanded", "true");
+});
+
+it("never folds Coordinator prompt tags in ordinary threads or when pasted by a human", async () => {
+  const inboxText = [
+    "<project_inbox_batch>",
+    "You have 1 coalesced project event to process:",
+    '- [timer_fired] (source=timer:t-1, at=2026-12-04T12:01:00Z): {"title":"ORDINARY_VISIBLE_TEXT"}',
+    "</project_inbox_batch>",
+  ].join("\n");
+
+  const ordinaryEntries: ComponentProps<typeof MessagesTimeline>["timelineEntries"] = [
+    {
+      kind: "message",
+      id: "ord-msg-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("ord-msg-1"),
+        role: "user",
+        text: inboxText,
+        createdBy: "system",
+        creationSource: "server",
+        attachments: [
+          {
+            type: "file",
+            id: "file-1",
+            name: "spec.txt",
+            mimeType: "text/plain",
+            sizeBytes: 128,
+          },
+        ],
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        runId: null,
+        streaming: false,
+      },
+    },
+  ];
+
+  // Ordinary non-Coordinator thread: never folds and preserves attachments.
+  await using screen = await renderTimeline(ordinaryEntries);
+  expect(screen.container.querySelector("[data-coordinator-prompt-kind]")).toBeNull();
+  expect(screen.container.textContent).toContain("ORDINARY_VISIBLE_TEXT");
+  expect(screen.container.textContent).toContain("spec.txt");
+
+  // Coordinator thread with a human pasting <project_inbox_batch>: never folds and never hides in For me.
+  const humanPasteEntries: ComponentProps<typeof MessagesTimeline>["timelineEntries"] = [
+    {
+      kind: "message",
+      id: "human-paste-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("human-paste-1"),
+        role: "user",
+        text: inboxText,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        runId: RunId.make("run-paste"),
+        streaming: false,
+      },
+    },
+  ];
+  await screen.rerender(
+    <MessagesTimeline
+      {...baseProps()}
+      timelineEntries={humanPasteEntries}
+      isCoordinatorThread
+      coordinatorViewMode="for_me"
+    />,
+  );
+  expect(screen.container.querySelector("[data-coordinator-prompt-kind]")).toBeNull();
+  expect(screen.container.textContent).toContain("ORDINARY_VISIBLE_TEXT");
 });

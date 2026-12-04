@@ -5443,6 +5443,7 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
     text: string,
     createdAt: string,
     runId: RunId | null = null,
+    extras?: Partial<Extract<TimelineEntry, { kind: "message" }>["message"]>,
   ): TimelineEntry => ({
     kind: "message",
     id,
@@ -5455,19 +5456,24 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
       updatedAt: createdAt,
       streaming: false,
       runId,
+      ...extras,
     },
   });
+
+  const serverSystem = { createdBy: "system" as const, creationSource: "server" as const };
 
   it("collapses consecutive quiet background turns in For me mode while preserving human and notify_user turns", () => {
     const notifyRunId = RunId.make("run-notify");
     const timelineEntries: ReadonlyArray<TimelineEntry> = [
-      messageEntry("u-human", "user", "Check status", "2026-12-04T10:00:00Z"),
+      messageEntry("u-human", "user", "Check status", "2026-12-04T10:00:00Z", RunId.make("r1")),
       messageEntry("a-human", "assistant", "All good.", "2026-12-04T10:00:05Z", RunId.make("r1")),
       messageEntry(
         "u-bg-1",
         "user",
         makeInbox("task_completed", '{"seq":138,"title":"Mobile scroll"}'),
         "2026-12-04T10:05:00Z",
+        RunId.make("r2"),
+        serverSystem,
       ),
       messageEntry("a-bg-1", "assistant", "Recorded.", "2026-12-04T10:05:05Z", RunId.make("r2")),
       messageEntry(
@@ -5475,6 +5481,8 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
         "user",
         makeInbox("timer_fired", '{"title":"Heartbeat"}'),
         "2026-12-04T10:10:00Z",
+        RunId.make("r3"),
+        serverSystem,
       ),
       messageEntry("a-bg-2", "assistant", "Silent.", "2026-12-04T10:10:05Z", RunId.make("r3")),
       messageEntry(
@@ -5482,6 +5490,8 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
         "user",
         makeInbox("task_failed", '{"seq":140,"title":"Lint error"}'),
         "2026-12-04T10:15:00Z",
+        notifyRunId,
+        serverSystem,
       ),
       {
         kind: "work",
@@ -5528,7 +5538,7 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
       supportsConversationRollback: false,
       coordinatorViewMode: "for_me",
     });
-    expect(forMeRows.map((row) => row.id)).toContain("coordinator-bg-group:u-bg-1");
+    expect(forMeRows.map((row) => row.id)).toContain("coordinator-bg-group:u-bg-2");
     expect(forMeRows.map((row) => row.id)).not.toContain("u-bg-1");
     expect(forMeRows.map((row) => row.id)).not.toContain("u-bg-2");
     expect(forMeRows.map((row) => row.id)).toContain("u-human");
@@ -5537,13 +5547,14 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
     const groupRow = forMeRows.find((row) => row.kind === "coordinator-background-group");
     expect(groupRow).toMatchObject({
       kind: "coordinator-background-group",
-      groupId: "coordinator-bg-group:u-bg-1",
+      groupId: "coordinator-bg-group:u-bg-2",
       turnCount: 2,
       expanded: false,
+      memberTurnIds: ["u-bg-1", "u-bg-2"],
     });
 
     const lookup = coordinatorBackgroundGroupIdsByEntryId({ timelineEntries });
-    expect(lookup.get("a-bg-2")).toBe("coordinator-bg-group:u-bg-1");
+    expect(lookup.get("a-bg-2")).toBe("coordinator-bg-group:u-bg-2");
     expect(lookup.get("a-notified")).toBeUndefined();
 
     const expandedRows = deriveMessagesTimelineRows({
@@ -5552,10 +5563,178 @@ describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
       turnDiffSummaries: [],
       supportsConversationRollback: false,
       coordinatorViewMode: "for_me",
-      expandedCoordinatorBackgroundGroupIds: new Set(["coordinator-bg-group:u-bg-1"]),
+      expandedCoordinatorBackgroundGroupIds: new Set(["coordinator-bg-group:u-bg-2"]),
     });
-    expect(expandedRows.map((row) => row.id)).toContain("coordinator-bg-group:u-bg-1");
+    expect(expandedRows.map((row) => row.id)).toContain("coordinator-bg-group:u-bg-2");
     expect(expandedRows.map((row) => row.id)).toContain("u-bg-1");
     expect(expandedRows.map((row) => row.id)).toContain("u-bg-2");
+
+    // Prepending an older background turn preserves the newest-turn group ID and expanded state.
+    const withEarlierHistory: ReadonlyArray<TimelineEntry> = [
+      messageEntry(
+        "u-bg-0",
+        "user",
+        makeInbox("timer_fired", '{"title":"Earlier tick"}'),
+        "2026-12-04T09:50:00Z",
+        RunId.make("r0"),
+        serverSystem,
+      ),
+      messageEntry("a-bg-0", "assistant", "Earlier.", "2026-12-04T09:50:05Z", RunId.make("r0")),
+      ...timelineEntries.slice(2),
+    ];
+    const prependedRows = deriveMessagesTimelineRows({
+      timelineEntries: withEarlierHistory,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+      expandedCoordinatorBackgroundGroupIds: new Set(["coordinator-bg-group:u-bg-2"]),
+    });
+    expect(prependedRows.find((row) => row.kind === "coordinator-background-group")).toMatchObject({
+      groupId: "coordinator-bg-group:u-bg-2",
+      turnCount: 3,
+      expanded: true,
+    });
+    expect(prependedRows.map((row) => row.id)).toContain("u-bg-0");
+    expect(prependedRows.map((row) => row.id)).toContain("u-bg-2");
+  });
+
+  it("keeps an active/streaming background turn visible in For me mode until it settles", () => {
+    const liveRunId = RunId.make("run-bg-live");
+    const runningEntries: ReadonlyArray<TimelineEntry> = [
+      messageEntry("u-human", "user", "Keep going", "2026-12-04T10:00:00Z", RunId.make("r1")),
+      messageEntry("a-human", "assistant", "Sure.", "2026-12-04T10:00:05Z", RunId.make("r1")),
+      messageEntry(
+        "u-bg-live",
+        "user",
+        makeInbox("timer_fired", '{"title":"Heartbeat"}'),
+        "2026-12-04T10:05:00Z",
+        liveRunId,
+        serverSystem,
+      ),
+      messageEntry(
+        "a-bg-live",
+        "assistant",
+        "Checking board...",
+        "2026-12-04T10:05:02Z",
+        liveRunId,
+        { streaming: true },
+      ),
+    ];
+
+    const whileRunning = deriveMessagesTimelineRows({
+      timelineEntries: runningEntries,
+      latestRun: {
+        runId: liveRunId,
+        status: "running",
+        startedAt: "2026-12-04T10:05:00Z",
+        completedAt: null,
+      },
+      runningRunId: liveRunId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+    expect(whileRunning.some((row) => row.kind === "coordinator-background-group")).toBe(false);
+    expect(whileRunning.map((row) => row.id)).toContain("u-bg-live");
+    expect(whileRunning.map((row) => row.id)).toContain("a-bg-live");
+
+    const settledEntries = runningEntries.map((entry) =>
+      entry.kind === "message" && entry.id === "a-bg-live"
+        ? { ...entry, message: { ...entry.message, streaming: false } }
+        : entry,
+    );
+    const onceSettled = deriveMessagesTimelineRows({
+      timelineEntries: settledEntries,
+      latestRun: {
+        runId: liveRunId,
+        status: "completed",
+        startedAt: "2026-12-04T10:05:00Z",
+        completedAt: "2026-12-04T10:05:10Z",
+      },
+      runningRunId: null,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+    expect(onceSettled.map((row) => row.id)).toContain("coordinator-bg-group:u-bg-live");
+    expect(onceSettled.map((row) => row.id)).not.toContain("a-bg-live");
+  });
+
+  it("never hides a human turn's reply when a quiet inbox batch steers the same run", () => {
+    const humanRunId = RunId.make("run-human-steered");
+    const timelineEntries: ReadonlyArray<TimelineEntry> = [
+      messageEntry("u-human", "user", "Ship the release", "2026-12-04T10:00:00Z", humanRunId, {
+        createdBy: "user",
+        creationSource: "web",
+      }),
+      messageEntry(
+        "u-inbox-steer",
+        "user",
+        makeInbox("timer_fired", '{"title":"Heartbeat"}'),
+        "2026-12-04T10:00:02Z",
+        humanRunId,
+        { ...serverSystem, inputIntent: "steer" },
+      ),
+      messageEntry(
+        "a-human-reply",
+        "assistant",
+        "Release shipped cleanly!",
+        "2026-12-04T10:00:10Z",
+        humanRunId,
+      ),
+    ];
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun: {
+        runId: humanRunId,
+        status: "completed",
+        startedAt: "2026-12-04T10:00:00Z",
+        completedAt: "2026-12-04T10:00:10Z",
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+
+    expect(rows.some((row) => row.kind === "coordinator-background-group")).toBe(false);
+    expect(rows.map((row) => row.id)).toContain("u-human");
+    expect(rows.map((row) => row.id)).toContain("u-inbox-steer");
+    expect(rows.map((row) => row.id)).toContain("a-human-reply");
+  });
+
+  it("never collapses a human message that pastes <project_inbox_batch> tags", () => {
+    const timelineEntries: ReadonlyArray<TimelineEntry> = [
+      messageEntry(
+        "u-human-paste",
+        "user",
+        makeInbox("timer_fired", '{"title":"Pasted by user"}'),
+        "2026-12-04T10:00:00Z",
+        RunId.make("r-paste"),
+        { createdBy: "user", creationSource: "web" },
+      ),
+      messageEntry(
+        "a-human-paste",
+        "assistant",
+        "That looks like a sample batch.",
+        "2026-12-04T10:00:05Z",
+        RunId.make("r-paste"),
+      ),
+    ];
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+    expect(rows.some((row) => row.kind === "coordinator-background-group")).toBe(false);
+    expect(rows.map((row) => row.id)).toContain("u-human-paste");
+    expect(rows.map((row) => row.id)).toContain("a-human-paste");
   });
 });
