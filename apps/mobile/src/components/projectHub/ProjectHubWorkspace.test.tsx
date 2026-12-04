@@ -19,6 +19,7 @@ const COORD_THREAD_ID = ThreadId.make("thread-coord");
 
 let mockedWindowWidth = 402;
 let mockedWindowHeight = 874;
+const keyboardDismissSpy = vi.fn();
 
 vi.mock("react-native", () => {
   const View = ({
@@ -42,6 +43,7 @@ vi.mock("react-native", () => {
     </div>
   );
   return {
+    Keyboard: { dismiss: () => keyboardDismissSpy() },
     Platform: { OS: "ios" },
     View,
     useWindowDimensions: () => ({ width: mockedWindowWidth, height: mockedWindowHeight }),
@@ -120,11 +122,25 @@ vi.mock("../ui/SegmentedControl", () => ({
 
 vi.mock("./OutboxQuestion", () => ({ CoordinatorOutboxQuestions: () => null }));
 vi.mock("./ProjectHubOverviewTab", () => ({
-  ProjectHubOverviewTab: () => <div data-testid="hub-overview" />,
+  ProjectHubOverviewTab: ({ scrollsToTop }: { scrollsToTop?: boolean }) => (
+    <div data-testid="hub-overview" data-scrolls-to-top={String(scrollsToTop)} />
+  ),
 }));
-vi.mock("./ProjectHubBoardTab", () => ({ ProjectHubBoardTab: () => null }));
-vi.mock("./ProjectHubMemoryTab", () => ({ ProjectHubMemoryTab: () => null }));
-vi.mock("./ProjectHubArtifactsTab", () => ({ ProjectHubArtifactsTab: () => null }));
+vi.mock("./ProjectHubBoardTab", () => ({
+  ProjectHubBoardTab: ({ scrollsToTop }: { scrollsToTop?: boolean }) => (
+    <div data-testid="hub-board" data-scrolls-to-top={String(scrollsToTop)} />
+  ),
+}));
+vi.mock("./ProjectHubMemoryTab", () => ({
+  ProjectHubMemoryTab: ({ scrollsToTop }: { scrollsToTop?: boolean }) => (
+    <div data-testid="hub-memory" data-scrolls-to-top={String(scrollsToTop)} />
+  ),
+}));
+vi.mock("./ProjectHubArtifactsTab", () => ({
+  ProjectHubArtifactsTab: ({ scrollsToTop }: { scrollsToTop?: boolean }) => (
+    <div data-testid="hub-artifacts" data-scrolls-to-top={String(scrollsToTop)} />
+  ),
+}));
 
 import { ProjectHubWorkspace } from "./ProjectHubWorkspace";
 
@@ -169,8 +185,9 @@ function makeSnapshot(): ProjectHubSnapshot {
   };
 }
 
-it("defers mounting the compact thread pane until visible and hides inactive panes without collapsing to 0x0", async () => {
+it("defers mounting the compact thread pane until visible, dismisses keyboard on switch, and tracks scrollsToTop without collapsing to 0x0", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  keyboardDismissSpy.mockClear();
   mockedWindowWidth = 402;
   mockedWindowHeight = 874;
 
@@ -194,28 +211,54 @@ it("defers mounting the compact thread pane until visible and hides inactive pan
       );
     });
 
-    // Initial compact render opens on Hub; thread pane must NOT mount hidden at 0x0.
+    // Initial compact render opens on Hub; thread pane must NOT mount hidden at 0x0,
+    // Keyboard.dismiss() must not fire spuriously, and Hub tab owns scrollsToTop.
     expect(renderThreadPane).not.toHaveBeenCalled();
     expect(container.querySelector('[data-testid="embedded-thread"]')).toBeNull();
+    expect(keyboardDismissSpy).not.toHaveBeenCalled();
+    expect(
+      container.querySelector('[data-testid="hub-overview"]')?.getAttribute("data-scrolls-to-top"),
+    ).toBe("true");
 
-    // Switch to Coordinator pane: mounts inside full-size flex container with isVisible = true.
+    // Switch Hub tab to Board and verify Board owns scrollsToTop while Hub is visible.
+    const boardTab = container.querySelector<HTMLButtonElement>('[data-segment="board"]');
+    expect(boardTab).not.toBeNull();
+    await act(async () => {
+      boardTab!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="hub-board"]')?.getAttribute("data-scrolls-to-top"),
+    ).toBe("true");
+    expect(keyboardDismissSpy).not.toHaveBeenCalled();
+
+    // Switch to Coordinator pane: dismisses outgoing Hub keyboard, relinquishes Board scrollsToTop,
+    // and mounts Coordinator inside full-size flex container with isVisible = true.
     const coordinatorTab = container.querySelector<HTMLButtonElement>('[data-segment="thread"]');
     expect(coordinatorTab).not.toBeNull();
     await act(async () => {
       coordinatorTab!.click();
     });
 
+    expect(keyboardDismissSpy).toHaveBeenCalledTimes(1);
     const embeddedThread = container.querySelector('[data-testid="embedded-thread"]');
     expect(embeddedThread).not.toBeNull();
     expect(embeddedThread?.getAttribute("data-visible")).toBe("true");
+    expect(
+      container.querySelector('[data-testid="hub-board"]')?.getAttribute("data-scrolls-to-top"),
+    ).toBe("false");
 
-    // Switch back to Hub: thread pane stays mounted (preserving scroll) with isVisible = false,
-    // hidden via full-bounds absolute overlay rather than display:none / 0x0 collapse.
+    // Switch back to Hub: dismisses Coordinator keyboard, restores Board scrollsToTop, and keeps
+    // Coordinator mounted (preserving scroll/draft) with isVisible = false via full-bounds overlay.
     const hubTab = container.querySelector<HTMLButtonElement>('[data-segment="hub"]');
     expect(hubTab).not.toBeNull();
     await act(async () => {
       hubTab!.click();
     });
+
+    expect(keyboardDismissSpy).toHaveBeenCalledTimes(2);
+    expect(
+      container.querySelector('[data-testid="hub-board"]')?.getAttribute("data-scrolls-to-top"),
+    ).toBe("true");
 
     const hiddenThread = container.querySelector('[data-testid="embedded-thread"]');
     expect(hiddenThread).not.toBeNull();
@@ -238,8 +281,9 @@ it("defers mounting the compact thread pane until visible and hides inactive pan
   }
 });
 
-it("mounts the thread pane immediately with isVisible = true in split-pane layout", async () => {
+it("mounts the thread pane immediately with isVisible = true and Hub scrollsToTop = true in split-pane layout", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  keyboardDismissSpy.mockClear();
   mockedWindowWidth = 900;
   mockedWindowHeight = 800;
 
@@ -263,9 +307,13 @@ it("mounts the thread pane immediately with isVisible = true in split-pane layou
       );
     });
 
+    expect(keyboardDismissSpy).not.toHaveBeenCalled();
     const embeddedThread = container.querySelector('[data-testid="embedded-thread"]');
     expect(embeddedThread).not.toBeNull();
     expect(embeddedThread?.getAttribute("data-visible")).toBe("true");
+    expect(
+      container.querySelector('[data-testid="hub-overview"]')?.getAttribute("data-scrolls-to-top"),
+    ).toBe("true");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

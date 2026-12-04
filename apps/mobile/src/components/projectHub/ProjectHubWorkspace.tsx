@@ -13,7 +13,13 @@ import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-h
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { View, useWindowDimensions, type LayoutChangeEvent, type ViewInstance } from "react-native";
+import {
+  Keyboard,
+  View,
+  useWindowDimensions,
+  type LayoutChangeEvent,
+  type ViewInstance,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
@@ -403,6 +409,16 @@ export function ProjectHubWorkspace(props: {
     setHasShownThreadPane(true);
   }
   const [visiblePaneOwner] = useState(() => Symbol("ProjectHubWorkspace"));
+  const previousPaneVisibilityRef = useRef({ hub: showHubPane, thread: showThreadPane });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses native keyboard focus whenever a mounted pane hides off-layer so an invisible input cannot retain first responder
+  useEffect(() => {
+    const previous = previousPaneVisibilityRef.current;
+    previousPaneVisibilityRef.current = { hub: showHubPane, thread: showThreadPane };
+    if ((previous.hub && !showHubPane) || (previous.thread && !showThreadPane)) {
+      Keyboard.dismiss();
+    }
+  }, [showHubPane, showThreadPane]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the active visible Project Hub tab and pane to the external notification handler for foreground suppression.
   useEffect(() => {
@@ -486,6 +502,7 @@ export function ProjectHubWorkspace(props: {
           snapshot={props.snapshot}
           activeWorkerCount={props.activeWorkerCount}
           catchUpBrief={catchUpBrief}
+          scrollsToTop={showHubPane}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onOpenProjectSettings={props.onOpenProjectSettings}
           onJumpToCoordinator={handleJumpToCoordinator}
@@ -498,6 +515,7 @@ export function ProjectHubWorkspace(props: {
           projectId={props.projectId}
           snapshot={props.snapshot}
           boardState={boardState}
+          scrollsToTop={showHubPane}
           onBoardStateChange={setBoardState}
           onSelectThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}
@@ -507,6 +525,7 @@ export function ProjectHubWorkspace(props: {
           environmentId={props.environmentId}
           projectId={props.projectId}
           snapshot={props.snapshot}
+          scrollsToTop={showHubPane}
           onOpenThread={handleSelectThread}
         />
       ) : (
@@ -515,6 +534,7 @@ export function ProjectHubWorkspace(props: {
           projectId={props.projectId}
           snapshot={props.snapshot}
           requestedArtifactId={viewState.requestedArtifactId}
+          scrollsToTop={showHubPane}
           onOpenThread={handleSelectThread}
         />
       )}

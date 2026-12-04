@@ -135,13 +135,40 @@ describe("patched LegendList end detection in the thread feed", () => {
   });
 
   it("ignores preserved bootstrap end-anchor correction once the user interrupted end following", () => {
-    const { ctx } = createFeedList(1200, 2000);
+    const firstRowSize = 1800;
+    const lastRowSize = 200;
+    const totalRowsSize = firstRowSize + lastRowSize;
+    const { ctx } = createFeedList(1200, totalRowsSize);
+    const items = [{ id: "m-0" }, { id: "m-1" }];
+    Object.assign(ctx.state.props, {
+      data: items,
+      keyExtractor: (item: { id: string }) => item.id,
+      estimatedItemSize: lastRowSize,
+    });
     Object.assign(ctx.state, {
-      endFollowInterrupted: true,
-      initialScroll: { index: 0, viewPosition: 1 },
-      lastNativeScroll: 1200,
+      idCache: [],
+      positions: [0, firstRowSize],
+      sizes: new Map<string, number>([
+        ["m-0", firstRowSize],
+        ["m-1", lastRowSize],
+      ]),
+      sizesKnown: new Map<string, number>([
+        ["m-0", firstRowSize],
+        ["m-1", lastRowSize],
+      ]),
+      endFollowInterrupted: false,
+      initialScroll: { index: 1, viewPosition: 1 },
+      lastNativeScroll: 800,
     });
 
+    // While end-following has NOT been interrupted, LegendList computes a non-zero correction
+    // back to the end anchor (2000 - 874 + 142.5 = 1268.5; diff from 800 = 468.5).
+    const activeDiff = getPreservedEndAnchorOffsetDiff(ctx);
+    expect(activeDiff).toBeDefined();
+    expect(activeDiff).toBeGreaterThan(0);
+
+    // Once the user interrupted end-following, the preserved bootstrap anchor is suppressed.
+    Object.assign(ctx.state, { endFollowInterrupted: true });
     expect(getPreservedEndAnchorOffsetDiff(ctx)).toBeUndefined();
   });
 });

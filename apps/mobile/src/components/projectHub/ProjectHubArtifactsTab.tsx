@@ -69,6 +69,7 @@ export function ProjectHubArtifactsTab(props: {
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
   readonly requestedArtifactId?: string | null;
+  readonly scrollsToTop?: boolean;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
@@ -671,7 +672,11 @@ export function ProjectHubArtifactsTab(props: {
           </View>
         </View>
 
-        <ScrollView className="flex-1" contentContainerClassName="gap-3 px-4 py-4 pb-10">
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="gap-3 px-4 py-4 pb-10"
+          scrollsToTop={props.scrollsToTop ?? true}
+        >
           {selectedMeta ? (
             <View className="gap-2 rounded-2xl border border-border-subtle bg-card p-4">
               <View className="flex-row flex-wrap items-center gap-1.5">
@@ -1240,6 +1245,7 @@ export function ProjectHubArtifactsTab(props: {
       className="flex-1 bg-screen"
       contentContainerClassName="gap-3 px-4 py-3 pb-10"
       keyboardShouldPersistTaps="handled"
+      scrollsToTop={props.scrollsToTop ?? true}
     >
       <AppTextInput
         accessibilityLabel={gt`Filter artifacts`}
@@ -1263,6 +1269,7 @@ export function ProjectHubArtifactsTab(props: {
 
       <ScrollView
         horizontal
+        scrollsToTop={false}
         showsHorizontalScrollIndicator={false}
         contentContainerClassName="gap-1.5"
       >

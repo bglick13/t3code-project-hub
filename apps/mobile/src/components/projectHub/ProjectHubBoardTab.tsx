@@ -33,7 +33,6 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { PullRequestGlyph } from "../../features/pull-requests/pullRequestGlyphs";
-import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -121,6 +120,7 @@ export function ProjectHubBoardTab(props: {
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
   readonly boardState: ProjectHubBoardState;
+  readonly scrollsToTop?: boolean;
   readonly onBoardStateChange: Dispatch<SetStateAction<ProjectHubBoardState>>;
   readonly onSelectThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
@@ -1223,6 +1223,7 @@ export function ProjectHubBoardTab(props: {
             {boardFilter.selectedLabels.length > 0 ? (
               <ScrollView
                 horizontal
+                scrollsToTop={false}
                 showsHorizontalScrollIndicator={false}
                 contentContainerClassName="gap-1.5"
               >
@@ -1253,6 +1254,7 @@ export function ProjectHubBoardTab(props: {
 
             <ScrollView
               horizontal
+              scrollsToTop={false}
               showsHorizontalScrollIndicator={false}
               contentContainerClassName="gap-1.5"
             >
@@ -1573,6 +1575,7 @@ export function ProjectHubBoardTab(props: {
       <View className="gap-2 border-b border-border-subtle py-2">
         <ScrollView
           horizontal
+          scrollsToTop={false}
           showsHorizontalScrollIndicator={false}
           contentContainerClassName="gap-1.5 px-4"
         >
@@ -1628,6 +1631,7 @@ export function ProjectHubBoardTab(props: {
         </View>
       </View>
 
+      {/* oxlint-disable-next-line t3code/require-registered-list-scroll -- Project Hub pads its body below the outer navigation bar and switches compact panes without unmounting, so the Board list must not claim the screen's native header scroll slot. */}
       <LegendList
         ref={listRef}
         className="flex-1"
@@ -1635,7 +1639,7 @@ export function ProjectHubBoardTab(props: {
         extraData={`${snapshot.revision}:${boardView}:${sortBy}:${statusFilter}:${searchQuery}:${selectedLabels.join(",")}:${boardFilter.matchedTaskCount}:${boardFilter.matchedPostCount}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${activePostsHasMore}:${activePostsTotalCount ?? ""}:${loadingOlderPosts}:${loadOlderPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}:${canPost}`}
         keyExtractor={(item) => item.key}
         renderItem={renderFeedItem}
-        renderScrollComponent={NativeScrollView}
+        scrollsToTop={props.scrollsToTop ?? true}
         estimatedItemSize={120}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{
@@ -1673,6 +1677,7 @@ export function ProjectHubBoardTab(props: {
 
           <ScrollView
             horizontal
+            scrollsToTop={false}
             showsHorizontalScrollIndicator={false}
             contentContainerClassName="gap-1.5"
           >

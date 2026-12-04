@@ -1428,6 +1428,7 @@ function ThreadRouteContent(
         layoutVariant={layout.variant}
         usesAutomaticContentInsets={usesNativeHeaderGlass && !props.embeddedInSplitPane}
         registerWithNativeHeader={!props.embeddedInSplitPane}
+        topInsetOverride={props.embeddedInSplitPane ? 0 : undefined}
         suspended={props.suspended}
         onOpenConnectionEditor={handleOpenConnectionEditor}
         onChangeDraftMessage={composer.onChangeDraftMessage}

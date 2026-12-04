@@ -49,6 +49,7 @@ export function ProjectHubMemoryTab(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
+  readonly scrollsToTop?: boolean;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
@@ -324,7 +325,11 @@ export function ProjectHubMemoryTab(props: {
           </Text>
         </View>
 
-        <ScrollView className="flex-1" contentContainerClassName="gap-3 px-4 py-4 pb-10">
+        <ScrollView
+          className="flex-1"
+          contentContainerClassName="gap-3 px-4 py-4 pb-10"
+          scrollsToTop={props.scrollsToTop ?? true}
+        >
           <View className="gap-1.5 rounded-2xl border border-border-subtle bg-card p-4">
             <View className="flex-row flex-wrap items-center gap-2">
               {selectedMeta?.pinned || loadedFile?.pinned ? (
@@ -416,6 +421,7 @@ export function ProjectHubMemoryTab(props: {
       className="flex-1 bg-screen"
       contentContainerClassName="gap-3 px-4 py-3 pb-10"
       keyboardShouldPersistTaps="handled"
+      scrollsToTop={props.scrollsToTop ?? true}
     >
       <View className="flex-row items-center gap-2">
         <AppTextInput

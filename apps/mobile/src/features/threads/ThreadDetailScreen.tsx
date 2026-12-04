@@ -177,6 +177,7 @@ import {
 } from "../../state/threads";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadStreamHaptics } from "./threadStreamHaptics";
+import { useDismissKeyboardOnSuspend } from "./threadSuspension";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScopeDenied } from "../../state/session";
@@ -304,6 +305,7 @@ export interface ThreadDetailScreenProps {
   readonly layoutVariant?: LayoutVariant;
   readonly usesAutomaticContentInsets?: boolean;
   readonly registerWithNativeHeader?: boolean;
+  readonly topInsetOverride?: number;
   readonly suspended?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onOpenConnectionEditor: () => void;
@@ -1207,14 +1209,10 @@ function ThreadDetailBody(
   const userInputCardTop = useSharedValue(0);
   const composerPopoverHeight = useSharedValue(0);
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- freezes KeyboardChatScrollView while hidden behind another compact pane so keyboard edits there cannot shift scroll
-  useEffect(() => {
-    if (!props.suspended) return;
-    freeze.set(true);
-    return () => {
-      freeze.set(false);
-    };
-  }, [props.suspended, freeze]);
+  useDismissKeyboardOnSuspend({
+    suspended: props.suspended,
+    onBlurInput: () => composerEditorRef.current?.blur(),
+  });
   const reduceMotion = useReducedMotion();
   const floatingCoverageTarget = showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0;
   const floatingControlCoverage = useDerivedValue(
@@ -1613,6 +1611,7 @@ function ThreadDetailBody(
                   runlessWorkActive={props.runlessWorkActive ?? false}
                   listRef={listRef}
                   freeze={freeze}
+                  suspended={props.suspended}
                   anchorMessageId={anchorMessageId}
                   jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
                   onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
@@ -1632,6 +1631,7 @@ function ThreadDetailBody(
                   layoutVariant={layoutVariant}
                   usesAutomaticContentInsets={props.usesAutomaticContentInsets}
                   registerWithNativeHeader={props.registerWithNativeHeader}
+                  topInsetOverride={props.topInsetOverride}
                   onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                   onIsAtEndChange={setIsAtEnd}
                   skills={selectedProviderSkills}

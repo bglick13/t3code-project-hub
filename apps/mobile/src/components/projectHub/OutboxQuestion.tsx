@@ -414,6 +414,7 @@ export function CoordinatorOutboxQuestions(props: {
         <View className="max-h-56 overflow-hidden">
           <ScrollView
             nestedScrollEnabled
+            scrollsToTop={false}
             keyboardShouldPersistTaps="handled"
             className="grow-0"
             contentContainerClassName="gap-3 px-3 pb-2.5 pt-1"

@@ -104,6 +104,7 @@ export function ProjectHubOverviewTab(props: {
   readonly snapshot: ProjectHubSnapshot;
   readonly activeWorkerCount: number;
   readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
+  readonly scrollsToTop?: boolean;
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
   readonly onOpenProjectSettings?: (() => void) | undefined;
   readonly onJumpToCoordinator: () => void;
@@ -1000,6 +1001,7 @@ export function ProjectHubOverviewTab(props: {
       className="flex-1 bg-screen"
       contentContainerClassName="gap-4 px-3 py-4 pb-10"
       keyboardShouldPersistTaps="handled"
+      scrollsToTop={props.scrollsToTop ?? true}
     >
       {props.project ? (
         <View className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-3.5 py-3">
