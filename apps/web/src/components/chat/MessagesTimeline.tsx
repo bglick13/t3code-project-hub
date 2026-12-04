@@ -1,4 +1,9 @@
 import { T, useGT, useMessages, Var } from "gt-react";
+import {
+  formatCoordinatorBackgroundGroupBreakdown,
+  formatCoordinatorBackgroundGroupLabel,
+  type CoordinatorThreadViewMode,
+} from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import {
@@ -93,6 +98,7 @@ import {
   resolveTimelineMinimapVisibleRange,
   resolveTimelineMinimapHitStrip,
   TIMELINE_MINIMAP_TARGET_OFFSET,
+  coordinatorBackgroundGroupIdsByEntryId,
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
@@ -358,6 +364,7 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  coordinatorViewMode?: CoordinatorThreadViewMode;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -453,6 +460,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  coordinatorViewMode,
 }: MessagesTimelineProps) {
   const gt = useGT();
   const canvas = useChatCanvas();
@@ -474,6 +482,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [expandedAttemptIds, setExpandedAttemptIds] = useState<ReadonlySet<RunAttemptId>>(
     () => listState.rememberedPosition?.disclosures?.attempts ?? new Set(),
   );
+  const [expandedCoordinatorBackgroundGroupIds, setExpandedCoordinatorBackgroundGroupIds] =
+    useState<ReadonlySet<string>>(() => new Set());
   // A list that opens on a thread with find open takes the opening step below,
   // so the restore runs and releases follow once for find.
   const [positionedThreadKey, setPositionedThreadKey] = useState<string | null>(() =>
@@ -489,6 +499,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   let paintedExpandedRunIds = expandedRunIds;
   let paintedExpandedWorkGroupIds = expandedWorkGroupIds;
   let paintedExpandedAttemptIds = expandedAttemptIds;
+  let paintedExpandedBackgroundGroupIds = expandedCoordinatorBackgroundGroupIds;
   const identityChanged = listState.identity !== listIdentityKey;
   const { rememberedPosition, workGroupViewState } = identityChanged
     ? timelineListStateFor(listIdentityKey)
@@ -509,9 +520,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     paintedExpandedRunIds = rememberedPosition?.disclosures?.runs ?? new Set();
     paintedExpandedWorkGroupIds = rememberedPosition?.disclosures?.workGroups ?? new Set();
     paintedExpandedAttemptIds = rememberedPosition?.disclosures?.attempts ?? new Set();
+    paintedExpandedBackgroundGroupIds = new Set();
     setExpandedRunIds(paintedExpandedRunIds);
     setExpandedWorkGroupIds(paintedExpandedWorkGroupIds);
     setExpandedAttemptIds(paintedExpandedAttemptIds);
+    setExpandedCoordinatorBackgroundGroupIds(paintedExpandedBackgroundGroupIds);
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
@@ -559,6 +572,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
         next.delete(attemptId);
       } else {
         next.add(attemptId);
+      }
+      return next;
+    });
+  };
+  const onToggleCoordinatorBackgroundGroup = (groupId: string) => {
+    preserveDisclosurePosition(groupId, true);
+    setExpandedCoordinatorBackgroundGroupIds((existing) => {
+      const next = new Set(existing);
+      if (next.has(groupId)) {
+        next.delete(groupId);
+      } else {
+        next.add(groupId);
       }
       return next;
     });
@@ -705,6 +730,37 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
+  const findBackgroundGroupIds =
+    coordinatorViewMode === "for_me" && findActive
+      ? coordinatorBackgroundGroupIdsByEntryId({
+          timelineEntries,
+          pendingApprovalRequestIds,
+          revealedMessageId,
+        })
+      : null;
+  const activeFindBackgroundGroupId =
+    findActive && activeFindMatch
+      ? findBackgroundGroupIds?.get(activeFindMatch.entryId)
+      : undefined;
+  const [expandedFindBackgroundGroupId, setExpandedFindBackgroundGroupId] = useState<
+    string | undefined
+  >();
+  if (expandedFindBackgroundGroupId !== activeFindBackgroundGroupId) {
+    setExpandedFindBackgroundGroupId(activeFindBackgroundGroupId);
+    if (activeFindBackgroundGroupId) {
+      setExpandedCoordinatorBackgroundGroupIds((previous) =>
+        previous.has(activeFindBackgroundGroupId)
+          ? previous
+          : new Set(previous).add(activeFindBackgroundGroupId),
+      );
+    }
+  }
+  const visibleExpandedBackgroundGroupIds =
+    activeFindBackgroundGroupId &&
+    !paintedExpandedBackgroundGroupIds.has(activeFindBackgroundGroupId)
+      ? new Set(paintedExpandedBackgroundGroupIds).add(activeFindBackgroundGroupId)
+      : paintedExpandedBackgroundGroupIds;
+
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries,
     pendingApprovalRequestIds,
@@ -714,6 +770,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds: visibleExpandedRunIds,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds,
+    ...(coordinatorViewMode !== undefined ? { coordinatorViewMode } : {}),
+    ...(coordinatorViewMode === "for_me"
+      ? { expandedCoordinatorBackgroundGroupIds: visibleExpandedBackgroundGroupIds }
+      : {}),
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
@@ -1115,6 +1175,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onForkFromRun,
     onToggleTurnFold,
     onToggleAttemptFold,
+    onToggleCoordinatorBackgroundGroup,
     onToggleWorkGroup,
     onToggleWorkEntry: (anchorKey) => preserveDisclosurePosition(anchorKey, true),
     onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
@@ -1682,6 +1743,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "worktree-setup" ||
                   row.kind === "event" ||
                   row.kind === "attempt-fold" ||
+                  row.kind === "coordinator-background-group" ||
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||
                   row.kind === "mcp-app" ||
@@ -1726,6 +1788,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
+      {row.kind === "coordinator-background-group" ? (
+        <CoordinatorBackgroundGroupTimelineRow row={row} />
+      ) : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
@@ -1923,6 +1988,54 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
         />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
+    </div>
+  );
+}
+
+function CoordinatorBackgroundGroupTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "coordinator-background-group" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const m = useMessages();
+  const label = formatCoordinatorBackgroundGroupLabel(row.turnCount, m);
+  const breakdown = formatCoordinatorBackgroundGroupBreakdown(row.breakdown, m);
+
+  return (
+    <div className="flex items-center gap-3 py-1.5">
+      <span aria-hidden="true" className="h-px flex-1 bg-border/60" />
+      <button
+        type="button"
+        aria-expanded={row.expanded}
+        data-scroll-anchor-ignore
+        data-coordinator-background-group-id={row.groupId}
+        onClick={() => ctx.onToggleCoordinatorBackgroundGroup(row.groupId)}
+        className="inline-flex max-w-full cursor-pointer select-none items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        <span className="shrink-0 font-medium text-foreground/80 tabular-nums">{label}</span>
+        {!row.expanded && breakdown ? (
+          <span className="hidden min-w-0 truncate text-muted-foreground sm:inline">
+            · {breakdown}
+          </span>
+        ) : null}
+        <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+          ·
+        </span>
+        <span className="shrink-0 font-medium text-foreground/75">
+          {row.expanded ? (
+            <T context="action to collapse expanded Coordinator background turns">Hide</T>
+          ) : (
+            <T context="action to expand collapsed Coordinator background turns">Show</T>
+          )}
+        </span>
+        {row.expanded ? (
+          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
+        ) : (
+          <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0" />
+        )}
+      </button>
+      <span aria-hidden="true" className="h-px flex-1 bg-border/60" />
     </div>
   );
 }

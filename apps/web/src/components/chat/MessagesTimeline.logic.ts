@@ -3,6 +3,17 @@ import { msg, plural, part } from "gt-react";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
+  classifyCoordinatorTurns,
+  collapseCoordinatorBackgroundRows,
+  extractCoordinatorBackgroundGroups,
+  parseCoordinatorAutomatedPrompt,
+  type ClassifiedCoordinatorTurn,
+  type CoordinatorBackgroundBreakdownEntry,
+  type CoordinatorThreadViewMode,
+  type CoordinatorTurnClassificationInput,
+  type CoordinatorWorkItemLike,
+} from "@t3tools/client-runtime/project-hub-coordinator-thread";
+import {
   isLiveSubagentTurnItem,
   waitingOnSubagentsLabel,
 } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -632,6 +643,17 @@ type MessagesTimelineRowContent =
       attemptId: RunAttemptId;
       label: string;
       expanded: boolean;
+    }
+  | {
+      kind: "coordinator-background-group";
+      id: string;
+      groupId: string;
+      createdAt: string | null;
+      turnCount: number;
+      eventCount: number;
+      breakdown: ReadonlyArray<CoordinatorBackgroundBreakdownEntry>;
+      expanded: boolean;
+      memberEntryIds: ReadonlyArray<string>;
     }
   | {
       kind: "context-compaction";
@@ -1647,6 +1669,8 @@ export function deriveMessagesTimelineRows(
     expandedRunIds?: ReadonlySet<RunId>;
     expandedAttemptIds?: ReadonlySet<RunAttemptId>;
     expandedWorkGroupIds?: ReadonlySet<string>;
+    coordinatorViewMode?: CoordinatorThreadViewMode;
+    expandedCoordinatorBackgroundGroupIds?: ReadonlySet<string>;
     isWorking: boolean;
     /** Native subagent work has no app run; runless entries form the live response. */
     runlessWorkActive?: boolean;
@@ -2471,9 +2495,44 @@ export function deriveMessagesTimelineRows(
     }
   }
 
-  const result = attachTrailingToolGroupsToAssistant(
+  const baseResult = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
+  const result =
+    input.coordinatorViewMode === "for_me"
+      ? collapseCoordinatorBackgroundRows({
+          rows: baseResult,
+          turns: classifyWebTimelineCoordinatorTurns(
+            input.timelineEntries,
+            input.pendingApprovalRequestIds,
+            input.revealedMessageId,
+          ),
+          expandedGroupIds: input.expandedCoordinatorBackgroundGroupIds ?? EMPTY_STRING_SET,
+          getAnchorTurnId: (row) =>
+            row.kind === "message" && row.message.role === "user"
+              ? row.message.id
+              : row.kind === "context-compaction"
+                ? row.id
+                : null,
+          createGroupRow: ({ group, expanded, memberRows }): MessagesTimelineRow => {
+            const historyEndOrdinal = memberRows
+              .map(timelineRowHistoryEndOrdinal)
+              .findLast((ordinal) => ordinal !== undefined);
+            return {
+              kind: "coordinator-background-group",
+              id: group.id,
+              groupId: group.id,
+              createdAt: group.createdAt,
+              turnCount: group.turnCount,
+              eventCount: group.eventCount,
+              breakdown: group.breakdown,
+              expanded,
+              memberEntryIds: group.entryIds,
+              ...(historyEndOrdinal === undefined ? {} : { historyEndOrdinal }),
+            };
+          },
+        })
+      : baseResult;
   return result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
@@ -2489,13 +2548,90 @@ export function deriveMessagesTimelineRows(
   });
 }
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+
+function classifyWebTimelineCoordinatorTurns(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>,
+  revealedMessageId?: MessageId | null,
+): ReadonlyArray<ClassifiedCoordinatorTurn> {
+  const inputs: Array<{
+    id: string;
+    createdAt: string | null;
+    userMessage: ChatMessage;
+    workItems: Array<CoordinatorWorkItemLike>;
+    entryIds: Array<string>;
+    hasPendingUserAction: boolean;
+  }> = [];
+  let current: (typeof inputs)[number] | null = null;
+
+  for (const entry of timelineEntries) {
+    if (entry.kind === "message" && entry.message.role === "user") {
+      current = {
+        id: entry.message.id,
+        createdAt: entry.createdAt,
+        userMessage: entry.message,
+        workItems: [],
+        entryIds: [entry.id, entry.message.id],
+        hasPendingUserAction: revealedMessageId != null && entry.message.id === revealedMessageId,
+      };
+      inputs.push(current);
+      continue;
+    }
+    if (current === null) continue;
+    current.entryIds.push(entry.id);
+    if (entry.kind === "message") {
+      if (entry.message.id !== entry.id) current.entryIds.push(entry.message.id);
+      if (revealedMessageId != null && entry.message.id === revealedMessageId) {
+        current.hasPendingUserAction = true;
+      }
+    } else if (entry.kind === "proposed-plan" || entry.kind === "sent-message") {
+      if (revealedMessageId != null && entry.id === revealedMessageId) {
+        current.hasPendingUserAction = true;
+      }
+    } else if (entry.kind === "work") {
+      current.workItems.push(entry.entry);
+      const item = entry.entry.projectedItem?.item;
+      if (
+        item?.type === "approval_request" &&
+        pendingApprovalRequestIds?.has(item.requestId) === true
+      ) {
+        current.hasPendingUserAction = true;
+      }
+    }
+  }
+
+  return classifyCoordinatorTurns(inputs as ReadonlyArray<CoordinatorTurnClassificationInput>);
+}
+
+export function coordinatorBackgroundGroupIdsByEntryId(input: {
+  readonly timelineEntries: ReadonlyArray<TimelineEntry>;
+  readonly pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>;
+  readonly revealedMessageId?: MessageId | null;
+}): ReadonlyMap<string, string> {
+  const turns = classifyWebTimelineCoordinatorTurns(
+    input.timelineEntries,
+    input.pendingApprovalRequestIds,
+    input.revealedMessageId,
+  );
+  const groups = extractCoordinatorBackgroundGroups(turns);
+  const byEntryId = new Map<string, string>();
+  for (const group of groups) {
+    for (const entryId of group.entryIds) {
+      byEntryId.set(entryId, group.id);
+    }
+  }
+  return byEntryId;
+}
+
 function timelineRowIsOwnUserMessage(
   row: MessagesTimelineRow | undefined,
 ): row is Extract<MessagesTimelineRow, { kind: "message" }> {
   return (
     row?.kind === "message" &&
     row.message.role === "user" &&
-    resolveUserMessagePresentation(row.message).attribution === null
+    resolveUserMessagePresentation(row.message).attribution === null &&
+    parseCoordinatorAutomatedPrompt(row.message) === null
   );
 }
 
@@ -2618,6 +2754,7 @@ function replaceStreamingMessageRows(
     expandedRunIds: previousExpandedRuns,
     expandedAttemptIds: previousExpandedAttempts,
     expandedWorkGroupIds: previousExpandedGroups,
+    expandedCoordinatorBackgroundGroupIds: previousExpandedBackgroundGroups,
     pendingApprovalRequestIds: previousPendingApprovalRequestIds,
     availableRevertTurnCounts: previousAvailableRevertTurnCounts,
     ...previousContext
@@ -2629,6 +2766,7 @@ function replaceStreamingMessageRows(
     expandedRunIds,
     expandedAttemptIds,
     expandedWorkGroupIds,
+    expandedCoordinatorBackgroundGroupIds,
     pendingApprovalRequestIds,
     availableRevertTurnCounts,
     ...context
@@ -2641,6 +2779,7 @@ function replaceStreamingMessageRows(
     !shallow(previousExpandedRuns, expandedRunIds) ||
     !shallow(previousExpandedAttempts, expandedAttemptIds) ||
     !shallow(previousExpandedGroups, expandedWorkGroupIds) ||
+    !shallow(previousExpandedBackgroundGroups, expandedCoordinatorBackgroundGroupIds) ||
     !shallow(previousPendingApprovalRequestIds, pendingApprovalRequestIds) ||
     !shallow(previousAvailableRevertTurnCounts, availableRevertTurnCounts) ||
     !sameCheckpointSummaries(previousCheckpoints, turnDiffSummaries)
@@ -2861,6 +3000,18 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.expanded === bf.expanded &&
         anchors.length === nextAnchors.length &&
         anchors.every((id, index) => id === nextAnchors[index])
+      );
+    }
+
+    case "coordinator-background-group": {
+      const bg = b as typeof a;
+      return (
+        a.createdAt === bg.createdAt &&
+        a.groupId === bg.groupId &&
+        a.turnCount === bg.turnCount &&
+        a.eventCount === bg.eventCount &&
+        a.expanded === bg.expanded &&
+        Equal.equals(a.breakdown, bg.breakdown)
       );
     }
 

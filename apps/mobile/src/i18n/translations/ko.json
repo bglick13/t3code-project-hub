@@ -12914,5 +12914,294 @@
   "a0cbcaba91f8f8e6": "고급 설정",
   "e4f9da8032780cbe": [["mode"], " · 리뷰 최대 ", ["rounds"], "라운드"],
   "02dafe1ec9a9f053": "고급 설정",
-  "792a5a0c72dd716a": "미래의 날짜와 시간을 선택하세요."
+  "792a5a0c72dd716a": "미래의 날짜와 시간을 선택하세요.",
+  "e7b842e0ffdf590b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 답변"]
+      }
+    ]
+  ],
+  "555b6cd70adc9a09": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 메시지"]
+      }
+    ]
+  ],
+  "fae60865bee3a0cd": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 멘션"]
+      }
+    ]
+  ],
+  "17b5467454d7b2ce": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 아티팩트 댓글"]
+      }
+    ]
+  ],
+  "e13c7419c6961312": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 작업 완료"]
+      }
+    ]
+  ],
+  "f540f939268447d9": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 작업 실패"]
+      }
+    ]
+  ],
+  "035146d14fc3d9d8": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 작업 차단됨"]
+      }
+    ]
+  ],
+  "21fbe3d632953f1d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 작업 준비됨"]
+      }
+    ]
+  ],
+  "d3ad457295743619": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 임대 만료"]
+      }
+    ]
+  ],
+  "cb9c63a0be17690d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 스레드 완료"]
+      }
+    ]
+  ],
+  "362c6568c294c21a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 스레드 실패"]
+      }
+    ]
+  ],
+  "7a6722ccf1771ba4": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 타이머"]
+      }
+    ]
+  ],
+  "e8cb1c5c374938d8": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 프로젝트 메시지"]
+      }
+    ]
+  ],
+  "c025e8ae9c28b1ff": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 메모리 정리"]
+      }
+    ]
+  ],
+  "5cdf7ae02c926ea1": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 보드 게시물"]
+      }
+    ]
+  ],
+  "44ce0870f168ef6e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 아티팩트"]
+      }
+    ]
+  ],
+  "0e4883ca31e3e840": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 PR 업데이트"]
+      }
+    ]
+  ],
+  "2107eac9d34eae33": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 웹훅"]
+      }
+    ]
+  ],
+  "78e832d4489681a2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "회의 깨우기"]
+      }
+    ]
+  ],
+  "9c24dcc59cee8d76": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 이벤트"]
+      }
+    ]
+  ],
+  "51c7a316be3b0fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 작업 업데이트"]
+      }
+    ]
+  ],
+  "81d20cc7e2dfe948": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 보드 업데이트"]
+      }
+    ]
+  ],
+  "a50cd9b7cca758e6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 아티팩트 업데이트"]
+      }
+    ]
+  ],
+  "d6e39a0a2ba0fc12": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 외부 이벤트"]
+      }
+    ]
+  ],
+  "fccbfab42d234774": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "회의 세션 전환"]
+      }
+    ]
+  ],
+  "9407c67419d55eff": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 워커 알림"]
+      }
+    ]
+  ],
+  "d54373e65ac90ea4": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 자동화"]
+      }
+    ]
+  ],
+  "3cd076a582c2479b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 시스템 이벤트"]
+      }
+    ]
+  ],
+  "d15cc04c4544ca9f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 백그라운드 업데이트"]
+      }
+    ]
+  ],
+  "a4fe305e22d55c5c": "프로젝트 받은편지함",
+  "c57668d7357118e9": "세션 전환",
+  "5fa53f956e824f0c": "워커 알림",
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 업데이트"]
+      }
+    ]
+  ],
+  "d267586b3a3b6caa": ["전환 #", ["number"], " · ", ["reason"]],
+  "df0f90ef4f689bfe": ["전환 #", ["number"]],
+  "e2de829b57cd935d": "새 컨텍스트 경계",
+  "eeec543a5b90e987": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개의 위임 작업"]
+      }
+    ]
+  ],
+  "8c8fe6223196c3fd": "모든 활동",
+  "f86b325acc1b8d29": "내게 관련",
+  "e674e3729006eead": "숨기기",
+  "1faab9dedcc174db": "표시"
 }

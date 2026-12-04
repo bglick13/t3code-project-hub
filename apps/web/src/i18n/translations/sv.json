@@ -23762,5 +23762,326 @@
       "v": "v"
     }
   ],
-  "792a5a0c72dd716a": "Välj ett datum och en tid i framtiden."
+  "792a5a0c72dd716a": "Välj ett datum och en tid i framtiden.",
+  "e7b842e0ffdf590b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " svar"],
+        "other": [["count"], " svar"]
+      }
+    ]
+  ],
+  "555b6cd70adc9a09": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " meddelande"],
+        "other": [["count"], " meddelanden"]
+      }
+    ]
+  ],
+  "fae60865bee3a0cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " omnämnande"],
+        "other": [["count"], " omnämnanden"]
+      }
+    ]
+  ],
+  "17b5467454d7b2ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " artefaktkommentar"],
+        "other": [["count"], " artefaktkommentarer"]
+      }
+    ]
+  ],
+  "e13c7419c6961312": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " slutförd uppgift"],
+        "other": [["count"], " slutförda uppgifter"]
+      }
+    ]
+  ],
+  "f540f939268447d9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " misslyckad uppgift"],
+        "other": [["count"], " misslyckade uppgifter"]
+      }
+    ]
+  ],
+  "035146d14fc3d9d8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " blockerad uppgift"],
+        "other": [["count"], " blockerade uppgifter"]
+      }
+    ]
+  ],
+  "21fbe3d632953f1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " klar uppgift"],
+        "other": [["count"], " klara uppgifter"]
+      }
+    ]
+  ],
+  "d3ad457295743619": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " utgången reservation"],
+        "other": [["count"], " utgångna reservationer"]
+      }
+    ]
+  ],
+  "cb9c63a0be17690d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " avslutad tråd"],
+        "other": [["count"], " avslutade trådar"]
+      }
+    ]
+  ],
+  "362c6568c294c21a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " misslyckad tråd"],
+        "other": [["count"], " misslyckade trådar"]
+      }
+    ]
+  ],
+  "7a6722ccf1771ba4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " timer"],
+        "other": [["count"], " timers"]
+      }
+    ]
+  ],
+  "e8cb1c5c374938d8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " projektmeddelande"],
+        "other": [["count"], " projektmeddelanden"]
+      }
+    ]
+  ],
+  "c025e8ae9c28b1ff": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " minneskonsolidering"],
+        "other": [["count"], " minneskonsolideringar"]
+      }
+    ]
+  ],
+  "5cdf7ae02c926ea1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tavelinlägg"],
+        "other": [["count"], " tavelinlägg"]
+      }
+    ]
+  ],
+  "44ce0870f168ef6e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " artefakt"],
+        "other": [["count"], " artefakter"]
+      }
+    ]
+  ],
+  "0e4883ca31e3e840": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " PR-uppdatering"],
+        "other": [["count"], " PR-uppdateringar"]
+      }
+    ]
+  ],
+  "2107eac9d34eae33": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " webhook"],
+        "other": [["count"], " webhooks"]
+      }
+    ]
+  ],
+  "78e832d4489681a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " väckning"],
+        "other": [["count"], " väckningar"]
+      }
+    ]
+  ],
+  "9c24dcc59cee8d76": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " händelse"],
+        "other": [["count"], " händelser"]
+      }
+    ]
+  ],
+  "51c7a316be3b0fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " uppgiftsuppdatering"],
+        "other": [["count"], " uppgiftsuppdateringar"]
+      }
+    ]
+  ],
+  "81d20cc7e2dfe948": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " taveluppdatering"],
+        "other": [["count"], " taveluppdateringar"]
+      }
+    ]
+  ],
+  "a50cd9b7cca758e6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " artefaktuppdatering"],
+        "other": [["count"], " artefaktuppdateringar"]
+      }
+    ]
+  ],
+  "d6e39a0a2ba0fc12": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " extern händelse"],
+        "other": [["count"], " externa händelser"]
+      }
+    ]
+  ],
+  "fccbfab42d234774": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " sessionsrotation"],
+        "other": [["count"], " sessionsrotationer"]
+      }
+    ]
+  ],
+  "9407c67419d55eff": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " arbetarväckning"],
+        "other": [["count"], " arbetarväckningar"]
+      }
+    ]
+  ],
+  "d54373e65ac90ea4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " automatisering"],
+        "other": [["count"], " automatiseringar"]
+      }
+    ]
+  ],
+  "3cd076a582c2479b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " systemhändelse"],
+        "other": [["count"], " systemhändelser"]
+      }
+    ]
+  ],
+  "d15cc04c4544ca9f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " bakgrundsuppdatering"],
+        "other": [["count"], " bakgrundsuppdateringar"]
+      }
+    ]
+  ],
+  "a4fe305e22d55c5c": "Projektinkorg",
+  "c57668d7357118e9": "Sessionsrotation",
+  "5fa53f956e824f0c": "Arbetarväckning",
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " uppdatering"],
+        "other": [["count"], " uppdateringar"]
+      }
+    ]
+  ],
+  "d267586b3a3b6caa": ["Rotation #", ["number"], " · ", ["reason"]],
+  "df0f90ef4f689bfe": ["Rotation #", ["number"]],
+  "e2de829b57cd935d": "Ny kontextgräns",
+  "eeec543a5b90e987": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " delegerad uppgift"],
+        "other": [["count"], " delegerade uppgifter"]
+      }
+    ]
+  ],
+  "19ed81342306ee35": "Dölj",
+  "6acab0990c6361b2": "Visa",
+  "99e3718783dff0d0": "Aktivitetsfilter för koordinator",
+  "da484aa72a412ec4": "All aktivitet",
+  "897cae2c7df397d4": "För mig"
 }

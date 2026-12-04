@@ -96,6 +96,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { useGT, useMessages, plural, part } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -221,6 +222,7 @@ import {
   type ThreadComposerProps,
 } from "./ThreadComposer";
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
+import type { CoordinatorThreadViewMode } from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
 import { useThreadTurnSubagents } from "./ThreadAgentsSheet";
@@ -307,6 +309,8 @@ export interface ThreadDetailScreenProps {
   readonly registerWithNativeHeader?: boolean;
   readonly topInsetOverride?: number;
   readonly suspended?: boolean;
+  readonly coordinatorViewMode?: CoordinatorThreadViewMode;
+  readonly coordinatorHeader?: ReactNode;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onOpenConnectionEditor: () => void;
   readonly onChangeDraftMessage: (value: string) => void;
@@ -1571,6 +1575,16 @@ function ThreadDetailBody(
                 : "absolute inset-0 bg-screen"
             }
           />
+          {props.coordinatorHeader ? (
+            <View
+              className="border-b border-border-subtle bg-card px-3 py-2"
+              style={
+                navigationHeaderHeight > 0 ? { paddingTop: navigationHeaderHeight + 8 } : undefined
+              }
+            >
+              {props.coordinatorHeader}
+            </View>
+          ) : null}
           <RenderErrorBoundary
             key={selectedThreadKey}
             resetKeys={[props.threadCwd]}
@@ -1633,9 +1647,14 @@ function ThreadDetailBody(
                   historyControls={props.historyControls}
                   contentSideInsets={deriveContentSideInsets(nativeMetrics)}
                   layoutVariant={layoutVariant}
-                  usesAutomaticContentInsets={props.usesAutomaticContentInsets}
-                  registerWithNativeHeader={props.registerWithNativeHeader}
-                  topInsetOverride={props.topInsetOverride}
+                  usesAutomaticContentInsets={
+                    props.coordinatorHeader ? false : props.usesAutomaticContentInsets
+                  }
+                  registerWithNativeHeader={
+                    props.coordinatorHeader ? false : props.registerWithNativeHeader
+                  }
+                  topInsetOverride={props.coordinatorHeader ? 0 : props.topInsetOverride}
+                  coordinatorViewMode={props.coordinatorViewMode}
                   onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                   onIsAtEndChange={setIsAtEnd}
                   skills={selectedProviderSkills}

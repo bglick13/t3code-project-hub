@@ -22393,5 +22393,295 @@
       "v": "v"
     }
   ],
-  "792a5a0c72dd716a": "请选择未来的日期和时间。"
+  "792a5a0c72dd716a": "请选择未来的日期和时间。",
+  "e7b842e0ffdf590b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条回复"]
+      }
+    ]
+  ],
+  "555b6cd70adc9a09": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条消息"]
+      }
+    ]
+  ],
+  "fae60865bee3a0cd": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 次提及"]
+      }
+    ]
+  ],
+  "17b5467454d7b2ce": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条产物评论"]
+      }
+    ]
+  ],
+  "e13c7419c6961312": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 项已完成任务"]
+      }
+    ]
+  ],
+  "f540f939268447d9": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 项失败任务"]
+      }
+    ]
+  ],
+  "035146d14fc3d9d8": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 项受阻任务"]
+      }
+    ]
+  ],
+  "21fbe3d632953f1d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 项就绪任务"]
+      }
+    ]
+  ],
+  "d3ad457295743619": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 项租约过期"]
+      }
+    ]
+  ],
+  "cb9c63a0be17690d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个已完成对话"]
+      }
+    ]
+  ],
+  "362c6568c294c21a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个失败对话"]
+      }
+    ]
+  ],
+  "7a6722ccf1771ba4": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个定时触发"]
+      }
+    ]
+  ],
+  "e8cb1c5c374938d8": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条跨项目消息"]
+      }
+    ]
+  ],
+  "c025e8ae9c28b1ff": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 次记忆整理"]
+      }
+    ]
+  ],
+  "5cdf7ae02c926ea1": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条看板动态"]
+      }
+    ]
+  ],
+  "44ce0870f168ef6e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个产物"]
+      }
+    ]
+  ],
+  "0e4883ca31e3e840": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条 PR 更新"]
+      }
+    ]
+  ],
+  "2107eac9d34eae33": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条 Webhook"]
+      }
+    ]
+  ],
+  "78e832d4489681a2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 次唤醒"]
+      }
+    ]
+  ],
+  "9c24dcc59cee8d76": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个事件"]
+      }
+    ]
+  ],
+  "51c7a316be3b0fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条任务更新"]
+      }
+    ]
+  ],
+  "81d20cc7e2dfe948": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条看板更新"]
+      }
+    ]
+  ],
+  "a50cd9b7cca758e6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条产物更新"]
+      }
+    ]
+  ],
+  "d6e39a0a2ba0fc12": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个外部事件"]
+      }
+    ]
+  ],
+  "fccbfab42d234774": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 次会话轮换"]
+      }
+    ]
+  ],
+  "9407c67419d55eff": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 次工作线程唤醒"]
+      }
+    ]
+  ],
+  "d54373e65ac90ea4": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 次自动化"]
+      }
+    ]
+  ],
+  "3cd076a582c2479b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 个系统事件"]
+      }
+    ]
+  ],
+  "d15cc04c4544ca9f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条后台更新"]
+      }
+    ]
+  ],
+  "a4fe305e22d55c5c": "项目收件箱",
+  "c57668d7357118e9": "会话轮换",
+  "5fa53f956e824f0c": "工作线程唤醒",
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 条更新"]
+      }
+    ]
+  ],
+  "d267586b3a3b6caa": ["第 ", ["number"], " 次轮换 · ", ["reason"]],
+  "df0f90ef4f689bfe": ["第 ", ["number"], " 次轮换"],
+  "e2de829b57cd935d": "全新上下文边界",
+  "eeec543a5b90e987": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], " 项委派任务"]
+      }
+    ]
+  ],
+  "19ed81342306ee35": "收起",
+  "6acab0990c6361b2": "展开",
+  "99e3718783dff0d0": "协调器动态筛选",
+  "da484aa72a412ec4": "全部动态",
+  "897cae2c7df397d4": "与我相关"
 }

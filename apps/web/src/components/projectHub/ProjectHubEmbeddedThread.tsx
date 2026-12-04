@@ -14,9 +14,11 @@ import { BackgroundThreadContext } from "../chat/backgroundThread";
 export function ProjectHubEmbeddedThread({
   environmentId,
   threadId,
+  isCoordinatorThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly isCoordinatorThread?: boolean | undefined;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -56,6 +58,7 @@ export function ProjectHubEmbeddedThread({
             threadId={threadId}
             routeKind="server"
             embedded={panel}
+            {...(isCoordinatorThread === true ? { isCoordinatorThread: true } : {})}
           />
         </ComposerHandleContext>
       </BackgroundThreadContext>

@@ -13002,5 +13002,294 @@
   "a0cbcaba91f8f8e6": "詳細設定",
   "e4f9da8032780cbe": [["mode"], " · レビュー最大 ", ["rounds"], " ラウンド"],
   "02dafe1ec9a9f053": "詳細設定",
-  "792a5a0c72dd716a": "未来の日時を選択してください。"
+  "792a5a0c72dd716a": "未来の日時を選択してください。",
+  "e7b842e0ffdf590b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件の回答"]
+      }
+    ]
+  ],
+  "555b6cd70adc9a09": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のメッセージ"]
+      }
+    ]
+  ],
+  "fae60865bee3a0cd": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のメンション"]
+      }
+    ]
+  ],
+  "17b5467454d7b2ce": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のアーティファクトコメント"]
+      }
+    ]
+  ],
+  "e13c7419c6961312": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のタスク完了"]
+      }
+    ]
+  ],
+  "f540f939268447d9": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のタスク失敗"]
+      }
+    ]
+  ],
+  "035146d14fc3d9d8": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のタスクがブロック中"]
+      }
+    ]
+  ],
+  "21fbe3d632953f1d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のタスク準備完了"]
+      }
+    ]
+  ],
+  "d3ad457295743619": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のリース期限切れ"]
+      }
+    ]
+  ],
+  "cb9c63a0be17690d": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッド完了"]
+      }
+    ]
+  ],
+  "362c6568c294c21a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のスレッド失敗"]
+      }
+    ]
+  ],
+  "7a6722ccf1771ba4": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のタイマー"]
+      }
+    ]
+  ],
+  "e8cb1c5c374938d8": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のプロジェクトメッセージ"]
+      }
+    ]
+  ],
+  "c025e8ae9c28b1ff": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のメモリ整理"]
+      }
+    ]
+  ],
+  "5cdf7ae02c926ea1": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のボード投稿"]
+      }
+    ]
+  ],
+  "44ce0870f168ef6e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のアーティファクト"]
+      }
+    ]
+  ],
+  "0e4883ca31e3e840": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のPR更新"]
+      }
+    ]
+  ],
+  "2107eac9d34eae33": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のWebhook"]
+      }
+    ]
+  ],
+  "78e832d4489681a2": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件の起動"]
+      }
+    ]
+  ],
+  "9c24dcc59cee8d76": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のイベント"]
+      }
+    ]
+  ],
+  "51c7a316be3b0fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のタスク更新"]
+      }
+    ]
+  ],
+  "81d20cc7e2dfe948": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のボード更新"]
+      }
+    ]
+  ],
+  "a50cd9b7cca758e6": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のアーティファクト更新"]
+      }
+    ]
+  ],
+  "d6e39a0a2ba0fc12": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件の外部イベント"]
+      }
+    ]
+  ],
+  "fccbfab42d234774": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "回のセッション切り替え"]
+      }
+    ]
+  ],
+  "9407c67419d55eff": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のワーカー通知"]
+      }
+    ]
+  ],
+  "d54373e65ac90ea4": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のオートメーション"]
+      }
+    ]
+  ],
+  "3cd076a582c2479b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のシステムイベント"]
+      }
+    ]
+  ],
+  "d15cc04c4544ca9f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件のバックグラウンド更新"]
+      }
+    ]
+  ],
+  "a4fe305e22d55c5c": "プロジェクト受信トレイ",
+  "c57668d7357118e9": "セッション切り替え",
+  "5fa53f956e824f0c": "ワーカー通知",
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件の更新"]
+      }
+    ]
+  ],
+  "d267586b3a3b6caa": ["切り替え #", ["number"], " · ", ["reason"]],
+  "df0f90ef4f689bfe": ["切り替え #", ["number"]],
+  "e2de829b57cd935d": "新しいコンテキスト境界",
+  "eeec543a5b90e987": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "件の委任タスク"]
+      }
+    ]
+  ],
+  "8c8fe6223196c3fd": "すべてのアクティビティ",
+  "f86b325acc1b8d29": "自分向け",
+  "e674e3729006eead": "非表示",
+  "1faab9dedcc174db": "表示"
 }

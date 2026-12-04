@@ -91,6 +91,8 @@ import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { CoordinatorOutboxQuestions } from "./OutboxQuestion";
 import { ProjectHubEmbeddedThread } from "./ProjectHubEmbeddedThread";
+import { CoordinatorThreadViewToggle } from "./CoordinatorThreadViewToggle";
+import { useCoordinatorThreadViewMode } from "../../hooks/useCoordinatorThreadViewMode";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
 import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
@@ -522,6 +524,7 @@ export function ProjectHubSplitWorkspace({
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
   const [waking, setWaking] = useState(false);
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
+  const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
 
   const [autoFocusedBriefAt, setAutoFocusedBriefAt] = useState<string | null>(
     () => catchUpState.autoFocusedGeneratedAt,
@@ -800,7 +803,13 @@ export function ProjectHubSplitWorkspace({
             />
           </div>
 
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
+            {coordinatorThreadId ? (
+              <CoordinatorThreadViewToggle
+                mode={coordinatorViewMode}
+                onChange={setCoordinatorViewMode}
+              />
+            ) : null}
             <Button
               size="icon-xs"
               variant="ghost"
@@ -841,6 +850,7 @@ export function ProjectHubSplitWorkspace({
               key={`${environmentId}:${coordinatorThreadId}`}
               environmentId={environmentId}
               threadId={coordinatorThreadId}
+              isCoordinatorThread
             />
           </>
         ) : (

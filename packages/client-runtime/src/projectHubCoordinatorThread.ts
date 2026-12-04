@@ -1,0 +1,1341 @@
+import type {
+  GuestMessageAttribution,
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2TurnItem,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
+import { mFallback, msg, part, plural, type M } from "gt-i18n";
+
+import { resolveUserMessagePresentation } from "./userMessage.ts";
+
+export type CoordinatorThreadViewMode = "all" | "for_me";
+
+export const DEFAULT_COORDINATOR_THREAD_VIEW_MODE: CoordinatorThreadViewMode = "all";
+
+export function isCoordinatorThreadViewMode(value: unknown): value is CoordinatorThreadViewMode {
+  return value === "all" || value === "for_me";
+}
+
+export type CoordinatorInboxEventCategory =
+  | "outbox_answer"
+  | "user_message"
+  | "human_board_mention"
+  | "artifact_comment"
+  | "task_completed"
+  | "task_failed"
+  | "task_blocked"
+  | "task_ready"
+  | "lease_expired"
+  | "thread_completed"
+  | "thread_failed"
+  | "timer_fired"
+  | "cross_project_message"
+  | "dream_completed"
+  | "board_mention"
+  | "board_comment"
+  | "artifact_published"
+  | "pr_status_changed"
+  | "webhook_received"
+  | "manual_wake"
+  | "other";
+
+export interface ParsedInboxBatchEvent {
+  readonly id: string;
+  readonly kind: string;
+  readonly category: CoordinatorInboxEventCategory;
+  readonly sourceType: string | null;
+  readonly isHumanInput: boolean;
+  readonly summaryLine: string;
+}
+
+export interface CoordinatorInboxKindCount {
+  readonly category: CoordinatorInboxEventCategory;
+  readonly count: number;
+}
+
+export interface ParsedInboxBatchPrompt {
+  readonly kind: "inbox_batch";
+  readonly eventCount: number;
+  readonly omittedCount: number;
+  readonly events: ReadonlyArray<ParsedInboxBatchEvent>;
+  readonly kindCounts: ReadonlyArray<CoordinatorInboxKindCount>;
+  readonly hasHumanInput: boolean;
+  readonly summaryLines: ReadonlyArray<string>;
+  readonly rawBody: string;
+}
+
+export interface ParsedSessionRotationPrompt {
+  readonly kind: "session_rotation";
+  readonly rotationNumber: number | null;
+  readonly trigger: string | null;
+  readonly reason: string | null;
+  readonly pendingInboxCount: number | null;
+  readonly hasHumanInput: false;
+  readonly summaryLines: ReadonlyArray<string>;
+  readonly rawBody: string;
+}
+
+export interface ParsedDelegatedTaskWakePrompt {
+  readonly kind: "delegated_task_wake";
+  readonly taskCount: number;
+  readonly statuses: ReadonlyArray<string>;
+  readonly hasHumanInput: false;
+  readonly summaryLines: ReadonlyArray<string>;
+  readonly rawBody: string;
+}
+
+export type ParsedCoordinatorAutomatedPrompt =
+  | ParsedInboxBatchPrompt
+  | ParsedSessionRotationPrompt
+  | ParsedDelegatedTaskWakePrompt;
+
+export interface CoordinatorPromptInput {
+  readonly id?: string;
+  readonly role: string;
+  readonly text: string;
+  readonly createdBy?: OrchestrationV2Actor;
+  readonly creationSource?: OrchestrationV2CreationSource;
+  readonly scheduledTaskId?: ScheduledTaskId | undefined;
+  readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
+  readonly delegatedCompletion?: unknown;
+}
+
+export interface CoordinatorWorkItemLike {
+  readonly itemType?: string | undefined;
+  readonly label?: string | undefined;
+  readonly toolTitle?: string | undefined;
+  readonly toolData?: unknown;
+  readonly structuredPayload?: OrchestrationV2TurnItem | undefined;
+  readonly projectedItem?: { readonly item: OrchestrationV2TurnItem } | undefined;
+}
+
+export type CoordinatorTurnVisibility = "for_me" | "background";
+
+export type CoordinatorTurnReason =
+  | "human_message"
+  | "guest_message"
+  | "inbox_human_input"
+  | "coordinator_notified_user"
+  | "inbox_background"
+  | "session_rotation"
+  | "delegated_task_wake"
+  | "scheduled_automation"
+  | "agent_message";
+
+export type CoordinatorBackgroundBreakdownCategory =
+  | "task_update"
+  | "timer"
+  | "peer_message"
+  | "board_update"
+  | "artifact_update"
+  | "dream"
+  | "external_event"
+  | "session_rotation"
+  | "delegated_wake"
+  | "automation"
+  | "other";
+
+export interface CoordinatorBackgroundBreakdownEntry {
+  readonly category: CoordinatorBackgroundBreakdownCategory;
+  readonly count: number;
+}
+
+export interface CoordinatorTurnClassificationInput {
+  /** Stable identifier for the turn (typically the initiating user message ID). */
+  readonly id: string;
+  readonly createdAt?: string | null | undefined;
+  readonly userMessage: CoordinatorPromptInput;
+  readonly workItems?: ReadonlyArray<CoordinatorWorkItemLike> | undefined;
+  /** Entry IDs belonging to this turn (for Thread Find / jump-to-message lookup). */
+  readonly entryIds?: ReadonlyArray<string> | undefined;
+  /** Keep visible when a turn currently requires human approval or user input. */
+  readonly hasPendingUserAction?: boolean | undefined;
+}
+
+export interface ClassifiedCoordinatorTurn {
+  readonly id: string;
+  readonly createdAt: string | null;
+  readonly visibility: CoordinatorTurnVisibility;
+  readonly reason: CoordinatorTurnReason;
+  readonly parsedPrompt: ParsedCoordinatorAutomatedPrompt | null;
+  readonly notifiedUser: boolean;
+  readonly entryIds: ReadonlyArray<string>;
+}
+
+export interface CoordinatorBackgroundTurnGroup {
+  readonly id: string;
+  readonly turnIds: ReadonlyArray<string>;
+  readonly entryIds: ReadonlyArray<string>;
+  readonly turnCount: number;
+  readonly eventCount: number;
+  readonly breakdown: ReadonlyArray<CoordinatorBackgroundBreakdownEntry>;
+  readonly createdAt: string | null;
+}
+
+const INBOX_BATCH_OPEN_TAG = "<project_inbox_batch>";
+const INBOX_BATCH_CLOSE_TAG = "</project_inbox_batch>";
+const SESSION_ROTATION_OPEN_TAG = "<project_coordinator_session_rotation>";
+const SESSION_ROTATION_CLOSE_TAG = "</project_coordinator_session_rotation>";
+
+const INBOX_HEADER_COUNT_RE = /You have (\d+) coalesced project events?/i;
+const INBOX_EVENT_LINE_RE = /^- \[([a-z0-9_]+)\]\s+\(([^)]*)\):\s*(.*)$/i;
+const INBOX_OMITTED_LINE_RE = /^- \.\.\.\s+\((\d+) more lower-priority events? omitted/i;
+const OUTBOX_ANSWER_CHOSE_RE =
+  /Outbox answer for messageId=[^:]+:\s*the user (?:chose|picked)\s+(.+?)\.(?:\s+.*?Question:\s*("(?:\\.|[^"\\])*"))?/i;
+const CROSS_PROJECT_SUBJECT_RE = /^subject=("(?:\\.|[^"\\])*")\s*\|\s*(.*)$/;
+
+const ROTATION_HEADER_RE = /rotation #(\d+),\s*trigger:\s*([^,)]+),\s*reason:\s*([^)]+)\)/i;
+const ROTATION_PENDING_INBOX_RE = /(\d+) pending inbox events? remain queued/i;
+
+const DELEGATED_TASK_STRUCTURED_LINE_RE =
+  /^Delegated task\s+(\S+?)(?:\s+\(([^)]+)\))?(?:\s+in child thread\s+\S+)?\s+\[(completed|failed|cancelled|interrupted)\](?::\s*(.*))?$/i;
+const DELEGATED_TASK_TERMINAL_LINE_RE =
+  /^Delegated tasks?\s+(.+?)\s+reached (?:a )?terminal states?\./i;
+const DELEGATED_TASK_QUESTION_LINE_RE =
+  /^Delegated task\s+(\S+)\s+(?:asked a question|is blocked on a question)/i;
+
+const MAX_SUMMARY_LINE_CHARS = 120;
+
+const KNOWN_INBOX_CATEGORIES: ReadonlySet<CoordinatorInboxEventCategory> = new Set([
+  "outbox_answer",
+  "user_message",
+  "human_board_mention",
+  "artifact_comment",
+  "task_completed",
+  "task_failed",
+  "task_blocked",
+  "task_ready",
+  "lease_expired",
+  "thread_completed",
+  "thread_failed",
+  "timer_fired",
+  "cross_project_message",
+  "dream_completed",
+  "board_mention",
+  "board_comment",
+  "artifact_published",
+  "pr_status_changed",
+  "webhook_received",
+  "manual_wake",
+  "other",
+]);
+
+function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  return value as Readonly<Record<string, unknown>>;
+}
+
+function tryParseJsonObject(raw: string): Readonly<Record<string, unknown>> | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    return asRecord(JSON.parse(trimmed));
+  } catch {
+    return null;
+  }
+}
+
+function tryParseJsonStringLiteral(raw: string): string | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStringField(
+  record: Readonly<Record<string, unknown>> | null,
+  keys: ReadonlyArray<string>,
+): string | null {
+  if (!record) return null;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string") {
+      const cleaned = collapseWhitespace(value);
+      if (cleaned.length > 0) return cleaned;
+    }
+  }
+  return null;
+}
+
+function readIntegerField(
+  record: Readonly<Record<string, unknown>> | null,
+  keys: ReadonlyArray<string>,
+): number | null {
+  if (!record) return null;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isInteger(value)) return value;
+  }
+  return null;
+}
+
+function collapseWhitespace(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function clipText(value: string, maxChars = MAX_SUMMARY_LINE_CHARS): string {
+  const normalized = collapseWhitespace(value);
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function parseMetaKeyValues(meta: string): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  const re = /([a-zA-Z0-9_]+)=("(?:\\.|[^"\\])*"|[^,]+)/g;
+  for (const match of meta.matchAll(re)) {
+    const key = match[1];
+    const rawValue = match[2]?.trim();
+    if (!key || !rawValue) continue;
+    const decoded = rawValue.startsWith('"')
+      ? (tryParseJsonStringLiteral(rawValue) ?? rawValue)
+      : rawValue;
+    map.set(key, decoded);
+  }
+  return map;
+}
+
+function extractSourceType(metaMap: ReadonlyMap<string, string>): string | null {
+  const rawSource = metaMap.get("source");
+  if (!rawSource) return null;
+  const colonIdx = rawSource.indexOf(":");
+  const sourceType = colonIdx >= 0 ? rawSource.slice(0, colonIdx) : rawSource;
+  return sourceType.trim().toLowerCase() || null;
+}
+
+function unwrapTaggedBody(raw: string, openTag: string, closeTag: string): string {
+  const trimmed = raw.trim();
+  const afterOpen = trimmed.startsWith(openTag) ? trimmed.slice(openTag.length) : trimmed;
+  const closeIdx = afterOpen.lastIndexOf(closeTag);
+  return (closeIdx >= 0 ? afterOpen.slice(0, closeIdx) : afterOpen).trim();
+}
+
+function parseInboxEventLine(
+  ordinal: number,
+  kindRaw: string,
+  metaRaw: string,
+  bodyRaw: string,
+): ParsedInboxBatchEvent {
+  const kind = kindRaw.toLowerCase();
+  const metaMap = parseMetaKeyValues(metaRaw);
+  const sourceType = extractSourceType(metaMap);
+  const payload = tryParseJsonObject(bodyRaw);
+  const artifactComment = asRecord(payload?.artifactComment);
+  const authorKind =
+    readStringField(payload, ["authorKind"]) ??
+    (/"authorKind"\s*:\s*"user"/i.test(bodyRaw) ? "user" : null);
+
+  const isOutboxAnswer =
+    kind === "user_message" && /^Outbox answer for messageId=/i.test(bodyRaw.trim());
+  const isHumanBoardPost =
+    (kind === "board_mention" || kind === "board_comment") && authorKind === "user";
+  const isHumanInput =
+    sourceType === "user" || kind === "user_message" || kind === "manual_wake" || isHumanBoardPost;
+
+  let category: CoordinatorInboxEventCategory;
+  if (isOutboxAnswer) {
+    category = "outbox_answer";
+  } else if (artifactComment !== null || /"artifactComment"\s*:/i.test(bodyRaw)) {
+    category = "artifact_comment";
+  } else if (isHumanBoardPost) {
+    category = "human_board_mention";
+  } else if (KNOWN_INBOX_CATEGORIES.has(kind as CoordinatorInboxEventCategory)) {
+    category = kind as CoordinatorInboxEventCategory;
+  } else {
+    category = "other";
+  }
+
+  const summaryLine = buildInboxEventSummaryLine({
+    kind,
+    category,
+    metaMap,
+    payload,
+    artifactComment,
+    bodyRaw,
+  });
+
+  return {
+    id: `inbox-event:${ordinal}:${kind}`,
+    kind,
+    category,
+    sourceType,
+    isHumanInput,
+    summaryLine,
+  };
+}
+
+function buildInboxEventSummaryLine(input: {
+  readonly kind: string;
+  readonly category: CoordinatorInboxEventCategory;
+  readonly metaMap: ReadonlyMap<string, string>;
+  readonly payload: Readonly<Record<string, unknown>> | null;
+  readonly artifactComment: Readonly<Record<string, unknown>> | null;
+  readonly bodyRaw: string;
+}): string {
+  const { category, metaMap, payload, artifactComment, bodyRaw } = input;
+
+  if (category === "outbox_answer") {
+    const match = OUTBOX_ANSWER_CHOSE_RE.exec(bodyRaw);
+    if (match) {
+      const rawChoice = match[1]?.trim() ?? "";
+      const cleanedChoice = rawChoice
+        .replace(/\s*\(optionId=[^)]+\)\s*$/i, "")
+        .replace(/^Other \(custom reply\):\s*/i, "");
+      const decodedChoice = cleanedChoice.startsWith('"')
+        ? (tryParseJsonStringLiteral(cleanedChoice) ?? cleanedChoice)
+        : cleanedChoice;
+      const question = match[2] ? tryParseJsonStringLiteral(match[2]) : null;
+      if (question && decodedChoice) {
+        return clipText(`${question}: ${decodedChoice}`);
+      }
+      if (decodedChoice) {
+        return clipText(decodedChoice);
+      }
+    }
+    return clipText(bodyRaw);
+  }
+
+  if (category === "cross_project_message") {
+    const fromProject = metaMap.get("fromProjectTitle") ?? metaMap.get("fromProjectId") ?? null;
+    const subjectMatch = CROSS_PROJECT_SUBJECT_RE.exec(bodyRaw.trim());
+    const subject = subjectMatch?.[1] ? tryParseJsonStringLiteral(subjectMatch[1]) : null;
+    const rest = subjectMatch?.[2]?.trim() ?? bodyRaw.trim();
+    const bodyText =
+      readStringField(payload, ["subject", "body", "prompt", "message"]) ??
+      (rest.startsWith("{") ? null : rest);
+    const detail = subject ?? bodyText;
+    if (fromProject && detail) return clipText(`${fromProject}: ${detail}`);
+    if (fromProject) return clipText(fromProject);
+    if (detail) return clipText(detail);
+    return "";
+  }
+
+  if (category === "artifact_comment") {
+    const slug = readStringField(artifactComment ?? payload, [
+      "artifactSlug",
+      "slug",
+      "artifactTitle",
+      "title",
+    ]);
+    const body = readStringField(payload, ["body", "comment", "text", "message"]);
+    if (slug && body) return clipText(`${slug}: ${body}`);
+    if (body) return clipText(body);
+    if (slug) return clipText(slug);
+    return "";
+  }
+
+  if (
+    category === "task_completed" ||
+    category === "task_failed" ||
+    category === "task_blocked" ||
+    category === "task_ready" ||
+    category === "lease_expired"
+  ) {
+    const seq = readIntegerField(payload, ["seq", "taskSeq"]);
+    const title = readStringField(payload, ["title", "taskTitle", "resultSummary", "summary"]);
+    if (seq !== null && title) return clipText(`#${seq} ${title}`);
+    if (seq !== null) return `#${seq}`;
+    if (title) return clipText(title);
+    return "";
+  }
+
+  if (category === "timer_fired") {
+    const title = readStringField(payload, ["title", "name", "label", "prompt", "reason"]);
+    return title ? clipText(title) : "";
+  }
+
+  if (category === "dream_completed") {
+    const summary = readStringField(payload, ["summary", "title", "reason", "status"]);
+    return summary ? clipText(summary) : "";
+  }
+
+  if (
+    category === "board_mention" ||
+    category === "board_comment" ||
+    category === "human_board_mention"
+  ) {
+    const author = readStringField(payload, ["authorLabel", "author"]);
+    const body = readStringField(payload, ["body", "text", "message", "summary", "title"]);
+    if (author && body) return clipText(`${author}: ${body}`);
+    if (body) return clipText(body);
+    if (author) return clipText(author);
+    return "";
+  }
+
+  const generic = readStringField(payload, [
+    "body",
+    "message",
+    "text",
+    "prompt",
+    "title",
+    "summary",
+    "reason",
+    "resultSummary",
+    "subject",
+    "artifactSlug",
+    "slug",
+  ]);
+  if (generic) return clipText(generic);
+  if (!bodyRaw.trim().startsWith("{")) {
+    return clipText(bodyRaw);
+  }
+  return "";
+}
+
+function parseInboxBatchPrompt(rawBody: string): ParsedInboxBatchPrompt {
+  const inner = unwrapTaggedBody(rawBody, INBOX_BATCH_OPEN_TAG, INBOX_BATCH_CLOSE_TAG);
+  const lines = inner.split(/\r?\n/);
+
+  let headerCount: number | null = null;
+  let omittedCount = 0;
+  const events: Array<ParsedInboxBatchEvent> = [];
+
+  for (const line of lines) {
+    const headerMatch = INBOX_HEADER_COUNT_RE.exec(line);
+    if (headerMatch?.[1] && headerCount === null) {
+      headerCount = Number.parseInt(headerMatch[1], 10);
+      continue;
+    }
+    const omittedMatch = INBOX_OMITTED_LINE_RE.exec(line);
+    if (omittedMatch?.[1]) {
+      omittedCount += Number.parseInt(omittedMatch[1], 10);
+      continue;
+    }
+    const eventMatch = INBOX_EVENT_LINE_RE.exec(line);
+    if (eventMatch?.[1]) {
+      events.push(
+        parseInboxEventLine(
+          events.length + 1,
+          eventMatch[1],
+          eventMatch[2] ?? "",
+          eventMatch[3] ?? "",
+        ),
+      );
+    }
+  }
+
+  const countsByCategory = new Map<CoordinatorInboxEventCategory, number>();
+  for (const event of events) {
+    countsByCategory.set(event.category, (countsByCategory.get(event.category) ?? 0) + 1);
+  }
+
+  const humanCategories = new Set<CoordinatorInboxEventCategory>([
+    "outbox_answer",
+    "user_message",
+    "human_board_mention",
+    "manual_wake",
+  ]);
+  const kindCounts: Array<CoordinatorInboxKindCount> = [...countsByCategory.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((left, right) => {
+      const leftHuman = humanCategories.has(left.category) ? 0 : 1;
+      const rightHuman = humanCategories.has(right.category) ? 0 : 1;
+      if (leftHuman !== rightHuman) return leftHuman - rightHuman;
+      return right.count - left.count;
+    });
+
+  const parsedTotal = events.length + omittedCount;
+  const eventCount = Math.max(parsedTotal, headerCount ?? 0, events.length > 0 ? events.length : 1);
+  const hasHumanInput = events.some((event) => event.isHumanInput);
+  const summaryLines = events.map((event) => event.summaryLine).filter((line) => line.length > 0);
+
+  return {
+    kind: "inbox_batch",
+    eventCount,
+    omittedCount,
+    events,
+    kindCounts,
+    hasHumanInput,
+    summaryLines,
+    rawBody,
+  };
+}
+
+function parseSessionRotationPrompt(rawBody: string): ParsedSessionRotationPrompt {
+  const inner = unwrapTaggedBody(rawBody, SESSION_ROTATION_OPEN_TAG, SESSION_ROTATION_CLOSE_TAG);
+  const headerMatch = ROTATION_HEADER_RE.exec(inner);
+  const rotationNumber = headerMatch?.[1] ? Number.parseInt(headerMatch[1], 10) : null;
+  const trigger = headerMatch?.[2] ? collapseWhitespace(headerMatch[2]) : null;
+  const reason = headerMatch?.[3] ? collapseWhitespace(headerMatch[3]) : null;
+  const pendingMatch = ROTATION_PENDING_INBOX_RE.exec(inner);
+  const pendingInboxCount = pendingMatch?.[1] ? Number.parseInt(pendingMatch[1], 10) : null;
+
+  const summaryLines: Array<string> = [];
+  if (reason) summaryLines.push(clipText(reason));
+
+  return {
+    kind: "session_rotation",
+    rotationNumber,
+    trigger,
+    reason,
+    pendingInboxCount,
+    hasHumanInput: false,
+    summaryLines,
+    rawBody,
+  };
+}
+
+function parseDelegatedTaskWakePrompt(
+  input: CoordinatorPromptInput,
+  attribution: ReturnType<typeof resolveUserMessagePresentation>["attribution"],
+): ParsedDelegatedTaskWakePrompt | null {
+  const trimmed = input.text.trim();
+  if (!/^Delegated tasks?\b/i.test(trimmed)) {
+    return null;
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  const summaryLines: Array<string> = [];
+  const statuses: Array<string> = [];
+  let structuredMatches = 0;
+
+  for (const line of lines) {
+    const structured = DELEGATED_TASK_STRUCTURED_LINE_RE.exec(line.trim());
+    if (structured) {
+      structuredMatches += 1;
+      const taskId = structured[1] ?? "";
+      const title = structured[2]?.trim() ?? "";
+      const status = structured[3]?.toLowerCase() ?? "completed";
+      statuses.push(status);
+      const label = title || taskId;
+      summaryLines.push(clipText(`${label} [${status}]`));
+      continue;
+    }
+    const terminal = DELEGATED_TASK_TERMINAL_LINE_RE.exec(line.trim());
+    if (terminal) {
+      structuredMatches += 1;
+      statuses.push("completed");
+      summaryLines.push(clipText(line.trim()));
+      continue;
+    }
+    const question = DELEGATED_TASK_QUESTION_LINE_RE.exec(line.trim());
+    if (
+      question &&
+      (attribution === "t3code" || attribution === "agent" || input.delegatedCompletion != null)
+    ) {
+      structuredMatches += 1;
+      statuses.push("question");
+      summaryLines.push(clipText(line.trim()));
+    }
+  }
+
+  const isAutomatedByMetadata =
+    input.delegatedCompletion !== undefined && input.delegatedCompletion !== null;
+  const isAutomatedByAttribution = attribution === "t3code" || attribution === "agent";
+
+  // Avoid misclassifying human prose like "Delegated task #20 failed. Retry it..."
+  if (structuredMatches === 0 && !isAutomatedByMetadata && !isAutomatedByAttribution) {
+    return null;
+  }
+
+  if (summaryLines.length === 0) {
+    const firstLine = lines[0]?.trim();
+    if (firstLine) summaryLines.push(clipText(firstLine));
+  }
+
+  return {
+    kind: "delegated_task_wake",
+    taskCount: Math.max(1, structuredMatches),
+    statuses,
+    hasHumanInput: false,
+    summaryLines,
+    rawBody: input.text,
+  };
+}
+
+/** Parses automated Project Hub Coordinator prompts (`<project_inbox_batch>`, session rotation, delegated wakes). */
+export function parseCoordinatorAutomatedPrompt(
+  input: CoordinatorPromptInput,
+): ParsedCoordinatorAutomatedPrompt | null {
+  if (input.role !== "user") return null;
+  const presentation = resolveUserMessagePresentation(input);
+  if (presentation.attribution === "guest") return null;
+
+  const trimmed = input.text.trimStart();
+  if (
+    trimmed.startsWith(INBOX_BATCH_OPEN_TAG) ||
+    (input.id?.startsWith("message:project-hub:inbox:") === true &&
+      trimmed.includes(INBOX_BATCH_OPEN_TAG))
+  ) {
+    return parseInboxBatchPrompt(input.text);
+  }
+
+  if (
+    trimmed.startsWith(SESSION_ROTATION_OPEN_TAG) ||
+    (input.id?.startsWith("project-hub-rotation-msg:") === true &&
+      trimmed.includes(SESSION_ROTATION_OPEN_TAG))
+  ) {
+    return parseSessionRotationPrompt(input.text);
+  }
+
+  return parseDelegatedTaskWakePrompt(input, presentation.attribution);
+}
+
+function normalizeToolBaseName(rawName: string): string {
+  const trimmed = rawName.trim().toLowerCase();
+  const mcpMatch = /^mcp__[^_].*?__(.+)$/.exec(trimmed);
+  if (mcpMatch?.[1]) return mcpMatch[1];
+  const sepIdx = Math.max(
+    trimmed.lastIndexOf("."),
+    trimmed.lastIndexOf(":"),
+    trimmed.lastIndexOf("/"),
+  );
+  const afterSep = sepIdx >= 0 ? trimmed.slice(sepIdx + 1) : trimmed;
+  if (afterSep === "project_hub" || afterSep === "tool_call") return afterSep;
+  if (afterSep.endsWith("_project_hub")) return "project_hub";
+  if (afterSep.endsWith("_tool_call")) return "tool_call";
+  return afterSep;
+}
+
+function parseToolInputRecord(input: unknown): Readonly<Record<string, unknown>> | null {
+  if (typeof input === "string") {
+    return tryParseJsonObject(input);
+  }
+  return asRecord(input);
+}
+
+function isProjectHubNotifyUserCall(toolName: string | null | undefined, input: unknown): boolean {
+  if (!toolName) return false;
+  const baseName = normalizeToolBaseName(toolName);
+  const record = parseToolInputRecord(input);
+  if (!record) return false;
+
+  if (baseName === "project_hub") {
+    const directAction = record.action;
+    if (directAction === "notify_user") return true;
+    const nestedArgs = parseToolInputRecord(record.arguments ?? record.args ?? record.input);
+    return nestedArgs?.action === "notify_user";
+  }
+
+  if (baseName === "tool_call") {
+    const wrappedName = typeof record.name === "string" ? record.name : null;
+    if (!wrappedName || normalizeToolBaseName(wrappedName) !== "project_hub") return false;
+    const wrappedArgs = parseToolInputRecord(record.arguments ?? record.args ?? record.input);
+    return wrappedArgs?.action === "notify_user";
+  }
+
+  return false;
+}
+
+/**
+ * Returns true if a work-log item explicitly communicated with or requested input from the user
+ * (for example, `project_hub` with `action: "notify_user"` or an approval / user-input prompt).
+ */
+export function workItemNotifiesUser(item: CoordinatorWorkItemLike): boolean {
+  const payload = item.structuredPayload ?? item.projectedItem?.item;
+  if (payload !== undefined) {
+    if (payload.type === "user_input_request" || payload.type === "approval_request") {
+      return true;
+    }
+    if (payload.type === "dynamic_tool") {
+      if (isProjectHubNotifyUserCall(payload.toolName, payload.input)) {
+        return true;
+      }
+    }
+  }
+
+  if (item.itemType === "user_input_request" || item.itemType === "approval_request") {
+    return true;
+  }
+
+  const data = asRecord(item.toolData);
+  const dataToolName =
+    typeof data?.server === "string" && typeof data.tool === "string"
+      ? `${data.server}.${data.tool}`
+      : typeof data?.toolName === "string"
+        ? data.toolName
+        : (item.toolTitle ?? item.label);
+  const dataInput = data?.arguments ?? data?.input ?? data?.rawInput;
+  if (isProjectHubNotifyUserCall(dataToolName, dataInput)) {
+    return true;
+  }
+
+  return false;
+}
+
+/** Classifies a single Coordinator thread turn into `for_me` (user-facing) or `background`. */
+export function classifyCoordinatorTurn(
+  input: CoordinatorTurnClassificationInput,
+): ClassifiedCoordinatorTurn {
+  const presentation = resolveUserMessagePresentation(input.userMessage);
+  const parsedPrompt = parseCoordinatorAutomatedPrompt(input.userMessage);
+  const notifiedUser =
+    input.hasPendingUserAction === true || (input.workItems?.some(workItemNotifiesUser) ?? false);
+  const entryIds = input.entryIds ?? [input.id];
+  const createdAt = input.createdAt ?? null;
+
+  if (parsedPrompt !== null) {
+    if (parsedPrompt.kind === "inbox_batch") {
+      if (parsedPrompt.hasHumanInput) {
+        return {
+          id: input.id,
+          createdAt,
+          visibility: "for_me",
+          reason: "inbox_human_input",
+          parsedPrompt,
+          notifiedUser,
+          entryIds,
+        };
+      }
+      if (notifiedUser) {
+        return {
+          id: input.id,
+          createdAt,
+          visibility: "for_me",
+          reason: "coordinator_notified_user",
+          parsedPrompt,
+          notifiedUser,
+          entryIds,
+        };
+      }
+      return {
+        id: input.id,
+        createdAt,
+        visibility: "background",
+        reason: "inbox_background",
+        parsedPrompt,
+        notifiedUser,
+        entryIds,
+      };
+    }
+
+    if (notifiedUser) {
+      return {
+        id: input.id,
+        createdAt,
+        visibility: "for_me",
+        reason: "coordinator_notified_user",
+        parsedPrompt,
+        notifiedUser,
+        entryIds,
+      };
+    }
+
+    return {
+      id: input.id,
+      createdAt,
+      visibility: "background",
+      reason: parsedPrompt.kind === "session_rotation" ? "session_rotation" : "delegated_task_wake",
+      parsedPrompt,
+      notifiedUser,
+      entryIds,
+    };
+  }
+
+  if (presentation.attribution === "automation") {
+    return {
+      id: input.id,
+      createdAt,
+      visibility: notifiedUser ? "for_me" : "background",
+      reason: notifiedUser ? "coordinator_notified_user" : "scheduled_automation",
+      parsedPrompt: null,
+      notifiedUser,
+      entryIds,
+    };
+  }
+
+  if (presentation.attribution === "agent" || presentation.attribution === "t3code") {
+    return {
+      id: input.id,
+      createdAt,
+      visibility: notifiedUser ? "for_me" : "background",
+      reason: notifiedUser ? "coordinator_notified_user" : "agent_message",
+      parsedPrompt: null,
+      notifiedUser,
+      entryIds,
+    };
+  }
+
+  return {
+    id: input.id,
+    createdAt,
+    visibility: "for_me",
+    reason: presentation.attribution === "guest" ? "guest_message" : "human_message",
+    parsedPrompt: null,
+    notifiedUser,
+    entryIds,
+  };
+}
+
+export function classifyCoordinatorTurns(
+  turns: ReadonlyArray<CoordinatorTurnClassificationInput>,
+): ReadonlyArray<ClassifiedCoordinatorTurn> {
+  return turns.map(classifyCoordinatorTurn);
+}
+
+function inboxCategoryToBreakdownCategory(
+  category: CoordinatorInboxEventCategory,
+): CoordinatorBackgroundBreakdownCategory {
+  switch (category) {
+    case "task_completed":
+    case "task_failed":
+    case "task_blocked":
+    case "task_ready":
+    case "lease_expired":
+    case "thread_completed":
+    case "thread_failed":
+      return "task_update";
+    case "timer_fired":
+      return "timer";
+    case "cross_project_message":
+      return "peer_message";
+    case "board_mention":
+    case "board_comment":
+    case "human_board_mention":
+      return "board_update";
+    case "artifact_published":
+    case "artifact_comment":
+      return "artifact_update";
+    case "dream_completed":
+      return "dream";
+    case "pr_status_changed":
+    case "webhook_received":
+      return "external_event";
+    default:
+      return "other";
+  }
+}
+
+function buildBackgroundGroup(
+  turns: ReadonlyArray<ClassifiedCoordinatorTurn>,
+): CoordinatorBackgroundTurnGroup {
+  const firstTurn = turns[0]!;
+  const counts = new Map<CoordinatorBackgroundBreakdownCategory, number>();
+  let eventCount = 0;
+
+  const addCount = (category: CoordinatorBackgroundBreakdownCategory, delta: number) => {
+    if (delta <= 0) return;
+    counts.set(category, (counts.get(category) ?? 0) + delta);
+  };
+
+  for (const turn of turns) {
+    if (turn.parsedPrompt?.kind === "inbox_batch") {
+      eventCount += turn.parsedPrompt.eventCount;
+      if (turn.parsedPrompt.kindCounts.length > 0) {
+        for (const item of turn.parsedPrompt.kindCounts) {
+          addCount(inboxCategoryToBreakdownCategory(item.category), item.count);
+        }
+        if (turn.parsedPrompt.omittedCount > 0) {
+          addCount("other", turn.parsedPrompt.omittedCount);
+        }
+      } else {
+        addCount("other", turn.parsedPrompt.eventCount);
+      }
+    } else if (turn.parsedPrompt?.kind === "session_rotation") {
+      eventCount += 1;
+      addCount("session_rotation", 1);
+    } else if (turn.parsedPrompt?.kind === "delegated_task_wake") {
+      eventCount += turn.parsedPrompt.taskCount;
+      addCount("delegated_wake", turn.parsedPrompt.taskCount);
+    } else if (turn.reason === "scheduled_automation") {
+      eventCount += 1;
+      addCount("automation", 1);
+    } else {
+      eventCount += 1;
+      addCount("other", 1);
+    }
+  }
+
+  const breakdown: Array<CoordinatorBackgroundBreakdownEntry> = [...counts.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((left, right) => right.count - left.count);
+
+  return {
+    id: `coordinator-bg-group:${firstTurn.id}`,
+    turnIds: turns.map((turn) => turn.id),
+    entryIds: turns.flatMap((turn) => turn.entryIds),
+    turnCount: turns.length,
+    eventCount,
+    breakdown,
+    createdAt: firstTurn.createdAt,
+  };
+}
+
+export type CoordinatorFilteredSegment =
+  | { readonly kind: "turn"; readonly turn: ClassifiedCoordinatorTurn }
+  | { readonly kind: "background_group"; readonly group: CoordinatorBackgroundTurnGroup };
+
+/**
+ * Groups consecutive `background` turns into deterministic collapsible runs for `For me` mode.
+ */
+export function groupCoordinatorTurnsForFilter(
+  turns: ReadonlyArray<ClassifiedCoordinatorTurn>,
+): ReadonlyArray<CoordinatorFilteredSegment> {
+  const segments: Array<CoordinatorFilteredSegment> = [];
+  let pendingBackground: Array<ClassifiedCoordinatorTurn> = [];
+
+  const flushBackground = () => {
+    if (pendingBackground.length === 0) return;
+    segments.push({
+      kind: "background_group",
+      group: buildBackgroundGroup(pendingBackground),
+    });
+    pendingBackground = [];
+  };
+
+  for (const turn of turns) {
+    if (turn.visibility === "background") {
+      pendingBackground.push(turn);
+    } else {
+      flushBackground();
+      segments.push({ kind: "turn", turn });
+    }
+  }
+  flushBackground();
+
+  return segments;
+}
+
+export function extractCoordinatorBackgroundGroups(
+  turns: ReadonlyArray<ClassifiedCoordinatorTurn>,
+): ReadonlyArray<CoordinatorBackgroundTurnGroup> {
+  return groupCoordinatorTurnsForFilter(turns).flatMap((segment) =>
+    segment.kind === "background_group" ? [segment.group] : [],
+  );
+}
+
+/** Finds the collapsed background group ID containing a given entry ID (for find / jump reveal). */
+export function findCoordinatorBackgroundGroupIdForEntry(
+  groups: ReadonlyArray<CoordinatorBackgroundTurnGroup>,
+  entryId: string | null | undefined,
+): string | null {
+  if (!entryId) return null;
+  for (const group of groups) {
+    if (group.entryIds.includes(entryId) || group.turnIds.includes(entryId)) {
+      return group.id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Applies `For me` collapsing to a flat chronological list of timeline/feed rows on web or mobile.
+ * Consecutive background turns become a single group pill row; expanding a group keeps the pill
+ * header above the revealed turns so the user can collapse it back in place.
+ */
+export function collapseCoordinatorBackgroundRows<Row, GroupRow>(input: {
+  readonly rows: ReadonlyArray<Row>;
+  readonly turns: ReadonlyArray<ClassifiedCoordinatorTurn>;
+  readonly expandedGroupIds: ReadonlySet<string>;
+  readonly getAnchorTurnId: (row: Row) => string | null;
+  readonly isTrailingPinnedRow?: ((row: Row) => boolean) | undefined;
+  readonly createGroupRow: (params: {
+    readonly group: CoordinatorBackgroundTurnGroup;
+    readonly expanded: boolean;
+    readonly memberRows: ReadonlyArray<Row>;
+  }) => GroupRow;
+}): Array<Row | GroupRow> {
+  const groups = extractCoordinatorBackgroundGroups(input.turns);
+  if (groups.length === 0) {
+    return [...input.rows];
+  }
+
+  const turnById = new Map(input.turns.map((turn) => [turn.id, turn]));
+  const groupByTurnId = new Map<string, CoordinatorBackgroundTurnGroup>();
+  for (const group of groups) {
+    for (const turnId of group.turnIds) {
+      groupByTurnId.set(turnId, group);
+    }
+  }
+
+  const output: Array<Row | GroupRow> = [];
+  let activeGroup: CoordinatorBackgroundTurnGroup | null = null;
+  let activeGroupRows: Array<Row> = [];
+
+  const flushActiveGroup = () => {
+    if (activeGroup === null) return;
+    const expanded = input.expandedGroupIds.has(activeGroup.id);
+    output.push(
+      input.createGroupRow({
+        group: activeGroup,
+        expanded,
+        memberRows: activeGroupRows,
+      }),
+    );
+    if (expanded) {
+      output.push(...activeGroupRows);
+    }
+    activeGroup = null;
+    activeGroupRows = [];
+  };
+
+  for (const row of input.rows) {
+    if (input.isTrailingPinnedRow?.(row) === true) {
+      flushActiveGroup();
+      output.push(row);
+      continue;
+    }
+
+    const anchorTurnId = input.getAnchorTurnId(row);
+    if (anchorTurnId !== null && turnById.has(anchorTurnId)) {
+      const nextGroup = groupByTurnId.get(anchorTurnId) ?? null;
+      if (nextGroup === null) {
+        flushActiveGroup();
+        output.push(row);
+      } else {
+        if (activeGroup !== null && activeGroup.id !== nextGroup.id) {
+          flushActiveGroup();
+        }
+        activeGroup = nextGroup;
+        activeGroupRows.push(row);
+      }
+      continue;
+    }
+
+    if (activeGroup !== null) {
+      activeGroupRows.push(row);
+    } else {
+      output.push(row);
+    }
+  }
+
+  flushActiveGroup();
+  return output;
+}
+
+function formatInboxEventCategoryCount(
+  category: CoordinatorInboxEventCategory,
+  count: number,
+  resolve: M = mFallback,
+): string {
+  switch (category) {
+    case "outbox_answer":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} answer`, other: part`${{ count }} answers` })}`,
+      );
+    case "user_message":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} message`, other: part`${{ count }} messages` })}`,
+      );
+    case "human_board_mention":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} mention`, other: part`${{ count }} mentions` })}`,
+      );
+    case "artifact_comment":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} artifact comment`, other: part`${{ count }} artifact comments` })}`,
+      );
+    case "task_completed":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} task completed`, other: part`${{ count }} tasks completed` })}`,
+      );
+    case "task_failed":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} task failed`, other: part`${{ count }} tasks failed` })}`,
+      );
+    case "task_blocked":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} task blocked`, other: part`${{ count }} tasks blocked` })}`,
+      );
+    case "task_ready":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} task ready`, other: part`${{ count }} tasks ready` })}`,
+      );
+    case "lease_expired":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} lease expired`, other: part`${{ count }} leases expired` })}`,
+      );
+    case "thread_completed":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} thread finished`, other: part`${{ count }} threads finished` })}`,
+      );
+    case "thread_failed":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} thread failed`, other: part`${{ count }} threads failed` })}`,
+      );
+    case "timer_fired":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} timer`, other: part`${{ count }} timers` })}`,
+      );
+    case "cross_project_message":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} project message`, other: part`${{ count }} project messages` })}`,
+      );
+    case "dream_completed":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} memory dream`, other: part`${{ count }} memory dreams` })}`,
+      );
+    case "board_mention":
+    case "board_comment":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} board post`, other: part`${{ count }} board posts` })}`,
+      );
+    case "artifact_published":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} artifact`, other: part`${{ count }} artifacts` })}`,
+      );
+    case "pr_status_changed":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} PR update`, other: part`${{ count }} PR updates` })}`,
+      );
+    case "webhook_received":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} webhook`, other: part`${{ count }} webhooks` })}`,
+      );
+    case "manual_wake":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} wake`, other: part`${{ count }} wakes` })}`,
+      );
+    case "other":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} event`, other: part`${{ count }} events` })}`,
+      );
+  }
+}
+
+function formatCoordinatorBackgroundBreakdownItem(
+  entry: CoordinatorBackgroundBreakdownEntry,
+  resolve: M = mFallback,
+): string {
+  const { count } = entry;
+  switch (entry.category) {
+    case "task_update":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} task update`, other: part`${{ count }} task updates` })}`,
+      );
+    case "timer":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} timer`, other: part`${{ count }} timers` })}`,
+      );
+    case "peer_message":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} project message`, other: part`${{ count }} project messages` })}`,
+      );
+    case "board_update":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} board update`, other: part`${{ count }} board updates` })}`,
+      );
+    case "artifact_update":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} artifact update`, other: part`${{ count }} artifact updates` })}`,
+      );
+    case "dream":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} memory dream`, other: part`${{ count }} memory dreams` })}`,
+      );
+    case "external_event":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} external event`, other: part`${{ count }} external events` })}`,
+      );
+    case "session_rotation":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} session rotation`, other: part`${{ count }} session rotations` })}`,
+      );
+    case "delegated_wake":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} worker wakeup`, other: part`${{ count }} worker wakeups` })}`,
+      );
+    case "automation":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} automation`, other: part`${{ count }} automations` })}`,
+      );
+    case "other":
+      return resolve(
+        msg`${plural({ count }, { one: part`${{ count }} system event`, other: part`${{ count }} system events` })}`,
+      );
+  }
+}
+
+export function formatCoordinatorBackgroundGroupLabel(
+  turnCount: number,
+  resolve: M = mFallback,
+): string {
+  return resolve(
+    msg`${plural(
+      { count: turnCount },
+      {
+        one: part`${{ count: turnCount }} background update`,
+        other: part`${{ count: turnCount }} background updates`,
+      },
+    )}`,
+  );
+}
+
+export function formatCoordinatorBackgroundGroupBreakdown(
+  breakdown: ReadonlyArray<CoordinatorBackgroundBreakdownEntry>,
+  resolve: M = mFallback,
+): string {
+  const nonOther = breakdown.filter((entry) => entry.category !== "other");
+  const visible = (nonOther.length > 0 ? nonOther : breakdown).slice(0, 3);
+  return visible
+    .map((entry) => formatCoordinatorBackgroundBreakdownItem(entry, resolve))
+    .join(", ");
+}
+
+export function formatCoordinatorPromptCardLabel(
+  parsed: ParsedCoordinatorAutomatedPrompt,
+  resolve: M = mFallback,
+): string {
+  switch (parsed.kind) {
+    case "inbox_batch":
+      return resolve(
+        msg({ context: "folded Project Hub Coordinator inbox card label" })`Project inbox`,
+      );
+    case "session_rotation":
+      return resolve(
+        msg({ context: "folded Project Hub Coordinator rotation card label" })`Session rotation`,
+      );
+    case "delegated_task_wake":
+      return resolve(msg({ context: "folded delegated worker wakeup card label" })`Worker wakeup`);
+  }
+}
+
+export function formatCoordinatorPromptCardSummary(
+  parsed: ParsedCoordinatorAutomatedPrompt,
+  resolve: M = mFallback,
+): string {
+  if (parsed.kind === "inbox_batch") {
+    if (parsed.events.length === 1 && parsed.omittedCount === 0) {
+      const only = parsed.events[0]!;
+      const categoryLabel = formatInboxEventCategoryCount(only.category, 1, resolve);
+      return only.summaryLine ? `${categoryLabel} · ${only.summaryLine}` : categoryLabel;
+    }
+    const totalLabel = resolve(
+      msg`${plural(
+        { count: parsed.eventCount },
+        {
+          one: part`${{ count: parsed.eventCount }} update`,
+          other: part`${{ count: parsed.eventCount }} updates`,
+        },
+      )}`,
+    );
+    const kindBreakdown = parsed.kindCounts
+      .slice(0, 3)
+      .map((item) => formatInboxEventCategoryCount(item.category, item.count, resolve))
+      .join(", ");
+    if (kindBreakdown) {
+      return `${totalLabel} · ${kindBreakdown}`;
+    }
+    return totalLabel;
+  }
+
+  if (parsed.kind === "session_rotation") {
+    if (parsed.rotationNumber !== null && parsed.reason) {
+      return resolve(
+        msg`Rotation #${{ number: parsed.rotationNumber }} · ${{ reason: parsed.reason }}`,
+      );
+    }
+    if (parsed.rotationNumber !== null) {
+      return resolve(msg`Rotation #${{ number: parsed.rotationNumber }}`);
+    }
+    if (parsed.reason) {
+      return parsed.reason;
+    }
+    return resolve(msg("Fresh context boundary"));
+  }
+
+  if (parsed.summaryLines.length === 1) {
+    return parsed.summaryLines[0]!;
+  }
+  return resolve(
+    msg`${plural(
+      { count: parsed.taskCount },
+      {
+        one: part`${{ count: parsed.taskCount }} delegated task`,
+        other: part`${{ count: parsed.taskCount }} delegated tasks`,
+      },
+    )}`,
+  );
+}

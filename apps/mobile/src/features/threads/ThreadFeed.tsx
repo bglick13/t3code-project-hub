@@ -66,6 +66,16 @@ import {
   resolveUserMessageFileCards,
   resolveUserMessagePresentation,
 } from "@t3tools/client-runtime/user-message";
+import {
+  formatCoordinatorBackgroundGroupBreakdown,
+  formatCoordinatorBackgroundGroupLabel,
+  formatCoordinatorPromptCardLabel,
+  formatCoordinatorPromptCardSummary,
+  parseCoordinatorAutomatedPrompt,
+  type CoordinatorThreadViewMode,
+  type ParsedInboxBatchPrompt,
+  type ParsedSessionRotationPrompt,
+} from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
@@ -284,9 +294,14 @@ import {
   createPendingTurnAppender,
   createThreadFeedGrouping,
   isCompactionCommandFeedEntry,
+  type CoordinatorBackgroundGroupFeedEntry,
   type GroupedThreadFeedRow,
   type ThreadFeedRow,
 } from "./pending-thread-feed";
+import {
+  applyCoordinatorFilterToThreadFeed,
+  findMobileCoordinatorBackgroundGroupIdForMessage,
+} from "./coordinatorThreadFeedFilter";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
@@ -439,6 +454,7 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly coordinatorViewMode?: CoordinatorThreadViewMode;
 }
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
@@ -1873,6 +1889,179 @@ function ThreadAutomationMessageRow(props: {
   );
 }
 
+/** Folded bubble for Coordinator `<project_inbox_batch>` and session rotation prompts. */
+function ThreadCoordinatorAutomatedMessageRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly parsed: ParsedInboxBatchPrompt | ParsedSessionRotationPrompt;
+  readonly context: OrchestrationMessageContext | undefined;
+  readonly timestampLabel: string;
+  readonly expanded: boolean;
+  readonly onToggle: () => void;
+  readonly bubbleColor: ColorValue;
+  readonly bubbleMaxWidth: number | `${number}%`;
+  readonly contentMaxWidth: number;
+  readonly iconSubtleColor: ColorValue;
+  readonly markdownStyles: MarkdownStyleSets["user"];
+  readonly reviewCommentColors: ReviewCommentColors;
+  readonly skills: ReadonlyArray<SelectableMarkdownSkill> | undefined;
+  readonly linkHandlers: MarkdownLinkHandlers;
+  readonly renderImage: MarkdownImageRenderer;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const label = formatCoordinatorPromptCardLabel(props.parsed, m);
+  const summary = formatCoordinatorPromptCardSummary(props.parsed, m);
+
+  return (
+    <View className="mb-3 items-end">
+      <View
+        className="min-w-0 rounded-[20px]"
+        style={{
+          backgroundColor: props.bubbleColor,
+          maxWidth: props.bubbleMaxWidth,
+          ...(props.expanded ? { width: props.bubbleMaxWidth } : null),
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`${{ label }}: ${{ summary }}`}
+          accessibilityHint={
+            props.expanded ? gt`Double tap to hide the prompt.` : gt`Double tap to show the prompt.`
+          }
+          accessibilityState={{ expanded: props.expanded }}
+          hitSlop={4}
+          className="min-h-10 flex-row items-center gap-1.5 px-3.5 py-2"
+          onPress={() => {
+            void Haptics.selectionAsync();
+            props.onToggle();
+          }}
+        >
+          <SymbolView
+            name={props.parsed.kind === "inbox_batch" ? "tray.and.arrow.down" : "arrow.clockwise"}
+            size={14}
+            weight="medium"
+            tintColorClassName="accent-user-bubble-foreground-muted"
+            type="monochrome"
+          />
+          <Text className="font-t3-medium text-sm text-user-bubble-foreground-muted">{label}</Text>
+          <Text numberOfLines={1} className="min-w-0 shrink text-sm text-user-bubble-foreground">
+            {summary}
+          </Text>
+          <ThreadDisclosureChevron
+            expanded={props.expanded}
+            collapsedDirection="down"
+            size={11}
+            tintColor={props.iconSubtleColor}
+          />
+        </Pressable>
+        {props.expanded ? (
+          <View className="px-3.5 pb-2.5">
+            {props.parsed.kind === "inbox_batch" && props.parsed.summaryLines.length > 0 ? (
+              <View className="mb-2 gap-1 border-t border-border-subtle pt-2">
+                {props.parsed.events
+                  .filter((event) => event.summaryLine.length > 0)
+                  .slice(0, 6)
+                  .map((event) => (
+                    <Text
+                      key={event.id}
+                      numberOfLines={1}
+                      className="text-xs text-user-bubble-foreground-muted"
+                    >
+                      {event.summaryLine}
+                    </Text>
+                  ))}
+              </View>
+            ) : null}
+            <MarkdownImageAvailableWidthContext value={props.contentMaxWidth}>
+              <UserMessageContent
+                text={props.parsed.rawBody}
+                environmentId={props.environmentId}
+                context={props.context}
+                markdownStyles={props.markdownStyles}
+                reviewCommentColors={props.reviewCommentColors}
+                skills={props.skills}
+                linkHandlers={props.linkHandlers}
+                renderImage={props.renderImage}
+              />
+            </MarkdownImageAvailableWidthContext>
+          </View>
+        ) : null}
+      </View>
+      {props.expanded ? (
+        <View className="mt-1 flex-row items-center justify-end gap-2 pr-0.5">
+          <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+            {props.timestampLabel}
+          </Text>
+          <UserMessageCopyButton
+            text={props.parsed.rawBody}
+            onCopy={undefined}
+            tintColor={props.iconSubtleColor}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/** Inline pill collapsing consecutive quiet background Coordinator turns in `For me` mode. */
+function ThreadCoordinatorBackgroundGroupRow(props: {
+  readonly entry: CoordinatorBackgroundGroupFeedEntry;
+  readonly iconColor: ColorValue;
+  readonly onToggle: (groupId: string) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const label = formatCoordinatorBackgroundGroupLabel(props.entry.turnCount, m);
+  const breakdown = formatCoordinatorBackgroundGroupBreakdown(props.entry.breakdown, m);
+  const actionLabel = props.entry.expanded
+    ? gt({ context: "action to collapse expanded Coordinator background turns" })`Hide`
+    : gt({ context: "action to expand collapsed Coordinator background turns" })`Show`;
+
+  return (
+    <View className="my-2 flex-row items-center gap-2.5 px-1">
+      <View className="h-hairline flex-1 bg-border-subtle" />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={
+          breakdown ? `${label} · ${breakdown} · ${actionLabel}` : `${label} · ${actionLabel}`
+        }
+        accessibilityState={{ expanded: props.entry.expanded }}
+        hitSlop={6}
+        onPress={() => {
+          void Haptics.selectionAsync();
+          props.onToggle(props.entry.groupId);
+        }}
+        className="max-w-[90%] flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-card px-3 py-1.5 active:opacity-75"
+      >
+        <SymbolView
+          name="tray.and.arrow.down"
+          size={12}
+          weight="medium"
+          tintColorClassName="accent-foreground-muted"
+          type="monochrome"
+        />
+        <Text className="shrink-0 font-t3-medium text-xs tabular-nums text-foreground-secondary">
+          {label}
+        </Text>
+        {!props.entry.expanded && breakdown ? (
+          <Text numberOfLines={1} className="min-w-0 shrink text-xs text-foreground-muted">
+            · {breakdown}
+          </Text>
+        ) : null}
+        <Text className="shrink-0 text-xs text-foreground-muted">·</Text>
+        <Text className="shrink-0 font-t3-medium text-xs text-foreground">{actionLabel}</Text>
+        <ThreadDisclosureChevron
+          expanded={props.entry.expanded}
+          collapsedDirection="right"
+          size={11}
+          tintColor={props.iconColor}
+        />
+      </Pressable>
+      <View className="h-hairline flex-1 bg-border-subtle" />
+    </View>
+  );
+}
+
 /** Leads with why T3 Code compacted, when it did so without being asked. */
 function compactionLabel(
   label: string,
@@ -2046,6 +2235,7 @@ function renderFeedEntry(
     readonly onToggleToolRow: (rowId: string, anchorKey: string, groupId?: string) => void;
     readonly onToggleUserMessage: (rowId: string, anchorKey: string) => void;
     readonly onToggleTurnFold: (runId: RunId) => void;
+    readonly onToggleBackgroundGroup: (groupId: string) => void;
     readonly onPressPreview: (source: FilePreviewSource) => void;
     readonly onPlaybackStart: () => void;
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
@@ -2072,6 +2262,16 @@ function renderFeedEntry(
 ) {
   const entry = info.item;
   const { markdownStyles, iconSubtleColor, userBubbleColor, m } = props;
+
+  if (entry.type === "coordinator-background-group") {
+    return (
+      <ThreadCoordinatorBackgroundGroupRow
+        entry={entry}
+        iconColor={iconSubtleColor}
+        onToggle={props.onToggleBackgroundGroup}
+      />
+    );
+  }
 
   if (entry.type === "guest-pending") {
     return (
@@ -2381,6 +2581,34 @@ function renderFeedEntry(
           icon="arrow.down.right.and.arrow.up.left"
           iconColor={iconSubtleColor}
           active={active}
+        />
+      );
+    }
+    const parsedCoordinatorPrompt = isUser ? parseCoordinatorAutomatedPrompt(message) : null;
+    if (
+      isUser &&
+      parsedCoordinatorPrompt !== null &&
+      (parsedCoordinatorPrompt.kind === "inbox_batch" ||
+        parsedCoordinatorPrompt.kind === "session_rotation")
+    ) {
+      const rowId = `coordinator-prompt:${message.id}`;
+      return (
+        <ThreadCoordinatorAutomatedMessageRow
+          environmentId={props.environmentId}
+          parsed={parsedCoordinatorPrompt}
+          context={message.context}
+          timestampLabel={props.formatMessageTime(message.createdAt)}
+          expanded={props.expandedWorkRows[rowId] ?? false}
+          onToggle={() => props.onToggleWorkRow(rowId, entry.id)}
+          bubbleColor={userBubbleColor}
+          bubbleMaxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
+          contentMaxWidth={props.userBubbleMaxWidth - USER_BUBBLE_HORIZONTAL_PADDING * 2}
+          iconSubtleColor={iconSubtleColor}
+          markdownStyles={markdownStyles.user}
+          reviewCommentColors={props.reviewCommentColors}
+          skills={props.skills}
+          linkHandlers={props.markdownLinkHandlers}
+          renderImage={props.renderMarkdownImage}
         />
       );
     }
@@ -3243,16 +3471,24 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     readonly expandedWorkGroups: Record<string, boolean>;
     readonly expandedWorkRows: Record<string, boolean>;
     readonly expandedTurnIds: ReadonlySet<RunId>;
+    readonly expandedBackgroundGroupIds: ReadonlySet<string>;
     readonly revealedMessageId: MessageId | null;
   }>({
     copiedRowId: null,
     expandedWorkGroups: {},
     expandedWorkRows: {},
     expandedTurnIds: new Set(),
+    expandedBackgroundGroupIds: new Set(),
     revealedMessageId: null,
   });
-  const { copiedRowId, expandedWorkGroups, expandedWorkRows, expandedTurnIds, revealedMessageId } =
-    interactionState;
+  const {
+    copiedRowId,
+    expandedWorkGroups,
+    expandedWorkRows,
+    expandedTurnIds,
+    expandedBackgroundGroupIds,
+    revealedMessageId,
+  } = interactionState;
   const markdownLinkRequest = useRef<AbortController | null>(null);
   const onInlinePlaybackStart = () => {
     markdownLinkRequest.current?.abort();
@@ -3939,7 +4175,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setInteractionState((current) => ({ ...current, revealedMessageId: jumpToMessageId }));
   }
   const [appendPendingTurn] = useState(createPendingTurnAppender);
-  const presentedFeed = appendGuestPendingMessages(
+  const basePresentedFeed = appendGuestPendingMessages(
     appendPendingTurn(
       useThreadFeedPresentation(props, expandedTurnIds, expandedWorkGroups, revealedMessageId),
       { zen: props.toolCallVisibility === "zen" },
@@ -3948,6 +4184,29 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     guestShare,
     m,
   );
+  const jumpBackgroundGroupId =
+    jumpReady && props.coordinatorViewMode === "for_me"
+      ? findMobileCoordinatorBackgroundGroupIdForMessage(props.feed, jumpToMessageId)
+      : null;
+  if (jumpBackgroundGroupId && !expandedBackgroundGroupIds.has(jumpBackgroundGroupId)) {
+    setInteractionState((current) => ({
+      ...current,
+      expandedBackgroundGroupIds: new Set(current.expandedBackgroundGroupIds).add(
+        jumpBackgroundGroupId,
+      ),
+    }));
+  }
+  const visibleExpandedBackgroundGroupIds =
+    jumpBackgroundGroupId && !expandedBackgroundGroupIds.has(jumpBackgroundGroupId)
+      ? new Set(expandedBackgroundGroupIds).add(jumpBackgroundGroupId)
+      : expandedBackgroundGroupIds;
+  const presentedFeed = applyCoordinatorFilterToThreadFeed({
+    rawFeed: props.feed,
+    presentedFeed: basePresentedFeed,
+    viewMode: props.coordinatorViewMode,
+    expandedGroupIds: visibleExpandedBackgroundGroupIds,
+    revealedMessageId,
+  });
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
@@ -3984,7 +4243,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
     row.type === "guest-pending" || row.type === "pending-fold"
       ? undefined
-      : feedEntryHistoryEndOrdinal(row),
+      : row.type === "coordinator-background-group"
+        ? row.historyEndOrdinal
+        : feedEntryHistoryEndOrdinal(row),
   );
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
   const listExtraData = { appearance: listAppearanceData, gapRowsKey };
@@ -4243,6 +4504,19 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     });
   };
 
+  const onToggleBackgroundGroup = (groupId: string) => {
+    preserveDisclosurePosition(groupId);
+    setInteractionState((current) => {
+      const next = new Set(current.expandedBackgroundGroupIds);
+      if (next.has(groupId)) {
+        next.delete(groupId);
+      } else {
+        next.add(groupId);
+      }
+      return { ...current, expandedBackgroundGroupIds: next };
+    });
+  };
+
   const onPressPreview = (source: FilePreviewSource) => {
     markdownLinkRequest.current?.abort();
     openPreview(markdownLinkScope, { file: source });
@@ -4253,7 +4527,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // corrects each row's height as it mounts — the feed visibly jumps.
   const getFixedItemSize = (entry: ThreadFeedRow) => {
     if (gapSeamsByRow.has(entry.id)) return undefined;
-    if (entry.type === "guest-pending") return undefined;
+    if (entry.type === "guest-pending" || entry.type === "coordinator-background-group") {
+      return undefined;
+    }
     if (entry.type === "pending-fold") {
       return workRowSizing.fixedRowHeight === undefined
         ? undefined
@@ -4383,6 +4659,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onToggleToolRow,
             onToggleUserMessage,
             onToggleTurnFold,
+            onToggleBackgroundGroup,
             onPressPreview,
             onPlaybackStart: onInlinePlaybackStart,
             markdownLinkHandlers,
@@ -4485,6 +4762,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 !terminalAssistantMessageIds.has(entry.message.id)
               ) {
                 return "message:assistant-progress";
+              }
+              if (entry.message.role === "user") {
+                const parsedCoordinator = parseCoordinatorAutomatedPrompt(entry.message);
+                if (
+                  parsedCoordinator !== null &&
+                  (parsedCoordinator.kind === "inbox_batch" ||
+                    parsedCoordinator.kind === "session_rotation")
+                ) {
+                  return "message:coordinator-prompt";
+                }
               }
               const { attribution } = resolveUserMessagePresentation(entry.message);
               return attribution === "automation" || attribution === "agent"

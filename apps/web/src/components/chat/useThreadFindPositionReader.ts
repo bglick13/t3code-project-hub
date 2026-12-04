@@ -61,6 +61,15 @@ export function useThreadFindPositionReader({
         (rowId) => {
           const rowIndex = rows.findIndex((row) => row.id === rowId);
           for (const row of rows.slice(Math.max(0, rowIndex))) {
+            if (row.kind === "coordinator-background-group") {
+              for (const memberId of row.memberEntryIds) {
+                const entry = entryById.get(memberId);
+                if (entry && (entry.kind === "message" || entry.kind === "proposed-plan")) {
+                  return entry.id;
+                }
+              }
+              continue;
+            }
             if (row.kind !== "turn-fold" && row.kind !== "attempt-fold") {
               const entry = entryById.get(row.kind === "assistant-meta" ? row.message.id : row.id);
               if (entry && (entry.kind === "message" || entry.kind === "proposed-plan"))

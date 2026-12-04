@@ -3886,3 +3886,172 @@ it("opens adjacent subagent previews without repeating the hover delay", async (
   await act(() => vi.advanceTimersByTime(1));
   expect(second.element()).toHaveAttribute("data-popup-open");
 });
+
+it("folds <project_inbox_batch> cards in All activity, reveals them on find, and collapses background turns in For me mode", async () => {
+  const inboxPrompt1 = [
+    "<project_inbox_batch>",
+    "You have 2 coalesced project events to process:",
+    "",
+    '- [task_completed] (source=board:task-138, at=2026-12-04T12:00:00Z): {"seq":138,"title":"Mobile scroll fix"}',
+    '- [timer_fired] (source=timer:t-1, at=2026-12-04T12:01:00Z): {"title":"PR triage tick","secretNeedle":"FIND_ME_IN_FOLDED_BATCH"}',
+    "</project_inbox_batch>",
+  ].join("\n");
+  const rotationPrompt = [
+    "<project_coordinator_session_rotation>",
+    "Your Coordinator session has rotated to a fresh context boundary (rotation #2, trigger: threshold, reason: turn limit).",
+    "</project_coordinator_session_rotation>",
+  ].join("\n");
+
+  const entries: ComponentProps<typeof MessagesTimeline>["timelineEntries"] = [
+    {
+      kind: "message",
+      id: "coord-human",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-human"),
+        role: "user",
+        text: "Please keep the board moving.",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        runId: null,
+        streaming: false,
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-human-reply",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-human-reply"),
+        role: "assistant",
+        text: "On it!",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        streaming: false,
+        runId: RunId.make("coord-run-1"),
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-inbox-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-inbox-1"),
+        role: "user",
+        text: inboxPrompt1,
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        runId: null,
+        streaming: false,
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-inbox-reply-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-inbox-reply-1"),
+        role: "assistant",
+        text: "Logged background update.",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        streaming: false,
+        runId: RunId.make("coord-run-2"),
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-rot-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-rot-1"),
+        role: "user",
+        text: rotationPrompt,
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        runId: null,
+        streaming: false,
+      },
+    },
+    {
+      kind: "message",
+      id: "coord-rot-reply-1",
+      createdAt: CREATED_AT,
+      message: {
+        id: MessageId.make("coord-rot-reply-1"),
+        role: "assistant",
+        text: "Session rotated.",
+        createdAt: CREATED_AT,
+        updatedAt: CREATED_AT,
+        streaming: false,
+        runId: RunId.make("coord-run-3"),
+      },
+    },
+  ];
+
+  const renderMode = (props: Partial<ComponentProps<typeof MessagesTimeline>> = {}) => (
+    <MessagesTimeline
+      isWorking={false}
+      listRef={{ current: null }}
+      timelineEntries={entries}
+      latestRun={null}
+      turnDiffSummaries={[]}
+      routeThreadKey="env-1:thread-coord"
+      onOpenThread={vi.fn()}
+      supportsConversationRollback={false}
+      onRevertToTurnCount={vi.fn()}
+      isRevertingCheckpoint={false}
+      onImageExpand={vi.fn()}
+      activeThreadEnvironmentId={EnvironmentId.make("env-1")}
+      markdownCwd={undefined}
+      resolvedTheme="light"
+      timestampFormat="24-hour"
+      workspaceRoot={undefined}
+      runs={[]}
+      anchorMessageId={null}
+      onAnchorReady={vi.fn()}
+      onAnchorSizeChanged={vi.fn()}
+      contentInsetEndAdjustment={0}
+      onIsAtEndChange={vi.fn()}
+      liveFollowEnabled={false}
+      emptyPlaceholderInset={0}
+      {...props}
+    />
+  );
+
+  // 1. All activity mode: folded cards start collapsed and expand on 1 click.
+  await using screen = await render(renderMode({ coordinatorViewMode: "all" }));
+  const inboxToggle = screen.getByRole("button", { name: /Project inbox/ });
+  await expect.element(inboxToggle).toBeVisible();
+  expect(inboxToggle.element()).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.textContent).not.toContain("FIND_ME_IN_FOLDED_BATCH");
+
+  await inboxToggle.click();
+  expect(inboxToggle.element()).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText(/FIND_ME_IN_FOLDED_BATCH/)).toBeVisible();
+
+  await inboxToggle.click();
+  expect(inboxToggle.element()).toHaveAttribute("aria-expanded", "false");
+
+  // 2. Thread find mounts the hidden folded body so Cmd+F matches inside folded cards.
+  await screen.rerender(renderMode({ coordinatorViewMode: "all", findExpanded: true }));
+  await vi.waitFor(() => expect(screen.container.textContent).toContain("FIND_ME_IN_FOLDED_BATCH"));
+
+  // 3. For me mode: consecutive background turns collapse into an inline pill that expands/collapses in place.
+  await screen.rerender(renderMode({ coordinatorViewMode: "for_me", findExpanded: false }));
+  const pill = screen.getByRole("button", { name: /2 background updates/ });
+  await expect.element(pill).toBeVisible();
+  expect(pill.element()).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.textContent).not.toContain("Logged background update.");
+  expect(screen.container.textContent).toContain("Please keep the board moving.");
+
+  await pill.click();
+  expect(pill.element()).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Logged background update.")).toBeVisible();
+
+  await pill.click();
+  expect(pill.element()).toHaveAttribute("aria-expanded", "false");
+  await vi.waitFor(() =>
+    expect(screen.container.textContent).not.toContain("Logged background update."),
+  );
+});

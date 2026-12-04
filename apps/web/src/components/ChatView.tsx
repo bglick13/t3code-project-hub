@@ -347,6 +347,9 @@ import {
 } from "./chat/PanelLayoutControls";
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { ThreadDetailsPanel } from "./chat/ThreadDetailsPanel";
+import { CoordinatorThreadViewToggle } from "./projectHub/CoordinatorThreadViewToggle";
+import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "./projectHub/projectHubUtils";
+import { useCoordinatorThreadViewMode } from "../hooks/useCoordinatorThreadViewMode";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
   offersWorkspaceModes,
@@ -464,6 +467,7 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
+      isCoordinatorThread?: boolean;
       routeKind: "server";
       draftId?: never;
     }
@@ -1367,6 +1371,23 @@ export default function ChatView(props: ChatViewProps) {
   const serverConfig = activeThread
     ? (activeEnvironment?.serverConfig ?? null)
     : (primaryEnvironment?.serverConfig ?? null);
+  const explicitCoordinatorThread = routeKind === "server" && props.isCoordinatorThread === true;
+  const projectHubSupported = serverConfig?.environment?.capabilities?.projectHub === true;
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(
+      JSON.stringify(
+        projectHubSupported && isServerThread && !explicitCoordinatorThread ? [environmentId] : [],
+      ),
+    ),
+  );
+  const isCoordinatorThread =
+    isServerThread &&
+    (explicitCoordinatorThread ||
+      (projectHubSupported &&
+        activeThread?.projectId !== undefined &&
+        projectHubSummaries.get(projectHubSummaryKey(environmentId, activeThread.projectId))
+          ?.coordinatorThreadId === activeThread.id));
+  const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
   const providerEnvironmentId = (activeThread ? activeEnvironment : primaryEnvironment)
     ?.environmentId;
   const gitCwd = activeProject
@@ -3657,6 +3678,16 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              {...(isCoordinatorThread
+                ? {
+                    coordinatorViewControl: (
+                      <CoordinatorThreadViewToggle
+                        mode={coordinatorViewMode}
+                        onChange={setCoordinatorViewMode}
+                      />
+                    ),
+                  }
+                : {})}
             />
           </header>
         )}
@@ -3725,6 +3756,7 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                     : {})}
                   isWorking={isWorking}
+                  {...(isCoordinatorThread ? { coordinatorViewMode } : {})}
                   runlessWorkActive={runlessWorkStartedAt !== null}
                   isCompacting={isCompacting}
                   awaitingUser={

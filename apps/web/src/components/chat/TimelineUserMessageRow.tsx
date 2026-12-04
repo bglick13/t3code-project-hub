@@ -13,6 +13,13 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  formatCoordinatorPromptCardLabel,
+  formatCoordinatorPromptCardSummary,
+  parseCoordinatorAutomatedPrompt,
+  type ParsedInboxBatchPrompt,
+  type ParsedSessionRotationPrompt,
+} from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import { useQuietThreadShell } from "../../state/entities";
@@ -40,10 +47,12 @@ import {
   ChevronDownIcon,
   DownloadIcon,
   EyeIcon,
+  InboxIcon,
   type LucideIcon,
   MessagesSquareIcon,
   MonitorUpIcon,
   Redo2Icon,
+  RotateCwIcon,
   PencilIcon,
   LinkIcon,
 } from "lucide-react";
@@ -282,24 +291,37 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
 
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
-  return ctx.workflowOpening?.messageId === row.message.id ? (
-    <WorkflowOpeningBlock
-      opening={ctx.workflowOpening}
-      environmentId={ctx.activeThreadEnvironmentId}
-      onOpenThread={(threadId, intent) =>
-        ctx.onOpenThread(ThreadId.make(threadId), undefined, intent)
-      }
-    />
-  ) : isThreadMoveMessage(row.message) ? (
-    <ThreadMovedRow
-      fromEnvironmentId={row.message.linkedSender?.environmentId ?? null}
-      toEnvironmentId={ctx.activeThreadEnvironmentId}
-    />
-  ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
-    <AutomationMessageRow row={row} />
-  ) : (
-    <UserTimelineRow row={row} />
-  );
+  const parsedCoordinatorPrompt = parseCoordinatorAutomatedPrompt(row.message);
+  if (ctx.workflowOpening?.messageId === row.message.id) {
+    return (
+      <WorkflowOpeningBlock
+        opening={ctx.workflowOpening}
+        environmentId={ctx.activeThreadEnvironmentId}
+        onOpenThread={(threadId, intent) =>
+          ctx.onOpenThread(ThreadId.make(threadId), undefined, intent)
+        }
+      />
+    );
+  }
+  if (isThreadMoveMessage(row.message)) {
+    return (
+      <ThreadMovedRow
+        fromEnvironmentId={row.message.linkedSender?.environmentId ?? null}
+        toEnvironmentId={ctx.activeThreadEnvironmentId}
+      />
+    );
+  }
+  if (
+    parsedCoordinatorPrompt !== null &&
+    (parsedCoordinatorPrompt.kind === "inbox_batch" ||
+      parsedCoordinatorPrompt.kind === "session_rotation")
+  ) {
+    return <CoordinatorAutomatedMessageRow row={row} parsed={parsedCoordinatorPrompt} />;
+  }
+  if (resolveUserMessagePresentation(row.message).attribution === "automation") {
+    return <AutomationMessageRow row={row} />;
+  }
+  return <UserTimelineRow row={row} />;
 }
 
 /**
@@ -342,6 +364,97 @@ function ThreadMovedRow(props: {
         </span>
       }
     />
+  );
+}
+
+/** Coordinator inbox batches and session rotations carry verbose machine XML; fold to a compact summary card. */
+function CoordinatorAutomatedMessageRow({
+  row,
+  parsed,
+}: {
+  readonly row: Extract<TimelineRow, { kind: "message" }>;
+  readonly parsed: ParsedInboxBatchPrompt | ParsedSessionRotationPrompt;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const m = useMessages();
+  const [expanded, setExpanded] = useState(false);
+  const revealRef = findRevealRef(() => setExpanded(true));
+  const label = formatCoordinatorPromptCardLabel(parsed, m);
+  const summary = formatCoordinatorPromptCardSummary(parsed, m);
+  const bodyMounted = expanded || ctx.findActive;
+
+  return (
+    <div
+      className="group flex flex-col items-end gap-1"
+      data-user-message-attribution={
+        parsed.kind === "inbox_batch" ? "project-inbox-batch" : "project-session-rotation"
+      }
+      data-coordinator-prompt-kind={parsed.kind}
+    >
+      <div
+        className={cn(
+          "min-w-0 max-w-[80%] rounded-2xl bg-message text-message-foreground",
+          BUBBLE_CHIP_CLASS_NAME,
+          expanded && "w-full",
+        )}
+        data-user-message-bubble=""
+      >
+        <MessageAuthorHeading>{label}</MessageAuthorHeading>
+        <FoldedMessageHeader
+          icon={parsed.kind === "inbox_batch" ? InboxIcon : RotateCwIcon}
+          label={label}
+          fitLabel
+          summary={summary}
+          expanded={expanded}
+          onToggle={() => setExpanded((value) => !value)}
+        />
+        {expanded && parsed.kind === "inbox_batch" && parsed.summaryLines.length > 0 ? (
+          <ul
+            className="mx-3 mb-2 flex flex-col gap-1 border-t border-border/50 pt-2 text-xs text-muted-foreground"
+            data-coordinator-inbox-summary-lines="true"
+          >
+            {parsed.events
+              .filter((event) => event.summaryLine.length > 0)
+              .slice(0, 6)
+              .map((event) => (
+                <li key={event.id} className="truncate">
+                  {event.summaryLine}
+                </li>
+              ))}
+          </ul>
+        ) : null}
+        {bodyMounted ? (
+          // `beforematch` does not bubble, so the reveal listener sits on the hidden fold itself.
+          <div
+            ref={revealRef}
+            hidden={!expanded}
+            className={cn("px-3 pb-3", !ctx.findActive && "max-h-96 overflow-auto")}
+            data-thread-find-text="true"
+          >
+            <UserMessageBody
+              text={parsed.rawBody}
+              skills={ctx.skills}
+              markdownCwd={ctx.markdownCwd}
+            />
+          </div>
+        ) : null}
+      </div>
+      <UserMessageProjectedStatus row={row} />
+      {expanded ? (
+        <div className="flex w-full max-w-[80%] items-center justify-end pe-1 text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100">
+          <div className="flex shrink-0 items-center gap-2">
+            <TimelineRowTimestamp
+              createdAt={row.message.createdAt}
+              timestampFormat={ctx.timestampFormat}
+              alwaysVisible
+            />
+            <div className="flex items-center gap-0.5">
+              <MessageCopyButton text={parsed.rawBody} variant="ghost" />
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

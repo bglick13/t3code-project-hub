@@ -714,6 +714,10 @@
     "./project-hub-automation-schedule": {
       "types": "./src/projectHubAutomationSchedule.ts",
       "default": "./src/projectHubAutomationSchedule.ts"
+    },
+    "./project-hub-coordinator-thread": {
+      "types": "./src/projectHubCoordinatorThread.ts",
+      "default": "./src/projectHubCoordinatorThread.ts"
     }
   },
   "scripts": {

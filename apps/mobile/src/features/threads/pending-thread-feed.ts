@@ -6,6 +6,10 @@ import {
 import { LIVE_ACTIVITY_ROW_ID, type ThreadFeedEntry } from "../../lib/threadActivity";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
+import {
+  parseCoordinatorAutomatedPrompt,
+  type CoordinatorBackgroundBreakdownEntry,
+} from "@t3tools/client-runtime/project-hub-coordinator-thread";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
 import { msg } from "gt-react-native";
 
@@ -65,8 +69,24 @@ export interface PendingFoldFeedEntry {
   readonly messageId: string;
 }
 
+export interface CoordinatorBackgroundGroupFeedEntry {
+  readonly type: "coordinator-background-group";
+  readonly id: string;
+  readonly groupId: string;
+  readonly createdAt: string;
+  readonly turnCount: number;
+  readonly eventCount: number;
+  readonly breakdown: ReadonlyArray<CoordinatorBackgroundBreakdownEntry>;
+  readonly expanded: boolean;
+  readonly historyEndOrdinal?: number | undefined;
+}
+
 /** A row of the thread feed's list. */
-export type ThreadFeedRow = PendingThreadFeedEntry | GuestPendingFeedEntry | PendingFoldFeedEntry;
+export type ThreadFeedRow =
+  | PendingThreadFeedEntry
+  | GuestPendingFeedEntry
+  | PendingFoldFeedEntry
+  | CoordinatorBackgroundGroupFeedEntry;
 
 export type GroupedThreadFeedRow = ThreadFeedRow & {
   readonly userMessageGrouping: ReturnType<typeof resolveUserMessageGrouping>;
@@ -84,7 +104,8 @@ export function createThreadFeedGrouping() {
       return entry?.type === "message" &&
         entry.message.role === "user" &&
         !isCompactionCommandFeedEntry(entry) &&
-        entry.message.id !== options.workflowOpeningMessageId
+        entry.message.id !== options.workflowOpeningMessageId &&
+        parseCoordinatorAutomatedPrompt(entry.message) === null
         ? entry.message
         : undefined;
     };

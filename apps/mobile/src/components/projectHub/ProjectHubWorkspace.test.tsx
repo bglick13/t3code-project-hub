@@ -19,6 +19,10 @@ const COORD_THREAD_ID = ThreadId.make("thread-coord");
 
 let mockedWindowWidth = 402;
 let mockedWindowHeight = 874;
+let mockedCoordinatorViewMode: "all" | "for_me" = "all";
+const setCoordinatorViewModeSpy = vi.fn((mode: "all" | "for_me") => {
+  mockedCoordinatorViewMode = mode;
+});
 const keyboardDismissSpy = vi.fn();
 
 vi.mock("react-native", () => {
@@ -85,6 +89,11 @@ vi.mock("../../state/server", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => vi.fn(),
+}));
+
+vi.mock("../../state/useCoordinatorThreadViewMode", () => ({
+  useCoordinatorThreadViewMode: () =>
+    [mockedCoordinatorViewMode, setCoordinatorViewModeSpy] as const,
 }));
 
 vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -314,7 +323,22 @@ it("mounts the thread pane immediately with isVisible = true and Hub scrollsToTo
     expect(
       container.querySelector('[data-testid="hub-overview"]')?.getAttribute("data-scrolls-to-top"),
     ).toBe("true");
+
+    // Coordinator thread header renders the All activity | For me toggle defaulting to All activity.
+    const forMeButton = container.querySelector<HTMLButtonElement>('[data-segment="for_me"]');
+    const allActivityButton = container.querySelector<HTMLButtonElement>('[data-segment="all"]');
+    expect(allActivityButton).not.toBeNull();
+    expect(forMeButton).not.toBeNull();
+    expect(
+      forMeButton?.closest('[data-testid="segmented-control"]')?.getAttribute("data-selected"),
+    ).toBe("all");
+    await act(async () => {
+      forMeButton!.click();
+    });
+    expect(setCoordinatorViewModeSpy).toHaveBeenCalledWith("for_me");
   } finally {
+    mockedCoordinatorViewMode = "all";
+    setCoordinatorViewModeSpy.mockClear();
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

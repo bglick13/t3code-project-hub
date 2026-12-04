@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import * as Dialog from "../../components/ui/Dialog";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useRememberThreadProject } from "./useRememberThreadProject";
@@ -7,7 +8,13 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { AppBar } from "../../components/ui/AppBar";
-import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
+import { CoordinatorThreadViewToggle } from "../../components/projectHub/CoordinatorThreadViewToggle";
+import { projectHubSummariesAcrossAtom } from "../../components/projectHub/projectHubAtoms";
+import {
+  isProjectHubSupportedByConfig,
+  projectHubSummaryKey,
+} from "../../components/projectHub/projectHubCapabilities";
+import { useCoordinatorThreadViewMode } from "../../state/useCoordinatorThreadViewMode";
 import {
   StackActions,
   useIsFocused,
@@ -198,6 +205,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
   readonly embeddedInSplitPane?: boolean;
+  readonly isCoordinatorThread?: boolean;
   readonly suspended?: boolean;
   readonly disableAndroidBackHandler?: boolean;
   readonly onReturnToThread?: () => void;
@@ -762,6 +770,26 @@ function ThreadRouteContent(
     if (previewTarget) revealPreview();
   }, [previewTarget]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
+  const routeServerConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const routeProjectHubSupported = isProjectHubSupportedByConfig(routeServerConfig);
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(
+      JSON.stringify(
+        routeProjectHubSupported && selectedThread !== null && props.isCoordinatorThread !== true
+          ? [selectedThread.environmentId]
+          : [],
+      ),
+    ),
+  );
+  const isCoordinatorThread =
+    props.isCoordinatorThread === true ||
+    (routeProjectHubSupported &&
+      selectedThread !== null &&
+      selectedThread.projectId !== undefined &&
+      projectHubSummaries.get(
+        projectHubSummaryKey(selectedThread.environmentId, selectedThread.projectId),
+      )?.coordinatorThreadId === selectedThread.id);
+  const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
   const routeConnectionState =
     routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
   const routeConnectionError = routeEnvironmentRuntime
@@ -1430,6 +1458,17 @@ function ThreadRouteContent(
         registerWithNativeHeader={!props.embeddedInSplitPane}
         topInsetOverride={props.embeddedInSplitPane ? 0 : undefined}
         suspended={props.suspended}
+        {...(isCoordinatorThread ? { coordinatorViewMode } : {})}
+        {...(!props.embeddedInSplitPane && !props.inspectorPresentation && isCoordinatorThread
+          ? {
+              coordinatorHeader: (
+                <CoordinatorThreadViewToggle
+                  mode={coordinatorViewMode}
+                  onChange={setCoordinatorViewMode}
+                />
+              ),
+            }
+          : {})}
         onOpenConnectionEditor={handleOpenConnectionEditor}
         onChangeDraftMessage={composer.onChangeDraftMessage}
         onPickDraftMedia={composer.onPickDraftMedia}

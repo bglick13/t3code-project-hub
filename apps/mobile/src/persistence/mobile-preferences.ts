@@ -11,6 +11,10 @@ import {
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
 import {
+  isCoordinatorThreadViewMode,
+  type CoordinatorThreadViewMode,
+} from "@t3tools/client-runtime/project-hub-coordinator-thread";
+import {
   EnvironmentId,
   IssueInvolvement,
   IssueListSort,
@@ -201,6 +205,7 @@ export interface Preferences {
   readonly workspaceSelections?: WorkspaceSelections;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
   readonly issueSavedViews?: ReadonlyArray<IssueSavedView>;
+  readonly coordinatorThreadViewMode?: CoordinatorThreadViewMode;
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedError<MobilePreferencesLoadError>()(
@@ -296,6 +301,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
+    coordinatorThreadViewMode?: CoordinatorThreadViewMode;
   } = {};
 
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
@@ -495,6 +501,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (Array.isArray(parsed.issueSavedViews)) {
     preferences.issueSavedViews = parsed.issueSavedViews.filter(isIssueSavedView);
+  }
+  if (isCoordinatorThreadViewMode(parsed.coordinatorThreadViewMode)) {
+    preferences.coordinatorThreadViewMode = parsed.coordinatorThreadViewMode;
   }
   return preferences;
 }

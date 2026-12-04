@@ -35,6 +35,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useCoordinatorThreadViewMode } from "../../state/useCoordinatorThreadViewMode";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text } from "../ui/AppText";
 import { Button } from "../ui/Button";
@@ -43,6 +44,7 @@ import * as Dialog from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { CoordinatorOutboxQuestions } from "./OutboxQuestion";
+import { CoordinatorThreadViewToggle } from "./CoordinatorThreadViewToggle";
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
@@ -75,6 +77,11 @@ function ProjectHubThreadPaneHeader(props: {
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
+  const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
+  const isCoordinatorThread =
+    props.activeThreadId !== null &&
+    props.coordinatorThreadId !== null &&
+    props.activeThreadId === props.coordinatorThreadId;
   const isWorkerThread =
     props.activeThreadId !== null &&
     props.coordinatorThreadId !== null &&
@@ -84,40 +91,50 @@ function ProjectHubThreadPaneHeader(props: {
   );
 
   return (
-    <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-card px-3 py-2">
-      <View className="min-w-0 flex-1 flex-row items-center gap-2">
-        <SymbolView
-          name={isWorkerThread ? "bubble.left" : "robot"}
-          size={15}
-          tintColorClassName="accent-foreground-muted"
-        />
-        <Text
-          textRole="label"
-          numberOfLines={1}
-          className="min-w-0 flex-1 font-t3-semibold text-foreground"
-        >
-          {isWorkerThread ? (activeShell?.title ?? gt`Worker thread`) : gt`Coordinator`}
-        </Text>
-      </View>
+    <View className="border-b border-border-subtle bg-card">
+      <View className="flex-row items-center justify-between gap-2 px-3 py-2">
+        <View className="min-w-0 flex-1 flex-row items-center gap-2">
+          <SymbolView
+            name={isWorkerThread ? "bubble.left" : "robot"}
+            size={15}
+            tintColorClassName="accent-foreground-muted"
+          />
+          <Text
+            textRole="label"
+            numberOfLines={1}
+            className="min-w-0 flex-1 font-t3-semibold text-foreground"
+          >
+            {isWorkerThread ? (activeShell?.title ?? gt`Worker thread`) : gt`Coordinator`}
+          </Text>
+        </View>
 
-      <View className="flex-row items-center gap-1.5">
-        {isWorkerThread ? (
-          <Chip
-            label={gt`Coordinator`}
-            icon="robot"
-            size="small"
-            onPress={props.onReturnToCoordinator}
-          />
-        ) : null}
-        {props.activeThreadId && props.onOpenFullscreenThread ? (
-          <Chip
-            label={gt`Expand`}
-            icon="arrow.up.left.and.arrow.down.right"
-            size="small"
-            onPress={() => props.onOpenFullscreenThread?.(props.activeThreadId!)}
-          />
-        ) : null}
+        <View className="flex-row items-center gap-1.5">
+          {isWorkerThread ? (
+            <Chip
+              label={gt`Coordinator`}
+              icon="robot"
+              size="small"
+              onPress={props.onReturnToCoordinator}
+            />
+          ) : null}
+          {props.activeThreadId && props.onOpenFullscreenThread ? (
+            <Chip
+              label={gt`Expand`}
+              icon="arrow.up.left.and.arrow.down.right"
+              size="small"
+              onPress={() => props.onOpenFullscreenThread?.(props.activeThreadId!)}
+            />
+          ) : null}
+        </View>
       </View>
+      {isCoordinatorThread ? (
+        <View className="px-3 pb-2">
+          <CoordinatorThreadViewToggle
+            mode={coordinatorViewMode}
+            onChange={setCoordinatorViewMode}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

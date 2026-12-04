@@ -170,6 +170,9 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
                 <ThreadRouteScreen
                   route={route}
                   embeddedInSplitPane
+                  isCoordinatorThread={
+                    coordinatorThreadId !== null && threadId === coordinatorThreadId
+                  }
                   suspended={!isVisible}
                   disableAndroidBackHandler
                 />

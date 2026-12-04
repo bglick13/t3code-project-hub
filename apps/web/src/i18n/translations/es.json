@@ -23912,5 +23912,326 @@
       "v": "v"
     }
   ],
-  "792a5a0c72dd716a": "Elige una fecha y hora futuras."
+  "792a5a0c72dd716a": "Elige una fecha y hora futuras.",
+  "e7b842e0ffdf590b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " respuesta"],
+        "other": [["count"], " respuestas"]
+      }
+    ]
+  ],
+  "555b6cd70adc9a09": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mensaje"],
+        "other": [["count"], " mensajes"]
+      }
+    ]
+  ],
+  "fae60865bee3a0cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mención"],
+        "other": [["count"], " menciones"]
+      }
+    ]
+  ],
+  "17b5467454d7b2ce": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " comentario de artefacto"],
+        "other": [["count"], " comentarios de artefacto"]
+      }
+    ]
+  ],
+  "e13c7419c6961312": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tarea completada"],
+        "other": [["count"], " tareas completadas"]
+      }
+    ]
+  ],
+  "f540f939268447d9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tarea fallida"],
+        "other": [["count"], " tareas fallidas"]
+      }
+    ]
+  ],
+  "035146d14fc3d9d8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tarea bloqueada"],
+        "other": [["count"], " tareas bloqueadas"]
+      }
+    ]
+  ],
+  "21fbe3d632953f1d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tarea lista"],
+        "other": [["count"], " tareas listas"]
+      }
+    ]
+  ],
+  "d3ad457295743619": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " asignación vencida"],
+        "other": [["count"], " asignaciones vencidas"]
+      }
+    ]
+  ],
+  "cb9c63a0be17690d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hilo finalizado"],
+        "other": [["count"], " hilos finalizados"]
+      }
+    ]
+  ],
+  "362c6568c294c21a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hilo fallido"],
+        "other": [["count"], " hilos fallidos"]
+      }
+    ]
+  ],
+  "7a6722ccf1771ba4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " temporizador"],
+        "other": [["count"], " temporizadores"]
+      }
+    ]
+  ],
+  "e8cb1c5c374938d8": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " mensaje de proyecto"],
+        "other": [["count"], " mensajes de proyecto"]
+      }
+    ]
+  ],
+  "c025e8ae9c28b1ff": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " consolidación de memoria"],
+        "other": [["count"], " consolidaciones de memoria"]
+      }
+    ]
+  ],
+  "5cdf7ae02c926ea1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " publicación del tablero"],
+        "other": [["count"], " publicaciones del tablero"]
+      }
+    ]
+  ],
+  "44ce0870f168ef6e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " artefacto"],
+        "other": [["count"], " artefactos"]
+      }
+    ]
+  ],
+  "0e4883ca31e3e840": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " actualización de PR"],
+        "other": [["count"], " actualizaciones de PR"]
+      }
+    ]
+  ],
+  "2107eac9d34eae33": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " webhook"],
+        "other": [["count"], " webhooks"]
+      }
+    ]
+  ],
+  "78e832d4489681a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " activación"],
+        "other": [["count"], " activaciones"]
+      }
+    ]
+  ],
+  "9c24dcc59cee8d76": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " evento"],
+        "other": [["count"], " eventos"]
+      }
+    ]
+  ],
+  "51c7a316be3b0fbe": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " actualización de tarea"],
+        "other": [["count"], " actualizaciones de tareas"]
+      }
+    ]
+  ],
+  "81d20cc7e2dfe948": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " actualización del tablero"],
+        "other": [["count"], " actualizaciones del tablero"]
+      }
+    ]
+  ],
+  "a50cd9b7cca758e6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " actualización de artefacto"],
+        "other": [["count"], " actualizaciones de artefactos"]
+      }
+    ]
+  ],
+  "d6e39a0a2ba0fc12": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " evento externo"],
+        "other": [["count"], " eventos externos"]
+      }
+    ]
+  ],
+  "fccbfab42d234774": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " rotación de sesión"],
+        "other": [["count"], " rotaciones de sesión"]
+      }
+    ]
+  ],
+  "9407c67419d55eff": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aviso de trabajador"],
+        "other": [["count"], " avisos de trabajadores"]
+      }
+    ]
+  ],
+  "d54373e65ac90ea4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " automatización"],
+        "other": [["count"], " automatizaciones"]
+      }
+    ]
+  ],
+  "3cd076a582c2479b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " evento del sistema"],
+        "other": [["count"], " eventos del sistema"]
+      }
+    ]
+  ],
+  "d15cc04c4544ca9f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " actualización en segundo plano"],
+        "other": [["count"], " actualizaciones en segundo plano"]
+      }
+    ]
+  ],
+  "a4fe305e22d55c5c": "Bandeja del proyecto",
+  "c57668d7357118e9": "Rotación de sesión",
+  "5fa53f956e824f0c": "Aviso de trabajador",
+  "88ccbecdba23e145": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " actualización"],
+        "other": [["count"], " actualizaciones"]
+      }
+    ]
+  ],
+  "d267586b3a3b6caa": ["Rotación #", ["number"], " · ", ["reason"]],
+  "df0f90ef4f689bfe": ["Rotación #", ["number"]],
+  "e2de829b57cd935d": "Nuevo límite de contexto",
+  "eeec543a5b90e987": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tarea delegada"],
+        "other": [["count"], " tareas delegadas"]
+      }
+    ]
+  ],
+  "19ed81342306ee35": "Ocultar",
+  "6acab0990c6361b2": "Mostrar",
+  "99e3718783dff0d0": "Filtro de actividad del coordinador",
+  "da484aa72a412ec4": "Toda la actividad",
+  "897cae2c7df397d4": "Para mí"
 }

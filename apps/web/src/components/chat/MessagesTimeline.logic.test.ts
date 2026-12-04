@@ -28,6 +28,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { MessageId, RunId } from "@t3tools/contracts";
 import {
   computeStableMessagesTimelineRows,
+  coordinatorBackgroundGroupIdsByEntryId,
   deriveMessagesTimelineRows,
   timelineTurnFoldRunIdsByEntryId,
   liveAnswerPreview,
@@ -5430,4 +5431,131 @@ it("updates cached rows whose spacing or setup handoff changed without new conte
     cached,
   );
   expect(next.result).toEqual([{ ...setup, embedded: true }, settledWorking]);
+});
+
+describe("Coordinator thread view filter in deriveMessagesTimelineRows", () => {
+  const makeInbox = (kind: string, payload: string) =>
+    `<project_inbox_batch>\nYou have 1 coalesced project event to process:\n- [${kind}] (source=board:1, at=2026-12-04T12:00:00Z): ${payload}\n</project_inbox_batch>`;
+
+  const messageEntry = (
+    id: string,
+    role: "user" | "assistant",
+    text: string,
+    createdAt: string,
+    runId: RunId | null = null,
+  ): TimelineEntry => ({
+    kind: "message",
+    id,
+    createdAt,
+    message: {
+      id: MessageId.make(id),
+      role,
+      text,
+      createdAt,
+      updatedAt: createdAt,
+      streaming: false,
+      runId,
+    },
+  });
+
+  it("collapses consecutive quiet background turns in For me mode while preserving human and notify_user turns", () => {
+    const notifyRunId = RunId.make("run-notify");
+    const timelineEntries: ReadonlyArray<TimelineEntry> = [
+      messageEntry("u-human", "user", "Check status", "2026-12-04T10:00:00Z"),
+      messageEntry("a-human", "assistant", "All good.", "2026-12-04T10:00:05Z", RunId.make("r1")),
+      messageEntry(
+        "u-bg-1",
+        "user",
+        makeInbox("task_completed", '{"seq":138,"title":"Mobile scroll"}'),
+        "2026-12-04T10:05:00Z",
+      ),
+      messageEntry("a-bg-1", "assistant", "Recorded.", "2026-12-04T10:05:05Z", RunId.make("r2")),
+      messageEntry(
+        "u-bg-2",
+        "user",
+        makeInbox("timer_fired", '{"title":"Heartbeat"}'),
+        "2026-12-04T10:10:00Z",
+      ),
+      messageEntry("a-bg-2", "assistant", "Silent.", "2026-12-04T10:10:05Z", RunId.make("r3")),
+      messageEntry(
+        "u-notified",
+        "user",
+        makeInbox("task_failed", '{"seq":140,"title":"Lint error"}'),
+        "2026-12-04T10:15:00Z",
+      ),
+      {
+        kind: "work",
+        id: "w-notify",
+        createdAt: "2026-12-04T10:15:02Z",
+        entry: {
+          id: "w-notify",
+          createdAt: "2026-12-04T10:15:02Z",
+          label: "project_hub",
+          tone: "tool",
+          runId: notifyRunId,
+          toolTitle: "project_hub",
+          toolData: {
+            toolName: "project_hub",
+            input: { action: "notify_user", title: "Lint error", body: "Needs attention" },
+          },
+        },
+      },
+      messageEntry(
+        "a-notified",
+        "assistant",
+        "Notified user.",
+        "2026-12-04T10:15:05Z",
+        notifyRunId,
+      ),
+    ];
+
+    const allRows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "all",
+    });
+    expect(allRows.some((row) => row.kind === "coordinator-background-group")).toBe(false);
+    expect(
+      allRows.filter((row) => row.kind === "message" && row.message.role === "user"),
+    ).toHaveLength(4);
+
+    const forMeRows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+    });
+    expect(forMeRows.map((row) => row.id)).toContain("coordinator-bg-group:u-bg-1");
+    expect(forMeRows.map((row) => row.id)).not.toContain("u-bg-1");
+    expect(forMeRows.map((row) => row.id)).not.toContain("u-bg-2");
+    expect(forMeRows.map((row) => row.id)).toContain("u-human");
+    expect(forMeRows.map((row) => row.id)).toContain("u-notified");
+
+    const groupRow = forMeRows.find((row) => row.kind === "coordinator-background-group");
+    expect(groupRow).toMatchObject({
+      kind: "coordinator-background-group",
+      groupId: "coordinator-bg-group:u-bg-1",
+      turnCount: 2,
+      expanded: false,
+    });
+
+    const lookup = coordinatorBackgroundGroupIdsByEntryId({ timelineEntries });
+    expect(lookup.get("a-bg-2")).toBe("coordinator-bg-group:u-bg-1");
+    expect(lookup.get("a-notified")).toBeUndefined();
+
+    const expandedRows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      coordinatorViewMode: "for_me",
+      expandedCoordinatorBackgroundGroupIds: new Set(["coordinator-bg-group:u-bg-1"]),
+    });
+    expect(expandedRows.map((row) => row.id)).toContain("coordinator-bg-group:u-bg-1");
+    expect(expandedRows.map((row) => row.id)).toContain("u-bg-1");
+    expect(expandedRows.map((row) => row.id)).toContain("u-bg-2");
+  });
 });
