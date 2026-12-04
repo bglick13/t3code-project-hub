@@ -14,14 +14,25 @@ const require = NodeModule.createRequire(import.meta.url);
 
 interface ListInternals {
   readonly checkAtBottom: (ctx: unknown) => void;
+  readonly getPreservedEndAnchorOffsetDiff: (ctx: unknown) => number | undefined;
   readonly settleUserScroll: (ctx: unknown) => void;
+}
+
+interface KeyboardChatHelpers {
+  readonly isScrollAtEnd: (
+    scrollOffset: number,
+    layoutHeight: number,
+    contentHeight: number,
+    inverted?: boolean,
+    endInset?: number,
+  ) => boolean;
 }
 
 // The end checks are internal to the patched bundle; expose them from the native build as seen on iOS.
 function loadPatchedListInternals(): ListInternals {
   const webBundlePath = require.resolve("@legendapp/list/react-native");
   const bundlePath = NodePath.join(NodePath.dirname(webBundlePath), "react-native.js");
-  const source = `${NodeFS.readFileSync(bundlePath, "utf8")}\nmodule.exports.internals = { checkAtBottom, settleUserScroll };`;
+  const source = `${NodeFS.readFileSync(bundlePath, "utf8")}\nmodule.exports.internals = { checkAtBottom, getPreservedEndAnchorOffsetDiff, settleUserScroll };`;
   const inert: object = new Proxy(function () {}, {
     get: (_target, key) => (key === Symbol.toPrimitive ? () => "" : inert),
     apply: () => inert,
@@ -43,7 +54,25 @@ function loadPatchedListInternals(): ListInternals {
   return internals;
 }
 
-const { checkAtBottom, settleUserScroll } = loadPatchedListInternals();
+function loadPatchedKeyboardChatHelpers(): KeyboardChatHelpers {
+  const helpersPath =
+    require.resolve("react-native-keyboard-controller/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/helpers.js");
+  const source = NodeFS.readFileSync(helpersPath, "utf8");
+  const module = { exports: {} as Partial<KeyboardChatHelpers> };
+  NodeVM.compileFunction(source, ["exports", "require", "module"], { filename: helpersPath })(
+    module.exports,
+    () => ({ interpolate: () => 0 }),
+    module,
+  );
+  if (typeof module.exports.isScrollAtEnd !== "function") {
+    throw new Error(`isScrollAtEnd not found in ${helpersPath}`);
+  }
+  return { isScrollAtEnd: module.exports.isScrollAtEnd };
+}
+
+const { checkAtBottom, getPreservedEndAnchorOffsetDiff, settleUserScroll } =
+  loadPatchedListInternals();
+const { isScrollAtEnd } = loadPatchedKeyboardChatHelpers();
 
 // iPhone 17 Pro thread feed: header inset 116, composer inset 142.5, rows 693.29,
 // so the end rests at -38.21 and the start at -116.
@@ -103,5 +132,35 @@ describe("patched LegendList end detection in the thread feed", () => {
 
     expect(values.get("isFollowingEnd")).toBe(false);
     expect(values.get("isWithinMaintainScrollAtEndThreshold")).toBe(false);
+  });
+
+  it("ignores preserved bootstrap end-anchor correction once the user interrupted end following", () => {
+    const { ctx } = createFeedList(1200, 2000);
+    Object.assign(ctx.state, {
+      endFollowInterrupted: true,
+      initialScroll: { index: 0, viewPosition: 1 },
+      lastNativeScroll: 1200,
+    });
+
+    expect(getPreservedEndAnchorOffsetDiff(ctx)).toBeUndefined();
+  });
+});
+
+describe("patched KeyboardChatScrollView isScrollAtEnd", () => {
+  it("accounts for endInset (extraContentPadding) so scrolling up inside Project Hub does not read as at-end", () => {
+    // Live iPhone 18 Pro Project Hub Coordinator measurements:
+    // layoutHeight = 638, raw contentHeight = 20268, extraContentPadding = 106 -> maxScroll = 19736.
+    const layoutHeight = 638;
+    const contentHeight = 20268;
+    const endInset = 106;
+    const maxScroll = contentHeight - layoutHeight + endInset;
+
+    expect(isScrollAtEnd(maxScroll, layoutHeight, contentHeight, false, endInset)).toBe(true);
+    expect(isScrollAtEnd(maxScroll - 15, layoutHeight, contentHeight, false, endInset)).toBe(true);
+    // Scrolled up 75pt: previously evaluated to true when endInset was omitted, shifting scroll down.
+    expect(isScrollAtEnd(maxScroll - 75, layoutHeight, contentHeight, false, endInset)).toBe(false);
+    expect(isScrollAtEnd(maxScroll - 120, layoutHeight, contentHeight, false, endInset)).toBe(
+      false,
+    );
   });
 });

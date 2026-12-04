@@ -303,6 +303,8 @@ export interface ThreadDetailScreenProps {
   readonly serverConfig: T3ServerConfig | null;
   readonly layoutVariant?: LayoutVariant;
   readonly usesAutomaticContentInsets?: boolean;
+  readonly registerWithNativeHeader?: boolean;
+  readonly suspended?: boolean;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onOpenConnectionEditor: () => void;
   readonly onChangeDraftMessage: (value: string) => void;
@@ -1089,9 +1091,10 @@ function ThreadDetailBody(
     lastKnownKeyboardHeight > 0 ? lastKnownKeyboardHeight : ESTIMATED_KEYBOARD_HEIGHT;
   // Waiting for a visibility render misses the first keyboard frames.
   const keyboardStickyEnabled =
-    Platform.OS === "ios"
+    !props.suspended &&
+    (Platform.OS === "ios"
       ? deviceType !== "duo-unfolded" || (composerOwnsKeyboard && !sidebarSearchActive)
-      : !keyboardStateSuspect;
+      : !keyboardStateSuspect);
   const estimatedOverlayHeight = composerOverlapHeight;
   const contentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   const onComposerLayout = useCallback(
@@ -1204,6 +1207,14 @@ function ThreadDetailBody(
   const userInputCardTop = useSharedValue(0);
   const composerPopoverHeight = useSharedValue(0);
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- freezes KeyboardChatScrollView while hidden behind another compact pane so keyboard edits there cannot shift scroll
+  useEffect(() => {
+    if (!props.suspended) return;
+    freeze.set(true);
+    return () => {
+      freeze.set(false);
+    };
+  }, [props.suspended, freeze]);
   const reduceMotion = useReducedMotion();
   const floatingCoverageTarget = showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : 0;
   const floatingControlCoverage = useDerivedValue(
@@ -1620,6 +1631,7 @@ function ThreadDetailBody(
                   contentSideInsets={deriveContentSideInsets(nativeMetrics)}
                   layoutVariant={layoutVariant}
                   usesAutomaticContentInsets={props.usesAutomaticContentInsets}
+                  registerWithNativeHeader={props.registerWithNativeHeader}
                   onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                   onIsAtEndChange={setIsAtEnd}
                   skills={selectedProviderSkills}

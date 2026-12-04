@@ -198,6 +198,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
   readonly embeddedInSplitPane?: boolean;
+  readonly suspended?: boolean;
   readonly disableAndroidBackHandler?: boolean;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
@@ -1425,7 +1426,9 @@ function ThreadRouteContent(
         }
         dispatchingMessageId={composer.dispatchingQueuedMessageId}
         layoutVariant={layout.variant}
-        usesAutomaticContentInsets={usesNativeHeaderGlass}
+        usesAutomaticContentInsets={usesNativeHeaderGlass && !props.embeddedInSplitPane}
+        registerWithNativeHeader={!props.embeddedInSplitPane}
+        suspended={props.suspended}
         onOpenConnectionEditor={handleOpenConnectionEditor}
         onChangeDraftMessage={composer.onChangeDraftMessage}
         onPickDraftMedia={composer.onPickDraftMedia}

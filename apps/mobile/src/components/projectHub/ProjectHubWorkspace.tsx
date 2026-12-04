@@ -123,7 +123,7 @@ export function ProjectHubWorkspace(props: {
   readonly snapshot: ProjectHubSnapshot;
   readonly activeWorkerCount: number;
   readonly deepLink?: ProjectHubDeepLinkParams | null;
-  readonly renderThreadPane: (threadId: ThreadId) => ReactNode;
+  readonly renderThreadPane: (threadId: ThreadId, isVisible: boolean) => ReactNode;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
   readonly onOpenProjectSettings?: () => void;
 }) {
@@ -398,6 +398,10 @@ export function ProjectHubWorkspace(props: {
 
   const showThreadPane = duoLayout.isSplitPane || viewState.compactPane === "thread";
   const showHubPane = duoLayout.isSplitPane || viewState.compactPane === "hub";
+  const [hasShownThreadPane, setHasShownThreadPane] = useState(showThreadPane);
+  if (showThreadPane && !hasShownThreadPane) {
+    setHasShownThreadPane(true);
+  }
   const [visiblePaneOwner] = useState(() => Symbol("ProjectHubWorkspace"));
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the active visible Project Hub tab and pane to the external notification handler for foreground suppression.
@@ -417,7 +421,7 @@ export function ProjectHubWorkspace(props: {
     };
   }, [visiblePaneOwner]);
 
-  const threadPaneContent = (
+  const threadPaneContent = hasShownThreadPane ? (
     <View className="flex-1 bg-screen">
       <ProjectHubThreadPaneHeader
         environmentId={props.environmentId}
@@ -435,7 +439,7 @@ export function ProjectHubWorkspace(props: {
       ) : null}
       {activeThreadId ? (
         <View className="min-h-0 flex-1 overflow-hidden">
-          {props.renderThreadPane(activeThreadId)}
+          {props.renderThreadPane(activeThreadId, showThreadPane)}
         </View>
       ) : (
         <View className="flex-1 items-center justify-center px-6">
@@ -461,7 +465,7 @@ export function ProjectHubWorkspace(props: {
         </View>
       )}
     </View>
-  );
+  ) : null;
 
   const hubPaneContent = (
     <View className="flex-1 bg-screen">
@@ -517,8 +521,21 @@ export function ProjectHubWorkspace(props: {
     </View>
   );
 
-  // Keep both pane host slots mounted in a single stable parent tree so fold/unfold resizes and
-  // compact pane switches never unmount the embedded thread or wipe unsent Hub state.
+  // Keep both pane host slots in a single stable parent tree so fold/unfold resizes and compact
+  // pane switches preserve mounted state. Defer the compact thread pane's first mount until shown
+  // and hide inactive compact panes off-layer at full bounds instead of 0x0 so LegendList never
+  // bootstraps or collapses rows to height 0 (which re-arms end-following and snaps to bottom).
+  const hiddenCompactPaneStyle = {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0,
+    zIndex: 0,
+    overflow: "hidden",
+  } as const;
+
   return (
     <View ref={workspaceRef} className="flex-1 bg-screen" onLayout={handleContainerLayout}>
       {!duoLayout.isSplitPane ? (
@@ -536,6 +553,7 @@ export function ProjectHubWorkspace(props: {
       <View
         className="flex-1 bg-screen"
         style={{
+          position: "relative",
           flexDirection: duoLayout.isSplitPane ? "row" : "column",
           paddingLeft: duoLayout.isSplitPane ? duoLayout.horizontalSafeInsetLeft : 0,
           paddingRight: duoLayout.isSplitPane ? duoLayout.horizontalSafeInsetRight : 0,
@@ -549,8 +567,8 @@ export function ProjectHubWorkspace(props: {
             duoLayout.isSplitPane
               ? { width: duoLayout.primaryPaneWidth ?? undefined, minWidth: 0 }
               : showThreadPane
-                ? { flex: 1, minWidth: 0 }
-                : { display: "none", flex: 0, width: 0, height: 0, overflow: "hidden" }
+                ? { flex: 1, minWidth: 0, zIndex: 1 }
+                : hiddenCompactPaneStyle
           }
         >
           {threadPaneContent}
@@ -576,8 +594,8 @@ export function ProjectHubWorkspace(props: {
             duoLayout.isSplitPane
               ? { flex: 1, minWidth: 0 }
               : showHubPane
-                ? { flex: 1, minWidth: 0 }
-                : { display: "none", flex: 0, width: 0, height: 0, overflow: "hidden" }
+                ? { flex: 1, minWidth: 0, zIndex: 1 }
+                : hiddenCompactPaneStyle
           }
         >
           {hubPaneContent}

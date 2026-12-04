@@ -1,7 +1,11 @@
+diff --git a/AGENTS.md b/AGENTS.md
+deleted file mode 100644
+index 83f8dd3a7bf6f678748e2221c44c63ed8685ad6a..0000000000000000000000000000000000000000
 diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
+index 6eb3817789f89c684d4b5e1830b21a9cc4b2ba03..315bcd3d281a61620901e31660ca7c016fa49841 100644
 --- a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
 +++ b/android/src/main/java/com/reactnativekeyboardcontroller/listeners/KeyboardAnimationCallback.kt
-@@ -66,6 +66,7 @@
+@@ -66,6 +66,7 @@ class KeyboardAnimationCallback(
    // state variables
    private var persistentKeyboardHeight = getCurrentKeyboardHeight()
    private var prevKeyboardHeight = getCurrentKeyboardHeight()
@@ -9,7 +13,7 @@ diff --git a/android/src/main/java/com/reactnativekeyboardcontroller/listeners/K
    private var isKeyboardVisible = false
    private var isTransitioning = false
    private var duration = 0
-@@ -176,7 +177,10 @@
+@@ -176,7 +177,10 @@ class KeyboardAnimationCallback(
      // always verify insets, because sometimes default lifecycle methods may not be invoked
      // (when we press "Share" on Android 16, when Modal closes keyboard, when permission Alert presented etc.)
      val newHeight = getCurrentKeyboardHeight(insets)
@@ -39,7 +43,7 @@ index cdbd63359be9c04fbb0cb30b3cbd1e399bb72d9a..41a72bcc5ebde85237e6aa6bd8240712
  
    @objc func unmount() {
 diff --git a/ios/observers/movement/observer/KeyboardMovementObserver+Listeners.swift b/ios/observers/movement/observer/KeyboardMovementObserver+Listeners.swift
-index 545a5b20f6caac289afdfd11cd7596d57de14122..fbdc9840113ee8caaac685d6f14d7d9f3c725c75 100644
+index 545a5b20f6caac289afdfd11cd7596d57de14122..8a576d9d04973af754e2d9d327fe96df2c8536be 100644
 --- a/ios/observers/movement/observer/KeyboardMovementObserver+Listeners.swift
 +++ b/ios/observers/movement/observer/KeyboardMovementObserver+Listeners.swift
 @@ -8,11 +8,17 @@
@@ -131,7 +135,7 @@ index ae97d611a7f727ebbb0e17eabbb3294e1cc76a2f..2ea1d2ddd3fac6ad418d97c700ab885f
    @objc public init(
      handler: @escaping (NSString, NSNumber, NSNumber, NSNumber, NSNumber) -> Void,
 diff --git a/lib/commonjs/components/KeyboardChatScrollView/index.js b/lib/commonjs/components/KeyboardChatScrollView/index.js
-index 0b78ff38d8f0a2360632df3d9988c0c32bd56b99..9600d6c8ac857a3f56753f49b5a52e3eb830eaba 100644
+index 0b78ff38d8f0a2360632df3d9988c0c32bd56b99..94b2cfa573be33478750d25f569f776953c10696 100644
 --- a/lib/commonjs/components/KeyboardChatScrollView/index.js
 +++ b/lib/commonjs/components/KeyboardChatScrollView/index.js
 @@ -28,9 +28,12 @@ const KeyboardChatScrollView = /*#__PURE__*/(0, _react.forwardRef)(({
@@ -204,9 +208,25 @@ index 0b78ff38d8f0a2360632df3d9988c0c32bd56b99..9600d6c8ac857a3f56753f49b5a52e3e
      onLayoutInternal(e);
      onLayoutProp === null || onLayoutProp === void 0 || onLayoutProp(e);
 diff --git a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/helpers.js b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/helpers.js
-index 4d33b3fe426070cf312fc493ce902b2c24d853ea..6a787d3054ba09e90c54b615ab302df51a2888f7 100644
+index 4d33b3fe426070cf312fc493ce902b2c24d853ea..5b4bcbe1e38a1a8417d40cb9922d7fa185f4498c 100644
 --- a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/helpers.js
 +++ b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/helpers.js
+@@ -49,13 +49,13 @@ const getEffectiveHeight = (height, targetKeyboardHeight, offset) => {
+  * ```
+  */
+ exports.getEffectiveHeight = getEffectiveHeight;
+-const isScrollAtEnd = (scrollOffset, layoutHeight, contentHeight, inverted = false) => {
++const isScrollAtEnd = (scrollOffset, layoutHeight, contentHeight, inverted = false, endInset = 0) => {
+   "worklet";
+ 
+   if (inverted) {
+     return scrollOffset <= AT_END_THRESHOLD;
+   }
+-  return scrollOffset + layoutHeight >= contentHeight - AT_END_THRESHOLD;
++  return scrollOffset + layoutHeight >= contentHeight + endInset - AT_END_THRESHOLD;
+ };
+ 
+ /**
 @@ -206,7 +206,7 @@ const clampedScrollTarget = (offsetBeforeScroll, keyboardHeight, contentHeight,
   * ```
   */
@@ -230,7 +250,7 @@ index 4d33b3fe426070cf312fc493ce902b2c24d853ea..6a787d3054ba09e90c54b615ab302df5
  //# sourceMappingURL=helpers.js.map
 \ No newline at end of file
 diff --git a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js
-index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..480b60f7b55d7a4945bf163e5378311638c437fc 100644
+index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..4fdc517bdf5fa255aa248c7dde2daa01d9e731d2 100644
 --- a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js
 +++ b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js
 @@ -32,7 +32,9 @@ function useChatKeyboard(scrollViewRef, options) {
@@ -244,17 +264,20 @@ index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..480b60f7b55d7a4945bf163e53783116
    } = options;
    const padding = (0, _reactNativeReanimated.useSharedValue)(0);
    const currentHeight = (0, _reactNativeReanimated.useSharedValue)(0);
-@@ -67,6 +69,9 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -67,7 +69,11 @@ function useChatKeyboard(scrollViewRef, options) {
          prevAbsorption.value = padding.value;
        }
        const effective = (0, _helpers.getEffectiveHeight)(e.height, targetKeyboardHeight.value, offset);
+-      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted);
 +      if (e.duration === 0) {
 +        currentHeight.value = effective;
 +      }
-       const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted);
++      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value)) + adjustedInsetCompensation;
++      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
  
        // Scale minimum padding absorption by how much of it is visible.
-@@ -75,7 +80,7 @@ function useChatKeyboard(scrollViewRef, options) {
+       // Fully visible → full absorption; fully off-screen → no absorption.
+@@ -75,7 +81,7 @@ function useChatKeyboard(scrollViewRef, options) {
        const visiblePadding = visibleFraction * blankSpace.value;
        const minimumPaddingAbsorbed = Math.max(0, visiblePadding - extraContentPadding.value);
        const scrollEffective = (0, _helpers.getScrollEffective)(effective, minimumPaddingAbsorbed);
@@ -263,7 +286,7 @@ index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..480b60f7b55d7a4945bf163e53783116
  
        // `onInteractive` owns the native scroll offset. When its final
        // keyboardWillHide event arrives, consume the marker so this
-@@ -95,8 +100,8 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -95,8 +101,8 @@ function useChatKeyboard(scrollViewRef, options) {
            const maxScroll = Math.max(size.value.height - layout.value.height, 0);
            contentOffsetY.value = Math.max(-actualTotalPadding, Math.min(scroll.value, maxScroll));
          } else {
@@ -274,7 +297,7 @@ index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..480b60f7b55d7a4945bf163e53783116
          }
          return;
        }
-@@ -110,8 +115,8 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -110,8 +116,8 @@ function useChatKeyboard(scrollViewRef, options) {
            const maxScroll = Math.max(size.value.height - layout.value.height, 0);
            contentOffsetY.value = Math.max(-actualTotalPadding, Math.min(scroll.value, maxScroll));
          } else {
@@ -285,7 +308,7 @@ index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..480b60f7b55d7a4945bf163e53783116
          }
          return;
        }
-@@ -137,17 +142,25 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -137,17 +143,25 @@ function useChatKeyboard(scrollViewRef, options) {
          contentOffsetY.value = scroll.value;
          return;
        }
@@ -316,7 +339,7 @@ index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..480b60f7b55d7a4945bf163e53783116
      },
      onEnd: e => {
        "worklet";
-@@ -156,9 +169,10 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -156,9 +170,10 @@ function useChatKeyboard(scrollViewRef, options) {
          return;
        }
        const effective = (0, _helpers.getEffectiveHeight)(e.height, targetKeyboardHeight.value, offset);
@@ -328,8 +351,22 @@ index 8ac59042f670460fa822b1a36d971e4c0d5abe2f..480b60f7b55d7a4945bf163e53783116
    return {
      padding,
      currentHeight,
+diff --git a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
+index b23f1f527a2f127f3c78f542fb599eed0d235da4..41a4d8509337c9476f0b42494c61ee19c560e743 100644
+--- a/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
++++ b/lib/commonjs/components/KeyboardChatScrollView/useChatKeyboard/index.js
+@@ -76,7 +76,8 @@ function useChatKeyboard(scrollViewRef, options) {
+         closing.value = true;
+       }
+       const effective = (0, _helpers.getEffectiveHeight)(e.height, targetKeyboardHeight.value, offset);
+-      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted);
++      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value));
++      const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
+ 
+       // Scale minimum padding absorption by how much of it is visible.
+       // Fully visible → full absorption; fully off-screen → no absorption.
 diff --git a/lib/commonjs/components/KeyboardChatScrollView/useExtraContentPadding/index.js b/lib/commonjs/components/KeyboardChatScrollView/useExtraContentPadding/index.js
-index 1c2912e70a1a0c4a75ae8ec4cfbc4d7fa7bc6b83..eaf845042700207e4251b2fa66e5797b606f1fbb 100644
+index 1c2912e70a1a0c4a75ae8ec4cfbc4d7fa7bc6b83..f6289be8784ac1b859d8af302328aa602dd4d9f3 100644
 --- a/lib/commonjs/components/KeyboardChatScrollView/useExtraContentPadding/index.js
 +++ b/lib/commonjs/components/KeyboardChatScrollView/useExtraContentPadding/index.js
 @@ -33,6 +33,8 @@ function useExtraContentPadding(options) {
@@ -352,7 +389,23 @@ index 1c2912e70a1a0c4a75ae8ec4cfbc4d7fa7bc6b83..eaf845042700207e4251b2fa66e5797b
      // Native scroll offsets are pixel-rounded. Feeding their fractions back
      // into each animation step accumulates drift depending on frame timing.
      // Round absolute totals before subtracting so the total movement stays
-@@ -120,14 +122,15 @@ function useExtraContentPadding(options) {
+@@ -85,7 +87,9 @@ function useExtraContentPadding(options) {
+       // blankSpace or rounding absorbed the change
+       return;
+     }
+-    const atEnd = (0, _helpers.isScrollAtEnd)(scroll.value, layout.value.height, size.value.height, inverted);
++    const base = lastCommanded.value !== null && scroll.value === lastObservedScroll.value ? lastCommanded.value : scroll.value;
++    const previousEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, keyboardPadding.value + previous)) + adjustedInsetCompensation;
++    const atEnd = (0, _helpers.isScrollAtEnd)(base, layout.value.height, size.value.height, inverted, previousEndInset);
+ 
+     // "persistent": scroll on grow, hold position on shrink (unless at end)
+     if (keyboardLiftBehavior === "persistent" && effectiveDelta < 0 && !atEnd) {
+@@ -115,19 +119,19 @@ function useExtraContentPadding(options) {
+     // unchanged or already shows our latest scroll. If it arrives with an
+     // older one (we already asked for 140, but event says 120), we treat
+     // it as a real move, continue from 120 and stay 20px behind.
+-    const base = lastCommanded.value !== null && scroll.value === lastObservedScroll.value ? lastCommanded.value : scroll.value;
+     let target;
      if (inverted) {
        target = Math.max(base - effectiveDelta, -currentTotal);
      } else {
@@ -431,7 +484,7 @@ index f27c5a095129cf60831088a73ce94d44f3ba52cd..3c2f7569510d0a56fd937b6e91a6adc0
    const keepFocus = (options === null || options === void 0 ? void 0 : options.keepFocus) ?? false;
    const animated = (options === null || options === void 0 ? void 0 : options.animated) ?? true;
 diff --git a/lib/module/components/KeyboardChatScrollView/index.js b/lib/module/components/KeyboardChatScrollView/index.js
-index e0c83918d9569e2ff541e45d31460121c73ec225..724c62e2892f75f6bb53844b84c1ade1bf87c7ec 100644
+index e0c83918d9569e2ff541e45d31460121c73ec225..e11a0d98f3d9c149184a692f6e69d0d43ef9b27d 100644
 --- a/lib/module/components/KeyboardChatScrollView/index.js
 +++ b/lib/module/components/KeyboardChatScrollView/index.js
 @@ -1,9 +1,9 @@
@@ -517,9 +570,25 @@ index e0c83918d9569e2ff541e45d31460121c73ec225..724c62e2892f75f6bb53844b84c1ade1
      onLayoutInternal(e);
      onLayoutProp === null || onLayoutProp === void 0 || onLayoutProp(e);
 diff --git a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/helpers.js b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/helpers.js
-index 295e2219b560519b8d033968b5105d1da3e77315..2f7b87e6c68956f757db94a8197c1c61d1fafe28 100644
+index 295e2219b560519b8d033968b5105d1da3e77315..994863b78b5486a6bb8512203d8cabc9841d0493 100644
 --- a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/helpers.js
 +++ b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/helpers.js
+@@ -42,13 +42,13 @@ export const getEffectiveHeight = (height, targetKeyboardHeight, offset) => {
+  * const atEndInverted = isScrollAtEnd(5, 800, 2000, true); // true (5 <= 20)
+  * ```
+  */
+-export const isScrollAtEnd = (scrollOffset, layoutHeight, contentHeight, inverted = false) => {
++export const isScrollAtEnd = (scrollOffset, layoutHeight, contentHeight, inverted = false, endInset = 0) => {
+   "worklet";
+ 
+   if (inverted) {
+     return scrollOffset <= AT_END_THRESHOLD;
+   }
+-  return scrollOffset + layoutHeight >= contentHeight - AT_END_THRESHOLD;
++  return scrollOffset + layoutHeight >= contentHeight + endInset - AT_END_THRESHOLD;
+ };
+ 
+ /**
 @@ -193,7 +193,7 @@ export const clampedScrollTarget = (offsetBeforeScroll, keyboardHeight, contentH
   * computeIOSContentOffset(100, 300, 1000, 800, false); // 400
   * ```
@@ -542,7 +611,7 @@ index 295e2219b560519b8d033968b5105d1da3e77315..2f7b87e6c68956f757db94a8197c1c61
  //# sourceMappingURL=helpers.js.map
 \ No newline at end of file
 diff --git a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js
-index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..753893680fd20f207491f0c2dbca49da185e4373 100644
+index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..6e492c8935de9578e4182994487692eaca182076 100644
 --- a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js
 +++ b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.ios.js
 @@ -25,7 +25,9 @@ function useChatKeyboard(scrollViewRef, options) {
@@ -556,17 +625,20 @@ index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..753893680fd20f207491f0c2dbca49da
    } = options;
    const padding = useSharedValue(0);
    const currentHeight = useSharedValue(0);
-@@ -60,6 +62,9 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -60,7 +62,11 @@ function useChatKeyboard(scrollViewRef, options) {
          prevAbsorption.value = padding.value;
        }
        const effective = getEffectiveHeight(e.height, targetKeyboardHeight.value, offset);
+-      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted);
 +      if (e.duration === 0) {
 +        currentHeight.value = effective;
 +      }
-       const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted);
++      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value)) + adjustedInsetCompensation;
++      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
  
        // Scale minimum padding absorption by how much of it is visible.
-@@ -68,7 +73,7 @@ function useChatKeyboard(scrollViewRef, options) {
+       // Fully visible → full absorption; fully off-screen → no absorption.
+@@ -68,7 +74,7 @@ function useChatKeyboard(scrollViewRef, options) {
        const visiblePadding = visibleFraction * blankSpace.value;
        const minimumPaddingAbsorbed = Math.max(0, visiblePadding - extraContentPadding.value);
        const scrollEffective = getScrollEffective(effective, minimumPaddingAbsorbed);
@@ -575,7 +647,7 @@ index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..753893680fd20f207491f0c2dbca49da
  
        // `onInteractive` owns the native scroll offset. When its final
        // keyboardWillHide event arrives, consume the marker so this
-@@ -88,8 +93,8 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -88,8 +94,8 @@ function useChatKeyboard(scrollViewRef, options) {
            const maxScroll = Math.max(size.value.height - layout.value.height, 0);
            contentOffsetY.value = Math.max(-actualTotalPadding, Math.min(scroll.value, maxScroll));
          } else {
@@ -586,7 +658,7 @@ index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..753893680fd20f207491f0c2dbca49da
          }
          return;
        }
-@@ -103,8 +108,8 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -103,8 +109,8 @@ function useChatKeyboard(scrollViewRef, options) {
            const maxScroll = Math.max(size.value.height - layout.value.height, 0);
            contentOffsetY.value = Math.max(-actualTotalPadding, Math.min(scroll.value, maxScroll));
          } else {
@@ -597,7 +669,7 @@ index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..753893680fd20f207491f0c2dbca49da
          }
          return;
        }
-@@ -130,17 +135,25 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -130,17 +136,25 @@ function useChatKeyboard(scrollViewRef, options) {
          contentOffsetY.value = scroll.value;
          return;
        }
@@ -628,7 +700,7 @@ index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..753893680fd20f207491f0c2dbca49da
      },
      onEnd: e => {
        "worklet";
-@@ -149,9 +162,10 @@ function useChatKeyboard(scrollViewRef, options) {
+@@ -149,9 +163,10 @@ function useChatKeyboard(scrollViewRef, options) {
          return;
        }
        const effective = getEffectiveHeight(e.height, targetKeyboardHeight.value, offset);
@@ -640,8 +712,22 @@ index 6a941e83d1c4a9c5cc57be4881ffe7121cd2b9a6..753893680fd20f207491f0c2dbca49da
    return {
      padding,
      currentHeight,
+diff --git a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
+index 8ccd1236acf2b5abce4eb552a8f0967697b4f883..5be7b8264b43b4e1d830b9a0e49628225c133c13 100644
+--- a/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
++++ b/lib/module/components/KeyboardChatScrollView/useChatKeyboard/index.js
+@@ -69,7 +69,8 @@ function useChatKeyboard(scrollViewRef, options) {
+         closing.value = true;
+       }
+       const effective = getEffectiveHeight(e.height, targetKeyboardHeight.value, offset);
+-      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted);
++      const currentEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, padding.value + extraContentPadding.value));
++      const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted, currentEndInset);
+ 
+       // Scale minimum padding absorption by how much of it is visible.
+       // Fully visible → full absorption; fully off-screen → no absorption.
 diff --git a/lib/module/components/KeyboardChatScrollView/useExtraContentPadding/index.js b/lib/module/components/KeyboardChatScrollView/useExtraContentPadding/index.js
-index 458bced308670ec6bb30f8f5ef037ab841f4372b..9b7f1a5e9fa38928a07e7a462919105b76fe3155 100644
+index 458bced308670ec6bb30f8f5ef037ab841f4372b..4c97873e5442f3226212dccec219ce044ce8bbac 100644
 --- a/lib/module/components/KeyboardChatScrollView/useExtraContentPadding/index.js
 +++ b/lib/module/components/KeyboardChatScrollView/useExtraContentPadding/index.js
 @@ -27,6 +27,8 @@ function useExtraContentPadding(options) {
@@ -664,7 +750,23 @@ index 458bced308670ec6bb30f8f5ef037ab841f4372b..9b7f1a5e9fa38928a07e7a462919105b
      // Native scroll offsets are pixel-rounded. Feeding their fractions back
      // into each animation step accumulates drift depending on frame timing.
      // Round absolute totals before subtracting so the total movement stays
-@@ -114,15 +116,16 @@ function useExtraContentPadding(options) {
+@@ -79,7 +81,9 @@ function useExtraContentPadding(options) {
+       // blankSpace or rounding absorbed the change
+       return;
+     }
+-    const atEnd = isScrollAtEnd(scroll.value, layout.value.height, size.value.height, inverted);
++    const base = lastCommanded.value !== null && scroll.value === lastObservedScroll.value ? lastCommanded.value : scroll.value;
++    const previousEndInset = Math.min(layout.value.height, Math.max(blankSpace.value, keyboardPadding.value + previous)) + adjustedInsetCompensation;
++    const atEnd = isScrollAtEnd(base, layout.value.height, size.value.height, inverted, previousEndInset);
+ 
+     // "persistent": scroll on grow, hold position on shrink (unless at end)
+     if (keyboardLiftBehavior === "persistent" && effectiveDelta < 0 && !atEnd) {
+@@ -109,20 +113,20 @@ function useExtraContentPadding(options) {
+     // unchanged or already shows our latest scroll. If it arrives with an
+     // older one (we already asked for 140, but event says 120), we treat
+     // it as a real move, continue from 120 and stay 20px behind.
+-    const base = lastCommanded.value !== null && scroll.value === lastObservedScroll.value ? lastCommanded.value : scroll.value;
+     let target;
      if (inverted) {
        target = Math.max(base - effectiveDelta, -currentTotal);
      } else {
@@ -759,9 +861,18 @@ index eba1514c2d94ae42c024da3882475567a8e8260b..6597d80df11f973ceb2f52c30ee0ece8
       * Fires whenever the effective content inset changes — the static `contentInset`
       * prop combined with the dynamic keyboard-driven padding.
 diff --git a/lib/typescript/components/KeyboardChatScrollView/useChatKeyboard/helpers.d.ts b/lib/typescript/components/KeyboardChatScrollView/useChatKeyboard/helpers.d.ts
-index 2b51cc4737b4a05b5396da31e67e54177f43c498..3acec1fbddee6227915590a6c8d449757cb4d7b2 100644
+index 2b51cc4737b4a05b5396da31e67e54177f43c498..c46181ea7dfdc3fcdc078d4693cf6acf1c68be39 100644
 --- a/lib/typescript/components/KeyboardChatScrollView/useChatKeyboard/helpers.d.ts
 +++ b/lib/typescript/components/KeyboardChatScrollView/useChatKeyboard/helpers.d.ts
+@@ -32,7 +32,7 @@ export declare const getEffectiveHeight: (height: number, targetKeyboardHeight:
+  * const atEndInverted = isScrollAtEnd(5, 800, 2000, true); // true (5 <= 20)
+  * ```
+  */
+-export declare const isScrollAtEnd: (scrollOffset: number, layoutHeight: number, contentHeight: number, inverted?: boolean) => boolean;
++export declare const isScrollAtEnd: (scrollOffset: number, layoutHeight: number, contentHeight: number, inverted?: boolean, endInset?: number) => boolean;
+ /**
+  * Decide whether content should be shifted based on the keyboard lift behavior.
+  *
 @@ -129,4 +129,4 @@ export declare const clampedScrollTarget: (offsetBeforeScroll: number, keyboardH
   * computeIOSContentOffset(100, 300, 1000, 800, false); // 400
   * ```
@@ -818,7 +929,7 @@ index 5c92b3850e21039eb7f11eb2944e2478c0ebab88..01d310135f5328f687087db09d9efb6a
 +declare function useFrozenPadding({ freeze, offset, padding, currentHeight, }: UseFrozenPaddingOptions): void;
  export { useFrozenPadding };
 diff --git a/src/components/KeyboardChatScrollView/index.tsx b/src/components/KeyboardChatScrollView/index.tsx
-index 935bc71dabad6cd5c82bab77f64b5b6e1e5dc9b6..5306506e791c64e6c64abc91499c8974ac318301 100644
+index 935bc71dabad6cd5c82bab77f64b5b6e1e5dc9b6..c17cdd5df18e3b62713179a7c438da42e028e70a 100644
 --- a/src/components/KeyboardChatScrollView/index.tsx
 +++ b/src/components/KeyboardChatScrollView/index.tsx
 @@ -1,9 +1,13 @@
@@ -946,10 +1057,29 @@ index b7c98c8ede80f690c8c9ad60263efe3ebd5b73df..e1012a80d59ff172396ff17550cb8402
     * Fires whenever the effective content inset changes — the static `contentInset`
     * prop combined with the dynamic keyboard-driven padding.
 diff --git a/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts b/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts
-index 37eacd10857cd70c51b3468c4b466e4959d0a415..3d77ab27c614f44b64da8270823942cb670b097b 100644
+index 37eacd10857cd70c51b3468c4b466e4959d0a415..4fee22b5cb35c8daf12d5ac2e1d072184936328c 100644
 --- a/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts
 +++ b/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts
-@@ -245,6 +245,7 @@ export const computeIOSContentOffset = (
+@@ -59,6 +59,7 @@ export const isScrollAtEnd = (
+   layoutHeight: number,
+   contentHeight: number,
+   inverted: boolean = false,
++  endInset: number = 0,
+ ): boolean => {
+   "worklet";
+ 
+@@ -66,7 +67,9 @@ export const isScrollAtEnd = (
+     return scrollOffset <= AT_END_THRESHOLD;
+   }
+ 
+-  return scrollOffset + layoutHeight >= contentHeight - AT_END_THRESHOLD;
++  return (
++    scrollOffset + layoutHeight >= contentHeight + endInset - AT_END_THRESHOLD
++  );
+ };
+ 
+ /**
+@@ -245,6 +248,7 @@ export const computeIOSContentOffset = (
    layoutHeight: number,
    inverted: boolean,
    totalPaddingForMaxScroll?: number,
@@ -957,7 +1087,7 @@ index 37eacd10857cd70c51b3468c4b466e4959d0a415..3d77ab27c614f44b64da8270823942cb
  ): number => {
    "worklet";
  
-@@ -262,7 +263,14 @@ export const computeIOSContentOffset = (
+@@ -262,7 +266,14 @@ export const computeIOSContentOffset = (
      );
    }
  
@@ -975,7 +1105,7 @@ index 37eacd10857cd70c51b3468c4b466e4959d0a415..3d77ab27c614f44b64da8270823942cb
 +  );
  };
 diff --git a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ios.ts b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ios.ts
-index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e3cb63d7d 100644
+index f67fc0d1706bc7ab9169da533514a961799a5551..d39840f77f82c5e27d18b93428a5a82403119a42 100644
 --- a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ios.ts
 +++ b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ios.ts
 @@ -43,6 +43,8 @@ function useChatKeyboard(
@@ -987,7 +1117,7 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e
    } = options;
  
    const padding = useSharedValue(0);
-@@ -90,6 +92,10 @@ function useChatKeyboard(
+@@ -90,11 +92,21 @@ function useChatKeyboard(
            offset,
          );
  
@@ -995,10 +1125,21 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e
 +          currentHeight.value = effective;
 +        }
 +
++        const currentEndInset =
++          Math.min(
++            layout.value.height,
++            Math.max(blankSpace.value, padding.value + extraContentPadding.value),
++          ) + adjustedInsetCompensation;
          const atEnd = isScrollAtEnd(
            scroll.value,
            layout.value.height,
-@@ -115,10 +121,12 @@ function useChatKeyboard(
+           size.value.height,
+           inverted,
++          currentEndInset,
+         );
+ 
+         // Scale minimum padding absorption by how much of it is visible.
+@@ -115,10 +127,12 @@ function useChatKeyboard(
            effective,
            minimumPaddingAbsorbed,
          );
@@ -1015,7 +1156,7 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e
  
          // `onInteractive` owns the native scroll offset. When its final
          // keyboardWillHide event arrives, consume the marker so this
-@@ -152,11 +160,11 @@ function useChatKeyboard(
+@@ -152,11 +166,11 @@ function useChatKeyboard(
            } else {
              const maxScroll = Math.max(
                size.value.height - layout.value.height + actualTotalPadding,
@@ -1029,7 +1170,7 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e
                Math.min(scroll.value, maxScroll),
              );
            }
-@@ -187,11 +195,11 @@ function useChatKeyboard(
+@@ -187,11 +201,11 @@ function useChatKeyboard(
            } else {
              const maxScroll = Math.max(
                size.value.height - layout.value.height + actualTotalPadding,
@@ -1043,7 +1184,7 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e
                Math.min(scroll.value, maxScroll),
              );
            }
-@@ -241,17 +249,36 @@ function useChatKeyboard(
+@@ -241,17 +255,36 @@ function useChatKeyboard(
            layout.value.height,
            inverted,
            actualTotalPadding,
@@ -1084,7 +1225,7 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e
        },
        onEnd: (e) => {
          "worklet";
-@@ -266,10 +293,18 @@ function useChatKeyboard(
+@@ -266,10 +299,18 @@ function useChatKeyboard(
            offset,
          );
  
@@ -1104,6 +1245,27 @@ index f67fc0d1706bc7ab9169da533514a961799a5551..a599edb77c094574c57adcb217d8404e
    );
  
    return {
+diff --git a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
+index 314eb35d6f3223150d501dc58906ed7fc3db1a5d..8ce95f1fe51d6e1f4322517274978188fc795430 100644
+--- a/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
++++ b/src/components/KeyboardChatScrollView/useChatKeyboard/index.ts
+@@ -108,11 +108,16 @@ function useChatKeyboard(
+           offset,
+         );
+ 
++        const currentEndInset = Math.min(
++          layout.value.height,
++          Math.max(blankSpace.value, padding.value + extraContentPadding.value),
++        );
+         const atEnd = isScrollAtEnd(
+           scroll.value,
+           layout.value.height,
+           size.value.height,
+           inverted,
++          currentEndInset,
+         );
+ 
+         // Scale minimum padding absorption by how much of it is visible.
 diff --git a/src/components/KeyboardChatScrollView/useChatKeyboard/types.ts b/src/components/KeyboardChatScrollView/useChatKeyboard/types.ts
 index f89b7c81f4ac0e85e98b790c75309b7203be1fb2..02e0e196f2f6c3222317429716e50da487ac45e3 100644
 --- a/src/components/KeyboardChatScrollView/useChatKeyboard/types.ts
@@ -1120,7 +1282,7 @@ index f89b7c81f4ac0e85e98b790c75309b7203be1fb2..02e0e196f2f6c3222317429716e50da4
  
  type UseChatKeyboardReturn = {
 diff --git a/src/components/KeyboardChatScrollView/useExtraContentPadding/index.ts b/src/components/KeyboardChatScrollView/useExtraContentPadding/index.ts
-index 78fe7cf88b110c955a36d8df2ee5b90c088d4228..98719c1a320c474fc45a846d8ea8b16a16c4ab9d 100644
+index 78fe7cf88b110c955a36d8df2ee5b90c088d4228..a63aa128e402fff08b10fe221a10f772bf29ad1d 100644
 --- a/src/components/KeyboardChatScrollView/useExtraContentPadding/index.ts
 +++ b/src/components/KeyboardChatScrollView/useExtraContentPadding/index.ts
 @@ -18,6 +18,10 @@ type UseExtraContentPaddingOptions = {
@@ -1164,7 +1326,42 @@ index 78fe7cf88b110c955a36d8df2ee5b90c088d4228..98719c1a320c474fc45a846d8ea8b16a
        // Native scroll offsets are pixel-rounded. Feeding their fractions back
        // into each animation step accumulates drift depending on frame timing.
        // Round absolute totals before subtracting so the total movement stays
-@@ -175,20 +179,26 @@ function useExtraContentPadding(options: UseExtraContentPaddingOptions): void {
+@@ -124,11 +128,22 @@ function useExtraContentPadding(options: UseExtraContentPaddingOptions): void {
+         return;
+       }
+ 
++      const base =
++        lastCommanded.value !== null &&
++        scroll.value === lastObservedScroll.value
++          ? lastCommanded.value
++          : scroll.value;
++      const previousEndInset =
++        Math.min(
++          layout.value.height,
++          Math.max(blankSpace.value, keyboardPadding.value + previous),
++        ) + adjustedInsetCompensation;
+       const atEnd = isScrollAtEnd(
+-        scroll.value,
++        base,
+         layout.value.height,
+         size.value.height,
+         inverted,
++        previousEndInset,
+       );
+ 
+       // "persistent": scroll on grow, hold position on shrink (unless at end)
+@@ -164,31 +179,32 @@ function useExtraContentPadding(options: UseExtraContentPaddingOptions): void {
+       // unchanged or already shows our latest scroll. If it arrives with an
+       // older one (we already asked for 140, but event says 120), we treat
+       // it as a real move, continue from 120 and stay 20px behind.
+-      const base =
+-        lastCommanded.value !== null &&
+-        scroll.value === lastObservedScroll.value
+-          ? lastCommanded.value
+-          : scroll.value;
+ 
+       let target: number;
+ 
        if (inverted) {
          target = Math.max(base - effectiveDelta, -currentTotal);
        } else {

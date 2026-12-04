@@ -160,14 +160,19 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
       : []),
   ];
 
-  const renderEmbeddedThread = (threadId: ThreadId) => (
+  const renderEmbeddedThread = (threadId: ThreadId, isVisible: boolean) => (
     <HeaderHeightContext value={0}>
       <SafeAreaInsetsContext value={{ ...insets, top: 0 }}>
         <InspectorContentScope>
           <View className="flex-1 bg-screen">
             <ThreadPreviewRoute environmentId={String(environmentId)} threadId={String(threadId)}>
               {(route) => (
-                <ThreadRouteScreen route={route} embeddedInSplitPane disableAndroidBackHandler />
+                <ThreadRouteScreen
+                  route={route}
+                  embeddedInSplitPane
+                  suspended={!isVisible}
+                  disableAndroidBackHandler
+                />
               )}
             </ThreadPreviewRoute>
           </View>

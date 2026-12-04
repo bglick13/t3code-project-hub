@@ -9,6 +9,9 @@ const ENV_ID = EnvironmentId.make("env-hub-route");
 const PROJECT_ID = ProjectId.make("proj-hub-route");
 const dispatchSpy = vi.fn();
 const navigateSpy = vi.fn();
+const threadRouteSpy = vi.fn();
+let mockLiveQueryData: unknown = undefined;
+let capturedRenderThreadPane: ((threadId: string, isVisible: boolean) => ReactNode) | null = null;
 
 const mockProject: EnvironmentProject = {
   id: PROJECT_ID,
@@ -85,7 +88,12 @@ vi.mock("../../components/projectHub/ProjectHubOnboarding", () => ({
 
 vi.mock("../../components/projectHub/ProjectHubWorkspace", () => ({
   ProjectHubUnsupportedState: () => <div data-testid="unsupported" />,
-  ProjectHubWorkspace: () => <div data-testid="workspace" />,
+  ProjectHubWorkspace: (props: {
+    renderThreadPane: (threadId: string, isVisible: boolean) => ReactNode;
+  }) => {
+    capturedRenderThreadPane = props.renderThreadPane;
+    return <div data-testid="workspace" />;
+  },
 }));
 
 vi.mock("../../components/ui/AppBar", () => ({
@@ -127,7 +135,7 @@ vi.mock("../../state/entities", () => ({
 }));
 vi.mock("../../state/query", () => ({
   formatEnvironmentQueryError: () => "Error",
-  useEnvironmentQuery: () => ({ data: undefined, error: null, refresh: vi.fn() }),
+  useEnvironmentQuery: () => ({ data: mockLiveQueryData, error: null, refresh: vi.fn() }),
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
@@ -152,11 +160,26 @@ vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useAndroidWorkspaceBack: () => {},
   useWorkspaceBackNavigation: () => vi.fn(),
 }));
-vi.mock("../threads/ThreadRouteScreen", () => ({ ThreadRouteScreen: () => null }));
+vi.mock("../threads/ThreadRouteScreen", () => ({
+  ThreadRouteScreen: (props: Record<string, unknown>) => {
+    threadRouteSpy(props);
+    return <div data-testid="embedded-thread-route" />;
+  },
+}));
 vi.mock("../threads/thread-inspector-preview", () => ({
   InspectorContentScope: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
-vi.mock("../threads/thread-preview-route", () => ({ ThreadPreviewRoute: () => null }));
+vi.mock("../threads/thread-preview-route", () => ({
+  ThreadPreviewRoute: ({
+    environmentId,
+    threadId,
+    children,
+  }: {
+    environmentId: string;
+    threadId: string;
+    children: (route: { params: { environmentId: string; threadId: string } }) => ReactNode;
+  }) => <>{children({ params: { environmentId, threadId } })}</>,
+}));
 
 import { ProjectHubRouteScreen } from "./ProjectHubRouteScreen";
 
@@ -208,6 +231,72 @@ it("renders the project favicon in the unified iOS/Android header strip and push
     });
   } finally {
     act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("passes embeddedInSplitPane and suspended state to the embedded Coordinator ThreadRouteScreen", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  threadRouteSpy.mockClear();
+  capturedRenderThreadPane = null;
+  mockLiveQueryData = {
+    status: "supported",
+    snapshot: {
+      config: { enabled: true, coordinatorThreadId: "thread-coord" },
+      tasks: [],
+      outbox: [],
+      provisionalHabits: [],
+    },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const embeddedContainer = document.createElement("div");
+  const embeddedRoot = createRoot(embeddedContainer);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubRouteScreen
+          route={{
+            params: {
+              environmentId: String(ENV_ID),
+              projectId: String(PROJECT_ID),
+            },
+          }}
+        />,
+      );
+    });
+
+    expect(capturedRenderThreadPane).not.toBeNull();
+
+    await act(async () => {
+      embeddedRoot.render(<>{capturedRenderThreadPane!("thread-coord", true)}</>);
+    });
+    expect(threadRouteSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        embeddedInSplitPane: true,
+        suspended: false,
+        disableAndroidBackHandler: true,
+      }),
+    );
+
+    await act(async () => {
+      embeddedRoot.render(<>{capturedRenderThreadPane!("thread-coord", false)}</>);
+    });
+    expect(threadRouteSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        embeddedInSplitPane: true,
+        suspended: true,
+        disableAndroidBackHandler: true,
+      }),
+    );
+  } finally {
+    mockLiveQueryData = undefined;
+    act(() => {
+      embeddedRoot.unmount();
+      root.unmount();
+    });
     vi.unstubAllGlobals();
   }
 });
