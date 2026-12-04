@@ -151,6 +151,7 @@ export function useAssistantCitationTarget({
   return {
     target,
     positioning,
+    dismissed: settled?.dismissed === true,
     onListLoad,
     alwaysRender:
       target && positioning && phase?._tag === "ready" ? { keys: [phase.rowId] } : undefined,

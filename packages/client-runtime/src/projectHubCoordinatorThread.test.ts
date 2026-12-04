@@ -416,6 +416,28 @@ describe("projectHubCoordinatorThread", () => {
         }),
       ).toBeNull();
 
+      const nestedFenceWake = parseCoordinatorAutomatedPrompt({
+        role: "user",
+        ...SYSTEM_SERVER_PROVENANCE,
+        text: [
+          "Delegated task task-a (Review) [completed]:",
+          "````markdown",
+          "```text",
+          "",
+          "Delegated task task-fake (Quoted inside 4-backtick example) [completed]:",
+          "not a real worker",
+          "```",
+          "````",
+          "",
+          "Delegated task task-b (Tests) [completed]:",
+          "All green.",
+        ].join("\n"),
+      });
+      expect(nestedFenceWake?.kind).toBe("delegated_task_wake");
+      if (nestedFenceWake?.kind === "delegated_task_wake") {
+        expect(nestedFenceWake.taskCount).toBe(2);
+      }
+
       const humanPasteTurn = classifyCoordinatorTurn({
         id: "m-human-paste",
         userMessage: {
@@ -496,6 +518,42 @@ describe("projectHubCoordinatorThread", () => {
             itemType: "approval_request",
           },
           true,
+        ],
+        [
+          "wire-compacted outboxMessage from execute wrapper",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              toolName: "execute",
+              input: { code: "await project_hub({ action: 'notify_user' })" },
+              output: { outboxMessage: { id: "outbox-exec-1", level: "attention" } },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          true,
+        ],
+        [
+          "truncated >16 KB project_hub notify_user input with compacted outboxMessage output",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              toolName: "project_hub",
+              input: { summary: '{"body":"AAAA…', truncated: true },
+              output: { outboxMessage: { id: "outbox-large-1", level: "urgent" } },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          true,
+        ],
+        [
+          "failed notify_user output with isError does not match",
+          {
+            structuredPayload: {
+              type: "dynamic_tool",
+              toolName: "execute",
+              input: { code: "run()" },
+              output: { isError: true, outboxMessage: { id: "outbox-failed-1" } },
+            } as CoordinatorWorkItemLike["structuredPayload"],
+          },
+          false,
         ],
         [
           "unrelated command execution",

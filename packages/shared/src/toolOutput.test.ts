@@ -33,6 +33,25 @@ describe("compactDynamicToolOutput", () => {
       expect(compactDynamicToolOutput([{ type: "text", text: json }])).toEqual({ sentMessage });
     }
     expect(compactDynamicToolOutput({ sentMessage: `${longest}界` })).toBeUndefined();
+  });
+
+  it("preserves compact outboxMessage metadata for direct, deferred, and execute notify_user calls even with >16 KB bodies", () => {
+    const largeBody = "A".repeat(18_000);
+    const payload = JSON.stringify({
+      outboxMessage: { id: "outbox-1", level: "attention", body: largeBody },
+    });
+    expect(compactDynamicToolOutput([{ type: "text", text: payload }], "project_hub")).toEqual({
+      outboxMessage: { id: "outbox-1", level: "attention" },
+    });
+    expect(compactDynamicToolOutput([{ type: "text", text: payload }], "execute")).toEqual({
+      outboxMessage: { id: "outbox-1", level: "attention" },
+    });
+    expect(
+      compactDynamicToolOutput(
+        { isError: true, outboxMessage: { id: "outbox-err" } },
+        "project_hub",
+      ),
+    ).toEqual({ isError: true });
     // OpenCode 2 Code Mode reports a script's nested send_to_user call as one `execute` item.
     const output = JSON.stringify({ sentMessage: "Draft", message: "Shown to the user." });
     expect(sentMessageFromToolItem({ toolName: "execute", output })).toBe("Draft");

@@ -916,6 +916,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const {
     target: readyCitationRequest,
     positioning: citationPositioning,
+    dismissed: citationDismissed,
     onListLoad: onCitationListLoad,
     alwaysRender: citationAlwaysRender,
   } = useAssistantCitationTarget({
@@ -928,6 +929,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // group once so the citation can still land without overriding a later manual collapse.
   if (
     citationRequest &&
+    !citationDismissed &&
     citationExpansionKey !== null &&
     citationExpandedBackgroundGroupFor !== citationExpansionKey &&
     citationPhase?._tag === "expanding" &&

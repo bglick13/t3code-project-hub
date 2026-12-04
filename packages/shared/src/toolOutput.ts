@@ -62,6 +62,7 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  outboxMessage?: { id: string; level?: "silent" | "digest" | "attention" | "urgent" };
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -151,10 +152,15 @@ export function compactDynamicToolOutput(
   value: unknown,
   toolName?: string | null,
 ): CompactToolOutput | undefined {
-  const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const resolvedToolId = resolveT3McpToolId(toolName);
+  const readsThread = resolvedToolId === "t3_thread_read";
+  const isProjectHubOrWrapper =
+    typeof toolName === "string" && /(?:^|[_.:/])(?:project_hub|tool_call)$/i.test(toolName.trim());
+  const largePayloadTool =
+    readsThread || toolName === OPENCODE_CODE_MODE_TOOL_NAME || isProjectHubOrWrapper;
   const budget: ResultReadBudget = {
-    // Thread-read pages can exceed the generic envelope budget before JSON escaping.
-    remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
+    // Thread-read pages and large notify_user/execute results can exceed the generic 16 KB budget.
+    remainingBytes: largePayloadTool ? 128 * 1024 : MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
     exceeded: false,
   };
@@ -191,6 +197,21 @@ export function compactDynamicToolOutput(
       data.sentMessage.length <= SEND_TO_USER_MAX_LENGTH
     ) {
       output.sentMessage = data.sentMessage;
+    }
+    const outboxMessage = Predicate.isObject(data.outboxMessage) ? data.outboxMessage : undefined;
+    const outboxMessageId = boundedId(outboxMessage?.id);
+    if (!result.failed && outboxMessageId !== undefined) {
+      const level =
+        outboxMessage?.level === "silent" ||
+        outboxMessage?.level === "digest" ||
+        outboxMessage?.level === "attention" ||
+        outboxMessage?.level === "urgent"
+          ? outboxMessage.level
+          : undefined;
+      output.outboxMessage = {
+        id: outboxMessageId,
+        ...(level === undefined ? {} : { level }),
+      };
     }
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;

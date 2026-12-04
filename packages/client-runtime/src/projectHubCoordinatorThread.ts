@@ -6,6 +6,7 @@ import type {
   OrchestrationV2TurnItem,
   ScheduledTaskId,
 } from "@t3tools/contracts";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import { mFallback, msg, part, plural, type M } from "gt-i18n";
 
 import { resolveUserMessagePresentation } from "./userMessage.ts";
@@ -128,6 +129,7 @@ export type CoordinatorTurnReason =
   | "sent_user_message"
   | "active_turn"
   | "steered_for_me_run"
+  | "system_notification"
   | "inbox_background"
   | "session_rotation"
   | "delegated_task_wake"
@@ -162,6 +164,8 @@ export interface CoordinatorTurnClassificationInput {
   readonly userMessage?: CoordinatorPromptInput | undefined;
   /** Structured delegated-task completion notification that initiated this run. */
   readonly delegatedNotification?: OrchestrationV2Notification | undefined;
+  /** Structured non-delegated notification (e.g. PR watch) that initiated this run. */
+  readonly notification?: OrchestrationV2Notification | undefined;
   readonly workItems?: ReadonlyArray<CoordinatorWorkItemLike> | undefined;
   /** Entry IDs belonging to this turn (for Thread Find / jump-to-message lookup). */
   readonly entryIds?: ReadonlyArray<string> | undefined;
@@ -214,7 +218,6 @@ const DELEGATED_TASK_TERMINAL_LINE_RE =
   /^Delegated tasks?\s+(.+?)\s+reached (?:a )?terminal states?\./i;
 const DELEGATED_TASK_QUESTION_LINE_RE =
   /^Delegated task\s+([A-Za-z0-9][A-Za-z0-9:._-]*)\s+(?:asked a question|is blocked on a question)/i;
-const MARKDOWN_CODE_FENCE_RE = /^\s*(?:`{3,}|~{3,})/;
 
 const MAX_SUMMARY_LINE_CHARS = 120;
 
@@ -636,15 +639,30 @@ function parseDelegatedTaskWakePrompt(
   const statuses: Array<string> = [];
   const seenTaskIds = new Set<string>();
   let structuredMatches = 0;
-  let inCodeFence = false;
+  let openFence: { readonly char: string; readonly length: number } | null = null;
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const rawLine = lines[lineIndex]!;
-    if (MARKDOWN_CODE_FENCE_RE.test(rawLine)) {
-      inCodeFence = !inCodeFence;
-      continue;
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(rawLine);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2] ?? "";
+      const markerChar = marker[0]!;
+      if (openFence === null) {
+        if (markerChar !== "`" || !rest.includes("`")) {
+          openFence = { char: markerChar, length: marker.length };
+          continue;
+        }
+      } else if (
+        markerChar === openFence.char &&
+        marker.length >= openFence.length &&
+        rest.trim().length === 0
+      ) {
+        openFence = null;
+        continue;
+      }
     }
-    if (inCodeFence) continue;
+    if (openFence !== null) continue;
     // Server joins delegated task blocks with `\n\n` at column 0; ignore quoted/indented body lines.
     const atBlockBoundary = lineIndex === 0 || lines[lineIndex - 1]!.trim().length === 0;
     if (!atBlockBoundary) continue;
@@ -822,6 +840,12 @@ function isProjectHubNotifyUserCall(toolName: string | null | undefined, input: 
   return false;
 }
 
+function toolOutputNotifiesUser(output: unknown, toolName: string | null | undefined): boolean {
+  if (output === undefined || output === null) return false;
+  const compact = compactDynamicToolOutput(output, toolName);
+  return compact !== undefined && !compact.isError && compact.outboxMessage !== undefined;
+}
+
 /**
  * Returns true if a work-log item explicitly communicated with or requested input from the user
  * (for example, `project_hub` with `action: "notify_user"` or an approval / user-input prompt).
@@ -833,7 +857,10 @@ export function workItemNotifiesUser(item: CoordinatorWorkItemLike): boolean {
       return true;
     }
     if (payload.type === "dynamic_tool") {
-      if (isProjectHubNotifyUserCall(payload.toolName, payload.input)) {
+      if (
+        isProjectHubNotifyUserCall(payload.toolName, payload.input) ||
+        toolOutputNotifiesUser(payload.output, payload.toolName)
+      ) {
         return true;
       }
     }
@@ -851,7 +878,11 @@ export function workItemNotifiesUser(item: CoordinatorWorkItemLike): boolean {
         ? data.toolName
         : (item.toolTitle ?? item.label);
   const dataInput = data?.arguments ?? data?.input ?? data?.rawInput;
-  if (isProjectHubNotifyUserCall(dataToolName, dataInput)) {
+  const dataOutput = data?.output ?? data?.rawOutput ?? data?.result;
+  if (
+    isProjectHubNotifyUserCall(dataToolName, dataInput) ||
+    toolOutputNotifiesUser(dataOutput, dataToolName)
+  ) {
     return true;
   }
 
@@ -982,6 +1013,17 @@ export function classifyCoordinatorTurn(
   }
 
   if (presentation === null) {
+    if (input.notification !== undefined && input.notification.source.kind !== "delegated_task") {
+      return {
+        id: input.id,
+        createdAt,
+        visibility: "for_me",
+        reason: "system_notification",
+        parsedPrompt: null,
+        notifiedUser,
+        entryIds,
+      };
+    }
     return {
       id: input.id,
       createdAt,

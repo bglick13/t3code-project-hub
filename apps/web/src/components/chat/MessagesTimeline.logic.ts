@@ -2519,7 +2519,7 @@ export function deriveMessagesTimelineRows(
               ? row.message.id
               : row.kind === "work" &&
                   row.groupedEntries.length === 1 &&
-                  delegatedTaskNotificationFromWorkEntry(row.groupedEntries[0]!) !== null
+                  notificationFromWorkEntry(row.groupedEntries[0]!) !== null
                 ? row.id
                 : row.kind === "context-compaction"
                   ? row.id
@@ -2582,14 +2582,9 @@ function coordinatorEntryRunId(entry: TimelineEntry): RunId | null {
   }
 }
 
-function delegatedTaskNotificationFromWorkEntry(
-  workEntry: WorkLogEntry,
-): OrchestrationV2Notification | null {
+function notificationFromWorkEntry(workEntry: WorkLogEntry): OrchestrationV2Notification | null {
   const item = workEntry.structuredPayload ?? workEntry.projectedItem?.item;
-  if (item?.type !== "notification" || item.source.kind !== "delegated_task") {
-    return null;
-  }
-  return item;
+  return item?.type === "notification" ? item : null;
 }
 
 function classifyWebTimelineCoordinatorTurns(input: {
@@ -2610,6 +2605,7 @@ function classifyWebTimelineCoordinatorTurns(input: {
     isSteer: boolean;
     userMessage?: ChatMessage | undefined;
     delegatedNotification?: OrchestrationV2Notification | undefined;
+    notification?: OrchestrationV2Notification | undefined;
     workItems: Array<CoordinatorWorkItemLike>;
     entryIds: Array<string>;
     hasPendingUserAction: boolean;
@@ -2640,9 +2636,8 @@ function classifyWebTimelineCoordinatorTurns(input: {
       inputs.push(current);
       continue;
     }
-    const delegatedNotification =
-      entry.kind === "work" ? delegatedTaskNotificationFromWorkEntry(entry.entry) : null;
-    if (delegatedNotification !== null && entry.kind === "work") {
+    const notification = entry.kind === "work" ? notificationFromWorkEntry(entry.entry) : null;
+    if (notification !== null && entry.kind === "work") {
       const entryRunId = entry.entry.runId ?? null;
       const runIds = new Set<RunId>();
       if (entryRunId !== null) runIds.add(entryRunId);
@@ -2652,7 +2647,9 @@ function classifyWebTimelineCoordinatorTurns(input: {
         runId: entryRunId,
         runIds,
         isSteer: false,
-        delegatedNotification,
+        ...(notification.source.kind === "delegated_task"
+          ? { delegatedNotification: notification }
+          : { notification }),
         workItems: [],
         entryIds: [entry.id],
         hasPendingUserAction: false,
@@ -2706,6 +2703,7 @@ function classifyWebTimelineCoordinatorTurns(input: {
       isSteer: turn.isSteer,
       userMessage: turn.userMessage,
       delegatedNotification: turn.delegatedNotification,
+      notification: turn.notification,
       workItems: turn.workItems,
       entryIds: turn.entryIds,
       hasPendingUserAction: turn.hasPendingUserAction,

@@ -556,4 +556,103 @@ describe("coordinatorThreadFeedFilter", () => {
     expect(coordinatorAutomatedPromptRowIdForMessage(rawFeed, "u-human")).toBeNull();
     expect(coordinatorAutomatedPromptRowIdForMessage(rawFeed, "missing")).toBeNull();
   });
+
+  it("keeps a separate non-delegated notification run visible after a quiet delegated wake", () => {
+    const quietWakeRunId = RunId.make("run-mobile-quiet-wake");
+    const prWatchRunId = RunId.make("run-mobile-pr-watch");
+    const makeNotificationGroup = (
+      id: string,
+      runId: RunId,
+      source: Record<string, unknown>,
+      summary: string,
+      createdAt: string,
+    ): ThreadFeedEntry => {
+      const item = {
+        type: "notification",
+        id,
+        runId,
+        source,
+        outcome: "completed",
+        summary,
+      } as unknown as OrchestrationV2TurnItem;
+      return {
+        type: "activity-group",
+        id,
+        createdAt,
+        runId,
+        activities: [
+          {
+            id,
+            createdAt,
+            runId,
+            attemptId: null,
+            summary,
+            detail: null,
+            canExpand: false,
+            fetchesDetail: false,
+            getFullDetail: () => null,
+            getCopyText: () => summary,
+            icon: "agent",
+            logo: null,
+            toolLike: false,
+            prominent: false,
+            status: "success",
+            lifecycleStatus: "completed",
+            workEntry: {
+              id,
+              createdAt,
+              label: summary,
+              tone: "info",
+              itemType: "notification",
+              structuredPayload: item,
+            },
+            projectedItem: {
+              position: 1,
+              visibility: "local",
+              sourceThreadId: THREAD_ID,
+              sourceItemId: id as never,
+              item,
+            },
+          },
+        ],
+      };
+    };
+
+    const rawFeed: ReadonlyArray<ThreadFeedEntry> = [
+      makeNotificationGroup(
+        "notif-wake",
+        quietWakeRunId,
+        { kind: "delegated_task", taskIds: [NodeId.make("task-1")] },
+        'Delegated task "Lint" finished',
+        "2026-12-04T12:00:00Z",
+      ),
+      assistantEntry("a-wake", "Logged quietly.", {
+        runId: quietWakeRunId,
+        createdAt: "2026-12-04T12:00:01Z",
+      }),
+      makeNotificationGroup(
+        "notif-pr",
+        prWatchRunId,
+        { kind: "pull_request_watch", prNumber: 42 },
+        "PR watch stopped",
+        "2026-12-04T12:01:00Z",
+      ),
+      assistantEntry("a-pr", "PR #42 watch stopped because it merged.", {
+        runId: prWatchRunId,
+        createdAt: "2026-12-04T12:01:01Z",
+      }),
+    ];
+
+    const filtered = applyCoordinatorFilterToThreadFeed({
+      rawFeed,
+      presentedFeed: rawFeed,
+      viewMode: "for_me",
+      expandedGroupIds: new Set(),
+    });
+    expect(filtered.map((row) => row.id)).toEqual([
+      "coordinator-bg-group:notif-wake",
+      "notif-pr",
+      "a-pr",
+    ]);
+  });
 });
