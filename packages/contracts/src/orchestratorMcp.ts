@@ -181,7 +181,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout. 'worktree': fresh checkout from parent commit (own checkout/PR); uncommitted edits stay out.",
     }),
   ),
   mode: Schema.optional(
@@ -191,7 +191,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   timeoutMs: Schema.optional(Schema.Finite).annotate({
-    description: "Mode 'wait' only. At most 45 s. A timeout does not cancel the child.",
+    description: "Mode 'wait' only. Max 45 s. Timeout does not cancel the child.",
   }),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
   runtimeMode: Schema.optional(
@@ -215,6 +215,28 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
   description:
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
+
+export const OrchestratorMcpWorkerModelTarget = Schema.Struct({
+  providerInstanceId: ProviderInstanceId,
+  model: Schema.String,
+  options: Schema.optional(Schema.Array(ProviderOptionSelection)),
+});
+export type OrchestratorMcpWorkerModelTarget = typeof OrchestratorMcpWorkerModelTarget.Type;
+
+export const OrchestratorMcpWorkerModelPreferences = Schema.Struct({
+  implementation: Schema.optional(OrchestratorMcpWorkerModelTarget),
+  review: Schema.optional(OrchestratorMcpWorkerModelTarget),
+  note: Schema.String,
+});
+export type OrchestratorMcpWorkerModelPreferences =
+  typeof OrchestratorMcpWorkerModelPreferences.Type;
+
+export const OrchestratorMcpPreferenceOverride = Schema.Struct({
+  role: OrchestratorMcpTaskRole,
+  configured: OrchestratorMcpWorkerModelTarget,
+  requested: OrchestratorMcpWorkerModelTarget,
+});
+export type OrchestratorMcpPreferenceOverride = typeof OrchestratorMcpPreferenceOverride.Type;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
@@ -255,6 +277,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   waitTimedOut: Schema.Boolean.annotate({
     description: "True only on the timed-out wait call. The child keeps running.",
   }),
+  preferenceOverride: Schema.optional(OrchestratorMcpPreferenceOverride),
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
@@ -802,6 +825,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),
   inheritedOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
+  workerModelPreferences: Schema.optional(OrchestratorMcpWorkerModelPreferences),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),

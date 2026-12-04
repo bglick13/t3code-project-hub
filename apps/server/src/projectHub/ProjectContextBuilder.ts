@@ -726,7 +726,7 @@ const make = Effect.gen(function* () {
         const target = formatWorkerTarget(config.workerModelPreferences.implementation);
         if (target !== null) {
           workerLines.push(
-            `- Implementation (\`role: "implementation"\`): \`${neutralizeContextTags(target)}\``,
+            `- Default / Implementation (\`role: "implementation"\`, \`"research"\`, \`"design"\`, \`"test"\`, \`"general"\`, or omitted): \`${neutralizeContextTags(target)}\``,
           );
         }
       }
@@ -740,7 +740,7 @@ const make = Effect.gen(function* () {
       }
       if (workerLines.length > 0) {
         pushPrecedingSection(
-          `### Preferred Worker Models\nUse these \`delegate_task\` \`target\` settings when dispatching workers:\n${workerLines.join("\n")}`,
+          `### Preferred Worker Models\nAuto-applied by \`delegate_task\` \`role\`; omit \`target\` unless explicitly asked to override:\n${workerLines.join("\n")}`,
         );
       }
       pushPrecedingSection(formatReviewPolicyGuidance(config.reviewPolicy));

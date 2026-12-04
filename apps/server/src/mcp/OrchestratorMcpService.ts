@@ -24,6 +24,7 @@ import {
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpDelegateTaskResult,
   type OrchestratorMcpDeleteScheduledTaskInput,
+  type OrchestratorMcpPreferenceOverride,
   type OrchestratorMcpRequestSecretInput,
   type OrchestratorMcpRequestSecretResult,
   type OrchestratorMcpDeleteScheduledTaskResult,
@@ -36,6 +37,9 @@ import {
   type OrchestratorMcpTaskCancelResult,
   type OrchestratorMcpUpdateScheduledTaskInput,
   type OrchestratorMcpListScheduledTasksInput,
+  type OrchestratorMcpWorkerModelPreferences,
+  type OrchestratorMcpWorkerModelTarget,
+  type ProjectHubWorkerModelPreferences,
   type ProjectId,
   type OrchestratorMcpThreadDetail,
   type OrchestratorMcpThreadInterruptInput,
@@ -87,6 +91,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -570,6 +575,44 @@ export const validateModelOptions = (
       )
     : Effect.succeed(normalized);
 };
+
+const HUB_WORKER_MODEL_PREFERENCES_NOTE =
+  "Omit `target` on `delegate_task` to use the Hub's configured model for `role` (`review` -> review; other/omitted roles -> implementation); only pass `target` to explicitly override.";
+
+function toWorkerModelTarget(selection: ModelSelection): OrchestratorMcpWorkerModelTarget {
+  return {
+    providerInstanceId: selection.instanceId,
+    model: selection.model,
+    ...(selection.options !== undefined && selection.options.length > 0
+      ? { options: [...selection.options] }
+      : {}),
+  };
+}
+
+function mergeTargetOptions(
+  base: ReadonlyArray<ProviderOptionSelection> | undefined,
+  override: ReadonlyArray<ProviderOptionSelection> | undefined,
+): ReadonlyArray<ProviderOptionSelection> | undefined {
+  if (override === undefined) return base;
+  if (override.length === 0) return [];
+  if (base === undefined || base.length === 0) return override;
+  const overrideIds = new Set(override.map((selection) => selection.id));
+  return [...base.filter((selection) => !overrideIds.has(selection.id)), ...override];
+}
+
+function canonicalModelSlug(
+  providers: ReadonlyArray<ServerProvider>,
+  cwd: string | undefined,
+  selection: Pick<ModelSelection, "instanceId" | "model">,
+): string {
+  const provider = withWorkspaceModels(providers, cwd).find(
+    (candidate) => candidate.instanceId === selection.instanceId,
+  );
+  if (provider === undefined) return selection.model;
+  const suffixed = antigravitySuffixedModel(provider, selection.model);
+  const effectiveModel = suffixed?.model ?? selection.model;
+  return advertisedModel(provider, effectiveModel)?.slug ?? effectiveModel;
+}
 
 function taskStatusForRun(
   run: Pick<OrchestrationV2Run, "status" | "restartCancelledBackgroundWork"> | undefined,
@@ -1472,6 +1515,23 @@ const make = Effect.gen(function* () {
   const secretRequests = yield* SecretRequests.SecretRequests;
   const projectInboxOpt = yield* Effect.serviceOption(ProjectInboxService.ProjectInboxService);
   const projectHubOpt = yield* Effect.serviceOption(ProjectHubService.ProjectHubService);
+
+  const loadEnabledHubWorkerModelPreferences = (
+    projectId: ProjectId,
+  ): Effect.Effect<ProjectHubWorkerModelPreferences | null> => {
+    if (Option.isNone(projectHubOpt)) return Effect.succeed(null);
+    return projectHubOpt.value.getConfig(projectId).pipe(
+      Effect.map((config) =>
+        config !== null && config.enabled ? config.workerModelPreferences : null,
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("orchestrator-mcp.hub-worker-preferences.load-failed", {
+          projectId,
+          error: errorMessage(error),
+        }).pipe(Effect.as(null)),
+      ),
+    );
+  };
 
   const consumeReviewRoundForTask = (
     projectId: ProjectId,
@@ -2948,6 +3008,25 @@ const make = Effect.gen(function* () {
       );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const isLocalEnvironment =
+        PeerForwarding.remoteTarget(scope, input.environmentId) === undefined;
+      const hubWorkerPrefs =
+        isLocalEnvironment && parent !== undefined
+          ? yield* loadEnabledHubWorkerModelPreferences(parent.thread.projectId)
+          : null;
+      const workerModelPreferences: OrchestratorMcpWorkerModelPreferences | undefined =
+        hubWorkerPrefs !== null &&
+        (hubWorkerPrefs.implementation !== null || hubWorkerPrefs.review !== null)
+          ? {
+              ...(hubWorkerPrefs.implementation === null
+                ? {}
+                : { implementation: toWorkerModelTarget(hubWorkerPrefs.implementation) }),
+              ...(hubWorkerPrefs.review === null
+                ? {}
+                : { review: toWorkerModelTarget(hubWorkerPrefs.review) }),
+              note: HUB_WORKER_MODEL_PREFERENCES_NOTE,
+            }
+          : undefined;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -2960,6 +3039,7 @@ const make = Effect.gen(function* () {
               ?.models.find((model) => model.slug === inherited?.model)?.capabilities
               ?.optionDescriptors,
           ) ?? [],
+        ...(workerModelPreferences === undefined ? {} : { workerModelPreferences }),
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         providers: providers.map((provider) => {
@@ -2980,6 +3060,12 @@ const make = Effect.gen(function* () {
               (favorite) =>
                 favorite.provider === provider.instanceId && favorite.model === model.slug,
             );
+          const isHubPreferred = (model: ServerProviderModel) =>
+            hubWorkerPrefs !== null &&
+            ((hubWorkerPrefs.implementation?.instanceId === provider.instanceId &&
+              hubWorkerPrefs.implementation.model === model.slug) ||
+              (hubWorkerPrefs.review?.instanceId === provider.instanceId &&
+                hubWorkerPrefs.review.model === model.slug));
           const { listed, omitted } = listCapabilityModels({
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
@@ -2987,7 +3073,8 @@ const make = Effect.gen(function* () {
             isPinned: (model) =>
               model.isCustom ||
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
-              isFavorite(model),
+              isFavorite(model) ||
+              isHubPreferred(model),
           });
           return {
             providerInstanceId: provider.instanceId,
@@ -3092,6 +3179,7 @@ const make = Effect.gen(function* () {
         );
       }
       const providers = yield* loadProviders;
+      const cwd = yield* parentWorkspaceCwd(parent);
       const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({
         scope,
@@ -3099,14 +3187,124 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
-        providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
+      const effectiveRole = input.role ?? "general";
+      const hubWorkerPrefs = yield* loadEnabledHubWorkerModelPreferences(parent.thread.projectId);
+      const preferredSlot = effectiveRole === "review" ? "review" : "implementation";
+      const configuredPreference = hubWorkerPrefs?.[preferredSlot] ?? null;
+      const hasExplicitModelTarget =
+        input.target?.model !== undefined ||
+        input.target?.providerInstanceId !== undefined ||
+        input.target?.driverKind !== undefined;
+
+      let target: ResolvedTarget;
+      if (!hasExplicitModelTarget && configuredPreference !== null) {
+        const enabledForProject =
+          isRetryOfAcceptedDelegation ||
+          (yield* threadManagement
+            .isProviderInstanceEnabledForProject({
+              projectId: parent.thread.projectId,
+              instanceId: configuredPreference.instanceId,
+            })
+            .pipe(Effect.orElseSucceed(() => false)));
+        if (!enabledForProject) {
+          yield* Effect.logWarning("orchestrator-mcp.delegate-task.hub-preference-fallback", {
+            projectId: parent.thread.projectId,
+            role: effectiveRole,
+            slot: preferredSlot,
+            preferredInstanceId: configuredPreference.instanceId,
+            preferredModel: configuredPreference.model,
+            reason: "provider_disabled_for_project",
+          });
+          target = yield* resolveTargetRechecking({
+            parent,
+            target: input.target,
+            providers,
+            cwd,
+            skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+            skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+          });
+        } else {
+          const preferredTarget: OrchestratorMcpTarget = {
+            providerInstanceId: configuredPreference.instanceId,
+            model: configuredPreference.model,
+            ...(configuredPreference.options !== undefined &&
+            configuredPreference.options.length > 0
+              ? { options: configuredPreference.options }
+              : {}),
+          };
+          const preferredResult = yield* resolveTargetRechecking({
+            parent,
+            target: preferredTarget,
+            providers,
+            cwd,
+            skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+            skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+          }).pipe(Effect.result);
+          if (Result.isFailure(preferredResult)) {
+            yield* Effect.logWarning("orchestrator-mcp.delegate-task.hub-preference-fallback", {
+              projectId: parent.thread.projectId,
+              role: effectiveRole,
+              slot: preferredSlot,
+              preferredInstanceId: configuredPreference.instanceId,
+              preferredModel: configuredPreference.model,
+              code: preferredResult.failure.code,
+              reason: preferredResult.failure.message,
+            });
+            target = yield* resolveTargetRechecking({
+              parent,
+              target: input.target,
+              providers,
+              cwd,
+              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+            });
+          } else if (input.target?.options !== undefined) {
+            target = yield* resolveTargetRechecking({
+              parent,
+              target: {
+                ...input.target,
+                providerInstanceId: preferredResult.success.modelSelection.instanceId,
+                model: preferredResult.success.modelSelection.model,
+                options: mergeTargetOptions(
+                  preferredResult.success.modelSelection.options,
+                  input.target.options,
+                ),
+              },
+              providers: yield* loadProviders,
+              cwd,
+              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+              skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+            });
+          } else {
+            target = preferredResult.success;
+          }
+        }
+      } else {
+        target = yield* resolveTargetRechecking({
+          parent,
+          target: input.target,
+          providers,
+          cwd,
+          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+          skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        });
+      }
+
+      let preferenceOverride: OrchestratorMcpPreferenceOverride | undefined;
+      if (hasExplicitModelTarget && configuredPreference !== null) {
+        const latestProviders = yield* loadProviders;
+        const differsFromPreference =
+          target.modelSelection.instanceId !== configuredPreference.instanceId ||
+          canonicalModelSlug(latestProviders, cwd, target.modelSelection) !==
+            canonicalModelSlug(latestProviders, cwd, configuredPreference);
+        if (differsFromPreference) {
+          preferenceOverride = {
+            role: effectiveRole,
+            configured: toWorkerModelTarget(configuredPreference),
+            requested: toWorkerModelTarget(target.modelSelection),
+          };
+        }
+      }
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3265,9 +3463,12 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          return yield* input.mode === "wait"
+          const taskResult = yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
+          return preferenceOverride === undefined
+            ? taskResult
+            : { ...taskResult, preferenceOverride };
         }),
       );
     }),

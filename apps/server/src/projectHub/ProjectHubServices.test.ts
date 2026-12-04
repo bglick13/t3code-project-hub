@@ -1537,6 +1537,12 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       });
       expect(coordinatorCtx).toContain("### Preferred Worker Models");
       expect(coordinatorCtx).toContain(
+        "Auto-applied by `delegate_task` `role`; omit `target` unless explicitly asked to override:",
+      );
+      expect(coordinatorCtx).toContain(
+        '(`role: "implementation"`, `"research"`, `"design"`, `"test"`, `"general"`, or omitted)',
+      );
+      expect(coordinatorCtx).toContain(
         '{"providerInstanceId":"antigravity","model":"gemini-4-neon","options":{"thought_level":"high"}}',
       );
       expect(coordinatorCtx).toContain(

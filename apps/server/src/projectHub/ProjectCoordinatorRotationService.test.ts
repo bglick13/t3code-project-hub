@@ -4652,3 +4652,82 @@ it.effect(
       }).pipe(Effect.provide(env));
     }),
 );
+
+it.effect(
+  "preserves a crisp workerModelPreferences summary in rotated Coordinator handoff prompts and omits it when unconfigured",
+  () =>
+    Effect.gen(function* () {
+      const harness: MockRotationHarness = {
+        stats: {
+          turnsSinceBoundary: 45,
+          hasActiveRun: false,
+          sessionStartedAt: "2026-12-04T09:00:00.000Z",
+        },
+        resets: [],
+        wakes: [],
+        timeline: [],
+      };
+      const env = makeTestEnv("rotation-worker-model-prefs", harness);
+      const projectId = ProjectId.make("project-rot-worker-prefs");
+      const coordinatorThreadId = ThreadId.make("thread-rot-worker-prefs-coord");
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Keep worker model defaults sticky across rotation",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+          workerModelPreferences: { implementation: null, review: null },
+        });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId });
+
+        // First rotation with no preferences configured -> summary omitted.
+        const first = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Unconfigured prefs baseline",
+          nowIso: "2026-12-04T10:00:00.000Z",
+        });
+        expect(first.rotated).toBe(true);
+        expect(harness.resets[0]?.handoffPrompt).not.toContain("Worker model defaults");
+
+        // Configure workerModelPreferences and rotate again -> crisp summary preserved.
+        yield* hub.updateConfig({
+          projectId,
+          workerModelPreferences: {
+            implementation: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "gemini-4-neon",
+              options: [{ id: "thought_level", value: "high" }],
+            },
+            review: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6.2-sol",
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
+          },
+        });
+
+        const second = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Configured prefs handoff",
+          nowIso: "2026-12-04T11:00:00.000Z",
+        });
+        expect(second.rotated).toBe(true);
+        const handoff = harness.resets[1]?.handoffPrompt ?? "";
+        expect(handoff).toContain(
+          "Worker model defaults (auto-applied by `delegate_task` `role`; omit `target` unless overriding):",
+        );
+        expect(handoff).toContain(
+          "default/implementation=`antigravity/gemini-4-neon (thought_level=high)`",
+        );
+        expect(handoff).toContain("review=`codex/gpt-6.2-sol (reasoningEffort=high)`");
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
+);

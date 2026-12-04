@@ -13,6 +13,7 @@ import {
   type ProjectBoardTask,
   type ProjectHubConfig,
   type ProjectHubRotateCoordinatorResult,
+  type ProjectHubWorkerModelPreferences,
   type ProjectId,
   type ProjectInboxEvent,
   RunId,
@@ -1255,6 +1256,46 @@ function formatEpisodicCheckpoint(input: {
   return lines.join("\n");
 }
 
+const MAX_WORKER_PREF_ENTRY_CHARS = 160;
+
+function formatRotationWorkerPrefSelection(selection: ModelSelection): string {
+  const sanitize = (raw: string) =>
+    raw
+      .replace(/<\/?project_coordinator_session_rotation>/gi, "")
+      .replace(/[`\r\n\u2028\u2029\x00-\x1f\x7f]+/g, " ")
+      .trim();
+  const base = `${sanitize(selection.instanceId)}/${sanitize(selection.model)}`;
+  const optionParts = (selection.options ?? [])
+    .filter(
+      (option) =>
+        typeof option.id === "string" &&
+        option.id.length > 0 &&
+        (typeof option.value === "string" || typeof option.value === "boolean"),
+    )
+    .map((option) => `${sanitize(option.id)}=${sanitize(String(option.value))}`);
+  const full = optionParts.length > 0 ? `${base} (${optionParts.join(", ")})` : base;
+  return full.length <= MAX_WORKER_PREF_ENTRY_CHARS
+    ? full
+    : `${full.slice(0, MAX_WORKER_PREF_ENTRY_CHARS - 1).trimEnd()}…`;
+}
+
+function formatRotationWorkerPreferencesLine(
+  prefs: ProjectHubWorkerModelPreferences | undefined,
+): string | null {
+  if (prefs === undefined) return null;
+  const parts: Array<string> = [];
+  if (prefs.implementation !== null) {
+    parts.push(
+      `default/implementation=\`${formatRotationWorkerPrefSelection(prefs.implementation)}\``,
+    );
+  }
+  if (prefs.review !== null) {
+    parts.push(`review=\`${formatRotationWorkerPrefSelection(prefs.review)}\``);
+  }
+  if (parts.length === 0) return null;
+  return `Worker model defaults (auto-applied by \`delegate_task\` \`role\`; omit \`target\` unless overriding): ${parts.join("; ")}.`;
+}
+
 function formatHandoffPrompt(input: {
   readonly trigger: RotationTrigger;
   readonly reason: string;
@@ -1266,11 +1307,13 @@ function formatHandoffPrompt(input: {
   readonly pendingInboxCount: number;
   readonly pinnedOpenUserRequests?: string | null;
   readonly recentHumanDirectives?: ReadonlyArray<string>;
+  readonly workerModelPreferences?: ProjectHubWorkerModelPreferences | undefined;
 }): string {
   const inboxNote =
     input.pendingInboxCount > 0
       ? `${input.pendingInboxCount} pending inbox event${input.pendingInboxCount === 1 ? "" : "s"} remain queued and will be delivered into this fresh session next.`
       : "No pending inbox events are queued right now; acknowledge briefly and remain idle until the next event.";
+  const workerPrefsLine = formatRotationWorkerPreferencesLine(input.workerModelPreferences);
   const pinnedSection = input.pinnedOpenUserRequests?.trim() ?? "";
   const humanDirectives = input.recentHumanDirectives ?? [];
   const openUserRequestsLines: Array<string> = [];
@@ -1299,6 +1342,7 @@ function formatHandoffPrompt(input: {
     `Your Coordinator session has rotated to a fresh context boundary (rotation #${input.rotationNumber}, trigger: ${input.trigger}, reason: ${input.reason}).`,
     `Pre-rotation checkpoint saved to \`${input.checkpointRelPath}\`.`,
     `Re-anchor from \`<t3_project_context>\`, \`MEMORY.md\`, and the active Project Board (${input.readyCount} ready, ${input.claimedCount} claimed, ${input.blockedCount} blocked).`,
+    ...(workerPrefsLine === null ? [] : [workerPrefsLine]),
     ...openUserRequestsLines,
     inboxNote,
     "</project_coordinator_session_rotation>",
@@ -1443,6 +1487,7 @@ const make = Effect.gen(function* () {
     readonly reason: string;
     readonly rotationNumber: number;
     readonly stats: CoordinatorSessionStats;
+    readonly workerModelPreferences?: ProjectHubWorkerModelPreferences | undefined;
   }) {
     const [tasks, recentInbox, pendingInboxCount] = yield* Effect.all([
       boardService.listTasks(input.projectId),
@@ -1496,6 +1541,7 @@ const make = Effect.gen(function* () {
       pendingInboxCount,
       pinnedOpenUserRequests,
       recentHumanDirectives,
+      workerModelPreferences: input.workerModelPreferences,
     });
 
     return { checkpointRelPath, checkpointText, handoffPrompt };
@@ -1754,6 +1800,7 @@ const make = Effect.gen(function* () {
       reason: input.reason,
       rotationNumber: targetRotationCount,
       stats: input.stats,
+      workerModelPreferences: input.config.workerModelPreferences,
     });
 
     const attempt: ProjectHubConfigService.PendingCoordinatorRotationAttempt = {
