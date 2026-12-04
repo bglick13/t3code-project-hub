@@ -581,6 +581,11 @@ export const make = Effect.gen(function* () {
   const provider: PullRequestProviderApi = {
     kind: SourceControlProviderKind.make("cursor-origin"),
     capabilities: CAPABILITIES,
+    unavailableRequirement: {
+      missing:
+        "Install the Cursor Origin CLI (`origin`) and run `origin auth login` to browse Cursor Origin pull requests.",
+      unauthenticated: "Cursor Origin CLI is not authenticated. Run `origin auth login` and retry.",
+    },
 
     getViewer: Effect.fn("OriginPullRequestProvider.getViewer")(
       function* (input) {
@@ -865,6 +870,7 @@ export const make = Effect.gen(function* () {
               comments: all,
               commentCount: all.length,
               commentsTruncated: comments.truncated || reviews.truncated,
+              reviewsTruncated: reviews.truncated,
               reviewThreadsTruncated: comments.truncated,
               reviewThreads: toThreads(comments.items, avatars, headSha),
               commits: commits.items.map((commit) => ({

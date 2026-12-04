@@ -2104,6 +2104,9 @@ export const make = Effect.gen(function* () {
               comments: activity.comments,
               commentCount: activity.commentCount,
               commentsTruncated: activity.commentsTruncated,
+              ...(activity.reviewsTruncated === undefined
+                ? {}
+                : { reviewsTruncated: activity.reviewsTruncated }),
               ...(activity.reviewThreadsTruncated === undefined
                 ? {}
                 : { reviewThreadsTruncated: activity.reviewThreadsTruncated }),

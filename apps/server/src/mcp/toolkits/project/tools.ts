@@ -84,25 +84,24 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 const ProjectCreateTool = Tool.make("t3_project_create", {
   ...shared,
   description:
-    "Register a project folder (`workspaceRoot`), or omit it to create a managed git repo from `title` (takes only `title`; README, icon, first commit, `commitError` on failure). Existing folders can be added again with a distinct `title`. Set `defaultModelSelection` afterwards with `t3_project_update`. Clone first with `t3_project_clone`.",
+    "Register a project folder (reuse path with a distinct `title`), or omit `workspaceRoot` for a managed git repo from `title` only (README, icon, first commit; `commitError` on failure). Clone first with `t3_project_clone`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     title: ProjectCreatePayload.fields.title,
     workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot).annotate({
-      description:
-        "Folder path (`createWorkspaceRootIfMissing: true` to create). Omit for a managed git repo.",
+      description: "Folder (`createWorkspaceRootIfMissing` creates it). Omit for managed repo.",
     }),
     createWorkspaceRootIfMissing: Schema.optional(Schema.Boolean).annotate({
-      description: "Create missing folder. Requires `workspaceRoot`.",
+      description: "Needs `workspaceRoot`.",
     }),
-    defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)).annotate({
-      description: "Not set on create; use `t3_project_update`.",
+    defaultModelSelection: ProjectCreatePayload.fields.defaultModelSelection.annotate({
+      description: "Use `t3_project_update`.",
     }),
-    scripts: Schema.optional(ProjectCreatePayload.fields.scripts).annotate({
-      description: "Requires `workspaceRoot`; else use `t3_project_update`.",
+    scripts: ProjectCreatePayload.fields.scripts.annotate({
+      description: "Needs `workspaceRoot`.",
     }),
-    trackedFolders: Schema.optional(ProjectCreatePayload.fields.trackedFolders).annotate({
-      description: "Requires `workspaceRoot`; else use `t3_project_update`.",
+    trackedFolders: ProjectCreatePayload.fields.trackedFolders.annotate({
+      description: "Needs `workspaceRoot`.",
     }),
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
@@ -134,7 +133,7 @@ const ProjectDeleteTool = Tool.make("t3_project_delete", {
 const ProjectCloneTool = Tool.make("t3_project_clone", {
   ...shared,
   description:
-    "Clone a repository (`destinationPath` new or empty). Register after with `t3_project_create`, with the same `environmentId`.",
+    "Clone a repo (`destinationPath` new or empty). Register after with `t3_project_create` (same `environmentId`).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...SourceControlCloneRepositoryInput.fields,

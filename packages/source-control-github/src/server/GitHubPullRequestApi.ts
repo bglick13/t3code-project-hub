@@ -2351,6 +2351,7 @@ export const make = Effect.gen(function* () {
           ),
           commits: commits.map((commit) => ({ ...commit, ...commitStats.get(commit.oid) })),
           truncated: commentsAfter !== null || reviewsAfter !== null,
+          reviewsTruncated: reviewsAfter !== null,
         } satisfies GitHubPullRequestActivity;
       },
     ),

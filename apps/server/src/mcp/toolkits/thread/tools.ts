@@ -33,7 +33,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const ThreadOrganizeTool = Tool.make("t3_thread_organize", {
   description:
-    "Pin, snooze, settle, archive, or mark a thread unread. Omit `threadId` for this thread. `snooze` needs `snoozedUntil`. Settling this thread applies at turn end. A failed turn or queued message leaves it active.",
+    "Pin, snooze (needs `snoozedUntil`), settle, archive, or mark unread. Omit `threadId` for this thread. Settling this thread applies at turn end unless it fails or has a queued message.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -85,7 +85,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId`, or to the end with null. promote_to_steer: send it now as steering to active `targetRunId`. Writes fail once the run is no longer queued.",
+    "Manage queued messages (omit `threadId` for this thread). list: send order (`cursor`, `limit`). read: up to 16k chars. edit: replace `text` (keeps attachments). cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: steer active `targetRunId`. Writes fail once no longer queued.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -130,7 +130,7 @@ const question = Schema.Struct({
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request.",
+    "Pending user questions (omit `threadId` for this thread). list: ids (excludes approvals). read: by `requestId`. respond: answer with `answers` (cannot approve permissions).",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -156,7 +156,7 @@ const threadConfiguration = Schema.Struct({
 const ThreadConfigureTool = Tool.make("t3_thread_configure", {
   ...commandTool,
   description:
-    "Read a thread's provider, model, and modes, or set its provider, model, and options with `modelSelection`. Omit `threadId` for this thread. Permission modes stay. Values from `orchestrator_capabilities`.",
+    "Read a thread's provider, model, and modes, or update `modelSelection` (from `orchestrator_capabilities`). Omit `threadId` for this thread. Permission modes stay.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
@@ -169,7 +169,7 @@ const ThreadConfigureTool = Tool.make("t3_thread_configure", {
 const ThreadTransferTool = Tool.make("t3_thread_transfer", {
   ...commandTool,
   description:
-    "Move context between threads. Omit `threadId` for this thread. fork: copy it from `sourcePoint` (default latest stable run) into a new thread with the same setup; no turn runs yet. merge_back: merge it from `sourcePoint` into a related `targetThreadId` in the same project. status: its context transfers.",
+    "Move context between threads (omit `threadId` for this thread). fork: copy from `sourcePoint` (default latest stable run) into a new idle thread. merge_back: merge into related `targetThreadId` in the same project. status: list transfers.",
   parameters: Schema.Struct({
     action: Schema.Literals(["fork", "merge_back", "status"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -196,7 +196,7 @@ const ThreadTransferTool = Tool.make("t3_thread_transfer", {
 const ThreadSearchTool = Tool.make("t3_thread_search", {
   ...commandTool,
   description:
-    "Search active threads by title, branch, PR, project, then message text. Skips subagent threads. `query`: 2–200 chars. `projectId`: one project, else yours, else all outside a thread. Not exhaustive.",
+    "Search active threads by title, branch, PR, project, then text. Skips subagents. `query`: 2–200 chars. Not exhaustive.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     query: Schema.String.annotate({ description: "2–200 chars." }).pipe(
@@ -204,7 +204,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
     ),
     limit: Schema.optional(clampedPositiveInt(50)).annotate({ description: "Max 50." }),
     projectId: Schema.optional(ProjectId).annotate({
-      description: "One project, else yours, else all outside a thread.",
+      description: "One project, else yours, else all.",
     }),
   }),
   success: Schema.Struct({
@@ -229,7 +229,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
 const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
   ...commandTool,
   description:
-    "Run one scheduled task now. Needs a full-access or default caller. Returns its thread, or null if not started. Success means started, not finished.",
+    "Run a scheduled task now (full-access/default caller). Returns its thread or null. Success means started, not finished.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     taskId: ScheduledTaskId,
@@ -251,7 +251,7 @@ const ScheduledTaskRunTool = Tool.make("run_scheduled_task_now", {
 const SubmitOutputTool = Tool.make("t3_submit_output", {
   ...commandTool,
   description:
-    "Return this turn's result as data, when the message asked for one. `json`: JSON text matching the schema it gave. A rejection says what did not fit; fix it and call again.",
+    "Return this turn's structured result when requested. `json`: JSON matching the given schema; fix and retry if rejected.",
   // Stored on the run, which every client of the thread holds.
   parameters: Schema.Struct({ json: Schema.String.check(Schema.isMaxLength(200000)) }),
   success: Schema.Struct({ runId: RunId }),

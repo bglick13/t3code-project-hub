@@ -546,6 +546,7 @@ export function toActivity(input: {
     comments: comments.toSorted((a, b) => a.createdAt.localeCompare(b.createdAt)),
     commentCount: input.comments.items.length + input.reviews.items.length,
     commentsTruncated: input.comments.next !== null || input.reviews.next !== null,
+    reviewsTruncated: input.reviews.next !== null,
     reviewThreads,
     commits: input.commits.items.map((commit) => ({
       oid: commit.oid,

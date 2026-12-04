@@ -568,6 +568,7 @@ export const make = Effect.gen(function* () {
           commentCount: timeline.length,
           commentsTruncated:
             comments.truncated || reviews.truncated || allInline.length > inline.length,
+          reviewsTruncated: reviews.truncated,
           reviewThreads: inline.map((comment) => ({
             ...forgejoReviewThread(comment),
             comments: [byId.get(String(comment.id)) ?? forgejoComment(comment)],

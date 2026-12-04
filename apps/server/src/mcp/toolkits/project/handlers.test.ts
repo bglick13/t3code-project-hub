@@ -1758,11 +1758,25 @@ it.effect(
 
 it("documents t3_project_create workspaceRoot and update-only parameter rules", () => {
   const schema = Tool.getJsonSchema(ProjectToolkit.tools.t3_project_create) as {
-    readonly properties: Readonly<Record<string, { readonly description?: string }>>;
+    readonly properties: Readonly<
+      Record<
+        string,
+        {
+          readonly description?: string;
+          readonly anyOf?: ReadonlyArray<{ readonly type?: string }>;
+        }
+      >
+    >;
   };
   expect(schema.properties["workspaceRoot"]?.description).toContain("createWorkspaceRootIfMissing");
   expect(schema.properties["createWorkspaceRootIfMissing"]?.description).toContain("workspaceRoot");
   expect(schema.properties["defaultModelSelection"]?.description).toContain("t3_project_update");
   expect(schema.properties["scripts"]?.description).toContain("workspaceRoot");
   expect(schema.properties["trackedFolders"]?.description).toContain("workspaceRoot");
+  expect(
+    schema.properties["scripts"]?.anyOf?.filter((branch) => branch.type === "null"),
+  ).toHaveLength(1);
+  expect(
+    schema.properties["trackedFolders"]?.anyOf?.filter((branch) => branch.type === "null"),
+  ).toHaveLength(1);
 });

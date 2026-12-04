@@ -73,7 +73,7 @@ export interface ResolvedTarget {
   readonly url: string;
 }
 
-function projectHostAndProvider(project: OrchestrationProjectShell | undefined): {
+export function projectHostAndProvider(project: OrchestrationProjectShell | undefined): {
   readonly host: string | null;
   readonly kind: SourceControlProviderKind | null;
 } {

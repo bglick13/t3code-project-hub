@@ -407,6 +407,7 @@ export interface GitHubPullRequestActivity {
   readonly comments: ReadonlyArray<PullRequestComment>;
   readonly commits: ReadonlyArray<PullRequestCommit>;
   readonly truncated: boolean;
+  readonly reviewsTruncated?: boolean;
 }
 
 /** GitHub returns endCursor even on the last page; hasNextPage is authoritative. */
@@ -732,7 +733,7 @@ function toComments(raw: {
     RemarkFields & {
       readonly state: string;
       readonly submittedAt: string | null;
-      readonly commit?: { readonly oid: string } | null | undefined;
+      readonly commit: { readonly oid: string } | null;
     }
   >;
 }): ReadonlyArray<PullRequestComment> {

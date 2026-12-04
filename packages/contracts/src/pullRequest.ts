@@ -716,6 +716,7 @@ export const PullRequestActivity = Schema.Struct({
   comments: Schema.Array(PullRequestComment),
   commentCount: NonNegativeInt,
   commentsTruncated: Schema.Boolean,
+  reviewsTruncated: Schema.optional(Schema.Boolean),
   reviewThreadsTruncated: Schema.optional(Schema.Boolean),
   reviewThreads: Schema.Array(PullRequestReviewThread),
   // Apart from reviewThreads so clients that require a thread path still decode the activity.

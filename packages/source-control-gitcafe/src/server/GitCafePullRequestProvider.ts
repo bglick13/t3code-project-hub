@@ -804,6 +804,12 @@ export const make = Effect.gen(function* () {
   const provider: PullRequestProviderApi = {
     kind: SourceControlProviderKind.make("gitcafe"),
     capabilities: CAPABILITIES,
+    unavailableRequirement: {
+      missing:
+        "Install the GitCafe CLI with `bun install -g @gitcafe/cli`, then run `cafe auth login --host https://git.cafe/api`, save a token in Settings, or set CAFE_TOKEN on the server.",
+      unauthenticated:
+        "GitCafe refused the server's credential. Run `cafe auth login --host https://git.cafe/api`, or check the token saved in Settings.",
+    },
     getViewer: (input) =>
       read(
         "getViewer",

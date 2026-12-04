@@ -27,7 +27,11 @@ import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
-import { resolveTarget, type ResolvedTarget } from "../../../pullRequest/pullRequestTarget.ts";
+import {
+  projectHostAndProvider,
+  resolveTarget,
+  type ResolvedTarget,
+} from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
@@ -74,12 +78,21 @@ import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
 
+const ReviewWatermark = Schema.Struct({
+  submittedAt: Schema.NullOr(Schema.String),
+  id: TrimmedNonEmptyString,
+});
+type ReviewWatermark = typeof ReviewWatermark.Type;
+
+const ReviewCursor = Schema.Union([NonNegativeInt, ReviewWatermark]);
+type ReviewCursor = typeof ReviewCursor.Type;
+
 const ReadCursor = Schema.Union([
   Schema.Struct({ diff: TrimmedNonEmptyString }),
   // Null marks a list the read did not ask for.
   Schema.Struct({
     threads: Schema.NullOr(NonNegativeInt),
-    reviews: Schema.optional(Schema.NullOr(NonNegativeInt)),
+    reviews: Schema.optional(Schema.NullOr(ReviewCursor)),
     comments: Schema.NullOr(NonNegativeInt),
     includeResolved: Schema.Boolean,
   }),
@@ -122,29 +135,59 @@ const THREAD_COMMENT_PAGES = 4;
 /** Diff pages searched for review comment lines; a PR past this is too big to review by line. */
 const REVIEW_DIFF_PAGES = 10;
 
+const compareReviewOrder = (
+  left: { readonly createdAt: string; readonly id: string },
+  right: { readonly createdAt: string; readonly id: string },
+) =>
+  left.createdAt === right.createdAt
+    ? left.id < right.id
+      ? -1
+      : left.id > right.id
+        ? 1
+        : 0
+    : left.createdAt < right.createdAt
+      ? -1
+      : 1;
+
 const topLevelReviews = (activity: PullRequestActivity) =>
-  activity.comments.filter(
-    (comment) => comment.kind === "review" && comment.body.trim().length > 0,
-  );
+  activity.comments
+    .filter((comment) => comment.kind === "review" && comment.body.trim().length > 0)
+    .toSorted(compareReviewOrder);
 
 function conversationPage(
   activity: PullRequestActivity,
   start: {
     readonly threads: number | null;
-    readonly reviews: number | null;
+    readonly reviews: ReviewCursor | null;
     readonly comments: number | null;
   },
   includeResolved: boolean,
 ) {
   // Offsets index the unfiltered lists, whose order resolving a thread does not change.
+  // Reviews resume from the last delivered (submittedAt, id) watermark so clearing an
+  // earlier review body between pages cannot shift indices and skip an unread review.
   const { reviewThreads, comments } = activity;
-  const reviews = start.reviews === null ? [] : topLevelReviews(activity);
+  const reviewStart = start.reviews;
+  const allReviews = reviewStart === null ? [] : topLevelReviews(activity);
+  const remainingReviews =
+    reviewStart === null
+      ? []
+      : typeof reviewStart === "number"
+        ? allReviews.slice(Math.min(reviewStart, allReviews.length))
+        : allReviews.filter(
+            (review) =>
+              compareReviewOrder(review, {
+                createdAt: reviewStart.submittedAt ?? "",
+                id: reviewStart.id,
+              }) > 0,
+          );
   const pageThreads: Array<PullRequestReviewThread> = [];
   const pageReviews: Array<PullRequestActivity["comments"][number]> = [];
   const pageComments: Array<PullRequestActivity["comments"][number]> = [];
   let size = 0;
   let thread = start.threads === null ? null : Math.min(start.threads, reviewThreads.length);
-  let review = start.reviews === null ? null : Math.min(start.reviews, reviews.length);
+  let reviewIndex = 0;
+  let nextReview: ReviewCursor | null = reviewStart;
   let comment = start.comments === null ? null : Math.min(start.comments, comments.length);
   const fits = (item: unknown) => {
     const next = size + JSON.stringify(item).length;
@@ -167,12 +210,15 @@ function conversationPage(
     thread += 1;
   }
   const threadsDone = thread === null || thread === reviewThreads.length;
-  if (threadsDone) {
-    while (review !== null && review < reviews.length && fits(reviews[review])) {
-      pageReviews.push(reviews[review++]!);
+  if (threadsDone && reviewStart !== null) {
+    while (reviewIndex < remainingReviews.length && fits(remainingReviews[reviewIndex])) {
+      const delivered = remainingReviews[reviewIndex++]!;
+      pageReviews.push(delivered);
+      nextReview = { submittedAt: delivered.createdAt, id: delivered.id };
     }
   }
-  const reviewsDone = threadsDone && (review === null || review === reviews.length);
+  const reviewsDone =
+    threadsDone && (reviewStart === null || reviewIndex === remainingReviews.length);
   if (reviewsDone) {
     while (comment !== null && comment < comments.length && fits(comments[comment])) {
       pageComments.push(comments[comment++]!);
@@ -183,7 +229,9 @@ function conversationPage(
     threads: pageThreads,
     reviews: pageReviews,
     comments: pageComments,
-    next: done ? null : { threads: thread, reviews: review, comments: comment, includeResolved },
+    next: done
+      ? null
+      : { threads: thread, reviews: nextReview, comments: comment, includeResolved },
   };
 }
 
@@ -525,36 +573,80 @@ const make = Effect.gen(function* () {
     handle: (params: P) => Effect.Effect<A, E, R>,
   ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
 
+  const UNAVAILABLE_HINTS: Readonly<
+    Record<string, { readonly "cli-missing": string; readonly "cli-unauthenticated": string }>
+  > = {
+    github: {
+      "cli-missing":
+        "No GitHub credential on the server. Set GH_TOKEN, or install the GitHub CLI (`gh`) and run `gh auth login`.",
+      "cli-unauthenticated":
+        "GitHub has no working credential for this host. Run `gh auth login`, or check Settings → Source control & issues.",
+    },
+    gitlab: {
+      "cli-missing": "GitLab CLI (`glab`) is not installed on the server.",
+      "cli-unauthenticated": "GitLab CLI is not authenticated. Run `glab auth login` and retry.",
+    },
+    bitbucket: {
+      "cli-missing":
+        "Bitbucket needs API credentials on the server. Add them in Settings → Source control & issues.",
+      "cli-unauthenticated":
+        "Bitbucket rejected the configured credentials. Check them in Settings → Source control & issues.",
+    },
+    "azure-devops": {
+      "cli-missing": "Azure CLI (`az`) is not installed on the server.",
+      "cli-unauthenticated": "Azure CLI is not signed in. Run `az login` and retry.",
+    },
+    forgejo: {
+      "cli-missing": "Install Forgejo CLI (`fj`) or Gitea CLI (`gt`) on the server.",
+      "cli-unauthenticated":
+        "Authenticate your Forgejo or Gitea server with `fj --host <server-url> auth add-token` (or `gt auth login`).",
+    },
+    gitcafe: {
+      "cli-missing":
+        "No GitCafe credential on the server. Run `cafe auth login --host https://git.cafe/api`, save a token in Settings, or set CAFE_TOKEN.",
+      "cli-unauthenticated":
+        "GitCafe has no working credential on the server. Run `cafe auth login --host https://git.cafe/api`, or check the token saved in Settings.",
+    },
+    "cursor-origin": {
+      "cli-missing": "Install the Cursor Origin CLI (`origin`) and run `origin auth login`.",
+      "cli-unauthenticated":
+        "Cursor Origin CLI is not authenticated. Run `origin auth login` and retry.",
+    },
+    "tanstack-source": {
+      "cli-missing":
+        "Install the src CLI and run `src auth login --web`, save a TanStack Source token in Settings, or set SRC_TOKEN.",
+      "cli-unauthenticated":
+        "TanStack Source refused the server's credential. Run `src auth login --web` again, or check the token saved in Settings.",
+    },
+  };
+
+  // Never copy raw upstream `cause` details (e.g. HTTP 401 bodies) to MCP callers.
   const actionableErrorDetail = (error: unknown): string | undefined => {
     if (typeof error !== "object" || error === null) return undefined;
-    const message =
-      "message" in error && typeof error.message === "string" && error.message.trim().length > 0
-        ? error.message.trim()
-        : undefined;
-    if (
-      "_tag" in error &&
-      error._tag === "PullRequestUnavailableError" &&
-      (!("requirement" in error) || error.requirement === undefined) &&
-      "cause" in error &&
-      typeof error.cause === "object" &&
-      error.cause !== null
-    ) {
-      const causeDetail =
-        "detail" in error.cause &&
-        typeof error.cause.detail === "string" &&
-        error.cause.detail.trim().length > 0
-          ? error.cause.detail.trim()
-          : "message" in error.cause &&
-              typeof error.cause.message === "string" &&
-              error.cause.message.trim().length > 0
-            ? error.cause.message.trim()
-            : undefined;
-      if (causeDetail !== undefined && message !== undefined && !message.includes(causeDetail)) {
-        return `${message} ${causeDetail}`;
+    if ("_tag" in error && error._tag === "PullRequestUnavailableError") {
+      const requirement =
+        "requirement" in error &&
+        typeof error.requirement === "string" &&
+        error.requirement.trim().length > 0
+          ? error.requirement.trim()
+          : undefined;
+      if (requirement !== undefined) return requirement;
+      const reason = "reason" in error && typeof error.reason === "string" ? error.reason : null;
+      const provider =
+        "provider" in error && typeof error.provider === "string" ? error.provider : undefined;
+      if (reason === "cli-missing" || reason === "cli-unauthenticated") {
+        const hint = provider === undefined ? undefined : UNAVAILABLE_HINTS[provider]?.[reason];
+        if (hint !== undefined) return hint;
+        return reason === "cli-missing"
+          ? "The CLI or credentials for this host are not installed or configured on the T3 Code server. Check Settings → Source control & issues."
+          : "This host has no working credentials on the T3 Code server. Re-authenticate the provider CLI or check Settings → Source control & issues.";
       }
-      return causeDetail ?? message;
     }
-    return message;
+    return "message" in error &&
+      typeof error.message === "string" &&
+      error.message.trim().length > 0
+      ? error.message.trim()
+      : undefined;
   };
 
   const forgeFailure = (error: { readonly message: string }) =>
@@ -696,20 +788,25 @@ const make = Effect.gen(function* () {
           ? null
           : { number: branchPullRequest.number, repository: branchPullRequest.repository };
     if (named === null) return yield* new PullRequestBranchHasNoneError();
+    const projectHost = projectHostAndProvider(project);
     const target = yield* resolveTarget(named, project).pipe(
       Effect.catchTags({
         PullRequestTargetIncompleteError: () =>
           Effect.fail(
             new PullRequestForgeError({
               detail:
-                "This thread's project has no recognised repository remote. Pass `repository` (as `owner/repo`) along with `number`.",
+                projectHost.host === null
+                  ? "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the workspace."
+                  : projectHost.kind === null || projectHost.kind === "unknown"
+                    ? "This thread's project is on a host without a supported pull request provider."
+                    : "This thread's project has no default repository remote. Pass `repository` (as `owner/repo`) along with `number`.",
             }),
           ),
         PullRequestHostRequiredError: () =>
           Effect.fail(
             new PullRequestForgeError({
               detail:
-                "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the project.",
+                "This thread's project has no recognised git remote host, so pull requests cannot be resolved here. Configure a supported git remote on the workspace.",
             }),
           ),
         PullRequestUrlUnavailableError: () =>
@@ -879,7 +976,8 @@ const make = Effect.gen(function* () {
                   }
                 : {}),
               truncated:
-                ((wantsComments || wantsReviews) && activity.commentsTruncated) ||
+                (wantsComments && activity.commentsTruncated) ||
+                (wantsReviews && (activity.reviewsTruncated ?? activity.commentsTruncated)) ||
                 (wantsThreads && activity.reviewThreadsTruncated === true),
               nextCursor: page.value.next === null ? null : readCursors.encode(page.value.next),
             },
@@ -1402,16 +1500,18 @@ const make = Effect.gen(function* () {
         }
         const { target, ref } = yield* locate(input);
         const completed: Array<string> = [];
-        const updateFailure = (step: string) => (error: { readonly message: string }) => {
-          const detail = actionableErrorDetail(error) ?? error.message;
-          return new PullRequestForgeError({
-            detail:
+        const updateFailure =
+          (step: string, note?: string) => (error: { readonly message: string }) => {
+            const detail = actionableErrorDetail(error) ?? error.message;
+            const summary =
               completed.length === 0
-                ? detail
-                : `Updated ${completed.join(", ")}, but updating ${step} failed: ${detail}`,
-            cause: error,
-          });
-        };
+                ? `Updating ${step} failed: ${detail}`
+                : `Updated ${completed.join(", ")}, but updating ${step} failed: ${detail}`;
+            return new PullRequestForgeError({
+              detail: note === undefined ? summary : `${summary} ${note}`,
+              cause: error,
+            });
+          };
         if (input.title !== undefined || input.body !== undefined) {
           yield* pullRequests
             .update({
@@ -1433,9 +1533,13 @@ const make = Effect.gen(function* () {
           [input.removeLabels, false, "removeLabels"],
         ] as const) {
           if (labels !== undefined) {
+            const note =
+              step === "removeLabels" && labels.length > 1
+                ? "Earlier label removals in this batch may have already applied; re-read PR labels before retrying."
+                : undefined;
             yield* pullRequests
               .setLabels({ ...ref, labels, applied })
-              .pipe(Effect.mapError(updateFailure(step)));
+              .pipe(Effect.mapError(updateFailure(step, note)));
             completed.push(step);
           }
         }
@@ -1496,7 +1600,7 @@ const make = Effect.gen(function* () {
                   ? forgeFailure(error)
                   : new PullRequestForgeError({
                       // A retry with the body would post the reply twice.
-                      detail: `The reply was posted, but setting resolved failed: ${error.message} Retry without body.`,
+                      detail: `The reply was posted, but setting resolved failed: ${actionableErrorDetail(error) ?? error.message} Retry without body.`,
                       cause: error,
                     }),
               ),

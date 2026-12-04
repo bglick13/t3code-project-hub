@@ -2460,11 +2460,21 @@ describe("source control tools", () => {
           commits: [],
         };
         let commentsTruncated = false;
+        let reviewsTruncated = false;
+        let reviewThreadsTruncated = false;
+        let currentComments = [...reviewActivity.comments];
         const harness = yield* makeHarness({
           thread: branchThread,
           pullRequests: {
             detail: () => Effect.succeed(detail),
-            activity: () => Effect.sync(() => ({ ...reviewActivity, commentsTruncated })),
+            activity: () =>
+              Effect.sync(() => ({
+                ...reviewActivity,
+                comments: currentComments,
+                commentsTruncated,
+                reviewsTruncated,
+                reviewThreadsTruncated,
+              })),
           },
         });
 
@@ -2485,6 +2495,22 @@ describe("source control tools", () => {
         ]);
         expect(first.conversation?.nextCursor).toEqual(expect.any(String));
 
+        // Clearing an earlier review's body between pages must not shift indices and skip unread reviews.
+        currentComments = currentComments.map((comment) =>
+          comment.id === "PRR_findings_1" ? { ...comment, body: "" } : comment,
+        );
+        // Same-timestamp review tie-breaks cleanly by id after PRR_findings_2.
+        currentComments.push({
+          id: "PRR_findings_3",
+          kind: "review",
+          author: { login: "reviewer2", name: null, avatarUrl: null },
+          body: "Third review same timestamp: " + "z".repeat(20_000),
+          createdAt: "2026-12-04T03:45:00Z",
+          url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-13",
+          path: null,
+          reviewState: "COMMENTED",
+        });
+
         const second = yield* harness.call("pull_request_read", {
           cursor: first.conversation!.nextCursor!,
         });
@@ -2501,11 +2527,51 @@ describe("source control tools", () => {
             url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-12",
           },
         ]);
-        expect(second.conversation?.nextCursor).toBeNull();
+        expect(second.conversation?.nextCursor).toEqual(expect.any(String));
 
+        const third = yield* harness.call("pull_request_read", {
+          cursor: second.conversation!.nextCursor!,
+        });
+        expect(third.conversation?.reviews).toEqual([
+          {
+            id: "PRR_findings_3",
+            author: "reviewer2",
+            body: "Third review same timestamp: " + "z".repeat(20_000),
+            state: "COMMENTED",
+            submittedAt: "2026-12-04T03:45:00Z",
+            commitId: null,
+            url: "https://github.com/t3tools/t3code/pull/42#pullrequestreview-13",
+          },
+        ]);
+        expect(third.conversation?.nextCursor).toBeNull();
+
+        // Legacy cursors without `reviews` or with numeric review offset remain backward-compatible.
+        const legacyCommentCursor = Base64Url.encode(
+          JSON.stringify({ threads: null, comments: 0, includeResolved: false }),
+        );
+        const legacyCommentPage = yield* harness.call("pull_request_read", {
+          cursor: legacyCommentCursor,
+        });
+        expect(legacyCommentPage.conversation?.reviews).toBeUndefined();
+        expect(legacyCommentPage.conversation?.comments?.length).toBeGreaterThan(0);
+
+        // Issue-comment or inline-thread truncation must not falsely mark a reviews-only read truncated,
+        // while preserving unresolvedThreads / unresolvedThreadsTruncated accurately.
         commentsTruncated = true;
-        const truncatedRead = yield* harness.call("pull_request_read", { include: ["reviews"] });
-        expect(truncatedRead.conversation?.truncated).toBe(true);
+        reviewThreadsTruncated = true;
+        reviewsTruncated = false;
+        const commentsOnlyTruncated = yield* harness.call("pull_request_read", {
+          include: ["reviews"],
+        });
+        expect(commentsOnlyTruncated.conversation?.truncated).toBe(false);
+        expect(commentsOnlyTruncated.unresolvedThreads).toBe(1);
+        expect(commentsOnlyTruncated.unresolvedThreadsTruncated).toBe(true);
+
+        reviewsTruncated = true;
+        const reviewsTruncatedRead = yield* harness.call("pull_request_read", {
+          include: ["reviews"],
+        });
+        expect(reviewsTruncatedRead.conversation?.truncated).toBe(true);
       }),
   );
 
@@ -2528,19 +2594,18 @@ describe("source control tools", () => {
   );
 
   it.effect(
-    "surfaces actionable errors on pull_request_read, pull_request_create, and pull_request_update",
+    "surfaces actionable errors on pull_request_read, pull_request_create, and pull_request_update without leaking credentials",
     () =>
       Effect.gen(function* () {
+        let nextDetailError: PullRequestUnavailableError = new PullRequestUnavailableError({
+          reason: "cli-unauthenticated",
+          provider: SourceControlProviderKind.make("github"),
+          cause: { detail: "HTTP 401 Authorization: Bearer ghp_SECRET_DETAIL_TOKEN_999" },
+        });
         const harness = yield* makeHarness({
           thread: branchThread,
           pullRequests: {
-            detail: () =>
-              Effect.fail(
-                new PullRequestUnavailableError({
-                  reason: "cli-unauthenticated",
-                  cause: { detail: "Run `gh auth login` to authenticate with GitHub." },
-                }),
-              ),
+            detail: () => Effect.fail(nextDetailError),
             update: () => Effect.void,
             setLabels: () =>
               Effect.fail(
@@ -2571,10 +2636,34 @@ describe("source control tools", () => {
         expect(repoOnly.message).toContain("repository");
         expect(repoOnly.message).toContain("number");
 
-        // Underlying auth cause detail is surfaced rather than hidden.
-        const authError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
-        expect(authError._tag).toBe("PullRequestForgeError");
-        expect(authError.message).toContain("gh auth login");
+        // Auth diagnostics return safe provider-specific remediation and NEVER echo raw cause.detail/message.
+        const ghAuthError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(ghAuthError._tag).toBe("PullRequestForgeError");
+        expect(ghAuthError.message).toContain("gh auth login");
+        expect(ghAuthError.message).not.toContain("ghp_SECRET_DETAIL_TOKEN_999");
+
+        nextDetailError = new PullRequestUnavailableError({
+          reason: "cli-unauthenticated",
+          provider: SourceControlProviderKind.make("gitcafe"),
+          cause: new Error("HTTP 401 Bearer cafe_SECRET_MSG_TOKEN_888"),
+        });
+        const gitCafeAuthError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(gitCafeAuthError._tag).toBe("PullRequestForgeError");
+        expect(gitCafeAuthError.message).toContain("cafe auth login");
+        expect(gitCafeAuthError.message).not.toContain("cafe_SECRET_MSG_TOKEN_888");
+
+        nextDetailError = new PullRequestUnavailableError({
+          reason: "cli-unauthenticated",
+          cause: {
+            detail: "Bearer SECRET_GENERIC_DETAIL_111",
+            message: "Bearer SECRET_GENERIC_MSG_222",
+          },
+        });
+        const genericAuthError = yield* harness.call("pull_request_read", {}).pipe(Effect.flip);
+        expect(genericAuthError._tag).toBe("PullRequestForgeError");
+        expect(genericAuthError.message).toContain("credentials");
+        expect(genericAuthError.message).not.toContain("SECRET_GENERIC_DETAIL_111");
+        expect(genericAuthError.message).not.toContain("SECRET_GENERIC_MSG_222");
 
         // pull_request_create accepts omitted body (defaults to empty string).
         const created = yield* harness.call("pull_request_create", { title: "Quick fix" });
@@ -2589,16 +2678,61 @@ describe("source control tools", () => {
         expect(partial.message).toContain("addLabels");
         expect(partial.message).toContain("403 Resource not accessible by integration");
 
-        // Missing project remote does not tell ThreadPullRequestInput callers to pass url/host.
+        // First-step failure still names the failed step, and multi-label removeLabels warns about partial batch removals.
+        const multiRemove = yield* harness
+          .call("pull_request_update", { removeLabels: ["wip", "needs-triage"] })
+          .pipe(Effect.flip);
+        expect(multiRemove._tag).toBe("PullRequestForgeError");
+        expect(multiRemove.message).toContain("removeLabels");
+        expect(multiRemove.message).toContain("re-read PR labels");
+        expect(multiRemove.message).toContain("403 Resource not accessible by integration");
+
+        const singleRemove = yield* harness
+          .call("pull_request_update", { removeLabels: ["wip"] })
+          .pipe(Effect.flip);
+        expect(singleRemove._tag).toBe("PullRequestForgeError");
+        expect(singleRemove.message).toContain("removeLabels");
+        expect(singleRemove.message).not.toContain("re-read PR labels");
+
+        // Missing project remote tells the caller to configure a git remote rather than recommending an impossible retry.
         const noRemote = yield* makeHarness({
           project: { ...makeProject(), repositoryIdentity: null },
         });
-        const missingRepo = yield* noRemote
+        const missingRemote = yield* noRemote
           .call("pull_request_read", { number: 42 })
           .pipe(Effect.flip);
-        expect(missingRepo._tag).toBe("PullRequestForgeError");
-        expect(missingRepo.message).toContain("repository");
-        expect(missingRepo.message).not.toContain("url");
+        expect(missingRemote._tag).toBe("PullRequestForgeError");
+        expect(missingRemote.message).toContain("Configure a supported git remote");
+        expect(missingRemote.message).not.toContain("repository");
+        expect(missingRemote.message).not.toContain("url");
+
+        const missingRemoteWithRepo = yield* noRemote
+          .call("pull_request_read", { repository: "t3tools/t3code", number: 42 })
+          .pipe(Effect.flip);
+        expect(missingRemoteWithRepo._tag).toBe("PullRequestForgeError");
+        expect(missingRemoteWithRepo.message).toContain("Configure a supported git remote");
+
+        // Known host without a default repository slug recommends passing repository + number.
+        const hostOnly = yield* makeHarness({
+          project: {
+            ...makeProject(),
+            repositoryIdentity: {
+              canonicalKey: "github.com",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "https://github.com/",
+              },
+              provider: SourceControlProviderKind.make("github"),
+            },
+          },
+        });
+        const missingRepoOnKnownHost = yield* hostOnly
+          .call("pull_request_read", { number: 42 })
+          .pipe(Effect.flip);
+        expect(missingRepoOnKnownHost._tag).toBe("PullRequestForgeError");
+        expect(missingRepoOnKnownHost.message).toContain("repository");
+        expect(missingRepoOnKnownHost.message).toContain("number");
       }),
   );
 

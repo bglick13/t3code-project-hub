@@ -283,6 +283,7 @@ export const make = Effect.gen(function* () {
           ),
           commentCount: comments.comments.length + pullRequest.reviews.length,
           commentsTruncated: comments.truncated,
+          reviewsTruncated: false,
           reviewThreads: comments.threads,
           commits,
         })),

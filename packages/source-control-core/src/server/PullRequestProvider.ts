@@ -292,6 +292,7 @@ export interface ProviderChangeRequestActivity {
   readonly comments: ReadonlyArray<PullRequestComment>;
   readonly commentCount: number;
   readonly commentsTruncated: boolean;
+  readonly reviewsTruncated?: boolean;
   readonly reviewThreadsTruncated?: boolean;
   readonly reviewThreads: ReadonlyArray<PullRequestReviewThread>;
   readonly overviewThreads?: ReadonlyArray<PullRequestOverviewThread>;

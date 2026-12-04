@@ -959,6 +959,36 @@ describe("getChangeRequestActivity", () => {
         ),
       ),
   );
+
+  it.effect(
+    "tracks reviewsTruncated independently from issue-comment and inline-thread truncation",
+    () =>
+      readActivity.pipe(
+        Effect.map((activity) => {
+          expect(activity.commentsTruncated).toBe(true);
+          expect(activity.reviewThreadsTruncated).toBe(true);
+          expect(activity.reviewsTruncated).toBe(false);
+        }),
+        Effect.provide(
+          Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+            getPullRequestActivity: () =>
+              Effect.succeed({
+                author: null,
+                comments: [],
+                commits: [],
+                truncated: true,
+                reviewsTruncated: false,
+              }),
+            listReviewThreadComments: () =>
+              Effect.succeed({
+                ...threadComments,
+                truncated: true,
+                reviewThreadsTruncated: true,
+              }),
+          }),
+        ),
+      ),
+  );
 });
 
 describe("loginAvatarUrl", () => {
