@@ -12,6 +12,24 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.13-nightly.20261204.24 — 2026-12-04
+
+Cleaner Coordinator catch-up across web, desktop, and mobile with view filtering and folded inbox cards, smoother mobile Coordinator scrolling, and automatic Hub worker model defaults.
+
+### New
+
+- **Coordinator view filter (`All activity` / `For me`) & folded inbox cards**: Switch any Project Hub Coordinator thread between `All activity` (default) and `For me` across web, desktop, and mobile. Automated inbox batches, session rotations, and worker wakeups now fold into compact summary cards with one-click expansion and find-in-thread reveal, while `For me` collapses quiet background orchestration into inline expandable pills.
+- **B3 Project Hub changelog**: Human-readable release notes now publish to [b3hub.dev/changelog](/changelog) and GitHub Releases from a single changelog source.
+
+### Improved
+
+- **Automatic Hub worker model preferences**: Local Hub delegations now automatically apply your saved implementation and review model preferences when a model isn't explicitly chosen, and surface those defaults consistently across compaction and Coordinator rotations.
+- **Project Hub & PR MCP ergonomics**: Faster Project Hub and task discovery in tool search, `#seq` Board task lookup, clearer capability-denial explanations, and paginated PR review body reads with scrubbed upstream error messages.
+
+### Fixed
+
+- **Mobile Coordinator scroll-back**: Scrolling up in an active Project Hub Coordinator thread on mobile no longer snaps back to the bottom, and switching between Hub and Coordinator panes now cleanly dismisses keyboard focus without losing draft or scroll state.
+
 ## v0.1.13-nightly.20261203.23 — 2026-12-03
 
 Usage analytics now distinguishes Project Hub Coordinator, worker, and delegated agent runs for clearer visibility into multi-agent token usage.
