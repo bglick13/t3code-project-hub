@@ -32,6 +32,10 @@ Each release attaches `t3-<version>-linux-{x64,arm64}.tar.gz`, `t3-<version>-dar
 3. Run `.github/workflows/hub-release.yml` as usual—its `assemble` job extracts the matching `<tag>` section (falling back to non-empty `## Unreleased` for nightly builds before stamping the run number) and embeds the curated notes plus a `https://b3hub.dev/changelog` link into `release-bundle/notes.md`. When curated notes are present, `publish` omits `--generate-notes` so GitHub's generated PR list does not crowd curated highlights out of the desktop Update dialog; if no curated notes are found, `publish` falls back to `--generate-notes`.
 4. Deploy `.github/workflows/hub-web-deploy.yml` alongside `hub-release.yml` so `b3hub.dev/changelog` reflects the newly stamped release. (`infra/hub-web` tests enforce that `landing/changelog/index.html` matches `HUB_CHANGELOG.md` byte-for-byte.)
 
+## External TestFlight distribution
+
+Set `vars.HUB_IOS_EXTERNAL_BETA_GROUPS` (in the `hub-release` environment or repository variables) to a comma-separated list of external TestFlight beta group names/IDs—or `*` for all external groups—so `hub-release.yml`'s non-blocking `ios_distribute` job waits for Apple processing on Ubuntu, populates `en-US` What to Test from `HUB_CHANGELOG.md`, attaches the build, and submits Beta App Review. When unset, `ios_distribute` skips cleanly without touching App Store Connect.
+
 ## Public flip checklist
 
 - [ ] Publish a nightly after this change and install it by hand once. Builds before it have updates turned off at build time and ship no feed file, so they never update themselves.

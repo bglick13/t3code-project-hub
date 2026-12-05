@@ -1093,6 +1093,86 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  # Waits for Apple TestFlight processing on Ubuntu (never blocking GitHub Release
+  # publishing or holding a macOS runner), then attaches the build to external
+  # beta group(s) named in vars.HUB_IOS_EXTERNAL_BETA_GROUPS.
+  ios_distribute:
+    name: iOS External TestFlight
+    needs: [plan, ios]
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && needs.plan.outputs.publish == 'true' && needs.ios.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: hub-release
+    permissions:
+      contents: read
+    steps:
+      - id: config
+        name: Check external beta groups
+        env:
+          HUB_IOS_EXTERNAL_BETA_GROUPS: ${{ vars.HUB_IOS_EXTERNAL_BETA_GROUPS }}
+        run: |
+          set -euo pipefail
+          groups="$(printf '%s' "$HUB_IOS_EXTERNAL_BETA_GROUPS" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+          if [[ -z "$groups" ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping external TestFlight distribution: vars.HUB_IOS_EXTERNAL_BETA_GROUPS is not configured."
+            echo "- iOS external TestFlight distribution: skipped (\`vars.HUB_IOS_EXTERNAL_BETA_GROUPS\` is unset)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        if: steps.config.outputs.enabled == 'true'
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts...
+          save-pnpm-store: "false"
+
+      - name: Distribute to external TestFlight groups
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          HUB_IOS_EXTERNAL_BETA_GROUPS: ${{ vars.HUB_IOS_EXTERNAL_BETA_GROUPS }}
+          IOS_VERSION: ${{ needs.plan.outputs.ios_version }}
+          IOS_BUILD: ${{ needs.plan.outputs.ios_build }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPLE_API_KEY" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER" ]]; then
+            echo "::error::External TestFlight distribution needs APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER."
+            exit 1
+          fi
+          key_path="$RUNNER_TEMP/asc-key.p8"
+          trap 'rm -f "$key_path"' EXIT
+          (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
+          chmod 600 "$key_path"
+          node scripts/projectHub/distribute-ios-testflight.ts \
+            --bundle-id "$IOS_BUNDLE_ID" \
+            --version "$IOS_VERSION" \
+            --build-number "$IOS_BUILD" \
+            --groups "$HUB_IOS_EXTERNAL_BETA_GROUPS" \
+            --tag "$TAG" \
+            --asc-api-key-path "$key_path" \
+            --asc-api-key-id "$APPLE_API_KEY_ID" \
+            --asc-api-issuer-id "$APPLE_API_ISSUER" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary ASC key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/asc-key.p8"
+
   # Self-contained server runtime archives, as upstream's Linux release jobs
   # attach them: t3-<version>-linux-<arch>.tar.gz plus SHA256SUMS (#45 installs these).
   linux_runtime:
