@@ -7159,9 +7159,6 @@
     }
   ],
   "4063df9e55861d5a": "Aucune étiquette correspondante.",
-  "af8c8867b67b1ae9": [" · ", ["count"], " non lus"],
-  "ce623f2def715e7d": [" · ", ["count"], " prêtes"],
-  "4a6a2ad2283a70a8": ["Hub du projet", ["suffix"]],
   "d2f3d887fb3f6315": ["Ouvrir le Hub du projet pour ", ["project"]],
   "678638aa8d41036c": "Échec de la promotion de l’habitude",
   "9f76e67b5b187dc9": "Échec de la reconfirmation de l’habitude",
@@ -7284,7 +7281,6 @@
   "c279945e11301385": "Réactiver Ne pas déranger",
   "0a839ec20c1432b9": "Réveil…",
   "247e334c796ad0f3": "Réveiller le coordinateur",
-  "41aa38fa98fc822e": "Aller au coordinateur",
   "9b11816e5c265b76": "Modifier l’objectif du projet",
   "bf73f9838481dd33": "Décrivez l’objectif du projet pour le coordinateur et les workers…",
   "3d7f0127e2fee356": "Enregistrement…",
@@ -7445,7 +7441,6 @@
   "5790f6be26474bf2": "Saisissez un fuseau horaire IANA valide (par ex. America/New_York ou UTC).",
   "fa98c79005d67207": "Boîte d’envoi",
   "e31af8cf3fec2376": "Aucun message dans la boîte d’envoi pour l’instant.",
-  "5d77932040433b50": "Tout est à jour. Aucun élément non lu ou urgent.",
   "57bcf59cf0f172a3": "Désactiver Project Hub",
   "41dcc83157ad275b": "Arrête les réveils du Coordinator et les minuteurs planifiés pour ce projet. Toutes les données Memory, Board, Artifacts et les réglages restent intacts afin que vous puissiez le réactiver à tout moment.",
   "bad1a3ceba8f76d1": "Fil du worker",
@@ -14093,5 +14088,60 @@
   "8c8fe6223196c3fd": "Toute l'activité",
   "f86b325acc1b8d29": "Pour moi",
   "e674e3729006eead": "Masquer",
-  "1faab9dedcc174db": "Afficher"
+  "1faab9dedcc174db": "Afficher",
+  "320ccb49498edcc0": ["Toutes les ", ["count"], " conversations"],
+  "77b7474f58da2abe": ["Tout (", ["count"], ") →"],
+  "26ea1bc60a71e117": "En attente de vous",
+  "2a020abb4be87add": ["Workers : ", ["count"]],
+  "5d2c42a3e865399f": "Tout est à jour · 0 non lu",
+  "fe938b7321682c8c": "Conversations actives",
+  "8de35d907698b144": "Aucune conversation de worker active",
+  "e19ac7b5869c34f8": [
+    ["inFlight"],
+    " en cours · ",
+    ["ready"],
+    " prêtes · ",
+    ["blocked"],
+    " bloquées"
+  ],
+  "76a9168ddbcaaafd": [["inFlight"], " en cours · ", ["ready"], " prêtes"],
+  "8c7f2f93d9e86de2": "Hubs",
+  "631f04cee37a0a42": "Afficher moins de hubs",
+  "557302853a6fc25b": ["Tout afficher (", ["count"], ")"],
+  "a7f2487f6eae9cab": ["Configurer un Hub pour ", ["project"]],
+  "fcd8a99218e2ed32": "Configurer un Hub",
+  "874506bc503c41b4": "Clore",
+  "cf3a402beee4c1a0": "Rouvrir",
+  "31267e9436f284dd": "Vérifications échouées",
+  "70fb2fce2142d658": "Rechercher les conversations du projet",
+  "97d5129dc2c6f78d": "Rechercher des conversations…",
+  "f7667c801f970f74": "Rappel défini",
+  "8e4718c779c60cce": "Clos",
+  "bf1225309dd19fe1": ["Aucune conversation ne correspond à « ", ["query"], " »"],
+  "a9fe3814f81b624e": "Aucune conversation de worker pour le moment",
+  "d056ae1224a0a568": [
+    "Essayez une autre recherche de titre ou de branche pour « ",
+    ["query"],
+    " »."
+  ],
+  "2b3384ff51a2f238": "Demandez au Coordinator de lancer des tâches ou de déléguer du travail dans ce projet.",
+  "35b3b927decc38e7": ["Coordinator · ", ["count"]],
+  "521a624e54d37170": "Coordinator",
+  "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
+  "316e4fb857b5a5cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " décision en attente · répondez dans Vue d’ensemble"],
+        "other": [["count"], " décisions en attente · répondez dans Vue d’ensemble"]
+      }
+    ]
+  ],
+  "46e0242e6910f932": "Inverser les panneaux",
+  "ea7800c92f6c5bd3": "Conversations",
+  "038370608bf2d668": "Coordinator à gauche",
+  "9332a6f3260db53d": "Par défaut · comme sur ordinateur",
+  "2d44b66fb1242139": "Hub à gauche",
+  "07b06802d3e7674b": "Garde le Coordinator et la zone de saisie à portée du pouce droit"
 }

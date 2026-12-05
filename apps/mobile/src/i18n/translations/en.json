@@ -6985,9 +6985,6 @@
     }
   ],
   "4063df9e55861d5a": "No labels match.",
-  "af8c8867b67b1ae9": [" · ", ["count"], " unread"],
-  "ce623f2def715e7d": [" · ", ["count"], " ready"],
-  "4a6a2ad2283a70a8": ["Project Hub", ["suffix"]],
   "d2f3d887fb3f6315": ["Open Project Hub for ", ["project"]],
   "678638aa8d41036c": "Failed to promote habit",
   "9f76e67b5b187dc9": "Failed to reconfirm habit",
@@ -7110,7 +7107,6 @@
   "c279945e11301385": "Re-enable DND",
   "0a839ec20c1432b9": "Waking…",
   "247e334c796ad0f3": "Wake Coordinator",
-  "41aa38fa98fc822e": "Jump to Coordinator",
   "9b11816e5c265b76": "Edit project goal",
   "bf73f9838481dd33": "Describe the project goal for the coordinator and workers…",
   "3d7f0127e2fee356": "Saving…",
@@ -7271,7 +7267,6 @@
   "5790f6be26474bf2": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
   "fa98c79005d67207": "Outbox",
   "e31af8cf3fec2376": "No outbox messages yet.",
-  "5d77932040433b50": "All caught up. No unread or urgent outbox items.",
   "57bcf59cf0f172a3": "Turn off Project Hub",
   "41dcc83157ad275b": "Stop Coordinator wakes and scheduled timers for this project. All Memory, Board, Artifacts, and settings stay intact so you can turn it back on anytime.",
   "bad1a3ceba8f76d1": "Worker thread",
@@ -13831,5 +13826,56 @@
   "8c8fe6223196c3fd": "All activity",
   "f86b325acc1b8d29": "For me",
   "e674e3729006eead": "Hide",
-  "1faab9dedcc174db": "Show"
+  "1faab9dedcc174db": "Show",
+  "320ccb49498edcc0": ["All ", ["count"], " threads"],
+  "77b7474f58da2abe": ["All ", ["count"], " →"],
+  "26ea1bc60a71e117": "Waiting on you",
+  "2a020abb4be87add": ["Workers: ", ["count"]],
+  "5d2c42a3e865399f": "All caught up · 0 unread",
+  "fe938b7321682c8c": "Active threads",
+  "8de35d907698b144": "No active worker threads",
+  "e19ac7b5869c34f8": [
+    ["inFlight"],
+    " in flight · ",
+    ["ready"],
+    " ready · ",
+    ["blocked"],
+    " blocked"
+  ],
+  "76a9168ddbcaaafd": [["inFlight"], " in flight · ", ["ready"], " ready"],
+  "8c7f2f93d9e86de2": "Hubs",
+  "631f04cee37a0a42": "Show fewer hubs",
+  "557302853a6fc25b": ["Show all ", ["count"]],
+  "a7f2487f6eae9cab": ["Set up a Hub for ", ["project"]],
+  "fcd8a99218e2ed32": "Set up a Hub",
+  "874506bc503c41b4": "Settle",
+  "cf3a402beee4c1a0": "Un-settle",
+  "31267e9436f284dd": "Checks failed",
+  "70fb2fce2142d658": "Search project threads",
+  "97d5129dc2c6f78d": "Search threads…",
+  "f7667c801f970f74": "Reminder set",
+  "8e4718c779c60cce": "Settled",
+  "bf1225309dd19fe1": ["No threads match “", ["query"], "”"],
+  "a9fe3814f81b624e": "No worker threads yet",
+  "d056ae1224a0a568": ["Try a different title or branch search for “", ["query"], "”."],
+  "2b3384ff51a2f238": "Ask the Coordinator to kick off tasks or delegate work in this project.",
+  "35b3b927decc38e7": ["Coordinator · ", ["count"]],
+  "521a624e54d37170": "Coordinator",
+  "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
+  "316e4fb857b5a5cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting · answer it on the Overview"],
+        "other": [["count"], " decisions waiting · answer them on the Overview"]
+      }
+    ]
+  ],
+  "46e0242e6910f932": "Swap panes",
+  "ea7800c92f6c5bd3": "Threads",
+  "038370608bf2d668": "Coordinator on the left",
+  "9332a6f3260db53d": "Default · matches desktop",
+  "2d44b66fb1242139": "Hub on the left",
+  "07b06802d3e7674b": "Keeps the Coordinator and composer in right-thumb reach"
 }

@@ -7120,9 +7120,6 @@
     }
   ],
   "4063df9e55861d5a": "Nenhum rótulo encontrado.",
-  "af8c8867b67b1ae9": [" · ", ["count"], " não lidas"],
-  "ce623f2def715e7d": [" · ", ["count"], " prontas"],
-  "4a6a2ad2283a70a8": ["Hub do projeto", ["suffix"]],
   "d2f3d887fb3f6315": ["Abrir Hub do projeto para ", ["project"]],
   "678638aa8d41036c": "Falha ao promover hábito",
   "9f76e67b5b187dc9": "Falha ao reconfirmar hábito",
@@ -7245,7 +7242,6 @@
   "c279945e11301385": "Reativar Não perturbe",
   "0a839ec20c1432b9": "Acordando…",
   "247e334c796ad0f3": "Acordar coordenador",
-  "41aa38fa98fc822e": "Ir para o coordenador",
   "9b11816e5c265b76": "Editar objetivo do projeto",
   "bf73f9838481dd33": "Descreva o objetivo do projeto para o coordenador e os workers…",
   "3d7f0127e2fee356": "Salvando…",
@@ -7406,7 +7402,6 @@
   "5790f6be26474bf2": "Informe um fuso horário IANA válido (por exemplo, America/New_York ou UTC).",
   "fa98c79005d67207": "Caixa de saída",
   "e31af8cf3fec2376": "Ainda não há mensagens na caixa de saída.",
-  "5d77932040433b50": "Tudo em dia. Nenhum item não lido ou urgente.",
   "57bcf59cf0f172a3": "Desativar Project Hub",
   "41dcc83157ad275b": "Interrompe os despertares do Coordinator e os temporizadores agendados deste projeto. Todos os dados de Memory, Board, Artifacts e configurações permanecem intactos para que você possa reativá-lo a qualquer momento.",
   "bad1a3ceba8f76d1": "Thread do worker",
@@ -14040,5 +14035,56 @@
   "8c8fe6223196c3fd": "Toda a atividade",
   "f86b325acc1b8d29": "Para mim",
   "e674e3729006eead": "Ocultar",
-  "1faab9dedcc174db": "Mostrar"
+  "1faab9dedcc174db": "Mostrar",
+  "320ccb49498edcc0": ["Todas as ", ["count"], " threads"],
+  "77b7474f58da2abe": ["Todas ", ["count"], " →"],
+  "26ea1bc60a71e117": "Aguardando você",
+  "2a020abb4be87add": ["Workers: ", ["count"]],
+  "5d2c42a3e865399f": "Tudo em dia · 0 não lidas",
+  "fe938b7321682c8c": "Threads ativas",
+  "8de35d907698b144": "Nenhuma thread de worker ativa",
+  "e19ac7b5869c34f8": [
+    ["inFlight"],
+    " em andamento · ",
+    ["ready"],
+    " prontas · ",
+    ["blocked"],
+    " bloqueadas"
+  ],
+  "76a9168ddbcaaafd": [["inFlight"], " em andamento · ", ["ready"], " prontas"],
+  "8c7f2f93d9e86de2": "Hubs",
+  "631f04cee37a0a42": "Mostrar menos hubs",
+  "557302853a6fc25b": ["Mostrar tudo (", ["count"], ")"],
+  "a7f2487f6eae9cab": ["Configurar um Hub para ", ["project"]],
+  "fcd8a99218e2ed32": "Configurar um Hub",
+  "874506bc503c41b4": "Concluir",
+  "cf3a402beee4c1a0": "Reabrir",
+  "31267e9436f284dd": "Verificações falharam",
+  "70fb2fce2142d658": "Buscar threads do projeto",
+  "97d5129dc2c6f78d": "Buscar threads…",
+  "f7667c801f970f74": "Lembrete definido",
+  "8e4718c779c60cce": "Concluídas",
+  "bf1225309dd19fe1": ["Nenhuma thread corresponde a “", ["query"], "”"],
+  "a9fe3814f81b624e": "Ainda não há threads de workers",
+  "d056ae1224a0a568": ["Tente buscar outro título ou branch em vez de “", ["query"], "”."],
+  "2b3384ff51a2f238": "Peça ao Coordinator para iniciar tarefas ou delegar trabalho neste projeto.",
+  "35b3b927decc38e7": ["Coordinator · ", ["count"]],
+  "521a624e54d37170": "Coordinator",
+  "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
+  "316e4fb857b5a5cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decisão aguardando · responda na Visão geral"],
+        "other": [["count"], " decisões aguardando · responda na Visão geral"]
+      }
+    ]
+  ],
+  "46e0242e6910f932": "Trocar painéis",
+  "ea7800c92f6c5bd3": "Threads",
+  "038370608bf2d668": "Coordinator à esquerda",
+  "9332a6f3260db53d": "Padrão · igual ao desktop",
+  "2d44b66fb1242139": "Hub à esquerda",
+  "07b06802d3e7674b": "Mantém o Coordinator e o compositor ao alcance do polegar direito"
 }

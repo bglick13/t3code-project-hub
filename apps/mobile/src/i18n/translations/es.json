@@ -7131,9 +7131,6 @@
     }
   ],
   "4063df9e55861d5a": "Ninguna etiqueta coincide.",
-  "af8c8867b67b1ae9": [" · ", ["count"], " sin leer"],
-  "ce623f2def715e7d": [" · ", ["count"], " listas"],
-  "4a6a2ad2283a70a8": ["Hub del proyecto", ["suffix"]],
   "d2f3d887fb3f6315": ["Abrir Hub del proyecto para ", ["project"]],
   "678638aa8d41036c": "No se pudo promover el hábito",
   "9f76e67b5b187dc9": "No se pudo reconfirmar el hábito",
@@ -7256,7 +7253,6 @@
   "c279945e11301385": "Reactivar No molestar",
   "0a839ec20c1432b9": "Despertando…",
   "247e334c796ad0f3": "Despertar coordinador",
-  "41aa38fa98fc822e": "Ir al coordinador",
   "9b11816e5c265b76": "Editar objetivo del proyecto",
   "bf73f9838481dd33": "Describe el objetivo del proyecto para el coordinador y los workers…",
   "3d7f0127e2fee356": "Guardando…",
@@ -7417,7 +7413,6 @@
   "5790f6be26474bf2": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
   "fa98c79005d67207": "Bandeja de salida",
   "e31af8cf3fec2376": "Aún no hay mensajes en la bandeja de salida.",
-  "5d77932040433b50": "Todo al día. No hay elementos sin leer ni urgentes.",
   "57bcf59cf0f172a3": "Desactivar Project Hub",
   "41dcc83157ad275b": "Detiene las activaciones del Coordinator y los temporizadores programados de este proyecto. Todos los datos de Memory, Board, Artifacts y la configuración permanecen intactos para que puedas volver a activarlo en cualquier momento.",
   "bad1a3ceba8f76d1": "Hilo del worker",
@@ -14053,5 +14048,56 @@
   "8c8fe6223196c3fd": "Toda la actividad",
   "f86b325acc1b8d29": "Para mí",
   "e674e3729006eead": "Ocultar",
-  "1faab9dedcc174db": "Mostrar"
+  "1faab9dedcc174db": "Mostrar",
+  "320ccb49498edcc0": ["Todos los ", ["count"], " hilos"],
+  "77b7474f58da2abe": ["Todos (", ["count"], ") →"],
+  "26ea1bc60a71e117": "Esperándote",
+  "2a020abb4be87add": ["Workers: ", ["count"]],
+  "5d2c42a3e865399f": "Todo al día · 0 sin leer",
+  "fe938b7321682c8c": "Hilos activos",
+  "8de35d907698b144": "No hay hilos de workers activos",
+  "e19ac7b5869c34f8": [
+    ["inFlight"],
+    " en curso · ",
+    ["ready"],
+    " listas · ",
+    ["blocked"],
+    " bloqueadas"
+  ],
+  "76a9168ddbcaaafd": [["inFlight"], " en curso · ", ["ready"], " listas"],
+  "8c7f2f93d9e86de2": "Hubs",
+  "631f04cee37a0a42": "Mostrar menos hubs",
+  "557302853a6fc25b": ["Mostrar todos (", ["count"], ")"],
+  "a7f2487f6eae9cab": ["Configurar un Hub para ", ["project"]],
+  "fcd8a99218e2ed32": "Configurar un Hub",
+  "874506bc503c41b4": "Resolver",
+  "cf3a402beee4c1a0": "Quitar de resueltos",
+  "31267e9436f284dd": "Fallaron las comprobaciones",
+  "70fb2fce2142d658": "Buscar hilos del proyecto",
+  "97d5129dc2c6f78d": "Buscar hilos…",
+  "f7667c801f970f74": "Recordatorio activo",
+  "8e4718c779c60cce": "Resueltos",
+  "bf1225309dd19fe1": ["Ningún hilo coincide con «", ["query"], "»"],
+  "a9fe3814f81b624e": "Aún no hay hilos de workers",
+  "d056ae1224a0a568": ["Prueba otra búsqueda de título o rama para «", ["query"], "»."],
+  "2b3384ff51a2f238": "Pide al Coordinator que inicie tareas o delegue trabajo en este proyecto.",
+  "35b3b927decc38e7": ["Coordinator · ", ["count"]],
+  "521a624e54d37170": "Coordinator",
+  "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
+  "316e4fb857b5a5cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decisión pendiente · respóndela en General"],
+        "other": [["count"], " decisiones pendientes · respóndelas en General"]
+      }
+    ]
+  ],
+  "46e0242e6910f932": "Intercambiar paneles",
+  "ea7800c92f6c5bd3": "Hilos",
+  "038370608bf2d668": "Coordinator a la izquierda",
+  "9332a6f3260db53d": "Predeterminado · igual que en escritorio",
+  "2d44b66fb1242139": "Hub a la izquierda",
+  "07b06802d3e7674b": "Mantiene el Coordinator y el editor al alcance del pulgar derecho"
 }

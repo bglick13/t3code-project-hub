@@ -7068,9 +7068,6 @@
     }
   ],
   "4063df9e55861d5a": "Inga etiketter matchar.",
-  "af8c8867b67b1ae9": [" · ", ["count"], " olästa"],
-  "ce623f2def715e7d": [" · ", ["count"], " redo"],
-  "4a6a2ad2283a70a8": ["Projekthubb", ["suffix"]],
   "d2f3d887fb3f6315": ["Öppna Projekthubb för ", ["project"]],
   "678638aa8d41036c": "Kunde inte befordra vana",
   "9f76e67b5b187dc9": "Kunde inte bekräfta vana på nytt",
@@ -7193,7 +7190,6 @@
   "c279945e11301385": "Återaktivera Stör ej",
   "0a839ec20c1432b9": "Väcker…",
   "247e334c796ad0f3": "Väck koordinator",
-  "41aa38fa98fc822e": "Gå till koordinator",
   "9b11816e5c265b76": "Redigera projektmål",
   "bf73f9838481dd33": "Beskriv projektmålet för koordinatorn och arbetarna…",
   "3d7f0127e2fee356": "Sparar…",
@@ -7354,7 +7350,6 @@
   "5790f6be26474bf2": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
   "fa98c79005d67207": "Utkorg",
   "e31af8cf3fec2376": "Inga meddelanden i utkorgen ännu.",
-  "5d77932040433b50": "Allt ikapp. Inga olästa eller brådskande poster i utkorgen.",
   "57bcf59cf0f172a3": "Stäng av Project Hub",
   "41dcc83157ad275b": "Stoppar Coordinator-väckningar och schemalagda timers för det här projektet. All data i Memory, Board, Artifacts samt inställningar finns kvar så att du kan slå på den igen när som helst.",
   "bad1a3ceba8f76d1": "Arbetartråd",
@@ -13904,5 +13899,56 @@
   "8c8fe6223196c3fd": "All aktivitet",
   "f86b325acc1b8d29": "För mig",
   "e674e3729006eead": "Dölj",
-  "1faab9dedcc174db": "Visa"
+  "1faab9dedcc174db": "Visa",
+  "320ccb49498edcc0": ["Alla ", ["count"], " trådar"],
+  "77b7474f58da2abe": ["Alla ", ["count"], " →"],
+  "26ea1bc60a71e117": "Väntar på dig",
+  "2a020abb4be87add": ["Arbetare: ", ["count"]],
+  "5d2c42a3e865399f": "Allt klart · 0 olästa",
+  "fe938b7321682c8c": "Aktiva trådar",
+  "8de35d907698b144": "Inga aktiva arbetartrådar",
+  "e19ac7b5869c34f8": [
+    ["inFlight"],
+    " pågår · ",
+    ["ready"],
+    " redo · ",
+    ["blocked"],
+    " blockerade"
+  ],
+  "76a9168ddbcaaafd": [["inFlight"], " pågår · ", ["ready"], " redo"],
+  "8c7f2f93d9e86de2": "Hubbar",
+  "631f04cee37a0a42": "Visa färre hubbar",
+  "557302853a6fc25b": ["Visa alla ", ["count"]],
+  "a7f2487f6eae9cab": ["Konfigurera en Hub för ", ["project"]],
+  "fcd8a99218e2ed32": "Konfigurera en Hub",
+  "874506bc503c41b4": "Markera som klar",
+  "cf3a402beee4c1a0": "Markera som ej klar",
+  "31267e9436f284dd": "Kontroller misslyckades",
+  "70fb2fce2142d658": "Sök projekttrådar",
+  "97d5129dc2c6f78d": "Sök trådar…",
+  "f7667c801f970f74": "Påminnelse inställd",
+  "8e4718c779c60cce": "Klara",
+  "bf1225309dd19fe1": ["Inga trådar matchar ”", ["query"], "”"],
+  "a9fe3814f81b624e": "Inga arbetartrådar ännu",
+  "d056ae1224a0a568": ["Prova en annan sökning på titel eller gren för ”", ["query"], "”."],
+  "2b3384ff51a2f238": "Be Coordinator att starta uppgifter eller delegera arbete i projektet.",
+  "35b3b927decc38e7": ["Coordinator · ", ["count"]],
+  "521a624e54d37170": "Coordinator",
+  "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
+  "316e4fb857b5a5cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " beslut väntar · svara i Översikt"],
+        "other": [["count"], " beslut väntar · svara i Översikt"]
+      }
+    ]
+  ],
+  "46e0242e6910f932": "Byt sida på panelerna",
+  "ea7800c92f6c5bd3": "Trådar",
+  "038370608bf2d668": "Coordinator till vänster",
+  "9332a6f3260db53d": "Standard · matchar skrivbordet",
+  "2d44b66fb1242139": "Hub till vänster",
+  "07b06802d3e7674b": "Håller Coordinator och skrivfältet inom räckhåll för höger tumme"
 }

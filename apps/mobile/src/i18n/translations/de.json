@@ -7185,9 +7185,6 @@
     }
   ],
   "4063df9e55861d5a": "Keine passenden Labels.",
-  "af8c8867b67b1ae9": [" · ", ["count"], " ungelesen"],
-  "ce623f2def715e7d": [" · ", ["count"], " bereit"],
-  "4a6a2ad2283a70a8": ["Projekt-Hub", ["suffix"]],
   "d2f3d887fb3f6315": ["Projekt-Hub für ", ["project"], " öffnen"],
   "678638aa8d41036c": "Gewohnheit konnte nicht befördert werden",
   "9f76e67b5b187dc9": "Gewohnheit konnte nicht erneut bestätigt werden",
@@ -7310,7 +7307,6 @@
   "c279945e11301385": "Bitte nicht stören aktivieren",
   "0a839ec20c1432b9": "Wird aufgeweckt…",
   "247e334c796ad0f3": "Koordinator aufwecken",
-  "41aa38fa98fc822e": "Zum Koordinator springen",
   "9b11816e5c265b76": "Projektziel bearbeiten",
   "bf73f9838481dd33": "Beschreibe das Projektziel für Koordinator und Worker…",
   "3d7f0127e2fee356": "Wird gespeichert…",
@@ -7471,7 +7467,6 @@
   "5790f6be26474bf2": "Gültige IANA-Zeitzone eingeben (z. B. America/New_York oder UTC).",
   "fa98c79005d67207": "Postausgang",
   "e31af8cf3fec2376": "Noch keine Postausgangs-Nachrichten.",
-  "5d77932040433b50": "Alles auf dem neuesten Stand. Keine ungelesenen oder dringenden Einträge.",
   "57bcf59cf0f172a3": "Project Hub ausschalten",
   "41dcc83157ad275b": "Stoppt Coordinator-Wakes und geplante Timer für dieses Projekt. Alle Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten, sodass du es jederzeit wieder einschalten kannst.",
   "bad1a3ceba8f76d1": "Worker-Thread",
@@ -14087,5 +14082,56 @@
   "8c8fe6223196c3fd": "Alle Aktivitäten",
   "f86b325acc1b8d29": "Für mich",
   "e674e3729006eead": "Ausblenden",
-  "1faab9dedcc174db": "Anzeigen"
+  "1faab9dedcc174db": "Anzeigen",
+  "320ccb49498edcc0": ["Alle ", ["count"], " Threads"],
+  "77b7474f58da2abe": ["Alle ", ["count"], " →"],
+  "26ea1bc60a71e117": "Wartet auf dich",
+  "2a020abb4be87add": ["Worker: ", ["count"]],
+  "5d2c42a3e865399f": "Alles aktuell · 0 ungelesen",
+  "fe938b7321682c8c": "Aktive Threads",
+  "8de35d907698b144": "Keine aktiven Worker-Threads",
+  "e19ac7b5869c34f8": [
+    ["inFlight"],
+    " in Arbeit · ",
+    ["ready"],
+    " bereit · ",
+    ["blocked"],
+    " blockiert"
+  ],
+  "76a9168ddbcaaafd": [["inFlight"], " in Arbeit · ", ["ready"], " bereit"],
+  "8c7f2f93d9e86de2": "Hubs",
+  "631f04cee37a0a42": "Weniger Hubs anzeigen",
+  "557302853a6fc25b": ["Alle ", ["count"], " anzeigen"],
+  "a7f2487f6eae9cab": ["Hub einrichten für ", ["project"]],
+  "fcd8a99218e2ed32": "Hub einrichten",
+  "874506bc503c41b4": "Erledigen",
+  "cf3a402beee4c1a0": "Erledigt aufheben",
+  "31267e9436f284dd": "Checks fehlgeschlagen",
+  "70fb2fce2142d658": "Projekt-Threads durchsuchen",
+  "97d5129dc2c6f78d": "Threads durchsuchen…",
+  "f7667c801f970f74": "Erinnerung gesetzt",
+  "8e4718c779c60cce": "Erledigt",
+  "bf1225309dd19fe1": ["Keine Threads für „", ["query"], "“"],
+  "a9fe3814f81b624e": "Noch keine Worker-Threads",
+  "d056ae1224a0a568": ["Probiere einen anderen Titel oder Branch statt „", ["query"], "“."],
+  "2b3384ff51a2f238": "Bitte den Coordinator, Aufgaben zu starten oder Arbeit in diesem Projekt zu delegieren.",
+  "35b3b927decc38e7": ["Coordinator · ", ["count"]],
+  "521a624e54d37170": "Coordinator",
+  "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
+  "316e4fb857b5a5cd": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " offene Entscheidung · in der Übersicht beantworten"],
+        "other": [["count"], " offene Entscheidungen · in der Übersicht beantworten"]
+      }
+    ]
+  ],
+  "46e0242e6910f932": "Bereiche tauschen",
+  "ea7800c92f6c5bd3": "Threads",
+  "038370608bf2d668": "Coordinator links",
+  "9332a6f3260db53d": "Standard · entspricht Desktop",
+  "2d44b66fb1242139": "Hub links",
+  "07b06802d3e7674b": "Hält Coordinator und Eingabefeld in Reichweite des rechten Daumens"
 }
