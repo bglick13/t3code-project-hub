@@ -224,6 +224,22 @@ export function ProjectHubWorkspace(props: {
     });
   };
 
+  const handleSyncRetainedDraftMessages = (messages: ReadonlyArray<ProjectOutboxMessage>) => {
+    setOutboxDraftMessages((prev) => {
+      if (prev.size === 0 || messages.length === 0) return prev;
+      let changed = false;
+      const copy = new Map(prev);
+      for (const message of messages) {
+        const existing = copy.get(message.id);
+        if (existing !== undefined && existing !== message) {
+          copy.set(message.id, message);
+          changed = true;
+        }
+      }
+      return changed ? copy : prev;
+    });
+  };
+
   if (syncedDeepLinkSig !== currentDeepLinkSig) {
     setSyncedDeepLinkSig(currentDeepLinkSig);
     setViewState((prev) => applyDeepLinkToViewState(prev, props.deepLink));
@@ -627,6 +643,7 @@ export function ProjectHubWorkspace(props: {
           customDraftsById={outboxCustomDrafts}
           retainedDraftMessages={outboxDraftMessages}
           onCustomDraftChange={handleOutboxCustomDraftChange}
+          onSyncRetainedDraftMessages={handleSyncRetainedDraftMessages}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onOpenProjectSettings={props.onOpenProjectSettings}
           onOpenThreads={() => setViewState((prev) => selectHubTab(prev, "threads"))}

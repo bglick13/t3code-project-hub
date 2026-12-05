@@ -500,7 +500,7 @@ export function ProjectHubThreadsTab(props: {
             placeholder={gt`Search threads…`}
             autoCapitalize="none"
             autoCorrect={false}
-            className="min-w-0 flex-1 py-0.5 text-sm text-foreground"
+            className="min-h-0 min-w-0 flex-1 rounded-none border-0 bg-transparent px-0 py-0.5 text-sm text-foreground"
           />
           {searchQuery.length > 0 ? (
             <Pressable

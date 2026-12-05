@@ -37,7 +37,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
@@ -122,6 +122,9 @@ export function ProjectHubOverviewTab(props: {
         next: OutboxCustomReplyDraft | undefined,
         message?: ProjectOutboxMessage,
       ) => void)
+    | undefined;
+  readonly onSyncRetainedDraftMessages?:
+    | ((messages: ReadonlyArray<ProjectOutboxMessage>) => void)
     | undefined;
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
   readonly onOpenProjectSettings?: (() => void) | undefined;
@@ -264,6 +267,12 @@ export function ProjectHubOverviewTab(props: {
       return copy;
     });
   };
+
+  const syncRetainedDraftMessages = useEffectEvent(
+    (messages: ReadonlyArray<ProjectOutboxMessage>) => {
+      props.onSyncRetainedDraftMessages?.(messages);
+    },
+  );
 
   const retainedDraftMessageIds = new Set<string>();
   for (const [id, draft] of customDraftsById) {
@@ -535,6 +544,7 @@ export function ProjectHubOverviewTab(props: {
           localUpdates: newerLocalUpdates,
           filter: outboxFilter,
         });
+        syncRetainedDraftMessages(overlaid.messages);
         setPagedOutbox({
           scopeKey,
           requestKey,
@@ -650,6 +660,7 @@ export function ProjectHubOverviewTab(props: {
           localUpdates: newerLocalUpdates,
           filter: outboxFilter,
         });
+        syncRetainedDraftMessages(overlaid.messages);
         setPagedOutbox((prev) => {
           if (prev === null || prev.scopeKey !== scopeKey || prev.requestKey !== requestKey) {
             return prev;
@@ -973,6 +984,7 @@ export function ProjectHubOverviewTab(props: {
       message: updated,
       seq: outboxMutationSeqRef.current,
     });
+    syncRetainedDraftMessages([updated]);
     setPagedOutbox((prev) => {
       if (prev === null || prev.scopeKey !== outboxScopeKey || prev.messages === null) return prev;
       const keepUpdated =
@@ -1020,6 +1032,7 @@ export function ProjectHubOverviewTab(props: {
       setLoadOlderOutboxError(formatEnvironmentQueryError(result.cause, resolveMessage));
       return;
     }
+    syncRetainedDraftMessages(result.value.messages);
     setPagedOutbox((prev) => {
       if (prev === null || prev.scopeKey !== targetScopeKey) return prev;
       const byId = new Map<string, ProjectOutboxMessage>();
