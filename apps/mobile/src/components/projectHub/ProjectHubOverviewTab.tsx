@@ -6,10 +6,12 @@ import {
   isProjectHubOutboxFilterTruncated,
   matchesProjectHubOutboxFilter,
   mergePagedOutboxMessages,
+  openOutboxQuestions,
   overlayLocalOutboxUpdates,
   PROJECT_HUB_OUTBOX_PAGE_LIMIT,
   refreshPagedOutboxWindow,
   resolveProjectHubOutboxCounts,
+  type OutboxCustomReplyDraft,
   type ProjectHubOutboxFilter,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { bucketProjectHubThreads } from "@t3tools/client-runtime/project-hub-threads";
@@ -99,6 +101,8 @@ const formatPrLinkLabel = (url: string): string => {
   return match ? `PR #${match[1]}` : "PR";
 };
 
+const EMPTY_OUTBOX_DRAFTS: ReadonlyMap<string, OutboxCustomReplyDraft> = new Map();
+
 export function ProjectHubOverviewTab(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -110,6 +114,10 @@ export function ProjectHubOverviewTab(props: {
   readonly largeText?: boolean | undefined;
   readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
   readonly scrollsToTop?: boolean;
+  readonly customDraftsById?: ReadonlyMap<string, OutboxCustomReplyDraft> | undefined;
+  readonly onCustomDraftChange?:
+    | ((messageId: string, next: OutboxCustomReplyDraft | undefined) => void)
+    | undefined;
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
   readonly onOpenProjectSettings?: (() => void) | undefined;
   readonly onOpenThreads?: (() => void) | undefined;
@@ -221,6 +229,39 @@ export function ProjectHubOverviewTab(props: {
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
+  const [localCustomDraftsById, setLocalCustomDraftsById] = useState<
+    ReadonlyMap<string, OutboxCustomReplyDraft>
+  >(() => new Map());
+
+  const customDraftsById =
+    props.onCustomDraftChange !== undefined
+      ? (props.customDraftsById ?? EMPTY_OUTBOX_DRAFTS)
+      : localCustomDraftsById;
+
+  const setCustomDraft = (messageId: string, next: OutboxCustomReplyDraft | undefined) => {
+    if (props.onCustomDraftChange !== undefined) {
+      props.onCustomDraftChange(messageId, next);
+      return;
+    }
+    setLocalCustomDraftsById((prev) => {
+      if (next === undefined) {
+        if (!prev.has(messageId)) return prev;
+        const copy = new Map(prev);
+        copy.delete(messageId);
+        return copy;
+      }
+      const copy = new Map(prev);
+      copy.set(messageId, next);
+      return copy;
+    });
+  };
+
+  const retainedDraftMessageIds = new Set<string>();
+  for (const [id, draft] of customDraftsById) {
+    if (draft.open || draft.text.trim().length > 0) {
+      retainedDraftMessageIds.add(id);
+    }
+  }
 
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig, {
     reportFailure: false,
@@ -642,8 +683,26 @@ export function ProjectHubOverviewTab(props: {
     snapshot,
   ]);
 
-  const visibleOutbox =
+  const baseVisibleOutbox =
     mergedPagedOutbox !== null ? mergedPagedOutbox.messages : snapshotFilteredOutbox;
+  // Unanswered decisions (even if marked read) and active custom-reply drafts stay visible in
+  // Overview so split mode never claims "All caught up" while the Coordinator points here.
+  const requiredOpenQuestions = openOutboxQuestions(snapshot.outbox, retainedDraftMessageIds);
+  const visibleOutbox = (() => {
+    if (requiredOpenQuestions.length === 0) return baseVisibleOutbox;
+    const byId = new Map<string, ProjectOutboxMessage>();
+    for (const item of baseVisibleOutbox) {
+      byId.set(item.id, item);
+    }
+    let added = false;
+    for (const question of requiredOpenQuestions) {
+      if (!byId.has(question.id)) {
+        byId.set(question.id, question);
+        added = true;
+      }
+    }
+    return added ? [...byId.values()].sort(compareOutboxMessagesDesc) : baseVisibleOutbox;
+  })();
   const outboxNextCursor =
     matchingPagedOutbox !== null && matchingPagedOutbox.messages !== null
       ? matchingPagedOutbox.nextCursor
@@ -894,7 +953,10 @@ export function ProjectHubOverviewTab(props: {
     });
     setPagedOutbox((prev) => {
       if (prev === null || prev.scopeKey !== outboxScopeKey || prev.messages === null) return prev;
-      const nextMessages = matchesProjectHubOutboxFilter(updated, outboxFilter)
+      const keepUpdated =
+        matchesProjectHubOutboxFilter(updated, outboxFilter) ||
+        openOutboxQuestions([updated], retainedDraftMessageIds).length > 0;
+      const nextMessages = keepUpdated
         ? prev.messages.map((item) => (item.id === updated.id ? updated : item))
         : prev.messages.filter((item) => item.id !== updated.id);
       const removed = nextMessages.length < prev.messages.length ? 1 : 0;
@@ -988,6 +1050,7 @@ export function ProjectHubOverviewTab(props: {
     setBusyOutboxId(null);
     if (result._tag === "Success") {
       applyOutboxMessageUpdate(result.value);
+      setCustomDraft(messageId, undefined);
       if (readingOutboxId === messageId) {
         setReadingOutboxId(null);
       }
@@ -1151,6 +1214,8 @@ export function ProjectHubOverviewTab(props: {
                   environmentId={environmentId}
                   message={item}
                   supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                  customReplyDraft={customDraftsById.get(item.id)}
+                  onCustomReplyDraftChange={(next) => setCustomDraft(item.id, next)}
                   onAnswered={applyOutboxMessageUpdate}
                 />
 
@@ -1606,17 +1671,10 @@ export function ProjectHubOverviewTab(props: {
         </View>
       </View>
 
-      {isWidePane ? (
-        <View className="flex-row items-start gap-3">
-          <View className="min-w-0 flex-1">{outboxSection}</View>
-          <View className="min-w-0 flex-1">{activeThreadsSection}</View>
-        </View>
-      ) : (
-        <>
-          {outboxSection}
-          {activeThreadsSection}
-        </>
-      )}
+      <View className={isWidePane ? "flex-row items-start gap-3" : "gap-4"}>
+        <View className={isWidePane ? "min-w-0 flex-1" : undefined}>{outboxSection}</View>
+        <View className={isWidePane ? "min-w-0 flex-1" : undefined}>{activeThreadsSection}</View>
+      </View>
 
       <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
         <View className="flex-row items-center justify-between gap-2">
@@ -2332,6 +2390,8 @@ export function ProjectHubOverviewTab(props: {
               environmentId={environmentId}
               message={readingOutboxMessage}
               supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+              customReplyDraft={customDraftsById.get(readingOutboxMessage.id)}
+              onCustomReplyDraftChange={(next) => setCustomDraft(readingOutboxMessage.id, next)}
               onAnswered={applyOutboxMessageUpdate}
             />
 

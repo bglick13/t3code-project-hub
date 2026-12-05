@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import { expect, it } from "@effect/vitest";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -6,17 +7,26 @@ import {
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
+import { AtomRegistry } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
 
 const ENV_ID = EnvironmentId.make("env-hub-threads-tab");
 const PROJECT_ID = ProjectId.make("proj-hub-threads-tab");
-const settleThreadSpy = vi.fn(async () => true);
-const unsettleThreadSpy = vi.fn(async () => true);
+const spies = vi.hoisted(() => ({
+  archiveThread: vi.fn(async () => true),
+  confirmDeleteThread: vi.fn(),
+  renameThread: vi.fn(),
+  settleThread: vi.fn(async () => true),
+  unsettleThread: vi.fn(async () => true),
+  unsnoozeThread: vi.fn(async () => true),
+  copyText: vi.fn(),
+}));
 
 vi.mock("react-native", () => {
   const View = ({ children }: { children?: ReactNode }) => <div data-rn="view">{children}</div>;
@@ -26,12 +36,14 @@ vi.mock("react-native", () => {
   const Pressable = ({
     children,
     onPress,
+    onLongPress,
     disabled,
     accessibilityLabel,
     accessibilityState,
   }: {
     children?: ReactNode;
     onPress?: () => void;
+    onLongPress?: () => void;
     disabled?: boolean;
     accessibilityLabel?: string;
     accessibilityState?: { expanded?: boolean; selected?: boolean };
@@ -42,7 +54,12 @@ vi.mock("react-native", () => {
       aria-label={accessibilityLabel}
       aria-expanded={accessibilityState?.expanded}
       aria-selected={accessibilityState?.selected}
+      data-has-long-press={String(onLongPress !== undefined)}
       onClick={onPress}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onLongPress?.();
+      }}
     >
       {children}
     </button>
@@ -52,14 +69,128 @@ vi.mock("react-native", () => {
 
 vi.mock("../../features/home/useThreadListActions", () => ({
   useThreadListActions: () => ({
-    settleThread: settleThreadSpy,
-    unsettleThread: unsettleThreadSpy,
+    archiveThread: spies.archiveThread,
+    confirmDeleteThread: spies.confirmDeleteThread,
+    renameThread: spies.renameThread,
+    settleThread: spies.settleThread,
+    unsettleThread: spies.unsettleThread,
+    unsnoozeThread: spies.unsnoozeThread,
   }),
 }));
 
+vi.mock("../../lib/copyTextWithHaptic", () => ({
+  copyTextWithHaptic: (...args: unknown[]) => spies.copyText(...args),
+}));
+
+vi.mock("../../state/presentation", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  const { EnvironmentId: EnvId } = await import("@t3tools/contracts");
+  const envId = EnvId.make("env-hub-threads-tab");
+  return {
+    threadListEnvironmentsAtom: EffectAtom.make({
+      providersByEnvironmentId: new Map<
+        EnvironmentId,
+        ReadonlyArray<{
+          readonly instanceId: string;
+          readonly driver: string;
+          readonly enabled: boolean;
+          readonly iconUrl?: string | null;
+        }>
+      >([
+        [
+          envId,
+          [
+            { instanceId: "codex", driver: "codex", enabled: true },
+            {
+              instanceId: "acp-custom-1",
+              driver: "acpRegistry",
+              enabled: true,
+              iconUrl: "https://cdn.example.com/custom-agent.svg",
+            },
+          ],
+        ],
+      ]),
+      settlementEnvironmentIds: new Set<EnvironmentId>([envId]),
+      snoozeEnvironmentIds: new Set<EnvironmentId>([envId]),
+    }),
+  };
+});
+
+vi.mock("../../state/thread-row-permissions-atom", async () => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  const { EnvironmentId: EnvId } = await import("@t3tools/contracts");
+  const envId = EnvId.make("env-hub-threads-tab");
+  return {
+    threadRowPermissionsAtom: EffectAtom.make(
+      new Map<
+        EnvironmentId,
+        {
+          readonly canOperateThread: boolean;
+          readonly triageOnly: boolean;
+          readonly canShareWithGuest: boolean;
+          readonly canMoveThreads: boolean;
+        }
+      >([
+        [
+          envId,
+          {
+            canOperateThread: true,
+            triageOnly: false,
+            canShareWithGuest: false,
+            canMoveThreads: false,
+          },
+        ],
+      ]),
+    ),
+  };
+});
+
+vi.mock("../ui/Menu", () => ({
+  Menu: ({
+    accessibilityLabel,
+    actions,
+    onPressAction,
+    shouldOpenOnLongPress,
+    children,
+  }: {
+    accessibilityLabel?: string;
+    actions: ReadonlyArray<{ readonly id?: string; readonly title: string }>;
+    onPressAction?: (event: { readonly nativeEvent: { readonly event: string } }) => void;
+    shouldOpenOnLongPress?: boolean;
+    children?: ReactNode;
+  }) => (
+    <div
+      data-testid="thread-menu"
+      data-menu-label={accessibilityLabel}
+      data-long-press-menu={String(shouldOpenOnLongPress === true)}
+      data-menu-actions={actions.map((action) => action.id).join(",")}
+    >
+      {children}
+      {actions.map((action) => (
+        <button
+          key={action.id ?? action.title}
+          type="button"
+          data-testid={`menu-action:${accessibilityLabel}:${action.id}`}
+          onClick={() => onPressAction?.({ nativeEvent: { event: action.id ?? "" } })}
+        >
+          {action.title}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
 vi.mock("../ProviderIcon", () => ({
-  ProviderIcon: ({ provider }: { provider: string }) => (
-    <span data-testid="provider-icon">{provider}</span>
+  ProviderIcon: ({
+    provider,
+    iconUrl,
+  }: {
+    provider: string;
+    iconUrl?: string | null | undefined;
+  }) => (
+    <span data-testid="provider-icon" data-provider={provider} data-icon-url={iconUrl ?? ""}>
+      {provider}
+    </span>
   ),
 }));
 vi.mock("../ui/AppActivityIndicator", () => ({
@@ -96,6 +227,8 @@ vi.mock("../ui/EmptyState", () => ({
   ),
 }));
 
+import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
 import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
 
 function makeSnapshot(): ProjectHubSnapshot {
@@ -202,8 +335,9 @@ function makeWorker(
 
 it("renders desktop buckets with Settled collapsed by default, opens workers in place, and wires Settle and Un-settle", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  settleThreadSpy.mockClear();
-  unsettleThreadSpy.mockClear();
+  spies.settleThread.mockClear();
+  spies.unsettleThread.mockClear();
+  spies.unsnoozeThread.mockClear();
   const onSelectThread = vi.fn();
 
   const waiting = makeWorker({
@@ -245,19 +379,22 @@ it("renders desktop buckets with Settled collapsed by default, opens workers in 
     updatedAt: "2026-12-01T02:30:00.000Z",
   });
 
+  const registry = AtomRegistry.make();
   const container = document.createElement("div");
   const root = createRoot(container);
 
   try {
     await act(async () => {
       root.render(
-        <ProjectHubThreadsTab
-          snapshot={makeSnapshot()}
-          workerThreads={[waiting, working, idle, reminder, settled]}
-          selectedThreadId={working.id}
-          onSelectThread={onSelectThread}
-          onSwitchToOverview={() => {}}
-        />,
+        <RegistryContext.Provider value={registry}>
+          <ProjectHubThreadsTab
+            snapshot={makeSnapshot()}
+            workerThreads={[waiting, working, idle, reminder, settled]}
+            selectedThreadId={working.id}
+            onSelectThread={onSelectThread}
+            onSwitchToOverview={() => {}}
+          />
+        </RegistryContext.Provider>,
       );
     });
 
@@ -287,18 +424,47 @@ it("renders desktop buckets with Settled collapsed by default, opens workers in 
     });
     expect(onSelectThread).toHaveBeenCalledWith(working.id);
 
-    // Tapping Settle on an Idle worker calls settleThread.
+    // Trailing Settle button is restricted strictly to Idle rows (not Waiting, Working, or Reminder).
     const settleIdleButton = container.querySelector<HTMLButtonElement>(
       '[aria-label="Settle Check typography tokens"]',
     );
     expect(settleIdleButton).not.toBeNull();
+    expect(container.querySelector('[aria-label="Settle Approve migration PR"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Settle Implement Duo split"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Settle Follow up on release build"]')).toBeNull();
+
+    // Row pressables do not settle directly on long-press; they open the thread action menu instead.
+    const waitingRowButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Approve migration PR"]',
+    );
+    expect(waitingRowButton?.getAttribute("data-has-long-press")).toBe("false");
+    const waitingMenu = container.querySelector<HTMLElement>(
+      '[data-testid="thread-menu"][data-menu-label="Approve migration PR"]',
+    );
+    expect(waitingMenu?.getAttribute("data-long-press-menu")).toBe("true");
+    expect(waitingMenu?.getAttribute("data-menu-actions")).toContain("settle");
+    expect(waitingMenu?.getAttribute("data-menu-actions")).toContain("rename");
+    expect(waitingMenu?.getAttribute("data-menu-actions")).toContain("delete");
+
+    // Reminder menu offers Wake thread (unsnooze) without immediately settling on long-press.
+    const reminderMenu = container.querySelector<HTMLElement>(
+      '[data-testid="thread-menu"][data-menu-label="Follow up on release build"]',
+    );
+    expect(reminderMenu?.getAttribute("data-menu-actions")).toContain("unsnooze");
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="menu-action:Follow up on release build:unsnooze"]',
+        )!
+        .click();
+    });
+    expect(spies.unsnoozeThread).toHaveBeenCalledWith(reminder);
+
+    // Tapping Settle on an Idle worker calls settleThread.
     await act(async () => {
       settleIdleButton!.click();
     });
-    expect(settleThreadSpy).toHaveBeenCalledWith(idle);
-
-    // Working rows do not offer Settle.
-    expect(container.querySelector('[aria-label="Settle Implement Duo split"]')).toBeNull();
+    expect(spies.settleThread).toHaveBeenCalledWith(idle);
 
     // Expanding Settled reveals the settled worker and Un-settle button.
     const settledHeader = container.querySelector<HTMLButtonElement>('[aria-label="Settled"]');
@@ -313,9 +479,117 @@ it("renders desktop buckets with Settled collapsed by default, opens workers in 
     await act(async () => {
       unsettleButton!.click();
     });
-    expect(unsettleThreadSpy).toHaveBeenCalledWith(settled);
+    expect(spies.unsettleThread).toHaveBeenCalledWith(settled);
   } finally {
     act(() => root.unmount());
+    registry.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("gates Settle/Un-settle on environment settlement support and triage permissions and resolves custom provider icons", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  spies.settleThread.mockClear();
+  spies.unsettleThread.mockClear();
+
+  const customProviderWorker = makeWorker({
+    id: ThreadId.make("t-custom-provider"),
+    title: "Custom ACP agent worker",
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("acp-custom-1"),
+      model: "custom-model",
+    },
+  });
+  const settledWorker = makeWorker({
+    id: ThreadId.make("t-settled-ro"),
+    title: "Read-only settled worker",
+    settledAt: "2026-12-01T02:30:00.000Z",
+  });
+
+  const registry = AtomRegistry.make();
+  // Read-only connection: both canOperateThread and triageOnly are false.
+  registry.set(
+    threadRowPermissionsAtom as never,
+    new Map([
+      [
+        ENV_ID,
+        {
+          canOperateThread: false,
+          triageOnly: false,
+          canShareWithGuest: false,
+          canMoveThreads: false,
+        },
+      ],
+    ]) as never,
+  );
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <ProjectHubThreadsTab
+            snapshot={makeSnapshot()}
+            workerThreads={[customProviderWorker, settledWorker]}
+            selectedThreadId={null}
+            onSelectThread={() => {}}
+            onSwitchToOverview={() => {}}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+
+    // Custom provider instance resolves driver + iconUrl for ProviderIcon.
+    const icon = container.querySelector('[data-testid="provider-icon"]');
+    expect(icon?.getAttribute("data-provider")).toBe("acpRegistry");
+    expect(icon?.getAttribute("data-icon-url")).toBe("https://cdn.example.com/custom-agent.svg");
+
+    // Read-only connection hides trailing Settle/Un-settle buttons and menu mutations.
+    expect(container.querySelector('[aria-label="Settle Custom ACP agent worker"]')).toBeNull();
+    const idleMenu = container.querySelector<HTMLElement>(
+      '[data-testid="thread-menu"][data-menu-label="Custom ACP agent worker"]',
+    );
+    expect(idleMenu?.getAttribute("data-menu-actions")).toBe("copy-thread-id");
+
+    // Expanding Settled under read-only connection also hides Un-settle.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Settled"]')!.click();
+    });
+    expect(container.querySelector('[aria-label="Un-settle Read-only settled worker"]')).toBeNull();
+
+    // Even with operate permission, an environment without settlement support hides Settle/Un-settle.
+    await act(async () => {
+      registry.set(
+        threadRowPermissionsAtom as never,
+        new Map([
+          [
+            ENV_ID,
+            {
+              canOperateThread: true,
+              triageOnly: false,
+              canShareWithGuest: false,
+              canMoveThreads: false,
+            },
+          ],
+        ]) as never,
+      );
+      registry.set(
+        threadListEnvironmentsAtom as never,
+        {
+          providersByEnvironmentId: new Map(),
+          settlementEnvironmentIds: new Set(),
+          snoozeEnvironmentIds: new Set(),
+        } as never,
+      );
+    });
+    expect(container.querySelector('[aria-label="Settle Custom ACP agent worker"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Un-settle Read-only settled worker"]')).toBeNull();
+    expect(idleMenu?.getAttribute("data-menu-actions")).not.toContain("settle");
+  } finally {
+    act(() => root.unmount());
+    registry.dispose();
     vi.unstubAllGlobals();
   }
 });

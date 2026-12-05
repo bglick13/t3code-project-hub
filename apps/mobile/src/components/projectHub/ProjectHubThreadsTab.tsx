@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { MenuAction } from "@react-native-menu/menu";
 import {
   bucketProjectHubThreads,
   type ProjectHubThreadBucket,
@@ -8,14 +10,20 @@ import { useGT, useMessages } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { threadCanArchive } from "../../features/home/threadArchive";
 import { useThreadListActions } from "../../features/home/useThreadListActions";
 import { PullRequestGlyph } from "../../features/pull-requests/pullRequestGlyphs";
 import { cn } from "../../lib/cn";
+import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { threadListEnvironmentsAtom } from "../../state/presentation";
+import { DEFAULT_THREAD_ROW_PERMISSIONS } from "../../state/thread-row-permissions";
+import { threadRowPermissionsAtom } from "../../state/thread-row-permissions-atom";
 import { ProviderIcon } from "../ProviderIcon";
 import { AppActivityIndicator } from "../ui/AppActivityIndicator";
 import { SymbolView, type AppSymbolName } from "../ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { EmptyState } from "../ui/EmptyState";
+import { Menu } from "../ui/Menu";
 import { formatHubTimestamp } from "./projectHubUtils";
 
 function bucketDotClassName(bucket: ProjectHubThreadBucket): string {
@@ -91,16 +99,105 @@ function WorkerThreadRow(props: {
   readonly selected: boolean;
   readonly separated: boolean;
   readonly claimedTasks: ReadonlyArray<ProjectBoardTask>;
+  readonly providerDriver: string;
+  readonly providerIconUrl?: string | null | undefined;
   readonly busy: boolean;
+  readonly canSettleOrUnsettle: boolean;
+  readonly canUnsnooze: boolean;
+  readonly canOperateThread: boolean;
   readonly onSelect: () => void;
-  readonly onSettle?: () => void;
-  readonly onUnsettle?: () => void;
+  readonly onSettle: () => void;
+  readonly onUnsettle: () => void;
+  readonly onUnsnooze: () => void;
+  readonly onRename: () => void;
+  readonly onArchive: () => void;
+  readonly onDelete: () => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const { thread, bucket } = props;
-  const canSettle = bucket !== "settled" && bucket !== "working" && props.onSettle !== undefined;
-  const canUnsettle = bucket === "settled" && props.onUnsettle !== undefined;
+  const showTrailingSettle = bucket === "idle" && props.canSettleOrUnsettle;
+  const showTrailingUnsettle = bucket === "settled" && props.canSettleOrUnsettle;
+
+  const menuActions: MenuAction[] = [
+    ...(props.canUnsnooze && bucket === "reminder" && thread.snoozedUntil != null
+      ? [{ id: "unsnooze", title: gt`Wake thread`, image: "clock" }]
+      : []),
+    ...(props.canSettleOrUnsettle && bucket !== "settled" && bucket !== "working"
+      ? [
+          {
+            id: "settle",
+            title: gt({ context: "verb, thread action" })`Settle`,
+            image: "checkmark",
+          },
+        ]
+      : []),
+    ...(props.canSettleOrUnsettle && bucket === "settled"
+      ? [
+          {
+            id: "unsettle",
+            title: gt({ context: "verb, thread action" })`Un-settle`,
+            image: "arrow.uturn.backward",
+          },
+        ]
+      : []),
+    ...(props.canOperateThread
+      ? [
+          {
+            id: "rename",
+            title: gt({ context: "verb, thread action" })`Rename`,
+            image: "square.and.pencil",
+          },
+          {
+            id: "archive",
+            title: gt({ context: "verb, thread action" })`Archive`,
+            image: "archivebox",
+            attributes: { disabled: !threadCanArchive(thread.runtime) },
+          } satisfies MenuAction,
+        ]
+      : []),
+    { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
+    ...(props.canOperateThread
+      ? [
+          {
+            id: "delete",
+            title: gt({ context: "verb, thread action" })`Delete`,
+            image: "trash",
+            attributes: { destructive: true },
+          } satisfies MenuAction,
+        ]
+      : []),
+  ];
+
+  const handleMenuAction = ({
+    nativeEvent,
+  }: {
+    readonly nativeEvent: { readonly event: string };
+  }) => {
+    switch (nativeEvent.event) {
+      case "settle":
+        props.onSettle();
+        break;
+      case "unsettle":
+        props.onUnsettle();
+        break;
+      case "unsnooze":
+        props.onUnsnooze();
+        break;
+      case "rename":
+        props.onRename();
+        break;
+      case "archive":
+        props.onArchive();
+        break;
+      case "delete":
+        props.onDelete();
+        break;
+      case "copy-thread-id":
+        copyTextWithHaptic(thread.id, { target: "thread-id" });
+        break;
+    }
+  };
 
   return (
     <View
@@ -111,75 +208,90 @@ function WorkerThreadRow(props: {
       )}
     >
       <View className="flex-row items-start gap-2.5">
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ selected: props.selected }}
-          accessibilityLabel={thread.title}
-          onPress={props.onSelect}
-          onLongPress={canSettle ? props.onSettle : canUnsettle ? props.onUnsettle : undefined}
-          className="min-w-0 flex-1 flex-row items-start gap-2.5 active:opacity-70"
-        >
-          <View className="mt-1 size-4 shrink-0 items-center justify-center">
-            {bucket === "working" ? (
-              <AppActivityIndicator size="small" />
-            ) : (
-              <View className={cn("size-2 rounded-full", bucketDotClassName(bucket))} />
-            )}
-          </View>
-
-          <View className="min-w-0 flex-1 gap-1">
-            <Text
-              textRole="footnote"
-              numberOfLines={2}
-              className={cn("font-t3-medium text-foreground", props.selected && "font-t3-semibold")}
+        <View className="min-w-0 flex-1">
+          <Menu
+            accessibilityLabel={thread.title}
+            actions={menuActions}
+            onPressAction={handleMenuAction}
+            shouldOpenOnLongPress
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: props.selected }}
+              accessibilityLabel={thread.title}
+              onPress={props.onSelect}
+              className="flex-row items-start gap-2.5 active:opacity-70"
             >
-              {thread.title}
-            </Text>
-
-            <View className="flex-row flex-wrap items-center gap-1.5">
-              <View className="flex-row items-center gap-1">
-                <ProviderIcon provider={thread.modelSelection.instanceId} size={12} />
-                <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
-                  {thread.modelSelection.model}
-                </Text>
+              <View className="mt-1 size-4 shrink-0 items-center justify-center">
+                {bucket === "working" ? (
+                  <AppActivityIndicator size="small" />
+                ) : (
+                  <View className={cn("size-2 rounded-full", bucketDotClassName(bucket))} />
+                )}
               </View>
-              {thread.branch ? (
-                <View className="flex-row items-center gap-1">
-                  <SymbolView
-                    name="arrow.triangle.branch"
-                    size={11}
-                    tintColorClassName="accent-foreground-muted"
-                  />
-                  <Text
-                    textRole="micro"
-                    numberOfLines={1}
-                    className="max-w-[140px] font-mono text-foreground-muted"
-                  >
-                    {thread.branch}
-                  </Text>
+
+              <View className="min-w-0 flex-1 gap-1">
+                <Text
+                  textRole="footnote"
+                  numberOfLines={2}
+                  className={cn(
+                    "font-t3-medium text-foreground",
+                    props.selected && "font-t3-semibold",
+                  )}
+                >
+                  {thread.title}
+                </Text>
+
+                <View className="flex-row flex-wrap items-center gap-1.5">
+                  <View className="flex-row items-center gap-1">
+                    <ProviderIcon
+                      provider={props.providerDriver}
+                      iconUrl={props.providerIconUrl}
+                      size={12}
+                    />
+                    <Text textRole="micro" numberOfLines={1} className="text-foreground-muted">
+                      {thread.modelSelection.model}
+                    </Text>
+                  </View>
+                  {thread.branch ? (
+                    <View className="flex-row items-center gap-1">
+                      <SymbolView
+                        name="arrow.triangle.branch"
+                        size={11}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                      <Text
+                        textRole="micro"
+                        numberOfLines={1}
+                        className="max-w-[140px] font-mono text-foreground-muted"
+                      >
+                        {thread.branch}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {bucket === "reminder" && thread.snoozedUntil ? (
+                    <View className="flex-row items-center gap-1 rounded-full bg-update/15 px-1.5 py-0.5">
+                      <SymbolView
+                        name="clock"
+                        size={10}
+                        tintColorClassName="accent-update-foreground"
+                      />
+                      <Text textRole="micro" className="font-t3-medium text-update-foreground">
+                        {formatHubTimestamp(thread.snoozedUntil, resolveMessage)}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
-              ) : null}
-              {bucket === "reminder" && thread.snoozedUntil ? (
-                <View className="flex-row items-center gap-1 rounded-full bg-update/15 px-1.5 py-0.5">
-                  <SymbolView
-                    name="clock"
-                    size={10}
-                    tintColorClassName="accent-update-foreground"
-                  />
-                  <Text textRole="micro" className="font-t3-medium text-update-foreground">
-                    {formatHubTimestamp(thread.snoozedUntil, resolveMessage)}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-          </View>
-        </Pressable>
+              </View>
+            </Pressable>
+          </Menu>
+        </View>
 
         <View className="shrink-0 items-end gap-1">
           <Text textRole="micro" className="text-foreground-muted">
             {formatHubTimestamp(thread.updatedAt, resolveMessage)}
           </Text>
-          {canSettle ? (
+          {showTrailingSettle ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Settle ${{ title: thread.title }}`}
@@ -195,7 +307,7 @@ function WorkerThreadRow(props: {
                 {gt({ context: "verb, marks a worker thread settled" })`Settle`}
               </Text>
             </Pressable>
-          ) : canUnsettle ? (
+          ) : showTrailingUnsettle ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Un-settle ${{ title: thread.title }}`}
@@ -279,7 +391,16 @@ export function ProjectHubThreadsTab(props: {
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const { settleThread, unsettleThread } = useThreadListActions();
+  const {
+    archiveThread,
+    confirmDeleteThread,
+    renameThread,
+    settleThread,
+    unsettleThread,
+    unsnoozeThread,
+  } = useThreadListActions();
+  const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
+  const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
   const [searchQuery, setSearchQuery] = useState("");
   const [busyThreadId, setBusyThreadId] = useState<ThreadId | null>(null);
 
@@ -312,26 +433,54 @@ export function ProjectHubThreadsTab(props: {
     setBusyThreadId((current) => (current === thread.id ? null : current));
   };
 
+  const handleUnsnooze = async (thread: EnvironmentThreadShell) => {
+    setBusyThreadId(thread.id);
+    await unsnoozeThread(thread);
+    setBusyThreadId((current) => (current === thread.id ? null : current));
+  };
+
   const renderBucketRows = (
     threads: ReadonlyArray<EnvironmentThreadShell>,
     bucket: ProjectHubThreadBucket,
   ) =>
-    threads.map((thread, index) => (
-      <WorkerThreadRow
-        key={thread.id}
-        thread={thread}
-        bucket={bucket}
-        selected={props.selectedThreadId === thread.id}
-        separated={index > 0}
-        claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
-        busy={busyThreadId === thread.id}
-        onSelect={() => props.onSelectThread(thread.id)}
-        onSettle={
-          bucket !== "settled" && bucket !== "working" ? () => void handleSettle(thread) : undefined
-        }
-        onUnsettle={bucket === "settled" ? () => void handleUnsettle(thread) : undefined}
-      />
-    ));
+    threads.map((thread, index) => {
+      const rowPermissions =
+        rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
+      const canTriage = rowPermissions.canOperateThread || rowPermissions.triageOnly;
+      const settlementSupported = listEnvironments.settlementEnvironmentIds.has(
+        thread.environmentId,
+      );
+      const snoozeSupported = listEnvironments.snoozeEnvironmentIds.has(thread.environmentId);
+      const providers = listEnvironments.providersByEnvironmentId.get(thread.environmentId);
+      const providerInstanceId =
+        thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
+      const providerSnapshot = providers?.find(
+        (candidate) => candidate.instanceId === providerInstanceId,
+      );
+      return (
+        <WorkerThreadRow
+          key={thread.id}
+          thread={thread}
+          bucket={bucket}
+          selected={props.selectedThreadId === thread.id}
+          separated={index > 0}
+          claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
+          providerDriver={providerSnapshot?.driver ?? providerInstanceId}
+          providerIconUrl={providerSnapshot?.iconUrl}
+          busy={busyThreadId === thread.id}
+          canSettleOrUnsettle={settlementSupported && canTriage}
+          canUnsnooze={snoozeSupported && canTriage}
+          canOperateThread={rowPermissions.canOperateThread}
+          onSelect={() => props.onSelectThread(thread.id)}
+          onSettle={() => void handleSettle(thread)}
+          onUnsettle={() => void handleUnsettle(thread)}
+          onUnsnooze={() => void handleUnsnooze(thread)}
+          onRename={() => renameThread(thread)}
+          onArchive={() => void archiveThread(thread)}
+          onDelete={() => confirmDeleteThread(thread)}
+        />
+      );
+    });
 
   const trimmedQuery = searchQuery.trim();
 

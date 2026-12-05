@@ -254,11 +254,17 @@ export function OutboxQuestionChoices(props: {
   );
 }
 
+const EMPTY_OUTBOX_DRAFTS: ReadonlyMap<string, OutboxCustomReplyDraft> = new Map();
+
 /** Unanswered Outbox questions, docked above the Coordinator thread. */
 export function CoordinatorOutboxQuestions(props: {
   readonly environmentId: EnvironmentId;
   readonly outbox: ReadonlyArray<ProjectOutboxMessage>;
   readonly supportsCustomAnswer?: boolean | undefined;
+  readonly customDraftsById?: ReadonlyMap<string, OutboxCustomReplyDraft> | undefined;
+  readonly onCustomDraftChange?:
+    | ((messageId: string, next: OutboxCustomReplyDraft | undefined) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -271,9 +277,14 @@ export function CoordinatorOutboxQuestions(props: {
   const [collapsedLeadId, setCollapsedLeadId] = useState<string | null>(null);
   const [busyDismissId, setBusyDismissId] = useState<string | null>(null);
   const [expandedBodyIds, setExpandedBodyIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [customDraftsById, setCustomDraftsById] = useState<
+  const [localCustomDraftsById, setLocalCustomDraftsById] = useState<
     ReadonlyMap<string, OutboxCustomReplyDraft>
   >(() => new Map());
+
+  const customDraftsById =
+    props.onCustomDraftChange !== undefined
+      ? (props.customDraftsById ?? EMPTY_OUTBOX_DRAFTS)
+      : localCustomDraftsById;
 
   const retainedMessageIds = new Set<string>();
   for (const [id, draft] of customDraftsById) {
@@ -288,7 +299,11 @@ export function CoordinatorOutboxQuestions(props: {
   const isCollapsed = collapsedLeadId === leadQuestion.id;
 
   const setCustomDraft = (messageId: string, next: OutboxCustomReplyDraft | undefined) => {
-    setCustomDraftsById((prev) => {
+    if (props.onCustomDraftChange !== undefined) {
+      props.onCustomDraftChange(messageId, next);
+      return;
+    }
+    setLocalCustomDraftsById((prev) => {
       if (next === undefined) {
         if (!prev.has(messageId)) return prev;
         const copy = new Map(prev);

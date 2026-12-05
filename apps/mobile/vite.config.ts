@@ -68,6 +68,7 @@ const reactTests = [
   "src/features/threads/ThreadScreenHost.test.tsx",
   "src/features/threads/ThreadFeed.embedded.test.tsx",
   "src/features/threads/useThreadListV2.test.tsx",
+  "src/features/home/HomeScreen.projectHubEmptyState.test.tsx",
   "src/features/home/home-list-options.test.tsx",
   "src/features/home/home-route-visibility.test.tsx",
   "src/features/layout/workspace/useSearchScrollRestoration.test.tsx",

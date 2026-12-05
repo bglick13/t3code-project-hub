@@ -132,7 +132,9 @@ vi.mock("../ui/AppText", () => ({
 vi.mock("../ui/Button", () => ({ Button: () => null }));
 vi.mock("../ui/Chip", () => ({ Chip: () => null }));
 vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
-vi.mock("../ui/EmptyState", () => ({ EmptyState: () => null }));
+vi.mock("../ui/EmptyState", () => ({
+  EmptyState: ({ title }: { title: string }) => <div data-testid="empty-state">{title}</div>,
+}));
 vi.mock("../ui/SegmentedControl", () => ({
   SegmentedControl: ({
     options,
@@ -159,17 +161,57 @@ vi.mock("../ui/SegmentedControl", () => ({
 }));
 
 vi.mock("./OutboxQuestion", () => ({
-  CoordinatorOutboxQuestions: () => <div data-testid="coordinator-outbox-card" />,
+  CoordinatorOutboxQuestions: ({
+    customDraftsById,
+    onCustomDraftChange,
+  }: {
+    customDraftsById?: ReadonlyMap<
+      string,
+      { open: boolean; text: string; expectedRevision?: number }
+    >;
+    onCustomDraftChange?: (
+      messageId: string,
+      next: { open: boolean; text: string; expectedRevision?: number } | undefined,
+    ) => void;
+  }) => (
+    <div
+      data-testid="coordinator-outbox-card"
+      data-draft-text={customDraftsById?.get("msg-decision-1")?.text ?? ""}
+    >
+      <button
+        type="button"
+        data-testid="coordinator-set-draft"
+        onClick={() =>
+          onCustomDraftChange?.("msg-decision-1", {
+            open: true,
+            text: "Wait for QA sign-off",
+            expectedRevision: 0,
+          })
+        }
+      >
+        Draft
+      </button>
+    </div>
+  ),
 }));
 vi.mock("./ProjectHubOverviewTab", () => ({
   ProjectHubOverviewTab: ({
     scrollsToTop,
     onOpenThreads,
+    customDraftsById,
   }: {
     scrollsToTop?: boolean;
     onOpenThreads?: () => void;
+    customDraftsById?: ReadonlyMap<
+      string,
+      { open: boolean; text: string; expectedRevision?: number }
+    >;
   }) => (
-    <div data-testid="hub-overview" data-scrolls-to-top={String(scrollsToTop)}>
+    <div
+      data-testid="hub-overview"
+      data-scrolls-to-top={String(scrollsToTop)}
+      data-draft-text={customDraftsById?.get("msg-decision-1")?.text ?? ""}
+    >
       {onOpenThreads ? (
         <button type="button" data-testid="overview-open-threads" onClick={onOpenThreads}>
           Open Threads
@@ -644,12 +686,230 @@ it("opens a worker thread in place from the Threads tab and returns via the Coor
     // Threads tab displays the active worker badge.
     expect(container.querySelector('[data-segment="threads"]')?.textContent).toBe("Threads (3)");
 
+    const coordNodeBefore = container.querySelector<HTMLElement>(
+      `[data-testid="embedded-thread"][data-thread-id="${COORD_THREAD_ID}"]`,
+    );
+    expect(coordNodeBefore).not.toBeNull();
+    expect(coordNodeBefore?.getAttribute("data-visible")).toBe("true");
+
     // Jump to Threads from Overview and tap a worker to open it in place.
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="overview-open-threads"]')!.click();
     });
     expect(container.querySelector('[data-testid="hub-threads"]')).not.toBeNull();
 
+    keyboardDismissSpy.mockClear();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="select-worker-thread"]')!.click();
+    });
+    // Coordinator stays mounted off-layer (preserving scroll/draft) while Worker renders on top.
+    expect(keyboardDismissSpy).toHaveBeenCalledTimes(1);
+    const coordNodeHidden = container.querySelector<HTMLElement>(
+      `[data-testid="embedded-thread"][data-thread-id="${COORD_THREAD_ID}"]`,
+    );
+    const workerNode = container.querySelector<HTMLElement>(
+      '[data-testid="embedded-thread"][data-thread-id="thread-worker-99"]',
+    );
+    expect(coordNodeHidden).toBe(coordNodeBefore);
+    expect(coordNodeHidden?.getAttribute("data-visible")).toBe("false");
+    expect(workerNode).not.toBeNull();
+    expect(workerNode?.getAttribute("data-visible")).toBe("true");
+
+    // Leading filled Coordinator back pill includes unread count, unmounts worker, and restores Coordinator.
+    const backPill = container.querySelector<HTMLButtonElement>('[aria-label="Coordinator · 1"]');
+    expect(backPill).not.toBeNull();
+    await act(async () => {
+      backPill!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="embedded-thread"][data-thread-id="thread-worker-99"]'),
+    ).toBeNull();
+    const coordNodeRestored = container.querySelector<HTMLElement>(
+      `[data-testid="embedded-thread"][data-thread-id="${COORD_THREAD_ID}"]`,
+    );
+    expect(coordNodeRestored).toBe(coordNodeBefore);
+    expect(coordNodeRestored?.getAttribute("data-visible")).toBe("true");
+  } finally {
+    mockedSplitOrder = "coordinator-left";
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves unsent Outbox custom reply drafts across compact-to-split unfold and fold back", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockedSplitOrder = "coordinator-left";
+  mockedSplitPage = {
+    mode: "single",
+    contentWidth: 402,
+    leadingWidth: null,
+    gap: 0,
+    trailingWidth: null,
+    alignedToHinge: false,
+    horizontalSafeInsetLeft: 0,
+    horizontalSafeInsetRight: 0,
+  };
+
+  const base = makeSnapshot();
+  const snapshotWithQuestion: ProjectHubSnapshot = {
+    ...base,
+    supportsOutboxCustomAnswer: true,
+    outbox: [
+      {
+        id: "msg-decision-1",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Pick rollout channel",
+        body: "Ship to TestFlight first?",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        options: [
+          { id: "a", label: "TestFlight first", recommended: true },
+          { id: "b", label: "Direct to App Store" },
+        ],
+        answer: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        deliveredAt: "2026-01-01T00:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  const renderWorkspace = () => (
+    <ProjectHubWorkspace
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshotWithQuestion}
+      activeWorkerCount={0}
+      renderThreadPane={(threadId, isVisible) => (
+        <div
+          data-testid="embedded-thread"
+          data-thread-id={threadId}
+          data-visible={String(isVisible)}
+        />
+      )}
+    />
+  );
+
+  try {
+    await act(async () => {
+      root.render(renderWorkspace());
+    });
+
+    // Switch to Coordinator pane on cover and start an "Other" draft.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-segment="thread"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="coordinator-set-draft"]')!.click();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="coordinator-outbox-card"]')
+        ?.getAttribute("data-draft-text"),
+    ).toBe("Wait for QA sign-off");
+
+    // Unfold to split mode while Overview is active: Coordinator Outbox swaps to pointer note,
+    // and Overview inherits the exact in-progress custom reply draft.
+    mockedSplitPage = {
+      mode: "split",
+      contentWidth: 875,
+      leadingWidth: 399,
+      gap: 1,
+      trailingWidth: 475,
+      alignedToHinge: true,
+      horizontalSafeInsetLeft: 76,
+      horizontalSafeInsetRight: 0,
+    };
+    await act(async () => {
+      root.render(renderWorkspace());
+    });
+    expect(container.querySelector('[data-testid="coordinator-outbox-card"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="hub-overview"]')?.getAttribute("data-draft-text"),
+    ).toBe("Wait for QA sign-off");
+
+    // Fold back to compact Coordinator pane: draft is still intact.
+    mockedSplitPage = {
+      mode: "single",
+      contentWidth: 402,
+      leadingWidth: null,
+      gap: 0,
+      trailingWidth: null,
+      alignedToHinge: false,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    };
+    await act(async () => {
+      root.render(renderWorkspace());
+    });
+    expect(
+      container
+        .querySelector('[data-testid="coordinator-outbox-card"]')
+        ?.getAttribute("data-draft-text"),
+    ).toBe("Wait for QA sign-off");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("allows returning from a worker thread back to the Coordinator setup pane when coordinatorThreadId is null", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockedSplitOrder = "coordinator-left";
+  mockedSplitPage = {
+    mode: "split",
+    contentWidth: 875,
+    leadingWidth: 399,
+    gap: 1,
+    trailingWidth: 475,
+    alignedToHinge: true,
+    horizontalSafeInsetLeft: 76,
+    horizontalSafeInsetRight: 0,
+  };
+
+  const base = makeSnapshot();
+  const snapshotWithoutCoordinator: ProjectHubSnapshot = {
+    ...base,
+    config: { ...base.config!, coordinatorThreadId: null },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshotWithoutCoordinator}
+          activeWorkerCount={1}
+          renderThreadPane={(threadId, isVisible) => (
+            <div
+              data-testid="embedded-thread"
+              data-thread-id={threadId}
+              data-visible={String(isVisible)}
+            />
+          )}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="empty-state"]')?.textContent).toBe(
+      "No coordinator thread yet",
+    );
+
+    // Open a worker thread from Threads.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-segment="threads"]')!.click();
+    });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="select-worker-thread"]')!.click();
     });
@@ -657,17 +917,69 @@ it("opens a worker thread in place from the Threads tab and returns via the Coor
       container.querySelector('[data-testid="embedded-thread"]')?.getAttribute("data-thread-id"),
     ).toBe("thread-worker-99");
 
-    // Leading filled Coordinator back pill includes unread count and returns to Coordinator.
-    const backPill = container.querySelector<HTMLButtonElement>('[aria-label="Coordinator · 1"]');
+    // Coordinator back pill is shown even when coordinatorThreadId is null and returns to setup pane.
+    const backPill = container.querySelector<HTMLButtonElement>('[aria-label="Coordinator"]');
     expect(backPill).not.toBeNull();
     await act(async () => {
       backPill!.click();
     });
-    expect(
-      container.querySelector('[data-testid="embedded-thread"]')?.getAttribute("data-thread-id"),
-    ).toBe(COORD_THREAD_ID);
+    expect(container.querySelector('[data-testid="embedded-thread"]')).toBeNull();
+    expect(container.querySelector('[data-testid="empty-state"]')?.textContent).toBe(
+      "No coordinator thread yet",
+    );
   } finally {
-    mockedSplitOrder = "coordinator-left";
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("combines compact pane toggle and hub tabs on one row in unfolded portrait (>= 600pt single pane)", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockedSplitPage = {
+    mode: "single",
+    contentWidth: 669,
+    leadingWidth: null,
+    gap: 0,
+    trailingWidth: null,
+    alignedToHinge: false,
+    horizontalSafeInsetLeft: 0,
+    horizontalSafeInsetRight: 0,
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          activeWorkerCount={0}
+          renderThreadPane={(threadId, isVisible) => (
+            <div
+              data-testid="embedded-thread"
+              data-thread-id={threadId}
+              data-visible={String(isVisible)}
+            />
+          )}
+        />,
+      );
+    });
+
+    const compactToggle = container
+      .querySelector('[data-segment="hub"]')
+      ?.closest('[data-testid="segmented-control"]');
+    const hubTabs = container
+      .querySelector('[data-segment="overview"]')
+      ?.closest('[data-testid="segmented-control"]');
+    expect(compactToggle).not.toBeNull();
+    expect(hubTabs).not.toBeNull();
+    // Both segmented controls share the same immediate parent header row (one wrapper div each inside the flex-row).
+    expect(compactToggle!.parentElement?.parentElement).toBe(hubTabs!.parentElement?.parentElement);
+    expect(container.querySelectorAll('[data-segment="overview"]')).toHaveLength(1);
+  } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

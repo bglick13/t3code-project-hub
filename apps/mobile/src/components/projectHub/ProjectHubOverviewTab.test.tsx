@@ -210,7 +210,44 @@ vi.mock("./ProjectHubMarkdown", () => ({
   ),
 }));
 vi.mock("./OutboxQuestion", () => ({
-  OutboxQuestionChoices: () => <div data-testid="outbox-choices" />,
+  OutboxQuestionChoices: ({
+    message,
+    customReplyDraft,
+    onCustomReplyDraftChange,
+  }: {
+    message: { readonly id: string };
+    customReplyDraft?: {
+      readonly open: boolean;
+      readonly text: string;
+      readonly expectedRevision?: number;
+    };
+    onCustomReplyDraftChange?: (
+      next:
+        | { readonly open: boolean; readonly text: string; readonly expectedRevision?: number }
+        | undefined,
+    ) => void;
+  }) => (
+    <div
+      data-testid="outbox-choices"
+      data-message-id={message.id}
+      data-draft-open={String(customReplyDraft?.open === true)}
+      data-draft-text={customReplyDraft?.text ?? ""}
+    >
+      <button
+        type="button"
+        aria-label={`Draft other for ${message.id}`}
+        onClick={() =>
+          onCustomReplyDraftChange?.({
+            open: true,
+            text: "Keep staging build until Monday",
+            expectedRevision: 0,
+          })
+        }
+      >
+        Draft other
+      </button>
+    </div>
+  ),
 }));
 vi.mock("../../state/entities", () => ({
   useEnvironmentServerConfig: () => null,
@@ -1442,6 +1479,95 @@ it("places Outbox and Active threads directly under metrics before Project Goal,
       (el) => el.getAttribute("data-class") === "flex-row flex-wrap gap-2",
     );
     expect(largeMetricRow).toBeDefined();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps read-but-unanswered decisions visible in Overview instead of showing All caught up and preserves Other reply drafts across 560pt resize", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const base = makeSnapshot("Keep staging or ship now?");
+  const readUnansweredSnapshot: ProjectHubSnapshot = {
+    ...base,
+    supportsOutboxCustomAnswer: true,
+    outbox: [
+      {
+        ...base.outbox[0]!,
+        id: "msg-read-unanswered",
+        title: "Read decision still waiting",
+        status: "read",
+        readAt: "2026-12-01T02:05:00.000Z",
+        options: [
+          { id: "a", label: "Keep staging", recommended: true },
+          { id: "b", label: "Ship now" },
+        ],
+        answer: null,
+      },
+    ],
+    outboxCounts: {
+      total: 1,
+      unread: 0,
+      urgentUnread: 0,
+      pending: 0,
+      delivered: 0,
+      read: 1,
+      dismissed: 0,
+      suppressed: 0,
+    },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={readUnansweredSnapshot}
+          workerThreads={[]}
+          activeWorkerCount={0}
+          paneWidth={466}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    // Even with 0 unread messages in the default Unread filter, a read-but-unanswered decision stays visible.
+    expect(container.textContent).toContain("Read decision still waiting");
+    expect(container.textContent).not.toContain("All caught up · 0 unread");
+
+    const choicesBefore = container.querySelector<HTMLElement>(
+      '[data-testid="outbox-choices"][data-message-id="msg-read-unanswered"]',
+    );
+    expect(choicesBefore).not.toBeNull();
+    await press(byLabel(container, "Draft other for msg-read-unanswered"));
+    expect(choicesBefore!.getAttribute("data-draft-text")).toBe("Keep staging build until Monday");
+
+    // Crossing the 560pt threshold into side-by-side layout keeps both the DOM subtree and the draft intact.
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={readUnansweredSnapshot}
+          workerThreads={[]}
+          activeWorkerCount={0}
+          paneWidth={669}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    const choicesAfter = container.querySelector<HTMLElement>(
+      '[data-testid="outbox-choices"][data-message-id="msg-read-unanswered"]',
+    );
+    expect(choicesAfter).toBe(choicesBefore);
+    expect(choicesAfter?.getAttribute("data-draft-open")).toBe("true");
+    expect(choicesAfter?.getAttribute("data-draft-text")).toBe("Keep staging build until Monday");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

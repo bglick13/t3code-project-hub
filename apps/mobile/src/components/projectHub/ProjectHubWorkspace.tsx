@@ -13,6 +13,7 @@ import {
 import {
   openOutboxQuestions,
   resolveProjectHubOutboxCounts,
+  type OutboxCustomReplyDraft,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -67,6 +68,7 @@ function ProjectHubThreadPaneHeader(props: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
   readonly coordinatorThreadId: ThreadId | null;
+  readonly isWorkerThread: boolean;
   readonly unreadOutboxCount: number;
   readonly onReturnToCoordinator: () => void;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
@@ -74,13 +76,11 @@ function ProjectHubThreadPaneHeader(props: {
   const gt = useGT();
   const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
   const isCoordinatorThread =
+    !props.isWorkerThread &&
     props.activeThreadId !== null &&
     props.coordinatorThreadId !== null &&
     props.activeThreadId === props.coordinatorThreadId;
-  const isWorkerThread =
-    props.activeThreadId !== null &&
-    props.coordinatorThreadId !== null &&
-    props.activeThreadId !== props.coordinatorThreadId;
+  const isWorkerThread = props.isWorkerThread;
   const activeShell = useQuietThreadShell(
     props.activeThreadId ? scopeThreadRef(props.environmentId, props.activeThreadId) : null,
   );
@@ -170,6 +170,7 @@ export function ProjectHubWorkspace(props: {
       splitPage.contentWidth)
     : splitPage.contentWidth;
   const isLargeDynamicType = (splitPage.fontScale ?? 1) >= 1.5;
+  const isWideSinglePane = !isSplitPane && splitPage.contentWidth >= 600 && !isLargeDynamicType;
 
   const currentDeepLinkSig = buildProjectHubDeepLinkSignature(props.deepLink);
   const [syncedDeepLinkSig, setSyncedDeepLinkSig] = useState(currentDeepLinkSig);
@@ -180,6 +181,26 @@ export function ProjectHubWorkspace(props: {
     createInitialProjectHubBoardState(props.deepLink),
   );
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
+  const [outboxCustomDrafts, setOutboxCustomDrafts] = useState<
+    ReadonlyMap<string, OutboxCustomReplyDraft>
+  >(() => new Map());
+
+  const handleOutboxCustomDraftChange = (
+    messageId: string,
+    next: OutboxCustomReplyDraft | undefined,
+  ) => {
+    setOutboxCustomDrafts((prev) => {
+      if (next === undefined) {
+        if (!prev.has(messageId)) return prev;
+        const copy = new Map(prev);
+        copy.delete(messageId);
+        return copy;
+      }
+      const copy = new Map(prev);
+      copy.set(messageId, next);
+      return copy;
+    });
+  };
 
   if (syncedDeepLinkSig !== currentDeepLinkSig) {
     setSyncedDeepLinkSig(currentDeepLinkSig);
@@ -268,11 +289,22 @@ export function ProjectHubWorkspace(props: {
   };
 
   const coordinatorThreadId = props.snapshot.config?.coordinatorThreadId ?? null;
+  const inspectedThreadId = viewState.inspectedThreadId;
+  const isInspectingWorker = inspectedThreadId !== null;
   const activeThreadId = resolveActiveProjectHubThreadId(viewState, coordinatorThreadId);
 
+  const retainedOutboxDraftIds = new Set<string>();
+  for (const [id, draft] of outboxCustomDrafts) {
+    if (draft.open || draft.text.trim().length > 0) {
+      retainedOutboxDraftIds.add(id);
+    }
+  }
   const outboxCounts = resolveProjectHubOutboxCounts(props.snapshot);
   const unreadOutboxCount = outboxCounts.unread;
-  const openOutboxQuestionCount = openOutboxQuestions(props.snapshot.outbox).length;
+  const openOutboxQuestionCount = openOutboxQuestions(
+    props.snapshot.outbox,
+    retainedOutboxDraftIds,
+  ).length;
   const showCoordinatorOutbox = !(isSplitPane && viewState.activeTab === "overview");
   const readyTaskCount = props.snapshot.tasks.filter((task) => task.status === "ready").length;
   const staleHabitCount = (props.snapshot.provisionalHabits ?? []).filter(
@@ -351,21 +383,40 @@ export function ProjectHubWorkspace(props: {
 
   const showThreadPane = isSplitPane || viewState.compactPane === "thread";
   const showHubPane = isSplitPane || viewState.compactPane === "hub";
+  const showCoordinatorThread =
+    showThreadPane && !isInspectingWorker && coordinatorThreadId !== null;
+  const showWorkerThread = showThreadPane && isInspectingWorker;
   const [hasShownThreadPane, setHasShownThreadPane] = useState(showThreadPane);
   if (showThreadPane && !hasShownThreadPane) {
     setHasShownThreadPane(true);
   }
+  const [hasShownCoordinatorThread, setHasShownCoordinatorThread] = useState(showCoordinatorThread);
+  if (showCoordinatorThread && !hasShownCoordinatorThread) {
+    setHasShownCoordinatorThread(true);
+  }
   const [visiblePaneOwner] = useState(() => Symbol("ProjectHubWorkspace"));
-  const previousPaneVisibilityRef = useRef({ hub: showHubPane, thread: showThreadPane });
+  const previousPaneVisibilityRef = useRef({
+    hub: showHubPane,
+    thread: showThreadPane,
+    inspectedThreadId,
+  });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses native keyboard focus whenever a mounted pane hides off-layer so an invisible input cannot retain first responder
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismisses native keyboard focus whenever a mounted pane hides off-layer or swaps thread so an invisible input cannot retain first responder
   useEffect(() => {
     const previous = previousPaneVisibilityRef.current;
-    previousPaneVisibilityRef.current = { hub: showHubPane, thread: showThreadPane };
-    if ((previous.hub && !showHubPane) || (previous.thread && !showThreadPane)) {
+    previousPaneVisibilityRef.current = {
+      hub: showHubPane,
+      thread: showThreadPane,
+      inspectedThreadId,
+    };
+    if (
+      (previous.hub && !showHubPane) ||
+      (previous.thread && !showThreadPane) ||
+      (showThreadPane && previous.inspectedThreadId !== inspectedThreadId)
+    ) {
       Keyboard.dismiss();
     }
-  }, [showHubPane, showThreadPane]);
+  }, [showHubPane, showThreadPane, inspectedThreadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the active visible Project Hub tab and pane to the external notification handler for foreground suppression.
   useEffect(() => {
@@ -384,22 +435,40 @@ export function ProjectHubWorkspace(props: {
     };
   }, [visiblePaneOwner]);
 
+  // Keep both pane host slots in a single stable parent tree so fold/unfold resizes and compact
+  // pane switches preserve mounted state. Defer the compact thread pane's first mount until shown
+  // and hide inactive panes off-layer at full bounds instead of 0x0 so LegendList never
+  // bootstraps or collapses rows to height 0 (which re-arms end-following and snaps to bottom).
+  const hiddenCompactPaneStyle = {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0,
+    zIndex: 0,
+    overflow: "hidden",
+  } as const;
+
   const threadPaneContent = hasShownThreadPane ? (
     <View className="flex-1 bg-screen">
       <ProjectHubThreadPaneHeader
         environmentId={props.environmentId}
         activeThreadId={activeThreadId}
         coordinatorThreadId={coordinatorThreadId}
+        isWorkerThread={isInspectingWorker}
         unreadOutboxCount={unreadOutboxCount}
         onReturnToCoordinator={handleJumpToCoordinator}
         onOpenFullscreenThread={props.onOpenFullscreenThread}
       />
-      {activeThreadId !== null && activeThreadId === coordinatorThreadId ? (
+      {!isInspectingWorker && coordinatorThreadId !== null ? (
         showCoordinatorOutbox ? (
           <CoordinatorOutboxQuestions
             environmentId={props.environmentId}
             outbox={props.snapshot.outbox}
             supportsCustomAnswer={props.snapshot.supportsOutboxCustomAnswer === true}
+            customDraftsById={outboxCustomDrafts}
+            onCustomDraftChange={handleOutboxCustomDraftChange}
           />
         ) : openOutboxQuestionCount > 0 ? (
           <View className="flex-row items-center gap-1.5 border-b border-border-subtle bg-card px-3 py-2">
@@ -425,64 +494,89 @@ export function ProjectHubWorkspace(props: {
           </View>
         ) : null
       ) : null}
-      {activeThreadId ? (
-        <View className="min-h-0 flex-1 overflow-hidden">
-          {props.renderThreadPane(activeThreadId, showThreadPane)}
-        </View>
-      ) : (
-        <View className="flex-1 items-center justify-center px-6">
-          <EmptyState
-            title={gt`No coordinator thread yet`}
-            detail={gt`Create a dedicated Coordinator thread to plan tasks, manage memory, and receive automatic worker updates.`}
-            action={
-              canEnable ? (
-                <Button
-                  label={
-                    creatingCoordinator ? gt`Creating Coordinator…` : gt`Create Coordinator Thread`
-                  }
-                  icon="robot"
-                  tone="primary"
-                  size="compact"
-                  loading={creatingCoordinator}
-                  disabled={creatingCoordinator}
-                  onPress={() => void handleCreateCoordinator()}
-                />
-              ) : undefined
+      <View className="min-h-0 flex-1 overflow-hidden" style={{ position: "relative" }}>
+        {coordinatorThreadId !== null && hasShownCoordinatorThread ? (
+          <View
+            key={`coordinator:${coordinatorThreadId}`}
+            pointerEvents={showCoordinatorThread ? "auto" : "none"}
+            accessibilityElementsHidden={!showCoordinatorThread}
+            importantForAccessibility={showCoordinatorThread ? "auto" : "no-hide-descendants"}
+            style={
+              showCoordinatorThread ? { flex: 1, minHeight: 0, zIndex: 1 } : hiddenCompactPaneStyle
             }
-          />
-        </View>
-      )}
+          >
+            {props.renderThreadPane(coordinatorThreadId, showCoordinatorThread)}
+          </View>
+        ) : null}
+        {inspectedThreadId !== null ? (
+          <View
+            key={`worker:${inspectedThreadId}`}
+            pointerEvents={showWorkerThread ? "auto" : "none"}
+            accessibilityElementsHidden={!showWorkerThread}
+            importantForAccessibility={showWorkerThread ? "auto" : "no-hide-descendants"}
+            style={{ flex: 1, minHeight: 0, zIndex: 2 }}
+          >
+            {props.renderThreadPane(inspectedThreadId, showWorkerThread)}
+          </View>
+        ) : coordinatorThreadId === null ? (
+          <View className="flex-1 items-center justify-center px-6">
+            <EmptyState
+              title={gt`No coordinator thread yet`}
+              detail={gt`Create a dedicated Coordinator thread to plan tasks, manage memory, and receive automatic worker updates.`}
+              action={
+                canEnable ? (
+                  <Button
+                    label={
+                      creatingCoordinator
+                        ? gt`Creating Coordinator…`
+                        : gt`Create Coordinator Thread`
+                    }
+                    icon="robot"
+                    tone="primary"
+                    size="compact"
+                    loading={creatingCoordinator}
+                    disabled={creatingCoordinator}
+                    onPress={() => void handleCreateCoordinator()}
+                  />
+                ) : undefined
+              }
+            />
+          </View>
+        ) : null}
+      </View>
     </View>
   ) : null;
 
   const hubPaneContent = (
     <View className="flex-1 bg-screen">
-      <View className="flex-row items-center gap-2 border-b border-border-subtle bg-screen px-3 py-2">
-        <View className="min-w-0 flex-1">
-          <SegmentedControl<ProjectHubMobileTab>
-            options={tabOptions}
-            selected={viewState.activeTab}
-            onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
-            size="compact"
-            role="tab"
-          />
-        </View>
-        {isSplitPane ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Swap panes`}
-            hitSlop={6}
-            onPress={handleSwapSplitPanes}
-            className="size-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-card active:opacity-70"
-          >
-            <SymbolView
-              name="arrow.left.arrow.right"
-              size={14}
-              tintColorClassName="accent-foreground-muted"
+      {!isWideSinglePane ? (
+        <View className="flex-row items-center gap-2 border-b border-border-subtle bg-screen px-3 py-2">
+          <View className="min-w-0 flex-1">
+            <SegmentedControl<ProjectHubMobileTab>
+              options={tabOptions}
+              selected={viewState.activeTab}
+              onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
+              size="compact"
+              role="tab"
             />
-          </Pressable>
-        ) : null}
-      </View>
+          </View>
+          {isSplitPane ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt`Swap panes`}
+              hitSlop={6}
+              onPress={handleSwapSplitPanes}
+              className="size-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-card active:opacity-70"
+            >
+              <SymbolView
+                name="arrow.left.arrow.right"
+                size={14}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
       {viewState.activeTab === "overview" ? (
         <ProjectHubOverviewTab
           environmentId={props.environmentId}
@@ -495,6 +589,8 @@ export function ProjectHubWorkspace(props: {
           largeText={isLargeDynamicType}
           catchUpBrief={catchUpBrief}
           scrollsToTop={showHubPane}
+          customDraftsById={outboxCustomDrafts}
+          onCustomDraftChange={handleOutboxCustomDraftChange}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onOpenProjectSettings={props.onOpenProjectSettings}
           onOpenThreads={() => setViewState((prev) => selectHubTab(prev, "threads"))}
@@ -542,33 +638,41 @@ export function ProjectHubWorkspace(props: {
     </View>
   );
 
-  // Keep both pane host slots in a single stable parent tree so fold/unfold resizes and compact
-  // pane switches preserve mounted state. Defer the compact thread pane's first mount until shown
-  // and hide inactive compact panes off-layer at full bounds instead of 0x0 so LegendList never
-  // bootstraps or collapses rows to height 0 (which re-arms end-following and snaps to bottom).
-  const hiddenCompactPaneStyle = {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    opacity: 0,
-    zIndex: 0,
-    overflow: "hidden",
-  } as const;
-
   return (
     <View className="flex-1 bg-screen">
       {!isSplitPane ? (
-        <View className="border-b border-border-subtle bg-screen px-4 py-2">
-          <SegmentedControl<ProjectHubCompactPane>
-            options={compactPaneOptions}
-            selected={viewState.compactPane}
-            onSelect={(pane) => setViewState((prev) => selectCompactPane(prev, pane))}
-            size="compact"
-            role="tab"
-          />
-        </View>
+        isWideSinglePane ? (
+          <View className="flex-row items-center gap-3 border-b border-border-subtle bg-screen px-3 py-2">
+            <View className="shrink-0">
+              <SegmentedControl<ProjectHubCompactPane>
+                options={compactPaneOptions}
+                selected={viewState.compactPane}
+                onSelect={(pane) => setViewState((prev) => selectCompactPane(prev, pane))}
+                size="compact"
+                role="tab"
+              />
+            </View>
+            <View className="min-w-0 flex-1">
+              <SegmentedControl<ProjectHubMobileTab>
+                options={tabOptions}
+                selected={viewState.activeTab}
+                onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
+                size="compact"
+                role="tab"
+              />
+            </View>
+          </View>
+        ) : (
+          <View className="border-b border-border-subtle bg-screen px-4 py-2">
+            <SegmentedControl<ProjectHubCompactPane>
+              options={compactPaneOptions}
+              selected={viewState.compactPane}
+              onSelect={(pane) => setViewState((prev) => selectCompactPane(prev, pane))}
+              size="compact"
+              role="tab"
+            />
+          </View>
+        )
       ) : null}
 
       <View
