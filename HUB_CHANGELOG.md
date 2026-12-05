@@ -19,7 +19,7 @@ Native iPhone Duo support in iOS releases alongside a redesigned mobile Project 
 ### New
 
 - **Native iPhone Duo iOS builds**: iOS releases now build with the iOS 27.1 SDK so unfolded landscape, unfolded portrait, and cover postures render natively without compatibility letterboxing or portrait lock.
-- **Mobile Project Hub `Threads` tab**: Browse all Hub threads grouped into the same five buckets as desktop (_Waiting on you_, _Working_, _Idle_, _Reminder set_, _Settled_), filter by search, settle or un-settle threads manually, and open worker threads in place with a quick `Coordinator` back pill.
+- **Mobile Project Hub `Threads` tab**: Browse all Hub threads grouped into the same five buckets as desktop (`Waiting on you`, `Working`, `Idle`, `Reminder set`, `Settled`), filter by search, settle or un-settle threads manually, and open worker threads in place with a quick `Coordinator` back pill.
 - **Configurable Duo split order**: Unfolded landscape displays Coordinator and Project Hub side-by-side aligned to the hinge (Coordinator Left / Hub Right by default), with a one-tap swap button in the Hub header and a persisted preference in Settings → Appearance.
 
 ### Improved
