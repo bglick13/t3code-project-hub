@@ -11,6 +11,7 @@ import {
   markProjectHubCatchUpBriefAutoFocused,
   subscribeProjectHubCatchUp,
 } from "@t3tools/client-runtime/project-hub-catch-up";
+import { countActiveHubWorkers } from "@t3tools/client-runtime/project-hub-threads";
 import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import {
   EnvironmentId,
@@ -589,13 +590,7 @@ export function ProjectHubSplitWorkspace({
 
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
-  const activeWorkerThreadCount = projectThreads.filter((thread) => {
-    if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
-    if (coordinatorThreadId !== null && thread.id === coordinatorThreadId) return false;
-    if (thread.settledOverride === "settled") return false;
-    if (thread.settledOverride !== "active" && thread.settledAt !== null) return false;
-    return true;
-  }).length;
+  const activeWorkerThreadCount = countActiveHubWorkers(projectThreads, { coordinatorThreadId });
 
   const outboxCounts = resolveProjectHubOutboxCounts(snapshot);
   const unreadOutboxCount = outboxCounts.unread;

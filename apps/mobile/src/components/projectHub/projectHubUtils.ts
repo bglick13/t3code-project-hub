@@ -16,6 +16,7 @@ export const PROJECT_HUB_MOBILE_TABS: ReadonlyArray<{
   readonly label: string | Msg;
 }> = [
   { value: "overview", label: msg({ context: "Project Hub tab" })`Overview` },
+  { value: "threads", label: msg({ context: "Project Hub tab" })`Threads` },
   { value: "board", label: msg({ context: "Project Hub tab" })`Board` },
   { value: "memory", label: msg({ context: "Project Hub tab" })`Memory` },
   { value: "artifacts", label: msg({ context: "Project Hub tab" })`Artifacts` },

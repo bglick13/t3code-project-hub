@@ -23,6 +23,7 @@ import {
   getActiveBoardComposerDraft,
   getActiveBoardComposerDraftKey,
   insertBoardComposerCoordinatorMention,
+  normalizeProjectHubMobileTab,
   openArtifactInHub,
   openBoardTaskDetail,
   removeBoardLabelFilter,
@@ -102,6 +103,12 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(state.compactPane).toBe("thread");
     expect(state.activeTab).toBe("artifacts");
     expect(state.requestedArtifactId).toBe("artifact-42");
+
+    // Deep-link ?tab=threads lands on the Threads tab.
+    expect(normalizeProjectHubMobileTab("threads")).toBe("threads");
+    expect(createInitialProjectHubViewState({ deepLink: { tab: "threads" } }).activeTab).toBe(
+      "threads",
+    );
   });
 
   it("initializes and applies Board deep links while preserving unsent drafts", () => {

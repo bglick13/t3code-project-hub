@@ -718,6 +718,10 @@
     "./project-hub-coordinator-thread": {
       "types": "./src/projectHubCoordinatorThread.ts",
       "default": "./src/projectHubCoordinatorThread.ts"
+    },
+    "./project-hub-threads": {
+      "types": "./src/projectHubThreads.ts",
+      "default": "./src/projectHubThreads.ts"
     }
   },
   "scripts": {

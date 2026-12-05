@@ -18,7 +18,7 @@ import type {
 
 import type { SplitPageMode } from "../../features/layout/split-page";
 
-export type ProjectHubMobileTab = "overview" | "board" | "memory" | "artifacts";
+export type ProjectHubMobileTab = "overview" | "threads" | "board" | "memory" | "artifacts";
 export type ProjectHubCompactPane = "thread" | "hub";
 export type ProjectHubLayoutMode = SplitPageMode;
 export type ProjectHubBoardView = "tasks" | "posts";
@@ -66,6 +66,7 @@ export function normalizeProjectHubMobileTab(
 ): ProjectHubMobileTab | null {
   switch (value) {
     case "overview":
+    case "threads":
     case "board":
     case "memory":
     case "artifacts":

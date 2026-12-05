@@ -162,8 +162,39 @@ vi.mock("./OutboxQuestion", () => ({
   CoordinatorOutboxQuestions: () => <div data-testid="coordinator-outbox-card" />,
 }));
 vi.mock("./ProjectHubOverviewTab", () => ({
-  ProjectHubOverviewTab: ({ scrollsToTop }: { scrollsToTop?: boolean }) => (
-    <div data-testid="hub-overview" data-scrolls-to-top={String(scrollsToTop)} />
+  ProjectHubOverviewTab: ({
+    scrollsToTop,
+    onOpenThreads,
+  }: {
+    scrollsToTop?: boolean;
+    onOpenThreads?: () => void;
+  }) => (
+    <div data-testid="hub-overview" data-scrolls-to-top={String(scrollsToTop)}>
+      {onOpenThreads ? (
+        <button type="button" data-testid="overview-open-threads" onClick={onOpenThreads}>
+          Open Threads
+        </button>
+      ) : null}
+    </div>
+  ),
+}));
+vi.mock("./ProjectHubThreadsTab", () => ({
+  ProjectHubThreadsTab: ({
+    scrollsToTop,
+    onSelectThread,
+  }: {
+    scrollsToTop?: boolean;
+    onSelectThread: (threadId: ThreadId) => void;
+  }) => (
+    <div data-testid="hub-threads" data-scrolls-to-top={String(scrollsToTop)}>
+      <button
+        type="button"
+        data-testid="select-worker-thread"
+        onClick={() => onSelectThread(ThreadId.make("thread-worker-99"))}
+      >
+        Select Worker
+      </button>
+    </div>
   ),
 }));
 vi.mock("./ProjectHubBoardTab", () => ({
@@ -544,6 +575,97 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
       );
     });
     expect(container.querySelector('[data-segment="thread"]')?.textContent).toBe("Coordinator · 1");
+  } finally {
+    mockedSplitOrder = "coordinator-left";
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("opens a worker thread in place from the Threads tab and returns via the Coordinator back pill", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockedSplitOrder = "coordinator-left";
+  mockedSplitPage = {
+    mode: "split",
+    contentWidth: 875,
+    leadingWidth: 399,
+    gap: 1,
+    trailingWidth: 475,
+    alignedToHinge: true,
+    horizontalSafeInsetLeft: 76,
+    horizontalSafeInsetRight: 0,
+  };
+
+  const base = makeSnapshot();
+  const snapshotWithUnread: ProjectHubSnapshot = {
+    ...base,
+    outbox: [
+      {
+        id: "msg-1",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Decision needed",
+        body: "Pick A or B",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        deliveredAt: "2026-01-01T00:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshotWithUnread}
+          activeWorkerCount={3}
+          renderThreadPane={(threadId, isVisible) => (
+            <div
+              data-testid="embedded-thread"
+              data-thread-id={threadId}
+              data-visible={String(isVisible)}
+            />
+          )}
+        />,
+      );
+    });
+
+    // Threads tab displays the active worker badge.
+    expect(container.querySelector('[data-segment="threads"]')?.textContent).toBe("Threads (3)");
+
+    // Jump to Threads from Overview and tap a worker to open it in place.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="overview-open-threads"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="hub-threads"]')).not.toBeNull();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="select-worker-thread"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="embedded-thread"]')?.getAttribute("data-thread-id"),
+    ).toBe("thread-worker-99");
+
+    // Leading filled Coordinator back pill includes unread count and returns to Coordinator.
+    const backPill = container.querySelector<HTMLButtonElement>('[aria-label="Coordinator · 1"]');
+    expect(backPill).not.toBeNull();
+    await act(async () => {
+      backPill!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="embedded-thread"]')?.getAttribute("data-thread-id"),
+    ).toBe(COORD_THREAD_ID);
   } finally {
     mockedSplitOrder = "coordinator-left";
     act(() => root.unmount());

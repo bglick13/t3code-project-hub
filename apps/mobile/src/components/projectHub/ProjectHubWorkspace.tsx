@@ -43,6 +43,7 @@ import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
 import {
   applyDeepLinkToBoardState,
   applyDeepLinkToViewState,
@@ -66,6 +67,7 @@ function ProjectHubThreadPaneHeader(props: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
   readonly coordinatorThreadId: ThreadId | null;
+  readonly unreadOutboxCount: number;
   readonly onReturnToCoordinator: () => void;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
 }) {
@@ -82,16 +84,37 @@ function ProjectHubThreadPaneHeader(props: {
   const activeShell = useQuietThreadShell(
     props.activeThreadId ? scopeThreadRef(props.environmentId, props.activeThreadId) : null,
   );
+  const coordinatorBackLabel =
+    props.unreadOutboxCount > 0
+      ? gt({
+          context: "back to Coordinator thread with unread count",
+        })`Coordinator · ${{ count: props.unreadOutboxCount }}`
+      : gt({ context: "back to Coordinator thread" })`Coordinator`;
 
   return (
     <View className="border-b border-border-subtle bg-card">
       <View className="flex-row items-center justify-between gap-2 px-3 py-2">
         <View className="min-w-0 flex-1 flex-row items-center gap-2">
-          <SymbolView
-            name={isWorkerThread ? "bubble.left" : "robot"}
-            size={15}
-            tintColorClassName="accent-foreground-muted"
-          />
+          {isWorkerThread ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={coordinatorBackLabel}
+              hitSlop={6}
+              onPress={props.onReturnToCoordinator}
+              className="shrink-0 flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1 active:opacity-80"
+            >
+              <SymbolView
+                name="chevron.left"
+                size={11}
+                tintColorClassName="accent-primary-foreground"
+              />
+              <Text textRole="caption" className="font-t3-semibold text-primary-foreground">
+                {coordinatorBackLabel}
+              </Text>
+            </Pressable>
+          ) : (
+            <SymbolView name="robot" size={15} tintColorClassName="accent-foreground-muted" />
+          )}
           <Text
             textRole="label"
             numberOfLines={1}
@@ -102,14 +125,6 @@ function ProjectHubThreadPaneHeader(props: {
         </View>
 
         <View className="flex-row items-center gap-1.5">
-          {isWorkerThread ? (
-            <Chip
-              label={gt`Coordinator`}
-              icon="robot"
-              size="small"
-              onPress={props.onReturnToCoordinator}
-            />
-          ) : null}
           {props.activeThreadId && props.onOpenFullscreenThread ? (
             <Chip
               label={gt`Expand`}
@@ -304,6 +319,9 @@ export function ProjectHubWorkspace(props: {
     if (tab.value === "overview" && unreadOutboxCount > 0) {
       return { value: tab.value, label: `${baseLabel} (${unreadOutboxCount})` };
     }
+    if (tab.value === "threads" && props.activeWorkerCount > 0) {
+      return { value: tab.value, label: `${baseLabel} (${props.activeWorkerCount})` };
+    }
     if (tab.value === "board" && readyTaskCount > 0) {
       return { value: tab.value, label: `${baseLabel} (${readyTaskCount})` };
     }
@@ -372,6 +390,7 @@ export function ProjectHubWorkspace(props: {
         environmentId={props.environmentId}
         activeThreadId={activeThreadId}
         coordinatorThreadId={coordinatorThreadId}
+        unreadOutboxCount={unreadOutboxCount}
         onReturnToCoordinator={handleJumpToCoordinator}
         onOpenFullscreenThread={props.onOpenFullscreenThread}
       />
@@ -478,8 +497,18 @@ export function ProjectHubWorkspace(props: {
           scrollsToTop={showHubPane}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onOpenProjectSettings={props.onOpenProjectSettings}
+          onOpenThreads={() => setViewState((prev) => selectHubTab(prev, "threads"))}
           onOpenThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}
+        />
+      ) : viewState.activeTab === "threads" ? (
+        <ProjectHubThreadsTab
+          snapshot={props.snapshot}
+          workerThreads={props.workerThreads ?? []}
+          selectedThreadId={viewState.inspectedThreadId}
+          scrollsToTop={showHubPane}
+          onSelectThread={handleSelectThread}
+          onSwitchToOverview={() => setViewState((prev) => selectHubTab(prev, "overview"))}
         />
       ) : viewState.activeTab === "board" ? (
         <ProjectHubBoardTab

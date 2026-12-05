@@ -1313,7 +1313,7 @@ function makeWorkerThread(
     modelSelection: { provider: "codex", model: "gpt-5.3-codex" },
     runtimeMode: "full-access",
     interactionMode: "default",
-    runtime: { status: "idle", updatedAt: "2026-12-01T03:00:00.000Z" },
+    runtime: null,
     latestRun: null,
     remoteWorking: false,
     pendingSubagentRequest: null,

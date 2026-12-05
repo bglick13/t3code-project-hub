@@ -12,9 +12,9 @@ import {
   resolveProjectHubOutboxCounts,
   type ProjectHubOutboxFilter,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import { bucketProjectHubThreads } from "@t3tools/client-runtime/project-hub-threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   computeNextAttentionTransitionMs,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
@@ -130,36 +130,16 @@ export function ProjectHubOverviewTab(props: {
   const largeText = props.largeText === true;
   const activeThreadPreviewLimit = paneWidth < 480 ? 2 : 3;
 
-  const activeWorkerEntries = (props.workerThreads ?? [])
-    .filter((thread) => {
-      if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
-      if (thread.settledOverride === "settled") return false;
-      if (thread.settledOverride !== "active" && thread.settledAt !== null) return false;
-      return true;
-    })
-    .flatMap(
-      (
-        thread,
-      ): ReadonlyArray<{
-        readonly thread: EnvironmentThreadShell;
-        readonly state: "waiting" | "working";
-      }> => {
-        const waiting =
-          thread.hasPendingApprovals ||
-          thread.hasPendingUserInput ||
-          thread.hasActionableProposedPlan ||
-          (thread.pendingGuestMessageCount ?? 0) > 0;
-        if (waiting) return [{ thread, state: "waiting" }];
-        if (isThreadWorking(thread) || thread.pendingBackgroundTasks.length > 0) {
-          return [{ thread, state: "working" }];
-        }
-        return [];
-      },
-    )
-    .sort((a, b) => {
-      if (a.state !== b.state) return a.state === "waiting" ? -1 : 1;
-      return b.thread.updatedAt.localeCompare(a.thread.updatedAt);
-    });
+  const workerBuckets = bucketProjectHubThreads(props.workerThreads ?? [], {
+    coordinatorThreadId: config?.coordinatorThreadId ?? null,
+  });
+  const activeWorkerEntries: ReadonlyArray<{
+    readonly thread: EnvironmentThreadShell;
+    readonly state: "waiting" | "working";
+  }> = [
+    ...workerBuckets.waiting.map((thread) => ({ thread, state: "waiting" as const })),
+    ...workerBuckets.working.map((thread) => ({ thread, state: "working" as const })),
+  ];
 
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),

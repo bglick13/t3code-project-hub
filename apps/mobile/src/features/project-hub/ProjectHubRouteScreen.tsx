@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { HeaderHeightContext } from "@react-navigation/elements";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { countActiveHubWorkers } from "@t3tools/client-runtime/project-hub-threads";
 import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -99,11 +100,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
     return true;
   });
 
-  const activeWorkerCount = workerThreads.filter((thread) => {
-    if (thread.settledOverride === "settled") return false;
-    if (thread.settledOverride !== "active" && thread.settledAt !== null) return false;
-    return true;
-  }).length;
+  const activeWorkerCount = countActiveHubWorkers(workerThreads, { coordinatorThreadId });
 
   const handleWake = async () => {
     if (!canWake || waking) return;

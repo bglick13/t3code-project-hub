@@ -8,7 +8,7 @@ import {
 export interface VisibleProjectHubPane {
   readonly environmentId: string;
   readonly projectId: string;
-  readonly tab: "overview" | "board" | "memory" | "artifacts";
+  readonly tab: "overview" | "threads" | "board" | "memory" | "artifacts";
   readonly hubVisible: boolean;
 }
 

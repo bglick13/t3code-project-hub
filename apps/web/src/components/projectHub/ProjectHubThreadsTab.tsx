@@ -1,6 +1,9 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  bucketProjectHubThreads,
+  type ProjectHubThreadBucket,
+} from "@t3tools/client-runtime/project-hub-threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type {
   EnvironmentId,
   ProjectArtifactMeta,
@@ -51,25 +54,6 @@ function artifactKindIcon(kind: ProjectArtifactMeta["kind"]) {
   }
 }
 
-function isThreadWaitingOnUser(thread: EnvironmentThreadShell): boolean {
-  return (
-    thread.hasPendingApprovals ||
-    thread.hasPendingUserInput ||
-    thread.hasActionableProposedPlan ||
-    (thread.pendingGuestMessageCount ?? 0) > 0
-  );
-}
-
-function isThreadActiveWorking(thread: EnvironmentThreadShell): boolean {
-  return isThreadWorking(thread) || thread.pendingBackgroundTasks.length > 0;
-}
-
-function isThreadSettled(thread: EnvironmentThreadShell): boolean {
-  if (thread.settledOverride === "settled") return true;
-  if (thread.settledOverride === "active") return false;
-  return thread.settledAt !== null;
-}
-
 function ThreadRow({
   environmentId,
   thread,
@@ -81,7 +65,7 @@ function ThreadRow({
 }: {
   readonly environmentId: EnvironmentId;
   readonly thread: EnvironmentThreadShell;
-  readonly bucket: "waiting" | "working" | "idle" | "reminder" | "settled";
+  readonly bucket: ProjectHubThreadBucket;
   readonly claimedTasks: ReadonlyArray<ProjectBoardTask>;
   readonly artifacts: ReadonlyArray<ProjectArtifactMeta>;
   readonly onSelectThread: (threadId: ThreadId) => void;
@@ -285,37 +269,17 @@ export function ProjectHubThreadsTab({
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
   const query = searchQuery.trim().toLowerCase();
 
-  const visibleThreads = projectThreads
-    .filter((thread) => {
-      if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
-      if (coordinatorThreadId !== null && thread.id === coordinatorThreadId) return false;
-      if (query.length === 0) return true;
-      return (
-        thread.title.toLowerCase().includes(query) ||
-        (thread.branch?.toLowerCase().includes(query) ?? false)
-      );
-    })
-    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-
-  const waitingThreads: EnvironmentThreadShell[] = [];
-  const workingThreads: EnvironmentThreadShell[] = [];
-  const idleThreads: EnvironmentThreadShell[] = [];
-  const reminderThreads: EnvironmentThreadShell[] = [];
-  const settledThreads: EnvironmentThreadShell[] = [];
-
-  for (const thread of visibleThreads) {
-    if (isThreadSettled(thread)) {
-      settledThreads.push(thread);
-    } else if (isThreadWaitingOnUser(thread)) {
-      waitingThreads.push(thread);
-    } else if (isThreadActiveWorking(thread)) {
-      workingThreads.push(thread);
-    } else if (thread.snoozedUntil !== null) {
-      reminderThreads.push(thread);
-    } else {
-      idleThreads.push(thread);
-    }
-  }
+  const {
+    waiting: waitingThreads,
+    working: workingThreads,
+    idle: idleThreads,
+    reminder: reminderThreads,
+    settled: settledThreads,
+    visible: visibleThreads,
+  } = bucketProjectHubThreads(projectThreads, {
+    coordinatorThreadId,
+    query: searchQuery,
+  });
 
   const activeArtifacts = [...snapshot.artifacts]
     .filter((artifact) => artifact.archivedAt === null)
