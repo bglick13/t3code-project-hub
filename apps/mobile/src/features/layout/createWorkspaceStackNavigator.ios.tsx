@@ -223,7 +223,7 @@ function WorkspaceColumns(
     nativeInspectorWidth,
     setNativeInspectorWidth,
   } = useAdaptiveWorkspaceLayout();
-  const { panes, sidebarByOrientation } = useWorkspacePaneState();
+  const { panes, sidebarFloats, sidebarByOrientation } = useWorkspacePaneState();
   const deviceType = useDeviceType();
   const inspectorWidth = nativeInspectorWidth;
   const resizeStartWidth = useRef(inspectorWidth);
@@ -338,7 +338,10 @@ function WorkspaceColumns(
       ref={hostRef}
       testID="adaptive-workspace-layout"
       preferredSplitBehavior={
-        !sidebarByOrientation && layout.variant === "medium" ? "overlay" : "tile"
+        sidebarByOrientation?.landscapeOverlay ||
+        (!sidebarByOrientation && (sidebarFloats || layout.variant === "medium"))
+          ? "overlay"
+          : "tile"
       }
       portraitPreferredSplitBehavior={sidebarByOrientation ? "overlay" : undefined}
       portraitPreferredDisplayMode={
@@ -361,7 +364,10 @@ function WorkspaceColumns(
       }}
       preferredDisplayMode={
         sidebarByOrientation
-          ? sidebarDisplayMode(sidebarByOrientation.landscape, false)
+          ? sidebarDisplayMode(
+              sidebarByOrientation.landscape,
+              sidebarByOrientation.landscapeOverlay,
+            )
           : sidebarDisplayMode(
               // UIKit applies the mode as a collapsed split expands, before the new width reaches
               // JS, so a collapsed split already carries the sidebar the expanded one will show.
@@ -369,11 +375,11 @@ function WorkspaceColumns(
                 ? panes.primarySidebarVisible
                 : panes.primarySidebarWhenExpanded) ||
                 (!layout.usesSplitView && !activeDetailKey),
-              layout.variant === "medium",
+              sidebarFloats || layout.variant === "medium",
             )
       }
       onDisplayModeWillChange={({ nativeEvent }) => {
-        if (layout.variant !== "medium") return;
+        if (!sidebarFloats && layout.variant !== "medium") return;
         if (nativeEvent.nextDisplayMode === "oneOverSecondary") setPrimarySidebarVisible(true);
         else if (nativeEvent.nextDisplayMode === "secondaryOnly") setPrimarySidebarVisible(false);
       }}

@@ -22,6 +22,8 @@ screen never asks which platform or window width it is on.
    - _Medium_ (600–720pt wide): the sidebar sits beside a list and floats over a page.
    - _Compact_ (under 600pt either way): the sidebar is the root, and pages push.
    - Where the inspector column does not fit, the inspector is a sheet.
+   - A page can declare itself a `split` page (`pageRoute({ panes: "split" })`); the shell owns the
+     hinge geometry via `useSplitPage()` and collapses the sidebar around a vertical fold.
 
    The workspace tabs, dock and toolbars live in `features/layout/workspace`. Stacks nested in a
    sheet or popover, and screens rendered under a route of their own, also come from here.

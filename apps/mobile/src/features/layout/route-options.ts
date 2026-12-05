@@ -51,6 +51,8 @@ export interface PageRouteOptions {
   readonly duoMinimize?: "never" | "onScrollUp";
   /** The page is the root of its column, so it never shows Back. */
   readonly root?: boolean;
+  /** Declares a two-pane page whose split geometry (and Duo sidebar suppression) the shell owns. */
+  readonly panes?: "single" | "split";
 }
 
 /** A page in the workspace: pushed on compact windows, a column page on wide ones. */
@@ -62,7 +64,17 @@ export function pageRoute(options: PageRouteOptions = {}): AppScreenOptions {
       ? { unstable_headerMinimizationBehavior: options.duoMinimize }
       : undefined),
     ...(options.root ? { headerBackVisible: false } : undefined),
+    ...(options.panes === "split" ? { workspacePanes: "split" as const } : undefined),
   };
+}
+
+export function isSplitPageOptions(options: unknown): boolean {
+  return (
+    typeof options === "object" &&
+    options !== null &&
+    "workspacePanes" in options &&
+    (options as { readonly workspacePanes?: unknown }).workspacePanes === "split"
+  );
 }
 
 export interface SheetRouteOptions {

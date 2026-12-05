@@ -17,8 +17,29 @@ const ENV_ID = EnvironmentId.make("env-hub-ws");
 const PROJECT_ID = ProjectId.make("proj-hub-ws");
 const COORD_THREAD_ID = ThreadId.make("thread-coord");
 
-let mockedWindowWidth = 402;
-let mockedWindowHeight = 874;
+let mockedSplitPage: {
+  readonly mode: "single" | "split";
+  readonly contentWidth: number;
+  readonly leadingWidth: number | null;
+  readonly gap: number;
+  readonly trailingWidth: number | null;
+  readonly alignedToHinge: boolean;
+  readonly horizontalSafeInsetLeft: number;
+  readonly horizontalSafeInsetRight: number;
+} = {
+  mode: "single",
+  contentWidth: 402,
+  leadingWidth: null,
+  gap: 0,
+  trailingWidth: null,
+  alignedToHinge: false,
+  horizontalSafeInsetLeft: 0,
+  horizontalSafeInsetRight: 0,
+};
+let mockedSplitOrder: "coordinator-left" | "hub-left" = "coordinator-left";
+const setSplitOrderSpy = vi.fn((order: "coordinator-left" | "hub-left") => {
+  mockedSplitOrder = order;
+});
 let mockedCoordinatorViewMode: "all" | "for_me" = "all";
 const setCoordinatorViewModeSpy = vi.fn((mode: "all" | "for_me") => {
   mockedCoordinatorViewMode = mode;
@@ -46,30 +67,34 @@ vi.mock("react-native", () => {
       {children}
     </div>
   );
+  const Pressable = ({
+    children,
+    onPress,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+  }) => (
+    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  );
   return {
     Keyboard: { dismiss: () => keyboardDismissSpy() },
     Platform: { OS: "ios" },
+    Pressable,
     View,
-    useWindowDimensions: () => ({ width: mockedWindowWidth, height: mockedWindowHeight }),
   };
 });
-
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
-}));
 
 vi.mock("../../features/agent-awareness/notificationScreenState", () => ({
   clearVisibleProjectHubPane: vi.fn(),
   setVisibleProjectHubPane: vi.fn(),
 }));
 
-vi.mock("../../features/layout/workspace-content-width", () => ({
-  useWorkspaceSettledContentWidth: () => mockedWindowWidth,
-}));
-
-vi.mock("../../native/native-layout-metrics", () => ({
-  useNativeColumnLayoutMetrics: () => null,
-  useNativeLayoutMetrics: () => null,
+vi.mock("../../features/layout/useSplitPage", () => ({
+  useSplitPage: () => mockedSplitPage,
 }));
 
 vi.mock("../../state/entities", () => ({
@@ -94,6 +119,10 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("../../state/useCoordinatorThreadViewMode", () => ({
   useCoordinatorThreadViewMode: () =>
     [mockedCoordinatorViewMode, setCoordinatorViewModeSpy] as const,
+}));
+
+vi.mock("../../state/useProjectHubSplitOrder", () => ({
+  useProjectHubSplitOrder: () => [mockedSplitOrder, setSplitOrderSpy] as const,
 }));
 
 vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -197,8 +226,18 @@ function makeSnapshot(): ProjectHubSnapshot {
 it("defers mounting the compact thread pane until visible, dismisses keyboard on switch, and tracks scrollsToTop without collapsing to 0x0", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   keyboardDismissSpy.mockClear();
-  mockedWindowWidth = 402;
-  mockedWindowHeight = 874;
+  mockedSplitOrder = "coordinator-left";
+  setSplitOrderSpy.mockClear();
+  mockedSplitPage = {
+    mode: "single",
+    contentWidth: 402,
+    leadingWidth: null,
+    gap: 0,
+    trailingWidth: null,
+    alignedToHinge: false,
+    horizontalSafeInsetLeft: 0,
+    horizontalSafeInsetRight: 0,
+  };
 
   const renderThreadPane = vi.fn((threadId: ThreadId, isVisible: boolean) => (
     <div data-testid="embedded-thread" data-thread-id={threadId} data-visible={String(isVisible)} />
@@ -290,11 +329,21 @@ it("defers mounting the compact thread pane until visible, dismisses keyboard on
   }
 });
 
-it("mounts the thread pane immediately with isVisible = true and Hub scrollsToTop = true in split-pane layout", async () => {
+it("defaults to coordinator-left in split mode, hides the compact toggle, and swaps panes while keeping the left pane hinge-aligned", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   keyboardDismissSpy.mockClear();
-  mockedWindowWidth = 900;
-  mockedWindowHeight = 800;
+  mockedSplitOrder = "coordinator-left";
+  setSplitOrderSpy.mockClear();
+  mockedSplitPage = {
+    mode: "split",
+    contentWidth: 875,
+    leadingWidth: 399,
+    gap: 1,
+    trailingWidth: 475,
+    alignedToHinge: true,
+    horizontalSafeInsetLeft: 76,
+    horizontalSafeInsetRight: 0,
+  };
 
   const renderThreadPane = vi.fn((threadId: ThreadId, isVisible: boolean) => (
     <div data-testid="embedded-thread" data-thread-id={threadId} data-visible={String(isVisible)} />
@@ -303,26 +352,69 @@ it("mounts the thread pane immediately with isVisible = true and Hub scrollsToTo
   const container = document.createElement("div");
   const root = createRoot(container);
 
+  const renderWorkspace = () => (
+    <ProjectHubWorkspace
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeSnapshot()}
+      activeWorkerCount={0}
+      renderThreadPane={renderThreadPane}
+    />
+  );
+
   try {
     await act(async () => {
-      root.render(
-        <ProjectHubWorkspace
-          environmentId={ENV_ID}
-          projectId={PROJECT_ID}
-          snapshot={makeSnapshot()}
-          activeWorkerCount={0}
-          renderThreadPane={renderThreadPane}
-        />,
-      );
+      root.render(renderWorkspace());
     });
 
     expect(keyboardDismissSpy).not.toHaveBeenCalled();
+    // Compact Hub | Coordinator toggle is hidden in split mode.
+    expect(container.querySelector('[data-segment="hub"]')).toBeNull();
+    expect(container.querySelector('[data-segment="thread"]')).toBeNull();
+
     const embeddedThread = container.querySelector('[data-testid="embedded-thread"]');
     expect(embeddedThread).not.toBeNull();
     expect(embeddedThread?.getAttribute("data-visible")).toBe("true");
     expect(
       container.querySelector('[data-testid="hub-overview"]')?.getAttribute("data-scrolls-to-top"),
     ).toBe("true");
+
+    // Default order is coordinator-left (row) with the left (thread) pane locked to leadingWidth=399.
+    const splitRow = [...container.querySelectorAll('[data-rn="view"]')].find((el) => {
+      const style = JSON.parse(el.getAttribute("data-style") ?? "{}") as Record<string, unknown>;
+      return style.flexDirection === "row" || style.flexDirection === "row-reverse";
+    });
+    expect(splitRow).toBeDefined();
+    expect(JSON.parse(splitRow!.getAttribute("data-style") ?? "{}")).toMatchObject({
+      flexDirection: "row",
+      paddingLeft: 76,
+      paddingRight: 0,
+    });
+    const threadHost = splitRow!.children[0] as HTMLElement;
+    const hubHost = splitRow!.children[2] as HTMLElement;
+    expect(JSON.parse(threadHost.getAttribute("data-style") ?? "{}")).toMatchObject({
+      width: 399,
+    });
+    expect(JSON.parse(hubHost.getAttribute("data-style") ?? "{}")).toMatchObject({ flex: 1 });
+
+    // Tapping Swap panes persists hub-left and flips row-reverse while keeping the left (Hub) pane at leadingWidth=399.
+    const swapButton = container.querySelector<HTMLButtonElement>('[aria-label="Swap panes"]');
+    expect(swapButton).not.toBeNull();
+    await act(async () => {
+      swapButton!.click();
+    });
+    expect(setSplitOrderSpy).toHaveBeenCalledWith("hub-left");
+
+    await act(async () => {
+      root.render(renderWorkspace());
+    });
+    expect(JSON.parse(splitRow!.getAttribute("data-style") ?? "{}")).toMatchObject({
+      flexDirection: "row-reverse",
+      paddingLeft: 76,
+      paddingRight: 0,
+    });
+    expect(JSON.parse(hubHost.getAttribute("data-style") ?? "{}")).toMatchObject({ width: 399 });
+    expect(JSON.parse(threadHost.getAttribute("data-style") ?? "{}")).toMatchObject({ flex: 1 });
 
     // Coordinator thread header renders the All activity | For me toggle defaulting to All activity.
     const forMeButton = container.querySelector<HTMLButtonElement>('[data-segment="for_me"]');
@@ -337,6 +429,8 @@ it("mounts the thread pane immediately with isVisible = true and Hub scrollsToTo
     });
     expect(setCoordinatorViewModeSpy).toHaveBeenCalledWith("for_me");
   } finally {
+    mockedSplitOrder = "coordinator-left";
+    setSplitOrderSpy.mockClear();
     mockedCoordinatorViewMode = "all";
     setCoordinatorViewModeSpy.mockClear();
     act(() => root.unmount());

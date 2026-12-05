@@ -131,7 +131,8 @@ import {
   workspaceUsesColumns,
   type WorkspaceTab,
 } from "./workspace/workspace-tabs-state";
-import { workspaceRoutesOf } from "./workspace-overlay-routes";
+import { isSplitPageRoute, workspaceRoutesOf } from "./workspace-overlay-routes";
+import { deriveSplitPage, SplitPageContext } from "./useSplitPage";
 import { SettingsWorkspaceLayout } from "../settings/SettingsWorkspaceLayout";
 import { WorkspaceThreadSidebar } from "./workspace/WorkspaceThreadSidebar";
 
@@ -316,20 +317,41 @@ function AdaptiveWorkspaceLayoutContent(
     () => deriveLayout({ width: viewportWidth, height, nativeMetrics, nativeWorkspace }),
     [height, viewportWidth, nativeMetrics, nativeWorkspace],
   );
+  const [hinge, setHinge] = useState<VerticalHinge | null>(null);
+  const [windowHinge, setWindowHinge] = useState<VerticalHinge | null>(null);
+  const handleHingeChange = (next: VerticalHinge | null, nextWindow: VerticalHinge | null) => {
+    setHinge(next);
+    setWindowHinge(nextWindow);
+  };
+  const isSplitPage = isSplitPageRoute(props.workspaceRouteName);
+  const hasVerticalDivision =
+    hinge !== null ||
+    (nativeMetrics?.reservedRegions.some(
+      (region) => region.kind === "division" && region.height >= height / 2,
+    ) ??
+      false) ||
+    (nativeMetrics?.hasHinge === true &&
+      nativeMetrics.horizontalSizeClass === "regular" &&
+      viewportWidth > height);
+  // A two-pane page (such as Project Hub) collapses the outer sidebar into an overlay around a
+  // vertical fold so the page owns the full hinged canvas.
+  const splitPageOverlaysSidebar =
+    isSplitPage && baseLayout.variant === "expanded" && hasVerticalDivision;
+  const usesOverlaySidebar = baseLayout.variant === "medium" || splitPageOverlaysSidebar;
   // The overlay sidebar closes when a page opens from it, and stays open on a list or on the
   // page a tab switch opened (`keepOpenFor`, set by that switch).
   const [overlaySidebar, setOverlaySidebar] = useState({
-    active: baseLayout.variant === "medium",
+    active: usesOverlaySidebar,
     pathname,
     visible: isWorkspaceListPath(pathname),
     keepOpenFor: null as string | null,
   });
   if (
-    overlaySidebar.active !== (baseLayout.variant === "medium") ||
+    overlaySidebar.active !== usesOverlaySidebar ||
     (overlaySidebar.active && overlaySidebar.pathname !== pathname)
   ) {
     setOverlaySidebar({
-      active: baseLayout.variant === "medium",
+      active: usesOverlaySidebar,
       pathname,
       visible:
         isWorkspaceListPath(pathname) ||
@@ -338,18 +360,18 @@ function AdaptiveWorkspaceLayoutContent(
       keepOpenFor: null,
     });
   }
-  const preferredSidebarVisible =
-    baseLayout.variant === "medium" ? overlaySidebar.visible : primarySidebarPreferredVisible;
+  const preferredSidebarVisible = usesOverlaySidebar
+    ? overlaySidebar.visible
+    : primarySidebarPreferredVisible;
   const primarySidebarPinned = isPrimarySidebarPinned({
     pathname,
     nativeWorkspace,
     usesSplitView: baseLayout.usesSplitView,
   });
   const showPrimarySidebar = !workspacePage && (primarySidebarPinned || preferredSidebarVisible);
-  // Medium windows float the sidebar over a page; beside a list it keeps its room.
+  // Medium windows and hinged split pages float the sidebar over the page; beside a list it keeps its room.
   const sidebarFloats =
-    baseLayout.variant === "medium" &&
-    (nativeWorkspace || (!primarySidebarPinned && !workspacePage));
+    usesOverlaySidebar && (nativeWorkspace || (!primarySidebarPinned && !workspacePage));
   const shouldRenderNavigationRail =
     Platform.OS === "android" && baseLayout.usesSplitView && !floatingTabsEnabled;
   const enabledTabs = useEnabledNavigationTabs();
@@ -357,12 +379,6 @@ function AdaptiveWorkspaceLayoutContent(
   const floatingTabs = floatingTabsMetrics(enabledTabs.length + 1, scale, fabSize);
   // The rail stays whether or not the sidebar shows; only the list pane comes and goes.
   const navigationRailWidth = shouldRenderNavigationRail ? ANDROID_WORKSPACE_RAIL_WIDTH : 0;
-  const [hinge, setHinge] = useState<VerticalHinge | null>(null);
-  const [windowHinge, setWindowHinge] = useState<VerticalHinge | null>(null);
-  const handleHingeChange = (next: VerticalHinge | null, nextWindow: VerticalHinge | null) => {
-    setHinge(next);
-    setWindowHinge(nextWindow);
-  };
   const layout = useMemo(() => {
     const aligned = alignListPaneToHinge({
       layout: baseLayout,
@@ -487,7 +503,7 @@ function AdaptiveWorkspaceLayoutContent(
     setWorkspaceInspector((current) => (current !== null && !current.active ? null : current));
   };
   const setPrimarySidebarVisible = (visible: boolean) => {
-    if (layout.variant === "medium") {
+    if (usesOverlaySidebar) {
       setOverlaySidebar((current) => ({ ...current, visible }));
     } else {
       setPrimarySidebarPreferredVisible(visible);
@@ -574,7 +590,7 @@ function AdaptiveWorkspaceLayoutContent(
         seedPullRequest: withKnownPullRequestSummary,
       },
     );
-    if (layout.variant === "medium") {
+    if (usesOverlaySidebar) {
       const opened = next.routes.at(-1 - overlays.length)?.key ?? null;
       setOverlaySidebar((current) => ({ ...current, visible: true, keepOpenFor: opened }));
     }
@@ -588,7 +604,7 @@ function AdaptiveWorkspaceLayoutContent(
       if (Platform.OS === "android") Keyboard.dismiss();
       setFileInspectorPreferredVisible(false);
       setInspectorSheetRoute(null);
-      if (layout.variant === "medium") setPrimarySidebarVisible(false);
+      if (usesOverlaySidebar) setPrimarySidebarVisible(false);
       workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });
       startOpeningDetail(detail);
       navigation.dispatch(selectWorkspaceDetail(detail, sheet));
@@ -943,16 +959,62 @@ function AdaptiveWorkspaceLayoutContent(
   // The current orientation's panes already account for an inspector that needs the sidebar's room.
   const sidebarInLandscape =
     baseLayout.variant === "medium"
-      ? primarySidebarPinned || primarySidebarPreferredVisible
+      ? isSplitPage
+        ? false
+        : primarySidebarPinned || primarySidebarPreferredVisible
       : panes.primarySidebarVisible;
   const sidebarInPortrait =
     primarySidebarPinned ||
     (baseLayout.variant === "medium" ? overlaySidebar.visible : isWorkspaceListPath(pathname));
   const sidebarByOrientation = useMemo(
     () =>
-      sidebarOverRotates ? { landscape: sidebarInLandscape, portrait: sidebarInPortrait } : null,
-    [sidebarInLandscape, sidebarInPortrait, sidebarOverRotates],
+      sidebarOverRotates
+        ? {
+            landscape: sidebarInLandscape,
+            portrait: sidebarInPortrait,
+            landscapeOverlay: isSplitPage,
+          }
+        : null,
+    [isSplitPage, sidebarInLandscape, sidebarInPortrait, sidebarOverRotates],
   );
+  const splitPageLayout = useMemo(() => {
+    const availableWidth = nativeWorkspace
+      ? panes.contentPaneWidth
+      : (contentTargetWidth ?? viewportWidth);
+    const localHinge =
+      hinge !== null ? { x: hinge.x - contentLeftTarget, width: hinge.width } : null;
+    const containerOffsetX = nativeWorkspace
+      ? panes.primarySidebarVisible && !sidebarFloats
+        ? (layout.listPaneWidth ?? 0) + (layout.listPaneGap ?? 0)
+        : 0
+      : contentLeftTarget;
+    return deriveSplitPage({
+      width: viewportWidth,
+      height,
+      containerWidth: availableWidth,
+      containerHeight: height,
+      containerOffsetX,
+      safeAreaLeft: nativeMetrics?.safeArea.left ?? safeAreaInsets.left,
+      safeAreaRight: nativeMetrics?.safeArea.right ?? safeAreaInsets.right,
+      verticalDivision: localHinge,
+      nativeMetrics,
+    });
+  }, [
+    contentLeftTarget,
+    contentTargetWidth,
+    height,
+    hinge,
+    layout.listPaneGap,
+    layout.listPaneWidth,
+    nativeMetrics,
+    nativeWorkspace,
+    panes.contentPaneWidth,
+    panes.primarySidebarVisible,
+    safeAreaInsets.left,
+    safeAreaInsets.right,
+    sidebarFloats,
+    viewportWidth,
+  ]);
 
   const actions = useStableActions({
     startNewTask: handleStartNewTask,
@@ -980,9 +1042,17 @@ function AdaptiveWorkspaceLayoutContent(
       fileInspector,
       primarySidebarSearchQuery,
       sidebarToggleable,
+      sidebarFloats,
       sidebarByOrientation,
     }),
-    [panes, fileInspector, primarySidebarSearchQuery, sidebarToggleable, sidebarByOrientation],
+    [
+      panes,
+      fileInspector,
+      primarySidebarSearchQuery,
+      sidebarToggleable,
+      sidebarFloats,
+      sidebarByOrientation,
+    ],
   );
 
   const inspectorSheet = (
@@ -1000,16 +1070,18 @@ function AdaptiveWorkspaceLayoutContent(
       >
         <AdaptiveWorkspaceContext value={contextValue}>
           <WorkspacePaneStateContext value={paneState}>
-            <NativeWorkspaceInspectorContext
-              value={{
-                // Without a column the sheet shows it; the hidden native column must not mount it too.
-                content: fileInspector.supported ? workspaceInspector?.content : undefined,
-                visible: inspectorColumnTargetWidth > 0,
-              }}
-            >
-              {props.children}
-              {inspectorSheet}
-            </NativeWorkspaceInspectorContext>
+            <SplitPageContext value={splitPageLayout}>
+              <NativeWorkspaceInspectorContext
+                value={{
+                  // Without a column the sheet shows it; the hidden native column must not mount it too.
+                  content: fileInspector.supported ? workspaceInspector?.content : undefined,
+                  visible: inspectorColumnTargetWidth > 0,
+                }}
+              >
+                {props.children}
+                {inspectorSheet}
+              </NativeWorkspaceInspectorContext>
+            </SplitPageContext>
           </WorkspacePaneStateContext>
         </AdaptiveWorkspaceContext>
       </HomeListOptionsProvider>
@@ -1196,15 +1268,17 @@ function AdaptiveWorkspaceLayoutContent(
     >
       <AdaptiveWorkspaceContext value={contextValue}>
         <WorkspacePaneStateContext value={paneState}>
-          <WindowHingeContext value={windowHinge}>
-            {usesPresentationHost ? (
-              <WorkspaceColumnsRendererContext value={renderColumns}>
-                {props.children}
-              </WorkspaceColumnsRendererContext>
-            ) : (
-              renderColumns(props.children)
-            )}
-          </WindowHingeContext>
+          <SplitPageContext value={splitPageLayout}>
+            <WindowHingeContext value={windowHinge}>
+              {usesPresentationHost ? (
+                <WorkspaceColumnsRendererContext value={renderColumns}>
+                  {props.children}
+                </WorkspaceColumnsRendererContext>
+              ) : (
+                renderColumns(props.children)
+              )}
+            </WindowHingeContext>
+          </SplitPageContext>
         </WorkspacePaneStateContext>
       </AdaptiveWorkspaceContext>
     </HomeListOptionsProvider>

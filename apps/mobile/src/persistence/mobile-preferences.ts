@@ -143,6 +143,13 @@ const ThreadProject = Schema.Struct({
 });
 const isThreadProject = Schema.is(ThreadProject);
 
+export type ProjectHubSplitOrder = "coordinator-left" | "hub-left";
+export const DEFAULT_PROJECT_HUB_SPLIT_ORDER: ProjectHubSplitOrder = "coordinator-left";
+
+export function isProjectHubSplitOrder(value: unknown): value is ProjectHubSplitOrder {
+  return value === "coordinator-left" || value === "hub-left";
+}
+
 export interface Preferences {
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
@@ -206,6 +213,7 @@ export interface Preferences {
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
   readonly issueSavedViews?: ReadonlyArray<IssueSavedView>;
   readonly coordinatorThreadViewMode?: CoordinatorThreadViewMode;
+  readonly projectHubSplitOrder?: ProjectHubSplitOrder;
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedError<MobilePreferencesLoadError>()(
@@ -302,6 +310,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
     coordinatorThreadViewMode?: CoordinatorThreadViewMode;
+    projectHubSplitOrder?: ProjectHubSplitOrder;
   } = {};
 
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
@@ -504,6 +513,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isCoordinatorThreadViewMode(parsed.coordinatorThreadViewMode)) {
     preferences.coordinatorThreadViewMode = parsed.coordinatorThreadViewMode;
+  }
+  if (isProjectHubSplitOrder(parsed.projectHubSplitOrder)) {
+    preferences.projectHubSplitOrder = parsed.projectHubSplitOrder;
   }
   return preferences;
 }

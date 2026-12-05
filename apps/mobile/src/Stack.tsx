@@ -155,9 +155,16 @@ import { DEFAULT_SETTINGS_PAGE } from "./features/layout/workspace/workspace-tab
 import {
   isWorkspaceOverlayRoute,
   registerPresentedRoutes,
+  registerSplitPageRoutes,
 } from "./features/layout/workspace-overlay-routes";
 import { ShowcaseReadyMarker } from "./features/showcase/ShowcaseCaptureCoordinator";
-import { immersiveRoute, modalRoute, pageRoute, sheetRoute } from "./features/layout/route-options";
+import {
+  immersiveRoute,
+  isSplitPageOptions,
+  modalRoute,
+  pageRoute,
+  sheetRoute,
+} from "./features/layout/route-options";
 import { deriveLayout } from "./lib/layout";
 import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
 import { isPresentedRoute } from "./native/workspace-stack-projection";
@@ -683,7 +690,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ProjectHub: createNativeStackScreen({
       screen: ProjectHubRouteScreen,
       linking: { path: "project-hub/:environmentId/:projectId/:tab?" },
-      options: pageRoute({ duoMinimize: "never" }),
+      options: pageRoute({ duoMinimize: "never", panes: "split" }),
     }),
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,
@@ -943,6 +950,13 @@ registerPresentedRoutes(
   Object.entries(RootStackConfig.config.screens ?? {}).flatMap(([name, screen]) => {
     const options = (screen as { readonly options?: unknown }).options;
     return options && typeof options === "object" && isPresentedRoute(options) ? [name] : [];
+  }),
+);
+
+registerSplitPageRoutes(
+  Object.entries(RootStackConfig.config.screens ?? {}).flatMap(([name, screen]) => {
+    const options = (screen as { readonly options?: unknown }).options;
+    return options && typeof options === "object" && isSplitPageOptions(options) ? [name] : [];
   }),
 );
 

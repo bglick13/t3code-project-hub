@@ -16,11 +16,11 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 
-import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
+import type { SplitPageMode } from "../../features/layout/split-page";
 
 export type ProjectHubMobileTab = "overview" | "board" | "memory" | "artifacts";
 export type ProjectHubCompactPane = "thread" | "hub";
-export type ProjectHubLayoutMode = "compact" | "split";
+export type ProjectHubLayoutMode = SplitPageMode;
 export type ProjectHubBoardView = "tasks" | "posts";
 export type ProjectHubBoardStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 export type ProjectHubBoardPostLookupNotice = "not_found" | "error";
@@ -52,167 +52,6 @@ export interface ProjectHubBoardState {
   readonly pinnedPost: ProjectBoardPost | null;
   readonly postLookupNotice: ProjectHubBoardPostLookupNotice | null;
   readonly composerDrafts: ProjectBoardComposerDraftMap;
-}
-
-/**
- * Generic wide-screen threshold for unfolded foldables (iPhone Duo / Android foldables) and iPads.
- * Native iPhone Duo portrait inner displays (669pt with `hasHinge: true`) also qualify via hinge metrics.
- */
-export const PROJECT_HUB_SPLIT_MIN_WIDTH = 680;
-export const PROJECT_HUB_DUO_HINGE_MIN_WIDTH = 600;
-export const PROJECT_HUB_PANE_MIN_WIDTH = 280;
-
-export interface ProjectHubDuoLayout {
-  readonly mode: ProjectHubLayoutMode;
-  readonly isSplitPane: boolean;
-  readonly isDuoUnfolded: boolean;
-  readonly alignedToHinge: boolean;
-  readonly primaryPaneWidth: number | null;
-  readonly companionPaneWidth: number | null;
-  readonly dividerWidth: number;
-  readonly horizontalSafeInsetLeft: number;
-  readonly horizontalSafeInsetRight: number;
-}
-
-function finiteNonNegative(value: number | undefined): number | null {
-  if (value === undefined || !Number.isFinite(value)) return null;
-  return Math.max(0, value);
-}
-
-export function deriveProjectHubDuoLayout(input: {
-  readonly width: number;
-  readonly height: number;
-  readonly containerWidth?: number | null;
-  readonly containerHeight?: number | null;
-  readonly containerOffsetX?: number | null;
-  readonly safeAreaLeft?: number;
-  readonly safeAreaRight?: number;
-  readonly nativeMetrics?: NativeLayoutMetrics | null;
-}): ProjectHubDuoLayout {
-  const windowWidth = finiteNonNegative(input.width) ?? 0;
-  const windowHeight = finiteNonNegative(input.height) ?? 0;
-  const measuredContainerWidth =
-    input.containerWidth !== null && input.containerWidth !== undefined
-      ? finiteNonNegative(input.containerWidth)
-      : null;
-  const measuredContainerHeight =
-    input.containerHeight !== null && input.containerHeight !== undefined
-      ? finiteNonNegative(input.containerHeight)
-      : null;
-
-  const hasContainerWidth = measuredContainerWidth !== null && measuredContainerWidth > 0;
-  const effectiveWidth = hasContainerWidth ? measuredContainerWidth : windowWidth;
-  const effectiveHeight =
-    measuredContainerHeight !== null && measuredContainerHeight > 0
-      ? measuredContainerHeight
-      : windowHeight;
-
-  const metrics = input.nativeMetrics ?? null;
-  const referenceWindowWidth =
-    metrics !== null && Number.isFinite(metrics.width) && metrics.width > 0
-      ? metrics.width
-      : windowWidth;
-
-  const explicitOffsetX =
-    input.containerOffsetX !== null && input.containerOffsetX !== undefined
-      ? finiteNonNegative(input.containerOffsetX)
-      : null;
-  const effectiveOffsetX = explicitOffsetX ?? 0;
-
-  const rawSafeLeft = Math.max(0, input.safeAreaLeft ?? metrics?.safeArea.left ?? 0);
-  const rawSafeRight = Math.max(0, input.safeAreaRight ?? metrics?.safeArea.right ?? 0);
-  const trailingWindowGap = hasContainerWidth
-    ? Math.max(0, referenceWindowWidth - (effectiveOffsetX + effectiveWidth))
-    : 0;
-  const safeLeft = Math.max(0, rawSafeLeft - effectiveOffsetX);
-  const safeRight = Math.max(0, rawSafeRight - trailingWindowGap);
-  const usableWidth = Math.max(0, effectiveWidth - safeLeft - safeRight);
-
-  const minSplitUsableWidth = PROJECT_HUB_PANE_MIN_WIDTH * 2 + 1;
-  const isDuoUnfolded =
-    metrics !== null &&
-    metrics.hasHinge === true &&
-    metrics.horizontalSizeClass === "regular" &&
-    usableWidth >= Math.max(PROJECT_HUB_DUO_HINGE_MIN_WIDTH, minSplitUsableWidth);
-
-  const isWideViewport = usableWidth >= Math.max(PROJECT_HUB_SPLIT_MIN_WIDTH, minSplitUsableWidth);
-  const isSplitPane = isDuoUnfolded || isWideViewport;
-
-  if (!isSplitPane) {
-    return {
-      mode: "compact",
-      isSplitPane: false,
-      isDuoUnfolded: false,
-      alignedToHinge: false,
-      primaryPaneWidth: null,
-      companionPaneWidth: null,
-      dividerWidth: 0,
-      horizontalSafeInsetLeft: safeLeft,
-      horizontalSafeInsetRight: safeRight,
-    };
-  }
-
-  const intersectingDivision = metrics?.reservedRegions.find((region) => {
-    if (region.kind !== "division" || region.height < effectiveHeight / 2) return false;
-    const localX = region.x - effectiveOffsetX;
-    const localRight = localX + region.width;
-    return localRight > safeLeft && localX < effectiveWidth - safeRight;
-  });
-
-  if (intersectingDivision) {
-    const localHingeLeft = intersectingDivision.x - effectiveOffsetX;
-    const localHingeRight = localHingeLeft + intersectingDivision.width;
-    const hingeStart = Math.max(0, Math.floor(localHingeLeft - safeLeft));
-    const hingeEnd = Math.min(usableWidth, Math.ceil(localHingeRight - safeLeft));
-    const primaryPaneWidth = hingeStart;
-    const dividerWidth = Math.max(1, hingeEnd - hingeStart);
-    const companionPaneWidth = usableWidth - hingeStart - dividerWidth;
-    if (
-      primaryPaneWidth < PROJECT_HUB_PANE_MIN_WIDTH ||
-      companionPaneWidth < PROJECT_HUB_PANE_MIN_WIDTH
-    ) {
-      return {
-        mode: "compact",
-        isSplitPane: false,
-        isDuoUnfolded: false,
-        alignedToHinge: false,
-        primaryPaneWidth: null,
-        companionPaneWidth: null,
-        dividerWidth: 0,
-        horizontalSafeInsetLeft: safeLeft,
-        horizontalSafeInsetRight: safeRight,
-      };
-    }
-
-    return {
-      mode: "split",
-      isSplitPane: true,
-      isDuoUnfolded,
-      alignedToHinge: true,
-      primaryPaneWidth,
-      companionPaneWidth,
-      dividerWidth,
-      horizontalSafeInsetLeft: safeLeft,
-      horizontalSafeInsetRight: safeRight,
-    };
-  }
-
-  const dividerWidth = 1;
-  const available = Math.max(PROJECT_HUB_PANE_MIN_WIDTH * 2, usableWidth - dividerWidth);
-  const primaryPaneWidth = Math.round(available * 0.5);
-  const companionPaneWidth = Math.max(PROJECT_HUB_PANE_MIN_WIDTH, available - primaryPaneWidth);
-
-  return {
-    mode: "split",
-    isSplitPane: true,
-    isDuoUnfolded,
-    alignedToHinge: false,
-    primaryPaneWidth,
-    companionPaneWidth,
-    dividerWidth,
-    horizontalSafeInsetLeft: safeLeft,
-    horizontalSafeInsetRight: safeRight,
-  };
 }
 
 export interface ProjectHubViewState {
@@ -688,7 +527,7 @@ export function selectHubThread(
   return {
     ...state,
     inspectedThreadId: isCoordinator ? null : threadId,
-    compactPane: layoutMode === "compact" ? "thread" : state.compactPane,
+    compactPane: layoutMode === "single" ? "thread" : state.compactPane,
   };
 }
 
@@ -699,7 +538,7 @@ export function returnToCoordinatorThread(
   return {
     ...state,
     inspectedThreadId: null,
-    compactPane: layoutMode === "compact" ? "thread" : state.compactPane,
+    compactPane: layoutMode === "single" ? "thread" : state.compactPane,
   };
 }
 

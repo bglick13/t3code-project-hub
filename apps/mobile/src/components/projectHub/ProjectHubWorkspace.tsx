@@ -13,29 +13,19 @@ import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-h
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import {
-  Keyboard,
-  View,
-  useWindowDimensions,
-  type LayoutChangeEvent,
-  type ViewInstance,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Keyboard, Pressable, View } from "react-native";
 
 import {
   clearVisibleProjectHubPane,
   setVisibleProjectHubPane,
 } from "../../features/agent-awareness/notificationScreenState";
-import { useWorkspaceSettledContentWidth } from "../../features/layout/workspace-content-width";
-import {
-  useNativeColumnLayoutMetrics,
-  useNativeLayoutMetrics,
-} from "../../native/native-layout-metrics";
+import { useSplitPage } from "../../features/layout/useSplitPage";
 import { useQuietThreadShell } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useCoordinatorThreadViewMode } from "../../state/useCoordinatorThreadViewMode";
+import { useProjectHubSplitOrder } from "../../state/useProjectHubSplitOrder";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text } from "../ui/AppText";
 import { Button } from "../ui/Button";
@@ -55,7 +45,6 @@ import {
   buildProjectHubDeepLinkSignature,
   createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
-  deriveProjectHubDuoLayout,
   openArtifactInHub,
   resolveActiveProjectHubThreadId,
   returnToCoordinatorThread,
@@ -152,107 +141,10 @@ export function ProjectHubWorkspace(props: {
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
-  const nativeMetrics = useNativeLayoutMetrics();
-  const columnMetrics = useNativeColumnLayoutMetrics();
-  const settledContentWidth = useWorkspaceSettledContentWidth();
-
-  const workspaceRef = useRef<ViewInstance>(null);
-  const lastMeasurementKeyRef = useRef<string | null>(null);
-  const [measuredBounds, setMeasuredBounds] = useState<{
-    readonly width: number;
-    readonly height: number;
-    readonly offsetX: number | null;
-  } | null>(null);
-
-  const handleContainerLayout = (event: LayoutChangeEvent) => {
-    const { width: nextWidth, height: nextHeight } = event.nativeEvent.layout;
-    if (nextWidth <= 0 || nextHeight <= 0) return;
-    const node = workspaceRef.current;
-    if (!node || typeof node.measureInWindow !== "function") {
-      setMeasuredBounds((prev) =>
-        prev !== null &&
-        Math.abs(prev.width - nextWidth) < 0.5 &&
-        Math.abs(prev.height - nextHeight) < 0.5 &&
-        prev.offsetX === null
-          ? prev
-          : { width: nextWidth, height: nextHeight, offsetX: null },
-      );
-      return;
-    }
-    node.measureInWindow((x, _y, measuredWidth, measuredHeight) => {
-      const finalWidth = measuredWidth > 0 ? measuredWidth : nextWidth;
-      const finalHeight = measuredHeight > 0 ? measuredHeight : nextHeight;
-      if (finalWidth <= 0 || finalHeight <= 0) return;
-      const nextOffsetX = Number.isFinite(x) ? Math.max(0, x) : null;
-      setMeasuredBounds((prev) =>
-        prev !== null &&
-        Math.abs(prev.width - finalWidth) < 0.5 &&
-        Math.abs(prev.height - finalHeight) < 0.5 &&
-        ((prev.offsetX === null && nextOffsetX === null) ||
-          (prev.offsetX !== null &&
-            nextOffsetX !== null &&
-            Math.abs(prev.offsetX - nextOffsetX) < 0.5))
-          ? prev
-          : { width: finalWidth, height: finalHeight, offsetX: nextOffsetX },
-      );
-    });
-  };
-
-  const measurementKey = [
-    width,
-    height,
-    insets.left,
-    insets.right,
-    nativeMetrics?.width ?? "",
-    nativeMetrics?.height ?? "",
-    nativeMetrics?.safeArea.left ?? "",
-    nativeMetrics?.safeArea.right ?? "",
-    columnMetrics?.width ?? "",
-    columnMetrics?.height ?? "",
-  ].join("|");
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-measures the root view's window-space origin on dimension/inset changes so Duo hinge alignment stays exact.
-  useEffect(() => {
-    if (lastMeasurementKeyRef.current === measurementKey) return;
-    lastMeasurementKeyRef.current = measurementKey;
-    let cancelled = false;
-    const node = workspaceRef.current;
-    if (!node || typeof node.measureInWindow !== "function") return;
-    node.measureInWindow((x, _y, measuredWidth, measuredHeight) => {
-      if (cancelled || measuredWidth <= 0 || measuredHeight <= 0) return;
-      const nextOffsetX = Number.isFinite(x) ? Math.max(0, x) : null;
-      setMeasuredBounds((prev) =>
-        prev !== null &&
-        Math.abs(prev.width - measuredWidth) < 0.5 &&
-        Math.abs(prev.height - measuredHeight) < 0.5 &&
-        ((prev.offsetX === null && nextOffsetX === null) ||
-          (prev.offsetX !== null &&
-            nextOffsetX !== null &&
-            Math.abs(prev.offsetX - nextOffsetX) < 0.5))
-          ? prev
-          : { width: measuredWidth, height: measuredHeight, offsetX: nextOffsetX },
-      );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [measurementKey]);
-
-  const containerWidth = measuredBounds?.width ?? columnMetrics?.width ?? settledContentWidth;
-  const containerHeight = measuredBounds?.height ?? columnMetrics?.height ?? null;
-
-  const duoLayout = deriveProjectHubDuoLayout({
-    width,
-    height,
-    containerWidth,
-    containerHeight,
-    containerOffsetX: measuredBounds?.offsetX ?? null,
-    safeAreaLeft: nativeMetrics?.safeArea.left ?? insets.left,
-    safeAreaRight: nativeMetrics?.safeArea.right ?? insets.right,
-    nativeMetrics,
-  });
+  const splitPage = useSplitPage();
+  const [splitOrder, setSplitOrder] = useProjectHubSplitOrder();
+  const isSplitPane = splitPage.mode === "split";
+  const coordinatorOnLeft = splitOrder === "coordinator-left";
 
   const currentDeepLinkSig = buildProjectHubDeepLinkSignature(props.deepLink);
   const [syncedDeepLinkSig, setSyncedDeepLinkSig] = useState(currentDeepLinkSig);
@@ -361,11 +253,15 @@ export function ProjectHubWorkspace(props: {
   ).length;
 
   const handleSelectThread = (threadId: ThreadId) => {
-    setViewState((prev) => selectHubThread(prev, threadId, coordinatorThreadId, duoLayout.mode));
+    setViewState((prev) => selectHubThread(prev, threadId, coordinatorThreadId, splitPage.mode));
   };
 
   const handleJumpToCoordinator = () => {
-    setViewState((prev) => returnToCoordinatorThread(prev, duoLayout.mode));
+    setViewState((prev) => returnToCoordinatorThread(prev, splitPage.mode));
+  };
+
+  const handleSwapSplitPanes = () => {
+    setSplitOrder(coordinatorOnLeft ? "hub-left" : "coordinator-left");
   };
 
   const handleOpenArtifact = (artifactId: string) => {
@@ -419,8 +315,8 @@ export function ProjectHubWorkspace(props: {
     },
   ];
 
-  const showThreadPane = duoLayout.isSplitPane || viewState.compactPane === "thread";
-  const showHubPane = duoLayout.isSplitPane || viewState.compactPane === "hub";
+  const showThreadPane = isSplitPane || viewState.compactPane === "thread";
+  const showHubPane = isSplitPane || viewState.compactPane === "hub";
   const [hasShownThreadPane, setHasShownThreadPane] = useState(showThreadPane);
   if (showThreadPane && !hasShownThreadPane) {
     setHasShownThreadPane(true);
@@ -502,14 +398,31 @@ export function ProjectHubWorkspace(props: {
 
   const hubPaneContent = (
     <View className="flex-1 bg-screen">
-      <View className="border-b border-border-subtle bg-screen px-3 py-2">
-        <SegmentedControl<ProjectHubMobileTab>
-          options={tabOptions}
-          selected={viewState.activeTab}
-          onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
-          size="compact"
-          role="tab"
-        />
+      <View className="flex-row items-center gap-2 border-b border-border-subtle bg-screen px-3 py-2">
+        <View className="min-w-0 flex-1">
+          <SegmentedControl<ProjectHubMobileTab>
+            options={tabOptions}
+            selected={viewState.activeTab}
+            onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
+            size="compact"
+            role="tab"
+          />
+        </View>
+        {isSplitPane ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Swap panes`}
+            hitSlop={6}
+            onPress={handleSwapSplitPanes}
+            className="size-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-card active:opacity-70"
+          >
+            <SymbolView
+              name="arrow.left.arrow.right"
+              size={14}
+              tintColorClassName="accent-foreground-muted"
+            />
+          </Pressable>
+        ) : null}
       </View>
       {viewState.activeTab === "overview" ? (
         <ProjectHubOverviewTab
@@ -574,8 +487,8 @@ export function ProjectHubWorkspace(props: {
   } as const;
 
   return (
-    <View ref={workspaceRef} className="flex-1 bg-screen" onLayout={handleContainerLayout}>
-      {!duoLayout.isSplitPane ? (
+    <View className="flex-1 bg-screen">
+      {!isSplitPane ? (
         <View className="border-b border-border-subtle bg-screen px-4 py-2">
           <SegmentedControl<ProjectHubCompactPane>
             options={compactPaneOptions}
@@ -591,9 +504,9 @@ export function ProjectHubWorkspace(props: {
         className="flex-1 bg-screen"
         style={{
           position: "relative",
-          flexDirection: duoLayout.isSplitPane ? "row" : "column",
-          paddingLeft: duoLayout.isSplitPane ? duoLayout.horizontalSafeInsetLeft : 0,
-          paddingRight: duoLayout.isSplitPane ? duoLayout.horizontalSafeInsetRight : 0,
+          flexDirection: isSplitPane ? (coordinatorOnLeft ? "row" : "row-reverse") : "column",
+          paddingLeft: isSplitPane ? splitPage.horizontalSafeInsetLeft : 0,
+          paddingRight: isSplitPane ? splitPage.horizontalSafeInsetRight : 0,
         }}
       >
         <View
@@ -601,8 +514,10 @@ export function ProjectHubWorkspace(props: {
           accessibilityElementsHidden={!showThreadPane}
           importantForAccessibility={showThreadPane ? "auto" : "no-hide-descendants"}
           style={
-            duoLayout.isSplitPane
-              ? { width: duoLayout.primaryPaneWidth ?? undefined, minWidth: 0 }
+            isSplitPane
+              ? coordinatorOnLeft
+                ? { width: splitPage.leadingWidth ?? undefined, minWidth: 0 }
+                : { flex: 1, minWidth: 0 }
               : showThreadPane
                 ? { flex: 1, minWidth: 0, zIndex: 1 }
                 : hiddenCompactPaneStyle
@@ -615,8 +530,8 @@ export function ProjectHubWorkspace(props: {
           pointerEvents="none"
           className="items-center justify-center bg-screen"
           style={
-            duoLayout.isSplitPane
-              ? { width: duoLayout.dividerWidth }
+            isSplitPane
+              ? { width: splitPage.gap }
               : { display: "none", width: 0, height: 0, overflow: "hidden" }
           }
         >
@@ -628,8 +543,10 @@ export function ProjectHubWorkspace(props: {
           accessibilityElementsHidden={!showHubPane}
           importantForAccessibility={showHubPane ? "auto" : "no-hide-descendants"}
           style={
-            duoLayout.isSplitPane
-              ? { flex: 1, minWidth: 0 }
+            isSplitPane
+              ? coordinatorOnLeft
+                ? { flex: 1, minWidth: 0 }
+                : { width: splitPage.leadingWidth ?? undefined, minWidth: 0 }
               : showHubPane
                 ? { flex: 1, minWidth: 0, zIndex: 1 }
                 : hiddenCompactPaneStyle

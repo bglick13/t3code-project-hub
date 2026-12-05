@@ -43,9 +43,20 @@ const LISTED_OVERLAY_ROUTES: ReadonlySet<string> = new Set([
 
 // Every route whose `presentation` is a sheet or modal, read from the root stack's config once.
 let presentedRoutes: ReadonlySet<string> = new Set();
+// Every route that declared `pageRoute({ panes: "split" })`, read from the root stack's config once.
+let splitPageRoutes: ReadonlySet<string> = new Set();
 
 export function registerPresentedRoutes(names: Iterable<string>) {
   presentedRoutes = new Set(names);
+}
+
+export function registerSplitPageRoutes(names: Iterable<string>) {
+  splitPageRoutes = new Set(names);
+}
+
+/** Whether a root route declared itself a two-pane split page. */
+export function isSplitPageRoute(name: string | undefined) {
+  return name !== undefined && splitPageRoutes.has(name);
 }
 
 /** Whether a root route is presented over the workspace (a sheet or modal). */

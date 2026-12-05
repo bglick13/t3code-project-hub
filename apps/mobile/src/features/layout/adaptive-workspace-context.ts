@@ -56,11 +56,18 @@ interface WorkspacePaneStateValue {
    * its sidebar, and on a workspace page (Android Settings, Usage) that covers it.
    */
   readonly sidebarToggleable: boolean;
+  /** Whether the sidebar floats over the content rather than taking column width beside it. */
+  readonly sidebarFloats: boolean;
   /**
    * Whether the sidebar shows in each orientation, where it floats over the content in portrait
-   * (the unfolded Duo). The native split switches between them as a rotation starts.
+   * (the unfolded Duo) or over a split page in landscape. The native split switches between them
+   * as a rotation starts.
    */
-  readonly sidebarByOrientation: { readonly landscape: boolean; readonly portrait: boolean } | null;
+  readonly sidebarByOrientation: {
+    readonly landscape: boolean;
+    readonly portrait: boolean;
+    readonly landscapeOverlay: boolean;
+  } | null;
 }
 
 const compactLayout = deriveLayout({ width: 0, height: 0 });
@@ -94,6 +101,7 @@ export const WorkspacePaneStateContext = createContext<WorkspacePaneStateValue>(
   fileInspector: compactFileInspector,
   primarySidebarSearchQuery: "",
   sidebarToggleable: false,
+  sidebarFloats: false,
   sidebarByOrientation: null,
 });
 
