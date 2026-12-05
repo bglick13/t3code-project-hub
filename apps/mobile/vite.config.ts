@@ -80,7 +80,7 @@ const reactTests = [
   "src/components/projectHub/OutboxQuestion.test.tsx",
   "src/components/projectHub/ProjectHubArtifactsTab.test.tsx",
   "src/components/projectHub/ProjectHubBoardGroomingSheet.test.tsx",
-  "src/components/projectHub/ProjectHubHomeStrip.test.tsx",
+  "src/components/projectHub/ProjectHubSidebarSection.test.tsx",
   "src/components/projectHub/ProjectHubMemoryTab.test.tsx",
   "src/components/projectHub/ProjectHubOverviewTab.test.tsx",
   "src/components/projectHub/ProjectHubThreadsTab.test.tsx",

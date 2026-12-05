@@ -62,6 +62,10 @@ describe("MobilePreferencesStore projectHubSplitOrder", () => {
 
       const flippedBack = yield* store.savePatch({ projectHubSplitOrder: "coordinator-left" });
       expect(flippedBack.projectHubSplitOrder).toBe("coordinator-left");
+
+      const collapsed = yield* store.savePatch({ sidebarHubsExpanded: false });
+      expect(collapsed.sidebarHubsExpanded).toBe(false);
+      expect((yield* store.load).sidebarHubsExpanded).toBe(false);
     }).pipe(
       Effect.provide(makeTestLayer(JSON.stringify({ projectHubSplitOrder: "invalid-side" }))),
     ),

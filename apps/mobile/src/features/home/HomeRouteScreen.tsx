@@ -2,7 +2,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, useNavigationState } from "@react-navigation/native";
 import { useMemo, useState } from "react";
 import { Platform } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
@@ -61,6 +61,14 @@ export function HomeRouteScreen() {
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const navigation = useNavigation();
+  const activeNavProjectHubKey = useNavigationState((state) => {
+    const top = state?.routes[state.index];
+    if (top?.name !== "ProjectHub" || !top.params || typeof top.params !== "object") return null;
+    const params = top.params as { environmentId?: unknown; projectId?: unknown };
+    return typeof params.environmentId === "string" && typeof params.projectId === "string"
+      ? `${params.environmentId}:${params.projectId}`
+      : null;
+  });
   const selectTab = useSelectWorkspaceTab();
   const workspace = useWorkspaceTabControls();
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
@@ -224,6 +232,7 @@ export function HomeRouteScreen() {
               },
             });
           }}
+          activeProjectHubKey={nativePrimaryColumn?.selectedProjectHubKey ?? activeNavProjectHubKey}
           onOpenProjectHub={(environmentId, projectId) =>
             selectDetail({
               name: "ProjectHub",

@@ -214,6 +214,7 @@ export interface Preferences {
   readonly issueSavedViews?: ReadonlyArray<IssueSavedView>;
   readonly coordinatorThreadViewMode?: CoordinatorThreadViewMode;
   readonly projectHubSplitOrder?: ProjectHubSplitOrder;
+  readonly sidebarHubsExpanded?: boolean;
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedError<MobilePreferencesLoadError>()(
@@ -311,6 +312,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
     coordinatorThreadViewMode?: CoordinatorThreadViewMode;
     projectHubSplitOrder?: ProjectHubSplitOrder;
+    sidebarHubsExpanded?: boolean;
   } = {};
 
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
@@ -516,6 +518,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isProjectHubSplitOrder(parsed.projectHubSplitOrder)) {
     preferences.projectHubSplitOrder = parsed.projectHubSplitOrder;
+  }
+  if (typeof parsed.sidebarHubsExpanded === "boolean") {
+    preferences.sidebarHubsExpanded = parsed.sidebarHubsExpanded;
   }
   return preferences;
 }

@@ -110,6 +110,7 @@ function ColumnScreen(props: {
   readonly selectedThreadKey?: string | null;
   readonly selectedPullRequestKey?: string | null;
   readonly selectedIssueKey?: string | null;
+  readonly selectedProjectHubKey?: string | null;
   readonly onDismiss: (routeKey: string, native: boolean) => void;
   readonly onAppearance: (
     type: "willAppear" | "didAppear" | "willDisappear" | "didDisappear",
@@ -136,6 +137,7 @@ function ColumnScreen(props: {
         selectedThreadKey: props.selectedThreadKey ?? null,
         selectedPullRequestKey: props.selectedPullRequestKey ?? null,
         selectedIssueKey: props.selectedIssueKey ?? null,
+        selectedProjectHubKey: props.selectedProjectHubKey ?? null,
       }
     : null;
   const key = descriptor.route.key;
@@ -317,6 +319,17 @@ function WorkspaceColumns(
           ThreadId.make(threadParams.threadId),
         )
       : null;
+  const activeDetailRoute = props.detail.at(-1);
+  const projectHubParams =
+    activeDetailRoute?.name === "ProjectHub" ? activeDetailRoute.params : undefined;
+  const selectedProjectHubKey =
+    projectHubParams &&
+    "environmentId" in projectHubParams &&
+    "projectId" in projectHubParams &&
+    typeof projectHubParams.environmentId === "string" &&
+    typeof projectHubParams.projectId === "string"
+      ? `${projectHubParams.environmentId}:${projectHubParams.projectId}`
+      : null;
   const handleNativeDismiss = (key: string, native: boolean) => {
     setScreens((current) => ({
       ...current,
@@ -408,6 +421,7 @@ function WorkspaceColumns(
             selectedThreadKey={selectedThreadKey}
             selectedPullRequestKey={selectedPullRequestKey}
             selectedIssueKey={selectedIssueKey}
+            selectedProjectHubKey={selectedProjectHubKey}
             onDismiss={handleNativeDismiss}
             onAppearance={followAppearance}
             navigation={props.navigation}

@@ -113,7 +113,7 @@ import {
   useWorkspaceTabsSelector,
 } from "../layout/workspace/WorkspaceTabsContext";
 import { ThreadListFilters } from "./ThreadListFilters";
-import { ProjectHubHomeStrip } from "../../components/projectHub/ProjectHubHomeStrip";
+import { ProjectHubSidebarSection } from "../../components/projectHub/ProjectHubSidebarSection";
 import { deriveHomeEmptyState } from "./home-empty-state";
 
 interface HomeScreenProps {
@@ -164,6 +164,7 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly activeProjectHubKey?: string | null;
   readonly onOpenProjectHub?: (environmentId: EnvironmentId, projectId: ProjectId) => void;
 }
 
@@ -737,9 +738,10 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       ) : null}
       {props.onOpenProjectHub ? (
-        <ProjectHubHomeStrip
+        <ProjectHubSidebarSection
           projects={props.projects}
           scopedProjects={v2ScopedProjectGroup?.projects ?? null}
+          activeHubKey={props.activeProjectHubKey ?? primaryColumn?.selectedProjectHubKey ?? null}
           onOpenProjectHub={props.onOpenProjectHub}
         />
       ) : null}
