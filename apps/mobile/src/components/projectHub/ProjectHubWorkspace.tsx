@@ -1,7 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectHubSnapshot,
+  ProjectId,
+  ProjectOutboxMessage,
+  ThreadId,
+} from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   acknowledgeProjectHubVisit,
@@ -184,10 +190,14 @@ export function ProjectHubWorkspace(props: {
   const [outboxCustomDrafts, setOutboxCustomDrafts] = useState<
     ReadonlyMap<string, OutboxCustomReplyDraft>
   >(() => new Map());
+  const [outboxDraftMessages, setOutboxDraftMessages] = useState<
+    ReadonlyMap<string, ProjectOutboxMessage>
+  >(() => new Map());
 
   const handleOutboxCustomDraftChange = (
     messageId: string,
     next: OutboxCustomReplyDraft | undefined,
+    message?: ProjectOutboxMessage,
   ) => {
     setOutboxCustomDrafts((prev) => {
       if (next === undefined) {
@@ -198,6 +208,18 @@ export function ProjectHubWorkspace(props: {
       }
       const copy = new Map(prev);
       copy.set(messageId, next);
+      return copy;
+    });
+    setOutboxDraftMessages((prev) => {
+      if (next === undefined) {
+        if (!prev.has(messageId)) return prev;
+        const copy = new Map(prev);
+        copy.delete(messageId);
+        return copy;
+      }
+      if (message === undefined) return prev;
+      const copy = new Map(prev);
+      copy.set(messageId, message);
       return copy;
     });
   };
@@ -299,10 +321,23 @@ export function ProjectHubWorkspace(props: {
       retainedOutboxDraftIds.add(id);
     }
   }
+  const outboxWithRetainedDrafts: ReadonlyArray<ProjectOutboxMessage> = (() => {
+    if (outboxDraftMessages.size === 0 || retainedOutboxDraftIds.size === 0) {
+      return props.snapshot.outbox;
+    }
+    const snapshotIds = new Set(props.snapshot.outbox.map((item) => item.id));
+    const extras: ProjectOutboxMessage[] = [];
+    for (const id of retainedOutboxDraftIds) {
+      if (snapshotIds.has(id)) continue;
+      const retained = outboxDraftMessages.get(id);
+      if (retained !== undefined) extras.push(retained);
+    }
+    return extras.length > 0 ? [...props.snapshot.outbox, ...extras] : props.snapshot.outbox;
+  })();
   const outboxCounts = resolveProjectHubOutboxCounts(props.snapshot);
   const unreadOutboxCount = outboxCounts.unread;
   const openOutboxQuestionCount = openOutboxQuestions(
-    props.snapshot.outbox,
+    outboxWithRetainedDrafts,
     retainedOutboxDraftIds,
   ).length;
   const showCoordinatorOutbox = !(isSplitPane && viewState.activeTab === "overview");
@@ -465,7 +500,7 @@ export function ProjectHubWorkspace(props: {
         showCoordinatorOutbox ? (
           <CoordinatorOutboxQuestions
             environmentId={props.environmentId}
-            outbox={props.snapshot.outbox}
+            outbox={outboxWithRetainedDrafts}
             supportsCustomAnswer={props.snapshot.supportsOutboxCustomAnswer === true}
             customDraftsById={outboxCustomDrafts}
             onCustomDraftChange={handleOutboxCustomDraftChange}
@@ -590,6 +625,7 @@ export function ProjectHubWorkspace(props: {
           catchUpBrief={catchUpBrief}
           scrollsToTop={showHubPane}
           customDraftsById={outboxCustomDrafts}
+          retainedDraftMessages={outboxDraftMessages}
           onCustomDraftChange={handleOutboxCustomDraftChange}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onOpenProjectSettings={props.onOpenProjectSettings}
@@ -643,7 +679,13 @@ export function ProjectHubWorkspace(props: {
       {!isSplitPane ? (
         isWideSinglePane ? (
           <View className="flex-row items-center gap-3 border-b border-border-subtle bg-screen px-3 py-2">
-            <View className="shrink-0">
+            {/* Native iOS UISegmentedControl reports no Yoga intrinsic width; reserve explicit bounds. */}
+            <View
+              className="shrink-0"
+              style={{
+                width: Math.min(240, Math.max(196, Math.round(splitPage.contentWidth * 0.34))),
+              }}
+            >
               <SegmentedControl<ProjectHubCompactPane>
                 options={compactPaneOptions}
                 selected={viewState.compactPane}

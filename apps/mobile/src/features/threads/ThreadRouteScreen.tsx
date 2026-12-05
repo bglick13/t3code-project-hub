@@ -637,7 +637,9 @@ function ThreadRouteContent(
   const requests = useSelectedThreadRequests();
   useThreadStatusAnnouncements({
     threadKey:
-      selectedThread === null || isProviderNativeSubagentThread(selectedThread.source)
+      props.suspended === true ||
+      selectedThread === null ||
+      isProviderNativeSubagentThread(selectedThread.source)
         ? null
         : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
     // A preview beside its host names its thread, so the two threads' statuses can't be confused.

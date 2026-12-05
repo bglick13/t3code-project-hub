@@ -676,9 +676,11 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
-          <View
+          <ScrollView
             className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
-            style={{
+            keyboardShouldPersistTaps="handled"
+            contentContainerClassName="flex-grow"
+            contentContainerStyle={{
               paddingBottom:
                 Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
               paddingTop: emptyTopInset,
@@ -719,7 +721,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 ) : null}
               </View>
             </View>
-          </View>
+          </ScrollView>
         </ScreenContent>
       </View>
     );
@@ -797,7 +799,12 @@ export function HomeScreen(props: HomeScreenProps) {
   if (Platform.OS === "android" && threadListV2Items.length === 0) {
     return (
       <ScreenContent surface="screen">
-        <View className="flex-1" style={{ paddingBottom: insets.bottom }}>
+        <ScrollView
+          className="flex-1"
+          keyboardShouldPersistTaps="handled"
+          contentContainerClassName="flex-grow"
+          contentContainerStyle={{ paddingBottom: insets.bottom }}
+        >
           {sidebarHubSection ? (
             <View style={{ paddingHorizontal: androidListGutter }}>
               <HomeTopContentSpacer />
@@ -805,7 +812,7 @@ export function HomeScreen(props: HomeScreenProps) {
             </View>
           ) : null}
           <View className="flex-1 items-center justify-center px-4">{v2ListEmpty}</View>
-        </View>
+        </ScrollView>
       </ScreenContent>
     );
   }

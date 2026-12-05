@@ -115,8 +115,13 @@ export function ProjectHubOverviewTab(props: {
   readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
   readonly scrollsToTop?: boolean;
   readonly customDraftsById?: ReadonlyMap<string, OutboxCustomReplyDraft> | undefined;
+  readonly retainedDraftMessages?: ReadonlyMap<string, ProjectOutboxMessage> | undefined;
   readonly onCustomDraftChange?:
-    | ((messageId: string, next: OutboxCustomReplyDraft | undefined) => void)
+    | ((
+        messageId: string,
+        next: OutboxCustomReplyDraft | undefined,
+        message?: ProjectOutboxMessage,
+      ) => void)
     | undefined;
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
   readonly onOpenProjectSettings?: (() => void) | undefined;
@@ -238,9 +243,13 @@ export function ProjectHubOverviewTab(props: {
       ? (props.customDraftsById ?? EMPTY_OUTBOX_DRAFTS)
       : localCustomDraftsById;
 
-  const setCustomDraft = (messageId: string, next: OutboxCustomReplyDraft | undefined) => {
+  const setCustomDraft = (
+    messageId: string,
+    next: OutboxCustomReplyDraft | undefined,
+    message?: ProjectOutboxMessage,
+  ) => {
     if (props.onCustomDraftChange !== undefined) {
-      props.onCustomDraftChange(messageId, next);
+      props.onCustomDraftChange(messageId, next, message);
       return;
     }
     setLocalCustomDraftsById((prev) => {
@@ -685,9 +694,22 @@ export function ProjectHubOverviewTab(props: {
 
   const baseVisibleOutbox =
     mergedPagedOutbox !== null ? mergedPagedOutbox.messages : snapshotFilteredOutbox;
-  // Unanswered decisions (even if marked read) and active custom-reply drafts stay visible in
-  // Overview so split mode never claims "All caught up" while the Coordinator points here.
-  const requiredOpenQuestions = openOutboxQuestions(snapshot.outbox, retainedDraftMessageIds);
+  // Unanswered decisions (even if marked read) and active custom-reply drafts (including older
+  // paged rows) stay visible in Overview so split mode and tab switches never drop them.
+  const requiredOutboxPool: ReadonlyArray<ProjectOutboxMessage> = (() => {
+    if (!props.retainedDraftMessages || props.retainedDraftMessages.size === 0) {
+      return snapshot.outbox;
+    }
+    const snapshotIds = new Set(snapshot.outbox.map((item) => item.id));
+    const extras: ProjectOutboxMessage[] = [];
+    for (const id of retainedDraftMessageIds) {
+      if (snapshotIds.has(id)) continue;
+      const retained = props.retainedDraftMessages.get(id);
+      if (retained !== undefined) extras.push(retained);
+    }
+    return extras.length > 0 ? [...snapshot.outbox, ...extras] : snapshot.outbox;
+  })();
+  const requiredOpenQuestions = openOutboxQuestions(requiredOutboxPool, retainedDraftMessageIds);
   const visibleOutbox = (() => {
     if (requiredOpenQuestions.length === 0) return baseVisibleOutbox;
     const byId = new Map<string, ProjectOutboxMessage>();
@@ -1215,7 +1237,7 @@ export function ProjectHubOverviewTab(props: {
                   message={item}
                   supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
                   customReplyDraft={customDraftsById.get(item.id)}
-                  onCustomReplyDraftChange={(next) => setCustomDraft(item.id, next)}
+                  onCustomReplyDraftChange={(next) => setCustomDraft(item.id, next, item)}
                   onAnswered={applyOutboxMessageUpdate}
                 />
 
@@ -2391,7 +2413,9 @@ export function ProjectHubOverviewTab(props: {
               message={readingOutboxMessage}
               supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
               customReplyDraft={customDraftsById.get(readingOutboxMessage.id)}
-              onCustomReplyDraftChange={(next) => setCustomDraft(readingOutboxMessage.id, next)}
+              onCustomReplyDraftChange={(next) =>
+                setCustomDraft(readingOutboxMessage.id, next, readingOutboxMessage)
+              }
               onAnswered={applyOutboxMessageUpdate}
             />
 

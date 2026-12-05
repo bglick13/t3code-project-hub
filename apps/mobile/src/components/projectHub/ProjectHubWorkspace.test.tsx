@@ -976,8 +976,14 @@ it("combines compact pane toggle and hub tabs on one row in unfolded portrait (>
       ?.closest('[data-testid="segmented-control"]');
     expect(compactToggle).not.toBeNull();
     expect(hubTabs).not.toBeNull();
-    // Both segmented controls share the same immediate parent header row (one wrapper div each inside the flex-row).
+    // Both segmented controls share the same immediate parent header row (one wrapper div each inside the flex-row),
+    // and the compact Hub/Coordinator toggle reserves explicit non-zero Yoga width for native iOS UISegmentedControl.
     expect(compactToggle!.parentElement?.parentElement).toBe(hubTabs!.parentElement?.parentElement);
+    const toggleWrapperStyle = JSON.parse(
+      compactToggle!.parentElement?.getAttribute("data-style") ?? "{}",
+    ) as Record<string, unknown>;
+    expect(typeof toggleWrapperStyle.width).toBe("number");
+    expect(toggleWrapperStyle.width as number).toBeGreaterThanOrEqual(196);
     expect(container.querySelectorAll('[data-segment="overview"]')).toHaveLength(1);
   } finally {
     act(() => root.unmount());

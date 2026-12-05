@@ -263,7 +263,11 @@ export function CoordinatorOutboxQuestions(props: {
   readonly supportsCustomAnswer?: boolean | undefined;
   readonly customDraftsById?: ReadonlyMap<string, OutboxCustomReplyDraft> | undefined;
   readonly onCustomDraftChange?:
-    | ((messageId: string, next: OutboxCustomReplyDraft | undefined) => void)
+    | ((
+        messageId: string,
+        next: OutboxCustomReplyDraft | undefined,
+        message?: ProjectOutboxMessage,
+      ) => void)
     | undefined;
 }) {
   const gt = useGT();
@@ -298,9 +302,13 @@ export function CoordinatorOutboxQuestions(props: {
   const leadQuestion = questions[0]!;
   const isCollapsed = collapsedLeadId === leadQuestion.id;
 
-  const setCustomDraft = (messageId: string, next: OutboxCustomReplyDraft | undefined) => {
+  const setCustomDraft = (
+    messageId: string,
+    next: OutboxCustomReplyDraft | undefined,
+    message?: ProjectOutboxMessage,
+  ) => {
     if (props.onCustomDraftChange !== undefined) {
-      props.onCustomDraftChange(messageId, next);
+      props.onCustomDraftChange(messageId, next, message);
       return;
     }
     setLocalCustomDraftsById((prev) => {
@@ -500,7 +508,7 @@ export function CoordinatorOutboxQuestions(props: {
                     message={message}
                     supportsCustomAnswer={props.supportsCustomAnswer}
                     customReplyDraft={customDraftsById.get(message.id)}
-                    onCustomReplyDraftChange={(next) => setCustomDraft(message.id, next)}
+                    onCustomReplyDraftChange={(next) => setCustomDraft(message.id, next, message)}
                   />
                 </View>
               );
