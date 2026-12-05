@@ -5,18 +5,18 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import {
   ASC_API_ORIGIN,
   ASC_JWT_REFRESH_AGE_SECONDS,
   ASC_JWT_TTL_SECONDS,
-  TESTFLIGHT_WHATS_NEW_MAX_LENGTH,
+  TESTFLIGHT_WHATS_NEW_MAX_BYTES,
   attachBuildToBetaGroups,
   createAscClient,
   createAscTokenProvider,
-  createFetchTransport,
   deriveWhatsNewFromChangelogMarkdown,
   ensureBetaAppReviewSubmission,
   fetchAllBetaGroups,
@@ -32,9 +32,6 @@ import {
   upsertBetaBuildLocalization,
   validateAscApiUrl,
   type AscBetaGroup,
-  type AscFetch,
-  type AscFetchRequest,
-  type AscFetchResponse,
 } from "./distribute-ios-testflight.ts";
 
 const TEST_KEY_PAIR = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -68,16 +65,59 @@ Stable release summary for **B3 Project Hub**.
 - Fixed [TestFlight link](https://b3hub.dev/changelog) formatting.
 `;
 
+type MockFetchFn = (url: string, init: RequestInit | undefined) => Promise<Response>;
+
 function jsonResponse(
   status: number,
   body: unknown,
   headers?: Readonly<Record<string, string>>,
-): AscFetchResponse {
-  return {
+): Response {
+  if (status === 204 || body === null) {
+    return new Response(null, { status, ...(headers ? { headers } : {}) });
+  }
+  return new Response(JSON.stringify(body), {
     status,
-    ...(headers ? { headers } : {}),
-    text: async () => (body === null ? "" : JSON.stringify(body)),
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+function mockFetchLayer(handler: MockFetchFn) {
+  const fetchImpl: typeof globalThis.fetch = async (input, init) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    return await handler(url, init);
   };
+  return FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetchImpl)));
+}
+
+function getHeader(headers: HeadersInit | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  return new Headers(headers).get(name) ?? undefined;
+}
+
+function makeTestClient(
+  handler: MockFetchFn,
+  options: {
+    readonly nowMs?: () => number;
+    readonly sleep?: (ms: number) => Effect.Effect<void>;
+    readonly maxRetries?: number;
+    readonly retryBaseDelayMs?: number;
+    readonly retryMaxDelayMs?: number;
+    readonly requestTimeoutMs?: number;
+  } = {},
+) {
+  return Effect.gen(function* () {
+    const httpClient = yield* HttpClient.HttpClient;
+    return createAscClient({
+      tokenProvider: createAscTokenProvider({
+        privateKeyPem: TEST_PRIVATE_KEY_PEM,
+        keyId: "KEY1234567",
+        issuerId: "11111111-2222-3333-4444-555555555555",
+      }),
+      httpClient,
+      ...options,
+    });
+  }).pipe(Effect.provide(mockFetchLayer(handler)));
 }
 
 function createVirtualClock(initialMs = 1_700_000_000_000) {
@@ -296,39 +336,33 @@ describe("ES256 JWT minting and token refresh", () => {
   });
 });
 
-describe("build polling", () => {
+describe("build polling, deadlines, and Retry-After budgets", () => {
   it.effect("polls MISSING -> PROCESSING -> VALID and refreshes JWT across a 12-minute poll", () =>
     Effect.gen(function* () {
       const clock = createVirtualClock(1_700_000_000_000);
       const authHeaders: Array<string> = [];
       let call = 0;
 
-      const fetchFn: AscFetch = async (_url, init) => {
-        authHeaders.push(init.headers.Authorization ?? "");
-        call += 1;
-        if (call === 1) {
-          return jsonResponse(200, { data: [] });
-        }
-        if (call === 2) {
+      const client = yield* makeTestClient(
+        async (_url, init) => {
+          authHeaders.push(getHeader(init?.headers, "authorization") ?? "");
+          call += 1;
+          if (call === 1) {
+            return jsonResponse(200, { data: [] });
+          }
+          if (call === 2) {
+            return jsonResponse(200, {
+              data: [
+                { id: "build-1", attributes: { version: "25", processingState: "PROCESSING" } },
+              ],
+            });
+          }
           return jsonResponse(200, {
-            data: [{ id: "build-1", attributes: { version: "25", processingState: "PROCESSING" } }],
+            data: [{ id: "build-1", attributes: { version: "25", processingState: "VALID" } }],
           });
-        }
-        return jsonResponse(200, {
-          data: [{ id: "build-1", attributes: { version: "25", processingState: "VALID" } }],
-        });
-      };
-
-      const client = createAscClient({
-        tokenProvider: createAscTokenProvider({
-          privateKeyPem: TEST_PRIVATE_KEY_PEM,
-          keyId: "KEY1234567",
-          issuerId: "11111111-2222-3333-4444-555555555555",
-        }),
-        transport: createFetchTransport(fetchFn),
-        nowMs: clock.nowMs,
-        sleep: clock.sleep,
-      });
+        },
+        { nowMs: clock.nowMs, sleep: clock.sleep },
+      );
 
       const progress: Array<string> = [];
       const build = yield* pollForValidBuild({
@@ -336,7 +370,7 @@ describe("build polling", () => {
         appId: "app-1",
         version: "2.6.0",
         buildNumber: "25",
-        pollIntervalMs: 360_000, // 6 minutes per step -> 12 minutes total triggers JWT refresh
+        pollIntervalMs: 360_000,
         pollTimeoutMs: 1_500_000,
         nowMs: clock.nowMs,
         sleep: clock.sleep,
@@ -356,20 +390,13 @@ describe("build polling", () => {
     Effect.gen(function* () {
       for (const state of ["FAILED", "INVALID"] as const) {
         const clock = createVirtualClock();
-        const client = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async () =>
+        const client = yield* makeTestClient(
+          async () =>
             jsonResponse(200, {
               data: [{ id: "build-bad", attributes: { version: "25", processingState: state } }],
             }),
-          ),
-          nowMs: clock.nowMs,
-          sleep: clock.sleep,
-        });
+          { nowMs: clock.nowMs, sleep: clock.sleep },
+        );
 
         const outcome = yield* pollForValidBuild({
           client,
@@ -391,25 +418,18 @@ describe("build polling", () => {
     }),
   );
 
-  it.effect("fails cleanly on timeout with last observed state", () =>
+  it.effect("fails cleanly on timeout without overshooting the polling deadline", () =>
     Effect.gen(function* () {
       const clock = createVirtualClock();
-      const client = createAscClient({
-        tokenProvider: createAscTokenProvider({
-          privateKeyPem: TEST_PRIVATE_KEY_PEM,
-          keyId: "KEY1234567",
-          issuerId: "11111111-2222-3333-4444-555555555555",
-        }),
-        transport: createFetchTransport(async () =>
+      const client = yield* makeTestClient(
+        async () =>
           jsonResponse(200, {
             data: [
               { id: "build-slow", attributes: { version: "25", processingState: "PROCESSING" } },
             ],
           }),
-        ),
-        nowMs: clock.nowMs,
-        sleep: clock.sleep,
-      });
+        { nowMs: clock.nowMs, sleep: clock.sleep },
+      );
 
       const outcome = yield* pollForValidBuild({
         client,
@@ -423,12 +443,114 @@ describe("build polling", () => {
       }).pipe(Effect.result);
 
       assert.strictEqual(outcome._tag, "Failure");
-      assert.deepStrictEqual(clock.sleeps, [20_000, 20_000, 10_000]);
+      assert.deepStrictEqual(clock.sleeps, [20_000, 20_000]);
       if (outcome._tag === "Failure") {
         assert.include(outcome.failure.message, "Timed out");
         assert.include(outcome.failure.message, "PROCESSING");
       }
     }),
+  );
+
+  it.live("aborts a slow request that exceeds the remaining polling timeout", () =>
+    Effect.gen(function* () {
+      let aborted = false;
+      const client = yield* makeTestClient(async (_url, init) => {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        });
+      });
+
+      const outcome = yield* pollForValidBuild({
+        client,
+        appId: "app-1",
+        version: "2.6.0",
+        buildNumber: "25",
+        pollIntervalMs: 20,
+        pollTimeoutMs: 50,
+      }).pipe(Effect.result);
+
+      assert.strictEqual(outcome._tag, "Failure");
+      assert.strictEqual(aborted, true);
+      if (outcome._tag === "Failure") {
+        assert.include(outcome.failure.message, "Timed out");
+      }
+    }),
+  );
+
+  it.effect(
+    "respects explicit Retry-After: 120 without clamping to 30s and fails immediately if it exceeds polling deadline",
+    () =>
+      Effect.gen(function* () {
+        // Case 1: Sufficient remaining polling budget -> waits the full 120s (not clamped to 30s).
+        const clockAllow = createVirtualClock(1_700_000_000_000);
+        let callsAllow = 0;
+        const clientAllow = yield* makeTestClient(
+          async () => {
+            callsAllow += 1;
+            if (callsAllow === 1) {
+              return jsonResponse(
+                429,
+                { errors: [{ detail: "Slow down" }] },
+                { "Retry-After": "120" },
+              );
+            }
+            return jsonResponse(200, {
+              data: [{ id: "build-ok", attributes: { version: "25", processingState: "VALID" } }],
+            });
+          },
+          { nowMs: clockAllow.nowMs, sleep: clockAllow.sleep, retryMaxDelayMs: 30_000 },
+        );
+
+        const build = yield* pollForValidBuild({
+          client: clientAllow,
+          appId: "app-1",
+          version: "2.6.0",
+          buildNumber: "25",
+          pollIntervalMs: 20_000,
+          pollTimeoutMs: 300_000,
+          nowMs: clockAllow.nowMs,
+          sleep: clockAllow.sleep,
+        });
+        assert.strictEqual(build.id, "build-ok");
+        assert.deepStrictEqual(clockAllow.sleeps, [120_000]);
+
+        // Case 2: Retry-After: 120 exceeds remaining 50s polling budget -> fails immediately with 0 sleeps.
+        const clockTight = createVirtualClock(1_700_000_000_000);
+        let callsTight = 0;
+        const clientTight = yield* makeTestClient(
+          async () => {
+            callsTight += 1;
+            return jsonResponse(
+              429,
+              { errors: [{ detail: "Slow down" }] },
+              { "Retry-After": "120" },
+            );
+          },
+          { nowMs: clockTight.nowMs, sleep: clockTight.sleep, retryMaxDelayMs: 30_000 },
+        );
+
+        const tightOutcome = yield* pollForValidBuild({
+          client: clientTight,
+          appId: "app-1",
+          version: "2.6.0",
+          buildNumber: "25",
+          pollIntervalMs: 20_000,
+          pollTimeoutMs: 50_000,
+          nowMs: clockTight.nowMs,
+          sleep: clockTight.sleep,
+        }).pipe(Effect.result);
+
+        assert.strictEqual(tightOutcome._tag, "Failure");
+        assert.strictEqual(callsTight, 1);
+        assert.deepStrictEqual(clockTight.sleeps, []);
+        if (tightOutcome._tag === "Failure") {
+          assert.include(tightOutcome.failure.message, "Retry-After");
+          assert.include(tightOutcome.failure.message, "120s");
+        }
+      }),
   );
 });
 
@@ -450,32 +572,23 @@ describe("beta group pagination, origin checks, and matching", () => {
     () =>
       Effect.gen(function* () {
         const requestedUrls: Array<string> = [];
-        const client = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async (url) => {
-            requestedUrls.push(url);
-            if (requestedUrls.length === 1) {
-              return jsonResponse(200, {
-                data: [
-                  { id: "int-1", attributes: { name: "Core Team", isInternalGroup: true } },
-                  { id: "ext-1", attributes: { name: "Public Beta", isInternalGroup: false } },
-                ],
-                links: {
-                  next: `${ASC_API_ORIGIN}/v1/apps/app-1/betaGroups?limit=200&cursor=page2`,
-                },
-              });
-            }
+        const client = yield* makeTestClient(async (url) => {
+          requestedUrls.push(url);
+          if (requestedUrls.length === 1) {
             return jsonResponse(200, {
               data: [
-                { id: "ext-2", attributes: { name: "Early Adopters", isInternalGroup: false } },
+                { id: "int-1", attributes: { name: "Core Team", isInternalGroup: true } },
+                { id: "ext-1", attributes: { name: "Public Beta", isInternalGroup: false } },
               ],
-              links: {},
+              links: {
+                next: `${ASC_API_ORIGIN}/v1/apps/app-1/betaGroups?limit=200&cursor=page2`,
+              },
             });
-          }),
+          }
+          return jsonResponse(200, {
+            data: [{ id: "ext-2", attributes: { name: "Early Adopters", isInternalGroup: false } }],
+            links: {},
+          });
         });
 
         const groups = yield* fetchAllBetaGroups(client, "app-1");
@@ -484,40 +597,26 @@ describe("beta group pagination, origin checks, and matching", () => {
 
         // Off-origin next link must fail before sending Bearer token to another host.
         let offOriginHit = false;
-        const evilClient = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async (url) => {
-            if (!url.startsWith(ASC_API_ORIGIN)) {
-              offOriginHit = true;
-            }
-            return jsonResponse(200, {
-              data: [],
-              links: { next: "https://attacker.example.com/steal-jwt" },
-            });
-          }),
+        const evilClient = yield* makeTestClient(async (url) => {
+          if (!url.startsWith(ASC_API_ORIGIN)) {
+            offOriginHit = true;
+          }
+          return jsonResponse(200, {
+            data: [],
+            links: { next: "https://attacker.example.com/steal-jwt" },
+          });
         });
         const evilResult = yield* fetchAllBetaGroups(evilClient, "app-1").pipe(Effect.result);
         assert.strictEqual(evilResult._tag, "Failure");
         assert.strictEqual(offOriginHit, false);
 
         // Pagination loop must fail loudly.
-        const loopClient = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
+        const loopClient = yield* makeTestClient(async (url) =>
+          jsonResponse(200, {
+            data: [],
+            links: { next: url },
           }),
-          transport: createFetchTransport(async (url) =>
-            jsonResponse(200, {
-              data: [],
-              links: { next: url },
-            }),
-          ),
-        });
+        );
         const loopResult = yield* fetchAllBetaGroups(loopClient, "app-1").pipe(Effect.result);
         assert.strictEqual(loopResult._tag, "Failure");
         if (loopResult._tag === "Failure") {
@@ -597,7 +696,7 @@ describe("beta group pagination, origin checks, and matching", () => {
 });
 
 describe("What to Test formatting and localization upsert", () => {
-  it("extracts matching dated release or nightly Unreleased entry, strips markdown, falls back cleanly, and caps at 4000 chars", () => {
+  it("extracts matching dated release or nightly Unreleased entry, strips markdown, falls back cleanly, and caps by UTF-8 bytes", () => {
     const stable = deriveWhatsNewFromChangelogMarkdown({
       markdown: SAMPLE_CHANGELOG,
       tag: "v0.1.13-hub.1",
@@ -636,40 +735,45 @@ describe("What to Test formatting and localization upsert", () => {
     assert.strictEqual(fallbackVersion.source, "fallback");
     assert.strictEqual(fallbackVersion.text, "B3 Project Hub 2.6.0");
 
-    const huge = "x".repeat(TESTFLIGHT_WHATS_NEW_MAX_LENGTH + 500);
-    const capped = formatTestFlightWhatsNew(huge);
-    assert.strictEqual(capped.length, TESTFLIGHT_WHATS_NEW_MAX_LENGTH);
-    assert.isTrue(capped.endsWith("..."));
+    // ASCII overflow -> exact 4000 bytes.
+    const hugeAscii = "x".repeat(TESTFLIGHT_WHATS_NEW_MAX_BYTES + 500);
+    const cappedAscii = formatTestFlightWhatsNew(hugeAscii);
+    assert.strictEqual(Buffer.byteLength(cappedAscii, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
+    assert.isTrue(cappedAscii.endsWith("..."));
+
+    // Multibyte emojis ("🚀" = 4 UTF-8 bytes, 2 UTF-16 code units): 1500 emojis is only 3000 UTF-16
+    // units (< 4000 chars) but 6000 UTF-8 bytes; must cap <= 4000 bytes without splitting surrogates.
+    const hugeEmoji = "🚀".repeat(1500);
+    assert.isBelow(hugeEmoji.length, TESTFLIGHT_WHATS_NEW_MAX_BYTES);
+    const cappedEmoji = formatTestFlightWhatsNew(hugeEmoji);
+    assert.isAtMost(Buffer.byteLength(cappedEmoji, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
+    assert.isTrue(cappedEmoji.endsWith("..."));
+    // Valid UTF-8 round-trip proves no broken surrogate pairs or replacement characters.
+    assert.strictEqual(Buffer.from(cappedEmoji, "utf8").toString("utf8"), cappedEmoji);
+    assert.notInclude(cappedEmoji, "\uFFFD");
+
+    // Mixed 1/2/3/4-byte boundary test right on an odd byte budget.
+    const mixed = `aé日🚀`.repeat(600);
+    const cappedMixed = formatTestFlightWhatsNew(mixed);
+    assert.isAtMost(Buffer.byteLength(cappedMixed, "utf8"), TESTFLIGHT_WHATS_NEW_MAX_BYTES);
+    assert.isTrue(cappedMixed.endsWith("..."));
+    assert.strictEqual(Buffer.from(cappedMixed, "utf8").toString("utf8"), cappedMixed);
   });
 
   it.effect(
     "creates en-US localization via POST when absent and updates via PATCH when present",
     () =>
       Effect.gen(function* () {
-        const createRequests: Array<{
-          readonly method: string;
-          readonly url: string;
-          readonly body?: string;
-        }> = [];
-        const createClient = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async (url, init) => {
-            createRequests.push({
-              method: init.method,
-              url,
-              ...(init.body !== undefined ? { body: init.body } : {}),
+        const createRequests: Array<{ readonly method: string; readonly url: string }> = [];
+        const createClient = yield* makeTestClient(async (url, init) => {
+          const method = init?.method ?? "GET";
+          createRequests.push({ method, url });
+          if (method === "GET") {
+            return jsonResponse(200, {
+              data: [{ id: "loc-fr", attributes: { locale: "fr-FR", whatsNew: "Bonjour" } }],
             });
-            if (init.method === "GET") {
-              return jsonResponse(200, {
-                data: [{ id: "loc-fr", attributes: { locale: "fr-FR", whatsNew: "Bonjour" } }],
-              });
-            }
-            return jsonResponse(201, { data: { id: "loc-en" } });
-          }),
+          }
+          return jsonResponse(201, { data: { id: "loc-en" } });
         });
 
         const created = yield* upsertBetaBuildLocalization(createClient, "build-1", "Test notes");
@@ -677,30 +781,16 @@ describe("What to Test formatting and localization upsert", () => {
         assert.strictEqual(createRequests[1]?.method, "POST");
         assert.strictEqual(createRequests[1]?.url, `${ASC_API_ORIGIN}/v1/betaBuildLocalizations`);
 
-        const patchRequests: Array<{
-          readonly method: string;
-          readonly url: string;
-          readonly body?: string;
-        }> = [];
-        const patchClient = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async (url, init) => {
-            patchRequests.push({
-              method: init.method,
-              url,
-              ...(init.body !== undefined ? { body: init.body } : {}),
+        const patchRequests: Array<{ readonly method: string; readonly url: string }> = [];
+        const patchClient = yield* makeTestClient(async (url, init) => {
+          const method = init?.method ?? "GET";
+          patchRequests.push({ method, url });
+          if (method === "GET") {
+            return jsonResponse(200, {
+              data: [{ id: "loc-en-existing", attributes: { locale: "en-US", whatsNew: "Old" } }],
             });
-            if (init.method === "GET") {
-              return jsonResponse(200, {
-                data: [{ id: "loc-en-existing", attributes: { locale: "en-US", whatsNew: "Old" } }],
-              });
-            }
-            return jsonResponse(200, { data: { id: "loc-en-existing" } });
-          }),
+          }
+          return jsonResponse(200, { data: { id: "loc-en-existing" } });
         });
 
         const patched = yield* upsertBetaBuildLocalization(patchClient, "build-1", "Updated notes");
@@ -712,20 +802,59 @@ describe("What to Test formatting and localization upsert", () => {
         );
       }),
   );
+
+  it.effect(
+    "recovers via GET + PATCH instead of replaying POST when localization create commits before connection drop",
+    () =>
+      Effect.gen(function* () {
+        let serverHasEnUs = false;
+        let postCalls = 0;
+        const methods: Array<string> = [];
+
+        const client = yield* makeTestClient(async (url, init) => {
+          const method = init?.method ?? "GET";
+          methods.push(`${method} ${new URL(url).pathname}`);
+          if (method === "GET" && url.includes("/betaBuildLocalizations")) {
+            return jsonResponse(200, {
+              data: serverHasEnUs
+                ? [{ id: "loc-committed", attributes: { locale: "en-US", whatsNew: "Test notes" } }]
+                : [],
+            });
+          }
+          if (method === "POST" && url.endsWith("/v1/betaBuildLocalizations")) {
+            postCalls += 1;
+            // Server commits the localization, then the TCP connection drops before the response arrives.
+            serverHasEnUs = true;
+            throw new Error("socket hang up after commit");
+          }
+          if (method === "PATCH" && url.endsWith("/v1/betaBuildLocalizations/loc-committed")) {
+            return jsonResponse(200, { data: { id: "loc-committed" } });
+          }
+          return jsonResponse(500, { errors: [{ detail: `Unexpected ${method} ${url}` }] });
+        });
+
+        const result = yield* upsertBetaBuildLocalization(client, "build-1", "Test notes");
+        assert.deepStrictEqual(result, { action: "updated", id: "loc-committed" });
+        assert.strictEqual(postCalls, 1);
+        assert.deepStrictEqual(methods, [
+          "GET /v1/builds/build-1/betaBuildLocalizations",
+          "POST /v1/betaBuildLocalizations",
+          "GET /v1/builds/build-1/betaBuildLocalizations",
+          "PATCH /v1/betaBuildLocalizations/loc-committed",
+        ]);
+      }),
+  );
 });
 
 describe("group attachment, Beta App Review submission, and retries", () => {
-  it.effect("attaches builds to groups and handles already-attached 409 idempotently", () =>
-    Effect.gen(function* () {
-      const calls: Array<string> = [];
-      const client = createAscClient({
-        tokenProvider: createAscTokenProvider({
-          privateKeyPem: TEST_PRIVATE_KEY_PEM,
-          keyId: "KEY1234567",
-          issuerId: "11111111-2222-3333-4444-555555555555",
-        }),
-        transport: createFetchTransport(async (url, init) => {
-          calls.push(`${init.method} ${url}`);
+  it.effect(
+    "attaches builds to groups and verifies 409 membership via /v1/builds?filter[id]=...&filter[betaGroups]=...",
+    () =>
+      Effect.gen(function* () {
+        const calls: Array<string> = [];
+        const client = yield* makeTestClient(async (url, init) => {
+          const method = init?.method ?? "GET";
+          calls.push(`${method} ${url}`);
           if (url.includes("/grp-1/relationships/builds")) {
             return jsonResponse(204, null);
           }
@@ -734,150 +863,207 @@ describe("group attachment, Beta App Review submission, and retries", () => {
               errors: [{ code: "ENTITY_ERROR.RELATIONSHIP.INVALID", detail: "Already added" }],
             });
           }
-          return jsonResponse(200, { data: [{ id: "build-1" }] });
-        }),
-      });
-
-      yield* attachBuildToBetaGroups(client, "build-1", [
-        { id: "grp-1", name: "Public Beta", isInternalGroup: false },
-        { id: "grp-2", name: "Friends", isInternalGroup: false },
-      ]);
-
-      assert.strictEqual(calls.length, 3);
-      assert.include(calls[0]!, "POST");
-      assert.include(calls[1]!, "POST");
-      assert.include(calls[2]!, "GET");
-    }),
-  );
-
-  it.effect(
-    "submits Beta App Review when missing, skips when already submitted, and handles 409",
-    () =>
-      Effect.gen(function* () {
-        // Case 1: GET returns 404 -> submits via POST
-        const calls1: Array<string> = [];
-        const client1 = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async (url, init) => {
-            calls1.push(`${init.method} ${url}`);
-            if (init.method === "GET")
-              return jsonResponse(404, { errors: [{ title: "Not Found" }] });
-            return jsonResponse(201, {
-              data: { id: "sub-1", attributes: { betaReviewState: "WAITING_FOR_REVIEW" } },
-            });
-          }),
+          if (
+            url ===
+            `${ASC_API_ORIGIN}/v1/builds?filter[id]=build-1&filter[betaGroups]=grp-2&limit=1`
+          ) {
+            return jsonResponse(200, { data: [{ id: "build-1" }] });
+          }
+          return jsonResponse(400, { errors: [{ detail: `Unexpected ${method} ${url}` }] });
         });
-        const res1 = yield* ensureBetaAppReviewSubmission(client1, "build-1");
-        assert.deepStrictEqual(res1, {
-          status: "submitted",
-          submissionId: "sub-1",
-          reviewState: "WAITING_FOR_REVIEW",
-        });
-        assert.strictEqual(calls1.length, 2);
 
-        // Case 2: GET returns existing submission -> skips POST
-        const calls2: Array<string> = [];
-        const client2 = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async (url, init) => {
-            calls2.push(`${init.method} ${url}`);
-            return jsonResponse(200, {
-              data: { id: "sub-existing", attributes: { betaReviewState: "APPROVED" } },
-            });
-          }),
-        });
-        const res2 = yield* ensureBetaAppReviewSubmission(client2, "build-1");
-        assert.deepStrictEqual(res2, {
-          status: "already-submitted",
-          submissionId: "sub-existing",
-          reviewState: "APPROVED",
-        });
-        assert.strictEqual(calls2.length, 1);
+        yield* attachBuildToBetaGroups(client, "build-1", [
+          { id: "grp-1", name: "Public Beta", isInternalGroup: false },
+          { id: "grp-2", name: "Friends", isInternalGroup: false },
+        ]);
 
-        // Case 3: GET returns data: null, POST returns 409 -> idempotent already-submitted
-        const client3 = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async (_url, init) => {
-            if (init.method === "GET") return jsonResponse(200, { data: null });
+        assert.deepStrictEqual(calls, [
+          `POST ${ASC_API_ORIGIN}/v1/betaGroups/grp-1/relationships/builds`,
+          `POST ${ASC_API_ORIGIN}/v1/betaGroups/grp-2/relationships/builds`,
+          `GET ${ASC_API_ORIGIN}/v1/builds?filter[id]=build-1&filter[betaGroups]=grp-2&limit=1`,
+        ]);
+
+        // When membership verification shows build is NOT in the group, surface the 409 error.
+        const unattachedClient = yield* makeTestClient(async (url, init) => {
+          const method = init?.method ?? "GET";
+          if (method === "POST") {
             return jsonResponse(409, {
-              errors: [{ code: "STATE_ERROR", detail: "Already submitted for review" }],
+              errors: [{ code: "STATE_ERROR", detail: "Build cannot be added to group" }],
             });
-          }),
+          }
+          assert.strictEqual(
+            url,
+            `${ASC_API_ORIGIN}/v1/builds?filter[id]=build-1&filter[betaGroups]=grp-3&limit=1`,
+          );
+          return jsonResponse(200, { data: [] });
         });
-        const res3 = yield* ensureBetaAppReviewSubmission(client3, "build-1");
-        assert.deepStrictEqual(res3, {
-          status: "already-submitted",
-          submissionId: null,
-          reviewState: null,
-        });
+
+        const failOutcome = yield* attachBuildToBetaGroups(unattachedClient, "build-1", [
+          { id: "grp-3", name: "Closed Group", isInternalGroup: false },
+        ]).pipe(Effect.result);
+        assert.strictEqual(failOutcome._tag, "Failure");
       }),
   );
 
-  it.effect(
-    "retries transient 429 (honoring Retry-After), 5xx, and network errors with backoff",
-    () =>
-      Effect.gen(function* () {
-        const clock = createVirtualClock(1_700_000_000_000);
-        let attempts = 0;
+  it.effect("validates Beta App Review submission states on initial GET and after POST 409", () =>
+    Effect.gen(function* () {
+      // Case 1: GET returns 404 -> submits via POST -> succeeds.
+      const calls1: Array<string> = [];
+      const client1 = yield* makeTestClient(async (url, init) => {
+        const method = init?.method ?? "GET";
+        calls1.push(`${method} ${url}`);
+        if (method === "GET") return jsonResponse(404, { errors: [{ title: "Not Found" }] });
+        return jsonResponse(201, {
+          data: { id: "sub-1", attributes: { betaReviewState: "WAITING_FOR_REVIEW" } },
+        });
+      });
+      const res1 = yield* ensureBetaAppReviewSubmission(client1, "build-1");
+      assert.deepStrictEqual(res1, {
+        status: "submitted",
+        submissionId: "sub-1",
+        reviewState: "WAITING_FOR_REVIEW",
+      });
+      assert.strictEqual(calls1.length, 2);
 
-        const client = createAscClient({
-          tokenProvider: createAscTokenProvider({
-            privateKeyPem: TEST_PRIVATE_KEY_PEM,
-            keyId: "KEY1234567",
-            issuerId: "11111111-2222-3333-4444-555555555555",
-          }),
-          transport: createFetchTransport(async () => {
-            attempts += 1;
-            if (attempts === 1) {
-              return jsonResponse(
-                429,
-                { errors: [{ detail: "Rate limit" }] },
-                { "Retry-After": "3" },
-              );
-            }
-            if (attempts === 2) {
-              return jsonResponse(503, { errors: [{ detail: "Service unavailable" }] });
-            }
-            if (attempts === 3) {
-              throw new Error("socket hang up");
-            }
-            return jsonResponse(200, { data: [{ id: "app-ok" }] });
-          }),
+      // Case 2: GET returns existing APPROVED submission -> skips POST.
+      const calls2: Array<string> = [];
+      const client2 = yield* makeTestClient(async (url, init) => {
+        const method = init?.method ?? "GET";
+        calls2.push(`${method} ${url}`);
+        return jsonResponse(200, {
+          data: { id: "sub-existing", attributes: { betaReviewState: "APPROVED" } },
+        });
+      });
+      const res2 = yield* ensureBetaAppReviewSubmission(client2, "build-1");
+      assert.deepStrictEqual(res2, {
+        status: "already-submitted",
+        submissionId: "sub-existing",
+        reviewState: "APPROVED",
+      });
+      assert.strictEqual(calls2.length, 1);
+
+      // Case 3 (R1 P1 #2a): Missing submission + POST 409 where re-read STILL returns missing -> fails loudly!
+      const client3 = yield* makeTestClient(async (_url, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "GET") return jsonResponse(404, { errors: [{ title: "Not Found" }] });
+        return jsonResponse(409, {
+          errors: [
+            {
+              code: "STATE_ERROR.ENTITY_STATE_INVALID",
+              detail: "Another build is already in review for this version",
+            },
+          ],
+        });
+      });
+      const res3 = yield* ensureBetaAppReviewSubmission(client3, "build-1").pipe(Effect.result);
+      assert.strictEqual(res3._tag, "Failure");
+      if (res3._tag === "Failure") {
+        assert.include(res3.failure.message, "Another build is already in review");
+      }
+
+      // Case 4 (R1 P1 #2b): POST 409 race where re-read confirms target build is WAITING_FOR_REVIEW -> succeeds!
+      let getCalls4 = 0;
+      const client4 = yield* makeTestClient(async (_url, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "GET") {
+          getCalls4 += 1;
+          if (getCalls4 === 1) return jsonResponse(200, { data: null });
+          return jsonResponse(200, {
+            data: { id: "sub-race", attributes: { betaReviewState: "WAITING_FOR_REVIEW" } },
+          });
+        }
+        return jsonResponse(409, {
+          errors: [{ code: "STATE_ERROR", detail: "Already submitted for review" }],
+        });
+      });
+      const res4 = yield* ensureBetaAppReviewSubmission(client4, "build-1");
+      assert.deepStrictEqual(res4, {
+        status: "already-submitted",
+        submissionId: "sub-race",
+        reviewState: "WAITING_FOR_REVIEW",
+      });
+
+      // Case 5 (R1 P1 #2c): Existing submission in REJECTED state -> fails loudly!
+      const client5 = yield* makeTestClient(async () =>
+        jsonResponse(200, {
+          data: { id: "sub-rejected", attributes: { betaReviewState: "REJECTED" } },
+        }),
+      );
+      const res5 = yield* ensureBetaAppReviewSubmission(client5, "build-1").pipe(Effect.result);
+      assert.strictEqual(res5._tag, "Failure");
+      if (res5._tag === "Failure") {
+        assert.include(res5.failure.message, "REJECTED");
+        assert.include(res5.failure.message, "sub-rejected");
+      }
+
+      // Case 6: POST 409 where re-read reveals target build is REJECTED -> fails loudly!
+      let getCalls6 = 0;
+      const client6 = yield* makeTestClient(async (_url, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "GET") {
+          getCalls6 += 1;
+          if (getCalls6 === 1) return jsonResponse(404, { errors: [{ title: "Not Found" }] });
+          return jsonResponse(200, {
+            data: { id: "sub-rej-2", attributes: { betaReviewState: "REJECTED" } },
+          });
+        }
+        return jsonResponse(409, { errors: [{ code: "STATE_ERROR", detail: "Conflict" }] });
+      });
+      const res6 = yield* ensureBetaAppReviewSubmission(client6, "build-1").pipe(Effect.result);
+      assert.strictEqual(res6._tag, "Failure");
+      if (res6._tag === "Failure") {
+        assert.include(res6.failure.message, "REJECTED");
+      }
+    }),
+  );
+
+  it.effect("retries transient 429 (honoring Retry-After), 5xx, and network errors on GET", () =>
+    Effect.gen(function* () {
+      const clock = createVirtualClock(1_700_000_000_000);
+      let attempts = 0;
+
+      const client = yield* makeTestClient(
+        async () => {
+          attempts += 1;
+          if (attempts === 1) {
+            return jsonResponse(
+              429,
+              { errors: [{ detail: "Rate limit" }] },
+              { "Retry-After": "3" },
+            );
+          }
+          if (attempts === 2) {
+            return jsonResponse(503, { errors: [{ detail: "Service unavailable" }] });
+          }
+          if (attempts === 3) {
+            throw new Error("socket hang up");
+          }
+          return jsonResponse(200, { data: [{ id: "app-ok" }] });
+        },
+        {
           nowMs: clock.nowMs,
           sleep: clock.sleep,
           maxRetries: 4,
           retryBaseDelayMs: 500,
           retryMaxDelayMs: 10_000,
-        });
+        },
+      );
 
-        const res = yield* client.requestJson({ method: "GET", pathOrUrl: "/v1/apps?limit=1" });
-        assert.strictEqual(res.status, 200);
-        assert.strictEqual(attempts, 4);
-        // 429 Retry-After: 3s -> 3000ms; 503 attempt 1 -> 500*2^1 = 1000ms; network attempt 2 -> 500*2^2 = 2000ms
-        assert.deepStrictEqual(clock.sleeps, [3000, 1000, 2000]);
+      const res = yield* client.requestJson({ method: "GET", pathOrUrl: "/v1/apps?limit=1" });
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(attempts, 4);
+      // 429 Retry-After: 3s -> 3000ms; 503 attempt 1 -> 500*2^1 = 1000ms; network attempt 2 -> 500*2^2 = 2000ms
+      assert.deepStrictEqual(clock.sleeps, [3000, 1000, 2000]);
 
-        // Retry-After HTTP-date parsing sanity check.
-        assert.strictEqual(
-          parseRetryAfterMs(
-            "Wed, 21 Oct 2015 07:28:10 GMT",
-            Date.parse("Wed, 21 Oct 2015 07:28:00 GMT"),
-            30_000,
-          ),
-          10_000,
-        );
-      }),
+      // Retry-After HTTP-date parsing without 30s clamping.
+      assert.strictEqual(
+        parseRetryAfterMs(
+          "Wed, 21 Oct 2015 07:30:00 GMT",
+          Date.parse("Wed, 21 Oct 2015 07:28:00 GMT"),
+        ),
+        120_000,
+      );
+    }),
   );
 });
 
@@ -885,149 +1071,206 @@ describe("end-to-end orchestration and workflow wiring", () => {
   it.effect("skips cleanly with zero HTTP calls when groups are empty", () =>
     Effect.gen(function* () {
       let called = false;
-      const result = yield* runDistributeIosTestFlight(
-        {
-          bundleId: "com.bglick13.projecthub",
-          version: "2.6.0",
-          buildNumber: "25",
-          groups: undefined,
-          tag: undefined,
-          changelogPath: "HUB_CHANGELOG.md",
-          ascApiKeyPath: undefined,
-          ascApiKeyId: undefined,
-          ascApiIssuerId: undefined,
-          pollIntervalMs: 1000,
-          pollTimeoutMs: 5000,
-          dryRun: false,
-        },
-        {
-          fetch: async () => {
+      const result = yield* runDistributeIosTestFlight({
+        bundleId: "com.bglick13.projecthub",
+        version: "2.6.0",
+        buildNumber: "25",
+        groups: undefined,
+        tag: undefined,
+        changelogPath: "HUB_CHANGELOG.md",
+        ascApiKeyPath: undefined,
+        ascApiKeyId: undefined,
+        ascApiIssuerId: undefined,
+        pollIntervalMs: 1000,
+        pollTimeoutMs: 5000,
+        dryRun: false,
+      }).pipe(
+        Effect.provide([
+          NodeServices.layer,
+          mockFetchLayer(async () => {
             called = true;
             return jsonResponse(200, {});
-          },
-        },
+          }),
+        ]),
       );
 
       assert.strictEqual(result.status, "skipped");
       assert.strictEqual(called, false);
       assert.include(result.summary, "skipped");
-    }).pipe(Effect.provide([NodeServices.layer, FetchHttpClient.layer])),
+    }),
   );
 
-  it.effect("runs full distribution and respects --dry-run without mutating ASC", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "asc-distribute-test-" });
-      const changelogPath = path.join(tempDir, "HUB_CHANGELOG.md");
-      const keyPath = path.join(tempDir, "AuthKey.p8");
-      yield* fs.writeFileString(changelogPath, SAMPLE_CHANGELOG);
-      yield* fs.writeFileString(keyPath, TEST_PRIVATE_KEY_PEM);
+  it.effect(
+    "runs full distribution, respects --dry-run, and recovers end-to-end from a dropped localization POST",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "asc-distribute-test-" });
+        const changelogPath = path.join(tempDir, "HUB_CHANGELOG.md");
+        const keyPath = path.join(tempDir, "AuthKey.p8");
+        yield* fs.writeFileString(changelogPath, SAMPLE_CHANGELOG);
+        yield* fs.writeFileString(keyPath, TEST_PRIVATE_KEY_PEM);
 
-      const makeMockFetch =
-        (log: Array<{ readonly method: string; readonly url: string }>): AscFetch =>
-        async (url, init: AscFetchRequest) => {
-          log.push({ method: init.method, url });
-          if (url.includes("/v1/apps?")) {
-            return jsonResponse(200, { data: [{ id: "app-42" }] });
-          }
-          if (url.includes("/v1/builds?")) {
-            return jsonResponse(200, {
-              data: [{ id: "build-99", attributes: { version: "25", processingState: "VALID" } }],
-            });
-          }
-          if (url.includes("/v1/apps/app-42/betaGroups")) {
-            return jsonResponse(200, {
-              data: [
-                { id: "int-1", attributes: { name: "Internal", isInternalGroup: true } },
-                { id: "ext-1", attributes: { name: "Public Beta", isInternalGroup: false } },
-              ],
-              links: {},
-            });
-          }
-          if (url.includes("/betaBuildLocalizations") && init.method === "GET") {
-            return jsonResponse(200, { data: [] });
-          }
-          if (url.endsWith("/v1/betaBuildLocalizations") && init.method === "POST") {
-            return jsonResponse(201, { data: { id: "loc-1" } });
-          }
-          if (url.includes("/relationships/builds") && init.method === "POST") {
-            return jsonResponse(204, null);
-          }
-          if (url.includes("/betaAppReviewSubmission") && init.method === "GET") {
-            return jsonResponse(404, { errors: [{ title: "Not Found" }] });
-          }
-          if (url.endsWith("/v1/betaAppReviewSubmissions") && init.method === "POST") {
-            return jsonResponse(201, {
-              data: { id: "sub-7", attributes: { betaReviewState: "WAITING_FOR_REVIEW" } },
-            });
-          }
-          return jsonResponse(500, { errors: [{ detail: `Unexpected ${init.method} ${url}` }] });
+        const makeMockFetch = (
+          log: Array<{ readonly method: string; readonly url: string }>,
+          options: { readonly dropLocalizationPostAfterCommit?: boolean } = {},
+        ): MockFetchFn => {
+          let localizationCreated = false;
+          return async (url, init) => {
+            const method = init?.method ?? "GET";
+            log.push({ method, url });
+            if (url.includes("/v1/apps?")) {
+              return jsonResponse(200, { data: [{ id: "app-42" }] });
+            }
+            if (url.includes("/v1/builds?")) {
+              return jsonResponse(200, {
+                data: [{ id: "build-99", attributes: { version: "25", processingState: "VALID" } }],
+              });
+            }
+            if (url.includes("/v1/apps/app-42/betaGroups")) {
+              return jsonResponse(200, {
+                data: [
+                  { id: "int-1", attributes: { name: "Internal", isInternalGroup: true } },
+                  { id: "ext-1", attributes: { name: "Public Beta", isInternalGroup: false } },
+                ],
+                links: {},
+              });
+            }
+            if (url.includes("/betaBuildLocalizations") && method === "GET") {
+              return jsonResponse(200, {
+                data: localizationCreated
+                  ? [{ id: "loc-1", attributes: { locale: "en-US", whatsNew: "Committed" } }]
+                  : [],
+              });
+            }
+            if (url.endsWith("/v1/betaBuildLocalizations") && method === "POST") {
+              localizationCreated = true;
+              if (options.dropLocalizationPostAfterCommit) {
+                throw new Error("connection reset after commit");
+              }
+              return jsonResponse(201, { data: { id: "loc-1" } });
+            }
+            if (url.endsWith("/v1/betaBuildLocalizations/loc-1") && method === "PATCH") {
+              return jsonResponse(200, { data: { id: "loc-1" } });
+            }
+            if (url.includes("/relationships/builds") && method === "POST") {
+              return jsonResponse(204, null);
+            }
+            if (url.includes("/betaAppReviewSubmission") && method === "GET") {
+              return jsonResponse(404, { errors: [{ title: "Not Found" }] });
+            }
+            if (url.endsWith("/v1/betaAppReviewSubmissions") && method === "POST") {
+              return jsonResponse(201, {
+                data: { id: "sub-7", attributes: { betaReviewState: "WAITING_FOR_REVIEW" } },
+              });
+            }
+            return jsonResponse(500, { errors: [{ detail: `Unexpected ${method} ${url}` }] });
+          };
         };
 
-      const baseOptions = {
-        bundleId: "com.bglick13.projecthub",
-        version: "2.6.0",
-        buildNumber: "25",
-        groups: "*",
-        tag: "v0.1.13-hub.1",
-        changelogPath,
-        ascApiKeyPath: keyPath,
-        ascApiKeyId: "KEY1234567",
-        ascApiIssuerId: "11111111-2222-3333-4444-555555555555",
-        pollIntervalMs: 1000,
-        pollTimeoutMs: 5000,
-      };
+        const baseOptions = {
+          bundleId: "com.bglick13.projecthub",
+          version: "2.6.0",
+          buildNumber: "25",
+          groups: "*",
+          tag: "v0.1.13-hub.1",
+          changelogPath,
+          ascApiKeyPath: keyPath,
+          ascApiKeyId: "KEY1234567",
+          ascApiIssuerId: "11111111-2222-3333-4444-555555555555",
+          pollIntervalMs: 1000,
+          pollTimeoutMs: 5000,
+        };
 
-      // Dry-run: GETs only, zero POST/PATCH mutations.
-      const dryRunLog: Array<{ readonly method: string; readonly url: string }> = [];
-      const dryResult = yield* runDistributeIosTestFlight(
-        { ...baseOptions, dryRun: true },
-        { fetch: makeMockFetch(dryRunLog) },
-      );
-      assert.strictEqual(dryResult.status, "dry-run");
-      assert.strictEqual(dryResult.buildId, "build-99");
-      assert.deepStrictEqual(
-        dryResult.selectedGroups.map((g) => g.id),
-        ["ext-1"],
-      );
-      assert.isTrue(dryRunLog.every((entry) => entry.method === "GET"));
-      assert.include(dryResult.summary, "(dry-run)");
+        // Dry-run: GETs only, zero POST/PATCH mutations.
+        const dryRunLog: Array<{ readonly method: string; readonly url: string }> = [];
+        const dryResult = yield* runDistributeIosTestFlight({
+          ...baseOptions,
+          dryRun: true,
+        }).pipe(Effect.provide(mockFetchLayer(makeMockFetch(dryRunLog))));
+        assert.strictEqual(dryResult.status, "dry-run");
+        assert.strictEqual(dryResult.buildId, "build-99");
+        assert.deepStrictEqual(
+          dryResult.selectedGroups.map((g) => g.id),
+          ["ext-1"],
+        );
+        assert.isTrue(dryRunLog.every((entry) => entry.method === "GET"));
+        assert.include(dryResult.summary, "(dry-run)");
 
-      // Live run: full flow including POST localization, attach, and review submission.
-      const liveLog: Array<{ readonly method: string; readonly url: string }> = [];
-      const liveResult = yield* runDistributeIosTestFlight(
-        { ...baseOptions, dryRun: false },
-        { fetch: makeMockFetch(liveLog) },
-      );
-      assert.strictEqual(liveResult.status, "distributed");
-      assert.strictEqual(liveResult.localizationAction, "created");
-      assert.strictEqual(liveResult.whatsNewSource, "changelog");
-      assert.deepStrictEqual(liveResult.reviewSubmission, {
-        status: "submitted",
-        submissionId: "sub-7",
-        reviewState: "WAITING_FOR_REVIEW",
-      });
-      assert.include(liveResult.summary, "`Public Beta` (`ext-1`)");
-      assert.include(liveResult.summary, "WAITING_FOR_REVIEW");
-      assert.isTrue(
-        liveLog.some(
-          (entry) => entry.method === "POST" && entry.url.endsWith("/v1/betaBuildLocalizations"),
-        ),
-      );
-      assert.isTrue(
-        liveLog.some(
-          (entry) =>
-            entry.method === "POST" &&
-            entry.url.includes("/v1/betaGroups/ext-1/relationships/builds"),
-        ),
-      );
-      assert.isTrue(
-        liveLog.some(
-          (entry) => entry.method === "POST" && entry.url.endsWith("/v1/betaAppReviewSubmissions"),
-        ),
-      );
-    }).pipe(Effect.provide([NodeServices.layer, FetchHttpClient.layer])),
+        // Live run: full flow including POST localization, attach, and review submission.
+        const liveLog: Array<{ readonly method: string; readonly url: string }> = [];
+        const liveResult = yield* runDistributeIosTestFlight({
+          ...baseOptions,
+          dryRun: false,
+        }).pipe(Effect.provide(mockFetchLayer(makeMockFetch(liveLog))));
+        assert.strictEqual(liveResult.status, "distributed");
+        assert.strictEqual(liveResult.localizationAction, "created");
+        assert.strictEqual(liveResult.whatsNewSource, "changelog");
+        assert.deepStrictEqual(liveResult.reviewSubmission, {
+          status: "submitted",
+          submissionId: "sub-7",
+          reviewState: "WAITING_FOR_REVIEW",
+        });
+        assert.include(liveResult.summary, "`Public Beta` (`ext-1`)");
+        assert.include(liveResult.summary, "WAITING_FOR_REVIEW");
+        assert.isTrue(
+          liveLog.some(
+            (entry) => entry.method === "POST" && entry.url.endsWith("/v1/betaBuildLocalizations"),
+          ),
+        );
+        assert.isTrue(
+          liveLog.some(
+            (entry) =>
+              entry.method === "POST" &&
+              entry.url.includes("/v1/betaGroups/ext-1/relationships/builds"),
+          ),
+        );
+        assert.isTrue(
+          liveLog.some(
+            (entry) =>
+              entry.method === "POST" && entry.url.endsWith("/v1/betaAppReviewSubmissions"),
+          ),
+        );
+
+        // Dropped localization POST after server-side commit -> recovers via GET + PATCH and finishes attach + review!
+        const recoveryLog: Array<{ readonly method: string; readonly url: string }> = [];
+        const recoveryResult = yield* runDistributeIosTestFlight({
+          ...baseOptions,
+          dryRun: false,
+        }).pipe(
+          Effect.provide(
+            mockFetchLayer(makeMockFetch(recoveryLog, { dropLocalizationPostAfterCommit: true })),
+          ),
+        );
+        assert.strictEqual(recoveryResult.status, "distributed");
+        assert.strictEqual(recoveryResult.localizationAction, "updated");
+        assert.strictEqual(
+          recoveryLog.filter(
+            (entry) => entry.method === "POST" && entry.url.endsWith("/v1/betaBuildLocalizations"),
+          ).length,
+          1,
+        );
+        assert.isTrue(
+          recoveryLog.some(
+            (entry) =>
+              entry.method === "PATCH" && entry.url.endsWith("/v1/betaBuildLocalizations/loc-1"),
+          ),
+        );
+        assert.isTrue(
+          recoveryLog.some(
+            (entry) =>
+              entry.method === "POST" &&
+              entry.url.includes("/v1/betaGroups/ext-1/relationships/builds"),
+          ),
+        );
+        assert.isTrue(
+          recoveryLog.some(
+            (entry) =>
+              entry.method === "POST" && entry.url.endsWith("/v1/betaAppReviewSubmissions"),
+          ),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
@@ -1035,7 +1278,11 @@ describe("end-to-end orchestration and workflow wiring", () => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const workflow = yield* fs.readFileString(".github/workflows/hub-release.yml");
+        const path = yield* Path.Path;
+        const repoRoot = yield* path.fromFileUrl(new URL("../..", import.meta.url));
+        const workflow = yield* fs.readFileString(
+          path.join(repoRoot, ".github", "workflows", "hub-release.yml"),
+        );
         assert.include(workflow, "  ios_distribute:\n");
         assert.include(workflow, "needs: [plan, ios]");
         assert.include(

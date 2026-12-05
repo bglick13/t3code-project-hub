@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -27,11 +28,18 @@ export const ASC_JWT_TTL_SECONDS = 900;
 export const ASC_JWT_REFRESH_AGE_SECONDS = 600;
 export const DEFAULT_POLL_INTERVAL_MS = 20_000;
 export const DEFAULT_POLL_TIMEOUT_MS = 1_500_000;
-export const TESTFLIGHT_WHATS_NEW_MAX_LENGTH = 4000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+export const TESTFLIGHT_WHATS_NEW_MAX_BYTES = 4000;
 export const DEFAULT_MAX_RETRIES = 4;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_RETRY_MAX_DELAY_MS = 30_000;
 export const MAX_BETA_GROUP_PAGES = 50;
+
+export const ACCEPTED_BETA_REVIEW_STATES: ReadonlySet<string> = new Set([
+  "WAITING_FOR_REVIEW",
+  "IN_REVIEW",
+  "APPROVED",
+]);
 
 export class AscHttpError extends Schema.TaggedError<AscHttpError>()("AscHttpError", {
   status: Schema.Number,
@@ -51,6 +59,11 @@ export class AscTransportError extends Schema.TaggedError<AscTransportError>()(
   },
 ) {}
 
+export class AscTimeoutError extends Schema.TaggedError<AscTimeoutError>()("AscTimeoutError", {
+  step: Schema.String,
+  message: Schema.String,
+}) {}
+
 export class AscDistributionError extends Schema.TaggedError<AscDistributionError>()(
   "AscDistributionError",
   {
@@ -59,7 +72,11 @@ export class AscDistributionError extends Schema.TaggedError<AscDistributionErro
   },
 ) {}
 
-export type DistributeError = AscHttpError | AscTransportError | AscDistributionError;
+export type DistributeError =
+  | AscHttpError
+  | AscTransportError
+  | AscTimeoutError
+  | AscDistributionError;
 
 export interface DistributeIosTestFlightOptions {
   readonly bundleId: string;
@@ -98,32 +115,13 @@ export interface AscBetaGroup {
   readonly isInternalGroup: boolean;
 }
 
-export interface AscBetaBuildLocalization {
-  readonly id: string;
-  readonly locale: string;
-  readonly whatsNew: string | null;
-}
-
-export interface AscReviewSubmission {
-  readonly id: string;
-  readonly betaReviewState: string | null;
-}
-
-export interface AscFetchRequest {
+export interface AscTransportRequest {
   readonly method: "GET" | "POST" | "PATCH";
   readonly headers: Readonly<Record<string, string>>;
   readonly body?: string;
+  readonly timeoutMs?: number;
+  readonly deadlineTimeout?: boolean;
 }
-
-export interface AscFetchResponse {
-  readonly status: number;
-  readonly headers?:
-    | Readonly<Record<string, string | undefined>>
-    | { readonly get: (name: string) => string | null };
-  readonly text: () => Promise<string>;
-}
-
-export type AscFetch = (url: string, init: AscFetchRequest) => Promise<AscFetchResponse>;
 
 export interface AscTransportResponse {
   readonly status: number;
@@ -133,8 +131,8 @@ export interface AscTransportResponse {
 
 export type AscTransport = (
   url: string,
-  init: AscFetchRequest,
-) => Effect.Effect<AscTransportResponse, AscTransportError>;
+  init: AscTransportRequest,
+) => Effect.Effect<AscTransportResponse, AscTransportError | AscTimeoutError>;
 
 export interface AscTokenProvider {
   readonly getToken: (nowSeconds: number) => string;
@@ -145,6 +143,7 @@ export interface AscClient {
     readonly method: "GET" | "POST" | "PATCH";
     readonly pathOrUrl: string;
     readonly body?: unknown;
+    readonly deadlineMs?: number;
   }) => Effect.Effect<{ readonly status: number; readonly json: unknown }, DistributeError>;
 }
 
@@ -165,14 +164,13 @@ export interface DistributeIosTestFlightResult {
 }
 
 export interface RunDistributeIosTestFlightOverrides {
-  readonly fetch?: AscFetch;
-  readonly transport?: AscTransport;
   readonly privateKeyPem?: string | Buffer;
   readonly nowMs?: () => number;
   readonly sleep?: (ms: number) => Effect.Effect<void>;
   readonly maxRetries?: number;
   readonly retryBaseDelayMs?: number;
   readonly retryMaxDelayMs?: number;
+  readonly requestTimeoutMs?: number;
   readonly logProgress?: (line: string) => Effect.Effect<void>;
 }
 
@@ -515,58 +513,10 @@ export function validateAscApiUrl(
   return { ok: true, url: parsed.toString() };
 }
 
-function normalizeHeaders(
-  headers:
-    | Readonly<Record<string, string | undefined>>
-    | { readonly get: (name: string) => string | null }
-    | undefined,
-): Readonly<Record<string, string>> {
-  if (!headers) return {};
-  if (typeof (headers as { readonly get?: unknown }).get === "function") {
-    const getter = (headers as { readonly get: (name: string) => string | null }).get.bind(headers);
-    const retryAfter = getter("retry-after");
-    return retryAfter !== null ? { "retry-after": retryAfter } : {};
-  }
-  const normalized: Record<string, string> = {};
-  for (const [key, value] of Object.entries(
-    headers as Readonly<Record<string, string | undefined>>,
-  )) {
-    if (typeof value === "string") {
-      normalized[key.toLowerCase()] = value;
-    }
-  }
-  return normalized;
-}
-
-export function createFetchTransport(fetchFn: AscFetch): AscTransport {
-  return (url, init) =>
-    Effect.tryPromise({
-      try: async () => {
-        const response = await fetchFn(url, init);
-        const body = await response.text();
-        return {
-          status: response.status,
-          headers: normalizeHeaders(response.headers),
-          body,
-        };
-      },
-      catch: (cause) => {
-        const rawReason = cause instanceof Error ? cause.message : String(cause);
-        const reason = sanitizeSecretText(rawReason);
-        return new AscTransportError({
-          method: init.method,
-          path: url,
-          reason,
-          message: `App Store Connect ${init.method} ${url} network error: ${reason}`,
-        });
-      },
-    });
-}
-
 export function createHttpClientTransport(client: HttpClient.HttpClient): AscTransport {
   return Effect.fn("projectHub.distributeIosTestFlight.httpTransport")(function* (
     url: string,
-    init: AscFetchRequest,
+    init: AscTransportRequest,
   ) {
     let request =
       init.method === "GET"
@@ -578,39 +528,67 @@ export function createHttpClientTransport(client: HttpClient.HttpClient): AscTra
     if (init.body !== undefined) {
       request = HttpClientRequest.bodyText(request, init.body, "application/json");
     }
-    const response = yield* client.execute(request).pipe(
-      Effect.mapError((cause) => {
-        const reason = sanitizeSecretText(String(cause));
-        return new AscTransportError({
-          method: init.method,
-          path: url,
-          reason,
-          message: `App Store Connect ${init.method} ${url} transport error: ${reason}`,
-        });
-      }),
-    );
-    const body = yield* response.text.pipe(
-      Effect.mapError((cause) => {
-        const reason = sanitizeSecretText(String(cause));
-        return new AscTransportError({
-          method: init.method,
-          path: url,
-          reason,
-          message: `App Store Connect ${init.method} ${url} body read error: ${reason}`,
-        });
-      }),
-    );
-    const headers: Record<string, string> = {};
-    for (const [key, value] of Object.entries(response.headers)) {
-      if (typeof value === "string") {
-        headers[key.toLowerCase()] = value;
+
+    const executeAndRead = Effect.gen(function* () {
+      const response = yield* client.execute(request).pipe(
+        Effect.mapError((cause) => {
+          const reason = sanitizeSecretText(String(cause));
+          return new AscTransportError({
+            method: init.method,
+            path: url,
+            reason,
+            message: `App Store Connect ${init.method} ${url} transport error: ${reason}`,
+          });
+        }),
+      );
+      const body = yield* response.text.pipe(
+        Effect.mapError((cause) => {
+          const reason = sanitizeSecretText(String(cause));
+          return new AscTransportError({
+            method: init.method,
+            path: url,
+            reason,
+            message: `App Store Connect ${init.method} ${url} body read error: ${reason}`,
+          });
+        }),
+      );
+      const headers: Record<string, string> = {};
+      for (const [key, value] of Object.entries(response.headers)) {
+        if (typeof value === "string") {
+          headers[key.toLowerCase()] = value;
+        }
       }
+      return {
+        status: response.status,
+        headers,
+        body,
+      } satisfies AscTransportResponse;
+    });
+
+    if (init.timeoutMs === undefined) {
+      return yield* executeAndRead;
     }
-    return {
-      status: response.status,
-      headers,
-      body,
-    } satisfies AscTransportResponse;
+
+    const timeoutMs = Math.max(1, Math.floor(init.timeoutMs));
+    return yield* executeAndRead.pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(timeoutMs),
+        orElse: () =>
+          Effect.fail<AscTimeoutError | AscTransportError>(
+            init.deadlineTimeout
+              ? new AscTimeoutError({
+                  step: "request",
+                  message: `App Store Connect ${init.method} ${url} exceeded remaining polling deadline (${timeoutMs}ms).`,
+                })
+              : new AscTransportError({
+                  method: init.method,
+                  path: url,
+                  reason: `request timed out after ${timeoutMs}ms`,
+                  message: `App Store Connect ${init.method} ${url} timed out after ${timeoutMs}ms.`,
+                }),
+          ),
+      }),
+    );
   });
 }
 
@@ -653,7 +631,6 @@ function extractAscErrorDetail(body: string): string {
 export function parseRetryAfterMs(
   retryAfterHeader: string | undefined,
   nowMs: number,
-  maxDelayMs: number,
 ): number | undefined {
   if (!retryAfterHeader) return undefined;
   const trimmed = retryAfterHeader.trim();
@@ -661,32 +638,39 @@ export function parseRetryAfterMs(
   if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
     const seconds = Number(trimmed);
     if (Number.isFinite(seconds) && seconds >= 0) {
-      return Math.min(maxDelayMs, Math.ceil(seconds * 1000));
+      return Math.ceil(seconds * 1000);
     }
   }
   const parsedDateMs = Date.parse(trimmed);
   if (Number.isFinite(parsedDateMs)) {
-    return Math.min(maxDelayMs, Math.max(0, parsedDateMs - nowMs));
+    return Math.max(0, parsedDateMs - nowMs);
   }
   return undefined;
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 429 || (status >= 500 && status <= 599);
+function isIdempotentMethod(method: "GET" | "POST" | "PATCH"): boolean {
+  return method === "GET" || method === "PATCH";
+}
+
+function isServerErrorStatus(status: number): boolean {
+  return status >= 500 && status <= 599;
 }
 
 export function createAscClient(options: {
   readonly tokenProvider: AscTokenProvider;
-  readonly transport: AscTransport;
+  readonly httpClient: HttpClient.HttpClient;
   readonly nowMs?: () => number;
   readonly sleep?: (ms: number) => Effect.Effect<void>;
   readonly maxRetries?: number;
   readonly retryBaseDelayMs?: number;
   readonly retryMaxDelayMs?: number;
+  readonly requestTimeoutMs?: number;
 }): AscClient {
+  const transport = createHttpClientTransport(options.httpClient);
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const retryBaseDelayMs = options.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
   const retryMaxDelayMs = options.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const sleep = options.sleep ?? ((ms: number) => Effect.sleep(`${ms} millis`));
 
   const getNowMs = Effect.fn("projectHub.distributeIosTestFlight.nowMs")(function* () {
@@ -698,6 +682,7 @@ export function createAscClient(options: {
       readonly method: "GET" | "POST" | "PATCH";
       readonly pathOrUrl: string;
       readonly body?: unknown;
+      readonly deadlineMs?: number;
     }) {
       const validated = validateAscApiUrl(input.pathOrUrl);
       if (!validated.ok) {
@@ -708,9 +693,26 @@ export function createAscClient(options: {
       }
       const url = validated.url;
       const serializedBody = input.body !== undefined ? stringifyJson(input.body) : undefined;
+      const idempotent = isIdempotentMethod(input.method);
 
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
         const nowMs = yield* getNowMs();
+        let timeoutMs = requestTimeoutMs;
+        let deadlineTimeout = false;
+        if (input.deadlineMs !== undefined) {
+          const remainingMs = input.deadlineMs - nowMs;
+          if (remainingMs <= 0) {
+            return yield* new AscTimeoutError({
+              step: "request",
+              message: `Polling deadline exceeded before ${input.method} ${url}.`,
+            });
+          }
+          if (remainingMs <= requestTimeoutMs) {
+            timeoutMs = remainingMs;
+            deadlineTimeout = true;
+          }
+        }
+
         const token = options.tokenProvider.getToken(Math.floor(nowMs / 1000));
         const headers: Record<string, string> = {
           Authorization: `Bearer ${token}`,
@@ -720,16 +722,31 @@ export function createAscClient(options: {
           headers["Content-Type"] = "application/json";
         }
 
-        const requestInit: AscFetchRequest =
+        const requestInit: AscTransportRequest =
           serializedBody !== undefined
-            ? { method: input.method, headers, body: serializedBody }
-            : { method: input.method, headers };
+            ? { method: input.method, headers, body: serializedBody, timeoutMs, deadlineTimeout }
+            : { method: input.method, headers, timeoutMs, deadlineTimeout };
 
-        const responseOrError = yield* options.transport(url, requestInit).pipe(Effect.result);
+        const responseOrError = yield* transport(url, requestInit).pipe(Effect.result);
 
         if (responseOrError._tag === "Failure") {
-          if (attempt < maxRetries) {
+          if (responseOrError.failure._tag === "AscTimeoutError") {
+            return yield* responseOrError.failure;
+          }
+          // Only replay idempotent methods after an ambiguous transport failure; POST creates
+          // may already have committed server-side and are reconciled by callers via GET.
+          if (idempotent && attempt < maxRetries) {
             const delayMs = Math.min(retryMaxDelayMs, retryBaseDelayMs * 2 ** attempt);
+            if (input.deadlineMs !== undefined) {
+              const afterMs = yield* getNowMs();
+              const remainingMs = input.deadlineMs - afterMs;
+              if (remainingMs <= 0 || delayMs >= remainingMs) {
+                return yield* new AscTimeoutError({
+                  step: "request",
+                  message: `Polling deadline exceeded while retrying ${input.method} ${url} after transport error: ${responseOrError.failure.reason}`,
+                });
+              }
+            }
             yield* sleep(delayMs);
             continue;
           }
@@ -751,14 +768,31 @@ export function createAscClient(options: {
           return { status: response.status, json: parsed.value };
         }
 
-        if (isRetryableStatus(response.status) && attempt < maxRetries) {
-          const retryAfterMs = parseRetryAfterMs(
-            response.headers["retry-after"],
-            nowMs,
-            retryMaxDelayMs,
-          );
-          const backoffMs = Math.min(retryMaxDelayMs, retryBaseDelayMs * 2 ** attempt);
-          yield* sleep(retryAfterMs ?? backoffMs);
+        const canRetryResponse =
+          attempt < maxRetries &&
+          (response.status === 429 || (idempotent && isServerErrorStatus(response.status)));
+
+        if (canRetryResponse) {
+          const afterMs = yield* getNowMs();
+          const retryAfterMs = parseRetryAfterMs(response.headers["retry-after"], afterMs);
+          const delayMs =
+            retryAfterMs ?? Math.min(retryMaxDelayMs, retryBaseDelayMs * 2 ** attempt);
+
+          if (input.deadlineMs !== undefined) {
+            const remainingMs = input.deadlineMs - afterMs;
+            if (remainingMs <= 0 || delayMs >= remainingMs) {
+              const detail =
+                retryAfterMs !== undefined
+                  ? `App Store Connect requested Retry-After of ${Math.ceil(retryAfterMs / 1000)}s, which exceeds remaining polling deadline (${Math.max(0, Math.ceil(remainingMs / 1000))}s).`
+                  : `Polling deadline exceeded while retrying HTTP ${response.status} from ${input.method} ${url}.`;
+              return yield* new AscTimeoutError({
+                step: "request",
+                message: detail,
+              });
+            }
+          }
+
+          yield* sleep(delayMs);
           continue;
         }
 
@@ -829,7 +863,23 @@ export const pollForValidBuild = Effect.fn("projectHub.distributeIosTestFlight.p
     let lastState = "MISSING";
 
     for (let attempt = 1; ; attempt += 1) {
-      const { json } = yield* options.client.requestJson({ method: "GET", pathOrUrl: path });
+      const responseResult = yield* options.client
+        .requestJson({ method: "GET", pathOrUrl: path, deadlineMs })
+        .pipe(Effect.result);
+
+      if (responseResult._tag === "Failure") {
+        if (responseResult.failure._tag === "AscTimeoutError") {
+          const nowMs = yield* getNowMs();
+          const elapsedSec = Math.round((nowMs - startMs) / 1000);
+          return yield* new AscDistributionError({
+            step: "poll-build",
+            message: `Timed out after ${elapsedSec}s waiting for App Store Connect build ${options.version} (${options.buildNumber}) to become VALID (last state: ${lastState}): ${responseResult.failure.message}`,
+          });
+        }
+        return yield* responseResult.failure;
+      }
+
+      const { json } = responseResult.success;
       const data = isRecord(json) && Array.isArray(json.data) ? json.data : [];
       const first = data[0];
       if (isRecord(first) && typeof first.id === "string" && first.id.length > 0) {
@@ -859,7 +909,7 @@ export const pollForValidBuild = Effect.fn("projectHub.distributeIosTestFlight.p
 
       const nowMs = yield* getNowMs();
       const remainingMs = deadlineMs - nowMs;
-      if (remainingMs <= 0) {
+      if (remainingMs <= 0 || options.pollIntervalMs >= remainingMs) {
         const elapsedSec = Math.round((nowMs - startMs) / 1000);
         return yield* new AscDistributionError({
           step: "poll-build",
@@ -867,7 +917,7 @@ export const pollForValidBuild = Effect.fn("projectHub.distributeIosTestFlight.p
         });
       }
 
-      const waitMs = Math.min(options.pollIntervalMs, remainingMs);
+      const waitMs = options.pollIntervalMs;
       if (options.logProgress) {
         const elapsedSec = Math.round((nowMs - startMs) / 1000);
         yield* options.logProgress(
@@ -1046,19 +1096,41 @@ function stripRawMarkdownToPlainText(text: string): string {
     .trim();
 }
 
+function truncateUtf8Bytes(text: string, maxBytes: number, ellipsis = "..."): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+    return text;
+  }
+  const ellipsisBytes = Buffer.byteLength(ellipsis, "utf8");
+  if (maxBytes <= ellipsisBytes) {
+    let prefix = "";
+    let used = 0;
+    for (const char of text) {
+      const charBytes = Buffer.byteLength(char, "utf8");
+      if (used + charBytes > maxBytes) break;
+      prefix += char;
+      used += charBytes;
+    }
+    return prefix;
+  }
+
+  const budget = maxBytes - ellipsisBytes;
+  let prefix = "";
+  let used = 0;
+  for (const char of text) {
+    const charBytes = Buffer.byteLength(char, "utf8");
+    if (used + charBytes > budget) break;
+    prefix += char;
+    used += charBytes;
+  }
+  return `${prefix.trimEnd()}${ellipsis}`;
+}
+
 export function formatTestFlightWhatsNew(
   rawText: string,
-  maxLength = TESTFLIGHT_WHATS_NEW_MAX_LENGTH,
+  maxBytes = TESTFLIGHT_WHATS_NEW_MAX_BYTES,
 ): string {
   const cleaned = stripRawMarkdownToPlainText(rawText);
-  if (cleaned.length <= maxLength) {
-    return cleaned;
-  }
-  if (maxLength <= 3) {
-    return cleaned.slice(0, maxLength);
-  }
-  const truncated = cleaned.slice(0, maxLength - 3).trimEnd();
-  return `${truncated}...`;
+  return truncateUtf8Bytes(cleaned, maxBytes);
 }
 
 function formatChangelogEntryForTestFlight(entry: {
@@ -1089,10 +1161,10 @@ export function deriveWhatsNewFromChangelogMarkdown(input: {
   readonly markdown: string | undefined;
   readonly tag: string | undefined;
   readonly version: string;
-  readonly maxLength?: number;
+  readonly maxBytes?: number;
 }): { readonly text: string; readonly source: "changelog" | "fallback" } {
   const fallbackLabel = input.tag && input.tag.trim().length > 0 ? input.tag.trim() : input.version;
-  const fallback = formatTestFlightWhatsNew(`B3 Project Hub ${fallbackLabel}`, input.maxLength);
+  const fallback = formatTestFlightWhatsNew(`B3 Project Hub ${fallbackLabel}`, input.maxBytes);
 
   if (!input.tag || input.tag.trim().length === 0 || !input.markdown) {
     return { text: fallback, source: "fallback" };
@@ -1107,7 +1179,7 @@ export function deriveWhatsNewFromChangelogMarkdown(input: {
   const matched = parsed.changelog.releases.find((release) => release.tag === tag);
   if (matched && hasChangelogBody(matched)) {
     return {
-      text: formatTestFlightWhatsNew(formatChangelogEntryForTestFlight(matched), input.maxLength),
+      text: formatTestFlightWhatsNew(formatChangelogEntryForTestFlight(matched), input.maxBytes),
       source: "changelog",
     };
   }
@@ -1120,7 +1192,7 @@ export function deriveWhatsNewFromChangelogMarkdown(input: {
     return {
       text: formatTestFlightWhatsNew(
         formatChangelogEntryForTestFlight(parsed.changelog.unreleased),
-        input.maxLength,
+        input.maxBytes,
       ),
       source: "changelog",
     };
@@ -1129,63 +1201,97 @@ export function deriveWhatsNewFromChangelogMarkdown(input: {
   return { text: fallback, source: "fallback" };
 }
 
-export const upsertBetaBuildLocalization = Effect.fn(
-  "projectHub.distributeIosTestFlight.upsertBetaBuildLocalization",
-)(function* (client: AscClient, buildId: string, whatsNew: string, locale = "en-US") {
+function isAmbiguousWriteError(error: DistributeError): boolean {
+  return (
+    error._tag === "AscTransportError" ||
+    (error._tag === "AscHttpError" && (error.status === 409 || isServerErrorStatus(error.status)))
+  );
+}
+
+const findBetaBuildLocalizationId = Effect.fn(
+  "projectHub.distributeIosTestFlight.findBetaBuildLocalizationId",
+)(function* (client: AscClient, buildId: string, locale: string) {
   const listPath = `/v1/builds/${encodeURIComponent(buildId)}/betaBuildLocalizations?limit=50`;
   const { json } = yield* client.requestJson({ method: "GET", pathOrUrl: listPath });
   const data = isRecord(json) && Array.isArray(json.data) ? json.data : [];
-
-  let existingId: string | undefined;
   for (const entry of data) {
     if (!isRecord(entry) || typeof entry.id !== "string") continue;
     const attributes = isRecord(entry.attributes) ? entry.attributes : {};
     if (attributes.locale === locale) {
-      existingId = entry.id;
-      break;
+      return entry.id;
     }
   }
+  return undefined;
+});
 
-  if (existingId !== undefined) {
-    yield* client.requestJson({
-      method: "PATCH",
-      pathOrUrl: `/v1/betaBuildLocalizations/${encodeURIComponent(existingId)}`,
-      body: {
-        data: {
-          type: "betaBuildLocalizations",
-          id: existingId,
-          attributes: { whatsNew },
-        },
-      },
-    });
-    return { action: "updated" as const, id: existingId };
-  }
-
-  const created = yield* client.requestJson({
-    method: "POST",
-    pathOrUrl: "/v1/betaBuildLocalizations",
+const patchBetaBuildLocalization = Effect.fn(
+  "projectHub.distributeIosTestFlight.patchBetaBuildLocalization",
+)(function* (client: AscClient, localizationId: string, whatsNew: string) {
+  yield* client.requestJson({
+    method: "PATCH",
+    pathOrUrl: `/v1/betaBuildLocalizations/${encodeURIComponent(localizationId)}`,
     body: {
       data: {
         type: "betaBuildLocalizations",
-        attributes: { locale, whatsNew },
-        relationships: {
-          build: {
-            data: {
-              type: "builds",
-              id: buildId,
+        id: localizationId,
+        attributes: { whatsNew },
+      },
+    },
+  });
+  return { action: "updated" as const, id: localizationId };
+});
+
+export const upsertBetaBuildLocalization = Effect.fn(
+  "projectHub.distributeIosTestFlight.upsertBetaBuildLocalization",
+)(function* (client: AscClient, buildId: string, whatsNew: string, locale = "en-US") {
+  const existingId = yield* findBetaBuildLocalizationId(client, buildId, locale);
+  if (existingId !== undefined) {
+    return yield* patchBetaBuildLocalization(client, existingId, whatsNew);
+  }
+
+  const createResult = yield* client
+    .requestJson({
+      method: "POST",
+      pathOrUrl: "/v1/betaBuildLocalizations",
+      body: {
+        data: {
+          type: "betaBuildLocalizations",
+          attributes: { locale, whatsNew },
+          relationships: {
+            build: {
+              data: {
+                type: "builds",
+                id: buildId,
+              },
             },
           },
         },
       },
-    },
-  });
-  const createdId =
-    isRecord(created.json) &&
-    isRecord(created.json.data) &&
-    typeof created.json.data.id === "string"
-      ? created.json.data.id
-      : undefined;
-  return { action: "created" as const, id: createdId };
+    })
+    .pipe(Effect.result);
+
+  if (createResult._tag === "Success") {
+    const createdId =
+      isRecord(createResult.success.json) &&
+      isRecord(createResult.success.json.data) &&
+      typeof createResult.success.json.data.id === "string"
+        ? createResult.success.json.data.id
+        : undefined;
+    return { action: "created" as const, id: createdId };
+  }
+
+  // Reconcile ambiguous POST outcomes via GET before failing so a committed create followed by
+  // a dropped response or concurrent 409 recovers cleanly via PATCH instead of replaying POST.
+  if (isAmbiguousWriteError(createResult.failure)) {
+    const reconciled = yield* findBetaBuildLocalizationId(client, buildId, locale).pipe(
+      Effect.result,
+    );
+    if (reconciled._tag === "Success" && reconciled.success !== undefined) {
+      return yield* patchBetaBuildLocalization(client, reconciled.success, whatsNew);
+    }
+  }
+
+  return yield* createResult.failure;
 });
 
 export const attachBuildToBetaGroups = Effect.fn(
@@ -1206,11 +1312,11 @@ export const attachBuildToBetaGroups = Effect.fn(
       continue;
     }
 
-    if (attachResult.failure._tag === "AscHttpError" && attachResult.failure.status === 409) {
+    if (isAmbiguousWriteError(attachResult.failure)) {
       const verify = yield* client
         .requestJson({
           method: "GET",
-          pathOrUrl: `/v1/betaGroups/${encodeURIComponent(group.id)}/builds?filter[id]=${encodeURIComponent(buildId)}&limit=1`,
+          pathOrUrl: `/v1/builds?filter[id]=${encodeURIComponent(buildId)}&filter[betaGroups]=${encodeURIComponent(group.id)}&limit=1`,
         })
         .pipe(Effect.result);
       if (verify._tag === "Success") {
@@ -1229,32 +1335,80 @@ export const attachBuildToBetaGroups = Effect.fn(
   }
 });
 
-export const ensureBetaAppReviewSubmission = Effect.fn(
-  "projectHub.distributeIosTestFlight.ensureBetaAppReviewSubmission",
+type ReadReviewSubmissionResult =
+  | { readonly kind: "missing" }
+  | {
+      readonly kind: "present";
+      readonly submissionId: string;
+      readonly reviewState: string | null;
+    };
+
+const readBetaAppReviewSubmission = Effect.fn(
+  "projectHub.distributeIosTestFlight.readBetaAppReviewSubmission",
 )(function* (client: AscClient, buildId: string) {
   const existingPath = `/v1/builds/${encodeURIComponent(buildId)}/betaAppReviewSubmission`;
   const existingResult = yield* client
     .requestJson({ method: "GET", pathOrUrl: existingPath })
     .pipe(Effect.result);
 
-  if (existingResult._tag === "Success") {
-    const json = existingResult.success.json;
-    const data = isRecord(json) ? json.data : null;
-    if (isRecord(data) && typeof data.id === "string" && data.id.length > 0) {
-      const attributes = isRecord(data.attributes) ? data.attributes : {};
-      const reviewState =
-        typeof attributes.betaReviewState === "string" ? attributes.betaReviewState : null;
-      return {
-        status: "already-submitted" as const,
-        submissionId: data.id,
-        reviewState,
-      };
+  if (existingResult._tag === "Failure") {
+    if (existingResult.failure._tag === "AscHttpError" && existingResult.failure.status === 404) {
+      return { kind: "missing" } satisfies ReadReviewSubmissionResult;
     }
-  } else if (
-    existingResult.failure._tag !== "AscHttpError" ||
-    existingResult.failure.status !== 404
-  ) {
     return yield* existingResult.failure;
+  }
+
+  const json = existingResult.success.json;
+  const data = isRecord(json) ? json.data : null;
+  if (isRecord(data) && typeof data.id === "string" && data.id.length > 0) {
+    const attributes = isRecord(data.attributes) ? data.attributes : {};
+    const reviewState =
+      typeof attributes.betaReviewState === "string" ? attributes.betaReviewState : null;
+    return {
+      kind: "present",
+      submissionId: data.id,
+      reviewState,
+    } satisfies ReadReviewSubmissionResult;
+  }
+
+  return { kind: "missing" } satisfies ReadReviewSubmissionResult;
+});
+
+function validateExistingReviewState(
+  buildId: string,
+  submissionId: string,
+  reviewState: string | null,
+  contextError?: string,
+): Effect.Effect<
+  {
+    readonly status: "already-submitted";
+    readonly submissionId: string;
+    readonly reviewState: string;
+  },
+  AscDistributionError
+> {
+  if (reviewState !== null && ACCEPTED_BETA_REVIEW_STATES.has(reviewState)) {
+    return Effect.succeed({
+      status: "already-submitted" as const,
+      submissionId,
+      reviewState,
+    });
+  }
+  const suffix = contextError ? ` (submit error: ${contextError})` : "";
+  return Effect.fail(
+    new AscDistributionError({
+      step: "beta-review",
+      message: `Beta App Review submission "${submissionId}" for build "${buildId}" is in non-distributable state "${reviewState ?? "UNKNOWN"}" (expected WAITING_FOR_REVIEW, IN_REVIEW, or APPROVED)${suffix}.`,
+    }),
+  );
+}
+
+export const ensureBetaAppReviewSubmission = Effect.fn(
+  "projectHub.distributeIosTestFlight.ensureBetaAppReviewSubmission",
+)(function* (client: AscClient, buildId: string) {
+  const existing = yield* readBetaAppReviewSubmission(client, buildId);
+  if (existing.kind === "present") {
+    return yield* validateExistingReviewState(buildId, existing.submissionId, existing.reviewState);
   }
 
   const submitResult = yield* client
@@ -1284,6 +1438,12 @@ export const ensureBetaAppReviewSubmission = Effect.fn(
     const attributes = data && isRecord(data.attributes) ? data.attributes : {};
     const reviewState =
       typeof attributes.betaReviewState === "string" ? attributes.betaReviewState : null;
+    if (reviewState !== null && !ACCEPTED_BETA_REVIEW_STATES.has(reviewState)) {
+      return yield* new AscDistributionError({
+        step: "beta-review",
+        message: `Beta App Review submission "${submissionId ?? "unknown"}" for build "${buildId}" returned non-distributable state "${reviewState}".`,
+      });
+    }
     return {
       status: "submitted" as const,
       submissionId,
@@ -1291,12 +1451,20 @@ export const ensureBetaAppReviewSubmission = Effect.fn(
     };
   }
 
-  if (submitResult.failure._tag === "AscHttpError" && submitResult.failure.status === 409) {
-    return {
-      status: "already-submitted" as const,
-      submissionId: null,
-      reviewState: null,
-    };
+  if (isAmbiguousWriteError(submitResult.failure)) {
+    const rechecked = yield* readBetaAppReviewSubmission(client, buildId).pipe(Effect.result);
+    if (rechecked._tag === "Success" && rechecked.success.kind === "present") {
+      return yield* validateExistingReviewState(
+        buildId,
+        rechecked.success.submissionId,
+        rechecked.success.reviewState,
+        submitResult.failure.message,
+      );
+    }
+    return yield* new AscDistributionError({
+      step: "beta-review",
+      message: `Beta App Review submission for build "${buildId}" failed and re-check confirmed no active submission for this build (another build may already be in review or required metadata may be missing): ${submitResult.failure.message}`,
+    });
   }
 
   return yield* submitResult.failure;
@@ -1410,16 +1578,7 @@ export const runDistributeIosTestFlight = Effect.fn("projectHub.distributeIosTes
       );
     }
 
-    let transport: AscTransport;
-    if (overrides.transport) {
-      transport = overrides.transport;
-    } else if (overrides.fetch) {
-      transport = createFetchTransport(overrides.fetch);
-    } else {
-      const httpClient = yield* HttpClient.HttpClient;
-      transport = createHttpClientTransport(httpClient);
-    }
-
+    const httpClient = yield* HttpClient.HttpClient;
     const tokenProvider = createAscTokenProvider({
       privateKeyPem,
       keyId: options.ascApiKeyId,
@@ -1428,7 +1587,7 @@ export const runDistributeIosTestFlight = Effect.fn("projectHub.distributeIosTes
 
     const client = createAscClient({
       tokenProvider,
-      transport,
+      httpClient,
       ...(overrides.nowMs ? { nowMs: overrides.nowMs } : {}),
       ...(overrides.sleep ? { sleep: overrides.sleep } : {}),
       ...(overrides.maxRetries !== undefined ? { maxRetries: overrides.maxRetries } : {}),
@@ -1437,6 +1596,9 @@ export const runDistributeIosTestFlight = Effect.fn("projectHub.distributeIosTes
         : {}),
       ...(overrides.retryMaxDelayMs !== undefined
         ? { retryMaxDelayMs: overrides.retryMaxDelayMs }
+        : {}),
+      ...(overrides.requestTimeoutMs !== undefined
+        ? { requestTimeoutMs: overrides.requestTimeoutMs }
         : {}),
     });
 
