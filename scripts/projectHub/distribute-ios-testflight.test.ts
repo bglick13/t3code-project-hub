@@ -1014,6 +1014,29 @@ describe("group attachment, Beta App Review submission, and retries", () => {
       if (res6._tag === "Failure") {
         assert.include(res6.failure.message, "REJECTED");
       }
+
+      // Case 7 (R2 P2): POST 503 followed by failed follow-up GET 503 reports the lookup failure alongside the POST error (never "confirmed no active submission").
+      const clock7 = createVirtualClock(1_700_000_000_000);
+      let getCalls7 = 0;
+      const client7 = yield* makeTestClient(
+        async (_url, init) => {
+          const method = init?.method ?? "GET";
+          if (method === "GET") {
+            getCalls7 += 1;
+            if (getCalls7 === 1) return jsonResponse(404, { errors: [{ title: "Not Found" }] });
+            return jsonResponse(503, { errors: [{ detail: "Lookup temporarily unavailable" }] });
+          }
+          return jsonResponse(503, { errors: [{ detail: "Submit gateway timeout" }] });
+        },
+        { nowMs: clock7.nowMs, sleep: clock7.sleep },
+      );
+      const res7 = yield* ensureBetaAppReviewSubmission(client7, "build-1").pipe(Effect.result);
+      assert.strictEqual(res7._tag, "Failure");
+      if (res7._tag === "Failure") {
+        assert.include(res7.failure.message, "Submit gateway timeout");
+        assert.include(res7.failure.message, "Lookup temporarily unavailable");
+        assert.notInclude(res7.failure.message, "confirmed no active submission");
+      }
     }),
   );
 

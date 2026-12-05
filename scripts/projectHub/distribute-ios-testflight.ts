@@ -1453,17 +1453,23 @@ export const ensureBetaAppReviewSubmission = Effect.fn(
 
   if (isAmbiguousWriteError(submitResult.failure)) {
     const rechecked = yield* readBetaAppReviewSubmission(client, buildId).pipe(Effect.result);
-    if (rechecked._tag === "Success" && rechecked.success.kind === "present") {
-      return yield* validateExistingReviewState(
-        buildId,
-        rechecked.success.submissionId,
-        rechecked.success.reviewState,
-        submitResult.failure.message,
-      );
+    if (rechecked._tag === "Success") {
+      if (rechecked.success.kind === "present") {
+        return yield* validateExistingReviewState(
+          buildId,
+          rechecked.success.submissionId,
+          rechecked.success.reviewState,
+          submitResult.failure.message,
+        );
+      }
+      return yield* new AscDistributionError({
+        step: "beta-review",
+        message: `Beta App Review submission for build "${buildId}" failed and re-check confirmed no active submission for this build (another build may already be in review or required metadata may be missing): ${submitResult.failure.message}`,
+      });
     }
     return yield* new AscDistributionError({
       step: "beta-review",
-      message: `Beta App Review submission for build "${buildId}" failed and re-check confirmed no active submission for this build (another build may already be in review or required metadata may be missing): ${submitResult.failure.message}`,
+      message: `Beta App Review submission for build "${buildId}" failed (${submitResult.failure.message}) and follow-up submission lookup also failed (${rechecked.failure.message}).`,
     });
   }
 
