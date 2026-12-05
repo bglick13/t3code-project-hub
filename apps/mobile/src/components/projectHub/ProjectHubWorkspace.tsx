@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -9,8 +10,11 @@ import {
   markProjectHubCatchUpBriefAutoFocused,
   subscribeProjectHubCatchUp,
 } from "@t3tools/client-runtime/project-hub-catch-up";
-import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
-import { useGT, useMessages } from "gt-react-native";
+import {
+  openOutboxQuestions,
+  resolveProjectHubOutboxCounts,
+} from "@t3tools/client-runtime/project-hub-outbox-questions";
+import { part, plural, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Keyboard, Pressable, View } from "react-native";
@@ -133,6 +137,7 @@ export function ProjectHubWorkspace(props: {
   readonly projectId: ProjectId;
   readonly project?: EnvironmentProject | null;
   readonly snapshot: ProjectHubSnapshot;
+  readonly workerThreads?: ReadonlyArray<EnvironmentThreadShell>;
   readonly activeWorkerCount: number;
   readonly deepLink?: ProjectHubDeepLinkParams | null;
   readonly renderThreadPane: (threadId: ThreadId, isVisible: boolean) => ReactNode;
@@ -145,6 +150,11 @@ export function ProjectHubWorkspace(props: {
   const [splitOrder, setSplitOrder] = useProjectHubSplitOrder();
   const isSplitPane = splitPage.mode === "split";
   const coordinatorOnLeft = splitOrder === "coordinator-left";
+  const hubPaneWidth = isSplitPane
+    ? ((coordinatorOnLeft ? splitPage.trailingWidth : splitPage.leadingWidth) ??
+      splitPage.contentWidth)
+    : splitPage.contentWidth;
+  const isLargeDynamicType = (splitPage.fontScale ?? 1) >= 1.5;
 
   const currentDeepLinkSig = buildProjectHubDeepLinkSignature(props.deepLink);
   const [syncedDeepLinkSig, setSyncedDeepLinkSig] = useState(currentDeepLinkSig);
@@ -247,6 +257,8 @@ export function ProjectHubWorkspace(props: {
 
   const outboxCounts = resolveProjectHubOutboxCounts(props.snapshot);
   const unreadOutboxCount = outboxCounts.unread;
+  const openOutboxQuestionCount = openOutboxQuestions(props.snapshot.outbox).length;
+  const showCoordinatorOutbox = !(isSplitPane && viewState.activeTab === "overview");
   const readyTaskCount = props.snapshot.tasks.filter((task) => task.status === "ready").length;
   const staleHabitCount = (props.snapshot.provisionalHabits ?? []).filter(
     (habit) => habit.status === "stale",
@@ -311,7 +323,11 @@ export function ProjectHubWorkspace(props: {
       label:
         viewState.inspectedThreadId !== null
           ? gt`Worker`
-          : gt({ context: "Project Hub compact pane" })`Coordinator`,
+          : unreadOutboxCount > 0
+            ? gt({
+                context: "Project Hub compact pane with unread count",
+              })`Coordinator · ${{ count: unreadOutboxCount }}`
+            : gt({ context: "Project Hub compact pane" })`Coordinator`,
     },
   ];
 
@@ -360,11 +376,35 @@ export function ProjectHubWorkspace(props: {
         onOpenFullscreenThread={props.onOpenFullscreenThread}
       />
       {activeThreadId !== null && activeThreadId === coordinatorThreadId ? (
-        <CoordinatorOutboxQuestions
-          environmentId={props.environmentId}
-          outbox={props.snapshot.outbox}
-          supportsCustomAnswer={props.snapshot.supportsOutboxCustomAnswer === true}
-        />
+        showCoordinatorOutbox ? (
+          <CoordinatorOutboxQuestions
+            environmentId={props.environmentId}
+            outbox={props.snapshot.outbox}
+            supportsCustomAnswer={props.snapshot.supportsOutboxCustomAnswer === true}
+          />
+        ) : openOutboxQuestionCount > 0 ? (
+          <View className="flex-row items-center gap-1.5 border-b border-border-subtle bg-card px-3 py-2">
+            <SymbolView
+              name="questionmark.bubble"
+              size={13}
+              tintColorClassName="accent-foreground-muted"
+            />
+            <Text
+              textRole="caption"
+              numberOfLines={1}
+              className="min-w-0 flex-1 text-foreground-muted"
+            >
+              {gt`${plural(
+                { count: openOutboxQuestionCount },
+                {
+                  one: part`${{ count: openOutboxQuestionCount }} decision waiting · answer it on the Overview`,
+                  other: part`${{ count: openOutboxQuestionCount }} decisions waiting · answer them on the Overview`,
+                },
+              )}`}
+              {coordinatorOnLeft ? " →" : " ←"}
+            </Text>
+          </View>
+        ) : null
       ) : null}
       {activeThreadId ? (
         <View className="min-h-0 flex-1 overflow-hidden">
@@ -430,12 +470,14 @@ export function ProjectHubWorkspace(props: {
           projectId={props.projectId}
           project={props.project}
           snapshot={props.snapshot}
+          workerThreads={props.workerThreads}
           activeWorkerCount={props.activeWorkerCount}
+          paneWidth={hubPaneWidth}
+          largeText={isLargeDynamicType}
           catchUpBrief={catchUpBrief}
           scrollsToTop={showHubPane}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onOpenProjectSettings={props.onOpenProjectSettings}
-          onJumpToCoordinator={handleJumpToCoordinator}
           onOpenThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}
         />

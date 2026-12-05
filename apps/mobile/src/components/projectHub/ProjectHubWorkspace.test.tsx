@@ -158,7 +158,9 @@ vi.mock("../ui/SegmentedControl", () => ({
   ),
 }));
 
-vi.mock("./OutboxQuestion", () => ({ CoordinatorOutboxQuestions: () => null }));
+vi.mock("./OutboxQuestion", () => ({
+  CoordinatorOutboxQuestions: () => <div data-testid="coordinator-outbox-card" />,
+}));
 vi.mock("./ProjectHubOverviewTab", () => ({
   ProjectHubOverviewTab: ({ scrollsToTop }: { scrollsToTop?: boolean }) => (
     <div data-testid="hub-overview" data-scrolls-to-top={String(scrollsToTop)} />
@@ -433,6 +435,117 @@ it("defaults to coordinator-left in split mode, hides the compact toggle, and sw
     setSplitOrderSpy.mockClear();
     mockedCoordinatorViewMode = "all";
     setCoordinatorViewModeSpy.mockClear();
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("suppresses the duplicate Coordinator Outbox card when Overview is visible in split mode and restores it on other tabs", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockedSplitOrder = "coordinator-left";
+  mockedSplitPage = {
+    mode: "split",
+    contentWidth: 875,
+    leadingWidth: 399,
+    gap: 1,
+    trailingWidth: 475,
+    alignedToHinge: true,
+    horizontalSafeInsetLeft: 76,
+    horizontalSafeInsetRight: 0,
+  };
+
+  const base = makeSnapshot();
+  const snapshotWithQuestion: ProjectHubSnapshot = {
+    ...base,
+    outbox: [
+      {
+        id: "msg-decision-1",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Pick rollout channel",
+        body: "Should we ship to TestFlight first?",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        options: [
+          { id: "a", label: "TestFlight first", recommended: true },
+          { id: "b", label: "Direct to App Store" },
+        ],
+        answer: null,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        deliveredAt: "2026-01-01T00:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshotWithQuestion}
+          activeWorkerCount={0}
+          renderThreadPane={(threadId, isVisible) => (
+            <div
+              data-testid="embedded-thread"
+              data-thread-id={threadId}
+              data-visible={String(isVisible)}
+            />
+          )}
+        />,
+      );
+    });
+
+    // Overview is active in split mode: Coordinator shows the one-line note instead of duplicating the Outbox card.
+    expect(container.querySelector('[data-testid="coordinator-outbox-card"]')).toBeNull();
+    expect(container.textContent).toContain("1 decision waiting · answer it on the Overview →");
+
+    // Switching Hub to Board restores the full Coordinator Outbox card.
+    const boardTab = container.querySelector<HTMLButtonElement>('[data-segment="board"]');
+    await act(async () => {
+      boardTab!.click();
+    });
+    expect(container.querySelector('[data-testid="coordinator-outbox-card"]')).not.toBeNull();
+    expect(container.textContent).not.toContain("decision waiting · answer it on the Overview");
+
+    // In single mode, compact toggle displays unread count badge "Coordinator · 1".
+    mockedSplitPage = {
+      mode: "single",
+      contentWidth: 466,
+      leadingWidth: null,
+      gap: 0,
+      trailingWidth: null,
+      alignedToHinge: false,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    };
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshotWithQuestion}
+          activeWorkerCount={0}
+          renderThreadPane={(threadId, isVisible) => (
+            <div
+              data-testid="embedded-thread"
+              data-thread-id={threadId}
+              data-visible={String(isVisible)}
+            />
+          )}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-segment="thread"]')?.textContent).toBe("Coordinator · 1");
+  } finally {
+    mockedSplitOrder = "coordinator-left";
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

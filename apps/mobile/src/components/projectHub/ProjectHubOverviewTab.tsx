@@ -12,7 +12,9 @@ import {
   resolveProjectHubOutboxCounts,
   type ProjectHubOutboxFilter,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   computeNextAttentionTransitionMs,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
@@ -102,12 +104,15 @@ export function ProjectHubOverviewTab(props: {
   readonly projectId: ProjectId;
   readonly project?: EnvironmentProject | null | undefined;
   readonly snapshot: ProjectHubSnapshot;
+  readonly workerThreads?: ReadonlyArray<EnvironmentThreadShell> | undefined;
   readonly activeWorkerCount: number;
+  readonly paneWidth?: number | undefined;
+  readonly largeText?: boolean | undefined;
   readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
   readonly scrollsToTop?: boolean;
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
   readonly onOpenProjectSettings?: (() => void) | undefined;
-  readonly onJumpToCoordinator: () => void;
+  readonly onOpenThreads?: (() => void) | undefined;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
 }) {
@@ -120,7 +125,41 @@ export function ProjectHubOverviewTab(props: {
     mode: "balanced",
     digestIntervalMinutes: 60,
   };
-  const coordinatorThreadId = config?.coordinatorThreadId ?? null;
+  const paneWidth = props.paneWidth ?? 400;
+  const isWidePane = paneWidth >= 560;
+  const largeText = props.largeText === true;
+  const activeThreadPreviewLimit = paneWidth < 480 ? 2 : 3;
+
+  const activeWorkerEntries = (props.workerThreads ?? [])
+    .filter((thread) => {
+      if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
+      if (thread.settledOverride === "settled") return false;
+      if (thread.settledOverride !== "active" && thread.settledAt !== null) return false;
+      return true;
+    })
+    .flatMap(
+      (
+        thread,
+      ): ReadonlyArray<{
+        readonly thread: EnvironmentThreadShell;
+        readonly state: "waiting" | "working";
+      }> => {
+        const waiting =
+          thread.hasPendingApprovals ||
+          thread.hasPendingUserInput ||
+          thread.hasActionableProposedPlan ||
+          (thread.pendingGuestMessageCount ?? 0) > 0;
+        if (waiting) return [{ thread, state: "waiting" }];
+        if (isThreadWorking(thread) || thread.pendingBackgroundTasks.length > 0) {
+          return [{ thread, state: "working" }];
+        }
+        return [];
+      },
+    )
+    .sort((a, b) => {
+      if (a.state !== b.state) return a.state === "waiting" ? -1 : 1;
+      return b.thread.updatedAt.localeCompare(a.thread.updatedAt);
+    });
 
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
@@ -996,6 +1035,303 @@ export function ProjectHubOverviewTab(props: {
         snapshot.outbox.find((item) => item.id === readingOutboxId) ??
         null);
 
+  const outboxSection = (
+    <View className="gap-2.5">
+      <View className="flex-row items-center justify-between gap-2 px-1">
+        <View className="flex-row items-center gap-2">
+          <SymbolView name="bell.badge" size={17} tintColorClassName="accent-foreground" />
+          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+            <T>Outbox</T>
+          </Text>
+          {unreadOutboxCount > 0 ? (
+            <View className="rounded-full bg-warning px-2 py-0.5">
+              <Text textRole="micro" className="font-t3-bold text-warning-foreground">
+                {unreadOutboxCount}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        <View className="flex-row gap-1.5">
+          <Chip
+            label={gt`Unread`}
+            size="small"
+            selected={!showAllOutbox}
+            onPress={() => setShowAllOutbox(false)}
+          />
+          <Chip
+            label={gt({ context: "outbox filter" })`All`}
+            size="small"
+            selected={showAllOutbox}
+            onPress={() => setShowAllOutbox(true)}
+          />
+        </View>
+      </View>
+
+      {outboxHistoryError !== null ? (
+        <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card p-3">
+          <Text textRole="caption" className="min-w-0 flex-1 text-danger-foreground">
+            {outboxHistoryError}
+          </Text>
+          <Chip
+            label={gt`Retry`}
+            icon="arrow.clockwise"
+            size="small"
+            onPress={() => setOutboxHistoryRetryNonce((nonce) => nonce + 1)}
+          />
+        </View>
+      ) : null}
+
+      {visibleOutbox.length === 0 ? (
+        <View className="flex-row items-center gap-2 rounded-2xl border border-border-subtle bg-card px-3.5 py-2.5">
+          <SymbolView
+            name="checkmark.circle"
+            size={15}
+            tintColorClassName="accent-foreground-muted"
+          />
+          <Text textRole="footnote" className="min-w-0 flex-1 text-foreground-muted">
+            {showAllOutbox ? <T>No outbox messages yet.</T> : <T>All caught up · 0 unread</T>}
+          </Text>
+        </View>
+      ) : (
+        <View className="gap-2.5">
+          {visibleOutbox.map((item) => {
+            const isUnread = item.status === "pending" || item.status === "delivered";
+            const busy = busyOutboxId === item.id;
+            const trimmedBody = item.body.trim();
+            const isLongBody = isLongOutboxBody(trimmedBody);
+            const isExpanded = expandedOutboxIds.has(item.id);
+            return (
+              <View
+                key={item.id}
+                className="gap-2 rounded-2xl border border-border-subtle bg-card px-3.5 py-3"
+              >
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="flex-row flex-wrap items-center gap-1.5">
+                    <StatusPill {...outboxLevelTone(item.level, resolveMessage)} size="compact" />
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {formatHubTimestamp(item.createdAt, resolveMessage)}
+                    </Text>
+                  </View>
+                  {!isUnread ? (
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {item.status === "read" ? gt`Read` : gt`Dismissed`}
+                    </Text>
+                  ) : null}
+                </View>
+
+                {isLongBody ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={gt`Read full brief: ${{ title: item.title }}`}
+                    onPress={() => setReadingOutboxId(item.id)}
+                    className="active:opacity-70"
+                  >
+                    <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                      {item.title}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                    {item.title}
+                  </Text>
+                )}
+
+                {trimmedBody.length > 0 ? (
+                  <View className="gap-2">
+                    <View
+                      className={isLongBody && !isExpanded ? "max-h-40 overflow-hidden" : undefined}
+                    >
+                      <ProjectHubMarkdown
+                        environmentId={environmentId}
+                        markdown={item.body}
+                        compact
+                        onOpenThreadLink={props.onOpenThread}
+                      />
+                    </View>
+                    {isLongBody ? (
+                      <View className="flex-row flex-wrap items-center gap-2">
+                        <Chip
+                          label={isExpanded ? gt`Show less` : gt`Read more`}
+                          icon={isExpanded ? "chevron.up" : "chevron.down"}
+                          size="small"
+                          onPress={() => toggleOutboxExpanded(item.id)}
+                        />
+                        <Chip
+                          label={gt`Read full brief`}
+                          icon="arrow.up.left.and.arrow.down.right"
+                          size="small"
+                          onPress={() => setReadingOutboxId(item.id)}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                <OutboxQuestionChoices
+                  environmentId={environmentId}
+                  message={item}
+                  supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                  onAnswered={applyOutboxMessageUpdate}
+                />
+
+                <View className="flex-row flex-wrap items-center gap-2 pt-1">
+                  {item.relatedArtifactId ? (
+                    <Chip
+                      label={gt`Open artifact`}
+                      icon="cube"
+                      size="small"
+                      onPress={() => props.onOpenArtifact(item.relatedArtifactId!)}
+                    />
+                  ) : null}
+                  {isUnread && canMarkOutbox ? (
+                    <Chip
+                      label={gt`Mark read`}
+                      icon="checkmark.circle"
+                      size="small"
+                      disabled={busy}
+                      onPress={() => void handleMarkRead(item.id)}
+                    />
+                  ) : null}
+                  {item.status !== "dismissed" && canDismissOutbox ? (
+                    <Chip
+                      label={gt`Dismiss`}
+                      icon="xmark"
+                      size="small"
+                      disabled={busy}
+                      onPress={() => void handleDismiss(item.id)}
+                    />
+                  ) : null}
+                </View>
+              </View>
+            );
+          })}
+
+          {loadOlderOutboxError !== null ? (
+            <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card p-3">
+              <Text textRole="caption" className="min-w-0 flex-1 text-danger-foreground">
+                {loadOlderOutboxError}
+              </Text>
+              <Chip
+                label={gt`Retry`}
+                icon="arrow.clockwise"
+                size="small"
+                disabled={loadingOlderOutbox}
+                onPress={() => void handleLoadOlderOutbox()}
+              />
+            </View>
+          ) : null}
+
+          {outboxHasMore || outboxTotalCount > visibleOutbox.length ? (
+            <View className="flex-row items-center justify-between gap-2 px-1 pt-1">
+              <Text textRole="caption" className="text-foreground-muted">
+                {gt`Showing ${{ shown: visibleOutbox.length }} of ${{ total: outboxTotalCount }}`}
+              </Text>
+              {outboxHasMore ? (
+                <Button
+                  label={loadingOlderOutbox ? gt`Loading older…` : gt`Load older`}
+                  size="compact"
+                  disabled={loadingOlderOutbox}
+                  loading={loadingOlderOutbox}
+                  onPress={() => void handleLoadOlderOutbox()}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      )}
+    </View>
+  );
+
+  const activeThreadsSection = (
+    <View className="gap-2.5">
+      <View className="flex-row items-center justify-between gap-2 px-1">
+        <View className="flex-row items-center gap-2">
+          <SymbolView name="bubble.left" size={16} tintColorClassName="accent-foreground" />
+          <Text textRole="footnote" className="font-t3-semibold text-foreground">
+            <T>Active threads</T>
+          </Text>
+          {activeWorkerEntries.length > 0 ? (
+            <View className="rounded-full bg-subtle px-2 py-0.5">
+              <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                {activeWorkerEntries.length}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {props.onOpenThreads && props.activeWorkerCount > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`All ${{ count: props.activeWorkerCount }} threads`}
+            hitSlop={6}
+            onPress={props.onOpenThreads}
+            className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
+          >
+            <Text textRole="caption" className="font-t3-medium text-accent">
+              {gt`All ${{ count: props.activeWorkerCount }} →`}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {activeWorkerEntries.length === 0 ? (
+        <View className="rounded-2xl border border-border-subtle bg-card px-3.5 py-2.5">
+          <Text textRole="footnote" className="text-foreground-muted">
+            <T>No active worker threads</T>
+          </Text>
+        </View>
+      ) : (
+        <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+          {activeWorkerEntries.slice(0, activeThreadPreviewLimit).map((entry, index) => (
+            <Pressable
+              key={entry.thread.id}
+              accessibilityRole="button"
+              accessibilityLabel={entry.thread.title}
+              onPress={() => props.onOpenThread(entry.thread.id)}
+              className={
+                index > 0
+                  ? "flex-row items-center gap-2.5 border-t border-border-subtle px-3.5 py-2.5 active:opacity-70"
+                  : "flex-row items-center gap-2.5 px-3.5 py-2.5 active:opacity-70"
+              }
+            >
+              <View
+                className={
+                  entry.state === "waiting"
+                    ? "size-2 shrink-0 rounded-full bg-warning"
+                    : "size-2 shrink-0 rounded-full bg-update"
+                }
+              />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <Text
+                  textRole="footnote"
+                  numberOfLines={1}
+                  className="font-t3-medium text-foreground"
+                >
+                  {entry.thread.title}
+                </Text>
+                <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+                  {entry.state === "waiting" ? gt`Waiting on you` : gt`Working`}
+                  {entry.thread.branch ? ` · ${entry.thread.branch}` : ""}
+                </Text>
+              </View>
+              <Text textRole="micro" className="shrink-0 text-foreground-muted">
+                {formatHubTimestamp(entry.thread.updatedAt, resolveMessage)}
+              </Text>
+              <SymbolView
+                name="chevron.right"
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </Pressable>
+          ))}
+        </View>
+      )}
+    </View>
+  );
+
+  const metricTileClassName = largeText
+    ? "w-[48%] grow gap-0.5 rounded-xl border border-border-subtle bg-card px-3 py-2"
+    : "min-w-0 flex-1 gap-0.5 rounded-xl border border-border-subtle bg-card px-2.5 py-2";
+
   return (
     <ScrollView
       className="flex-1 bg-screen"
@@ -1223,44 +1559,58 @@ export function ProjectHubOverviewTab(props: {
           loading={waking}
           onPress={() => void handleWake()}
         />
-        {coordinatorThreadId ? (
-          <Button
-            label={gt`Jump to Coordinator`}
-            icon="robot"
-            tone="secondary"
-            size="compact"
-            onPress={props.onJumpToCoordinator}
-          />
-        ) : null}
       </View>
 
-      <View className="flex-row flex-wrap gap-2">
-        <View className="min-w-[84px] flex-1 gap-0.5 rounded-xl border border-border-subtle bg-card px-3 py-2.5">
-          <Text textRole="caption" className="text-foreground-muted">
-            <T>Workers</T>
-          </Text>
-          <Text textRole="title" className="font-t3-bold text-foreground">
-            {props.activeWorkerCount}
-          </Text>
-        </View>
-        <View className="min-w-[84px] flex-1 gap-0.5 rounded-xl border border-border-subtle bg-card px-3 py-2.5">
-          <Text textRole="caption" className="text-foreground-muted">
+      <View className={largeText ? "flex-row flex-wrap gap-2" : "flex-row gap-2"}>
+        {props.onOpenThreads ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Workers: ${{ count: props.activeWorkerCount }}`}
+            onPress={props.onOpenThreads}
+            className={`${metricTileClassName} active:opacity-70`}
+          >
+            <View className="flex-row items-center justify-between gap-1">
+              <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+                <T>Workers</T>
+              </Text>
+              <SymbolView
+                name="chevron.right"
+                size={10}
+                tintColorClassName="accent-foreground-muted"
+              />
+            </View>
+            <Text textRole="title" className="font-t3-bold text-foreground">
+              {props.activeWorkerCount}
+            </Text>
+          </Pressable>
+        ) : (
+          <View className={metricTileClassName}>
+            <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+              <T>Workers</T>
+            </Text>
+            <Text textRole="title" className="font-t3-bold text-foreground">
+              {props.activeWorkerCount}
+            </Text>
+          </View>
+        )}
+        <View className={metricTileClassName}>
+          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
             <T>Ready</T>
           </Text>
           <Text textRole="title" className="font-t3-bold text-foreground">
             {readyTaskCount}
           </Text>
         </View>
-        <View className="min-w-[84px] flex-1 gap-0.5 rounded-xl border border-border-subtle bg-card px-3 py-2.5">
-          <Text textRole="caption" className="text-foreground-muted">
+        <View className={metricTileClassName}>
+          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
             <T>In flight</T>
           </Text>
           <Text textRole="title" className="font-t3-bold text-foreground">
             {claimedTaskCount}
           </Text>
         </View>
-        <View className="min-w-[84px] flex-1 gap-0.5 rounded-xl border border-border-subtle bg-card px-3 py-2.5">
-          <Text textRole="caption" className="text-foreground-muted">
+        <View className={metricTileClassName}>
+          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
             <T>Blocked</T>
           </Text>
           <Text
@@ -1275,6 +1625,18 @@ export function ProjectHubOverviewTab(props: {
           </Text>
         </View>
       </View>
+
+      {isWidePane ? (
+        <View className="flex-row items-start gap-3">
+          <View className="min-w-0 flex-1">{outboxSection}</View>
+          <View className="min-w-0 flex-1">{activeThreadsSection}</View>
+        </View>
+      ) : (
+        <>
+          {outboxSection}
+          {activeThreadsSection}
+        </>
+      )}
 
       <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
         <View className="flex-row items-center justify-between gap-2">
@@ -1891,212 +2253,6 @@ export function ProjectHubOverviewTab(props: {
           </View>
         </>
       ) : null}
-
-      <View className="gap-2.5">
-        <View className="flex-row items-center justify-between gap-2 px-1">
-          <View className="flex-row items-center gap-2">
-            <SymbolView name="bell.badge" size={17} tintColorClassName="accent-foreground" />
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              <T>Outbox</T>
-            </Text>
-            {unreadOutboxCount > 0 ? (
-              <View className="rounded-full bg-warning px-2 py-0.5">
-                <Text textRole="micro" className="font-t3-bold text-warning-foreground">
-                  {unreadOutboxCount}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-          <View className="flex-row gap-1.5">
-            <Chip
-              label={gt`Unread`}
-              size="small"
-              selected={!showAllOutbox}
-              onPress={() => setShowAllOutbox(false)}
-            />
-            <Chip
-              label={gt({ context: "outbox filter" })`All`}
-              size="small"
-              selected={showAllOutbox}
-              onPress={() => setShowAllOutbox(true)}
-            />
-          </View>
-        </View>
-
-        {outboxHistoryError !== null ? (
-          <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card p-3">
-            <Text textRole="caption" className="min-w-0 flex-1 text-danger-foreground">
-              {outboxHistoryError}
-            </Text>
-            <Chip
-              label={gt`Retry`}
-              icon="arrow.clockwise"
-              size="small"
-              onPress={() => setOutboxHistoryRetryNonce((nonce) => nonce + 1)}
-            />
-          </View>
-        ) : null}
-
-        {visibleOutbox.length === 0 ? (
-          <View className="rounded-2xl border border-border-subtle bg-card p-4">
-            <Text textRole="footnote" className="text-foreground-muted">
-              {showAllOutbox ? (
-                <T>No outbox messages yet.</T>
-              ) : (
-                <T>All caught up. No unread or urgent outbox items.</T>
-              )}
-            </Text>
-          </View>
-        ) : (
-          <View className="gap-2.5">
-            {visibleOutbox.map((item) => {
-              const isUnread = item.status === "pending" || item.status === "delivered";
-              const busy = busyOutboxId === item.id;
-              const trimmedBody = item.body.trim();
-              const isLongBody = isLongOutboxBody(trimmedBody);
-              const isExpanded = expandedOutboxIds.has(item.id);
-              return (
-                <View
-                  key={item.id}
-                  className="gap-2 rounded-2xl border border-border-subtle bg-card px-3.5 py-3"
-                >
-                  <View className="flex-row items-center justify-between gap-2">
-                    <View className="flex-row flex-wrap items-center gap-1.5">
-                      <StatusPill {...outboxLevelTone(item.level, resolveMessage)} size="compact" />
-                      <Text textRole="caption" className="text-foreground-muted">
-                        {formatHubTimestamp(item.createdAt, resolveMessage)}
-                      </Text>
-                    </View>
-                    {!isUnread ? (
-                      <Text textRole="caption" className="text-foreground-muted">
-                        {item.status === "read" ? gt`Read` : gt`Dismissed`}
-                      </Text>
-                    ) : null}
-                  </View>
-
-                  {isLongBody ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Read full brief: ${{ title: item.title }}`}
-                      onPress={() => setReadingOutboxId(item.id)}
-                      className="active:opacity-70"
-                    >
-                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                        {item.title}
-                      </Text>
-                    </Pressable>
-                  ) : (
-                    <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                      {item.title}
-                    </Text>
-                  )}
-
-                  {trimmedBody.length > 0 ? (
-                    <View className="gap-2">
-                      <View
-                        className={
-                          isLongBody && !isExpanded ? "max-h-40 overflow-hidden" : undefined
-                        }
-                      >
-                        <ProjectHubMarkdown
-                          environmentId={environmentId}
-                          markdown={item.body}
-                          compact
-                          onOpenThreadLink={props.onOpenThread}
-                        />
-                      </View>
-                      {isLongBody ? (
-                        <View className="flex-row flex-wrap items-center gap-2">
-                          <Chip
-                            label={isExpanded ? gt`Show less` : gt`Read more`}
-                            icon={isExpanded ? "chevron.up" : "chevron.down"}
-                            size="small"
-                            onPress={() => toggleOutboxExpanded(item.id)}
-                          />
-                          <Chip
-                            label={gt`Read full brief`}
-                            icon="arrow.up.left.and.arrow.down.right"
-                            size="small"
-                            onPress={() => setReadingOutboxId(item.id)}
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
-
-                  <OutboxQuestionChoices
-                    environmentId={environmentId}
-                    message={item}
-                    supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
-                    onAnswered={applyOutboxMessageUpdate}
-                  />
-
-                  <View className="flex-row flex-wrap items-center gap-2 pt-1">
-                    {item.relatedArtifactId ? (
-                      <Chip
-                        label={gt`Open artifact`}
-                        icon="cube"
-                        size="small"
-                        onPress={() => props.onOpenArtifact(item.relatedArtifactId!)}
-                      />
-                    ) : null}
-                    {isUnread && canMarkOutbox ? (
-                      <Chip
-                        label={gt`Mark read`}
-                        icon="checkmark.circle"
-                        size="small"
-                        disabled={busy}
-                        onPress={() => void handleMarkRead(item.id)}
-                      />
-                    ) : null}
-                    {item.status !== "dismissed" && canDismissOutbox ? (
-                      <Chip
-                        label={gt`Dismiss`}
-                        icon="xmark"
-                        size="small"
-                        disabled={busy}
-                        onPress={() => void handleDismiss(item.id)}
-                      />
-                    ) : null}
-                  </View>
-                </View>
-              );
-            })}
-
-            {loadOlderOutboxError !== null ? (
-              <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card p-3">
-                <Text textRole="caption" className="min-w-0 flex-1 text-danger-foreground">
-                  {loadOlderOutboxError}
-                </Text>
-                <Chip
-                  label={gt`Retry`}
-                  icon="arrow.clockwise"
-                  size="small"
-                  disabled={loadingOlderOutbox}
-                  onPress={() => void handleLoadOlderOutbox()}
-                />
-              </View>
-            ) : null}
-
-            {outboxHasMore || outboxTotalCount > visibleOutbox.length ? (
-              <View className="flex-row items-center justify-between gap-2 px-1 pt-1">
-                <Text textRole="caption" className="text-foreground-muted">
-                  {gt`Showing ${{ shown: visibleOutbox.length }} of ${{ total: outboxTotalCount }}`}
-                </Text>
-                {outboxHasMore ? (
-                  <Button
-                    label={loadingOlderOutbox ? gt`Loading older…` : gt`Load older`}
-                    size="compact"
-                    disabled={loadingOlderOutbox}
-                    loading={loadingOlderOutbox}
-                    onPress={() => void handleLoadOlderOutbox()}
-                  />
-                ) : null}
-              </View>
-            ) : null}
-          </View>
-        )}
-      </View>
 
       {canDisableHub ? (
         <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">

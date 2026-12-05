@@ -92,10 +92,14 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
   const isEnabled = snapshot?.config !== null && snapshot?.config.enabled === true;
   const coordinatorThreadId = snapshot?.config?.coordinatorThreadId ?? null;
 
-  const activeWorkerCount = allThreads.filter((thread) => {
+  const workerThreads = allThreads.filter((thread) => {
     if (thread.environmentId !== environmentId || thread.projectId !== projectId) return false;
     if (thread.deletedAt !== null || thread.archivedAt !== null) return false;
     if (coordinatorThreadId !== null && thread.id === coordinatorThreadId) return false;
+    return true;
+  });
+
+  const activeWorkerCount = workerThreads.filter((thread) => {
     if (thread.settledOverride === "settled") return false;
     if (thread.settledOverride !== "active" && thread.settledAt !== null) return false;
     return true;
@@ -259,6 +263,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             projectId={projectId}
             project={project}
             snapshot={snapshot}
+            workerThreads={workerThreads}
             activeWorkerCount={activeWorkerCount}
             deepLink={{
               tab: props.route.params.tab,

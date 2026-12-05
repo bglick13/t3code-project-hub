@@ -5,9 +5,11 @@ import {
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   EnvironmentId,
   ProjectId,
+  ThreadId,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
 } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
@@ -355,7 +357,6 @@ it("expands long mobile Outbox briefs inline and opens the full scrollable Sheet
           projectId={PROJECT_ID}
           snapshot={makeSnapshot(longBrief)}
           activeWorkerCount={2}
-          onJumpToCoordinator={() => {}}
           onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
@@ -445,7 +446,6 @@ it("renders custom project favicon and Project Settings action in Mobile Project
           snapshot={makeSnapshot("Short brief")}
           activeWorkerCount={1}
           onOpenProjectSettings={onOpenProjectSettings}
-          onJumpToCoordinator={() => {}}
           onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
@@ -577,7 +577,6 @@ it("displays exact unread counts beyond snapshot caps and paginates older Outbox
           projectId={PROJECT_ID}
           snapshot={snapshot}
           activeWorkerCount={1}
-          onJumpToCoordinator={() => {}}
           onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
@@ -733,7 +732,6 @@ it("reconciles older paged Outbox alerts on remote cross-device reads and retain
           projectId={PROJECT_ID}
           snapshot={snap}
           activeWorkerCount={1}
-          onJumpToCoordinator={() => {}}
           onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
@@ -803,7 +801,6 @@ it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overvie
           projectId={PROJECT_ID}
           snapshot={snapshot}
           activeWorkerCount={0}
-          onJumpToCoordinator={() => {}}
           onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
@@ -898,7 +895,6 @@ async function withOverview(
           projectId={PROJECT_ID}
           snapshot={snapshot}
           activeWorkerCount={0}
-          onJumpToCoordinator={() => {}}
           onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
@@ -1198,7 +1194,6 @@ it("locks Mobile automation controls without timer permission", async () => {
           projectId={PROJECT_ID}
           snapshot={{ ...base, timers: [makeTimer({})] }}
           activeWorkerCount={0}
-          onJumpToCoordinator={() => {}}
           onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
@@ -1307,4 +1302,148 @@ it("follows Android's 24-hour clock setting in the Mobile schedule labels and ti
     expect(pickers.current!.is24Hour).toBe(true);
     expect(container.textContent).toContain("Daily at 14:30 (UTC)");
   });
+});
+
+function makeWorkerThread(
+  overrides: Partial<EnvironmentThreadShell> & { readonly id: ThreadId; readonly title: string },
+): EnvironmentThreadShell {
+  return {
+    environmentId: ENV_ID,
+    projectId: PROJECT_ID,
+    modelSelection: { provider: "codex", model: "gpt-5.3-codex" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    runtime: { status: "idle", updatedAt: "2026-12-01T03:00:00.000Z" },
+    latestRun: null,
+    remoteWorking: false,
+    pendingSubagentRequest: null,
+    error: null,
+    createdAt: "2026-12-01T02:00:00.000Z",
+    updatedAt: "2026-12-01T03:00:00.000Z",
+    archivedAt: null,
+    deletedAt: null,
+    settledAt: null,
+    settledOverride: null,
+    snoozedUntil: null,
+    latestTurn: null,
+    branch: null,
+    worktreePath: null,
+    pullRequests: [],
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    pendingGuestMessageCount: 0,
+    pendingBackgroundTasks: [],
+    pendingToolCallCount: 0,
+    ...overrides,
+  } as unknown as EnvironmentThreadShell;
+}
+
+it("places Outbox and Active threads directly under metrics before Project Goal, hides Jump to Coordinator, and supports tapping Workers and active workers", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onOpenThreads = vi.fn();
+  const onOpenThread = vi.fn();
+  const waitingWorker = makeWorkerThread({
+    id: ThreadId.make("worker-waiting"),
+    title: "Approve release notes",
+    hasPendingApprovals: true,
+    updatedAt: "2026-12-01T03:05:00.000Z",
+  });
+  const workingWorker = makeWorkerThread({
+    id: ThreadId.make("worker-running"),
+    title: "Run iOS simulator suite",
+    remoteWorking: true,
+    branch: "feat/duo",
+    updatedAt: "2026-12-01T03:10:00.000Z",
+  });
+  const settledWorker = makeWorkerThread({
+    id: ThreadId.make("worker-settled"),
+    title: "Old settled thread",
+    settledAt: "2026-12-01T01:00:00.000Z",
+    hasPendingApprovals: true,
+  });
+
+  const base = makeSnapshot("Choose the rollout plan");
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    config: { ...base.config!, coordinatorThreadId: ThreadId.make("coord-1") },
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          workerThreads={[workingWorker, settledWorker, waitingWorker]}
+          activeWorkerCount={2}
+          paneWidth={669}
+          onOpenThreads={onOpenThreads}
+          onOpenThread={onOpenThread}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("Jump to Coordinator");
+    expect(text.indexOf("Outbox")).toBeGreaterThan(-1);
+    expect(text.indexOf("Project Goal")).toBeGreaterThan(-1);
+    expect(text.indexOf("Outbox")).toBeLessThan(text.indexOf("Project Goal"));
+    expect(text.indexOf("Active threads")).toBeLessThan(text.indexOf("Project Goal"));
+
+    // Settled worker is excluded; waiting worker appears before working worker.
+    expect(text).toContain("Approve release notes");
+    expect(text).toContain("Run iOS simulator suite");
+    expect(text).not.toContain("Old settled thread");
+    expect(text.indexOf("Approve release notes")).toBeLessThan(
+      text.indexOf("Run iOS simulator suite"),
+    );
+
+    // Wide pane (>= 560pt) places Outbox and Active threads in a side-by-side row.
+    const widePairRow = [...container.querySelectorAll('[data-rn="view"]')].find(
+      (el) => el.getAttribute("data-class") === "flex-row items-start gap-3",
+    );
+    expect(widePairRow).toBeDefined();
+
+    // Tapping Workers metric and "All 2 →" both open the Threads tab.
+    await press(byLabel(container, "Workers: 2"));
+    await press(byLabel(container, "All 2 threads"));
+    expect(onOpenThreads).toHaveBeenCalledTimes(2);
+
+    // Tapping an active worker opens it in place.
+    await press(byLabel(container, "Approve release notes"));
+    expect(onOpenThread).toHaveBeenCalledWith(waitingWorker.id);
+
+    // When all Outbox items are answered/read, Outbox collapses in place to "All caught up · 0 unread".
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={{ ...snapshot, outbox: [] }}
+          workerThreads={[]}
+          activeWorkerCount={0}
+          paneWidth={466}
+          largeText
+          onOpenThreads={onOpenThreads}
+          onOpenThread={onOpenThread}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("All caught up · 0 unread");
+    expect(container.textContent).toContain("No active worker threads");
+    // Large Dynamic Type wraps the 4-up metric strip into a 2x2 grid.
+    const largeMetricRow = [...container.querySelectorAll('[data-rn="view"]')].find(
+      (el) => el.getAttribute("data-class") === "flex-row flex-wrap gap-2",
+    );
+    expect(largeMetricRow).toBeDefined();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

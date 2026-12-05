@@ -21,11 +21,15 @@ export {
 /** Shell-provided split-page geometry for JS-column layouts and first-frame fallbacks. */
 export const SplitPageContext = createContext<SplitPageLayout | null>(null);
 
+export interface UseSplitPageResult extends SplitPageLayout {
+  readonly fontScale?: number;
+}
+
 /**
  * Returns the shell-owned single/split layout for a two-pane page (`pageRoute({ panes: "split" })`).
  * Feature screens consume this hook instead of reading window or native hinge metrics directly.
  */
-export function useSplitPage(): SplitPageLayout {
+export function useSplitPage(): UseSplitPageResult {
   const columnMetrics = useNativeColumnLayoutMetrics();
   const shellSplitPage = use(SplitPageContext);
   const nativeMetrics = useNativeLayoutMetrics();
@@ -36,23 +40,32 @@ export function useSplitPage(): SplitPageLayout {
   // Inside an iOS 26 native column, columnMetrics is already measured in the column's own
   // coordinate space (post-SafeAreaView horizontal insets, with divisions already translated).
   if (columnMetrics !== null) {
-    return deriveSplitPage({
-      width: columnMetrics.width,
-      height: columnMetrics.height,
-      nativeMetrics: columnMetrics,
-    });
+    return {
+      ...deriveSplitPage({
+        width: columnMetrics.width,
+        height: columnMetrics.height,
+        nativeMetrics: columnMetrics,
+      }),
+      fontScale: windowDimensions.fontScale,
+    };
   }
 
   if (shellSplitPage !== null) {
-    return shellSplitPage;
+    return {
+      ...shellSplitPage,
+      fontScale: windowDimensions.fontScale,
+    };
   }
 
-  return deriveSplitPage({
-    width: nativeMetrics?.width ?? windowDimensions.width,
-    height: nativeMetrics?.height ?? windowDimensions.height,
-    safeAreaLeft: nativeMetrics?.safeArea.left ?? safeAreaInsets.left,
-    safeAreaRight: nativeMetrics?.safeArea.right ?? safeAreaInsets.right,
-    verticalDivision: windowHinge,
-    nativeMetrics,
-  });
+  return {
+    ...deriveSplitPage({
+      width: nativeMetrics?.width ?? windowDimensions.width,
+      height: nativeMetrics?.height ?? windowDimensions.height,
+      safeAreaLeft: nativeMetrics?.safeArea.left ?? safeAreaInsets.left,
+      safeAreaRight: nativeMetrics?.safeArea.right ?? safeAreaInsets.right,
+      verticalDivision: windowHinge,
+      nativeMetrics,
+    }),
+    fontScale: windowDimensions.fontScale,
+  };
 }
