@@ -12,6 +12,25 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.13-nightly.20261205.25 — 2026-12-05
+
+Native iPhone Duo support in iOS releases alongside a redesigned mobile Project Hub layout with hinge-aligned split view, a new `Threads` tab, top-of-Overview Outbox decisions, and a collapsible sidebar `Hubs` section.
+
+### New
+
+- **Native iPhone Duo iOS builds**: iOS releases now build with the iOS 27.1 SDK so unfolded landscape, unfolded portrait, and cover postures render natively without compatibility letterboxing or portrait lock.
+- **Mobile Project Hub `Threads` tab**: Browse all Hub threads grouped into the same five buckets as desktop (_Waiting on you_, _Working_, _Idle_, _Reminder set_, _Settled_), filter by search, settle or un-settle threads manually, and open worker threads in place with a quick `Coordinator` back pill.
+- **Configurable Duo split order**: Unfolded landscape displays Coordinator and Project Hub side-by-side aligned to the hinge (Coordinator Left / Hub Right by default), with a one-tap swap button in the Hub header and a persisted preference in Settings → Appearance.
+
+### Improved
+
+- **Outbox & Active threads on mobile Overview**: Waiting decisions now appear right below the Overview metrics on every posture with inline option answers that collapse cleanly once answered, alongside a clickable `Active threads` summary and `Workers` shortcut.
+- **Collapsible sidebar `Hubs` section**: Mobile sidebars across cover, portrait, and landscape now use a desktop-style collapsible `Hubs` section with status indicators, unread badges, and active/ready counts.
+
+### Fixed
+
+- **iPhone Duo unfolded posture layout**: Unfolded portrait now uses a clean single-pane layout instead of squeezing into narrow split columns, unfolded landscape collapses the sidebar so Project Hub gets the full canvas width, and duplicate Outbox cards are suppressed when Overview and Coordinator are open side-by-side.
+
 ## v0.1.13-nightly.20261204.24 — 2026-12-04
 
 Cleaner Coordinator catch-up across web, desktop, and mobile with view filtering and folded inbox cards, smoother mobile Coordinator scrolling, and automatic Hub worker model defaults.
