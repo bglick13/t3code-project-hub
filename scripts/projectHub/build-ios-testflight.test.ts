@@ -25,8 +25,12 @@ import {
   formatOverlaySummary,
   formatPersonalEasSubmitConfig,
   brandOverlayProblem,
+  compareNumericVersions,
+  iosSdkProblems,
+  isValidIosSdkVersion,
   parseBuildIosTestFlightArgs,
   parseEasBuildIdFromJson,
+  parseVtoolShowBuild,
   planIosTestFlightCommands,
   keepCloudConfigProblems,
   pushEntitlementProblems,
@@ -37,6 +41,7 @@ import {
   validateIosOutputDir,
   validatePersonalAscAppId,
   validatePersonalIconPath,
+  verifyArchivedAppIosSdk,
   verifyExportedIpaPushEntitlements,
   verifySingleExportedIpa,
 } from "./build-ios-testflight.ts";
@@ -106,6 +111,13 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         withEntitlements.kind === "options" && withEntitlements.options.requirePushEntitlements,
         true,
       );
+
+      const withMinSdk = parseBuildIosTestFlightArgs(["--min-ios-sdk", "27.1"]);
+      assert.equal(withMinSdk.kind === "options" && withMinSdk.options.minIosSdk, "27.1");
+      assert.include(formatBuildIosTestFlightHelp(), "--min-ios-sdk");
+      assert.equal(parseBuildIosTestFlightArgs(["--min-ios-sdk", "27"]).kind, "error");
+      assert.equal(parseBuildIosTestFlightArgs(["--min-ios-sdk", "ios27.1"]).kind, "error");
+      assert.equal(parseBuildIosTestFlightArgs(["--min-ios-sdk"]).kind, "error");
 
       assert.equal(parseBuildIosTestFlightArgs(["--mode", "invalid"]).kind, "error");
       assert.equal(parseBuildIosTestFlightArgs(["--upload-method", "ftp"]).kind, "error");
@@ -545,6 +557,20 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         );
         assert.equal(
           yield* runBuildIosTestFlight(prebuildEntitlements.options, repoRoot, {
+            homeDir: fakeHome,
+          }),
+          1,
+        );
+
+        const prebuildMinSdk = parseBuildIosTestFlightArgs([
+          ...prebuildArgs,
+          "--min-ios-sdk",
+          "27.1",
+        ]);
+        assert.equal(prebuildMinSdk.kind, "options");
+        if (prebuildMinSdk.kind !== "options") return;
+        assert.equal(
+          yield* runBuildIosTestFlight(prebuildMinSdk.options, repoRoot, {
             homeDir: fakeHome,
           }),
           1,
@@ -1392,5 +1418,155 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.include(invalid[0], "is not a Clerk publishable key", key);
       }
     }),
+  );
+
+  it.effect(
+    "validates archived app iOS SDK via vtool -show-build and rejects older or non-iOS SDKs",
+    () =>
+      Effect.gen(function* () {
+        assert.equal(isValidIosSdkVersion("27.1"), true);
+        assert.equal(isValidIosSdkVersion("27.1.2"), true);
+        assert.equal(isValidIosSdkVersion("27"), false);
+        assert.equal(isValidIosSdkVersion("n/a"), false);
+
+        assert.equal(compareNumericVersions("27.1", "27.1"), 0);
+        assert.equal(compareNumericVersions("27.1.0", "27.1"), 0);
+        assert.equal(compareNumericVersions("27.1.1", "27.1"), 1);
+        assert.equal(compareNumericVersions("27.10", "27.2"), 1);
+        assert.equal(compareNumericVersions("28.0", "27.1"), 1);
+        assert.equal(compareNumericVersions("27.0", "27.1"), -1);
+        assert.equal(compareNumericVersions("26.6", "27.1"), -1);
+
+        const sdk271 = [
+          "/tmp/ios/ProjectHub.xcarchive/Products/Applications/ProjectHub.app/ProjectHub:",
+          "Load command 10",
+          "      cmd LC_BUILD_VERSION",
+          "  cmdsize 32",
+          " platform IOS",
+          "    minos 16.0",
+          "      sdk 27.1",
+          "   ntools 1",
+          "     tool LD",
+          "  version 1167.4.1",
+        ].join("\n");
+        assert.deepEqual(parseVtoolShowBuild(sdk271), [
+          { cmd: "LC_BUILD_VERSION", platform: "IOS", sdk: "27.1" },
+        ]);
+        assert.deepEqual(iosSdkProblems(sdk271, "27.1"), {
+          ok: true,
+          sdkVersions: ["27.1"],
+          problems: [],
+        });
+
+        // Xcode 26.6 / 27.0 compile out T3LayoutMetricsView's iOS 27.1 Duo APIs.
+        const sdk266 = sdk271.replace("sdk 27.1", "sdk 26.6");
+        const stale266 = iosSdkProblems(sdk266, "27.1");
+        assert.equal(stale266.ok, false);
+        assert.include(stale266.problems[0], "iOS SDK 26.6, older than required minimum 27.1");
+
+        const sdk270 = sdk271.replace("sdk 27.1", "sdk 27.0");
+        const stale270 = iosSdkProblems(sdk270, "27.1");
+        assert.equal(stale270.ok, false);
+        assert.include(stale270.problems[0], "iOS SDK 27.0, older than required minimum 27.1");
+
+        // Simulator or missing SDK must also fail closed.
+        const simulator = iosSdkProblems(
+          sdk271.replace("platform IOS", "platform IOSSIMULATOR"),
+          "27.1",
+        );
+        assert.equal(simulator.ok, false);
+        assert.include(simulator.problems[0], 'platform "IOSSIMULATOR"');
+
+        const missingSdk = iosSdkProblems(sdk271.replace("sdk 27.1", "sdk n/a"), "27.1");
+        assert.equal(missingSdk.ok, false);
+        assert.include(missingSdk.problems[0], 'invalid or missing iOS SDK "n/a"');
+
+        const emptyOutput = iosSdkProblems("/tmp/app:", "27.1");
+        assert.equal(emptyOutput.ok, false);
+        assert.include(emptyOutput.problems[0], "no build version load commands");
+
+        // Universal binary: fails if any slice was built with an older SDK.
+        const mixedFat = [sdk271, sdk266].join("\n");
+        const fatResult = iosSdkProblems(mixedFat, "27.1");
+        assert.equal(fatResult.ok, false);
+        assert.equal(fatResult.problems.length, 1);
+
+        // End-to-end archive bundle inspection using a temp .xcarchive directory.
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-sdk-guard-test-" });
+        const archivePath = path.join(tmp, "ProjectHub.xcarchive");
+        const appPath = path.join(archivePath, "Products", "Applications", "ProjectHub.app");
+        yield* fs.makeDirectory(appPath, { recursive: true });
+        yield* fs.writeFileString(path.join(appPath, "Info.plist"), "<plist/>");
+        yield* fs.writeFileString(path.join(appPath, "ProjectHub"), "macho");
+
+        const passed = yield* verifyArchivedAppIosSdk({
+          archivePath,
+          minSdk: "27.1",
+          runCommand: ({ command }) =>
+            Effect.succeed({
+              exitCode: 0,
+              stdout: command === "/usr/libexec/PlistBuddy" ? "ProjectHub\n" : sdk271,
+              stderr: "",
+            }),
+        });
+        assert.deepEqual(passed, { ok: true, sdkVersions: ["27.1"], problems: [] });
+
+        const failedOldSdk = yield* verifyArchivedAppIosSdk({
+          archivePath,
+          minSdk: "27.1",
+          runCommand: ({ command }) =>
+            Effect.succeed({
+              exitCode: 0,
+              stdout: command === "/usr/libexec/PlistBuddy" ? "ProjectHub\n" : sdk266,
+              stderr: "",
+            }),
+        });
+        assert.equal(failedOldSdk.ok, false);
+        assert.include(failedOldSdk.problems[0], "older than required minimum 27.1");
+
+        const badExecutable = yield* verifyArchivedAppIosSdk({
+          archivePath,
+          minSdk: "27.1",
+          runCommand: () => Effect.succeed({ exitCode: 0, stdout: "../escape\n", stderr: "" }),
+        });
+        assert.equal(badExecutable.ok, false);
+        assert.include(badExecutable.problems[0], "Invalid CFBundleExecutable");
+
+        const missingArchive = yield* verifyArchivedAppIosSdk({
+          archivePath: path.join(tmp, "Missing.xcarchive"),
+          minSdk: "27.1",
+        });
+        assert.equal(missingArchive.ok, false);
+        assert.include(missingArchive.problems[0], "Expected exactly one .app");
+      }),
+  );
+
+  it.effect(
+    "hub-release.yml builds iOS on xcode-27 with Xcode 27.1 and enforces the 27.1 SDK guard",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const repoRoot = yield* path.fromFileUrl(new URL("../..", import.meta.url));
+        const workflow = yield* fs.readFileString(
+          path.join(repoRoot, ".github", "workflows", "hub-release.yml"),
+        );
+
+        const desktopJobMatch = /^  desktop_mac:\n([\s\S]*?)^  ios:/mu.exec(workflow);
+        assert.isNotNull(desktopJobMatch);
+        assert.include(desktopJobMatch![1], "runs-on: macos-26");
+
+        const iosJobMatch = /^  ios:\n([\s\S]*?)^  linux_runtime:/mu.exec(workflow);
+        assert.isNotNull(iosJobMatch);
+        const iosJob = iosJobMatch![1]!;
+        assert.include(iosJob, "runs-on: xcode-27");
+        assert.notInclude(iosJob, "runs-on: macos-26");
+        assert.include(iosJob, "xcode=/Applications/Xcode_27.1.app");
+        assert.include(iosJob, "xcodebuild -version");
+        assert.include(iosJob, "--min-ios-sdk 27.1");
+        assert.include(iosJob, "Archived app iOS SDK verified");
+      }),
   );
 });

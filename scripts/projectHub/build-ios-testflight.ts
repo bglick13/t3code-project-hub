@@ -37,6 +37,7 @@ import {
   runGitCapture,
   SENSITIVE_CHECK_ENV_VARS,
   shellQuote,
+  type CommandResult,
   type PlannedCommand,
   validateSelfHostedClerkKey,
   validateSelfHostedRelayUrl,
@@ -76,6 +77,7 @@ export interface BuildIosTestFlightOptions {
   readonly ascApiIssuerId: string | undefined;
   readonly keepCloudConfig: boolean;
   readonly requirePushEntitlements: boolean;
+  readonly minIosSdk: string | undefined;
   readonly forkRemote: string;
   readonly upstreamRemote: string;
   readonly dryRun: boolean;
@@ -164,6 +166,7 @@ const VALID_UPLOAD_METHODS: ReadonlySet<string> = new Set<IosTestFlightUploadMet
 
 const ASC_KEY_ID_PATTERN = /^[A-Z0-9]{8,20}$/;
 const ASC_APP_ID_PATTERN = /^[1-9]\d{5,15}$/;
+const IOS_SDK_VERSION_PATTERN = /^\d+\.\d+(?:\.\d+)*$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const DEFAULT_OPTIONS: BuildIosTestFlightOptions = {
@@ -190,6 +193,7 @@ const DEFAULT_OPTIONS: BuildIosTestFlightOptions = {
   ascApiIssuerId: undefined,
   keepCloudConfig: false,
   requirePushEntitlements: false,
+  minIosSdk: undefined,
   forkRemote: "fork",
   upstreamRemote: "origin",
   dryRun: false,
@@ -234,6 +238,7 @@ export function formatBuildIosTestFlightHelp(): string {
     "  --asc-api-issuer-id <uuid> App Store Connect API Issuer UUID (or ASC_API_ISSUER_ID).",
     "  --keep-cloud-config        Keep custom (non-official) relay/Clerk env vars instead of Tailscale-only mode.",
     "  --require-push-entitlements Fail before upload unless the exported IPA's app is signed with production aps-environment and its App Group (xcodebuild mode; uploads need --upload-method altool).",
+    "  --min-ios-sdk <X.Y>        Fail before export/upload unless the archived app binary links against iOS SDK >= X.Y via xcrun vtool -show-build (xcodebuild mode).",
     "  --fork-remote <name>       Private personal fork remote (default: fork).",
     "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
     "  --dry-run                  Validate everything and print exact commands with zero side effects.",
@@ -282,6 +287,7 @@ export function parseBuildIosTestFlightArgs(
   let ascApiIssuerId = DEFAULT_OPTIONS.ascApiIssuerId;
   let keepCloudConfig = DEFAULT_OPTIONS.keepCloudConfig;
   let requirePushEntitlements = DEFAULT_OPTIONS.requirePushEntitlements;
+  let minIosSdk = DEFAULT_OPTIONS.minIosSdk;
   let forkRemote = DEFAULT_OPTIONS.forkRemote;
   let upstreamRemote = DEFAULT_OPTIONS.upstreamRemote;
   let dryRun = DEFAULT_OPTIONS.dryRun;
@@ -338,6 +344,7 @@ export function parseBuildIosTestFlightArgs(
       arg === "--asc-api-key-path" ||
       arg === "--asc-api-key-id" ||
       arg === "--asc-api-issuer-id" ||
+      arg === "--min-ios-sdk" ||
       arg === "--fork-remote" ||
       arg === "--upstream-remote"
     ) {
@@ -411,6 +418,15 @@ export function parseBuildIosTestFlightArgs(
         case "--asc-api-issuer-id":
           ascApiIssuerId = next.value;
           break;
+        case "--min-ios-sdk":
+          if (!isValidIosSdkVersion(next.value)) {
+            return {
+              kind: "error",
+              message: `Invalid --min-ios-sdk "${next.value}". Expected numeric version like 27.1.`,
+            };
+          }
+          minIosSdk = next.value;
+          break;
         case "--fork-remote":
           forkRemote = next.value;
           break;
@@ -450,6 +466,7 @@ export function parseBuildIosTestFlightArgs(
       ascApiIssuerId,
       keepCloudConfig,
       requirePushEntitlements,
+      minIosSdk,
       forkRemote,
       upstreamRemote,
       dryRun,
@@ -1474,6 +1491,260 @@ export const verifyExportedIpaPushEntitlements = Effect.fn(
   );
 });
 
+export interface VtoolBuildEntry {
+  readonly cmd: string | undefined;
+  readonly platform: string | undefined;
+  readonly sdk: string | undefined;
+}
+
+export function isValidIosSdkVersion(value: string): boolean {
+  return IOS_SDK_VERSION_PATTERN.test(value);
+}
+
+export function compareNumericVersions(a: string, b: string): number {
+  const partsA = a.split(".").map(Number);
+  const partsB = b.split(".").map(Number);
+  const len = Math.max(partsA.length, partsB.length);
+  for (let index = 0; index < len; index += 1) {
+    const diff = (partsA[index] ?? 0) - (partsB[index] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+export function parseVtoolShowBuild(output: string): ReadonlyArray<VtoolBuildEntry> {
+  const entries: Array<{
+    cmd: string | undefined;
+    platform: string | undefined;
+    sdk: string | undefined;
+  }> = [];
+  let current:
+    | { cmd: string | undefined; platform: string | undefined; sdk: string | undefined }
+    | undefined;
+
+  for (const rawLine of output.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^Load command\b/u.test(line)) {
+      current = { cmd: undefined, platform: undefined, sdk: undefined };
+      entries.push(current);
+      continue;
+    }
+    const cmdMatch = /^cmd\s+(\S+)$/u.exec(line);
+    if (cmdMatch) {
+      if (!current || current.cmd !== undefined) {
+        current = { cmd: undefined, platform: undefined, sdk: undefined };
+        entries.push(current);
+      }
+      current.cmd = cmdMatch[1];
+      continue;
+    }
+    const platformMatch = /^platform\s+(\S+)$/u.exec(line);
+    if (platformMatch) {
+      if (!current) {
+        current = { cmd: undefined, platform: undefined, sdk: undefined };
+        entries.push(current);
+      }
+      current.platform = platformMatch[1];
+      continue;
+    }
+    const sdkMatch = /^sdk\s+(\S+)$/u.exec(line);
+    if (sdkMatch) {
+      if (!current) {
+        current = { cmd: undefined, platform: undefined, sdk: undefined };
+        entries.push(current);
+      }
+      current.sdk = sdkMatch[1];
+      continue;
+    }
+  }
+  return entries;
+}
+
+/** Validates `xcrun vtool -show-build` output against a minimum iOS SDK version. */
+export function iosSdkProblems(
+  vtoolOutput: string,
+  minSdk: string,
+): {
+  readonly ok: boolean;
+  readonly sdkVersions: ReadonlyArray<string>;
+  readonly problems: ReadonlyArray<string>;
+} {
+  if (!isValidIosSdkVersion(minSdk)) {
+    return {
+      ok: false,
+      sdkVersions: [],
+      problems: [
+        `Invalid minimum iOS SDK version "${minSdk}". Expected format X.Y (for example 27.1).`,
+      ],
+    };
+  }
+  const entries = parseVtoolShowBuild(vtoolOutput);
+  if (entries.length === 0) {
+    return {
+      ok: false,
+      sdkVersions: [],
+      problems: [
+        `xcrun vtool -show-build produced no build version load commands; cannot confirm iOS SDK >= ${minSdk}.`,
+      ],
+    };
+  }
+  const problems: Array<string> = [];
+  const sdkVersions: Array<string> = [];
+  for (const entry of entries) {
+    if (entry.platform !== undefined && entry.platform.toUpperCase() !== "IOS") {
+      problems.push(`Archived app binary reports platform "${entry.platform}", expected "IOS".`);
+    }
+    if (
+      entry.cmd !== undefined &&
+      entry.cmd.startsWith("LC_VERSION_MIN_") &&
+      entry.cmd !== "LC_VERSION_MIN_IPHONEOS"
+    ) {
+      problems.push(
+        `Archived app binary reports load command "${entry.cmd}", expected iOS build version.`,
+      );
+    }
+    if (!entry.sdk || !isValidIosSdkVersion(entry.sdk)) {
+      problems.push(
+        `Archived app binary reports invalid or missing iOS SDK "${entry.sdk ?? "missing"}"; expected >= ${minSdk}.`,
+      );
+      continue;
+    }
+    sdkVersions.push(entry.sdk);
+    if (compareNumericVersions(entry.sdk, minSdk) < 0) {
+      problems.push(
+        `Archived app binary was built with iOS SDK ${entry.sdk}, older than required minimum ${minSdk} (iPhone Duo APIs in T3LayoutMetricsView.swift require SDK 27.1+ / Xcode 27.1+).`,
+      );
+    }
+  }
+  const uniqueSdks = [...new Set(sdkVersions)];
+  return {
+    ok: problems.length === 0 && uniqueSdks.length > 0,
+    sdkVersions: uniqueSdks,
+    problems,
+  };
+}
+
+/**
+ * Inspects the compiled Mach-O executable inside an `.xcarchive` with `xcrun vtool -show-build`
+ * so builds using an older SDK fail before export or TestFlight upload.
+ */
+export const verifyArchivedAppIosSdk = Effect.fn("projectHub.verifyArchivedAppIosSdk")(
+  function* (input: {
+    readonly archivePath: string;
+    readonly minSdk: string;
+    readonly runCommand?: (options: {
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly cwd: string;
+    }) => Effect.Effect<CommandResult>;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const execCommand = (options: {
+      readonly command: string;
+      readonly args: ReadonlyArray<string>;
+      readonly cwd: string;
+    }) =>
+      input.runCommand
+        ? input.runCommand(options)
+        : runCommandCapture(options).pipe(
+            Effect.catch((error) =>
+              Effect.succeed({
+                exitCode: 127,
+                stdout: "",
+                stderr: error instanceof Error ? error.message : String(error),
+              } satisfies CommandResult),
+            ),
+          );
+
+    const appsDir = path.join(input.archivePath, "Products", "Applications");
+    const entries = yield* fs
+      .readDirectory(appsDir)
+      .pipe(Effect.orElseSucceed(() => [] as string[]));
+    const apps = entries.filter((entry) => entry.endsWith(".app")).sort();
+    if (apps.length !== 1) {
+      return {
+        ok: false as const,
+        sdkVersions: [] as ReadonlyArray<string>,
+        problems: [
+          `Expected exactly one .app in "${appsDir}", found ${apps.length}${apps.length > 0 ? ` (${apps.join(", ")})` : ""}.`,
+        ],
+      };
+    }
+
+    const appPath = path.join(appsDir, apps[0]!);
+    const infoPlistPath = path.join(appPath, "Info.plist");
+    const infoExists = yield* fs.exists(infoPlistPath).pipe(Effect.orElseSucceed(() => false));
+    if (!infoExists) {
+      return {
+        ok: false as const,
+        sdkVersions: [] as ReadonlyArray<string>,
+        problems: [`Archived app is missing Info.plist at "${infoPlistPath}".`],
+      };
+    }
+
+    const plistResult = yield* execCommand({
+      command: "/usr/libexec/PlistBuddy",
+      args: ["-c", "Print :CFBundleExecutable", infoPlistPath],
+      cwd: appPath,
+    });
+    if (plistResult.exitCode !== 0) {
+      return {
+        ok: false as const,
+        sdkVersions: [] as ReadonlyArray<string>,
+        problems: [
+          `PlistBuddy could not read CFBundleExecutable from "${infoPlistPath}" (exit ${plistResult.exitCode}): ${plistResult.stderr.trim() || "no output"}`,
+        ],
+      };
+    }
+
+    const executable = plistResult.stdout.trim();
+    if (
+      !executable ||
+      executable.includes("/") ||
+      executable.includes("\\") ||
+      executable === "." ||
+      executable === ".."
+    ) {
+      return {
+        ok: false as const,
+        sdkVersions: [] as ReadonlyArray<string>,
+        problems: [`Invalid CFBundleExecutable "${executable}" in "${infoPlistPath}".`],
+      };
+    }
+
+    const executablePath = path.join(appPath, executable);
+    const executableExists = yield* fs
+      .exists(executablePath)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!executableExists) {
+      return {
+        ok: false as const,
+        sdkVersions: [] as ReadonlyArray<string>,
+        problems: [`Archived app executable not found at "${executablePath}".`],
+      };
+    }
+
+    const vtool = yield* execCommand({
+      command: "xcrun",
+      args: ["vtool", "-show-build", executablePath],
+      cwd: appPath,
+    });
+    if (vtool.exitCode !== 0) {
+      return {
+        ok: false as const,
+        sdkVersions: [] as ReadonlyArray<string>,
+        problems: [
+          `xcrun vtool -show-build failed for "${executablePath}" (exit ${vtool.exitCode}): ${vtool.stderr.trim() || "no output"}`,
+        ],
+      };
+    }
+
+    return iosSdkProblems(vtool.stdout, input.minSdk);
+  },
+);
+
 export function formatPersonalEasSubmitConfig(input: {
   readonly identity: ResolvedMobileAppIdentity;
   readonly ascAppId: string;
@@ -1901,6 +2172,9 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
   if (options.requirePushEntitlements && options.mode !== "xcodebuild") {
     errors.push("--require-push-entitlements is only supported with --mode xcodebuild.");
   }
+  if (options.minIosSdk !== undefined && options.mode !== "xcodebuild") {
+    errors.push("--min-ios-sdk is only supported with --mode xcodebuild.");
+  }
   if (options.requirePushEntitlements && options.upload && options.uploadMethod !== "altool") {
     errors.push(
       "--require-push-entitlements checks the exported IPA before it is uploaded, so it needs --upload-method altool. Exporting with xcodebuild's upload destination re-signs and uploads in one step, leaving nothing to check.",
@@ -2308,6 +2582,28 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       }
       const result = yield* runStep(effectiveStep);
       if (result.exitCode !== 0) return result.exitCode;
+      if (
+        options.minIosSdk !== undefined &&
+        step.command === "xcodebuild" &&
+        step.args[step.args.length - 1] === "archive"
+      ) {
+        yield* Console.log(`\n==> Verify archived app iOS SDK (>= ${options.minIosSdk})`);
+        const archivePath = path.join(
+          outputDir,
+          `${sanitizeXcodeName(identity.appName)}.xcarchive`,
+        );
+        const sdkCheck = yield* verifyArchivedAppIosSdk({
+          archivePath,
+          minSdk: options.minIosSdk,
+        });
+        if (!sdkCheck.ok) {
+          for (const problem of sdkCheck.problems) yield* Console.error(`error: ${problem}`);
+          return 1;
+        }
+        yield* Console.log(
+          `Archived app iOS SDK verified: ${sdkCheck.sdkVersions.join(", ")} (>= ${options.minIosSdk}).`,
+        );
+      }
       if (
         options.requirePushEntitlements &&
         step.command === "xcodebuild" &&

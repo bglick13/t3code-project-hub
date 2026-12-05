@@ -816,7 +816,7 @@ jobs:
     name: iOS TestFlight
     needs: [plan]
     if: needs.plan.outputs.run == 'true' && needs.plan.outputs.ios == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 75
     environment: hub-release
     steps:
@@ -843,18 +843,35 @@ jobs:
           git remote add origin https://github.com/pingdotgg/t3code.git
           git remote set-url --push origin DISABLED
 
-      - name: Select Xcode
+      # Matches upstream eas.json / eas-local-build: iPhone Duo hinge and orientation
+      # APIs in T3LayoutMetricsView.swift require the iOS 27.1 SDK (UIKit 9127.0.85).
+      - name: Select Xcode 27.1
         run: |
           set -euo pipefail
-          xcodes=()
-          for candidate in /Applications/Xcode_*.app; do
-            [[ "$candidate" == *[Bb]eta* ]] || xcodes+=("$candidate")
-          done
-          printf '%s\n' "${xcodes[@]}"
-          xcode="$(printf '%s\n' "${xcodes[@]}" | sort -V | tail -n 1)"
+          xcode=/Applications/Xcode_27.1.app
+          if [[ ! -d "$xcode" ]]; then
+            ls -d /Applications/Xcode*.app 2>/dev/null || true
+            echo "::error::Xcode 27.1 is not on this runner ($xcode missing)."
+            exit 1
+          fi
           sudo xcode-select -s "$xcode/Contents/Developer"
-          xcodebuild -version
-          echo "- Xcode: \`$(basename "$xcode")\`" >> "$GITHUB_STEP_SUMMARY"
+          version_output="$(xcodebuild -version)"
+          echo "$version_output"
+          xcode_version="$(printf '%s\n' "$version_output" | sed -nE 's/^Xcode[[:space:]]+([0-9]+(\.[0-9]+)*).*$/\1/p' | head -n 1)"
+          if [[ -z "$xcode_version" ]] || ! node -e '
+            const parse = (v) => v.split(".").map(Number);
+            const [actual, min] = process.argv.slice(1).map(parse);
+            const len = Math.max(actual.length, min.length);
+            for (let i = 0; i < len; i += 1) {
+              const diff = (actual[i] ?? 0) - (min[i] ?? 0);
+              if (diff !== 0) process.exit(diff > 0 ? 0 : 1);
+            }
+            process.exit(0);
+          ' "$xcode_version" "27.1"; then
+            echo "::error::Expected Xcode 27.1 or newer, got \"${xcode_version:-unknown}\"."
+            exit 1
+          fi
+          echo "- Xcode: \`$(basename "$xcode")\` ($xcode_version)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Import distribution certificate
         env:
@@ -1030,19 +1047,27 @@ jobs:
             echo "::error::Expected HUB_RELAY_MODE=hub for iOS build, got \"${HUB_RELAY_MODE:-}\"."
             exit 1
           fi
-          # Export re-signs the archive, so the helper exports locally, checks the IPA's
-          # push entitlements, and only then uploads that IPA with altool.
-          args+=(--keep-cloud-config --require-push-entitlements --upload-method altool)
+          # Export re-signs the archive, so the helper verifies the archived binary's iOS SDK
+          # (>= 27.1 via vtool -show-build) before export, checks the exported IPA's push
+          # entitlements, and only then uploads that IPA with altool.
+          args+=(--keep-cloud-config --require-push-entitlements --min-ios-sdk 27.1 --upload-method altool)
           echo "- iOS relay: \`$T3CODE_RELAY_URL\` (exported IPA must carry push entitlements)" >> "$GITHUB_STEP_SUMMARY"
           # xcodebuild's output is far past what a step log keeps, so keep it in a file.
           log="$RUNNER_TEMP/ios-build.log"
           status=0
           node scripts/projectHub/build-ios-testflight.ts "${args[@]}" > "$log" 2>&1 || status=$?
-          grep -E '^==> |error: |\*\* [A-Z ]+ (FAILED|SUCCEEDED) \*\*|failed with exit code|^Resolved Personal|^Exported IPA is signed|^  (mode|bundleId|version/build|cloudConfig|upload):' "$log" | grep -v 'warning: ' | tail -n 150 || true
+          grep -E '^==> |error: |\*\* [A-Z ]+ (FAILED|SUCCEEDED) \*\*|failed with exit code|^Resolved Personal|^Archived app iOS SDK verified|^Exported IPA is signed|^  (mode|bundleId|version/build|cloudConfig|upload):' "$log" | grep -v 'warning: ' | tail -n 150 || true
           if [[ "$status" -ne 0 ]]; then
             echo "::group::Last 200 lines"
             tail -n 200 "$log"
             echo "::endgroup::"
+          else
+            verified_sdk="$(sed -nE 's/^Archived app iOS SDK verified: (.+) \(>= .*\)\.$/\1/p' "$log" | tail -n 1)"
+            if [[ -z "$verified_sdk" ]]; then
+              echo "::error::Build succeeded without emitting verified iOS SDK guard output."
+              exit 1
+            fi
+            echo "- iOS SDK: \`$verified_sdk\` (>= 27.1)" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$status"
 
