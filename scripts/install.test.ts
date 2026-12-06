@@ -12,6 +12,9 @@ import { describe, expect, it } from "vite-plus/test";
 const launcherScript = (executable: string) =>
   `#!/bin/sh\nexec '${executable.replaceAll("'", "'\\''")}' "$@"\n`;
 
+const FORK_NOTICE =
+  "B3 Project Hub — an unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.";
+
 const nightlies = Array.from({ length: 100 }, (_, index) => ({
   tag_name: `v1.2.4-nightly.20261020.${200 - index}`,
 }));
@@ -49,9 +52,16 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer home
       // The second run replaces the launcher the first wrote, newlines in its path and all.
       const first = install();
       expect(first.status, first.stdout + first.stderr).toBe(0);
+      expect(first.stderr).toContain(FORK_NOTICE);
+      // T3 Code is named only in the fork notice.
+      expect(first.stderr.replace(FORK_NOTICE, "")).not.toContain("T3 Code");
+      expect(first.stderr).not.toContain("Replacing the existing t3");
       const { status, stdout, stderr } = install();
       expect(status, stdout + stderr).toBe(0);
-      expect(stderr).toContain(`Installed T3 Code ${version}`);
+      expect(stderr).toContain(
+        `Replacing the existing t3 at ${launcher} with B3 Project Hub's t3 CLI.`,
+      );
+      expect(stderr).toContain(`Installed B3 Project Hub ${version}`);
       expect(await NodeFSP.readFile(launcher, "utf8")).toBe(
         launcherScript(NodePath.join(target, "t3")),
       );
@@ -137,7 +147,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
         },
       );
       expect(code, output).toBe(0);
-      expect(output).toContain(`Installed T3 Code ${version}`);
+      expect(output).toContain(`Installed B3 Project Hub ${version}`);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -203,8 +213,71 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
           },
         );
         expect(code, `${tag}: ${output}`).not.toBe(0);
-        expect(output, tag).toContain("could not find a stable release; set T3CODE_VERSION");
+        expect(output, tag).toContain("could not find a stable release");
+        expect(output, tag).toContain("T3CODE_CHANNEL=nightly");
       }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("defaults to the nightly channel and explains a missing stable release", async () => {
+    const version = "0.1.13-nightly.20261206.26";
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-default-"));
+    const target = NodePath.join(root, "home/runtime/versions", version);
+    const server = NodeHttp.createServer((request, response) => {
+      const url = new URL(request.url ?? "/", "http://fixture");
+      if (url.pathname === `/repos/${RELEASE_REPO}/releases`) {
+        const page = url.searchParams.get("page") === "1" ? [{ tag_name: `v${version}` }] : [];
+        return response.end(JSON.stringify(page, null, 2));
+      }
+      // With no stable release, github.com redirects releases/latest to the HTML releases list.
+      response.end("<!doctype html><title>Releases</title>");
+    });
+    try {
+      await NodeFSP.mkdir(target, { recursive: true });
+      await NodeFSP.writeFile(NodePath.join(target, ".install-complete"), `${version}\n`);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Expected a TCP listener");
+      const origin = `http://127.0.0.1:${address.port}`;
+      const source = await NodeFSP.readFile(
+        NodePath.resolve(import.meta.dirname, "install.sh"),
+        "utf8",
+      );
+      const installer = NodePath.join(root, "install.sh");
+      await NodeFSP.writeFile(installer, source.replace(/https:\/\/(api\.)?github\.com/g, origin));
+      const run = (channel: string | undefined) =>
+        new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+          const child = NodeChildProcess.spawn("sh", [installer], {
+            env: {
+              ...process.env,
+              T3CODE_VERSION: "",
+              T3CODE_CHANNEL: channel,
+              T3CODE_HOME: NodePath.join(root, "home"),
+              T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
+              T3CODE_RELEASE_BASE_URL: origin,
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let output = "";
+          child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+          child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+          child.on("error", reject);
+          child.on("close", (code) => resolve({ code, output }));
+        });
+
+      const unset = await run(undefined);
+      expect(unset.code, unset.output).toBe(0);
+      expect(unset.output).toContain(FORK_NOTICE);
+      expect(unset.output).toContain(`Installed B3 Project Hub ${version}`);
+
+      const stable = await run("stable");
+      expect(stable.code, stable.output).not.toBe(0);
+      expect(stable.output).toContain("could not find a stable release");
+      expect(stable.output).toContain("T3CODE_CHANNEL=nightly");
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -497,9 +570,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
             child.on("close", (code) => resolve({ code, output }));
           });
 
-        // Default release base URL (T3CODE_RELEASE_BASE_URL & T3CODE_VERSION unset) discovers
-        // the latest Hub stable release and verifies checksums via macOS's `shasum` fallback
-        // (with `sha256sum` absent from PATH).
+        // Default release base URL (T3CODE_RELEASE_BASE_URL & T3CODE_VERSION unset) with
+        // T3CODE_CHANNEL=stable discovers the latest Hub stable release and verifies checksums
+        // via macOS's `shasum` fallback (with `sha256sum` absent from PATH).
         const macShasumBin = NodePath.join(root, "fake-bin-mac-shasum");
         await NodeFSP.mkdir(macShasumBin);
         await NodeFSP.copyFile(
@@ -554,14 +627,14 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         const defaultHome = NodePath.join(root, "home-default");
         const defaultRun = await runDarwin({
           PATH: macShasumBin,
-          T3CODE_CHANNEL: "",
+          T3CODE_CHANNEL: "stable",
           T3CODE_VERSION: "",
           T3CODE_RELEASE_BASE_URL: "",
           T3CODE_HOME: defaultHome,
           T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin-default"),
         });
         expect(defaultRun.code, defaultRun.output).toBe(0);
-        expect(defaultRun.output).toContain(`Installed T3 Code ${version}`);
+        expect(defaultRun.output).toContain(`Installed B3 Project Hub ${version}`);
         expect(requestedUrls).toEqual([
           `/${RELEASE_REPO}/releases/latest`,
           `/${RELEASE_REPO}/releases/download/v${version}/SHA256SUMS`,
@@ -808,6 +881,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 
         env: { HOME: root, SHELL: "/bin/zsh", PATH: "/usr/bin:/bin" },
       });
       expect(upgrade.code, upgrade.output).toBe(0);
+      expect(upgrade.output).toContain(`Replacing the existing t3 at ${link}`);
       expect(await NodeFSP.readFile(link, "utf8")).toBe(
         launcherScript(NodePath.join(root, "alias/runtime/versions/1.2.3/t3")),
       );
@@ -833,7 +907,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("install.sh t3 
         env: { HOME: root, PATH: `${binDir}/:/usr/bin:/bin` },
       });
       expect(slashed.code, slashed.output).toBe(0);
-      expect(slashed.output).toContain("Run t3 to use T3 Code here");
+      expect(slashed.output).toContain("Run t3 to use B3 Project Hub here");
 
       // A relative folder is made absolute, so the PATH command never follows the working directory.
       const relative = await installOver({
@@ -1078,7 +1152,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chec
           } else {
             expect(code).not.toBe(0);
             expect(output).toContain("checksum mismatch");
-            expect(output).not.toContain("Installed T3 Code");
+            expect(output).not.toContain("Installed B3 Project Hub");
             expect(await NodeFSP.readdir(versions)).toEqual([]);
           }
         } finally {
