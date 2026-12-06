@@ -12,6 +12,23 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.13-nightly.20261206.26 — 2026-12-06
+
+Restored live Project Hub context injection across Coordinator and worker turns, strengthened rotated Coordinator delegation guidance, and automated external TestFlight distribution on every iOS release.
+
+### New
+
+- **Automated external TestFlight distribution**: Published iOS releases now automatically wait for App Store Connect processing, populate TestFlight "What to Test" notes from the changelog, attach the build to configured external beta groups, and submit for Beta App Review without delaying GitHub Release publishing.
+
+### Improved
+
+- **Reinforced Coordinator delegation charter across rotations**: Project Coordinators now receive explicit Board-first and worktree-worker delegation guidance on every turn and session rotation, keeping multi-step features, spikes, and investigations tracked on the Board instead of running inline.
+- **Bounded linked-peer sibling discovery**: Worker turn startup now caps remote sibling peer lookups at 1.5 seconds so a slow or unreachable linked environment never stalls local prompts.
+
+### Fixed
+
+- **Live Project Hub turn context injection**: Fixed server wiring and turn-start routing issues that previously skipped injecting Project Hub context (`INSTRUCTIONS.md`, `MEMORY.md`, Board summary, Coordinator role, preferred worker models, and active sibling workers) on live turns while keeping non-Hub projects on the zero-overhead direct path.
+
 ## v0.1.13-nightly.20261205.25 — 2026-12-05
 
 Native iPhone Duo support in iOS releases alongside a redesigned mobile Project Hub layout with hinge-aligned split view, a new `Threads` tab, top-of-Overview Outbox decisions, and a collapsible sidebar `Hubs` section.
