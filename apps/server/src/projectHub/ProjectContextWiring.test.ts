@@ -5,8 +5,10 @@ import {
   CommandId,
   EnvironmentId,
   GitRefName,
+  IsoDateTime,
   MessageId,
   NodeId,
+  NonNegativeInt,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -19,19 +21,25 @@ import {
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CheckpointRollbackService from "../orchestration-v2/CheckpointRollbackService.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -49,8 +57,6 @@ import * as RuntimeRequestService from "../orchestration-v2/RuntimeRequestServic
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegenerationService from "../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
-import * as CheckpointRollbackService from "../orchestration-v2/CheckpointRollbackService.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -60,7 +66,6 @@ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
-import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as CoordinatorAwarenessPublisher from "./CoordinatorAwarenessPublisher.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
@@ -222,8 +227,304 @@ const makeTurnProjection = (input: {
   } as unknown as OrchestrationV2ThreadProjection;
 };
 
+const makeServerTopologyHarness = (input: {
+  readonly stateDir: string;
+  readonly workspaceRoot: string;
+  readonly projectId: ProjectId;
+  readonly coordThreadId: ThreadId;
+  readonly workerShells?: ReadonlyMap<
+    ThreadId,
+    ReturnType<typeof McpToolAccessTestkit.liveThreadShell>
+  >;
+}) => {
+  const hubEnvId = EnvironmentId.make("env-server-wiring");
+  const projectionsByThread = new Map<ThreadId, OrchestrationV2ThreadProjection>();
+  const rawSessionsByRun = new Map<RunId, unknown>();
+  const capturedTurns: Array<{
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly text: string;
+    readonly directSession: boolean;
+  }> = [];
+  const sentRotationPrompts: Array<string> = [];
+  let getRunCalls = 0;
+
+  const layerProjectionStore = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    getThreadShell: (threadId) =>
+      Effect.succeed(
+        threadId === input.coordThreadId
+          ? ({
+              id: input.coordThreadId,
+              projectId: input.projectId,
+              title: "Coordinator",
+              activeRunId: null,
+              deletedAt: null,
+              settledAt: null,
+              createdAt: DateTime.makeUnsafe("2026-12-06T11:00:00Z"),
+              updatedAt: DateTime.makeUnsafe("2026-12-06T11:30:00Z"),
+            } as never)
+          : null,
+      ),
+    getThreadProjection: (threadId) => {
+      const existing = projectionsByThread.get(threadId);
+      if (existing !== undefined) return Effect.succeed(existing);
+      return Effect.succeed(
+        makeTurnProjection({
+          projectId: input.projectId,
+          threadId,
+          runId: RunId.make(`run:empty:${threadId}`),
+          messageId: MessageId.make(`msg:empty:${threadId}`),
+          text: "Initial",
+          worktreePath: input.workspaceRoot,
+        }),
+      );
+    },
+    getTurnStartContext: (threadId) => {
+      const projection = projectionsByThread.get(threadId);
+      if (projection === undefined) {
+        return Effect.die(`Missing test projection for ${threadId}`);
+      }
+      return Effect.succeed({
+        ...projection,
+        hasConversation: false,
+      } as never);
+    },
+    getRun: (threadId, runId) =>
+      Effect.sync(() => {
+        getRunCalls += 1;
+        return projectionsByThread.get(threadId)?.runs.find((candidate) => candidate.id === runId);
+      }),
+    getRuntimeRecoveryProjection: (threadId) =>
+      Effect.succeed({
+        ...projectionsByThread.get(threadId)!,
+        hasConversation: false,
+      } as never),
+    getThreadRecords: (threadId) => Effect.succeed(projectionsByThread.get(threadId)!),
+    getForkSourceRunIds: () => Effect.succeed([]),
+    getTurnItem: () => Effect.succeed(null),
+    getTurnStartHistory: () => Effect.succeed([]),
+  });
+
+  const layerEventSink = Layer.mock(EventSink.EventSinkV2)({
+    writeIfRunCurrent: ({ threadId, runId, activeAttemptId, expectedStatus, events }) =>
+      Effect.sync(() => {
+        let current = projectionsByThread.get(threadId);
+        const run = current?.runs.find((candidate) => candidate.id === runId);
+        const committed =
+          current !== undefined &&
+          run !== undefined &&
+          run.activeAttemptId === activeAttemptId &&
+          run.status === expectedStatus;
+        if (committed && current !== undefined) {
+          for (const event of events) {
+            current = ProjectionStore.applyToProjection(current, event);
+          }
+          projectionsByThread.set(threadId, current);
+        }
+        return { committed, storedEvents: [] };
+      }),
+    write: ({ events }) =>
+      Effect.sync(() => {
+        for (const event of events) {
+          const current = projectionsByThread.get(event.threadId);
+          if (current !== undefined) {
+            projectionsByThread.set(
+              event.threadId,
+              ProjectionStore.applyToProjection(current, event),
+            );
+          }
+        }
+        return [];
+      }),
+  });
+
+  let lastStartUsedDirectSession = false;
+  const layerProviderSessions = Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+    open: (openInput) => {
+      const projection = projectionsByThread.get(openInput.threadId)!;
+      const providerThread = projection.providerThreads[0]!;
+      const run = projection.runs[0]!;
+      const providerSession = {
+        id: openInput.providerSessionId,
+        driver: providerThread.driver,
+        providerInstanceId: providerThread.providerInstanceId,
+        status: "ready",
+        cwd: input.workspaceRoot,
+        model: null,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: projection.updatedAt,
+        updatedAt: projection.updatedAt,
+        lastError: null,
+      };
+      const startTurn = vi.fn((turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+        Effect.sync(() => {
+          capturedTurns.push({
+            threadId: projection.thread.id,
+            runId: run.id,
+            text: turn.message.text,
+            directSession: lastStartUsedDirectSession,
+          });
+        }),
+      );
+      const rawSession = {
+        driver: providerThread.driver,
+        providerSession,
+        events: Stream.empty,
+        ensureThread: () => Effect.succeed(providerThread),
+        resumeThread: () => Effect.succeed(providerThread),
+        startTurn,
+      };
+      rawSessionsByRun.set(run.id, rawSession);
+      return Effect.succeed(rawSession as never);
+    },
+    isLive: () => Effect.succeed(false),
+    get: () => Effect.succeedNone,
+  });
+
+  const layerRunExecution = Layer.mock(RunExecutionService.RunExecutionServiceV2)({
+    forkBaseline: () => Effect.succeed(Effect.void),
+    startRootRun: (runInput) =>
+      Effect.suspend(() => {
+        lastStartUsedDirectSession = runInput.session === rawSessionsByRun.get(runInput.run.id);
+        return runInput.session.startTurn(runInput as never);
+      }).pipe(Effect.orDie),
+  });
+
+  const workerShells = input.workerShells ?? new Map();
+  const layerThreadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
+    getThreadShell: (id) => Effect.succeed(workerShells.get(id) ?? null),
+    listProjectThreads: ({ projectId: targetProjectId }) =>
+      Effect.succeed(
+        [...workerShells.values()].filter((shell) => shell.projectId === targetProjectId),
+      ),
+    sendToThread: (sendInput) =>
+      Effect.sync(() => {
+        sentRotationPrompts.push(sendInput.text);
+        return {
+          run: {
+            id: RunId.make("run:coord-rotation-boot"),
+            modelSelection: sendInput.modelSelection ?? {
+              instanceId: ProviderInstanceId.make("codex-personal"),
+              model: "gpt-5.4",
+            },
+          },
+        } as never;
+      }),
+  });
+
+  const layerProviderTurnStartProvided = ProviderTurnStartService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerEventSink,
+        Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
+        IdAllocator.layer,
+        layerNoTaskFolders,
+        Layer.mock(GitWorkflow.GitWorkflowService)({}),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () => Effect.succeedSome({ workspaceRoot: input.workspaceRoot } as never),
+        }),
+        Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+          runForThread: () => Effect.succeed({ status: "no-script" }),
+        }),
+        Layer.mock(ProviderAuthService.ProviderAuthService)({
+          tryHandlePromptCommand: () => Effect.succeed(false),
+        }),
+        layerProjectionStore,
+        layerProviderSessions,
+        layerRunExecution,
+        Layer.mock(RuntimePolicy.RuntimePolicyV2)({
+          resolve: ({ thread }) =>
+            Effect.succeed({
+              cwd: thread.worktreePath ?? input.workspaceRoot,
+              runtimeMode: thread.runtimeMode,
+            } as never),
+        }),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
+      ),
+    ),
+  );
+
+  const layerEffectOutbox = EffectOutbox.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
+
+  const layerOrchestrationApplication = Layer.mergeAll(
+    EffectWorker.layerWithOptions({ maxAttempts: 1 }).pipe(
+      Layer.provideMerge(
+        Layer.merge(
+          EffectWorker.layerExecutor.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerProviderTurnStartProvided,
+                layerProviderSessions,
+                Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)({}),
+                Layer.mock(RunFinalizationService.RunFinalizationService)({}),
+                Layer.mock(CheckpointRollbackService.CheckpointRollbackServiceV2)({}),
+                Layer.mock(RuntimeRequestService.RuntimeRequestServiceV2)({}),
+                Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
+                layerThreadManagement,
+                layerProjectionStore,
+                Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
+              ),
+            ),
+          ),
+          layerEffectOutbox,
+        ),
+      ),
+    ),
+    layerThreadManagement,
+    layerProjectionStore,
+  );
+
+  // Mirrors server.ts: startRuntime + ProjectHubLayer.layer sit above orchestration,
+  // while layerWorkflowBridge sits below orchestration and above ServerEnvironment/Config.
+  const serverTopologyLayer = Layer.effectDiscard(ProjectHubLayer.startRuntime).pipe(
+    Layer.provide(
+      Layer.mock(CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher)({
+        start: () => Effect.void,
+      }),
+    ),
+    Layer.provideMerge(ProjectHubLayer.layer),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(PeerLinks.PeerLinks)({ list: Effect.succeed([]) }),
+        Layer.mock(PeerMcpClient.PeerMcpClient)({}),
+        layerProjectionStore,
+        layerEffectOutbox,
+        Layer.mock(TextGeneration.TextGeneration)({}),
+      ),
+    ),
+    Layer.provideMerge(layerOrchestrationApplication),
+    Layer.provideMerge(ProjectHubLayer.layerWorkflowBridge),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(hubEnvId),
+        }),
+        StateOwnership.layerOwned,
+        ServerSettings.layerTest(),
+        Layer.mock(ServerConfig.ServerConfig)({
+          stateDir: input.stateDir,
+          worktreesDir: `${input.stateDir}/worktrees`,
+        } as ServerConfig.ServerConfig["Service"]),
+        NodeServices.layer,
+      ),
+    ),
+  );
+
+  return {
+    serverTopologyLayer,
+    projectionsByThread,
+    capturedTurns,
+    sentRotationPrompts,
+    resetGetRunCalls: () => {
+      getRunCalls = 0;
+    },
+    getRunCalls: () => getRunCalls,
+  };
+};
+
 it.effect(
-  "server layer topology injects <t3_project_context> into Coordinator, rotation boot, and worker turns with runtime deps attached",
+  "server layer topology injects <t3_project_context> into Coordinator, rotation boot, and worker turns without caller-provided ProjectContextBuilder",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -237,148 +538,7 @@ it.effect(
         const coordThreadId = ThreadId.make("thread:wiring-coord");
         const workerAThreadId = ThreadId.make("thread:wiring-worker-a");
         const workerBThreadId = ThreadId.make("thread:wiring-worker-b");
-        const hubEnvId = EnvironmentId.make("env-server-wiring");
-
-        const projectionsByThread = new Map<ThreadId, OrchestrationV2ThreadProjection>();
-        const capturedTurns: Array<{
-          readonly threadId: ThreadId;
-          readonly runId: RunId;
-          readonly text: string;
-        }> = [];
-        const sentRotationPrompts: Array<string> = [];
-
-        const layerProjectionStore = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: (threadId) =>
-            Effect.succeed(
-              threadId === coordThreadId
-                ? ({
-                    id: coordThreadId,
-                    projectId,
-                    title: "Coordinator",
-                    activeRunId: null,
-                    deletedAt: null,
-                    settledAt: null,
-                    createdAt: DateTime.makeUnsafe("2026-12-06T11:00:00Z"),
-                    updatedAt: DateTime.makeUnsafe("2026-12-06T11:30:00Z"),
-                  } as never)
-                : null,
-            ),
-          getThreadProjection: (threadId) => {
-            const existing = projectionsByThread.get(threadId);
-            if (existing !== undefined) return Effect.succeed(existing);
-            return Effect.succeed(
-              makeTurnProjection({
-                projectId,
-                threadId,
-                runId: RunId.make(`run:empty:${threadId}`),
-                messageId: MessageId.make(`msg:empty:${threadId}`),
-                text: "Initial",
-                worktreePath: workspaceRoot,
-              }),
-            );
-          },
-          getTurnStartContext: (threadId) => {
-            const projection = projectionsByThread.get(threadId);
-            if (projection === undefined) {
-              return Effect.die(`Missing test projection for ${threadId}`);
-            }
-            return Effect.succeed({
-              ...projection,
-              hasConversation: false,
-            } as never);
-          },
-          getRun: (threadId, runId) =>
-            Effect.succeed(
-              projectionsByThread.get(threadId)?.runs.find((candidate) => candidate.id === runId),
-            ),
-          getRuntimeRecoveryProjection: (threadId) =>
-            Effect.succeed({
-              ...projectionsByThread.get(threadId)!,
-              hasConversation: false,
-            } as never),
-          getThreadRecords: (threadId) => Effect.succeed(projectionsByThread.get(threadId)!),
-          getForkSourceRunIds: () => Effect.succeed([]),
-          getTurnItem: () => Effect.succeed(null),
-          getTurnStartHistory: () => Effect.succeed([]),
-        });
-
-        const layerEventSink = Layer.mock(EventSink.EventSinkV2)({
-          writeIfRunCurrent: ({ threadId, runId, activeAttemptId, expectedStatus, events }) =>
-            Effect.sync(() => {
-              let current = projectionsByThread.get(threadId);
-              const run = current?.runs.find((candidate) => candidate.id === runId);
-              const committed =
-                current !== undefined &&
-                run !== undefined &&
-                run.activeAttemptId === activeAttemptId &&
-                run.status === expectedStatus;
-              if (committed && current !== undefined) {
-                for (const event of events) {
-                  current = ProjectionStore.applyToProjection(current, event);
-                }
-                projectionsByThread.set(threadId, current);
-              }
-              return { committed, storedEvents: [] };
-            }),
-          write: ({ events }) =>
-            Effect.sync(() => {
-              for (const event of events) {
-                const current = projectionsByThread.get(event.threadId);
-                if (current !== undefined) {
-                  projectionsByThread.set(
-                    event.threadId,
-                    ProjectionStore.applyToProjection(current, event),
-                  );
-                }
-              }
-              return [];
-            }),
-        });
-
-        const layerProviderSessions = Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
-          open: (input) => {
-            const projection = projectionsByThread.get(input.threadId)!;
-            const providerThread = projection.providerThreads[0]!;
-            const run = projection.runs[0]!;
-            const providerSession = {
-              id: input.providerSessionId,
-              driver: providerThread.driver,
-              providerInstanceId: providerThread.providerInstanceId,
-              status: "ready",
-              cwd: workspaceRoot,
-              model: null,
-              capabilities: CodexProviderCapabilitiesV2,
-              createdAt: projection.updatedAt,
-              updatedAt: projection.updatedAt,
-              lastError: null,
-            };
-            const startTurn = vi.fn((turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
-              Effect.sync(() => {
-                capturedTurns.push({
-                  threadId: projection.thread.id,
-                  runId: run.id,
-                  text: turn.message.text,
-                });
-              }),
-            );
-            return Effect.succeed({
-              driver: providerThread.driver,
-              providerSession,
-              events: Stream.empty,
-              ensureThread: () => Effect.succeed(providerThread),
-              resumeThread: () => Effect.succeed(providerThread),
-              startTurn,
-            } as never);
-          },
-          isLive: () => Effect.succeed(false),
-          get: () => Effect.succeedNone,
-        });
-
-        const layerRunExecution = Layer.mock(RunExecutionService.RunExecutionServiceV2)({
-          forkBaseline: () => Effect.succeed(Effect.void),
-          startRootRun: (runInput) =>
-            runInput.session.startTurn(runInput as never).pipe(Effect.orDie),
-        });
+        const workerCThreadId = ThreadId.make("thread:wiring-worker-c-unclaimed");
 
         const workerShells = new Map([
           [
@@ -399,313 +559,511 @@ it.effect(
               branch: GitRefName.make("t3/worker-b"),
             },
           ],
+          [
+            workerCThreadId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerCThreadId),
+              projectId,
+              title: "Worker C explorer (thread-only)",
+              branch: GitRefName.make("t3/worker-c"),
+            },
+          ],
         ]);
-        const layerThreadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadShell: (id) => Effect.succeed(workerShells.get(id) ?? null),
-          listProjectThreads: ({ projectId: targetProjectId }) =>
-            Effect.succeed(
-              [...workerShells.values()].filter((shell) => shell.projectId === targetProjectId),
-            ),
-          sendToThread: (input) =>
-            Effect.sync(() => {
-              sentRotationPrompts.push(input.text);
-              return {
-                run: {
-                  id: RunId.make("run:coord-rotation-boot"),
-                  modelSelection: input.modelSelection ?? {
-                    instanceId: ProviderInstanceId.make("codex-personal"),
-                    model: "gpt-5.4",
-                  },
-                },
-              } as never;
-            }),
+
+        const harness = makeServerTopologyHarness({
+          stateDir,
+          workspaceRoot,
+          projectId,
+          coordThreadId,
+          workerShells,
         });
 
-        // Mirrors runtimeLayer.ts: ProviderTurnStartService.layer sits inside EffectWorker inside
-        // layerOrchestrationApplication, which is ABOVE ProjectHubLayer.layerWorkflowBridge.
-        const layerProviderTurnStartProvided = ProviderTurnStartService.layer.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              layerEventSink,
-              Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
-              IdAllocator.layer,
-              layerNoTaskFolders,
-              Layer.mock(GitWorkflow.GitWorkflowService)({}),
-              Layer.mock(ProjectService.ProjectService)({
-                getById: () => Effect.succeedSome({ workspaceRoot } as never),
-              }),
-              Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
-                runForThread: () => Effect.succeed({ status: "no-script" }),
-              }),
-              Layer.mock(ProviderAuthService.ProviderAuthService)({
-                tryHandlePromptCommand: () => Effect.succeed(false),
-              }),
-              layerProjectionStore,
-              layerProviderSessions,
-              layerRunExecution,
-              Layer.mock(RuntimePolicy.RuntimePolicyV2)({
-                resolve: ({ thread }) =>
-                  Effect.succeed({
-                    cwd: thread.worktreePath ?? workspaceRoot,
-                    runtimeMode: thread.runtimeMode,
-                  } as never),
-              }),
-              Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
-              Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
-            ),
-          ),
+        // Build the layer into a Context instead of Effect.provide-ing it onto this test fiber,
+        // so worker.drain() executes with NO ProjectContextBuilder in caller context (like server.ts).
+        const services = yield* Layer.build(harness.serverTopologyLayer);
+        expect(
+          Option.isNone(yield* Effect.serviceOption(ProjectContextBuilder.ProjectContextBuilder)),
+        ).toBe(true);
+
+        const hub = Context.get(services, ProjectHubService.ProjectHubService);
+        const config = Context.get(services, ProjectHubConfigService.ProjectHubConfigService);
+        const board = Context.get(services, ProjectBoardService.ProjectBoardService);
+        const memory = Context.get(services, ProjectMemoryService.ProjectMemoryService);
+        const rotation = Context.get(
+          services,
+          ProjectCoordinatorRotationService.ProjectCoordinatorRotationService,
+        );
+        const outbox = Context.get(services, EffectOutbox.EffectOutboxV2);
+        const worker = Context.get(services, EffectWorker.OrchestrationEffectWorkerV2);
+
+        yield* hub.enable({
+          projectId,
+          goal: "Prove live server context wiring across turns and rotations",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* config.updateExisting({
+          projectId,
+          coordinatorThreadId: coordThreadId,
+        });
+        const seededInstr = yield* memory.read(projectId, "INSTRUCTIONS.md");
+        yield* memory.write({
+          projectId,
+          relPath: "INSTRUCTIONS.md",
+          content: "# Standing Rules\nAlways create Board tasks before delegating.",
+          expectedRevision: seededInstr.revision,
+          actorKind: "coordinator",
+        });
+        const seededMemory = yield* memory.read(projectId, "MEMORY.md");
+        yield* memory.write({
+          projectId,
+          relPath: "MEMORY.md",
+          content: "# Memory Index\n- Context wiring verified.",
+          expectedRevision: seededMemory.revision,
+          actorKind: "coordinator",
+        });
+
+        const taskA = yield* board.createTask({
+          projectId,
+          title: "Verify wiring in server topology",
+        });
+        yield* board.claimTask({
+          projectId,
+          taskId: taskA.id,
+          claimedByThreadId: workerAThreadId,
+        });
+        // Task B deliberately omits linkedBranch on the Board so `branch: t3/worker-b` can
+        // only appear if startRuntime attached ThreadManagementService to the memoized builder.
+        const taskB = yield* board.createTask({
+          projectId,
+          title: "Verify sibling visibility",
+        });
+        yield* board.claimTask({
+          projectId,
+          taskId: taskB.id,
+          claimedByThreadId: workerBThreadId,
+        });
+
+        // 1. Coordinator regular turn started through EffectWorker -> ProviderTurnStartServiceV2.
+        const coordRunId = RunId.make("run:coord-regular");
+        harness.projectionsByThread.set(
+          coordThreadId,
+          makeTurnProjection({
+            projectId,
+            threadId: coordThreadId,
+            runId: coordRunId,
+            messageId: MessageId.make("msg:coord-regular"),
+            text: "Investigate our caching spike and plan the rollout.",
+            worktreePath: workspaceRoot,
+          }),
+        );
+        yield* outbox.enqueue([
+          {
+            id: "effect:coord-regular",
+            commandId: CommandId.make("cmd:coord-regular"),
+            threadId: coordThreadId,
+            request: { type: "provider-turn.start", runId: coordRunId },
+          },
+        ]);
+        yield* worker.drain();
+        const coordEffect = yield* outbox
+          .get("effect:coord-regular")
+          .pipe(Effect.map(Option.getOrThrow));
+        expect(coordEffect).toMatchObject({ status: "succeeded" });
+
+        const coordTurn = harness.capturedTurns.find((turn) => turn.runId === coordRunId);
+        expect(coordTurn).toBeDefined();
+        expect(coordTurn!.text).toContain("<t3_project_context>");
+        expect(coordTurn!.text).toContain(ProjectContextBuilder.PROJECT_COORDINATOR_ROLE);
+        expect(coordTurn!.text).toContain(
+          'overrides generic "Ordinary coding tasks need no T3 tools"',
+        );
+        expect(coordTurn!.text).toContain("### Project Board Summary");
+        expect(coordTurn!.text).toContain("### Instructions (INSTRUCTIONS.md");
+        expect(coordTurn!.text).toContain("Always create Board tasks before delegating.");
+        expect(coordTurn!.text).toContain("### Memory Index (MEMORY.md");
+        expect(coordTurn!.text).toContain("Investigate our caching spike and plan the rollout.");
+
+        // Settle the Coordinator's regular run so rotation sees an idle Coordinator thread.
+        const currentCoordProjection = harness.projectionsByThread.get(coordThreadId)!;
+        harness.projectionsByThread.set(coordThreadId, {
+          ...currentCoordProjection,
+          runs: currentCoordProjection.runs.map((run) => ({
+            ...run,
+            status: "completed" as const,
+          })),
+        });
+
+        // 2. Coordinator rotation boot turn: real rotation handoff prompt delivered via EffectWorker.
+        const rotated = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "verify rotation boot context injection",
+          nowIso: "2026-12-06T12:00:00.000Z",
+        });
+        expect(rotated.rotated).toBe(true);
+        expect(harness.sentRotationPrompts.length).toBe(1);
+        const rotationPrompt = harness.sentRotationPrompts[0]!;
+
+        const rotationRunId = RunId.make("run:coord-rotation");
+        harness.projectionsByThread.set(
+          coordThreadId,
+          makeTurnProjection({
+            projectId,
+            threadId: coordThreadId,
+            runId: rotationRunId,
+            messageId: MessageId.make("msg:coord-rotation"),
+            text: rotationPrompt,
+            worktreePath: workspaceRoot,
+            createdBy: "system",
+            freshContext: true,
+          }),
+        );
+        yield* outbox.enqueue([
+          {
+            id: "effect:coord-rotation",
+            commandId: CommandId.make("cmd:coord-rotation"),
+            threadId: coordThreadId,
+            request: { type: "provider-turn.start", runId: rotationRunId },
+          },
+        ]);
+        yield* worker.drain();
+
+        const rotationTurn = harness.capturedTurns.find((turn) => turn.runId === rotationRunId);
+        expect(rotationTurn).toBeDefined();
+        expect(rotationTurn!.text).toContain("<t3_project_context>");
+        expect(rotationTurn!.text).toContain(ProjectContextBuilder.PROJECT_COORDINATOR_ROLE);
+        expect(rotationTurn!.text).toContain("### Project Board Summary");
+        expect(rotationTurn!.text).toContain("<project_coordinator_session_rotation>");
+        expect(rotationTurn!.text).toContain(
+          'Coordinator charter (overrides generic "Ordinary coding tasks need no T3 tools" guidance):',
         );
 
-        const layerEffectOutbox = EffectOutbox.layer.pipe(
-          Layer.provide(SqlitePersistence.layerMemory),
+        // 3. Worker turn after startRuntime attached ThreadManagementService above layerWorkflowBridge:
+        //    asserts ThreadManagementService-only fields (t3/worker-b branch and unclaimed worker C).
+        const workerRunId = RunId.make("run:worker-a-turn");
+        harness.projectionsByThread.set(
+          workerAThreadId,
+          makeTurnProjection({
+            projectId,
+            threadId: workerAThreadId,
+            runId: workerRunId,
+            messageId: MessageId.make("msg:worker-a-turn"),
+            text: "Continue implementing task #1.",
+            worktreePath: workspaceRoot,
+          }),
         );
+        yield* outbox.enqueue([
+          {
+            id: "effect:worker-a-turn",
+            commandId: CommandId.make("cmd:worker-a-turn"),
+            threadId: workerAThreadId,
+            request: { type: "provider-turn.start", runId: workerRunId },
+          },
+        ]);
+        yield* worker.drain();
 
-        const layerOrchestrationApplication = Layer.mergeAll(
-          EffectWorker.layerWithOptions({ maxAttempts: 1 }).pipe(
-            Layer.provideMerge(
-              Layer.merge(
-                EffectWorker.layerExecutor.pipe(
-                  Layer.provide(
-                    Layer.mergeAll(
-                      layerProviderTurnStartProvided,
-                      layerProviderSessions,
-                      Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)({}),
-                      Layer.mock(RunFinalizationService.RunFinalizationService)({}),
-                      Layer.mock(CheckpointRollbackService.CheckpointRollbackServiceV2)({}),
-                      Layer.mock(RuntimeRequestService.RuntimeRequestServiceV2)({}),
-                      Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
-                      layerThreadManagement,
-                      layerProjectionStore,
-                      Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
-                    ),
-                  ),
-                ),
-                layerEffectOutbox,
-              ),
-            ),
-          ),
-          layerThreadManagement,
-          layerProjectionStore,
+        const workerTurn = harness.capturedTurns.find((turn) => turn.runId === workerRunId);
+        expect(workerTurn).toBeDefined();
+        expect(workerTurn!.text).toContain("<t3_project_context>");
+        expect(workerTurn!.text).toContain("Role: Project Worker Thread");
+        expect(workerTurn!.text).toContain("### Active Sibling Workers");
+        expect(workerTurn!.text).toContain(workerBThreadId);
+        expect(workerTurn!.text).toContain("branch: t3/worker-b");
+        expect(workerTurn!.text).toContain(workerCThreadId);
+        expect(workerTurn!.text).toContain("branch: t3/worker-c");
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "keeps ordinary non-Hub turns on the direct session.startTurn path and toggles immediately on Hub enable and disable",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-direct-path-" });
+        const workspaceRoot = path.join(stateDir, "repo");
+        yield* fs.makeDirectory(workspaceRoot, { recursive: true });
+
+        const projectId = ProjectId.make("proj-non-hub-toggle");
+        const threadId = ThreadId.make("thread:ordinary-project");
+        const harness = makeServerTopologyHarness({
+          stateDir,
+          workspaceRoot,
+          projectId,
+          coordThreadId: ThreadId.make("thread:unused-coord"),
+        });
+
+        const services = yield* Layer.build(harness.serverTopologyLayer);
+        const hub = Context.get(services, ProjectHubService.ProjectHubService);
+        const outbox = Context.get(services, EffectOutbox.EffectOutboxV2);
+        const worker = Context.get(services, EffectWorker.OrchestrationEffectWorkerV2);
+
+        const enqueueAndDrain = (runId: RunId, text: string) =>
+          Effect.gen(function* () {
+            harness.resetGetRunCalls();
+            harness.projectionsByThread.set(
+              threadId,
+              makeTurnProjection({
+                projectId,
+                threadId,
+                runId,
+                messageId: MessageId.make(`msg:${runId}`),
+                text,
+                worktreePath: workspaceRoot,
+              }),
+            );
+            yield* outbox.enqueue([
+              {
+                id: `effect:${runId}`,
+                commandId: CommandId.make(`cmd:${runId}`),
+                threadId,
+                request: { type: "provider-turn.start", runId },
+              },
+            ]);
+            yield* worker.drain();
+            return harness.capturedTurns.find((turn) => turn.runId === runId);
+          });
+
+        // 1. Before enabling Project Hub: direct session.startTurn path (no startWithHandoffs wrapper).
+        const beforeTurn = yield* enqueueAndDrain(
+          RunId.make("run:non-hub-before"),
+          "Plain non-Hub task.",
         );
+        const beforeGetRunCalls = harness.getRunCalls();
+        expect(beforeTurn).toBeDefined();
+        expect(beforeTurn!.directSession).toBe(true);
+        expect(beforeTurn!.text).toBe("Plain non-Hub task.");
 
-        // Mirrors server.ts: startRuntime + ProjectHubLayer.layer sit above orchestration,
-        // while layerWorkflowBridge sits below orchestration and above ServerEnvironment/Config.
-        const serverTopologyLayer = Layer.effectDiscard(ProjectHubLayer.startRuntime).pipe(
+        // 2. After enabling Project Hub: subsequent turn immediately routes through startWithHandoffs.
+        yield* hub.enable({
+          projectId,
+          goal: "Enable Hub mid-session",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        const enabledTurn = yield* enqueueAndDrain(
+          RunId.make("run:hub-enabled"),
+          "Now Hub is active.",
+        );
+        const enabledGetRunCalls = harness.getRunCalls();
+        expect(enabledTurn).toBeDefined();
+        expect(enabledTurn!.directSession).toBe(false);
+        expect(enabledGetRunCalls).toBeGreaterThan(beforeGetRunCalls);
+        expect(enabledTurn!.text).toContain("<t3_project_context>");
+        expect(enabledTurn!.text).toContain("Enable Hub mid-session");
+
+        // 3. After disabling Project Hub: returns immediately to the direct session.startTurn path.
+        yield* hub.disable({ projectId });
+        const disabledTurn = yield* enqueueAndDrain(
+          RunId.make("run:hub-disabled"),
+          "After disabling Hub.",
+        );
+        expect(disabledTurn).toBeDefined();
+        expect(disabledTurn!.directSession).toBe(true);
+        expect(harness.getRunCalls()).toBe(beforeGetRunCalls);
+        expect(disabledTurn!.text).toBe("After disabling Hub.");
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "bounds remote sibling peer enrichment so a stalled linked environment degrades to local siblings without stalling worker turns",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-remote-timeout-" });
+
+        const projectId = ProjectId.make("proj-remote-timeout");
+        const coordId = ThreadId.make("thread:timeout-coord");
+        const workerLocalA = ThreadId.make("thread:timeout-local-a");
+        const workerLocalB = ThreadId.make("thread:timeout-local-b");
+        const workerRemoteFast = ThreadId.make("thread:timeout-remote-fast");
+        const workerRemoteStalled = ThreadId.make("thread:timeout-remote-stalled");
+        const hubEnvId = EnvironmentId.make("env-local-hub");
+        const remoteFastEnvId = EnvironmentId.make("env-remote-fast");
+        const remoteStalledEnvId = EnvironmentId.make("env-remote-stalled");
+
+        const localShells = new Map([
+          [
+            workerLocalA,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerLocalA),
+              projectId,
+              title: "Local Worker A",
+              branch: GitRefName.make("t3/local-a"),
+            },
+          ],
+          [
+            workerLocalB,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerLocalB),
+              projectId,
+              title: "Local Worker B",
+              branch: GitRefName.make("t3/local-sibling"),
+            },
+          ],
+        ]);
+
+        const peerLink = (environmentId: EnvironmentId, label: string) => ({
+          environmentId,
+          label,
+          urls: [`https://${label}.example.test`],
+          access: "full-access" as const,
+          linkedAt: DateTime.makeUnsafe("2026-11-01T00:00:00.000Z"),
+          expiresAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+          lastReachedAt: null,
+          lastError: null,
+        });
+
+        const envLayer = ProjectHubLayer.layerTest(rootDir).pipe(
           Layer.provide(
-            Layer.mock(CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher)({
-              start: () => Effect.void,
-            }),
-          ),
-          Layer.provideMerge(ProjectHubLayer.layer),
-          Layer.provide(
-            Layer.mergeAll(
-              Layer.mock(PeerLinks.PeerLinks)({ list: Effect.succeed([]) }),
-              Layer.mock(PeerMcpClient.PeerMcpClient)({}),
-              layerProjectionStore,
-              layerEffectOutbox,
-              Layer.mock(TextGeneration.TextGeneration)({}),
-            ),
-          ),
-          Layer.provideMerge(layerOrchestrationApplication),
-          Layer.provideMerge(ProjectHubLayer.layerWorkflowBridge),
-          Layer.provideMerge(
             Layer.mergeAll(
               Layer.mock(ServerEnvironment.ServerEnvironment)({
                 getEnvironmentId: Effect.succeed(hubEnvId),
               }),
-              StateOwnership.layerOwned,
-              ServerSettings.layerTest(),
-              Layer.mock(ServerConfig.ServerConfig)({
-                stateDir,
-                worktreesDir: path.join(stateDir, "worktrees"),
-              } as ServerConfig.ServerConfig["Service"]),
-              NodeServices.layer,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: (id) => Effect.succeed(localShells.get(id) ?? null),
+                listProjectThreads: ({ projectId: targetProjectId }) =>
+                  Effect.succeed(
+                    [...localShells.values()].filter(
+                      (shell) => shell.projectId === targetProjectId,
+                    ),
+                  ),
+              }),
+              Layer.mock(PeerLinks.PeerLinks)({
+                enabled: Effect.succeed(true),
+                get: (envId) =>
+                  Effect.succeed(
+                    envId === remoteFastEnvId
+                      ? Option.some(peerLink(remoteFastEnvId, "remote-fast"))
+                      : envId === remoteStalledEnvId
+                        ? Option.some(peerLink(remoteStalledEnvId, "remote-stalled"))
+                        : Option.none(),
+                  ),
+              }),
+              Layer.mock(PeerMcpClient.PeerMcpClient)({
+                call: (callInput) => {
+                  const targetThreadId = String(callInput.arguments.threadId ?? "");
+                  if (callInput.environmentId === remoteStalledEnvId) {
+                    return Effect.never;
+                  }
+                  return Effect.succeed({
+                    thread: {
+                      threadId: targetThreadId,
+                      projectId,
+                      title: "Fast Remote Worker",
+                      createdBy: "agent",
+                      creationSource: "mcp",
+                      status: "running",
+                      latestRunId: RunId.make("run:remote-fast"),
+                      activeRunId: RunId.make("run:remote-fast"),
+                      providerInstanceId: ProviderInstanceId.make("codex-personal"),
+                      model: "gpt-5.4",
+                      runtimeMode: "full-access",
+                      interactionMode: "default",
+                      linkedPullRequest: null,
+                      titleRegeneration: null,
+                      branch: "t3/remote-fast",
+                      worktreePath: null,
+                      parentThreadId: null,
+                      relationshipToParent: null,
+                      delegatedFrom: {
+                        environmentId: hubEnvId,
+                        threadId: coordId,
+                        title: "Project Coordinator",
+                      },
+                      runCount: NonNegativeInt.make(1),
+                      itemCount: NonNegativeInt.make(1),
+                      pendingRequestCount: NonNegativeInt.make(0),
+                      archived: false,
+                      settled: false,
+                      settledAt: null,
+                      snoozed: false,
+                      snoozedUntil: null,
+                      createdAt: IsoDateTime.make("2026-12-06T11:00:00.000Z"),
+                      updatedAt: IsoDateTime.make("2026-12-06T11:30:00.000Z"),
+                    },
+                    recentRuns: [],
+                    items: [],
+                    nextPosition: null,
+                    hasMore: false,
+                  } as never);
+                },
+              }),
             ),
           ),
         );
 
-        yield* Effect.gen(function* () {
-          const hub = yield* ProjectHubService.ProjectHubService;
-          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
-          const board = yield* ProjectBoardService.ProjectBoardService;
-          const memory = yield* ProjectMemoryService.ProjectMemoryService;
-          const rotation =
-            yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
-          const outbox = yield* EffectOutbox.EffectOutboxV2;
-          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const services = yield* Layer.build(envLayer);
+        const hub = Context.get(services, ProjectHubService.ProjectHubService);
+        const config = Context.get(services, ProjectHubConfigService.ProjectHubConfigService);
+        const board = Context.get(services, ProjectBoardService.ProjectBoardService);
+        const contextBuilder = Context.get(services, ProjectContextBuilder.ProjectContextBuilder);
 
-          yield* hub.enable({
-            projectId,
-            goal: "Prove live server context wiring across turns and rotations",
-            createCoordinatorThread: false,
-            dreamConfig: { enabled: false },
-          });
-          yield* config.updateExisting({
-            projectId,
-            coordinatorThreadId: coordThreadId,
-          });
-          const seededInstr = yield* memory.read(projectId, "INSTRUCTIONS.md");
-          yield* memory.write({
-            projectId,
-            relPath: "INSTRUCTIONS.md",
-            content: "# Standing Rules\nAlways create Board tasks before delegating.",
-            expectedRevision: seededInstr.revision,
-            actorKind: "coordinator",
-          });
-          const seededMemory = yield* memory.read(projectId, "MEMORY.md");
-          yield* memory.write({
-            projectId,
-            relPath: "MEMORY.md",
-            content: "# Memory Index\n- Context wiring verified.",
-            expectedRevision: seededMemory.revision,
-            actorKind: "coordinator",
-          });
+        yield* hub.enable({
+          projectId,
+          goal: "Keep worker turn starts fast when linked peers stall",
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* config.updateExisting({ projectId, coordinatorThreadId: coordId });
 
-          const taskA = yield* board.createTask({
-            projectId,
-            title: "Verify wiring in server topology",
-          });
-          yield* board.claimTask({
-            projectId,
-            taskId: taskA.id,
-            claimedByThreadId: workerAThreadId,
-          });
-          const taskB = yield* board.createTask({
-            projectId,
-            title: "Verify sibling visibility",
-          });
-          yield* board.claimTask({
-            projectId,
-            taskId: taskB.id,
-            claimedByThreadId: workerBThreadId,
-          });
+        const taskA = yield* board.createTask({ projectId, title: "Local worker A task" });
+        yield* board.claimTask({
+          projectId,
+          taskId: taskA.id,
+          claimedByThreadId: workerLocalA,
+        });
+        const taskB = yield* board.createTask({ projectId, title: "Local sibling B task" });
+        yield* board.claimTask({
+          projectId,
+          taskId: taskB.id,
+          claimedByThreadId: workerLocalB,
+        });
+        const taskFast = yield* board.createTask({
+          projectId,
+          title: "Fast remote sibling task",
+          targetEnvironmentId: remoteFastEnvId,
+        });
+        yield* board.claimTask({
+          projectId,
+          taskId: taskFast.id,
+          claimedByThreadId: workerRemoteFast,
+        });
+        const taskStalled = yield* board.createTask({
+          projectId,
+          title: "Stalled remote sibling task",
+          targetEnvironmentId: remoteStalledEnvId,
+        });
+        yield* board.claimTask({
+          projectId,
+          taskId: taskStalled.id,
+          claimedByThreadId: workerRemoteStalled,
+        });
 
-          // 1. Coordinator regular turn started through EffectWorker -> ProviderTurnStartServiceV2.
-          const coordRunId = RunId.make("run:coord-regular");
-          projectionsByThread.set(
-            coordThreadId,
-            makeTurnProjection({
-              projectId,
-              threadId: coordThreadId,
-              runId: coordRunId,
-              messageId: MessageId.make("msg:coord-regular"),
-              text: "Investigate our caching spike and plan the rollout.",
-              worktreePath: workspaceRoot,
-            }),
-          );
-          yield* outbox.enqueue([
-            {
-              id: "effect:coord-regular",
-              commandId: CommandId.make("cmd:coord-regular"),
-              threadId: coordThreadId,
-              request: { type: "provider-turn.start", runId: coordRunId },
-            },
-          ]);
-          yield* worker.drain();
-          const coordEffect = yield* outbox
-            .get("effect:coord-regular")
-            .pipe(Effect.map(Option.getOrThrow));
-          expect(coordEffect).toMatchObject({ status: "succeeded" });
+        const fiber = yield* Effect.forkChild(
+          contextBuilder.buildTurnContext({ projectId, threadId: workerLocalA }),
+        );
+        yield* TestClock.adjust(
+          `${ProjectContextBuilder.REMOTE_SIBLING_ENRICHMENT_TIMEOUT_MS - 1} millis`,
+        );
+        expect(fiber.pollUnsafe()).toBeUndefined();
 
-          const coordTurn = capturedTurns.find((turn) => turn.runId === coordRunId);
-          expect(coordTurn).toBeDefined();
-          expect(coordTurn!.text).toContain("<t3_project_context>");
-          expect(coordTurn!.text).toContain(ProjectContextBuilder.PROJECT_COORDINATOR_ROLE);
-          expect(coordTurn!.text).toContain(
-            'overrides generic "Ordinary coding tasks need no T3 tools"',
-          );
-          expect(coordTurn!.text).toContain("### Project Board Summary");
-          expect(coordTurn!.text).toContain("### Instructions (INSTRUCTIONS.md");
-          expect(coordTurn!.text).toContain("Always create Board tasks before delegating.");
-          expect(coordTurn!.text).toContain("### Memory Index (MEMORY.md");
-          expect(coordTurn!.text).toContain("Investigate our caching spike and plan the rollout.");
+        yield* TestClock.adjust("1 millis");
+        const ctx = yield* Fiber.join(fiber);
 
-          // Settle the Coordinator's regular run so rotation sees an idle Coordinator thread.
-          const currentCoordProjection = projectionsByThread.get(coordThreadId)!;
-          projectionsByThread.set(coordThreadId, {
-            ...currentCoordProjection,
-            runs: currentCoordProjection.runs.map((run) => ({
-              ...run,
-              status: "completed" as const,
-            })),
-          });
-
-          // 2. Coordinator rotation boot turn: real rotation handoff prompt delivered via EffectWorker.
-          const rotated = yield* rotation.rotateCoordinator({
-            projectId,
-            reason: "verify rotation boot context injection",
-            nowIso: "2026-12-06T12:00:00.000Z",
-          });
-          expect(rotated.rotated).toBe(true);
-          expect(sentRotationPrompts.length).toBe(1);
-          const rotationPrompt = sentRotationPrompts[0]!;
-
-          const rotationRunId = RunId.make("run:coord-rotation");
-          projectionsByThread.set(
-            coordThreadId,
-            makeTurnProjection({
-              projectId,
-              threadId: coordThreadId,
-              runId: rotationRunId,
-              messageId: MessageId.make("msg:coord-rotation"),
-              text: rotationPrompt,
-              worktreePath: workspaceRoot,
-              createdBy: "system",
-              freshContext: true,
-            }),
-          );
-          yield* outbox.enqueue([
-            {
-              id: "effect:coord-rotation",
-              commandId: CommandId.make("cmd:coord-rotation"),
-              threadId: coordThreadId,
-              request: { type: "provider-turn.start", runId: rotationRunId },
-            },
-          ]);
-          yield* worker.drain();
-
-          const rotationTurn = capturedTurns.find((turn) => turn.runId === rotationRunId);
-          expect(rotationTurn).toBeDefined();
-          expect(rotationTurn!.text).toContain("<t3_project_context>");
-          expect(rotationTurn!.text).toContain(ProjectContextBuilder.PROJECT_COORDINATOR_ROLE);
-          expect(rotationTurn!.text).toContain("### Project Board Summary");
-          expect(rotationTurn!.text).toContain("<project_coordinator_session_rotation>");
-          expect(rotationTurn!.text).toContain(
-            'Coordinator charter (overrides generic "Ordinary coding tasks need no T3 tools" guidance):',
-          );
-
-          // 3. Worker turn after startRuntime attached ThreadManagementService above layerWorkflowBridge:
-          //    receives Active Sibling Workers via the shared memoized ProjectContextBuilder!
-          const workerRunId = RunId.make("run:worker-a-turn");
-          projectionsByThread.set(
-            workerAThreadId,
-            makeTurnProjection({
-              projectId,
-              threadId: workerAThreadId,
-              runId: workerRunId,
-              messageId: MessageId.make("msg:worker-a-turn"),
-              text: "Continue implementing task #1.",
-              worktreePath: workspaceRoot,
-            }),
-          );
-          yield* outbox.enqueue([
-            {
-              id: "effect:worker-a-turn",
-              commandId: CommandId.make("cmd:worker-a-turn"),
-              threadId: workerAThreadId,
-              request: { type: "provider-turn.start", runId: workerRunId },
-            },
-          ]);
-          yield* worker.drain();
-
-          const workerTurn = capturedTurns.find((turn) => turn.runId === workerRunId);
-          expect(workerTurn).toBeDefined();
-          expect(workerTurn!.text).toContain("<t3_project_context>");
-          expect(workerTurn!.text).toContain("Role: Project Worker Thread");
-          expect(workerTurn!.text).toContain("### Active Sibling Workers");
-          expect(workerTurn!.text).toContain(workerBThreadId);
-          expect(workerTurn!.text).toContain("Verify sibling visibility");
-        }).pipe(Effect.provide(serverTopologyLayer));
+        expect(ctx).toContain("<t3_project_context>");
+        expect(ctx).toContain("Role: Project Worker Thread");
+        expect(ctx).toContain("### Project Board Summary");
+        expect(ctx).toContain("### Active Sibling Workers");
+        expect(ctx).toContain(workerLocalB);
+        expect(ctx).toContain("branch: t3/local-sibling");
+        expect(ctx).toContain(workerRemoteFast);
+        expect(ctx).toContain("branch: t3/remote-fast");
+        expect(ctx).not.toContain(workerRemoteStalled);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );

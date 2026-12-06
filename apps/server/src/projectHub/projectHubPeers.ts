@@ -14,6 +14,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -442,6 +443,7 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
     readonly threadManagement: ThreadManagementPort | null;
     readonly localEnvironmentId: EnvironmentId | null;
     readonly remoteProbe?: RemotePeerProbe | null | undefined;
+    readonly remoteProbeTimeoutMs?: number | undefined;
     readonly excludeThreadId?: ThreadId | null | undefined;
     readonly excludeEnvironmentId?: EnvironmentId | null | undefined;
     readonly limit?: number | undefined;
@@ -461,9 +463,11 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
       input.nowMs,
     );
 
-    const peers: Array<ProjectBoardPeer> = [];
-    const seen = new Set<string>();
-
+    const candidateMembers: Array<{
+      readonly memberKey: string;
+      readonly task: ProjectBoardTask;
+      readonly remote: boolean;
+    }> = [];
     for (const [memberKey, task] of byMember) {
       const workerThreadId = task.claimedByThreadId!;
       const targetEnvId = task.targetEnvironmentId ?? null;
@@ -478,42 +482,23 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
       ) {
         continue;
       }
-      const remote = isRemoteEnvironment(targetEnvId, input.localEnvironmentId);
-      if (remote) {
-        const verified = yield* verifyRemotePeerThread({
-          projectId: input.projectId,
-          targetEnvironmentId: targetEnvId,
-          workerThreadId,
-          localEnvironmentId: input.localEnvironmentId,
-          threadManagement: input.threadManagement,
-          remoteProbe,
-          nowMs: input.nowMs,
-        });
-        if (verified.status !== "eligible") {
-          continue;
-        }
-        seen.add(memberKey);
-        peers.push({
-          threadId: workerThreadId,
-          title: verified.thread.title || fallbackPeerTitle(workerThreadId),
-          taskId: task.id,
-          taskSeq: task.seq,
-          taskTitle: task.title,
-          linkedBranch: task.linkedBranch ?? verified.thread.branch ?? null,
-          targetEnvironmentId: targetEnvId,
-          status: "remote",
-          leaseExpiresAt: task.leaseExpiresAt,
-        });
-        continue;
-      }
+      candidateMembers.push({
+        memberKey,
+        task,
+        remote: isRemoteEnvironment(targetEnvId, input.localEnvironmentId),
+      });
+    }
 
+    const localResolvedByMember = new Map<string, ProjectBoardPeer>();
+    for (const { memberKey, task, remote } of candidateMembers) {
+      if (remote) continue;
+      const workerThreadId = task.claimedByThreadId!;
+      const targetEnvId = task.targetEnvironmentId ?? null;
       const shell = yield* safeGetThreadShell(input.threadManagement, workerThreadId);
       if (input.threadManagement !== null && !isActiveLocalThreadShell(shell, input.projectId)) {
         continue;
       }
-
-      seen.add(memberKey);
-      peers.push({
+      localResolvedByMember.set(memberKey, {
         threadId: workerThreadId,
         title: shell?.title || fallbackPeerTitle(workerThreadId),
         taskId: task.id,
@@ -524,6 +509,68 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
         status: shell !== null ? shellPeerStatus(shell) : "active",
         leaseExpiresAt: task.leaseExpiresAt,
       });
+    }
+
+    // Probe remote peers concurrently under a bounded deadline so a slow linked environment
+    // degrades gracefully to local siblings (and any faster remote peers) without stalling turns.
+    const remoteCandidates = candidateMembers.filter((entry) => entry.remote);
+    const remoteResolvedByMember = new Map<string, ProjectBoardPeer>();
+    if (remoteCandidates.length > 0) {
+      const probeAllRemote = Effect.forEach(
+        remoteCandidates,
+        ({ memberKey, task }) => {
+          const workerThreadId = task.claimedByThreadId!;
+          const targetEnvId = task.targetEnvironmentId!;
+          return verifyRemotePeerThread({
+            projectId: input.projectId,
+            targetEnvironmentId: targetEnvId,
+            workerThreadId,
+            localEnvironmentId: input.localEnvironmentId,
+            threadManagement: input.threadManagement,
+            remoteProbe,
+            nowMs: input.nowMs,
+          }).pipe(
+            Effect.tap((verified) =>
+              Effect.sync(() => {
+                if (verified.status === "eligible") {
+                  remoteResolvedByMember.set(memberKey, {
+                    threadId: workerThreadId,
+                    title: verified.thread.title || fallbackPeerTitle(workerThreadId),
+                    taskId: task.id,
+                    taskSeq: task.seq,
+                    taskTitle: task.title,
+                    linkedBranch: task.linkedBranch ?? verified.thread.branch ?? null,
+                    targetEnvironmentId: targetEnvId,
+                    status: "remote",
+                    leaseExpiresAt: task.leaseExpiresAt,
+                  });
+                }
+              }),
+            ),
+            Effect.asVoid,
+          );
+        },
+        { concurrency: "unbounded" },
+      );
+      if (input.remoteProbeTimeoutMs !== undefined) {
+        yield* probeAllRemote.pipe(
+          Effect.timeoutOption(Duration.millis(Math.max(1, input.remoteProbeTimeoutMs))),
+          Effect.asVoid,
+        );
+      } else {
+        yield* probeAllRemote;
+      }
+    }
+
+    const peers: Array<ProjectBoardPeer> = [];
+    const seen = new Set<string>();
+    for (const { memberKey, remote } of candidateMembers) {
+      const peer = remote
+        ? remoteResolvedByMember.get(memberKey)
+        : localResolvedByMember.get(memberKey);
+      if (peer === undefined) continue;
+      seen.add(memberKey);
+      peers.push(peer);
     }
 
     if (input.threadManagement !== null && peers.length < limit) {

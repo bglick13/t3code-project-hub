@@ -31,6 +31,7 @@ it.effect.each([
           Layer.mock(PeerLinks.PeerLinks)({}),
           Layer.mock(PeerMcpClient.PeerMcpClient)({}),
           Layer.mock(ProjectContextBuilder.ProjectContextBuilder)({
+            hasEnabledHub: () => false,
             attachRuntimeDeps: (deps) => Effect.sync(() => void attached.push(deps)),
           }),
           Layer.mock(ProjectHubRuntime.ProjectHubRuntime)({

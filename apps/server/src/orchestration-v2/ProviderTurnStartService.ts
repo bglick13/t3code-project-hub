@@ -2544,7 +2544,10 @@ export const layer: Layer.Layer<
             () => layerProjectContextBuilderOpt,
           );
           const projectHubContext =
-            compact || slashCommand || Option.isNone(projectContextBuilderOpt)
+            compact ||
+            slashCommand ||
+            Option.isNone(projectContextBuilderOpt) ||
+            !projectContextBuilderOpt.value.hasEnabledHub(projection.thread.projectId)
               ? ""
               : yield* projectContextBuilderOpt.value
                   .buildTurnContext({
@@ -2766,19 +2769,19 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      // Normal turns with Project Hub context still route through startWithHandoffs so
-      // `<t3_project_context>` is injected even when no handoff/side-chat context is pending.
-      const hasProjectContextBuilder =
+      const projectContextBuilderOpt = Option.orElse(
+        yield* Effect.serviceOption(ProjectContextBuilder.ProjectContextBuilder),
+        () => layerProjectContextBuilderOpt,
+      );
+      // Only wrap enabled Hub turns when no handoff is pending; ordinary non-Hub turns
+      // stay on the direct session.startTurn path without extra run-ownership or Hub reads.
+      const hasEnabledProjectHub =
         !slashCommand &&
         !manualResume &&
-        Option.isSome(
-          Option.orElse(
-            yield* Effect.serviceOption(ProjectContextBuilder.ProjectContextBuilder),
-            () => layerProjectContextBuilderOpt,
-          ),
-        );
+        Option.isSome(projectContextBuilderOpt) &&
+        projectContextBuilderOpt.value.hasEnabledHub(projection.thread.projectId);
       const deliverySession =
-        carriesPendingContext || hasProjectContextBuilder
+        carriesPendingContext || hasEnabledProjectHub
           ? makeDeliverySession(session, startWithHandoffs)
           : session;
       return runExecution.startRootRun({

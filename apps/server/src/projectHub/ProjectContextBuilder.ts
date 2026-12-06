@@ -44,6 +44,7 @@ const MAX_SIBLING_WORKERS_CHARS = 520;
 const MAX_SIBLING_WORKERS_ROWS = 5;
 const MAX_SIBLING_LABEL_CHARS = 72;
 const MAX_SIBLING_BRANCH_CHARS = 48;
+export const REMOTE_SIBLING_ENRICHMENT_TIMEOUT_MS = 1_500;
 const MAX_INSTRUCTIONS_CHARS = 1_200;
 // A per-turn preview, not MEMORY.md's ~20 KB budget: agents read the index with project_memory.
 const MAX_MEMORY_INDEX_CHARS = 1_200;
@@ -435,9 +436,11 @@ export interface ProjectContextBuilderRuntimeDeps {
 export class ProjectContextBuilder extends Context.Service<
   ProjectContextBuilder,
   {
+    readonly hasEnabledHub: (projectId: ProjectId) => boolean;
     readonly buildTurnContext: (input: {
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
+      readonly remotePeerTimeoutMs?: number | undefined;
     }) => Effect.Effect<string>;
     readonly attachRuntimeDeps: (deps: ProjectContextBuilderRuntimeDeps) => Effect.Effect<void>;
   }
@@ -531,9 +534,12 @@ const make = Effect.gen(function* () {
       }
     });
 
+  const hasEnabledHub: ProjectContextBuilder["Service"]["hasEnabledHub"] = (projectId) =>
+    configService.isEnabledSync(projectId);
+
   const buildTurnContext: ProjectContextBuilder["Service"]["buildTurnContext"] = Effect.fn(
     "ProjectContextBuilder.buildTurnContext",
-  )(function* ({ projectId, threadId }) {
+  )(function* ({ projectId, threadId, remotePeerTimeoutMs }) {
     const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
     if (config === null || !config.enabled) return "";
 
@@ -634,6 +640,7 @@ const make = Effect.gen(function* () {
           threadManagement: Option.getOrNull(threadManagementOpt),
           localEnvironmentId: hubEnvironmentId,
           remoteProbe,
+          remoteProbeTimeoutMs: remotePeerTimeoutMs ?? REMOTE_SIBLING_ENRICHMENT_TIMEOUT_MS,
           excludeThreadId: threadId,
           excludeEnvironmentId: hubEnvironmentId,
           limit: MAX_SIBLING_WORKERS_ROWS + 4,
@@ -903,7 +910,7 @@ const make = Effect.gen(function* () {
     return `${CONTEXT_OPEN_TAG}${truncateSectionContent(body, MAX_BODY_CHARS, CONTEXT_OVERFLOW_SOURCE_HINT)}${CONTEXT_CLOSE_TAG}`;
   });
 
-  return ProjectContextBuilder.of({ buildTurnContext, attachRuntimeDeps });
+  return ProjectContextBuilder.of({ hasEnabledHub, buildTurnContext, attachRuntimeDeps });
 });
 
 export const layer = Layer.effect(ProjectContextBuilder, make);
