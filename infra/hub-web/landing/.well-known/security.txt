@@ -1,0 +1,8 @@
+# Security contact for B3 Project Hub, an unofficial fork of T3 Code, and the
+# B3-operated hosts b3hub.dev, app.b3hub.dev, relay.b3hub.dev, and clerk.b3hub.dev.
+# Vulnerabilities in upstream T3 Code belong upstream: https://github.com/pingdotgg/t3code/security
+Contact: https://github.com/bglick13/t3code-project-hub/security/advisories/new
+Expires: 2027-12-01T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://b3hub.dev/.well-known/security.txt
+Policy: https://github.com/bglick13/t3code-project-hub/blob/main/SECURITY.md

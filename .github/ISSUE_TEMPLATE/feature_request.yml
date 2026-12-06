@@ -1,0 +1,59 @@
+name: Feature request
+description: Suggest an improvement or new capability for B3 Project Hub.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form to suggest an improvement to B3 Project Hub.
+        Report broken behavior with the [bug report form](https://github.com/bglick13/t3code-project-hub/issues/new?template=bug_report.yml).
+        Search existing issues first and keep the request focused on one idea.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the project would this change?
+      options:
+        - Project Hub (board, memory, artifacts, coordinator)
+        - Hosted app, sign-in, or relay (app.b3hub.dev, relay.b3hub.dev)
+        - Web or desktop app
+        - Mobile app
+        - Server, providers, or CLI
+        - Docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+      placeholder: When a coordinator delegates several tasks, I can't tell which ones are waiting on review.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like to happen? Describe the behavior, not the implementation.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: Anything you tried or considered instead.

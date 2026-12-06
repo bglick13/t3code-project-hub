@@ -8,8 +8,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this form for broken behavior, regressions, crashes, or reliability problems.
-        Feature requests belong in [Discussions](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
+        Use this form for broken behavior, regressions, crashes, or reliability problems in B3 Project Hub.
+        Suggest improvements with the [feature request form](https://github.com/bglick13/t3code-project-hub/issues/new?template=feature_request.yml).
+        Report security problems [privately](https://github.com/bglick13/t3code-project-hub/security/advisories/new), not here.
         Search existing issues first and keep the report focused on one problem.
 
   - type: checkboxes
@@ -28,6 +29,8 @@ body:
       label: Area
       description: Which part of the project is affected?
       options:
+        - Project Hub (board, memory, artifacts, coordinator)
+        - Hosted app, sign-in, or relay (app.b3hub.dev, relay.b3hub.dev)
         - apps/web
         - apps/server
         - apps/desktop

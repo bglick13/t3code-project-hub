@@ -29,6 +29,7 @@ const privacyPage = readText("../landing/privacy-policy/index.html");
 const legalPage = readText("../landing/legal/index.html");
 const hubChangelogMarkdown = readText("../../../HUB_CHANGELOG.md");
 const alchemyConfig = readText("../alchemy.run.ts");
+const securityTxt = readText("../landing/.well-known/security.txt");
 const brand = JSON.parse(readText("../../../brand/brand.json")) as {
   readonly urls: { readonly releases: string; readonly repository: string };
 };
@@ -330,5 +331,51 @@ Summary with <script>alert(1)</script> and <img src=x onerror=alert(1)>.
     const renderedFallback = renderChangelogDocument(parsedUnsafe.changelog);
     expect(renderedFallback).not.toContain('href="javascript:');
     expect(renderedFallback).not.toContain('href="data:');
+  });
+});
+
+describe("b3hub.dev /.well-known/security.txt", () => {
+  const fields = securityTxt
+    .split("\n")
+    .filter((line) => line.length > 0 && !line.startsWith("#"))
+    .map((line) => {
+      const separator = line.indexOf(": ");
+      return [line.slice(0, separator), line.slice(separator + 2)] as const;
+    });
+  const values = (name: string) => fields.filter(([key]) => key === name).map(([, v]) => v);
+
+  it("routes reports to B3 Project Hub private vulnerability reporting with RFC 9116 fields", () => {
+    expect(values("Contact")).toEqual([
+      "https://github.com/bglick13/t3code-project-hub/security/advisories/new",
+    ]);
+    expect(values("Policy")).toEqual([
+      "https://github.com/bglick13/t3code-project-hub/blob/main/SECURITY.md",
+    ]);
+    expect(values("Canonical")).toEqual(["https://b3hub.dev/.well-known/security.txt"]);
+    expect(values("Preferred-Languages")).toEqual(["en"]);
+    expect(fields.every(([key]) => /^[A-Za-z-]+$/u.test(key))).toBe(true);
+  });
+
+  it("has exactly one Expires, at most a year after it was last issued", () => {
+    // Bump both dates together when renewing; RFC 9116 §2.5.5 keeps Expires under a year out.
+    const issuedAt = Date.parse("2026-12-06T00:00:00.000Z");
+    const expires = values("Expires");
+    expect(expires).toHaveLength(1);
+    expect(expires[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u);
+    const expiresAt = Date.parse(expires[0] ?? "");
+    expect(expiresAt).toBeGreaterThan(issuedAt);
+    expect(expiresAt - issuedAt).toBeLessThanOrEqual(365 * 24 * 60 * 60 * 1000);
+  });
+
+  it("never points researchers at upstream T3 Code contacts", () => {
+    expect(securityTxt).not.toContain("t3.codes");
+    expect(securityTxt).not.toContain("mailto:");
+  });
+
+  it("is served as UTF-8 plain text from the landing asset directory", () => {
+    expect(LANDING_HEADERS).toContain(
+      "/.well-known/security.txt\n  Content-Type: text/plain; charset=utf-8",
+    );
+    expect(alchemyConfig).toContain("directory: `${import.meta.dirname}/landing`");
   });
 });
