@@ -3521,7 +3521,7 @@
   "4b158536bcdefb51": "Relay odrzuciło token sesji chmury.",
   "cf2d0f7908e7e145": "Relay odrzuciło dowód DPoP.",
   "c0f95819f7b40c4a": "Relay odrzuciło uwierzytelnione żądanie.",
-  "13440a914db91433": "To relay T3 Connect jest dostępne tylko na zaproszenie, a Twoje konto nie zostało jeszcze zatwierdzone. Zaloguj się na zatwierdzone konto albo poproś operatora relay o dostęp.",
+  "ccbcf48e3cbe1dda": "To relay T3 Connect ogranicza dostęp do zatwierdzonych kont. Zaloguj się na zatwierdzone konto, połącz się bezpośrednio przez sieć lokalną lub Tailscale albo skontaktuj się z operatorem relay.",
   "232297466c644483": "Relay nie mogło teraz zweryfikować dostępu do konta. Spróbuj ponownie za chwilę.",
   "d97bd3895f42af39": "Relay odrzuciło wygasły dowód powiązania środowiska.",
   "ef1c3cc4ca798ef0": ["Relay odrzuciło dowód powiązania środowiska (", ["reason"], ")."],
@@ -25920,7 +25920,5 @@
   "6acab0990c6361b2": "Pokaż",
   "99e3718783dff0d0": "Filtr aktywności koordynatora",
   "da484aa72a412ec4": "Cała aktywność",
-  "897cae2c7df397d4": "Dla mnie",
-  "20a3afc6de0d79f4": ["Dołącz do listy oczekujących bety na ", ["url"], "."],
-  "9f7290f89440e920": "Dołącz do listy oczekujących"
+  "897cae2c7df397d4": "Dla mnie"
 }

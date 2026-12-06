@@ -833,7 +833,7 @@ describe("relay user allowlist", () => {
       expect(body).toMatchObject({ _tag: "RelayUserNotAllowedError", code: "user_not_allowed" });
       expect(proofsConsumed).toBe(0);
       expect(relayProtectedErrorMessage(yield* decodeUserNotAllowedError(body))).toBe(
-        "This T3 Connect relay is invite-only, and your account has not been approved yet. Sign in with an approved account, or request access from the relay's operator.",
+        "This T3 Connect relay restricts access to approved accounts. Sign in with an approved account, connect directly over your local network or Tailscale, or contact the relay's operator.",
       );
 
       clerkSession("user_allowed");

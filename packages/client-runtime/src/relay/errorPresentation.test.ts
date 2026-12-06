@@ -16,16 +16,15 @@ import {
 } from "./errorPresentation.ts";
 
 describe("relayProtectedErrorMessage", () => {
-  it("tells a signed-in account the relay refused that it is invite-only and how to get in", () => {
+  it("explains restricted relay access neutrally without linking a waitlist", () => {
     const error = new RelayUserNotAllowedError({ code: "user_not_allowed", traceId: "trace-1" });
-    const generic = relayProtectedErrorMessage(error, undefined, "https://relay.example.test");
-    const fork = relayProtectedErrorMessage(error, undefined, "https://relay.b3hub.dev");
+    const message = relayProtectedErrorMessage(error);
 
-    expect(generic).toContain("invite-only");
-    expect(generic).toContain("request access from the relay's operator");
-    expect(generic).not.toContain("accounts.b3hub.dev/waitlist");
-    expect(fork).toContain("invite-only");
-    expect(fork).toContain("https://accounts.b3hub.dev/waitlist");
+    expect(message).toContain("restricts access to approved accounts");
+    expect(message).toContain("local network or Tailscale");
+    expect(message).toContain("contact the relay's operator");
+    expect(message).not.toContain("invite-only");
+    expect(message).not.toContain("waitlist");
   });
 
   it("presents clock skew as one possible cause when the relay omits the reason", () => {

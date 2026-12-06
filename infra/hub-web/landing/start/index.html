@@ -361,11 +361,14 @@
           Claude.ai over MCP, and start your first Project Hub.
         </p>
         <div class="callout">
-          <strong>What needs an account:</strong> The desktop app and direct pairing over your local
-          network or Tailscale work right away, with no account. The hosted
-          <strong>B3 Connect</strong> relay (<code>relay.b3hub.dev</code>) and the iPhone TestFlight
-          beta are invite-only during beta: to request access,
-          <a href="https://accounts.b3hub.dev/waitlist">join the waitlist</a>.
+          <strong>Free public beta:</strong> The desktop app and direct pairing over your local
+          network or Tailscale work right away, with no account. Hosted
+          <strong>B3 Connect</strong> (<code>app.b3hub.dev</code> and <code>relay.b3hub.dev</code>,
+          with tunnels isolated on <code>b3tunnels.dev</code>) is open to public sign-ups at
+          <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a> with up to
+          <strong>3 active managed tunnels</strong> and <strong>20 linked environments</strong>
+          per account. On iPhone, install the beta directly via
+          <a href="https://testflight.apple.com/join/13ycxvTs">TestFlight</a>.
         </div>
 
         <nav aria-label="Setup steps">
@@ -442,20 +445,19 @@
               <h2>Sign in with B3 &amp; turn on remote access</h2>
             </div>
             <p>
-              In the desktop app, open <strong>Settings → Sharing &amp; access</strong>, sign in
-              with your B3 account at <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>,
-              and turn on <strong>B3 Connect</strong>. This links your machine through the B3 Relay
-              (<code>relay.b3hub.dev</code>) so the web app, your phone, and MCP clients can reach
-              it securely without router port-forwarding.
+              In the desktop app, open <strong>Settings → Sharing &amp; access</strong>, sign up or
+              sign in at <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>, and turn on
+              <strong>B3 Connect</strong>. This links your machine through the B3 Relay
+              (<code>relay.b3hub.dev</code>, with tunnels isolated on <code>b3tunnels.dev</code>) so
+              <a href="https://app.b3hub.dev">app.b3hub.dev</a>, your phone, and MCP clients can
+              reach it securely without router port-forwarding.
             </p>
-            <div class="callout warn">
-              <strong>Invite-only beta:</strong> The hosted B3 Connect relay admits only approved
-              accounts during beta. If you don't have access yet,
-              <a href="https://accounts.b3hub.dev/waitlist">join the waitlist</a>; once your account
-              is approved, sign in at
-              <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a> and toggle
-              <strong>B3 Connect</strong> on. Without relay access, you can still pair devices
-              directly over your local network or Tailscale.
+            <div class="callout">
+              <strong>Free public beta limits:</strong> Hosted B3 Connect is open to public sign-ups
+              during free beta with up to <strong>3 active managed tunnels</strong> and
+              <strong>20 linked environments</strong> per account. Prefer not to use a hosted
+              account? You can skip this step and pair devices directly over your local network or
+              Tailscale instead.
             </div>
             <p>
               Your code and agent sessions stay on your own machines. To keep agents reachable while
@@ -494,13 +496,19 @@
               <pre><code>curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh &amp;&amp; ~/.local/bin/t3 service install</code></pre>
             </div>
             <h3>Phone access (iPhone or mobile browser)</h3>
+            <div class="cta-row">
+              <a class="btn primary" href="https://testflight.apple.com/join/13ycxvTs"
+                >Join iOS TestFlight</a
+              >
+              <a class="btn" href="https://app.b3hub.dev">Open web app</a>
+            </div>
             <ul class="bullets">
               <li>
-                <strong>iPhone via TestFlight:</strong> B3 Project Hub for iOS is in an invite-only
-                TestFlight beta. To request an invite,
-                <a href="https://accounts.b3hub.dev/waitlist">join the waitlist</a>. Once installed,
-                sign in with your B3 account to see every machine with
-                <strong>B3 Connect</strong> turned on.
+                <strong>iPhone via TestFlight:</strong> Install B3 Project Hub for iOS using the
+                <a href="https://testflight.apple.com/join/13ycxvTs">public TestFlight link</a>.
+                Once installed, sign in with your B3 account to see every machine with
+                <strong>B3 Connect</strong> turned on—or pair directly over your local network or
+                Tailscale with no account.
               </li>
               <li>
                 <strong>Mobile browser (iOS or Android):</strong> Open
@@ -616,10 +624,9 @@
               <h2>Where to get help</h2>
             </div>
             <p>
-              Want hosted B3 Connect relay access or an iPhone TestFlight invite? Both are
-              invite-only during beta, so
-              <a href="https://accounts.b3hub.dev/waitlist">join the waitlist</a>; already-approved
-              accounts sign in at <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>. For
+              Sign up or manage your hosted B3 Connect account at
+              <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>, or install the iPhone app
+              via <a href="https://testflight.apple.com/join/13ycxvTs">TestFlight</a>. For
               questions, setup help, and bug reports, open an issue on
               <a href="https://github.com/bglick13/t3code-project-hub/issues">GitHub Issues</a>.
               Release downloads and source live in the

@@ -86,6 +86,33 @@ it.effect("reports an unrecognized access denial without printing its response b
   }),
 );
 
+it.effect("returns neutral recovery guidance when a relay restricts account access", () =>
+  Effect.gen(function* () {
+    const error = yield* filterRelayResponse(
+      HttpClientResponse.fromWeb(
+        HttpClientRequest.post("https://relay.b3hub.dev/v1/client/environment-links"),
+        Response.json(
+          {
+            _tag: "RelayUserNotAllowedError",
+            code: "user_not_allowed",
+            traceId: "trace-deny",
+          },
+          { status: 403 },
+        ),
+      ),
+    ).pipe(Effect.flip);
+
+    expect(error).toMatchObject({ _tag: "RelayRequestError", rejection: "forbidden" });
+    expect(error.message).toContain("restricts access to approved accounts");
+    expect(error.message).toContain("local network or Tailscale");
+    expect(error.message).toContain("contact the relay's operator");
+    expect(error.message).toContain("Trace ID: trace-deny");
+    expect(error.message).not.toContain("waitlist");
+    expect(error.message).not.toContain("invite-only");
+    expect(shouldRetryRelayRequest(error)).toBe(false);
+  }),
+);
+
 it.effect("keeps the relay's Retry-After on a retryable failure", () =>
   Effect.gen(function* () {
     const seconds = yield* filterRelayResponse(

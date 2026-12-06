@@ -253,7 +253,6 @@ export class ManagedRelayRequestFailedError extends Schema.TaggedError<ManagedRe
     transportFailed: Schema.optionalKey(Schema.Boolean),
     cause: Schema.Defect(),
     relayError: Schema.optional(RelayProtectedError),
-    relayUrl: Schema.optional(Schema.String),
     status: Schema.optional(Schema.Number),
     traceId: Schema.optional(Schema.String),
   },
@@ -448,11 +447,10 @@ function untypedResponseFields(cause: RelayHttpRequestError) {
   return { status: response.status, ...(traceId ? { traceId } : {}) };
 }
 
-function makeRelayRequestError(action: ManagedRelayRequestAction, relayUrl: string) {
+function relayRequestError(action: ManagedRelayRequestAction) {
   return (cause: RelayHttpRequestError): ManagedRelayClientError =>
     new ManagedRelayRequestFailedError({
       action,
-      relayUrl,
       transportFailed:
         HttpClientError.isHttpClientError(cause) && cause.reason._tag === "TransportError",
       cause,
@@ -590,8 +588,6 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     ReadonlyArray<ManagedRelayAccessTokenCacheEntry>
   >(initialTokens.filter((token) => token.clientId === options.clientId));
   const urlBuilder = HttpApiClient.urlBuilder(RelayApi, { baseUrl: relayUrl });
-  const relayRequestError = (action: ManagedRelayRequestAction) =>
-    makeRelayRequestError(action, relayUrl);
 
   type DpopProofTarget = Pick<ManagedRelayDpopProofInput, "method" | "url">;
   const dpopProofTargets = {

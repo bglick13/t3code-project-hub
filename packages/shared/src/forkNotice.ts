@@ -9,11 +9,7 @@ import {
   CLI_RELEASES_ON_NPM,
   cliArchivePlatformKey,
 } from "./cliRelease.ts";
-import { FORK_WAITLIST_URL, isForkRelayUrl, isT3RelayUrl } from "./relayUrl.ts";
-
-export { FORK_WAITLIST_URL, isForkRelayUrl };
-
-export const FORK_RELAY_WAITLIST_HINT = msg`Join the beta waitlist at ${{ url: FORK_WAITLIST_URL }}.`;
+import { isT3RelayUrl } from "./relayUrl.ts";
 
 /** The fork's name and notice live only here; the brand overlay (brand/brand.json) reads them. */
 export const FORK_PRODUCT_NAME = "B3 Project Hub";

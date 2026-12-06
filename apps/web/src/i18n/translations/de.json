@@ -2908,7 +2908,7 @@
   "4b158536bcdefb51": "Das Relay hat das Cloud-Sitzungstoken abgelehnt.",
   "cf2d0f7908e7e145": "Das Relay hat den DPoP-Nachweis abgelehnt.",
   "c0f95819f7b40c4a": "Das Relay hat die authentifizierte Anfrage abgelehnt.",
-  "13440a914db91433": "Dieses T3 Connect-Relay ist nur auf Einladung nutzbar, und dein Konto wurde noch nicht freigegeben. Melde dich mit einem freigegebenen Konto an oder beantrage Zugang beim Betreiber des Relays.",
+  "ccbcf48e3cbe1dda": "Dieses T3 Connect-Relay beschränkt den Zugriff auf freigegebene Konten. Melde dich mit einem freigegebenen Konto an, verbinde dich direkt über dein lokales Netzwerk oder Tailscale oder wende dich an den Betreiber des Relays.",
   "232297466c644483": "Das Relay konnte den Kontozugriff gerade nicht prüfen. Versuche es gleich noch einmal.",
   "d97bd3895f42af39": "Das Relay hat einen abgelaufenen Nachweis für die Umgebungsverknüpfung abgelehnt.",
   "ef1c3cc4ca798ef0": [
@@ -24310,7 +24310,5 @@
   "6acab0990c6361b2": "Anzeigen",
   "99e3718783dff0d0": "Aktivitätsfilter des Koordinators",
   "da484aa72a412ec4": "Alle Aktivitäten",
-  "897cae2c7df397d4": "Für mich",
-  "20a3afc6de0d79f4": ["Trage dich auf der Beta-Warteliste unter ", ["url"], " ein."],
-  "9f7290f89440e920": "Auf Warteliste eintragen"
+  "897cae2c7df397d4": "Für mich"
 }

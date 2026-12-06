@@ -12,16 +12,17 @@ It is not an official T3 Code build. T3 Tools, Inc. does not make, endorse, or s
 
 ## Install
 
-macOS is the only supported platform for now.
+Current GitHub Releases ship the desktop app for Apple Silicon macOS (`.dmg`) and Linux `x64`/`arm64` CLI/server archives for remote devboxes.
 
-1. Download the latest `.dmg` from [Releases](https://github.com/bglick13/t3code-project-hub/releases).
+1. Download the latest `.dmg` from [Releases](https://github.com/bglick13/t3code-project-hub/releases) (or follow the [get-started guide](https://b3hub.dev/start)).
 2. Drag B3 Project Hub into Applications and open it.
+3. On iPhone, install the public beta via [TestFlight](https://testflight.apple.com/join/13ycxvTs).
 
 The app uses the `projecthub://` URL scheme and stores its data in `~/.t3` for seamless upgrades.
 
 ## Remote access
 
-Remote access (**B3 Connect** in the app) uses the self-hosted B3 Project Hub relay (`relay.b3hub.dev`) and hosted web client (`app.b3hub.dev`). B3 Project Hub is not affiliated with T3 Tools. You can also connect over your local network or Tailscale without a relay.
+The desktop app and direct pairing over your local network or Tailscale work with no account. Hosted remote access (**B3 Connect** in the app) uses the self-hosted B3 Project Hub relay (`relay.b3hub.dev`, with tunnels isolated on `b3tunnels.dev`) and hosted web client (`app.b3hub.dev`), and is open to public sign-ups during free beta (up to 3 active managed tunnels and 20 linked environments per account) at [accounts.b3hub.dev](https://accounts.b3hub.dev). B3 Project Hub is not affiliated with T3 Tools.
 
 ## Privacy
 

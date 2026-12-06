@@ -2883,7 +2883,7 @@
   "4b158536bcdefb51": "Reläet avvisade molnsessionens token.",
   "cf2d0f7908e7e145": "Reläet avvisade DPoP-beviset.",
   "c0f95819f7b40c4a": "Reläet avvisade den autentiserade begäran.",
-  "13440a914db91433": "Det här T3 Connect-reläet kräver inbjudan, och ditt konto har inte godkänts än. Logga in med ett godkänt konto eller begär åtkomst från reläets operatör.",
+  "ccbcf48e3cbe1dda": "Det här T3 Connect-reläet begränsar åtkomsten till godkända konton. Logga in med ett godkänt konto, anslut direkt via ditt lokala nätverk eller Tailscale, eller kontakta reläets operatör.",
   "232297466c644483": "Reläet kunde inte verifiera kontoåtkomsten just nu. Försök igen om en stund.",
   "d97bd3895f42af39": "Reläet avvisade ett utgånget bevis för miljölänken.",
   "ef1c3cc4ca798ef0": ["Reläet avvisade beviset för miljölänken (", ["reason"], ")."],
@@ -13956,6 +13956,5 @@
   "038370608bf2d668": "Coordinator till vänster",
   "9332a6f3260db53d": "Standard · matchar skrivbordet",
   "2d44b66fb1242139": "Hub till vänster",
-  "07b06802d3e7674b": "Håller Coordinator och skrivfältet inom räckhåll för höger tumme",
-  "20a3afc6de0d79f4": ["Gå med på betaväntelistan på ", ["url"], "."]
+  "07b06802d3e7674b": "Håller Coordinator och skrivfältet inom räckhåll för höger tumme"
 }

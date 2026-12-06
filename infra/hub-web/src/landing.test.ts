@@ -104,13 +104,17 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(downloadStep).toContain("Open Anyway");
     expect(downloadStep).toContain("Update");
 
-    // 2. B3 sign-in, B3 Connect / B3 Relay, and invite-only relay access
+    // 2. B3 sign-in, B3 Connect / B3 Relay, and free public beta limits
     expect(startPage).toContain('href="https://accounts.b3hub.dev"');
     expect(text).toContain("B3 Connect");
     // TRADEMARK.md protects upstream's "T3 Connect"; our relay is B3 Connect.
     expect(startPage).not.toContain("T3 Connect");
     expect(text).toContain("relay.b3hub.dev");
-    expect(stepText("sign-in")).toContain("join the waitlist");
+    expect(text).toContain("b3tunnels.dev");
+    const signInStep = stepText("sign-in");
+    expect(signInStep).toContain("open to public sign-ups during free beta");
+    expect(signInStep).toContain("3 active managed tunnels");
+    expect(signInStep).toContain("20 linked environments");
 
     // 3. Remote Linux devbox over SSH + enabling B3 Connect on the remote devbox + phone access
     const remoteStep = stepText("remote-and-phone");
@@ -186,8 +190,8 @@ describe("b3hub.dev /start get-started guide", () => {
   });
 });
 
-describe("b3hub.dev invite-only beta messaging on / and /start", () => {
-  const WAITLIST_URL = "https://accounts.b3hub.dev/waitlist";
+describe("b3hub.dev public beta messaging on / and /start", () => {
+  const TESTFLIGHT_URL = "https://testflight.apple.com/join/13ycxvTs";
   const stepHtml = (id: string) =>
     startPage.match(
       new RegExp(
@@ -199,23 +203,35 @@ describe("b3hub.dev invite-only beta messaging on / and /start", () => {
   it.each([
     ["/", landing],
     ["/start", startPage],
-  ])("%s says what works without an account and links the waitlist", (_route, page) => {
-    const text = plainText(page);
-    expect(page).toContain(`href="${WAITLIST_URL}"`);
-    expect(text).toMatch(/desktop app and direct pairing over your local network or Tailscale/u);
-    expect(text).toContain("with no account");
-    expect(text).toMatch(/B3 Connect relay \(\s*relay\.b3hub\.dev/u);
-    expect(text).toMatch(/TestFlight beta are invite-only during beta/u);
-  });
+  ])(
+    "%s describes the free public beta, keeps local pairing no-account, and links TestFlight",
+    (_route, page) => {
+      const text = plainText(page);
+      expect(page).not.toContain("accounts.b3hub.dev/waitlist");
+      expect(text).not.toMatch(/invite-only/iu);
+      expect(page).toContain(`href="${TESTFLIGHT_URL}"`);
+      expect(page).toContain('href="https://accounts.b3hub.dev"');
+      expect(text).toMatch(/desktop app and direct pairing over your local network or Tailscale/u);
+      expect(text).toContain("with no account");
+      expect(text).toContain("app.b3hub.dev");
+      expect(text).toContain("relay.b3hub.dev");
+      expect(text).toContain("b3tunnels.dev");
+      expect(text).toContain("3 active managed tunnels");
+      expect(text).toContain("20 linked environments");
+    },
+  );
 
-  it("points every waitlist CTA on /start (intro, relay step, and TestFlight step) to the Clerk waitlist", () => {
+  it("links the public TestFlight URL from the landing hero and /start intro, phone, and help steps", () => {
+    const heroNav = landing.match(/<nav class="actions"[\s\S]*?<\/nav>/u)?.[0] ?? "";
+    expect(heroNav).toContain(`href="${TESTFLIGHT_URL}"`);
+
     const introBeforeSteps = startPage.split('<ol class="steps">')[0] ?? "";
-    expect(introBeforeSteps).toContain(`href="${WAITLIST_URL}"`);
-    expect(stepHtml("sign-in")).toContain(`href="${WAITLIST_URL}"`);
-    expect(stepHtml("remote-and-phone")).toContain(`href="${WAITLIST_URL}"`);
+    expect(introBeforeSteps).toContain(`href="${TESTFLIGHT_URL}"`);
+    expect(stepHtml("remote-and-phone")).toContain(`href="${TESTFLIGHT_URL}"`);
+    expect(stepHtml("help")).toContain(`href="${TESTFLIGHT_URL}"`);
   });
 
-  // Public visitors have no way to reach a maintainer by name; access goes through the waitlist.
+  // Public visitors have no way to reach a maintainer by name; keep personal contact copy out.
   it.each([
     ["/", landing],
     ["/start", startPage],

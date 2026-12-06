@@ -55,11 +55,8 @@ export function environmentMismatchError(input: {
   });
 }
 
-function relayProtectedError(
-  error: RelayProtectedError,
-  relayUrl?: string | null,
-): ConnectionAttemptError {
-  const text = relayProtectedErrorText(error, relayUrl);
+function relayProtectedError(error: RelayProtectedError): ConnectionAttemptError {
+  const text = relayProtectedErrorText(error);
   const detail = markedTextEnglish(text);
   const i18nMessage = text;
   const traceId = error.traceId;
@@ -180,7 +177,7 @@ export function mapManagedRelayError(error: ManagedRelayClientError): Connection
   switch (error._tag) {
     case "ManagedRelayRequestFailedError":
       if (error.relayError) {
-        return relayProtectedError(error.relayError, error.relayUrl);
+        return relayProtectedError(error.relayError);
       }
       return new ConnectionTransientError({
         reason: "relay-unavailable",

@@ -2828,7 +2828,7 @@
   "4b158536bcdefb51": "Relay rejected the cloud session token.",
   "cf2d0f7908e7e145": "Relay rejected the DPoP proof.",
   "c0f95819f7b40c4a": "Relay rejected the authenticated request.",
-  "13440a914db91433": "This T3 Connect relay is invite-only, and your account has not been approved yet. Sign in with an approved account, or request access from the relay's operator.",
+  "ccbcf48e3cbe1dda": "This T3 Connect relay restricts access to approved accounts. Sign in with an approved account, connect directly over your local network or Tailscale, or contact the relay's operator.",
   "232297466c644483": "Relay could not verify account access right now. Try again in a moment.",
   "d97bd3895f42af39": "Relay rejected an expired environment link proof.",
   "ef1c3cc4ca798ef0": ["Relay rejected the environment link proof (", ["reason"], ")."],
@@ -23935,7 +23935,5 @@
   "6acab0990c6361b2": "Show",
   "99e3718783dff0d0": "Coordinator activity filter",
   "da484aa72a412ec4": "All activity",
-  "897cae2c7df397d4": "For me",
-  "20a3afc6de0d79f4": ["Join the beta waitlist at ", ["url"], "."],
-  "9f7290f89440e920": "Join waitlist"
+  "897cae2c7df397d4": "For me"
 }

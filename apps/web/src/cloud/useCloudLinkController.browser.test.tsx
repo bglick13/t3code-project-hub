@@ -259,7 +259,7 @@ describe("useCloudLinkController", () => {
     expect(testState.toast).not.toHaveBeenCalled();
   });
 
-  it("offers a waitlist action in the error toast when the hosted B3 relay denies access", async () => {
+  it("shows neutral refusal guidance and a trace ID copy action when a relay restricts access", async () => {
     using _setup = setup();
     testState.snapshot = { ...linkedState, linked: false, managedTunnelActive: false };
     testState.link.mockResolvedValueOnce(
@@ -269,7 +269,6 @@ describe("useCloudLinkController", () => {
             message: "environment-links failed",
             cause: new ManagedRelay.ManagedRelayRequestFailedError({
               action: "link relay environment",
-              relayUrl: "https://relay.b3hub.dev",
               cause: null,
               traceId: "trace-deny",
               relayError: new RelayUserNotAllowedError({
@@ -289,7 +288,9 @@ describe("useCloudLinkController", () => {
       description?: string;
       actionProps?: { children?: string };
     };
-    expect(toastArg.description).toContain("https://accounts.b3hub.dev/waitlist");
-    expect(toastArg.actionProps?.children).toBe("Join waitlist");
+    expect(toastArg.description).toContain("restricts access to approved accounts");
+    expect(toastArg.description).toContain("local network or Tailscale");
+    expect(toastArg.description).not.toContain("waitlist");
+    expect(toastArg.actionProps?.children).toBe("Copy trace ID");
   });
 });

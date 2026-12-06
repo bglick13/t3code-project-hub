@@ -2893,7 +2893,7 @@
   "4b158536bcdefb51": "El relay rechazó el token de sesión en la nube.",
   "cf2d0f7908e7e145": "El relay rechazó la prueba DPoP.",
   "c0f95819f7b40c4a": "El relay rechazó la solicitud autenticada.",
-  "13440a914db91433": "Este relay de T3 Connect es solo por invitación y tu cuenta aún no ha sido aprobada. Inicia sesión con una cuenta aprobada o solicita acceso al operador del relay.",
+  "ccbcf48e3cbe1dda": "Este relay de T3 Connect restringe el acceso a cuentas aprobadas. Inicia sesión con una cuenta aprobada, conéctate directamente por tu red local o Tailscale, o contacta al operador del relay.",
   "232297466c644483": "El relay no pudo verificar el acceso de la cuenta en este momento. Inténtalo de nuevo en un momento.",
   "d97bd3895f42af39": "El relay rechazó una prueba de vinculación de entorno caducada.",
   "ef1c3cc4ca798ef0": ["El relay rechazó la prueba de vinculación del entorno (", ["reason"], ")."],
@@ -14105,6 +14105,5 @@
   "038370608bf2d668": "Coordinator a la izquierda",
   "9332a6f3260db53d": "Predeterminado · igual que en escritorio",
   "2d44b66fb1242139": "Hub a la izquierda",
-  "07b06802d3e7674b": "Mantiene el Coordinator y el editor al alcance del pulgar derecho",
-  "20a3afc6de0d79f4": ["Únete a la lista de espera beta en ", ["url"], "."]
+  "07b06802d3e7674b": "Mantiene el Coordinator y el editor al alcance del pulgar derecho"
 }
