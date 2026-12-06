@@ -10867,7 +10867,12 @@ it.effect(
             projectId,
             threadId: coordinatorThreadId,
           });
-          expect(coordCtx).toContain("Routing rubric:");
+          expect(coordCtx).toContain("Routing rubric");
+          expect(coordCtx).toContain(
+            'overrides generic "Ordinary coding tasks need no T3 tools" guidance',
+          );
+          expect(coordCtx).toContain("spikes, research investigations, refactors");
+          expect(coordCtx).toContain("MUST be tracked as `project_board` tasks");
           expect(coordCtx).toContain("inline");
           expect(coordCtx).toContain('isolation: "worktree"');
           expect(coordCtx).toContain("## Open User Requests");
@@ -10878,7 +10883,7 @@ it.effect(
             projectId,
             threadId: workerThreadId,
           });
-          expect(workerCtx).not.toContain("Routing rubric:");
+          expect(workerCtx).not.toContain("Routing rubric");
 
           yield* runtime.start();
           yield* Effect.yieldNow;

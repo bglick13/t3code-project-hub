@@ -1342,6 +1342,7 @@ function formatHandoffPrompt(input: {
     `Your Coordinator session has rotated to a fresh context boundary (rotation #${input.rotationNumber}, trigger: ${input.trigger}, reason: ${input.reason}).`,
     `Pre-rotation checkpoint saved to \`${input.checkpointRelPath}\`.`,
     `Re-anchor from \`<t3_project_context>\`, \`MEMORY.md\`, and the active Project Board (${input.readyCount} ready, ${input.claimedCount} claimed, ${input.blockedCount} blocked).`,
+    'Coordinator charter (overrides generic "Ordinary coding tasks need no T3 tools" guidance): track multi-step work, spikes, and investigations as `project_board` tasks and delegate to worktree workers via `delegate_task` rather than running them inline.',
     ...(workerPrefsLine === null ? [] : [workerPrefsLine]),
     ...openUserRequestsLines,
     inboxNote,

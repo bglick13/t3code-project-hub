@@ -192,6 +192,8 @@ describe("projectHubCoordinatorThread", () => {
         "<project_coordinator_session_rotation>",
         "Your Coordinator session has rotated to a fresh context boundary (rotation #3, trigger: threshold, reason: turn limit reached).",
         "Pre-rotation checkpoint saved to `memory/checkpoints/r3.md`.",
+        "Re-anchor from `<t3_project_context>`, `MEMORY.md`, and the active Project Board (1 ready, 2 claimed, 0 blocked).",
+        'Coordinator charter (overrides generic "Ordinary coding tasks need no T3 tools" guidance): track multi-step work, spikes, and investigations as `project_board` tasks and delegate to worktree workers via `delegate_task` rather than running them inline.',
         "2 pending inbox events remain queued and will be delivered into this fresh session next.",
         "</project_coordinator_session_rotation>",
       ].join("\n");

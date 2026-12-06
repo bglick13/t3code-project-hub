@@ -782,6 +782,9 @@ it.effect(
             threadId: coordId,
           });
           expect(crampedCoordCtx.length).toBeLessThanOrEqual(3_800);
+          expect(crampedCoordCtx).toContain(
+            'overrides generic "Ordinary coding tasks need no T3 tools" guidance',
+          );
           expect(crampedCoordCtx).toContain("### Project Board Summary");
           expect(crampedCoordCtx).toContain("### Preferred Worker Models");
           expect(crampedCoordCtx).toContain(

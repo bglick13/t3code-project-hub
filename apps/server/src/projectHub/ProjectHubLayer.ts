@@ -1,9 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type { WorkflowEngine } from "effect/workflow";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../environment/StateOwnership.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as CoordinatorAwarenessPublisher from "./CoordinatorAwarenessPublisher.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
@@ -49,7 +54,7 @@ const makeBridgeCoreLayer = <E, R>(
     ProjectBoardService.layer,
   ).pipe(Layer.provideMerge(feedersLayer), Layer.provide(NodeCrypto.layer));
 
-  return ProjectHubWorkflowBridge.layer.pipe(
+  return Layer.merge(ProjectHubWorkflowBridge.layer, ProjectContextBuilder.layer).pipe(
     Layer.provideMerge(bridgeDeps),
     Layer.provide(NodeCrypto.layer),
   );
@@ -81,7 +86,8 @@ const makeServicesLayer = <
     | ProjectMemoryService.ProjectMemoryService
     | ProjectArtifactService.ProjectArtifactService
     | ProjectBoardService.ProjectBoardService
-    | ProjectHubWorkflowBridge.ProjectHubWorkflowBridge,
+    | ProjectHubWorkflowBridge.ProjectHubWorkflowBridge
+    | ProjectContextBuilder.ProjectContextBuilder,
     E,
     R
   >,
@@ -119,12 +125,12 @@ const makeServicesLayer = <
     Layer.provide(dreamExecutorLayer),
     Layer.provideMerge(devOpsLoops),
   );
-  const contextAndRotation = Layer.mergeAll(
-    ProjectContextBuilder.layer,
-    ProjectCoordinatorRotationService.layer.pipe(Layer.provide(rotationPortLayer)),
-  ).pipe(Layer.provideMerge(dream));
+  const rotation = ProjectCoordinatorRotationService.layer.pipe(
+    Layer.provide(rotationPortLayer),
+    Layer.provideMerge(dream),
+  );
 
-  const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+  const facade = ProjectHubService.layer.pipe(Layer.provideMerge(rotation));
   const runtime = ProjectHubRuntime.layer.pipe(
     Layer.provide(dispatcherLayer),
     Layer.provideMerge(facade),
@@ -159,6 +165,26 @@ export const layer = makeServicesLayer(
 
 /** Starts every Hub. On copied state none start: their Coordinators belong to the original server. */
 export const startRuntime = Effect.gen(function* () {
+  // Attach runtime deps that sit above layerWorkflowBridge (ThreadManagementService, PeerLinks,
+  // PeerMcpClient) onto the shared ProjectContextBuilder instance built below orchestration.
+  const contextBuilderOpt = yield* Effect.serviceOption(
+    ProjectContextBuilder.ProjectContextBuilder,
+  );
+  if (Option.isSome(contextBuilderOpt)) {
+    const [serverEnvironmentOpt, threadManagementOpt, peerLinksOpt, peerMcpClientOpt] =
+      yield* Effect.all([
+        Effect.serviceOption(ServerEnvironment.ServerEnvironment),
+        Effect.serviceOption(ThreadManagementService.ThreadManagementService),
+        Effect.serviceOption(PeerLinks.PeerLinks),
+        Effect.serviceOption(PeerMcpClient.PeerMcpClient),
+      ]);
+    yield* contextBuilderOpt.value.attachRuntimeDeps({
+      serverEnvironment: Option.getOrUndefined(serverEnvironmentOpt),
+      threadManagement: Option.getOrUndefined(threadManagementOpt),
+      peerLinks: Option.getOrUndefined(peerLinksOpt),
+      peerMcpClient: Option.getOrUndefined(peerMcpClientOpt),
+    });
+  }
   if ((yield* StateOwnership.StateOwnership).copiedFrom !== null) return;
   yield* (yield* ProjectHubRuntime.ProjectHubRuntime).start();
   yield* (yield* CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher).start();

@@ -440,6 +440,9 @@ export const layer: Layer.Layer<
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const stateOwnership = yield* StateOwnership.StateOwnership;
     const { copiedFrom } = stateOwnership;
+    const layerProjectContextBuilderOpt = yield* Effect.serviceOption(
+      ProjectContextBuilder.ProjectContextBuilder,
+    );
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -2536,8 +2539,9 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const projectContextBuilderOpt = yield* Effect.serviceOption(
-            ProjectContextBuilder.ProjectContextBuilder,
+          const projectContextBuilderOpt = Option.orElse(
+            yield* Effect.serviceOption(ProjectContextBuilder.ProjectContextBuilder),
+            () => layerProjectContextBuilderOpt,
           );
           const projectHubContext =
             compact || slashCommand || Option.isNone(projectContextBuilderOpt)
@@ -2762,9 +2766,21 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
-        : session;
+      // Normal turns with Project Hub context still route through startWithHandoffs so
+      // `<t3_project_context>` is injected even when no handoff/side-chat context is pending.
+      const hasProjectContextBuilder =
+        !slashCommand &&
+        !manualResume &&
+        Option.isSome(
+          Option.orElse(
+            yield* Effect.serviceOption(ProjectContextBuilder.ProjectContextBuilder),
+            () => layerProjectContextBuilderOpt,
+          ),
+        );
+      const deliverySession =
+        carriesPendingContext || hasProjectContextBuilder
+          ? makeDeliverySession(session, startWithHandoffs)
+          : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,

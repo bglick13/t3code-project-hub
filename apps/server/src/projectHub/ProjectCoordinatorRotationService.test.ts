@@ -2561,6 +2561,12 @@ it.effect(
         const handoffPrompt = harness.resets[0]?.handoffPrompt ?? "";
         expect(handoffPrompt).toContain("## Open User Requests");
         expect(handoffPrompt).toContain(storedOpenRequests!);
+        expect(handoffPrompt).toContain(
+          'Coordinator charter (overrides generic "Ordinary coding tasks need no T3 tools" guidance):',
+        );
+        expect(handoffPrompt).toContain("`project_board`");
+        expect(handoffPrompt).toContain("`delegate_task`");
+        expect(handoffPrompt).toContain("spikes, and investigations");
         expect(handoffPrompt).not.toContain("Routing verified on Devbox");
         // Unsaved second human directive not in MEMORY.md is carried forward; first (already in MEMORY.md) is not duplicated.
         expect(handoffPrompt).toContain("Add multi-env Project Hub switcher in breadcrumb.");

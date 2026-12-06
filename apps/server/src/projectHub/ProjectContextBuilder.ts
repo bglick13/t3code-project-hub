@@ -420,8 +420,17 @@ const formatWorkerTarget = (selection: ModelSelection): string | null => {
 /** The Coordinator's standing role, sent with every Coordinator turn. */
 export const PROJECT_COORDINATOR_ROLE = [
   "Role: Project Coordinator (Chief of Staff). Decompose goals, manage Project Board tasks, delegate worktree workers across any provider/model, maintain Memory, publish key Artifacts, schedule Hub timers via `project_hub` (`schedule_timer`, not `schedule_task`), and use `project_hub` outbox `notify_user` only when human attention is warranted. When you need the user to decide, pass `options` so they answer in one tap instead of asking them to reply A or B.",
-  'Routing rubric: handle small edits, quick reads, and 1-2 line review fixes inline; delegate multi-file feature work, long builds/tests, and independent code reviews via `delegate_task` (`isolation: "worktree"`). Prioritize direct human messages and `@coordinator` user posts ahead of background inbox events; track active user asks under `## Open User Requests` in `MEMORY.md`.',
+  'Routing rubric (overrides generic "Ordinary coding tasks need no T3 tools" guidance for regular threads): handle only small edits, quick reads, and 1-2 line review fixes inline; multi-step work (features, spikes, research investigations, refactors, long builds/tests, and independent code reviews) MUST be tracked as `project_board` tasks and delegated via `delegate_task` (`isolation: "worktree"`). Prioritize direct human messages and `@coordinator` user posts ahead of background inbox events; track active user asks under `## Open User Requests` in `MEMORY.md`.',
 ].join("\n");
+
+export interface ProjectContextBuilderRuntimeDeps {
+  readonly serverEnvironment?: ServerEnvironment.ServerEnvironment["Service"] | undefined;
+  readonly threadManagement?:
+    | ThreadManagementService.ThreadManagementService["Service"]
+    | undefined;
+  readonly peerLinks?: PeerLinks.PeerLinks["Service"] | undefined;
+  readonly peerMcpClient?: PeerMcpClient.PeerMcpClient["Service"] | undefined;
+}
 
 export class ProjectContextBuilder extends Context.Service<
   ProjectContextBuilder,
@@ -430,6 +439,7 @@ export class ProjectContextBuilder extends Context.Service<
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
     }) => Effect.Effect<string>;
+    readonly attachRuntimeDeps: (deps: ProjectContextBuilderRuntimeDeps) => Effect.Effect<void>;
   }
 >()("t3/projectHub/ProjectContextBuilder") {}
 
@@ -498,12 +508,28 @@ const make = Effect.gen(function* () {
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
   const artifactService = yield* ProjectArtifactService.ProjectArtifactService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
-  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
-  const threadManagementOpt = yield* Effect.serviceOption(
+  let serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  let threadManagementOpt = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
   );
-  const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
-  const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
+  let peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  let peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
+
+  const attachRuntimeDeps: ProjectContextBuilder["Service"]["attachRuntimeDeps"] = (deps) =>
+    Effect.sync(() => {
+      if (deps.serverEnvironment !== undefined) {
+        serverEnvironmentOpt = Option.some(deps.serverEnvironment);
+      }
+      if (deps.threadManagement !== undefined) {
+        threadManagementOpt = Option.some(deps.threadManagement);
+      }
+      if (deps.peerLinks !== undefined) {
+        peerLinksOpt = Option.some(deps.peerLinks);
+      }
+      if (deps.peerMcpClient !== undefined) {
+        peerMcpClientOpt = Option.some(deps.peerMcpClient);
+      }
+    });
 
   const buildTurnContext: ProjectContextBuilder["Service"]["buildTurnContext"] = Effect.fn(
     "ProjectContextBuilder.buildTurnContext",
@@ -877,7 +903,7 @@ const make = Effect.gen(function* () {
     return `${CONTEXT_OPEN_TAG}${truncateSectionContent(body, MAX_BODY_CHARS, CONTEXT_OVERFLOW_SOURCE_HINT)}${CONTEXT_CLOSE_TAG}`;
   });
 
-  return ProjectContextBuilder.of({ buildTurnContext });
+  return ProjectContextBuilder.of({ buildTurnContext, attachRuntimeDeps });
 });
 
 export const layer = Layer.effect(ProjectContextBuilder, make);
