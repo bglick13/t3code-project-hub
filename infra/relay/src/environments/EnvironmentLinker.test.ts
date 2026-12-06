@@ -1,9 +1,10 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync or sign.
 import * as NodeCrypto from "node:crypto";
 import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
-import type {
-  RelayEnvironmentLinkProofPayload,
-  RelayEnvironmentLinkRequest,
+import {
+  DEFAULT_MAX_LINKED_ENVIRONMENTS,
+  type RelayEnvironmentLinkProofPayload,
+  type RelayEnvironmentLinkRequest,
 } from "@t3tools/contracts/relay";
 import { RELAY_LINK_PROOF_TYP } from "@t3tools/shared/relayJwt";
 import { describe, expect, it } from "@effect/vitest";
@@ -112,10 +113,12 @@ const makeRequest = Effect.gen(function* () {
 
 function layerTest(input?: {
   readonly upsert?: EnvironmentLinks.EnvironmentLinks["Service"]["upsert"];
+  readonly listForUser?: EnvironmentLinks.EnvironmentLinks["Service"]["listForUser"];
   readonly getForUser?: EnvironmentLinks.EnvironmentLinks["Service"]["getForUser"];
   readonly prepareDeprovision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["prepareDeprovision"];
   readonly consume?: DpopProofs.DpopProofReplay["Service"]["consume"];
   readonly deprovision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["deprovision"];
+  readonly provision?: ManagedEndpointProvider.ManagedEndpointProvider["Service"]["provision"];
 }) {
   return EnvironmentLinker.layer.pipe(
     Layer.provideMerge(RelayTokens.layer.pipe(Layer.provide(CloudMintSigner.layer))),
@@ -131,7 +134,7 @@ function layerTest(input?: {
         Layer.succeed(EnvironmentLinks.EnvironmentLinks, {
           upsert: input?.upsert ?? (() => Effect.void),
           listDeliveryUsersForEnvironment: () => Effect.succeed([]),
-          listForUser: () => Effect.succeed([]),
+          listForUser: input?.listForUser ?? (() => Effect.succeed([])),
           getForUser: input?.getForUser ?? (() => Effect.succeed(null)),
           findActiveManagedForEnvironment: () => Effect.succeed([]),
           updateLiveActivityPreference: () =>
@@ -149,15 +152,17 @@ function layerTest(input?: {
           prepareDeprovision: input?.prepareDeprovision ?? (() => Effect.succeed(null)),
           deprovision: input?.deprovision ?? (() => Effect.succeed(true)),
           release: () => Effect.succeed(true),
-          provision: () =>
-            Effect.succeed({
-              endpoint: {
-                httpBaseUrl: "https://managed.example.test/",
-                wsBaseUrl: "wss://managed.example.test/ws",
-                providerKind: "cloudflare_tunnel",
-              },
-              runtime: { providerKind: "cloudflare_tunnel", connectorToken: "connector-token" },
-            }),
+          provision:
+            input?.provision ??
+            (() =>
+              Effect.succeed({
+                endpoint: {
+                  httpBaseUrl: "https://managed.example.test/",
+                  wsBaseUrl: "wss://managed.example.test/ws",
+                  providerKind: "cloudflare_tunnel",
+                },
+                runtime: { providerKind: "cloudflare_tunnel", connectorToken: "connector-token" },
+              })),
         }),
       ),
     ),
@@ -378,6 +383,104 @@ describe("EnvironmentLinker", () => {
                   tornDown,
               ),
             upsert: () => Effect.sync(() => void touched.push("upsert")),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "rejects a new managed-tunnel link at the active link cap before provisioning a tunnel",
+    () => {
+      let provisioned = false;
+      return Effect.gen(function* () {
+        const { request } = yield* makeRequest;
+        const linker = yield* EnvironmentLinker.EnvironmentLinker;
+        const error = yield* Effect.flip(
+          linker.link({ userId: "user_123", request: { ...request, managedTunnelsEnabled: true } }),
+        );
+        expect(error).toMatchObject({
+          _tag: "EnvironmentLinkLimitExceeded",
+          maxEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+          activeEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+        });
+        expect(provisioned).toBe(false);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            listForUser: () =>
+              Effect.succeed(
+                Array.from({ length: DEFAULT_MAX_LINKED_ENVIRONMENTS }, (_, index) => ({
+                  environmentId:
+                    `existing-${index}` as RelayEnvironmentLinkProofPayload["environmentId"],
+                  label: `Existing ${index}`,
+                  endpoint: {
+                    httpBaseUrl: "http://127.0.0.1:3773/",
+                    wsBaseUrl: "ws://127.0.0.1:3773/",
+                    providerKind: "manual" as const,
+                  },
+                  linkedAt: "2026-01-01T00:00:00.000Z",
+                })),
+              ),
+            provision: () =>
+              Effect.sync(() => {
+                provisioned = true;
+                return {
+                  endpoint: {
+                    httpBaseUrl: "https://managed.example.test/",
+                    wsBaseUrl: "wss://managed.example.test/ws",
+                    providerKind: "cloudflare_tunnel" as const,
+                  },
+                  runtime: { providerKind: "cloudflare_tunnel" as const, connectorToken: "token" },
+                };
+              }),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "deprovisions a newly provisioned tunnel if concurrent upsert hits the link cap",
+    () => {
+      const deprovisionCalls: Array<{
+        readonly environmentId: string;
+        readonly forceDisconnect?: boolean;
+      }> = [];
+      return Effect.gen(function* () {
+        const { request } = yield* makeRequest;
+        const linker = yield* EnvironmentLinker.EnvironmentLinker;
+        const error = yield* Effect.flip(
+          linker.link({ userId: "user_123", request: { ...request, managedTunnelsEnabled: true } }),
+        );
+        expect(error).toMatchObject({ _tag: "EnvironmentLinkLimitExceeded" });
+        // First deprovision call is leftover check before provision; second is rollback cleanup after cap hit.
+        expect(deprovisionCalls.at(-1)).toEqual({
+          environmentId: "env-link-test",
+          forceDisconnect: true,
+        });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            upsert: (input) =>
+              Effect.fail(
+                new EnvironmentLinks.EnvironmentLinkLimitExceeded({
+                  userId: input.userId,
+                  environmentId: input.proof.environmentId,
+                  maxEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+                  activeEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+                }),
+              ),
+            deprovision: (input) =>
+              Effect.sync(() => {
+                deprovisionCalls.push({
+                  environmentId: input.environmentId,
+                  ...(input.forceDisconnect === undefined
+                    ? {}
+                    : { forceDisconnect: input.forceDisconnect }),
+                });
+                return true;
+              }),
           }),
         ),
       );

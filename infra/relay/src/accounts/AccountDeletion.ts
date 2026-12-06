@@ -22,6 +22,7 @@ import * as AccountEmails from "./AccountEmails.ts";
 import * as HeldHooks from "../hooks/HeldHooks.ts";
 import * as HookInbox from "../hooks/HookInbox.ts";
 import { unlinkEnvironmentRecord } from "../http/Api.ts";
+import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
 import {
   relayAccountDeletions,
   relayAgentActivityRows,
@@ -391,6 +392,7 @@ export const layer = Layer.effect(AccountDeletion, make);
 
 // Svix, which signs Clerk webhooks, rejects timestamps more than five minutes off.
 const SVIX_TIMESTAMP_TOLERANCE_SECONDS = 5 * 60;
+const CLERK_WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 
 /** Verifies Svix's `v1` HMAC-SHA256 signature over `<id>.<timestamp>.<body>`. */
 const verifyClerkSignature = Effect.fn("relay.account_deletion.verify_clerk_signature")(
@@ -454,9 +456,28 @@ export const handleClerkWebhook = Effect.fn("relay.account_deletion.clerk_webhoo
   if (signingSecret === undefined) {
     return HttpServerResponse.empty({ status: 404 });
   }
+  const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
+  const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+  if (!(yield* rateLimiter.allowAuth(`clerk-webhook:${clientIp}`))) {
+    yield* Effect.annotateCurrentSpan({ "relay.rate_limited": "auth" });
+    return HttpServerResponse.jsonUnsafe(
+      { error: "rate_limited" },
+      {
+        status: 429,
+        headers: { "retry-after": String(RelayRateLimiter.RELAY_AUTH_RATE_LIMIT.periodSeconds) },
+      },
+    );
+  }
+  const declaredLength = Number(request.headers["content-length"] ?? "0");
+  if (Number.isFinite(declaredLength) && declaredLength > CLERK_WEBHOOK_MAX_BODY_BYTES) {
+    return HttpServerResponse.empty({ status: 413 });
+  }
   const body = yield* request.text.pipe(Effect.orElseSucceed(() => null));
   if (body === null) {
     return HttpServerResponse.empty({ status: 400 });
+  }
+  if (new TextEncoder().encode(body).byteLength > CLERK_WEBHOOK_MAX_BODY_BYTES) {
+    return HttpServerResponse.empty({ status: 413 });
   }
   if (!(yield* verifyClerkSignature(signingSecret, request.headers, body))) {
     yield* Effect.annotateCurrentSpan({ "relay.clerk_webhook.rejected": true });
@@ -497,11 +518,13 @@ export const layerApi = HttpApiBuilder.group(
     const config = yield* RelayConfiguration.RelayConfiguration;
     const accounts = yield* AccountDeletion;
     const mac = yield* Mac.Mac;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return handlers.handleRaw("clerk", ({ request }) =>
       handleClerkWebhook(request).pipe(
         Effect.provideService(RelayConfiguration.RelayConfiguration, config),
         Effect.provideService(AccountDeletion, accounts),
         Effect.provideService(Mac.Mac, mac),
+        Effect.provideService(RelayRateLimiter.RelayRateLimiter, rateLimiter),
       ),
     );
   }),

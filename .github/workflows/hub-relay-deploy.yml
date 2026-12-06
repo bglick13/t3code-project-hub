@@ -56,11 +56,14 @@ jobs:
       AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
       RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
       RELAY_TUNNEL_ZONE_NAME: ${{ vars.RELAY_TUNNEL_ZONE_NAME }}
+      RELAY_LEGACY_TUNNEL_ZONE_NAMES: ${{ vars.RELAY_LEGACY_TUNNEL_ZONE_NAMES }}
       # The relay must advertise the publishable key of the Clerk instance its secret key is from.
       CLERK_PUBLISHABLE_KEY: ${{ vars.RELAY_CLERK_PUBLISHABLE_KEY }}
       CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
       # User admission controls. The Worker admits every Clerk user when all are unset, so preflight
-      # requires at least one valid admission control (static ids, Clerk metadata approval, or verified email domains).
+      # fails closed unless either at least one admission control is configured OR RELAY_OPEN_ACCESS=true
+      # is explicitly set (with a separate RELAY_TUNNEL_ZONE_NAME and no conflicting restrictions).
+      RELAY_OPEN_ACCESS: ${{ vars.RELAY_OPEN_ACCESS }}
       RELAY_ALLOWED_USER_IDS: ${{ vars.RELAY_ALLOWED_USER_IDS }}
       RELAY_CLERK_APPROVAL_ENABLED: ${{ vars.RELAY_CLERK_APPROVAL_ENABLED }}
       RELAY_ALLOWED_EMAIL_DOMAINS: ${{ vars.RELAY_ALLOWED_EMAIL_DOMAINS }}
@@ -120,11 +123,14 @@ jobs:
             echo "::error::relay-prod is missing vars: ${missing[*]} (CLERK_PUBLISHABLE_KEY comes from RELAY_CLERK_PUBLISHABLE_KEY)."
             exit 1
           fi
-          # Fail closed unless at least one valid admission control is configured.
+          # Fail closed unless at least one valid admission control is configured, or
+          # RELAY_OPEN_ACCESS=true is explicitly set (with a separate tunnel zone and no
+          # conflicting restriction vars).
           # List splitting and ASCII validation match infra/relay/src/Config.ts exactly:
           # split strictly on ASCII comma/whitespace ([ \t\r\n,]+), validate ASCII-only before
           # lowercasing, and reject any non-empty malformed token.
           has_admission_control=false
+          open_access=false
 
           trim_ascii() {
             local LC_ALL=C
@@ -133,6 +139,52 @@ jobs:
             value="${value%"${value##*[!$' \t\r\n']}"}"
             printf '%s' "$value"
           }
+
+          normalize_zone() {
+            local value
+            value="$(trim_ascii "$1")"
+            value="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$value")"
+            while [[ "$value" == .* ]]; do value="${value#.}"; done
+            while [[ "$value" == *. ]]; do value="${value%.}"; done
+            printf '%s' "$value"
+          }
+
+          open_access_val="$(trim_ascii "$RELAY_OPEN_ACCESS")"
+          if [[ -n "$open_access_val" ]]; then
+            if ! LC_ALL=C grep -Eq '^[A-Za-z]+$' <<<"$open_access_val"; then
+              echo "::error::RELAY_OPEN_ACCESS must be 'true', 'false', or unset (got: $RELAY_OPEN_ACCESS)."
+              exit 1
+            fi
+            open_access_lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$open_access_val")"
+            if [[ "$open_access_lower" == "true" ]]; then
+              open_access=true
+            elif [[ "$open_access_lower" != "false" ]]; then
+              echo "::error::RELAY_OPEN_ACCESS must be 'true', 'false', or unset (got: $RELAY_OPEN_ACCESS)."
+              exit 1
+            fi
+          fi
+
+          legacy_zones_val="$(trim_ascii "$RELAY_LEGACY_TUNNEL_ZONE_NAMES")"
+          if [[ -n "$legacy_zones_val" ]]; then
+            legacy_zone_count=0
+            while IFS= read -r token; do
+              [[ -z "$token" ]] && continue
+              if ! LC_ALL=C grep -Eq '^[A-Za-z0-9.-]+$' <<<"$token"; then
+                echo "::error::RELAY_LEGACY_TUNNEL_ZONE_NAMES contains an invalid domain ($token). Use ASCII comma- or whitespace-separated ASCII domains without wildcards or leading dots (e.g. b3hub.dev)."
+                exit 1
+              fi
+              domain_lower="$(LC_ALL=C tr '[:upper:]' '[:lower:]' <<<"$token")"
+              if (( ${#domain_lower} > 253 )) || ! LC_ALL=C grep -Eq '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9])$' <<<"$domain_lower"; then
+                echo "::error::RELAY_LEGACY_TUNNEL_ZONE_NAMES contains an invalid domain ($token). Use ASCII comma- or whitespace-separated ASCII domains without wildcards or leading dots (e.g. b3hub.dev)."
+                exit 1
+              fi
+              legacy_zone_count=$((legacy_zone_count + 1))
+            done < <(LC_ALL=C tr -s ', \t\r\n' '\n' <<<"$legacy_zones_val")
+            if (( legacy_zone_count == 0 )); then
+              echo "::error::RELAY_LEGACY_TUNNEL_ZONE_NAMES is set but names no valid domains."
+              exit 1
+            fi
+          fi
 
           clerk_approval_val="$(trim_ascii "$RELAY_CLERK_APPROVAL_ENABLED")"
           if [[ -n "$clerk_approval_val" ]]; then
@@ -190,8 +242,19 @@ jobs:
             has_admission_control=true
           fi
 
-          if [[ "$has_admission_control" != true ]]; then
-            echo "::error::relay-prod must enable at least one admission control: RELAY_ALLOWED_USER_IDS (user_…), RELAY_CLERK_APPROVAL_ENABLED=true, or RELAY_ALLOWED_EMAIL_DOMAINS (e.g. pangram.com). Unset, the relay admits every user of its Clerk instance."
+          if [[ "$open_access" == true ]]; then
+            api_zone_norm="$(normalize_zone "$RELAY_API_ZONE_NAME")"
+            tunnel_zone_norm="$(normalize_zone "$RELAY_TUNNEL_ZONE_NAME")"
+            if [[ "$tunnel_zone_norm" == "$api_zone_norm" ]]; then
+              echo "::error::RELAY_OPEN_ACCESS=true requires RELAY_TUNNEL_ZONE_NAME ($RELAY_TUNNEL_ZONE_NAME) to differ from RELAY_API_ZONE_NAME ($RELAY_API_ZONE_NAME) so user tunnels stay isolated from the API/app zone."
+              exit 1
+            fi
+            if [[ "$has_admission_control" == true ]]; then
+              echo "::error::RELAY_OPEN_ACCESS=true cannot be combined with RELAY_ALLOWED_USER_IDS, RELAY_ALLOWED_EMAIL_DOMAINS, or RELAY_CLERK_APPROVAL_ENABLED=true. Clear those restriction vars or set RELAY_OPEN_ACCESS=false."
+              exit 1
+            fi
+          elif [[ "$has_admission_control" != true ]]; then
+            echo "::error::relay-prod must enable at least one admission control: RELAY_ALLOWED_USER_IDS (user_…), RELAY_CLERK_APPROVAL_ENABLED=true, or RELAY_ALLOWED_EMAIL_DOMAINS (e.g. pangram.com) — or explicitly set RELAY_OPEN_ACCESS=true with a separate RELAY_TUNNEL_ZONE_NAME. Unset, the relay admits every user of its Clerk instance."
             exit 1
           fi
           # A Clerk publishable key is pk_(live|test)_ + base64("<frontend-api-host>$").

@@ -115,6 +115,18 @@ export function isManagedEndpointHostname(hostname: string, baseDomain: string):
   );
 }
 
+export function isAllowedManagedEndpointHostname(
+  hostname: string,
+  baseDomain: string,
+  legacyBaseDomains?: ReadonlyArray<string>,
+): boolean {
+  return (
+    isManagedEndpointHostname(hostname, baseDomain) ||
+    (legacyBaseDomains?.some((legacyDomain) => isManagedEndpointHostname(hostname, legacyDomain)) ??
+      false)
+  );
+}
+
 export function managedEndpointForHostname(hostname: string): RelayManagedEndpoint {
   return {
     httpBaseUrl: `https://${hostname}/`,

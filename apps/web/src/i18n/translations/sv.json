@@ -2908,6 +2908,12 @@
     ["maxTunnels"],
     " hanterade tunnlar. Ta bort länken till en miljö för att frigöra en."
   ],
+  "c8faec569dfd0d69": [
+    "Reläet nekade länken: kontot har redan sitt maximala antal på ",
+    ["maxEnvironments"],
+    " länkade miljöer. Ta bort länken till en miljö för att frigöra en."
+  ],
+  "1d72a8cc2c5c30bb": "Reläets hastighetsgräns överskreds. Försök igen om en stund.",
   "0711643f9d3fb731": "Reläet avvisade ett utgånget bevis för publicering av agentaktivitet.",
   "57a2b2f0a8bbe64e": [
     "Reläet avvisade beviset för publicering av agentaktivitet (",

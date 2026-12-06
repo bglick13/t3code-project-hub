@@ -46,6 +46,7 @@ interface Harness {
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError>;
   /** The source maps bucket, by key. */
   readonly objects?: Readonly<Record<string, string>>;
+  readonly allowRateLimit?: (key: string) => Effect.Effect<boolean>;
 }
 
 const makeHarness = (options: Harness = {}) => {
@@ -67,7 +68,7 @@ const makeHarness = (options: Harness = {}) => {
           destinations,
         }),
         Layer.succeed(MobileTelemetry.MobileTelemetryRateLimiter, {
-          allow: () => Effect.succeed(true),
+          allow: options.allowRateLimit ?? (() => Effect.succeed(true)),
         }),
         MobileTelemetry.layerSourceMaps.pipe(
           Layer.provide(
@@ -344,6 +345,41 @@ describe("MobileTelemetry", () => {
       const harness = makeHarness();
       const tooLarge = "x".repeat(MobileTelemetry.MOBILE_TELEMETRY_MAX_BODY_BYTES + 1);
       expect((yield* harness.send(ingest("logs", tooLarge))).status).toBe(413);
+      expect(harness.sent).toEqual([]);
+
+      const declaredTooLarge = new Request(
+        `https://relay.test/v1/mobile/observe/${PROJECT_ID}/v1/logs`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "cf-connecting-ip": "203.0.113.7",
+            "content-length": String(MobileTelemetry.MOBILE_TELEMETRY_MAX_BODY_BYTES + 1),
+          },
+          body: "{}",
+        },
+      );
+      expect((yield* harness.send(declaredTooLarge)).status).toBe(413);
+      expect(harness.sent).toEqual([]);
+    }),
+  );
+
+  it.effect("answers 429 with Retry-After when rate limited without forwarding to Axiom", () =>
+    Effect.gen(function* () {
+      const seenKeys: Array<string> = [];
+      const harness = makeHarness({
+        allowRateLimit: (key) =>
+          Effect.sync(() => {
+            seenKeys.push(key);
+            return false;
+          }),
+      });
+      const response = yield* harness.send(ingest("logs", "{}"));
+      expect(response.status).toBe(429);
+      expect(response.headers["retry-after"]).toBe(
+        String(MobileTelemetry.MOBILE_TELEMETRY_RATE_LIMIT.periodSeconds),
+      );
+      expect(seenKeys).toEqual(["203.0.113.7"]);
       expect(harness.sent).toEqual([]);
     }),
   );

@@ -117,6 +117,7 @@ function relayProtectedError(
     case "RelayUserNotAllowedError":
     case "RelayEnvironmentLinkProofInvalidError":
     case "RelayEnvironmentLinkLimitExceededError":
+    case "RelayEnvironmentLinksLimitExceededError":
       return new ConnectionBlockedError({
         reason: "permission",
         detail,
@@ -161,6 +162,7 @@ function relayProtectedError(
         hop: "tunnel",
       });
     case "RelayAdmissionUnavailableError":
+    case "RelayRateLimitedError":
     case "RelayEnvironmentLinkFailedError":
     case "RelayInternalError":
       return new ConnectionTransientError({

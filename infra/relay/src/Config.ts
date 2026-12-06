@@ -118,6 +118,19 @@ export const allowedEmailDomainsConfig = Config.String("RELAY_ALLOWED_EMAIL_DOMA
   Config.map(parseAllowedEmailDomains),
 );
 
+/**
+ * Previous managed tunnel base domains kept valid for existing active links during a zone cutover.
+ * Malformed entries fail closed to an empty list rather than trusting arbitrary hostnames.
+ */
+export const parseLegacyTunnelZoneNames = (value: string): ReadonlyArray<string> | undefined => {
+  const parsed = parseAllowedEmailDomains(value);
+  return parsed === undefined ? undefined : [...parsed];
+};
+
+export const legacyManagedEndpointBaseDomainsConfig = Config.String(
+  "RELAY_LEGACY_TUNNEL_ZONE_NAMES",
+).pipe(Config.withDefault(""), Config.map(parseLegacyTunnelZoneNames));
+
 export interface ApnsCredentials {
   readonly teamId: string;
   readonly keyId: string;
@@ -159,6 +172,7 @@ export class RelayConfiguration extends Context.Service<
     readonly cloudMintPrivateKey: Redacted.Redacted<string>;
     readonly cloudMintPublicKey: string;
     readonly managedEndpointBaseDomain: string | undefined;
+    readonly legacyManagedEndpointBaseDomains?: ReadonlyArray<string>;
     readonly managedEndpointNamespace: string | undefined;
     readonly managedEndpointCleanupMode?: ManagedEndpointCleanupMode;
     readonly legacyManagedEndpointCleanupMode?: ManagedEndpointCleanupMode;

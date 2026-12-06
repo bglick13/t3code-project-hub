@@ -255,16 +255,32 @@ function makeAllocations(calls: AllocationCall[] = []) {
     reserve: (input) =>
       Effect.sync(() => {
         calls.push({ operation: "reserve", input });
-        const allocation = allocations.get(allocationKey(input)) ?? {
-          ...input,
-          tunnelId: null,
-          dnsRecordId: null,
-          readyAt: null,
-          origin: null,
-          updatedAt: `generation-${++generation}`,
-          generation: 0,
-          tunnelReleasedAt: null,
-        };
+        const existing = allocations.get(allocationKey(input));
+        const allocation =
+          existing === undefined
+            ? {
+                userId: input.userId,
+                environmentId: input.environmentId,
+                hostname: input.hostname,
+                tunnelName: input.tunnelName,
+                tunnelId: null,
+                dnsRecordId: null,
+                readyAt: null,
+                origin: null,
+                updatedAt: `generation-${++generation}`,
+                generation: 0,
+                tunnelReleasedAt: null,
+              }
+            : input.migrateHostname && existing.hostname !== input.hostname
+              ? {
+                  ...existing,
+                  hostname: input.hostname,
+                  dnsRecordId: null,
+                  readyAt: null,
+                  generation: existing.generation + 1,
+                  updatedAt: `generation-${++generation}`,
+                }
+              : existing;
         allocations.set(allocationKey(input), allocation);
         return allocation;
       }),
@@ -404,10 +420,11 @@ function layerProvider(
   dnsClient = makeDnsClient(),
   allocations = makeAllocations(),
   tunnelLimits = makeTunnelLimits(),
+  settings = config,
 ) {
   return ManagedEndpointProvider.layer.pipe(
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    Layer.provide(RelayConfiguration.layer(config)),
+    Layer.provide(RelayConfiguration.layer(settings)),
     Layer.provide(ManagedEndpointProvider.layerTunnelClient(tunnelClient)),
     Layer.provide(ManagedEndpointProvider.layerDnsClient(dnsClient)),
     Layer.provide(
@@ -1860,4 +1877,245 @@ describe("ManagedEndpointProvider", () => {
       expect(dnsCalls).toHaveLength(0);
     }).pipe(Effect.provide(layerProvider(tunnelClient, makeDnsClient(dnsCalls))));
   });
+
+  it.effect(
+    "skips cross-zone DNS deletion when deprovisioning an allocation from a previous tunnel zone",
+    () => {
+      const tunnelCalls: TunnelCall[] = [];
+      const dnsCalls: DnsCall[] = [];
+      const allocations = makeAllocations();
+      const oldZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3hub.dev",
+      };
+      const newZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3tunnels.dev",
+        legacyManagedEndpointBaseDomains: ["b3hub.dev"],
+      };
+      const tunnelClient = makePersistentTunnelClient(tunnelCalls);
+      const oldDnsClient = makeDnsClient(dnsCalls);
+      const newZoneDnsCalls: DnsCall[] = [];
+      const newZoneDnsClient = ManagedEndpointProvider.ManagedEndpointDnsClient.of({
+        ...makeDnsClient(newZoneDnsCalls),
+        deleteRecord: () => Effect.die("must not delete old-zone DNS record in new zone"),
+      });
+
+      return Effect.gen(function* () {
+        yield* Effect.flatMap(ManagedEndpointProvider.ManagedEndpointProvider, (provider) =>
+          provider.provision({
+            userId: "user_ABC",
+            environmentId: "env_cutover_deprov",
+            origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+          }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(
+              tunnelClient,
+              oldDnsClient,
+              allocations,
+              makeTunnelLimits(),
+              oldZoneConfig,
+            ),
+          ),
+        );
+
+        const removed = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.deprovision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_deprov",
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(
+              tunnelClient,
+              newZoneDnsClient,
+              allocations,
+              makeTunnelLimits(),
+              newZoneConfig,
+            ),
+          ),
+        );
+
+        expect(removed).toBe(true);
+        expect(newZoneDnsCalls).toEqual([]);
+        expect(tunnelCalls.some((call) => call.operation === "delete")).toBe(true);
+        expect(
+          yield* allocations.get({ userId: "user_ABC", environmentId: "env_cutover_deprov" }),
+        ).toBeNull();
+      });
+    },
+  );
+
+  it.effect(
+    "migrates an old-zone allocation to the new tunnel zone on relink without touching old-zone DNS records",
+    () => {
+      const tunnelCalls: TunnelCall[] = [];
+      const configuration = { current: null as TunnelConfiguration | null };
+      const tunnelClient = makePersistentTunnelClient(tunnelCalls, configuration);
+      const allocations = makeAllocations();
+      const oldZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3hub.dev",
+      };
+      const newZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3tunnels.dev",
+        legacyManagedEndpointBaseDomains: ["b3hub.dev"],
+      };
+      const oldZoneDns = makeDnsClient();
+      const newZoneDnsCalls: DnsCall[] = [];
+      const newZoneDns = makeDnsClient(newZoneDnsCalls);
+
+      return Effect.gen(function* () {
+        // 1. Provision initially on old zone (b3hub.dev).
+        const initial = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_relink",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(tunnelClient, oldZoneDns, allocations, makeTunnelLimits(), oldZoneConfig),
+          ),
+        );
+        expect(initial.endpoint.httpBaseUrl).toContain(".b3hub.dev/");
+
+        // 2. While still on old zone, reconcileOrigin & reuseReadyTunnel recovery keep working.
+        const reconciled = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.reconcileOrigin({
+              userId: "user_ABC",
+              environmentId: "env_cutover_relink",
+              tunnelId: initial.runtime.tunnelId!,
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              endpoint: initial.endpoint,
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(tunnelClient, newZoneDns, allocations, makeTunnelLimits(), newZoneConfig),
+          ),
+        );
+        expect(reconciled).toBe("ready");
+
+        const reused = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_relink",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              reuseReadyTunnel: true,
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(tunnelClient, newZoneDns, allocations, makeTunnelLimits(), newZoneConfig),
+          ),
+        );
+        expect(reused.endpoint).toEqual(initial.endpoint);
+        expect(newZoneDnsCalls).toEqual([]);
+
+        // 3. Re-linking (reuseReadyTunnel omitted) migrates hostname to b3tunnels.dev cleanly.
+        const migrated = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_relink",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(tunnelClient, newZoneDns, allocations, makeTunnelLimits(), newZoneConfig),
+          ),
+        );
+        expect(migrated.endpoint.httpBaseUrl).toContain(".b3tunnels.dev/");
+        expect(migrated.endpoint.wsBaseUrl).toContain(".b3tunnels.dev/ws");
+        // Must not attempt updateRecord with the old zone's dnsRecordId.
+        expect(newZoneDnsCalls.map((call) => call.operation)).toEqual([
+          "listRecords",
+          "createRecord",
+        ]);
+        expect(configuration.current?.ingress[0]?.hostname).toMatch(/\.b3tunnels\.dev$/);
+      });
+    },
+  );
+
+  it.effect(
+    "fails cleanly without wrong-zone DNS writes when recovery cannot reuse a deleted old-zone tunnel",
+    () => {
+      const tunnelClient = makePersistentTunnelClient();
+      const allocations = makeAllocations();
+      const oldZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3hub.dev",
+      };
+      const newZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3tunnels.dev",
+        legacyManagedEndpointBaseDomains: ["b3hub.dev"],
+      };
+      const newZoneDnsCalls: DnsCall[] = [];
+      const newZoneDns = makeDnsClient(newZoneDnsCalls);
+
+      return Effect.gen(function* () {
+        const initial = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_deleted",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(
+              tunnelClient,
+              makeDnsClient(),
+              allocations,
+              makeTunnelLimits(),
+              oldZoneConfig,
+            ),
+          ),
+        );
+
+        // Simulate tunnel deletion (e.g. reaped while offline).
+        yield* tunnelClient.delete(initial.runtime.tunnelId!);
+
+        const error = yield* Effect.flip(
+          Effect.flatMap(ManagedEndpointProvider.ManagedEndpointProvider, (provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_deleted",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              reuseReadyTunnel: true,
+            }),
+          ).pipe(
+            Effect.provide(
+              layerProvider(
+                tunnelClient,
+                newZoneDns,
+                allocations,
+                makeTunnelLimits(),
+                newZoneConfig,
+              ),
+            ),
+          ),
+        );
+
+        expect(error).toMatchObject({
+          _tag: "ManagedEndpointProvisioningFailed",
+          stage: "verify-endpoint",
+          reason: "endpoint-mismatch",
+        });
+        expect(newZoneDnsCalls).toEqual([]);
+      });
+    },
+  );
 });

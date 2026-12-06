@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MAX_LINKED_ENVIRONMENTS,
   RelayEnvironmentLinkProofPayload,
   RelayEnvironmentLinkProofInvalidReason,
   type RelayEnvironmentLinkRequest,
@@ -70,6 +71,8 @@ export type EnvironmentLinkError =
   | EnvironmentLinkProofExpired
   | EnvironmentLinkProofInvalid
   | DpopProofs.DpopProofReplayPersistenceError
+  | EnvironmentLinks.EnvironmentLinkLimitExceeded
+  | EnvironmentLinks.EnvironmentLinkListPersistenceError
   | EnvironmentLinks.EnvironmentLinkUpsertPersistenceError
   | EnvironmentLinks.EnvironmentLinkLookupPersistenceError
   | ManagedEndpointProvider.ManagedEndpointDeprovisioningFailed
@@ -308,6 +311,18 @@ const make = Effect.gen(function* () {
           stage: "validate_existing_link",
         });
       }
+      // Reject new links at the cap before touching Cloudflare resources; upsert enforces it atomically too.
+      if (existing === null && input.request.managedTunnelsEnabled) {
+        const activeLinks = yield* links.listForUser({ userId: input.userId });
+        if (activeLinks.length >= DEFAULT_MAX_LINKED_ENVIRONMENTS) {
+          return yield* new EnvironmentLinks.EnvironmentLinkLimitExceeded({
+            userId: input.userId,
+            environmentId: verified.environmentId,
+            maxEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+            activeEnvironments: activeLinks.length,
+          });
+        }
+      }
       // An unlink whose teardown failed leaves its tunnel behind, and provisioning would reuse it by
       // name. Finish the teardown before any new link, publish-only too: once that link is active
       // it could turn tunnels on and inherit the old one. Forced, because a host whose link was
@@ -374,6 +389,30 @@ const make = Effect.gen(function* () {
           ),
         )
         .pipe(
+          Effect.tapError((error) =>
+            existing === null &&
+            provisioned !== null &&
+            error._tag === "EnvironmentLinkLimitExceeded"
+              ? managedEndpointProvider
+                  .deprovision({
+                    userId: input.userId,
+                    environmentId: verified.environmentId,
+                    forceDisconnect: true,
+                  })
+                  .pipe(
+                    Effect.tapError((cause) =>
+                      Effect.logWarning(
+                        "managed endpoint cleanup after environment link limit exceeded failed",
+                        {
+                          environmentId: verified.environmentId,
+                          errorTag: cause._tag,
+                        },
+                      ),
+                    ),
+                    Effect.ignore,
+                  )
+              : Effect.void,
+          ),
           Effect.mapError((cause) =>
             SqlError.isSqlError(cause)
               ? new EnvironmentLinks.EnvironmentLinkUpsertPersistenceError({

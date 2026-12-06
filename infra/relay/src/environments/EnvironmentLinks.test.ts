@@ -1,8 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { PGlite } from "@electric-sql/pglite";
+import { DEFAULT_MAX_LINKED_ENVIRONMENTS } from "@t3tools/contracts/relay";
 import { drizzle } from "drizzle-orm/pglite";
+import * as Context from "effect/Context";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Semaphore from "effect/Semaphore";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,6 +25,11 @@ describe("EnvironmentLinks", () => {
         withTransaction: (effect: Effect.Effect<unknown>) => effect,
       },
       execute: () => Effect.void,
+      select: () => ({
+        from: () => ({
+          where: () => Effect.succeed([{ activeEnvironments: 0 }]),
+        }),
+      }),
       update: () => ({
         set: (values: Record<string, unknown>) => ({
           where: (condition: unknown) =>
@@ -196,6 +204,264 @@ describe("EnvironmentLinks", () => {
       expect(query.sql).toContain('"relay_environment_links"."environment_id" = $2');
       expect(query.sql).toContain('"relay_environment_links"."revoked_at" is null');
       expect(query.params).toEqual(["user-1", "env-1"]);
+    }).pipe(
+      Effect.provide(
+        EnvironmentLinks.layer.pipe(Layer.provide(Layer.succeed(RelayDb.RelayDb, fakeDb))),
+      ),
+    );
+  });
+
+  it.effect(
+    "enforces the per-user active environment link cap while allowing active relinks and ignoring revoked links",
+    () =>
+      Effect.gen(function* () {
+        const pg = yield* Effect.acquireRelease(
+          Effect.promise(() => PGlite.create()),
+          (client) => Effect.promise(() => client.close()),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const migrationsDir = yield* path.fromFileUrl(
+          new URL("../../migrations/postgres/", import.meta.url),
+        );
+        for (const name of (yield* fs.readDirectory(migrationsDir)).toSorted()) {
+          const migration = yield* fs.readFileString(`${migrationsDir}${name}/migration.sql`);
+          yield* Effect.promise(() => pg.exec(migration));
+        }
+
+        const db = drizzle({ client: pg });
+        const effectDb = {
+          $client: {
+            withTransaction: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+          },
+          execute: (query: SQL) => Effect.promise(() => db.execute(query)),
+          select: (fields?: Record<string, unknown>) => ({
+            from: (table: typeof relayEnvironmentLinks) => ({
+              where: (condition: SQL | undefined) => {
+                const base = db
+                  .select(fields as never)
+                  .from(table)
+                  .where(condition);
+                const run = Effect.promise(() => base);
+                return Object.assign(run, {
+                  limit: (n: number) => Effect.promise(() => base.limit(n)),
+                });
+              },
+            }),
+          }),
+          insert: (table: typeof relayEnvironmentLinks) => ({
+            values: (values: typeof relayEnvironmentLinks.$inferInsert) => ({
+              onConflictDoUpdate: (config: {
+                target: unknown;
+                set: Partial<typeof relayEnvironmentLinks.$inferInsert>;
+              }) =>
+                Effect.promise(() =>
+                  db
+                    .insert(table)
+                    .values(values)
+                    .onConflictDoUpdate(config as never),
+                ),
+            }),
+          }),
+          update: (table: typeof relayEnvironmentLinks) => ({
+            set: (values: Partial<typeof relayEnvironmentLinks.$inferInsert>) => ({
+              where: (condition: SQL | undefined) => {
+                const base = db.update(table).set(values).where(condition);
+                return Object.assign(
+                  Effect.promise(() => base),
+                  {
+                    returning: (fields: Record<string, unknown>) =>
+                      Effect.promise(() => base.returning(fields as never)),
+                  },
+                );
+              },
+            }),
+          }),
+        } as unknown as RelayDb.RelayDb["Service"];
+
+        const links = yield* Effect.service(EnvironmentLinks.EnvironmentLinks).pipe(
+          Effect.provide(
+            EnvironmentLinks.layer.pipe(Layer.provide(Layer.succeed(RelayDb.RelayDb, effectDb))),
+          ),
+        );
+
+        const upsertEnv = (environmentId: string, label = "Host") =>
+          links.upsert({
+            userId: "user-1",
+            request: {
+              notificationsEnabled: true,
+              liveActivitiesEnabled: false,
+              managedTunnelsEnabled: false,
+            } as never,
+            proof: {
+              environmentId,
+              environmentPublicKey: `key-${environmentId}`,
+              descriptor: { label },
+            } as never,
+            endpoint: {
+              httpBaseUrl: "http://127.0.0.1:3773/",
+              wsBaseUrl: "ws://127.0.0.1:3773/",
+              providerKind: "manual",
+            },
+          });
+
+        // Fill up to DEFAULT_MAX_LINKED_ENVIRONMENTS - 1 active links, plus 2 revoked links.
+        for (let i = 0; i < DEFAULT_MAX_LINKED_ENVIRONMENTS - 1; i++) {
+          yield* upsertEnv(`env-${i}`);
+        }
+        yield* upsertEnv("revoked-a");
+        expect(yield* links.revokeForUser({ userId: "user-1", environmentId: "revoked-a" })).toBe(
+          true,
+        );
+        yield* upsertEnv("revoked-b");
+        expect(yield* links.revokeForUser({ userId: "user-1", environmentId: "revoked-b" })).toBe(
+          true,
+        );
+
+        // Revoked links do not count toward the cap, so the Nth active link succeeds.
+        yield* upsertEnv(`env-${DEFAULT_MAX_LINKED_ENVIRONMENTS - 1}`);
+
+        // At the cap: a new environment link is rejected.
+        const newError = yield* Effect.flip(upsertEnv("env-over-cap"));
+        expect(newError).toMatchObject({
+          _tag: "EnvironmentLinkLimitExceeded",
+          userId: "user-1",
+          environmentId: "env-over-cap",
+          maxEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+          activeEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+        });
+
+        // At the cap: re-linking a previously revoked environment is also rejected.
+        const relinkRevokedError = yield* Effect.flip(upsertEnv("revoked-a"));
+        expect(relinkRevokedError).toMatchObject({
+          _tag: "EnvironmentLinkLimitExceeded",
+          environmentId: "revoked-a",
+        });
+
+        // At the cap: relinking an already-active environment succeeds.
+        yield* upsertEnv("env-0", "Updated Label");
+        expect((yield* links.getForUser({ userId: "user-1", environmentId: "env-0" }))?.label).toBe(
+          "Updated Label",
+        );
+
+        // Revoking one active link frees room for a new one.
+        expect(yield* links.revokeForUser({ userId: "user-1", environmentId: "env-0" })).toBe(true);
+        yield* upsertEnv("env-after-revoke");
+        expect(yield* links.listForUser({ userId: "user-1" })).toHaveLength(
+          DEFAULT_MAX_LINKED_ENVIRONMENTS,
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("serializes concurrent link attempts per user so they cannot bypass the cap", () => {
+    class FakeTx extends Context.Service<FakeTx, { holdsUserLock: boolean }>()(
+      "t3code-relay/environments/EnvironmentLinks.test/FakeTx",
+    ) {}
+    const userLock = Semaphore.makeUnsafe(1);
+    const activeEnvs = new Set<string>(
+      Array.from({ length: DEFAULT_MAX_LINKED_ENVIRONMENTS - 2 }, (_, i) => `existing-${i}`),
+    );
+    const dialect = new PgDialect();
+    const fakeDb = {
+      $client: {
+        withTransaction: <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+          const tx = { holdsUserLock: false };
+          return effect.pipe(
+            Effect.provideService(FakeTx, tx),
+            Effect.ensuring(
+              Effect.suspend(() => (tx.holdsUserLock ? userLock.release(1) : Effect.void)),
+            ),
+          );
+        },
+      },
+      execute: (query: SQL) =>
+        Effect.gen(function* () {
+          const tx = yield* Effect.serviceOption(FakeTx);
+          if (tx._tag === "None") return yield* Effect.die("advisory lock outside tx");
+          const rendered = dialect.sqlToQuery(query);
+          if (rendered.sql.includes("hashtextextended")) {
+            yield* userLock.take(1);
+            tx.value.holdsUserLock = true;
+          }
+          return [];
+        }),
+      select: () => ({
+        from: () => ({
+          where: (condition: SQL) => {
+            const rendered = dialect.sqlToQuery(condition);
+            const envId = String(rendered.params[1] ?? "");
+            const isOtherCount = rendered.sql.includes(
+              '"relay_environment_links"."environment_id" <>',
+            );
+            if (isOtherCount) {
+              return Effect.yieldNow.pipe(
+                Effect.andThen(
+                  Effect.sync(() => [
+                    {
+                      activeEnvironments: [...activeEnvs].filter((id) => id !== envId).length,
+                    },
+                  ]),
+                ),
+              );
+            }
+            return {
+              limit: () =>
+                Effect.sync(() => (activeEnvs.has(envId) ? [{ environmentId: envId }] : [])),
+            };
+          },
+        }),
+      }),
+      insert: () => ({
+        values: (values: { readonly environmentId: string }) => ({
+          onConflictDoUpdate: () =>
+            Effect.yieldNow.pipe(
+              Effect.andThen(Effect.sync(() => void activeEnvs.add(values.environmentId))),
+            ),
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: () => Effect.void,
+        }),
+      }),
+    } as unknown as RelayDb.RelayDb["Service"];
+
+    return Effect.gen(function* () {
+      const links = yield* EnvironmentLinks.EnvironmentLinks;
+      const results = yield* Effect.forEach(
+        ["race-0", "race-1", "race-2", "race-3"],
+        (environmentId) =>
+          links
+            .upsert({
+              userId: "user-1",
+              request: {
+                notificationsEnabled: false,
+                liveActivitiesEnabled: false,
+                managedTunnelsEnabled: false,
+              } as never,
+              proof: {
+                environmentId,
+                environmentPublicKey: `key-${environmentId}`,
+                descriptor: { label: environmentId },
+              } as never,
+              endpoint: {
+                httpBaseUrl: "http://127.0.0.1:3773/",
+                wsBaseUrl: "ws://127.0.0.1:3773/",
+                providerKind: "manual",
+              },
+            })
+            .pipe(Effect.result),
+        { concurrency: "unbounded" },
+      );
+
+      expect(activeEnvs.size).toBe(DEFAULT_MAX_LINKED_ENVIRONMENTS);
+      expect(results.filter((result) => result._tag === "Success")).toHaveLength(2);
+      expect(
+        results.filter(
+          (result) =>
+            result._tag === "Failure" && result.failure._tag === "EnvironmentLinkLimitExceeded",
+        ),
+      ).toHaveLength(2);
     }).pipe(
       Effect.provide(
         EnvironmentLinks.layer.pipe(Layer.provide(Layer.succeed(RelayDb.RelayDb, fakeDb))),

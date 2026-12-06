@@ -27,9 +27,9 @@ import {
 import { decodeSourceMap, type CompactSourceMap } from "./sourceMap.ts";
 
 /** Observe splits batches the endpoint answers 413 for, so this only bounds one request. */
-export const MOBILE_TELEMETRY_MAX_BODY_BYTES = 2 * 1024 * 1024;
+export const MOBILE_TELEMETRY_MAX_BODY_BYTES = 1024 * 1024;
 /** Per client IP. An app flushes a few batches per launch and background. */
-export const MOBILE_TELEMETRY_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
+export const MOBILE_TELEMETRY_RATE_LIMIT = { limit: 60, periodSeconds: 60 } as const;
 /** Inside the relay's 9 s request deadline, so a slow Axiom answers as `upstream_timeout`. */
 const UPSTREAM_TIMEOUT = Duration.seconds(7);
 const MAX_UPSTREAM_RESPONSE_BYTES = 64 * 1024;
@@ -269,6 +269,12 @@ const make = Effect.gen(function* () {
       return errorResponse(429, "rate_limited", {
         "retry-after": String(MOBILE_TELEMETRY_RATE_LIMIT.periodSeconds),
       });
+    }
+
+    const declaredLength = Number(request.headers["content-length"] ?? "0");
+    if (Number.isFinite(declaredLength) && declaredLength > MOBILE_TELEMETRY_MAX_BODY_BYTES) {
+      yield* outcome("body_too_large");
+      return errorResponse(413, "body_too_large");
     }
 
     const read = yield* (

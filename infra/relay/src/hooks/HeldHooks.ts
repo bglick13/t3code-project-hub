@@ -71,6 +71,7 @@ const make = Effect.gen(function* () {
       link,
       allocation,
       baseDomain: settings.managedEndpointBaseDomain,
+      legacyBaseDomains: settings.legacyManagedEndpointBaseDomains,
     });
     if (Result.isFailure(result)) return null;
     return {

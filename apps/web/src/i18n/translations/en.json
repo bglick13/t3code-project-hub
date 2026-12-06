@@ -2853,6 +2853,12 @@
     ["maxTunnels"],
     " managed tunnels. Unlink an environment to free one up."
   ],
+  "c8faec569dfd0d69": [
+    "Relay refused the link: this account already has its maximum of ",
+    ["maxEnvironments"],
+    " linked environments. Unlink an environment to free one up."
+  ],
+  "1d72a8cc2c5c30bb": "Relay rate limit exceeded. Try again in a moment.",
   "0711643f9d3fb731": "Relay rejected an expired agent activity publish proof.",
   "57a2b2f0a8bbe64e": ["Relay rejected the agent activity publish proof (", ["reason"], ")."],
   "95690dfe04bff138": ["Relay encountered an internal error (", ["reason"], ")."],

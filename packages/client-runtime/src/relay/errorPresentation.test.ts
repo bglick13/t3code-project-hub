@@ -2,6 +2,8 @@ import {
   RelayAdmissionUnavailableError,
   RelayAuthInvalidError,
   RelayEnvironmentLinkLimitExceededError,
+  RelayEnvironmentLinksLimitExceededError,
+  RelayRateLimitedError,
   RelayUserNotAllowedError,
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
@@ -84,6 +86,25 @@ describe("relayProtectedErrorMessage", () => {
 
     expect(relayProtectedErrorMessage(error)).toBe(
       "Relay could not verify account access right now. Try again in a moment.",
+    );
+  });
+
+  it("explains environment link cap and rate-limit refusals clearly", () => {
+    const linkCap = new RelayEnvironmentLinksLimitExceededError({
+      code: "environment_links_limit_exceeded",
+      maxEnvironments: 20,
+      traceId: "trace-4",
+    });
+    expect(relayProtectedErrorMessage(linkCap)).toBe(
+      "Relay refused the link: this account already has its maximum of 20 linked environments. Unlink an environment to free one up.",
+    );
+
+    const rateLimited = new RelayRateLimitedError({
+      code: "rate_limited",
+      traceId: "trace-5",
+    });
+    expect(relayProtectedErrorMessage(rateLimited)).toBe(
+      "Relay rate limit exceeded. Try again in a moment.",
     );
   });
 });

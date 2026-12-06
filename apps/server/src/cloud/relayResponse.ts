@@ -63,7 +63,10 @@ export function relayRetryAfterMillis(error: unknown): number | undefined {
 function recoveryHint(error: RelayProtectedError, requestUrl?: string): string {
   switch (error._tag) {
     case "RelayEnvironmentLinkLimitExceededError":
+    case "RelayEnvironmentLinksLimitExceededError":
       return "Unlink an unused environment in T3 Connect, then restart T3 Code on this machine.";
+    case "RelayRateLimitedError":
+      return "Wait a moment and let T3 Code retry automatically.";
     case "RelayAuthInvalidError":
       return "Run `t3 connect login` to check this machine's authorization. If the stored credential was revoked, sign out with `t3 connect logout`, then run `t3 connect` again. Restart T3 Code after signing in.";
     case "RelayUserNotAllowedError":
@@ -108,6 +111,9 @@ export const filterRelayResponse = Effect.fn("cloud.filter_relay_response")(func
   }
   if (response.status === 403) {
     return yield* new RelayRequestError({ rejection: "forbidden", description });
+  }
+  if (Option.isSome(decoded) && decoded.value._tag === "RelayEnvironmentLinksLimitExceededError") {
+    return yield* new RelayRequestError({ rejection: "rejected", description });
   }
   if (
     response.status >= 400 &&

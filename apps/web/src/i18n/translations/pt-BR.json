@@ -2912,6 +2912,12 @@
     ["maxTunnels"],
     " túneis gerenciados. Desvincule um ambiente para liberar um."
   ],
+  "c8faec569dfd0d69": [
+    "O relay recusou o vínculo: esta conta já atingiu o máximo de ",
+    ["maxEnvironments"],
+    " ambientes vinculados. Desvincule um ambiente para liberar um."
+  ],
+  "1d72a8cc2c5c30bb": "Limite de taxa do relay excedido. Tente novamente em instantes.",
   "0711643f9d3fb731": "O relay rejeitou uma prova de publicação de atividade dos agentes expirada.",
   "57a2b2f0a8bbe64e": [
     "O relay rejeitou a prova de publicação de atividade dos agentes (",

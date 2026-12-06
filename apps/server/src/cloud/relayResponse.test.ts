@@ -107,6 +107,38 @@ it.effect("keeps the relay's Retry-After on a retryable failure", () =>
   }),
 );
 
+it.effect(
+  "treats environment link cap 429 as non-retryable rejected and rate-limit 429 as retryable",
+  () =>
+    Effect.gen(function* () {
+      const linkCap = yield* filterRelayResponse(
+        response(429, {
+          _tag: "RelayEnvironmentLinksLimitExceededError",
+          code: "environment_links_limit_exceeded",
+          maxEnvironments: 20,
+          traceId: "trace-cap",
+        }),
+      ).pipe(Effect.flip);
+      expect(linkCap).toMatchObject({ rejection: "rejected" });
+      expect(linkCap.message).toContain("at most 20 linked environments");
+      expect(shouldRetryRelayRequest(linkCap)).toBe(false);
+
+      const rateLimited = yield* filterRelayResponse(
+        response(
+          429,
+          {
+            _tag: "RelayRateLimitedError",
+            code: "rate_limited",
+            traceId: "trace-rl",
+          },
+          { "retry-after": "60" },
+        ),
+      ).pipe(Effect.flip);
+      expect(rateLimited).toMatchObject({ rejection: "unavailable", retryAfterMillis: 60_000 });
+      expect(shouldRetryRelayRequest(rateLimited)).toBe(true);
+    }),
+);
+
 it.effect.each([
   { status: 401, attempts: 1 },
   { status: 403, attempts: 1 },

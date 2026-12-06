@@ -2947,6 +2947,12 @@
     ["maxTunnels"],
     " tunnels gérés. Dissociez un environnement pour en libérer un."
   ],
+  "c8faec569dfd0d69": [
+    "Le relais a refusé l’association : ce compte a déjà atteint son maximum de ",
+    ["maxEnvironments"],
+    " environnements associés. Dissociez un environnement pour en libérer un."
+  ],
+  "1d72a8cc2c5c30bb": "Limite de débit du relais dépassée. Réessayez dans un instant.",
   "0711643f9d3fb731": "Le relais a rejeté une preuve de publication d’activité d’agent expirée.",
   "57a2b2f0a8bbe64e": [
     "Le relais a rejeté la preuve de publication d’activité d’agent (",

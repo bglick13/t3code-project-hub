@@ -30,6 +30,7 @@ import {
 } from "./http/Api.ts";
 import * as CloudMintSigner from "./auth/CloudMintSigner.ts";
 import * as RelayHttpApi from "./http/Api.ts";
+import * as RelayRateLimiter from "./http/RelayRateLimiter.ts";
 import { ManagedEndpointZone, RelayApiZone, RelayDeploymentConfig } from "./zone.ts";
 import {
   MANAGED_ENDPOINT_ZONE_OWNER_STAGE,
@@ -176,6 +177,8 @@ export const layer = Api.make(
     const allowedUserIds = yield* RelayConfiguration.allowedUserIdsConfig;
     const clerkApprovalEnabled = yield* RelayConfiguration.clerkApprovalEnabledConfig;
     const allowedEmailDomains = yield* RelayConfiguration.allowedEmailDomainsConfig;
+    const legacyManagedEndpointBaseDomains =
+      yield* RelayConfiguration.legacyManagedEndpointBaseDomainsConfig;
     const clerkWebhookSigningSecret = Option.getOrUndefined(
       Option.filter(
         yield* Config.option(Config.Redacted("CLERK_WEBHOOK_SIGNING_SECRET")),
@@ -240,6 +243,27 @@ export const layer = Api.make(
         period: MobileTelemetry.MOBILE_TELEMETRY_RATE_LIMIT.periodSeconds,
       },
     });
+    const relayAuthRateLimit = yield* Cloudflare.RateLimit("RELAY_AUTH_RATE_LIMIT", {
+      namespaceId: 1004,
+      simple: {
+        limit: RelayRateLimiter.RELAY_AUTH_RATE_LIMIT.limit,
+        period: RelayRateLimiter.RELAY_AUTH_RATE_LIMIT.periodSeconds,
+      },
+    });
+    const relayLinkRateLimit = yield* Cloudflare.RateLimit("RELAY_LINK_RATE_LIMIT", {
+      namespaceId: 1005,
+      simple: {
+        limit: RelayRateLimiter.RELAY_LINK_RATE_LIMIT.limit,
+        period: RelayRateLimiter.RELAY_LINK_RATE_LIMIT.periodSeconds,
+      },
+    });
+    const relayConnectRateLimit = yield* Cloudflare.RateLimit("RELAY_CONNECT_RATE_LIMIT", {
+      namespaceId: 1006,
+      simple: {
+        limit: RelayRateLimiter.RELAY_CONNECT_RATE_LIMIT.limit,
+        period: RelayRateLimiter.RELAY_CONNECT_RATE_LIMIT.periodSeconds,
+      },
+    });
     const mobileSourceMaps = yield* Cloudflare.R2.ReadBucket(observability.mobileSourceMaps);
     const mobileTelemetryToken = yield* observability.mobileTelemetryIngestToken.token;
     const mobileTracesUrl = yield* observability.traces.otelTracesEndpoint;
@@ -289,6 +313,7 @@ export const layer = Api.make(
         cloudMintPrivateKey: yield* cloudMintPrivateKey,
         cloudMintPublicKey: yield* cloudMintPublicKey,
         managedEndpointBaseDomain: yield* managedEndpointZoneName,
+        ...(legacyManagedEndpointBaseDomains ? { legacyManagedEndpointBaseDomains } : {}),
         managedEndpointNamespace: stage,
         managedEndpointCleanupMode,
         legacyManagedEndpointCleanupMode,
@@ -447,6 +472,11 @@ export const layer = Api.make(
       allowHook: allowWith(hookRateLimit),
       allowEndpoint: allowWith(hookEndpointRateLimit),
     });
+    const layerRelayRateLimiter = Layer.succeed(RelayRateLimiter.RelayRateLimiter, {
+      allowAuth: allowWith(relayAuthRateLimit, "relay.auth.rate_limiter_failed_open"),
+      allowLink: allowWith(relayLinkRateLimit, "relay.link.rate_limiter_failed_open"),
+      allowConnect: allowWith(relayConnectRateLimit, "relay.connect.rate_limiter_failed_open"),
+    });
 
     // `fetch` rebuilds its layers per request; the source map cache must outlive one.
     const mobileSourceMapLookups = yield* MobileTelemetry.SourceMaps.pipe(
@@ -511,6 +541,7 @@ export const layer = Api.make(
       Layer.provideMerge(RelayHttpApi.layerClientAuth),
       Layer.provideMerge(RelayHttpApi.layerDpopClientAuth),
       Layer.provideMerge(RelayHttpApi.layerEnvironmentAuth),
+      Layer.provide(layerRelayRateLimiter),
       Layer.provide(layerRuntime),
     );
 

@@ -733,4 +733,37 @@ describe("ManagedEndpointReaper", () => {
       expect(state.deleted.every((id) => !id.startsWith(`${firstStatus}-`))).toBe(true);
     }).pipe(Effect.provide(state.layer));
   });
+
+  it.effect(
+    "reaps expired tunnels from a previous tunnel zone cleanly via tunnel release without DNS calls",
+    () => {
+      const expiredOldZoneTunnel = tunnel({
+        id: "old-zone-tunnel",
+        suffix: "1111222233334444",
+        status: "down",
+        timestamp: "2026-08-25T11:00:00.000Z",
+      });
+      const state = harness({
+        tunnels: [expiredOldZoneTunnel],
+        allocations: [
+          {
+            ...allocation({ tunnelId: "old-zone-tunnel", recoveryEnabled: true }),
+            hostname: "prod-1111222233334444.b3hub.dev",
+          },
+        ],
+      });
+
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MILLIS);
+        const reaper = yield* ManagedEndpointReaper.ManagedEndpointReaper;
+        expect(yield* reaper.sweep).toMatchObject({
+          scanned: 1,
+          attempted: 1,
+          deleted: 1,
+          failed: 0,
+        });
+        expect(state.deleted).toEqual(["old-zone-tunnel"]);
+      }).pipe(Effect.provide(state.layer));
+    },
+  );
 });

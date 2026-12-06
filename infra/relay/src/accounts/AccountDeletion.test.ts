@@ -16,6 +16,7 @@ import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.
 import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvider.ts";
 import * as HookInbox from "../hooks/HookInbox.ts";
+import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import * as AccountDeletion from "./AccountDeletion.ts";
 import * as AccountEmails from "./AccountEmails.ts";
@@ -98,6 +99,7 @@ describe("Clerk webhook", () => {
       Effect.provideService(RelayConfiguration.RelayConfiguration, config),
       Effect.provide(
         Layer.mergeAll(
+          RelayRateLimiter.layerAllowAll,
           Layer.mock(AccountDeletion.AccountDeletion, {
             request: ({ userId, notifyEmail }) =>
               Effect.sync(
@@ -109,6 +111,48 @@ describe("Clerk webhook", () => {
       ),
     );
   });
+
+  it.effect("returns 429 when rate limited and 413 for oversized webhook payloads", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(SIGNED_AT_SECONDS * 1_000);
+      const req = yield* clerkRequest({ type: "user.deleted", data: { id: "user_1" } });
+
+      const rateLimited = yield* AccountDeletion.handleClerkWebhook(req).pipe(
+        Effect.provideService(RelayRateLimiter.RelayRateLimiter, {
+          allowAuth: () => Effect.succeed(false),
+          allowLink: () => Effect.succeed(true),
+          allowConnect: () => Effect.succeed(true),
+        }),
+      );
+      expect(rateLimited.status).toBe(429);
+      expect(rateLimited.headers["retry-after"]).toBe(
+        String(RelayRateLimiter.RELAY_AUTH_RATE_LIMIT.periodSeconds),
+      );
+
+      const oversized = HttpServerRequest.fromWeb(
+        new Request("https://relay.test/v1/webhooks/clerk", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(300 * 1024),
+          },
+          body: "x",
+        }),
+      );
+      const rejected = yield* AccountDeletion.handleClerkWebhook(oversized).pipe(
+        Effect.provide(RelayRateLimiter.layerAllowAll),
+      );
+      expect(rejected.status).toBe(413);
+    }).pipe(
+      Effect.provideService(RelayConfiguration.RelayConfiguration, config),
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.mock(AccountDeletion.AccountDeletion, {}),
+          Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+        ),
+      ),
+    ),
+  );
 });
 
 const layerAccountDeletionTest = (fakeDb: RelayDb.RelayDb["Service"], calls: Array<string>) =>

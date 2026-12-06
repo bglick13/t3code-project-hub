@@ -47,7 +47,7 @@ import * as EnvironmentLinks from "./EnvironmentLinks.ts";
 import * as ManagedEndpointAllocations from "./ManagedEndpointAllocations.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
-import { isManagedEndpointHostname } from "../deploymentConfig.ts";
+import { isAllowedManagedEndpointHostname } from "../deploymentConfig.ts";
 
 function environmentConnectNotAuthorizedReasonMessage(
   reason: RelayEnvironmentConnectNotAuthorizedReason,
@@ -299,8 +299,9 @@ export function validateManagedEndpoint(input: {
   readonly link: EnvironmentLinks.RelayLinkedEnvironmentRecord;
   readonly allocation: ManagedEndpointAllocations.ManagedEndpointAllocation | null;
   readonly baseDomain: string | undefined;
+  readonly legacyBaseDomains?: ReadonlyArray<string> | undefined;
 }): Result.Result<RelayManagedEndpoint, ManagedEndpointValidationFailure> {
-  const { link, allocation, baseDomain } = input;
+  const { link, allocation, baseDomain, legacyBaseDomains } = input;
   if (link.endpoint.providerKind !== "cloudflare_tunnel") {
     return Result.fail({
       reason: "endpoint_provider_not_managed",
@@ -332,7 +333,7 @@ export function validateManagedEndpoint(input: {
       attributes: allocationAttributes,
     });
   }
-  if (!isManagedEndpointHostname(allocation.hostname, baseDomain)) {
+  if (!isAllowedManagedEndpointHostname(allocation.hostname, baseDomain, legacyBaseDomains)) {
     return Result.fail({
       reason: "managed_endpoint_hostname_invalid",
       attributes: {
@@ -344,6 +345,7 @@ export function validateManagedEndpoint(input: {
   const endpoint = ManagedEndpointAllocations.resolveReadyManagedEndpoint({
     allocation,
     baseDomain,
+    legacyBaseDomains,
   });
   if (
     endpoint === null ||
@@ -391,6 +393,7 @@ const make = Effect.gen(function* () {
         link: input.link,
         allocation: input.allocation,
         baseDomain: settings.managedEndpointBaseDomain,
+        legacyBaseDomains: settings.legacyManagedEndpointBaseDomains,
       });
       if (Result.isSuccess(result)) {
         return result.success;

@@ -24,6 +24,7 @@ import type {
 
 import * as RelayConfiguration from "../Config.ts";
 import {
+  isManagedEndpointHostname,
   managedEndpointDigestInput,
   managedEndpointForHostname,
   managedEndpointHostname,
@@ -773,6 +774,7 @@ const make = Effect.gen(function* () {
       const recordedEndpoint = ManagedEndpointAllocations.resolveReadyManagedEndpoint({
         allocation,
         baseDomain: cf.baseDomain,
+        legacyBaseDomains: config.legacyManagedEndpointBaseDomains,
       });
       if (
         recordedEndpoint === null ||
@@ -935,17 +937,32 @@ const make = Effect.gen(function* () {
       const deprovision = Effect.gen(function* () {
         const dnsRecordId = allocation.dnsRecordId;
         if (dnsRecordId !== null) {
-          yield* ignoreNotFound(dns.deleteRecord(dnsRecordId)).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ManagedEndpointDeprovisioningFailed({
-                  ...input,
-                  stage: "delete-dns-record",
-                  dnsRecordId,
-                  cause,
-                }),
-            ),
-          );
+          if (
+            config.managedEndpointBaseDomain !== undefined &&
+            !isManagedEndpointHostname(allocation.hostname, config.managedEndpointBaseDomain)
+          ) {
+            yield* Effect.logWarning(
+              "Skipping DNS record deletion for managed endpoint allocation on a different zone",
+              {
+                userId: input.userId,
+                environmentId: input.environmentId,
+                hostname: allocation.hostname,
+                managedEndpointBaseDomain: config.managedEndpointBaseDomain,
+              },
+            );
+          } else {
+            yield* ignoreNotFound(dns.deleteRecord(dnsRecordId)).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ManagedEndpointDeprovisioningFailed({
+                    ...input,
+                    stage: "delete-dns-record",
+                    dnsRecordId,
+                    cause,
+                  }),
+              ),
+            );
+          }
         }
         if (tunnelId !== null) {
           const deleteTunnel = Effect.suspend(() => ignoreNotFound(tunnels.delete(tunnelId))).pipe(
@@ -1277,6 +1294,7 @@ const make = Effect.gen(function* () {
           environmentId: input.environmentId,
           hostname: requestedHostname,
           tunnelName: requestedTunnelName,
+          migrateHostname: input.reuseReadyTunnel !== true,
         })
         .pipe(
           Effect.mapError(
@@ -1318,6 +1336,18 @@ const make = Effect.gen(function* () {
         if (Option.isSome(reused)) {
           return reused.value;
         }
+      }
+
+      // The Cloudflare DNS binding points only at `cf.baseDomain`; never attempt DNS writes for a legacy zone.
+      if (!isManagedEndpointHostname(hostname, cf.baseDomain)) {
+        return yield* new ManagedEndpointProvisioningFailed({
+          userId: input.userId,
+          environmentId: input.environmentId,
+          stage: "verify-endpoint",
+          reason: "endpoint-mismatch",
+          hostname,
+          tunnelName,
+        });
       }
 
       const tunnelResponse = yield* tunnels.list({ name: tunnelName, isDeleted: false }).pipe(

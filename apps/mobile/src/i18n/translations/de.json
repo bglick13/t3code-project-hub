@@ -2949,6 +2949,12 @@
     ["maxTunnels"],
     " verwalteten Tunneln. Löse eine Umgebung, um einen freizugeben."
   ],
+  "c8faec569dfd0d69": [
+    "Das Relay hat die Verknüpfung abgelehnt: Dieses Konto hat bereits das Maximum von ",
+    ["maxEnvironments"],
+    " verknüpften Umgebungen. Löse eine Umgebung, um eine freizugeben."
+  ],
+  "1d72a8cc2c5c30bb": "Ratenlimit des Relays überschritten. Versuche es gleich erneut.",
   "0711643f9d3fb731": "Das Relay hat einen abgelaufenen Nachweis zum Veröffentlichen von Agentenaktivität abgelehnt.",
   "57a2b2f0a8bbe64e": [
     "Das Relay hat den Nachweis zum Veröffentlichen von Agentenaktivität abgelehnt (",

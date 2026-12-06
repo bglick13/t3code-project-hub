@@ -758,6 +758,33 @@ export class RelayEnvironmentLinkLimitExceededError extends Schema.TaggedError<R
   }
 }
 
+export class RelayEnvironmentLinksLimitExceededError extends Schema.TaggedError<RelayEnvironmentLinksLimitExceededError>()(
+  "RelayEnvironmentLinksLimitExceededError",
+  {
+    code: Schema.Literal("environment_links_limit_exceeded"),
+    maxEnvironments: Schema.Number,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 429 },
+) {
+  override get message(): string {
+    return `Relay environment link limit reached: this account allows at most ${this.maxEnvironments} linked environments`;
+  }
+}
+
+export class RelayRateLimitedError extends Schema.TaggedError<RelayRateLimitedError>()(
+  "RelayRateLimitedError",
+  {
+    code: Schema.Literal("rate_limited"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 429 },
+) {
+  override get message(): string {
+    return "Relay rate limit exceeded. Try again in a moment.";
+  }
+}
+
 export class RelayAgentActivityPublishProofExpiredError extends Schema.TaggedError<RelayAgentActivityPublishProofExpiredError>()(
   "RelayAgentActivityPublishProofExpiredError",
   {
@@ -811,13 +838,19 @@ export const RelayProtectedError = Schema.Union([
   RelayEnvironmentLinkFailedError,
   RelayEnvironmentLinkUnavailableError,
   RelayEnvironmentLinkLimitExceededError,
+  RelayEnvironmentLinksLimitExceededError,
+  RelayRateLimitedError,
   RelayAgentActivityPublishProofExpiredError,
   RelayAgentActivityPublishProofInvalidError,
   RelayInternalError,
 ]);
 export type RelayProtectedError = typeof RelayProtectedError.Type;
 
-const RelayAuthAndInternalErrors = [RelayAuthInvalidError, RelayInternalError] as const;
+const RelayAuthAndInternalErrors = [
+  RelayAuthInvalidError,
+  RelayRateLimitedError,
+  RelayInternalError,
+] as const;
 
 const RelayEnvironmentLinkErrors = [
   RelayAuthInvalidError,
@@ -825,6 +858,8 @@ const RelayEnvironmentLinkErrors = [
   RelayEnvironmentLinkProofInvalidError,
   RelayEnvironmentLinkUnavailableError,
   RelayEnvironmentLinkLimitExceededError,
+  RelayEnvironmentLinksLimitExceededError,
+  RelayRateLimitedError,
   RelayEnvironmentLinkFailedError,
   RelayInternalError,
 ] as const;
@@ -834,6 +869,7 @@ const RelayEnvironmentConnectErrors = [
   RelayEnvironmentConnectNotAuthorizedError,
   RelayEnvironmentEndpointUnavailableError,
   RelayEnvironmentEndpointTimedOutError,
+  RelayRateLimitedError,
   RelayInternalError,
 ] as const;
 
@@ -843,6 +879,7 @@ const RelayAgentActivityPublishErrors = [
   RelayAdmissionUnavailableError,
   RelayAgentActivityPublishProofExpiredError,
   RelayAgentActivityPublishProofInvalidError,
+  RelayRateLimitedError,
   RelayInternalError,
 ] as const;
 
@@ -875,7 +912,12 @@ export class RelayClientAuth extends HttpApiMiddleware.Service<
   RelayClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayClientAuth", {
-  error: [RelayAuthInvalidError, RelayUserNotAllowedError, RelayAdmissionUnavailableError],
+  error: [
+    RelayAuthInvalidError,
+    RelayUserNotAllowedError,
+    RelayAdmissionUnavailableError,
+    RelayRateLimitedError,
+  ],
   security: { clientBearer: RelayClientBearerAuthorization },
 }) {}
 
@@ -1164,6 +1206,7 @@ export const RelayT3ChatPlan = Schema.Literals(["free", "pro", "premier"]);
 export type RelayT3ChatPlan = typeof RelayT3ChatPlan.Type;
 
 export const DEFAULT_MANAGED_TUNNEL_LIMIT = 3;
+export const DEFAULT_MAX_LINKED_ENVIRONMENTS = 20;
 
 // A linked paid T3 Chat plan raises the default managed tunnel cap.
 export const T3CHAT_PLAN_TUNNEL_LIMITS = { pro: 10, premier: 100 } as const;

@@ -6,8 +6,10 @@ import {
   allowedEmailDomainsConfig,
   allowedUserIdsConfig,
   clerkApprovalEnabledConfig,
+  legacyManagedEndpointBaseDomainsConfig,
   parseAllowedEmailDomains,
   parseAllowedUserIds,
+  parseLegacyTunnelZoneNames,
 } from "./Config.ts";
 
 const readAllowedUserIds = (env: Record<string, string>) =>
@@ -140,4 +142,19 @@ describe("RELAY_ALLOWED_EMAIL_DOMAINS", () => {
     expect(parseAllowedEmailDomains("Pangram.com\u00a0ok.example.org")).toEqual(new Set());
     expect(parseAllowedEmailDomains("Pangram.com, *.evil.com, ok.example.org")).toEqual(new Set());
   });
+});
+
+describe("RELAY_LEGACY_TUNNEL_ZONE_NAMES", () => {
+  it.effect("returns undefined when unset or blank and normalizes valid ASCII zones", () =>
+    Effect.gen(function* () {
+      const read = (env: Record<string, string>) =>
+        legacyManagedEndpointBaseDomainsConfig.parse(ConfigProvider.fromUnknown(env));
+      expect(yield* read({})).toBeUndefined();
+      expect(yield* read({ RELAY_LEGACY_TUNNEL_ZONE_NAMES: "  \n " })).toBeUndefined();
+      expect(
+        yield* read({ RELAY_LEGACY_TUNNEL_ZONE_NAMES: " B3HUB.DEV, legacy.Example.net " }),
+      ).toEqual(["b3hub.dev", "legacy.example.net"]);
+      expect(parseLegacyTunnelZoneNames("*.b3hub.dev")).toEqual([]);
+    }),
+  );
 });

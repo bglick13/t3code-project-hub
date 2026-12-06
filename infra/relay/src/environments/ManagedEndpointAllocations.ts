@@ -10,7 +10,10 @@ import * as Schema from "effect/Schema";
 import * as SqlError from "effect/sql/SqlError";
 
 import * as RelayDb from "../db.ts";
-import { isManagedEndpointHostname, managedEndpointForHostname } from "../deploymentConfig.ts";
+import {
+  isAllowedManagedEndpointHostname,
+  managedEndpointForHostname,
+} from "../deploymentConfig.ts";
 import { relayEnvironmentLinks, relayManagedEndpointAllocations } from "../persistence/schema.ts";
 
 export interface ManagedEndpointAllocation {
@@ -36,13 +39,18 @@ const MANAGED_ENDPOINT_ALLOCATION_LOOKUP_BATCH_SIZE = 500;
 export function resolveReadyManagedEndpoint(input: {
   readonly allocation: ManagedEndpointAllocation;
   readonly baseDomain: string | undefined;
+  readonly legacyBaseDomains?: ReadonlyArray<string> | undefined;
 }): RelayManagedEndpoint | null {
   if (
     !input.baseDomain ||
     input.allocation.readyAt === null ||
     input.allocation.tunnelId === null ||
     input.allocation.dnsRecordId === null ||
-    !isManagedEndpointHostname(input.allocation.hostname, input.baseDomain)
+    !isAllowedManagedEndpointHostname(
+      input.allocation.hostname,
+      input.baseDomain,
+      input.legacyBaseDomains,
+    )
   ) {
     return null;
   }
@@ -89,6 +97,8 @@ interface ManagedEndpointAllocationKey {
 interface ReserveManagedEndpointAllocationInput extends ManagedEndpointAllocationKey {
   readonly hostname: string;
   readonly tunnelName: string;
+  /** When true, migrate an existing allocation whose hostname belongs to a previous tunnel zone. */
+  readonly migrateHostname?: boolean;
 }
 
 interface RecordManagedEndpointTunnelInput extends ManagedEndpointAllocationKey {
@@ -252,17 +262,30 @@ const make = Effect.gen(function* () {
         db
           .insert(relayManagedEndpointAllocations)
           .values({
-            ...input,
+            userId: input.userId,
+            environmentId: input.environmentId,
+            hostname: input.hostname,
+            tunnelName: input.tunnelName,
             createdAt: now,
             updatedAt: now,
           })
           // Refreshing updatedAt makes a re-reserved row count toward the tunnel limit again.
+          // When migrating across tunnel zones on relink, clear old-zone DNS state so provisioning
+          // creates the CNAME in the active zone instead of updating an old-zone record ID.
           .onConflictDoUpdate({
             target: [
               relayManagedEndpointAllocations.userId,
               relayManagedEndpointAllocations.environmentId,
             ],
-            set: { updatedAt: now },
+            set: input.migrateHostname
+              ? {
+                  hostname: input.hostname,
+                  dnsRecordId: sql`case when ${relayManagedEndpointAllocations.hostname} = ${input.hostname} then ${relayManagedEndpointAllocations.dnsRecordId} else null end`,
+                  readyAt: sql`case when ${relayManagedEndpointAllocations.hostname} = ${input.hostname} then ${relayManagedEndpointAllocations.readyAt} else null end`,
+                  generation: sql`case when ${relayManagedEndpointAllocations.hostname} = ${input.hostname} then ${relayManagedEndpointAllocations.generation} else ${relayManagedEndpointAllocations.generation} + 1 end`,
+                  updatedAt: now,
+                }
+              : { updatedAt: now },
           })
           .returning(allocationSelection)
           .pipe(

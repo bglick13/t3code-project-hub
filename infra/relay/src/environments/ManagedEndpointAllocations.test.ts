@@ -1,6 +1,11 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle } from "drizzle-orm/pglite";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 
 import * as RelayDb from "../db.ts";
 import { relayManagedEndpointAllocations } from "../persistence/schema.ts";
@@ -101,4 +106,149 @@ describe("ManagedEndpointAllocations", () => {
       expect(writes[2]?.["updatedAt"]).toBe(writes[2]?.["tunnelReleasedAt"]);
     }).pipe(Effect.provide(layerWithDb(fakeDb)));
   });
+
+  it("allows legacy tunnel base domains in resolveReadyManagedEndpoint only when configured", () => {
+    const legacyAllocation: ManagedEndpointAllocations.ManagedEndpointAllocation = {
+      userId: "user-1",
+      environmentId: "env-1",
+      hostname: "prod-0123456789abcdef.b3hub.dev",
+      tunnelId: "tunnel-1",
+      tunnelName: "t3coderelay-managedendpoint-prod-0123456789abcdef",
+      dnsRecordId: "dns-1",
+      readyAt: "2026-08-25T12:00:00.000Z",
+      origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+      updatedAt: "2026-08-25T12:00:00.000Z",
+      generation: 1,
+      tunnelReleasedAt: null,
+    };
+
+    expect(
+      ManagedEndpointAllocations.resolveReadyManagedEndpoint({
+        allocation: legacyAllocation,
+        baseDomain: "b3tunnels.dev",
+      }),
+    ).toBeNull();
+
+    expect(
+      ManagedEndpointAllocations.resolveReadyManagedEndpoint({
+        allocation: legacyAllocation,
+        baseDomain: "b3tunnels.dev",
+        legacyBaseDomains: ["b3hub.dev"],
+      }),
+    ).toEqual({
+      httpBaseUrl: "https://prod-0123456789abcdef.b3hub.dev/",
+      wsBaseUrl: "wss://prod-0123456789abcdef.b3hub.dev/ws",
+      providerKind: "cloudflare_tunnel",
+    });
+  });
+
+  it.effect(
+    "migrates hostname and clears old-zone DNS state on reserve when migrateHostname is true",
+    () =>
+      Effect.gen(function* () {
+        const pg = yield* Effect.acquireRelease(
+          Effect.promise(() => PGlite.create()),
+          (client) => Effect.promise(() => client.close()),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const migrationsDir = yield* path.fromFileUrl(
+          new URL("../../migrations/postgres/", import.meta.url),
+        );
+        for (const name of (yield* fs.readDirectory(migrationsDir)).toSorted()) {
+          const migration = yield* fs.readFileString(`${migrationsDir}${name}/migration.sql`);
+          yield* Effect.promise(() => pg.exec(migration));
+        }
+
+        const db = drizzle({ client: pg });
+        const effectDb = {
+          insert: (table: typeof relayManagedEndpointAllocations) => ({
+            values: (values: typeof relayManagedEndpointAllocations.$inferInsert) => ({
+              onConflictDoUpdate: (config: { target: unknown; set: Record<string, unknown> }) => ({
+                returning: (fields: Record<string, unknown>) =>
+                  Effect.promise(() =>
+                    db
+                      .insert(table)
+                      .values(values)
+                      .onConflictDoUpdate(config as never)
+                      .returning(fields as never),
+                  ),
+              }),
+            }),
+          }),
+        } as unknown as RelayDb.RelayDb["Service"];
+
+        yield* Effect.promise(() =>
+          db.insert(relayManagedEndpointAllocations).values({
+            userId: "user-1",
+            environmentId: "env-1",
+            hostname: "prod-0123456789abcdef.b3hub.dev",
+            tunnelId: "tunnel-1",
+            tunnelName: "t3coderelay-managedendpoint-prod-0123456789abcdef",
+            dnsRecordId: "old-zone-dns-id",
+            readyAt: "2026-08-25T11:00:00.000Z",
+            origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            generation: 4,
+            createdAt: "2026-08-25T11:00:00.000Z",
+            updatedAt: "2026-08-25T11:00:00.000Z",
+          }),
+        );
+
+        const allocations = yield* Effect.service(
+          ManagedEndpointAllocations.ManagedEndpointAllocations,
+        ).pipe(Effect.provide(layerWithDb(effectDb)));
+
+        // Without migrateHostname (recovery path), the existing legacy hostname & DNS ID stay intact.
+        const kept = yield* allocations.reserve({
+          userId: "user-1",
+          environmentId: "env-1",
+          hostname: "prod-0123456789abcdef.b3tunnels.dev",
+          tunnelName: "t3coderelay-managedendpoint-prod-0123456789abcdef",
+        });
+        expect(kept).toMatchObject({
+          hostname: "prod-0123456789abcdef.b3hub.dev",
+          dnsRecordId: "old-zone-dns-id",
+          readyAt: "2026-08-25T11:00:00.000Z",
+          generation: 4,
+        });
+
+        // With migrateHostname (re-link path), the hostname migrates and old-zone DNS/ready state resets.
+        const migrated = yield* allocations.reserve({
+          userId: "user-1",
+          environmentId: "env-1",
+          hostname: "prod-0123456789abcdef.b3tunnels.dev",
+          tunnelName: "t3coderelay-managedendpoint-prod-0123456789abcdef",
+          migrateHostname: true,
+        });
+        expect(migrated).toMatchObject({
+          hostname: "prod-0123456789abcdef.b3tunnels.dev",
+          tunnelId: "tunnel-1",
+          dnsRecordId: null,
+          readyAt: null,
+          generation: 5,
+        });
+
+        // Same-zone reserve with migrateHostname leaves dnsRecordId/readyAt/generation untouched.
+        yield* Effect.promise(() =>
+          pg.query(
+            `update relay_managed_endpoint_allocations
+             set dns_record_id = 'new-zone-dns-id', ready_at = '2026-08-25T12:00:00.000Z'
+             where user_id = 'user-1' and environment_id = 'env-1'`,
+          ),
+        );
+        const sameZone = yield* allocations.reserve({
+          userId: "user-1",
+          environmentId: "env-1",
+          hostname: "prod-0123456789abcdef.b3tunnels.dev",
+          tunnelName: "t3coderelay-managedendpoint-prod-0123456789abcdef",
+          migrateHostname: true,
+        });
+        expect(sameZone).toMatchObject({
+          hostname: "prod-0123456789abcdef.b3tunnels.dev",
+          dnsRecordId: "new-zone-dns-id",
+          readyAt: "2026-08-25T12:00:00.000Z",
+          generation: 5,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

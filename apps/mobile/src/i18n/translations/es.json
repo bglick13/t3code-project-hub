@@ -2918,6 +2918,12 @@
     ["maxTunnels"],
     " túneles gestionados. Desvincula un entorno para liberar uno."
   ],
+  "c8faec569dfd0d69": [
+    "El relay rechazó el vínculo: esta cuenta ya tiene el máximo de ",
+    ["maxEnvironments"],
+    " entornos vinculados. Desvincula un entorno para liberar uno."
+  ],
+  "1d72a8cc2c5c30bb": "Se superó el límite de solicitudes del relay. Inténtalo de nuevo en un momento.",
   "0711643f9d3fb731": "El relay rechazó una prueba caducada de publicación de actividad de agentes.",
   "57a2b2f0a8bbe64e": [
     "El relay rechazó la prueba de publicación de actividad de agentes (",

@@ -101,6 +101,12 @@ export function relayProtectedErrorText(
       return [
         msg`Relay refused the link: this account already has its maximum of ${{ maxTunnels: error.maxTunnels }} managed tunnels. Unlink an environment to free one up.`,
       ];
+    case "RelayEnvironmentLinksLimitExceededError":
+      return [
+        msg`Relay refused the link: this account already has its maximum of ${{ maxEnvironments: error.maxEnvironments }} linked environments. Unlink an environment to free one up.`,
+      ];
+    case "RelayRateLimitedError":
+      return [msg("Relay rate limit exceeded. Try again in a moment.")];
     case "RelayAgentActivityPublishProofExpiredError":
       return [msg("Relay rejected an expired agent activity publish proof.")];
     case "RelayAgentActivityPublishProofInvalidError":

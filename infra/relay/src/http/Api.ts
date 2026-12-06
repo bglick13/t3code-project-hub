@@ -46,6 +46,8 @@ import {
   RelayEnvironmentLinkProofInvalidError,
   RelayEnvironmentLinkUnavailableError,
   RelayEnvironmentLinkLimitExceededError,
+  RelayEnvironmentLinksLimitExceededError,
+  RelayRateLimitedError,
   RelayEnvironmentPrincipal,
   type RelayEnvironmentConnectRequest,
   type RelayManagedEndpointOrigin,
@@ -85,6 +87,7 @@ import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import { withSpanAttributes } from "../observability.ts";
 import { isRelayHookPath, redactRelayHookUrl } from "../hooks/HookForwarder.ts";
 import * as RelayDb from "../db.ts";
+import * as RelayRateLimiter from "./RelayRateLimiter.ts";
 
 // Delegated IDs exceed the router's default 100-character limit; match the environment server.
 export const RELAY_HTTP_ROUTER_CONFIG = {
@@ -329,11 +332,14 @@ export const layerClientAuth = Layer.effect(
   Effect.gen(function* () {
     const config = yield* RelayConfiguration.RelayConfiguration;
     const userAdmission = yield* UserAdmission.UserAdmission;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return {
       clientBearer: Effect.fn("relay.auth.client.bearer")(function* (
         httpEffect,
         { credential, endpoint },
       ) {
+        const clientIp = yield* clientIpKey;
+        yield* enforceRateLimit(rateLimiter, "auth", `client-auth:${clientIp}`);
         const token = readHttpAuthorizationCredential(credential);
         const verified = yield* verifyRelayClientBearerToken(config, token).pipe(
           Effect.tapError((error) =>
@@ -793,12 +799,14 @@ export const layerMobileApi = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const registrations = yield* MobileRegistrations.MobileRegistrations;
     const dpopProofs = yield* DpopProofs.DpopProofReplay;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return handlers
       .handle(
         "registerDevice",
         Effect.fn("relay.api.mobile.registerDevice")(function* (args) {
           const { payload } = args;
           const { userId, token } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           const proofKeyThumbprint = yield* requireDpopPrincipalScope("mobile:registration");
           yield* requireDpopThumbprint(proofKeyThumbprint, {
             expectedAccessToken: token,
@@ -811,6 +819,7 @@ export const layerMobileApi = HttpApiBuilder.group(
         Effect.fn("relay.api.mobile.registerLiveActivity")(function* (args) {
           const { payload } = args;
           const { userId, token } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           const proofKeyThumbprint = yield* requireDpopPrincipalScope("mobile:registration");
           yield* requireDpopThumbprint(proofKeyThumbprint, {
             expectedAccessToken: token,
@@ -834,6 +843,7 @@ export const layerMobileApi = HttpApiBuilder.group(
         Effect.fn("relay.api.mobile.unregisterDevice")(function* (args) {
           const { params } = args;
           const { userId, token } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           const proofKeyThumbprint = yield* requireDpopPrincipalScope("mobile:registration");
           yield* requireDpopThumbprint(proofKeyThumbprint, {
             expectedAccessToken: token,
@@ -858,6 +868,7 @@ export const layerClientApi = HttpApiBuilder.group(
     const devices = yield* Devices.Devices;
     const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
     const tunnelLimits = yield* ManagedTunnelLimits.ManagedTunnelLimits;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return handlers
       .handle(
         "listEnvironments",
@@ -897,6 +908,7 @@ export const layerClientApi = HttpApiBuilder.group(
             const { payload } = args;
             yield* appendRelayCredentialResponseHeaders;
             const { userId } = yield* RelayClientPrincipal;
+            yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
             const result = yield* linker.link({ userId, request: payload });
             return {
               ok: true,
@@ -953,6 +965,12 @@ export const layerClientApi = HttpApiBuilder.group(
                 maxTunnels: limitError.maxTunnels,
                 traceId,
               }),
+            EnvironmentLinkLimitExceeded: (limitError, traceId) =>
+              new RelayEnvironmentLinksLimitExceededError({
+                code: "environment_links_limit_exceeded",
+                maxEnvironments: limitError.maxEnvironments,
+                traceId,
+              }),
             EnvironmentLinkUpsertPersistenceError: (_error, traceId) =>
               new RelayEnvironmentLinkFailedError({
                 code: "environment_link_failed",
@@ -980,6 +998,7 @@ export const layerClientApi = HttpApiBuilder.group(
         Effect.fn("relay.api.client.createEnvironmentLinkChallenge")(function* (args) {
           yield* appendRelayCredentialResponseHeaders;
           const { userId } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           const now = yield* DateTime.now;
           const expiresAt = DateTime.add(now, { minutes: 5 });
           const jti = yield* random.uuidV4();
@@ -1000,6 +1019,7 @@ export const layerClientApi = HttpApiBuilder.group(
         Effect.fn("relay.api.client.unlinkEnvironment")(function* (args) {
           const { params } = args;
           const { userId } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           const unlinked = yield* unlinkEnvironmentRecord({
             userId,
             environmentId: params.environmentId,
@@ -1019,6 +1039,7 @@ export const layerClientApi = HttpApiBuilder.group(
         Effect.fn("relay.api.client.releaseEnvironmentTunnel")(function* (args) {
           const { params } = args;
           const { userId } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           const admission = yield* userAdmission.check(userId);
           // False means concurrent provisioning retained the tunnel; the caller must keep its runtime config.
           const released = yield* managedEndpointProvider
@@ -1057,6 +1078,7 @@ export const layerClientApi = HttpApiBuilder.group(
         "createT3ChatLinkRequest",
         Effect.fn("relay.api.client.createT3ChatLinkRequest")(function* () {
           const { userId } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           const url = yield* t3Chat.createLinkUrl({ userId }).pipe(
             Effect.catchTags({
               T3ChatNotConfigured: () => relayInternalErrorResponse("internal_error"),
@@ -1070,6 +1092,7 @@ export const layerClientApi = HttpApiBuilder.group(
         "unlinkT3Chat",
         Effect.fn("relay.api.client.unlinkT3Chat")(function* () {
           const { userId } = yield* RelayClientPrincipal;
+          yield* enforceRateLimit(rateLimiter, "link", `user:${userId}`);
           yield* t3Chat
             .unlink({ userId })
             .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")));
@@ -1088,10 +1111,13 @@ export const layerTokenApi = HttpApiBuilder.group(
     const random = yield* SecureRandom.SecureRandom;
     const dpopProofs = yield* DpopProofs.DpopProofReplay;
     const relayTokens = yield* RelayTokens.RelayTokens;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return handlers.handle(
       "exchangeDpopAccessToken",
       Effect.fn("relay.api.token.exchangeDpopAccessToken")(function* (args) {
         yield* appendRelayCredentialResponseHeaders;
+        const clientIp = yield* clientIpKey;
+        yield* enforceRateLimit(rateLimiter, "auth", `dpop-token:${clientIp}`);
         const issuer = normalizeRelayIssuer(config.relayIssuer);
         const requestedScopes = relayTokens.resolveDpopAccessTokenScopes({
           clientId: args.payload.client_id,
@@ -1149,6 +1175,7 @@ export const layerDpopClientApi = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const connector = yield* EnvironmentConnector.EnvironmentConnector;
     const dpopProofs = yield* DpopProofs.DpopProofReplay;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return handlers
       .handle(
         "connectEnvironment",
@@ -1157,6 +1184,7 @@ export const layerDpopClientApi = HttpApiBuilder.group(
             const { params, payload } = args;
             yield* appendRelayCredentialResponseHeaders;
             const { userId, token } = yield* RelayClientPrincipal;
+            yield* enforceRateLimit(rateLimiter, "connect", `user:${userId}`);
             const proofKeyThumbprint = yield* requireDpopPrincipalScope("environment:connect");
             const requestedThumbprint = resolveConnectClientKeyThumbprint(payload);
             if (!requestedThumbprint || requestedThumbprint !== proofKeyThumbprint) {
@@ -1208,6 +1236,7 @@ export const layerDpopClientApi = HttpApiBuilder.group(
           function* (args) {
             const { params } = args;
             const { userId, token } = yield* RelayClientPrincipal;
+            yield* enforceRateLimit(rateLimiter, "connect", `user:${userId}`);
             const proofKeyThumbprint = yield* requireDpopPrincipalScope("environment:status");
             yield* requireDpopThumbprint(proofKeyThumbprint, {
               expectedAccessToken: token,
@@ -1258,6 +1287,7 @@ export const layerServerApi = HttpApiBuilder.group(
     const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
     const publishSignatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
     const heldHooks = yield* HeldHooks.HeldHooks;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     const requireOwnEnvironment =
       /* Request instrumentation already owns the span; keep this helper in that context. */
       Effect.fnUntraced(function* (environmentId: string) {
@@ -1409,6 +1439,7 @@ export const layerServerApi = HttpApiBuilder.group(
             if (principal.environmentId !== params.environmentId) {
               return yield* new HttpApiError.Unauthorized({});
             }
+            yield* enforceRateLimit(rateLimiter, "link", `env:${principal.environmentId}`);
             yield* verifyEnvironmentTunnelRecoveryProof({
               action: "register",
               proof: payload.proof,
@@ -1448,6 +1479,7 @@ export const layerServerApi = HttpApiBuilder.group(
             if (principal.environmentId !== params.environmentId) {
               return yield* new HttpApiError.Unauthorized({});
             }
+            yield* enforceRateLimit(rateLimiter, "link", `env:${principal.environmentId}`);
             yield* verifyEnvironmentTunnelRecoveryProof({
               action: "recover",
               proof: payload.proof,
@@ -1887,6 +1919,39 @@ const requireAllowedRelayUser = Effect.fnUntraced(function* (
     "relay.error.outbound_tag": "RelayUserNotAllowedError",
   });
   return yield* new RelayUserNotAllowedError({ code: "user_not_allowed", traceId });
+});
+
+const clientIpKey = Effect.map(
+  HttpServerRequest.HttpServerRequest,
+  (request) => request.headers["cf-connecting-ip"] ?? "unknown",
+);
+
+const enforceRateLimit = Effect.fnUntraced(function* (
+  rateLimiter: RelayRateLimiter.RelayRateLimiter["Service"],
+  bucket: "auth" | "link" | "connect",
+  key: string,
+) {
+  const allowed =
+    bucket === "auth"
+      ? yield* rateLimiter.allowAuth(key)
+      : bucket === "link"
+        ? yield* rateLimiter.allowLink(key)
+        : yield* rateLimiter.allowConnect(key);
+  if (allowed) return;
+  const periodSeconds =
+    bucket === "auth"
+      ? RelayRateLimiter.RELAY_AUTH_RATE_LIMIT.periodSeconds
+      : bucket === "link"
+        ? RelayRateLimiter.RELAY_LINK_RATE_LIMIT.periodSeconds
+        : RelayRateLimiter.RELAY_CONNECT_RATE_LIMIT.periodSeconds;
+  yield* appendRetryAfterSeconds(periodSeconds);
+  const traceId = yield* currentTraceId;
+  yield* Effect.annotateCurrentSpan({
+    "relay.rate_limited": bucket,
+    "relay.trace_id": traceId,
+    "relay.error.outbound_tag": "RelayRateLimitedError",
+  });
+  return yield* new RelayRateLimitedError({ code: "rate_limited", traceId });
 });
 
 const relayAuthInvalidError = Effect.fnUntraced(function* (reason: RelayAuthInvalidReason) {

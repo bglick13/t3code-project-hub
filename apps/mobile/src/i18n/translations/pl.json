@@ -3507,6 +3507,12 @@
     ["maxTunnels"],
     " zarządzanych tuneli. Odłącz środowisko, aby zwolnić miejsce."
   ],
+  "c8faec569dfd0d69": [
+    "Relay odmówiło powiązania: to konto ma już maksimum ",
+    ["maxEnvironments"],
+    " powiązanych środowisk. Usuń powiązanie jakiegoś środowiska, aby zwolnić miejsce."
+  ],
+  "1d72a8cc2c5c30bb": "Przekroczono limit żądań relay. Spróbuj ponownie za chwilę.",
   "0711643f9d3fb731": "Relay odrzucił wygasły dowód publikacji aktywności agenta.",
   "57a2b2f0a8bbe64e": ["Relay odrzucił dowód publikacji aktywności agenta (", ["reason"], ")."],
   "95690dfe04bff138": ["Relay napotkał błąd wewnętrzny (", ["reason"], ")."],

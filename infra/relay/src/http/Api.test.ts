@@ -63,6 +63,8 @@ import {
   withoutCapturedParentSpan,
 } from "./Api.ts";
 import * as RelayHttpApi from "./Api.ts";
+import * as RelayRateLimiter from "./RelayRateLimiter.ts";
+import * as EnvironmentConnector from "../environments/EnvironmentConnector.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as RelayDb from "../db.ts";
 import * as EnvironmentCredentials from "../environments/EnvironmentCredentials.ts";
@@ -205,6 +207,7 @@ describe("managed endpoint provisioning errors", () => {
           Layer.mock(Devices.Devices, {}),
           Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
           Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+          RelayRateLimiter.layerAllowAll,
         ),
       ),
       Layer.provideMerge(
@@ -318,6 +321,7 @@ describe("device listing compatibility", () => {
           }),
           Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
           Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+          RelayRateLimiter.layerAllowAll,
         ),
       ),
       Layer.provideMerge(
@@ -401,6 +405,7 @@ describe("Cloudflare rate-limit retry hint", () => {
           Layer.mock(Devices.Devices, {}),
           Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
           Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+          RelayRateLimiter.layerAllowAll,
         ),
       ),
       Layer.provideMerge(
@@ -572,6 +577,7 @@ describe("relay user allowlist", () => {
             Layer.mergeAll(
               Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
               userAdmissionForConfig(settings, clerk),
+              RelayRateLimiter.layerAllowAll,
             ),
           ),
         ),
@@ -784,6 +790,7 @@ describe("relay user allowlist", () => {
             resolveDpopAccessTokenScopes: () => ["environment:connect"],
             issueDpopAccessToken: () => Effect.succeed("relay-access-token"),
           }),
+          RelayRateLimiter.layerAllowAll,
         ),
       ),
     );
@@ -884,6 +891,7 @@ describe("relay user allowlist routes", () => {
           Layer.mock(DpopProofs.DpopProofReplay, {
             verifyAndConsume: () => Effect.sync(() => ((proofsConsumed += 1), "thumbprint")),
           }),
+          RelayRateLimiter.layerAllowAll,
         ),
       ),
       Layer.provideMerge(
@@ -992,6 +1000,7 @@ describe("relay user allowlist routes", () => {
           Layer.mock(Devices.Devices, {}),
           Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
           Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+          RelayRateLimiter.layerAllowAll,
         ),
       ),
       Layer.provideMerge(
@@ -1000,6 +1009,7 @@ describe("relay user allowlist routes", () => {
             Layer.mergeAll(
               Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
               admission,
+              RelayRateLimiter.layerAllowAll,
             ),
           ),
         ),
@@ -1161,6 +1171,7 @@ describe("relay user allowlist routes", () => {
             verify: () => Effect.void,
           }),
           Layer.mock(HeldHooks.HeldHooks, {}),
+          RelayRateLimiter.layerAllowAll,
         ),
       ),
       Layer.provideMerge(environmentAuthLayer),
@@ -2608,6 +2619,7 @@ describe("relay routing fallback", () => {
               unrestrictedUserAdmission,
               Layer.mock(HeldHooks.HeldHooks, {}),
               Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+              RelayRateLimiter.layerAllowAll,
             ]),
           ),
         ),
@@ -2682,6 +2694,261 @@ describe("relay CORS", () => {
         );
       }
     }).pipe(Effect.scoped),
+  );
+});
+
+describe("environment link cap and relay rate limits", () => {
+  it.effect("maps EnvironmentLinkLimitExceeded to HTTP 429 with maxEnvironments", () => {
+    const handlers = RelayHttpApi.layerClientApi.pipe(
+      HttpRouter.provideRequest(
+        Layer.mergeAll(
+          Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(RelayDb.RelayTransactions, {}),
+          Layer.mock(HookInbox.HookInbox, {}),
+        ),
+      ),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+          unrestrictedUserAdmission,
+          NodeCryptoLayer.layer,
+          Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
+          Layer.mock(EnvironmentLinker.EnvironmentLinker, {
+            link: () =>
+              Effect.fail(
+                new EnvironmentLinks.EnvironmentLinkLimitExceeded({
+                  userId: "user-1",
+                  environmentId: "env-21",
+                  maxEnvironments: 20,
+                  activeEnvironments: 20,
+                }),
+              ),
+          }),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(Devices.Devices, {}),
+          Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+          RelayRateLimiter.layerAllowAll,
+        ),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(RelayClientAuth, {
+          clientBearer: (effect) =>
+            Effect.provideService(effect, RelayClientPrincipal, {
+              userId: "user-1",
+              token: "test-token",
+            }),
+        }),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const app = yield* serveRelayApi(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+            Layer.provide(handlers),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      );
+      const payload = yield* encodeLinkRequest({
+        proof: "test-proof",
+        notificationsEnabled: false,
+        liveActivitiesEnabled: false,
+        managedTunnelsEnabled: false,
+      });
+      const response = yield* send(app, "/v1/client/environment-links", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-token",
+          "content-type": "application/json",
+        },
+        body: payload,
+      });
+      expect(response.status).toBe(429);
+      expect(response.body).toMatchObject({
+        _tag: "RelayEnvironmentLinksLimitExceededError",
+        code: "environment_links_limit_exceeded",
+        maxEnvironments: 20,
+      });
+    }).pipe(Effect.scoped);
+  });
+
+  it.effect(
+    "returns HTTP 429 with Retry-After when auth, link, or connect rate limits trip",
+    () => {
+      const denyAll = Layer.succeed(RelayRateLimiter.RelayRateLimiter, {
+        allowAuth: () => Effect.succeed(false),
+        allowLink: () => Effect.succeed(false),
+        allowConnect: () => Effect.succeed(false),
+      });
+      const tokenHandlers = RelayHttpApi.layerTokenApi.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+            unrestrictedUserAdmission,
+            NodeCryptoLayer.layer,
+            Layer.mock(DpopProofs.DpopProofReplay, {}),
+            Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
+            denyAll,
+          ),
+        ),
+      );
+      const clientHandlers = RelayHttpApi.layerClientApi.pipe(
+        HttpRouter.provideRequest(
+          Layer.mergeAll(
+            Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+            Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+            Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+            Layer.mock(RelayDb.RelayTransactions, {}),
+            Layer.mock(HookInbox.HookInbox, {}),
+          ),
+        ),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+            unrestrictedUserAdmission,
+            NodeCryptoLayer.layer,
+            Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
+            Layer.mock(EnvironmentLinker.EnvironmentLinker, {}),
+            Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+            Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+            Layer.mock(Devices.Devices, {}),
+            Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+            Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+            denyAll,
+          ),
+        ),
+        Layer.provideMerge(
+          Layer.succeed(RelayClientAuth, {
+            clientBearer: (effect) =>
+              Effect.provideService(effect, RelayClientPrincipal, {
+                userId: "user-1",
+                token: "test-token",
+              }),
+          }),
+        ),
+      );
+      const dpopHandlers = RelayHttpApi.layerDpopClientApi.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(EnvironmentConnector.EnvironmentConnector, {}),
+            Layer.mock(DpopProofs.DpopProofReplay, {}),
+            denyAll,
+          ),
+        ),
+        Layer.provideMerge(
+          Layer.succeed(RelayDpopClientAuth, {
+            relayDpop: (effect) =>
+              Effect.provideService(effect, RelayClientPrincipal, {
+                userId: "user-1",
+                token: "dpop-token",
+                proofKeyThumbprint: "jkt-1",
+                dpopScopes: ["environment:connect", "environment:status"],
+              }),
+          }),
+        ),
+      );
+
+      return Effect.gen(function* () {
+        const tokenApp = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.token)).pipe(
+              Layer.provide(tokenHandlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const tokenRes = yield* sendWithHeaders(tokenApp, "/v1/client/dpop-token", {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            dpop: "dpop-proof",
+            "cf-connecting-ip": "198.51.100.1",
+          },
+          body: new URLSearchParams({
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            subject_token: "session-token",
+            subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            resource: relaySettings.relayIssuer,
+            scope: "environment:connect",
+            client_id: "t3-web",
+          }).toString(),
+        });
+        expect(tokenRes.status).toBe(429);
+        expect(tokenRes.headers.get("retry-after")).toBe(
+          String(RelayRateLimiter.RELAY_AUTH_RATE_LIMIT.periodSeconds),
+        );
+        expect(tokenRes.body).toMatchObject({
+          _tag: "RelayRateLimitedError",
+          code: "rate_limited",
+        });
+
+        const clientApp = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+              Layer.provide(clientHandlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const challengeRes = yield* sendWithHeaders(
+          clientApp,
+          "/v1/client/environment-link-challenges",
+          {
+            method: "POST",
+            headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+            body: JSON.stringify({
+              notificationsEnabled: false,
+              liveActivitiesEnabled: false,
+              managedTunnelsEnabled: false,
+            }),
+          },
+        );
+        expect(challengeRes.status).toBe(429);
+        expect(challengeRes.headers.get("retry-after")).toBe(
+          String(RelayRateLimiter.RELAY_LINK_RATE_LIMIT.periodSeconds),
+        );
+        expect(challengeRes.body).toMatchObject({
+          _tag: "RelayRateLimitedError",
+          code: "rate_limited",
+        });
+
+        const dpopApp = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.dpopClient)).pipe(
+              Layer.provide(dpopHandlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const connectRes = yield* sendWithHeaders(dpopApp, "/v1/environments/env-1/connect", {
+          method: "POST",
+          headers: {
+            authorization: "DPoP dpop-token",
+            dpop: "dpop-proof",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ clientProofKeyThumbprint: "jkt-1" }),
+        });
+        expect(connectRes.status).toBe(429);
+        expect(connectRes.headers.get("retry-after")).toBe(
+          String(RelayRateLimiter.RELAY_CONNECT_RATE_LIMIT.periodSeconds),
+        );
+        expect(connectRes.body).toMatchObject({
+          _tag: "RelayRateLimitedError",
+          code: "rate_limited",
+        });
+      }).pipe(Effect.scoped);
+    },
   );
 });
 
