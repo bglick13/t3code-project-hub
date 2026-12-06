@@ -2883,7 +2883,7 @@
   "4b158536bcdefb51": "O relay rejeitou o token da sessão na nuvem.",
   "cf2d0f7908e7e145": "O relay rejeitou a prova DPoP.",
   "c0f95819f7b40c4a": "O relay rejeitou a solicitação autenticada.",
-  "5ddb6683f33b5897": "Este relay do T3 Connect não permite sua conta. Entre com uma conta permitida ou peça ao operador do relay para adicionar a sua.",
+  "13440a914db91433": "Este relay do T3 Connect é somente para convidados, e sua conta ainda não foi aprovada. Entre com uma conta aprovada ou solicite acesso ao operador do relay.",
   "232297466c644483": "O relay não conseguiu verificar o acesso da conta agora. Tente novamente em instantes.",
   "d97bd3895f42af39": "O relay rejeitou uma prova de vínculo de ambiente expirada.",
   "ef1c3cc4ca798ef0": ["O relay rejeitou a prova de vínculo do ambiente (", ["reason"], ")."],

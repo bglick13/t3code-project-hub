@@ -49,7 +49,7 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
     case "RelayUserNotAllowedError":
       return [
         msg(
-          "This T3 Connect relay does not allow your account. Sign in with an allowed account, or ask the relay's operator to add yours.",
+          "This T3 Connect relay is invite-only, and your account has not been approved yet. Sign in with an approved account, or request access from the relay's operator.",
         ),
       ];
     case "RelayAdmissionUnavailableError":

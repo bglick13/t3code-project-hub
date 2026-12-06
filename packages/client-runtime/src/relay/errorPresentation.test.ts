@@ -2,6 +2,7 @@ import {
   RelayAdmissionUnavailableError,
   RelayAuthInvalidError,
   RelayEnvironmentLinkLimitExceededError,
+  RelayUserNotAllowedError,
 } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 
@@ -13,6 +14,15 @@ import {
 } from "./errorPresentation.ts";
 
 describe("relayProtectedErrorMessage", () => {
+  it("tells a signed-in account the relay refused that it is invite-only and how to get in", () => {
+    const message = relayProtectedErrorMessage(
+      new RelayUserNotAllowedError({ code: "user_not_allowed", traceId: "trace-1" }),
+    );
+
+    expect(message).toContain("invite-only");
+    expect(message).toContain("request access from the relay's operator");
+  });
+
   it("presents clock skew as one possible cause when the relay omits the reason", () => {
     const error = new RelayAuthInvalidError({
       code: "auth_invalid",

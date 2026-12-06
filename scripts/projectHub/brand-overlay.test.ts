@@ -588,7 +588,7 @@ describe("brand/brand.json", () => {
       "packages/client-runtime/src/relay/errorPresentation.ts",
       manifest,
     ).text;
-    expect(relayErrors).toContain("This B3 Connect relay does not allow your account.");
+    expect(relayErrors).toContain("This B3 Connect relay is invite-only");
     expect(relayErrors).toContain("The environment's B3 Connect tunnel is still being set up.");
 
     // Factual attribution: the hosted T3 relay is upstream's T3 Connect, run by T3 Tools.

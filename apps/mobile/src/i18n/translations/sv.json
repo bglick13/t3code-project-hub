@@ -2883,7 +2883,7 @@
   "4b158536bcdefb51": "Reläet avvisade molnsessionens token.",
   "cf2d0f7908e7e145": "Reläet avvisade DPoP-beviset.",
   "c0f95819f7b40c4a": "Reläet avvisade den autentiserade begäran.",
-  "5ddb6683f33b5897": "Det här T3 Connect-reläet tillåter inte ditt konto. Logga in med ett tillåtet konto eller be reläets operatör att lägga till ditt.",
+  "13440a914db91433": "Det här T3 Connect-reläet kräver inbjudan, och ditt konto har inte godkänts än. Logga in med ett godkänt konto eller begär åtkomst från reläets operatör.",
   "232297466c644483": "Reläet kunde inte verifiera kontoåtkomsten just nu. Försök igen om en stund.",
   "d97bd3895f42af39": "Reläet avvisade ett utgånget bevis för miljölänken.",
   "ef1c3cc4ca798ef0": ["Reläet avvisade beviset för miljölänken (", ["reason"], ")."],

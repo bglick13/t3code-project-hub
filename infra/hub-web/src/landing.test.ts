@@ -104,13 +104,13 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(downloadStep).toContain("Open Anyway");
     expect(downloadStep).toContain("Update");
 
-    // 2. B3 sign-in, B3 Connect / B3 Relay, and early dogfooding approval
+    // 2. B3 sign-in, B3 Connect / B3 Relay, and invite-only relay access
     expect(startPage).toContain('href="https://accounts.b3hub.dev"');
     expect(text).toContain("B3 Connect");
     // TRADEMARK.md protects upstream's "T3 Connect"; our relay is B3 Connect.
     expect(startPage).not.toContain("T3 Connect");
     expect(text).toContain("relay.b3hub.dev");
-    expect(text).toContain("Ben");
+    expect(stepText("sign-in")).toContain("join the waitlist");
 
     // 3. Remote Linux devbox over SSH + enabling B3 Connect on the remote devbox + phone access
     const remoteStep = stepText("remote-and-phone");
@@ -164,6 +164,8 @@ describe("b3hub.dev /start get-started guide", () => {
 
     // 6. Help, automatic agent feedback note, and fork attribution
     const helpStep = stepText("help");
+    expect(helpStep).toContain("GitHub Issues");
+    expect(startPage).toContain(`href="${brand.urls.repository}/issues"`);
     expect(helpStep).toContain("Automatic agent feedback");
     expect(helpStep).toContain("In configured B3 Project Hub releases");
     expect(helpStep).toContain("upgrading an install without an explicit saved setting");
@@ -181,6 +183,31 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(startPage).not.toMatch(/<script\b/iu);
     expect(startPage).not.toMatch(/<link\b[^>]+rel=["']stylesheet["']/iu);
     expect(startPage).not.toMatch(/<img\b/iu);
+  });
+});
+
+describe("b3hub.dev invite-only beta messaging on / and /start", () => {
+  const WAITLIST_URL = "https://accounts.b3hub.dev/waitlist";
+
+  it.each([
+    ["/", landing],
+    ["/start", startPage],
+  ])("%s says what works without an account and links the waitlist", (_route, page) => {
+    const text = plainText(page);
+    expect(page).toContain(`href="${WAITLIST_URL}"`);
+    expect(text).toMatch(/desktop app and direct pairing over your local network or Tailscale/u);
+    expect(text).toContain("with no account");
+    expect(text).toMatch(/B3 Connect relay \(\s*relay\.b3hub\.dev/u);
+    expect(text).toMatch(/TestFlight beta are invite-only during beta/u);
+  });
+
+  // Public visitors have no way to reach a maintainer by name; access goes through the waitlist.
+  it.each([
+    ["/", landing],
+    ["/start", startPage],
+  ])("%s carries no insider contact copy", (_route, page) => {
+    expect(plainText(page)).not.toMatch(/\b(?:ping|ask|to) Ben\b/iu);
+    expect(plainText(page)).not.toMatch(/\bBen\b/u);
   });
 });
 
