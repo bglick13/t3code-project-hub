@@ -12,6 +12,17 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.13-nightly.20261206.27 — 2026-12-06
+
+Public-launch branding, security, and access-onboarding polish across desktop, web, mobile, CLI, and `b3hub.dev`.
+
+### Improved
+
+- **B3 Connect branding across every surface**: Renamed relay features and labels from "T3 Connect" to **B3 Connect** across desktop, web, mobile, server, CLI, 33 locale files, `README.md`, and `b3hub.dev/start`, including derived display labels for existing saved sessions without requiring re-pairing.
+- **Invite-only relay & TestFlight onboarding**: Updated `b3hub.dev` and `b3hub.dev/start` to clearly separate no-account desktop/LAN/Tailscale installs from invite-only B3 Connect relay and iOS TestFlight access, and added clickable **Join waitlist** guidance on hosted relay refusals and `t3 connect` CLI errors.
+- **Rebranded CLI installer (`scripts/install.sh`)**: Updated the installer script with B3 Project Hub branding, an unaffiliated-fork notice on every run, and `nightly` as the default release channel.
+- **B3 Project Hub security & issue intake**: Routed `SECURITY.md`, `b3hub.dev/.well-known/security.txt`, GitHub issue templates, and `CONTRIBUTING.md` to B3 Project Hub's own repository and Private Vulnerability Reporting.
+
 ## v0.1.13-nightly.20261206.26 — 2026-12-06
 
 Restored live Project Hub context injection across Coordinator and worker turns, strengthened rotated Coordinator delegation guidance, and automated external TestFlight distribution on every iOS release.
