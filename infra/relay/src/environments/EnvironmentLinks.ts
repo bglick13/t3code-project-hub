@@ -45,6 +45,20 @@ export class EnvironmentLinkLimitExceeded extends Schema.TaggedError<Environment
 
 const isEnvironmentLinkLimitExceeded = Schema.is(EnvironmentLinkLimitExceeded);
 
+export class EnvironmentLinkKeyMismatch extends Schema.TaggedError<EnvironmentLinkKeyMismatch>()(
+  "EnvironmentLinkKeyMismatch",
+  {
+    userId: Schema.String,
+    environmentId: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Environment '${this.environmentId}' is already actively linked under a different public key for user '${this.userId}'`;
+  }
+}
+
+const isEnvironmentLinkKeyMismatch = Schema.is(EnvironmentLinkKeyMismatch);
+
 export class EnvironmentLinkUpsertPersistenceError extends Schema.TaggedError<EnvironmentLinkUpsertPersistenceError>()(
   "EnvironmentLinkUpsertPersistenceError",
   {
@@ -129,7 +143,12 @@ export class EnvironmentLinks extends Context.Service<
       readonly request: RelayEnvironmentLinkRequest;
       readonly proof: RelayEnvironmentLinkProofPayload;
       readonly endpoint: RelayManagedEndpoint;
-    }) => Effect.Effect<void, EnvironmentLinkUpsertPersistenceError | EnvironmentLinkLimitExceeded>;
+    }) => Effect.Effect<
+      void,
+      | EnvironmentLinkUpsertPersistenceError
+      | EnvironmentLinkLimitExceeded
+      | EnvironmentLinkKeyMismatch
+    >;
     readonly listDeliveryUsersForEnvironment: (input: {
       readonly environmentId: string;
       readonly environmentPublicKey: string;
@@ -261,6 +280,31 @@ const make = Effect.gen(function* () {
                   notExists(unreleasedAllocationForLink()),
                 ),
               );
+            const existingRow = yield* db
+              .select({
+                environmentId: relayEnvironmentLinks.environmentId,
+                revokedAt: relayEnvironmentLinks.revokedAt,
+                environmentPublicKey: relayEnvironmentLinks.environmentPublicKey,
+              })
+              .from(relayEnvironmentLinks)
+              .where(
+                and(
+                  eq(relayEnvironmentLinks.userId, input.userId),
+                  eq(relayEnvironmentLinks.environmentId, environmentId),
+                ),
+              )
+              .limit(1);
+            const isActiveRelink =
+              existingRow[0] !== undefined && existingRow[0].revokedAt === null;
+            if (
+              isActiveRelink &&
+              existingRow[0]!.environmentPublicKey !== proof.environmentPublicKey
+            ) {
+              return yield* new EnvironmentLinkKeyMismatch({
+                userId: input.userId,
+                environmentId,
+              });
+            }
             const otherCounts = yield* db
               .select({
                 activeEnvironments: count(
@@ -281,21 +325,6 @@ const make = Effect.gen(function* () {
               otherActive >= DEFAULT_MAX_LINKED_ENVIRONMENTS ||
               otherStored >= MAX_STORED_ENVIRONMENT_LINKS
             ) {
-              const existingRow = yield* db
-                .select({
-                  environmentId: relayEnvironmentLinks.environmentId,
-                  revokedAt: relayEnvironmentLinks.revokedAt,
-                })
-                .from(relayEnvironmentLinks)
-                .where(
-                  and(
-                    eq(relayEnvironmentLinks.userId, input.userId),
-                    eq(relayEnvironmentLinks.environmentId, environmentId),
-                  ),
-                )
-                .limit(1);
-              const isActiveRelink =
-                existingRow[0] !== undefined && existingRow[0].revokedAt === null;
               const violatesActiveCap =
                 otherActive >= DEFAULT_MAX_LINKED_ENVIRONMENTS && !isActiveRelink;
               const violatesStoredCap =
@@ -364,7 +393,7 @@ const make = Effect.gen(function* () {
         )
         .pipe(
           Effect.mapError((cause) =>
-            isEnvironmentLinkLimitExceeded(cause)
+            isEnvironmentLinkLimitExceeded(cause) || isEnvironmentLinkKeyMismatch(cause)
               ? cause
               : new EnvironmentLinkUpsertPersistenceError({
                   userId: input.userId,

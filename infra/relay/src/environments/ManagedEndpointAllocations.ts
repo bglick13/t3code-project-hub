@@ -132,6 +132,7 @@ interface EnableManagedEndpointRecoveryInput extends ManagedEndpointAllocationKe
 
 interface ClaimManagedEndpointDeprovisionInput extends ManagedEndpointAllocationKey {
   readonly generation: number;
+  readonly tunnelId?: string;
 }
 
 interface RemoveClaimedManagedEndpointAllocationInput extends ManagedEndpointAllocationKey {
@@ -608,6 +609,9 @@ const make = Effect.gen(function* () {
             and(
               whereAllocation(input),
               eq(relayManagedEndpointAllocations.generation, input.generation),
+              ...(input.tunnelId === undefined
+                ? []
+                : [eq(relayManagedEndpointAllocations.tunnelId, input.tunnelId)]),
             ),
           )
           .returning({ generation: relayManagedEndpointAllocations.generation })

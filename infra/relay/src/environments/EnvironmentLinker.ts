@@ -365,6 +365,7 @@ const make = Effect.gen(function* () {
             userId: input.userId,
             environmentId: verified.environmentId,
             origin: verified.origin,
+            deferCrossZoneCommit: true,
           })
         : null;
       const endpoint = provisioned?.endpoint ?? verified.endpoint;
@@ -379,7 +380,8 @@ const make = Effect.gen(function* () {
       }
       const environmentCredential = yield* transactions
         .withTransaction(
-          links.upsert({ ...input, proof: verified, endpoint }).pipe(
+          (provisioned?.commitStaged ?? Effect.void).pipe(
+            Effect.andThen(links.upsert({ ...input, proof: verified, endpoint })),
             Effect.andThen(
               credentials.create({
                 environmentId: verified.environmentId,
@@ -389,6 +391,17 @@ const make = Effect.gen(function* () {
           ),
         )
         .pipe(
+          Effect.catchTags({
+            EnvironmentLinkKeyMismatch: () =>
+              Effect.fail(
+                new EnvironmentLinkProofInvalid({
+                  userId: input.userId,
+                  environmentId: verified.environmentId,
+                  reason: "environment_key_mismatch",
+                  stage: "validate_existing_link",
+                }),
+              ),
+          }),
           Effect.tapError((error) =>
             existing === null &&
             provisioned !== null &&
@@ -407,6 +420,9 @@ const make = Effect.gen(function* () {
                     ...(provisioned.allocationGeneration === undefined
                       ? {}
                       : { expectedGeneration: provisioned.allocationGeneration }),
+                    ...(provisioned.runtime.tunnelId === undefined
+                      ? {}
+                      : { expectedTunnelId: provisioned.runtime.tunnelId }),
                     forceDisconnect: true,
                   });
                 }).pipe(

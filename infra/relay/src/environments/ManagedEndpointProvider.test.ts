@@ -2375,7 +2375,99 @@ describe("ManagedEndpointProvider", () => {
         expect(tunnelCalls.some((call) => call.operation === "delete")).toBe(false);
         expect(dnsCalls.some((call) => call.operation === "deleteRecord")).toBe(false);
         expect((yield* allocations.get(key))?.generation).toBe(second.allocationGeneration);
+
+        // Stale rollback whose generation matches a replacement allocation must still fail on tunnelId mismatch.
+        const wrongTunnelRemoved = yield* provider.deprovision({
+          ...key,
+          expectedGeneration: second.allocationGeneration!,
+          expectedTunnelId: "tunnel-from-earlier-attempt",
+          forceDisconnect: true,
+        });
+        expect(wrongTunnelRemoved).toBe(false);
+        expect(tunnelCalls.some((call) => call.operation === "delete")).toBe(false);
+        expect(dnsCalls.some((call) => call.operation === "deleteRecord")).toBe(false);
       }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "defers committing cross-zone hostname updates until commitStaged runs so callers can commit atomically with the link",
+    () => {
+      const tunnelCalls: TunnelCall[] = [];
+      const configuration = { current: null as TunnelConfiguration | null };
+      const tunnelClient = makePersistentTunnelClient(tunnelCalls, configuration);
+      const allocations = makeAllocations();
+      const oldZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3hub.dev",
+      };
+      const newZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3tunnels.dev",
+        legacyManagedEndpointBaseDomains: ["b3hub.dev"],
+      };
+
+      return Effect.gen(function* () {
+        const key = { userId: "user_ABC", environmentId: "env_defer_commit" } as const;
+        const initial = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              ...key,
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(
+              tunnelClient,
+              makeDnsClient(),
+              allocations,
+              makeTunnelLimits(),
+              oldZoneConfig,
+            ),
+          ),
+        );
+        const beforeAllocation = yield* allocations.get(key);
+
+        const staged = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              ...key,
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              deferCrossZoneCommit: true,
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(
+              tunnelClient,
+              makeDnsClient(),
+              allocations,
+              makeTunnelLimits(),
+              newZoneConfig,
+            ),
+          ),
+        );
+        expect(staged.endpoint.httpBaseUrl).toContain(".b3tunnels.dev/");
+        expect(staged.commitStaged).toBeDefined();
+
+        // Before commitStaged runs (e.g. if caller transaction aborts), DB allocation still keeps old hostname.
+        const beforeCommit = yield* allocations.get(key);
+        expect(beforeCommit?.hostname).toBe(beforeAllocation?.hostname);
+        expect(beforeCommit?.readyAt).toBe(beforeAllocation?.readyAt);
+        // Tunnel ingress keeps both new and legacy hostnames live during cutover.
+        expect(configuration.current?.ingress.map((entry) => entry.hostname)).toEqual([
+          new URL(staged.endpoint.httpBaseUrl).hostname,
+          new URL(initial.endpoint.httpBaseUrl).hostname,
+          undefined,
+        ]);
+
+        yield* staged.commitStaged!;
+        const afterCommit = yield* allocations.get(key);
+        expect(afterCommit?.hostname).toBe(new URL(staged.endpoint.httpBaseUrl).hostname);
+        expect(afterCommit?.dnsRecordId).toBe("created-record-id");
+        expect(afterCommit?.readyAt).not.toBeNull();
+      });
     },
   );
 });

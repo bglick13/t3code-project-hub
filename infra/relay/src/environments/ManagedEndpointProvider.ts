@@ -147,6 +147,11 @@ export interface ManagedEndpointProvisioningResult {
   readonly runtime: RelayManagedEndpointRuntimeConfig;
   /** Allocation generation committed by this provision attempt, used to scope rollback teardown. */
   readonly allocationGeneration?: number;
+  /**
+   * Deferred cross-zone allocation commit (`recordDns` + `markReady`) so callers can commit
+   * the migrated allocation hostname and environment link endpoint in a single DB transaction.
+   */
+  readonly commitStaged?: Effect.Effect<void, ManagedEndpointProvisioningFailed>;
 }
 
 export type ManagedEndpointOriginSyncResult = "ready" | "recovery_required";
@@ -165,6 +170,11 @@ export class ManagedEndpointProvider extends Context.Service<
        * liveness check and a fresh token, skipping ingress and DNS repair.
        */
       readonly reuseReadyTunnel?: boolean;
+      /**
+       * Defer committing a cross-zone hostname migration to the caller's DB transaction via
+       * `result.commitStaged` so allocation and link endpoint updates commit or roll back together.
+       */
+      readonly deferCrossZoneCommit?: boolean;
     }) => Effect.Effect<ManagedEndpointProvisioningResult, ManagedEndpointProviderError>;
     readonly reconcileOrigin: (input: {
       readonly userId: string;
@@ -187,6 +197,8 @@ export class ManagedEndpointProvider extends Context.Service<
       readonly target?: ManagedEndpointDeprovisionTarget | null;
       /** Refuse to tear down if concurrent provisioning advanced the allocation past this generation. */
       readonly expectedGeneration?: number;
+      /** Refuse to tear down if a replacement allocation holds a different tunnel id. */
+      readonly expectedTunnelId?: string;
       /** Drop a tunnel's live connectors instead of failing; only when no link uses the tunnel. */
       readonly forceDisconnect?: boolean;
     }) => Effect.Effect<boolean, ManagedEndpointDeprovisioningFailed>;
@@ -917,8 +929,9 @@ const make = Effect.gen(function* () {
         return true;
       }
       if (
-        input.expectedGeneration !== undefined &&
-        allocation.generation !== input.expectedGeneration
+        (input.expectedGeneration !== undefined &&
+          allocation.generation !== input.expectedGeneration) ||
+        (input.expectedTunnelId !== undefined && allocation.tunnelId !== input.expectedTunnelId)
       ) {
         return false;
       }
@@ -927,6 +940,7 @@ const make = Effect.gen(function* () {
           userId: input.userId,
           environmentId: input.environmentId,
           generation: allocation.generation,
+          ...(input.expectedTunnelId === undefined ? {} : { tunnelId: input.expectedTunnelId }),
         })
         .pipe(
           Effect.mapError(
@@ -1622,6 +1636,57 @@ const make = Effect.gen(function* () {
         dnsRecordId = stagedDns.value;
         yield* configureTunnelIngress();
         connectorToken = yield* fetchConnectorToken(dnsRecordId);
+        if (input.deferCrossZoneCommit === true) {
+          const commitStaged = Effect.gen(function* () {
+            const committed = yield* commitDnsRecord(dnsRecordId);
+            const markedReady = yield* allocations
+              .markReady({
+                userId: input.userId,
+                environmentId: input.environmentId,
+                tunnelId: tunnel.id,
+                generation: committed.dnsGeneration,
+                origin: input.origin,
+              })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ManagedEndpointProvisioningFailed({
+                      userId: input.userId,
+                      environmentId: input.environmentId,
+                      stage: "mark-allocation-ready",
+                      hostname,
+                      tunnelName,
+                      tunnelId: tunnel.id,
+                      dnsRecordId,
+                      cause,
+                    }),
+                ),
+              );
+            if (!markedReady) {
+              return yield* new ManagedEndpointProvisioningFailed({
+                userId: input.userId,
+                environmentId: input.environmentId,
+                stage: "mark-allocation-ready",
+                reason: "claim-lost",
+                hostname,
+                tunnelName,
+                tunnelId: tunnel.id,
+                dnsRecordId,
+              });
+            }
+          });
+          return {
+            endpoint: managedEndpointForHostname(hostname),
+            runtime: {
+              providerKind: "cloudflare_tunnel",
+              connectorToken,
+              tunnelId: tunnel.id,
+              tunnelName: tunnel.name,
+            },
+            allocationGeneration: tunnelGeneration,
+            commitStaged,
+          } satisfies ManagedEndpointProvisioningResult;
+        }
         const committedDns = yield* allocations
           .withClaimedTunnel(
             {

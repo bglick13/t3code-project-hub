@@ -571,4 +571,105 @@ describe("EnvironmentLinker", () => {
       }
     }).pipe(Effect.provide(layerTest({ consume: () => Effect.succeed(false) }))),
   );
+
+  it.effect(
+    "maps EnvironmentLinkKeyMismatch from upsert under lock to environment_key_mismatch",
+    () =>
+      Effect.gen(function* () {
+        const { request } = yield* makeRequest;
+        const linker = yield* EnvironmentLinker.EnvironmentLinker;
+        const error = yield* Effect.flip(linker.link({ userId: "user_123", request }));
+        expect(error).toMatchObject({
+          _tag: "EnvironmentLinkProofInvalid",
+          userId: "user_123",
+          environmentId: "env-link-test",
+          reason: "environment_key_mismatch",
+          stage: "validate_existing_link",
+        });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            upsert: (input) =>
+              Effect.fail(
+                new EnvironmentLinks.EnvironmentLinkKeyMismatch({
+                  userId: input.userId,
+                  environmentId: input.proof.environmentId,
+                }),
+              ),
+          }),
+        ),
+      ),
+  );
+
+  it.effect(
+    "runs deferred cross-zone commitStaged inside the link transaction and passes expectedTunnelId on cap-race rollback",
+    () => {
+      const steps: Array<string> = [];
+      const rollbackDeprovisions: Array<
+        Parameters<ManagedEndpointProvider.ManagedEndpointProvider["Service"]["deprovision"]>[0]
+      > = [];
+      return Effect.gen(function* () {
+        const { request } = yield* makeRequest;
+        const linker = yield* EnvironmentLinker.EnvironmentLinker;
+        const error = yield* Effect.flip(
+          linker.link({ userId: "user_123", request: { ...request, managedTunnelsEnabled: true } }),
+        );
+        expect(error).toMatchObject({ _tag: "EnvironmentLinkLimitExceeded" });
+        expect(steps).toEqual(["commitStaged", "upsert"]);
+        expect(rollbackDeprovisions).toEqual([
+          expect.objectContaining({
+            userId: "user_123",
+            environmentId: "env-link-test",
+            expectedGeneration: 7,
+            expectedTunnelId: "tunnel-cap-race",
+            forceDisconnect: true,
+          }),
+        ]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            provision: (input) => {
+              expect(input.deferCrossZoneCommit).toBe(true);
+              return Effect.succeed({
+                endpoint: {
+                  httpBaseUrl: "https://prod-abc.b3tunnels.dev/",
+                  wsBaseUrl: "wss://prod-abc.b3tunnels.dev/ws",
+                  providerKind: "cloudflare_tunnel",
+                },
+                runtime: {
+                  providerKind: "cloudflare_tunnel",
+                  connectorToken: "connector-token",
+                  tunnelId: "tunnel-cap-race",
+                  tunnelName: "tunnel-name",
+                },
+                allocationGeneration: 7,
+                commitStaged: Effect.sync(() => {
+                  steps.push("commitStaged");
+                }),
+              });
+            },
+            upsert: (input) =>
+              Effect.suspend(() => {
+                steps.push("upsert");
+                return Effect.fail(
+                  new EnvironmentLinks.EnvironmentLinkLimitExceeded({
+                    userId: input.userId,
+                    environmentId: input.proof.environmentId,
+                    maxEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+                    activeEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+                  }),
+                );
+              }),
+            deprovision: (input) =>
+              Effect.sync(() => {
+                if (input.target === undefined) {
+                  rollbackDeprovisions.push(input);
+                }
+                return true;
+              }),
+          }),
+        ),
+      );
+    },
+  );
 });

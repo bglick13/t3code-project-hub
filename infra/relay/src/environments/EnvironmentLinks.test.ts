@@ -27,7 +27,10 @@ describe("EnvironmentLinks", () => {
       execute: () => Effect.void,
       select: () => ({
         from: () => ({
-          where: () => Effect.succeed([{ activeEnvironments: 0, storedEnvironments: 0 }]),
+          where: () =>
+            Object.assign(Effect.succeed([{ activeEnvironments: 0, storedEnvironments: 0 }]), {
+              limit: () => Effect.succeed([]),
+            }),
         }),
       }),
       delete: () => ({
@@ -706,6 +709,39 @@ describe("EnvironmentLinks", () => {
           _tag: "EnvironmentLinkLimitExceeded",
           environmentId: "over-stored-cap",
         });
+
+        // 3. Re-upserting an active link with a different public key fails under the upsert lock
+        //    without overwriting the active key.
+        const mismatch = yield* Effect.flip(
+          links.upsert({
+            userId: "user-churn",
+            request: {
+              notificationsEnabled: true,
+              liveActivitiesEnabled: false,
+              managedTunnelsEnabled: false,
+            } as never,
+            proof: {
+              environmentId: "active-other",
+              environmentPublicKey: "key-different",
+              descriptor: { label: "active-other" },
+            } as never,
+            endpoint: {
+              httpBaseUrl: "http://127.0.0.1:3773/",
+              wsBaseUrl: "ws://127.0.0.1:3773/",
+              providerKind: "manual",
+            },
+          }),
+        );
+        expect(mismatch).toMatchObject({
+          _tag: "EnvironmentLinkKeyMismatch",
+          userId: "user-churn",
+          environmentId: "active-other",
+        });
+        const preservedActive = yield* links.getForUser({
+          userId: "user-churn",
+          environmentId: "active-other",
+        });
+        expect(preservedActive?.environmentPublicKey).toBe("key-active-other");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
