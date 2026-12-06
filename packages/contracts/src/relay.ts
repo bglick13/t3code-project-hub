@@ -932,7 +932,7 @@ export class RelayEnvironmentAuth extends HttpApiMiddleware.Service<
   RelayEnvironmentAuth,
   { provides: RelayEnvironmentPrincipal }
 >()("RelayEnvironmentAuth", {
-  error: [RelayAuthInvalidError, RelayInternalError],
+  error: [RelayAuthInvalidError, RelayRateLimitedError, RelayInternalError],
   security: { environmentBearer: RelayEnvironmentBearerAuthorization },
 }) {}
 
@@ -1247,7 +1247,7 @@ const RelayHealthGroup = HttpApiGroup.make("health")
   .add(
     HttpApiEndpoint.get("health", "/health", {
       success: RelayHealthResponse,
-      error: RelayInternalError,
+      error: [RelayRateLimitedError, RelayInternalError],
     }).annotate(OpenApi.Summary, "Check relay health"),
   )
   .annotate(OpenApi.Description, "Service health and readiness.");

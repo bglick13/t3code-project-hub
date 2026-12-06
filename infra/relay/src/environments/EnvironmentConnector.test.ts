@@ -230,8 +230,10 @@ function makeLinks(
       }),
     findActiveManagedForEnvironment: () => Effect.succeed([]),
     updateLiveActivityPreference: () => Effect.die("unexpected Live Activity preference update"),
+    updateManagedEndpoint: () => Effect.succeed(false),
     setHoldWebhooksWhileOffline: () => Effect.void,
     revokeForUser: () => Effect.succeed(false),
+    pruneRevokedForUser: () => Effect.void,
   };
 }
 

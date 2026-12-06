@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as RelayConfiguration from "../Config.ts";
 import * as CloudflareApiPause from "./CloudflareApiPause.ts";
@@ -271,16 +272,7 @@ function makeAllocations(calls: AllocationCall[] = []) {
                 generation: 0,
                 tunnelReleasedAt: null,
               }
-            : input.migrateHostname && existing.hostname !== input.hostname
-              ? {
-                  ...existing,
-                  hostname: input.hostname,
-                  dnsRecordId: null,
-                  readyAt: null,
-                  generation: existing.generation + 1,
-                  updatedAt: `generation-${++generation}`,
-                }
-              : existing;
+            : existing;
         allocations.set(allocationKey(input), allocation);
         return allocation;
       }),
@@ -308,6 +300,7 @@ function makeAllocations(calls: AllocationCall[] = []) {
         }
         mutate(allocationKey(input), (allocation) => ({
           ...allocation,
+          ...(input.hostname === undefined ? {} : { hostname: input.hostname }),
           dnsRecordId: input.dnsRecordId,
         }));
         return allocations.get(allocationKey(input))?.generation ?? null;
@@ -481,6 +474,7 @@ describe("ManagedEndpointProvider", () => {
           tunnelId: "tunnel-id",
           tunnelName: expectedManagedTunnelName("env_ABC"),
         },
+        allocationGeneration: 3,
       });
       expect(dnsCalls).toEqual([
         { operation: "listRecords", input: hostname },
@@ -2048,9 +2042,52 @@ describe("ManagedEndpointProvider", () => {
   );
 
   it.effect(
-    "fails cleanly without wrong-zone DNS writes when recovery cannot reuse a deleted old-zone tunnel",
+    "recovers reaped or released legacy-zone tunnels seamlessly onto the new tunnel zone",
     () => {
-      const tunnelClient = makePersistentTunnelClient();
+      const tunnelCalls: TunnelCall[] = [];
+      const configuration = { current: null as TunnelConfiguration | null };
+      let nextTunnelIndex = 0;
+      const baseClient = makePersistentTunnelClient(tunnelCalls, configuration);
+      const createdTunnels = new Map<string, { id: string; name: string }>();
+      const tunnelClient = ManagedEndpointProvider.ManagedEndpointTunnelClient.of({
+        ...baseClient,
+        get: (tunnelId) =>
+          Effect.suspend(() => {
+            tunnelCalls.push({ operation: "get", input: tunnelId });
+            const existing = [...createdTunnels.values()].find((entry) => entry.id === tunnelId);
+            return existing
+              ? Effect.succeed({ id: existing.id, name: existing.name, status: "healthy" })
+              : Effect.fail(
+                  new ManagedEndpointProvider.ManagedEndpointTunnelClientError({
+                    operation: "get",
+                    tunnelId,
+                    cause: { _tag: "NotFound" },
+                  }),
+                );
+          }),
+        list: (request) =>
+          Effect.sync(() => {
+            tunnelCalls.push({ operation: "list", input: request });
+            const match = request.name ? createdTunnels.get(request.name) : undefined;
+            return { result: match ? [match] : [] };
+          }),
+        create: (request) =>
+          Effect.sync(() => {
+            tunnelCalls.push({ operation: "create", input: request });
+            const created = { id: `tunnel-${++nextTunnelIndex}`, name: request.name };
+            createdTunnels.set(request.name, created);
+            return created;
+          }),
+        delete: (tunnelId) =>
+          Effect.sync(() => {
+            tunnelCalls.push({ operation: "delete", input: tunnelId });
+            for (const [name, entry] of createdTunnels.entries()) {
+              if (entry.id === tunnelId) {
+                createdTunnels.delete(name);
+              }
+            }
+          }),
+      });
       const allocations = makeAllocations();
       const oldZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
         ...config,
@@ -2065,12 +2102,13 @@ describe("ManagedEndpointProvider", () => {
       const newZoneDns = makeDnsClient(newZoneDnsCalls);
 
       return Effect.gen(function* () {
-        const initial = yield* Effect.flatMap(
+        // Case 1: legacy tunnel deleted externally (e.g. reaped while offline).
+        const reapedInitial = yield* Effect.flatMap(
           ManagedEndpointProvider.ManagedEndpointProvider,
           (provider) =>
             provider.provision({
               userId: "user_ABC",
-              environmentId: "env_cutover_deleted",
+              environmentId: "env_cutover_reaped",
               origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
             }),
         ).pipe(
@@ -2084,38 +2122,260 @@ describe("ManagedEndpointProvider", () => {
             ),
           ),
         );
+        expect(reapedInitial.endpoint.httpBaseUrl).toContain(".b3hub.dev/");
 
-        // Simulate tunnel deletion (e.g. reaped while offline).
-        yield* tunnelClient.delete(initial.runtime.tunnelId!);
+        yield* tunnelClient.delete(reapedInitial.runtime.tunnelId!);
 
-        const error = yield* Effect.flip(
-          Effect.flatMap(ManagedEndpointProvider.ManagedEndpointProvider, (provider) =>
+        const recoveredReaped = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
             provider.provision({
               userId: "user_ABC",
-              environmentId: "env_cutover_deleted",
+              environmentId: "env_cutover_reaped",
               origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
               reuseReadyTunnel: true,
             }),
-          ).pipe(
-            Effect.provide(
-              layerProvider(
-                tunnelClient,
-                newZoneDns,
-                allocations,
-                makeTunnelLimits(),
-                newZoneConfig,
+        ).pipe(
+          Effect.provide(
+            layerProvider(tunnelClient, newZoneDns, allocations, makeTunnelLimits(), newZoneConfig),
+          ),
+        );
+
+        expect(recoveredReaped.endpoint.httpBaseUrl).toContain(".b3tunnels.dev/");
+        expect(recoveredReaped.endpoint.wsBaseUrl).toContain(".b3tunnels.dev/ws");
+        expect(tunnelCalls.filter((call) => call.operation === "create").length).toBe(2);
+        expect(newZoneDnsCalls.map((call) => call.operation)).toEqual([
+          "listRecords",
+          "createRecord",
+        ]);
+        expect(configuration.current?.ingress).toEqual([
+          {
+            hostname: new URL(recoveredReaped.endpoint.httpBaseUrl).hostname,
+            service: "http://127.0.0.1:3773",
+          },
+          { service: "http_status:404" },
+        ]);
+        const reapedAllocation = yield* allocations.get({
+          userId: "user_ABC",
+          environmentId: "env_cutover_reaped",
+        });
+        expect(reapedAllocation).toMatchObject({
+          hostname: new URL(recoveredReaped.endpoint.httpBaseUrl).hostname,
+          tunnelId: recoveredReaped.runtime.tunnelId,
+          dnsRecordId: "created-record-id",
+          tunnelReleasedAt: null,
+        });
+        expect(reapedAllocation?.readyAt).not.toBeNull();
+
+        // Case 2: legacy tunnel released cleanly (tunnelReleasedAt set).
+        const releasedInitial = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_released",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(
+              tunnelClient,
+              makeDnsClient(),
+              allocations,
+              makeTunnelLimits(),
+              oldZoneConfig,
+            ),
+          ),
+        );
+        expect(releasedInitial.endpoint.httpBaseUrl).toContain(".b3hub.dev/");
+
+        const released = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.release({
+              userId: "user_ABC",
+              environmentId: "env_cutover_released",
+              markReleased: true,
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(tunnelClient, newZoneDns, allocations, makeTunnelLimits(), newZoneConfig),
+          ),
+        );
+        expect(released).toBe(true);
+
+        const recoveredReleased = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              userId: "user_ABC",
+              environmentId: "env_cutover_released",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              reuseReadyTunnel: true,
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(tunnelClient, newZoneDns, allocations, makeTunnelLimits(), newZoneConfig),
+          ),
+        );
+
+        expect(recoveredReleased.endpoint.httpBaseUrl).toContain(".b3tunnels.dev/");
+        const releasedAllocation = yield* allocations.get({
+          userId: "user_ABC",
+          environmentId: "env_cutover_released",
+        });
+        expect(releasedAllocation).toMatchObject({
+          hostname: new URL(recoveredReleased.endpoint.httpBaseUrl).hostname,
+          tunnelId: recoveredReleased.runtime.tunnelId,
+          dnsRecordId: "created-record-id",
+          tunnelReleasedAt: null,
+        });
+        expect(releasedAllocation?.readyAt).not.toBeNull();
+      });
+    },
+  );
+
+  it.effect(
+    "keeps the old-zone allocation ready and old ingress intact if Cloudflare DNS fails during cross-zone relink",
+    () => {
+      const tunnelCalls: TunnelCall[] = [];
+      const configuration = { current: null as TunnelConfiguration | null };
+      const tunnelClient = makePersistentTunnelClient(tunnelCalls, configuration);
+      const allocations = makeAllocations();
+      const oldZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3hub.dev",
+      };
+      const newZoneConfig: RelayConfiguration.RelayConfiguration["Service"] = {
+        ...config,
+        managedEndpointBaseDomain: "b3tunnels.dev",
+        legacyManagedEndpointBaseDomains: ["b3hub.dev"],
+      };
+      const failingNewZoneDns = ManagedEndpointProvider.ManagedEndpointDnsClient.of({
+        ...makeDnsClient(),
+        createRecord: (request) =>
+          Effect.fail(
+            new ManagedEndpointProvider.ManagedEndpointDnsClientError({
+              operation: "create-record",
+              hostname: request.name,
+              cause: new Error("Cloudflare DNS create failed"),
+            }),
+          ),
+      });
+
+      return Effect.gen(function* () {
+        const key = { userId: "user_ABC", environmentId: "env_cutover_dns_fail" } as const;
+        const initial = yield* Effect.flatMap(
+          ManagedEndpointProvider.ManagedEndpointProvider,
+          (provider) =>
+            provider.provision({
+              ...key,
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            }),
+        ).pipe(
+          Effect.provide(
+            layerProvider(
+              tunnelClient,
+              makeDnsClient(),
+              allocations,
+              makeTunnelLimits(),
+              oldZoneConfig,
+            ),
+          ),
+        );
+        const beforeAllocation = yield* allocations.get(key);
+        const beforeIngress = configuration.current;
+        const putCallsBefore = tunnelCalls.filter(
+          (call) => call.operation === "putConfiguration",
+        ).length;
+
+        const relinkFiber = yield* Effect.forkChild(
+          Effect.flip(
+            Effect.flatMap(ManagedEndpointProvider.ManagedEndpointProvider, (provider) =>
+              provider.provision({
+                ...key,
+                origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              }),
+            ).pipe(
+              Effect.provide(
+                layerProvider(
+                  tunnelClient,
+                  failingNewZoneDns,
+                  allocations,
+                  makeTunnelLimits(),
+                  newZoneConfig,
+                ),
               ),
             ),
           ),
         );
+        for (let attempt = 0; attempt < 5; attempt++) {
+          yield* TestClock.adjust("250 millis");
+        }
+        const error = yield* Fiber.join(relinkFiber);
 
         expect(error).toMatchObject({
           _tag: "ManagedEndpointProvisioningFailed",
-          stage: "verify-endpoint",
-          reason: "endpoint-mismatch",
+          stage: "ensure-dns-record",
         });
-        expect(newZoneDnsCalls).toEqual([]);
+        // Old ingress must NOT have been touched before new-zone DNS creation succeeded.
+        expect(tunnelCalls.filter((call) => call.operation === "putConfiguration").length).toBe(
+          putCallsBefore,
+        );
+        expect(configuration.current).toEqual(beforeIngress);
+        expect(configuration.current?.ingress[0]?.hostname).toBe(
+          new URL(initial.endpoint.httpBaseUrl).hostname,
+        );
+        // Existing old-zone allocation must remain ready with its old hostname & DNS record id.
+        const afterAllocation = yield* allocations.get(key);
+        expect(afterAllocation).toMatchObject({
+          hostname: beforeAllocation?.hostname,
+          tunnelId: beforeAllocation?.tunnelId,
+          dnsRecordId: beforeAllocation?.dnsRecordId,
+          readyAt: beforeAllocation?.readyAt,
+        });
+        expect(afterAllocation?.readyAt).not.toBeNull();
       });
+    },
+  );
+
+  it.effect(
+    "refuses generation-scoped deprovision when concurrent provisioning has advanced the allocation",
+    () => {
+      const tunnelCalls: TunnelCall[] = [];
+      const dnsCalls: DnsCall[] = [];
+      const allocations = makeAllocations();
+      const layer = layerProvider(
+        makePersistentTunnelClient(tunnelCalls),
+        makeDnsClient(dnsCalls),
+        allocations,
+      );
+
+      return Effect.gen(function* () {
+        const provider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+        const key = { userId: "user_ABC", environmentId: "env_gen_guard" } as const;
+        const first = yield* provider.provision({
+          ...key,
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        });
+        const second = yield* provider.provision({
+          ...key,
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 4444 },
+        });
+        expect(first.allocationGeneration).toBeDefined();
+        expect(second.allocationGeneration).toBeGreaterThan(first.allocationGeneration!);
+
+        // Stale rollback targeting first's generation must not touch the winning tunnel or DNS.
+        const removed = yield* provider.deprovision({
+          ...key,
+          expectedGeneration: first.allocationGeneration!,
+          forceDisconnect: true,
+        });
+        expect(removed).toBe(false);
+        expect(tunnelCalls.some((call) => call.operation === "delete")).toBe(false);
+        expect(dnsCalls.some((call) => call.operation === "deleteRecord")).toBe(false);
+        expect((yield* allocations.get(key))?.generation).toBe(second.allocationGeneration);
+      }).pipe(Effect.provide(layer));
     },
   );
 });

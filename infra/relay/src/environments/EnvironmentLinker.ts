@@ -393,24 +393,34 @@ const make = Effect.gen(function* () {
             existing === null &&
             provisioned !== null &&
             error._tag === "EnvironmentLinkLimitExceeded"
-              ? managedEndpointProvider
-                  .deprovision({
+              ? Effect.gen(function* () {
+                  const currentLink = yield* links.getForUser({
                     userId: input.userId,
                     environmentId: verified.environmentId,
+                  });
+                  if (currentLink !== null) {
+                    return;
+                  }
+                  yield* managedEndpointProvider.deprovision({
+                    userId: input.userId,
+                    environmentId: verified.environmentId,
+                    ...(provisioned.allocationGeneration === undefined
+                      ? {}
+                      : { expectedGeneration: provisioned.allocationGeneration }),
                     forceDisconnect: true,
-                  })
-                  .pipe(
-                    Effect.tapError((cause) =>
-                      Effect.logWarning(
-                        "managed endpoint cleanup after environment link limit exceeded failed",
-                        {
-                          environmentId: verified.environmentId,
-                          errorTag: cause._tag,
-                        },
-                      ),
+                  });
+                }).pipe(
+                  Effect.tapError((cause) =>
+                    Effect.logWarning(
+                      "managed endpoint cleanup after environment link limit exceeded failed",
+                      {
+                        environmentId: verified.environmentId,
+                        errorTag: cause._tag,
+                      },
                     ),
-                    Effect.ignore,
-                  )
+                  ),
+                  Effect.ignore,
+                )
               : Effect.void,
           ),
           Effect.mapError((cause) =>

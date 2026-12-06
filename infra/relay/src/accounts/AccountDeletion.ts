@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Base64 from "effect/encoding/Base64";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -394,6 +395,37 @@ export const layer = Layer.effect(AccountDeletion, make);
 const SVIX_TIMESTAMP_TOLERANCE_SECONDS = 5 * 60;
 const CLERK_WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 
+class ClerkWebhookBodyTooLarge extends Schema.TaggedError<ClerkWebhookBodyTooLarge>()(
+  "ClerkWebhookBodyTooLarge",
+  {},
+) {}
+
+const readCappedBody = <E>(stream: Stream.Stream<Uint8Array, E>, maxBytes: number) =>
+  Effect.suspend(() => {
+    const chunks: Array<Uint8Array> = [];
+    let total = 0;
+    return stream.pipe(
+      Stream.runForEach((chunk) => {
+        total += chunk.length;
+        if (total > maxBytes) return Effect.fail(new ClerkWebhookBodyTooLarge());
+        chunks.push(chunk);
+        return Effect.void;
+      }),
+      Effect.map(() => {
+        const body = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return body;
+      }),
+    );
+  });
+
+const hasNoBody = (request: HttpServerRequest.HttpServerRequest) =>
+  request.source instanceof Request && request.source.body === null;
+
 /** Verifies Svix's `v1` HMAC-SHA256 signature over `<id>.<timestamp>.<body>`. */
 const verifyClerkSignature = Effect.fn("relay.account_deletion.verify_clerk_signature")(
   function* (
@@ -472,13 +504,17 @@ export const handleClerkWebhook = Effect.fn("relay.account_deletion.clerk_webhoo
   if (Number.isFinite(declaredLength) && declaredLength > CLERK_WEBHOOK_MAX_BODY_BYTES) {
     return HttpServerResponse.empty({ status: 413 });
   }
-  const body = yield* request.text.pipe(Effect.orElseSucceed(() => null));
-  if (body === null) {
-    return HttpServerResponse.empty({ status: 400 });
+  const rawBody = yield* (
+    hasNoBody(request)
+      ? Effect.succeed(new Uint8Array(0))
+      : readCappedBody(request.stream, CLERK_WEBHOOK_MAX_BODY_BYTES)
+  ).pipe(Effect.result);
+  if (Result.isFailure(rawBody)) {
+    return HttpServerResponse.empty({
+      status: rawBody.failure._tag === "ClerkWebhookBodyTooLarge" ? 413 : 400,
+    });
   }
-  if (new TextEncoder().encode(body).byteLength > CLERK_WEBHOOK_MAX_BODY_BYTES) {
-    return HttpServerResponse.empty({ status: 413 });
-  }
+  const body = new TextDecoder().decode(rawBody.success);
   if (!(yield* verifyClerkSignature(signingSecret, request.headers, body))) {
     yield* Effect.annotateCurrentSpan({ "relay.clerk_webhook.rejected": true });
     return HttpServerResponse.empty({ status: 401 });

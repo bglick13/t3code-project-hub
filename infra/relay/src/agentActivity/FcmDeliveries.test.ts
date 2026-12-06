@@ -174,8 +174,10 @@ function harness() {
       listForUser: () => Effect.succeed([]),
       findActiveManagedForEnvironment: () => Effect.succeed([]),
       updateLiveActivityPreference: () => Effect.die("unexpected Live Activity preference update"),
+      updateManagedEndpoint: () => Effect.succeed(false),
       setHoldWebhooksWhileOffline: () => Effect.void,
       revokeForUser: () => Effect.succeed(false),
+      pruneRevokedForUser: () => Effect.void,
       getForUser: (input) =>
         Effect.sync(() =>
           current.linked && !current.revokedEnvironments.includes(input.environmentId)

@@ -151,17 +151,12 @@ const make = Effect.gen(function* () {
           ),
         );
       yield* db
-        .update(relayEnvironmentCredentials)
-        .set({
-          revokedAt: now,
-          updatedAt: now,
-        })
+        .delete(relayEnvironmentCredentials)
         .where(
           and(
             eq(relayEnvironmentCredentials.environmentId, input.environmentId),
             eq(relayEnvironmentCredentials.environmentPublicKey, input.environmentPublicKey),
             ne(relayEnvironmentCredentials.credentialId, credential.credentialId),
-            isNull(relayEnvironmentCredentials.revokedAt),
           ),
         )
         .pipe(
@@ -246,18 +241,12 @@ const make = Effect.gen(function* () {
       "relay.environment_credentials.revoke_for_environment_public_key",
     )(function* (input) {
       yield* Effect.annotateCurrentSpan({ "relay.environment_id": input.environmentId });
-      const revokedAt = DateTime.formatIso(yield* DateTime.now);
       const rows = yield* db
-        .update(relayEnvironmentCredentials)
-        .set({
-          revokedAt,
-          updatedAt: revokedAt,
-        })
+        .delete(relayEnvironmentCredentials)
         .where(
           and(
             eq(relayEnvironmentCredentials.environmentId, input.environmentId),
             eq(relayEnvironmentCredentials.environmentPublicKey, input.environmentPublicKey),
-            isNull(relayEnvironmentCredentials.revokedAt),
             notExists(
               new QueryBuilder()
                 .select({ userId: relayEnvironmentLinks.userId })
@@ -274,6 +263,7 @@ const make = Effect.gen(function* () {
         )
         .returning({
           credentialId: relayEnvironmentCredentials.credentialId,
+          revokedAt: relayEnvironmentCredentials.revokedAt,
         })
         .pipe(
           Effect.mapError(
@@ -284,7 +274,7 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-      return rows.length > 0;
+      return rows.some((row) => row.revokedAt === null);
     }),
   });
 });

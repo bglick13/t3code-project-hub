@@ -97,8 +97,6 @@ interface ManagedEndpointAllocationKey {
 interface ReserveManagedEndpointAllocationInput extends ManagedEndpointAllocationKey {
   readonly hostname: string;
   readonly tunnelName: string;
-  /** When true, migrate an existing allocation whose hostname belongs to a previous tunnel zone. */
-  readonly migrateHostname?: boolean;
 }
 
 interface RecordManagedEndpointTunnelInput extends ManagedEndpointAllocationKey {
@@ -110,6 +108,8 @@ interface RecordManagedEndpointDnsInput extends ManagedEndpointAllocationKey {
   readonly dnsRecordId: string;
   readonly tunnelId: string;
   readonly generation: number;
+  /** Commit a cross-zone hostname cutover atomically with the new zone's DNS record id. */
+  readonly hostname?: string;
 }
 
 interface MarkManagedEndpointReadyInput extends ManagedEndpointAllocationKey {
@@ -270,22 +270,13 @@ const make = Effect.gen(function* () {
             updatedAt: now,
           })
           // Refreshing updatedAt makes a re-reserved row count toward the tunnel limit again.
-          // When migrating across tunnel zones on relink, clear old-zone DNS state so provisioning
-          // creates the CNAME in the active zone instead of updating an old-zone record ID.
+          // Keep existing hostname/DNS/ready state untouched so a failed cross-zone relink leaves the old endpoint live.
           .onConflictDoUpdate({
             target: [
               relayManagedEndpointAllocations.userId,
               relayManagedEndpointAllocations.environmentId,
             ],
-            set: input.migrateHostname
-              ? {
-                  hostname: input.hostname,
-                  dnsRecordId: sql`case when ${relayManagedEndpointAllocations.hostname} = ${input.hostname} then ${relayManagedEndpointAllocations.dnsRecordId} else null end`,
-                  readyAt: sql`case when ${relayManagedEndpointAllocations.hostname} = ${input.hostname} then ${relayManagedEndpointAllocations.readyAt} else null end`,
-                  generation: sql`case when ${relayManagedEndpointAllocations.hostname} = ${input.hostname} then ${relayManagedEndpointAllocations.generation} else ${relayManagedEndpointAllocations.generation} + 1 end`,
-                  updatedAt: now,
-                }
-              : { updatedAt: now },
+            set: { updatedAt: now },
           })
           .returning(allocationSelection)
           .pipe(
@@ -354,6 +345,7 @@ const make = Effect.gen(function* () {
       return yield* db
         .update(relayManagedEndpointAllocations)
         .set({
+          ...(input.hostname === undefined ? {} : { hostname: input.hostname }),
           dnsRecordId: input.dnsRecordId,
           updatedAt: DateTime.formatIso(yield* DateTime.now),
           generation: sql`${relayManagedEndpointAllocations.generation} + 1`,

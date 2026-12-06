@@ -143,6 +143,39 @@ describe("Clerk webhook", () => {
         Effect.provide(RelayRateLimiter.layerAllowAll),
       );
       expect(rejected.status).toBe(413);
+
+      // Streamed/chunked body without Content-Length must abort reading as soon as 256 KiB is exceeded.
+      let chunksPulled = 0;
+      let streamCanceled = false;
+      const chunk = new Uint8Array(64 * 1024);
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled += 1;
+          if (chunksPulled > 20) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          streamCanceled = true;
+        },
+      });
+      const streamedOversized = HttpServerRequest.fromWeb(
+        new Request("https://relay.test/v1/webhooks/clerk", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: stream,
+          duplex: "half",
+        } as RequestInit),
+      );
+      const rejectedStream = yield* AccountDeletion.handleClerkWebhook(streamedOversized).pipe(
+        Effect.provide(RelayRateLimiter.layerAllowAll),
+      );
+      expect(rejectedStream.status).toBe(413);
+      // 4 * 64 KiB = 256 KiB, 5th chunk crosses the limit; must stop well before all 20 chunks.
+      expect(chunksPulled).toBeLessThanOrEqual(6);
+      expect(streamCanceled).toBe(true);
     }).pipe(
       Effect.provideService(RelayConfiguration.RelayConfiguration, config),
       Effect.provide(
@@ -183,6 +216,7 @@ const layerAccountDeletionTest = (fakeDb: RelayDb.RelayDb["Service"], calls: Arr
         }),
         Layer.mock(EnvironmentLinks.EnvironmentLinks, {
           getForUser: () => Effect.succeed(null),
+          pruneRevokedForUser: () => Effect.void,
         }),
         Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
         Layer.mock(HookInbox.HookInbox, {

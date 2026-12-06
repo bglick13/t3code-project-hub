@@ -50,6 +50,7 @@ import {
   RelayRateLimitedError,
   RelayEnvironmentPrincipal,
   type RelayEnvironmentConnectRequest,
+  type RelayManagedEndpoint,
   type RelayManagedEndpointOrigin,
   RelayManagedEndpointRecoveryProofPayload,
   type RelayDpopAccessTokenScope,
@@ -87,6 +88,11 @@ import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import { withSpanAttributes } from "../observability.ts";
 import { isRelayHookPath, redactRelayHookUrl } from "../hooks/HookForwarder.ts";
 import * as RelayDb from "../db.ts";
+import {
+  isAllowedManagedEndpointHostname,
+  isManagedEndpointHostname,
+  managedEndpointForHostname,
+} from "../deploymentConfig.ts";
 import * as RelayRateLimiter from "./RelayRateLimiter.ts";
 
 // Delegated IDs exceed the router's default 100-character limit; match the environment server.
@@ -382,11 +388,14 @@ export const layerEnvironmentAuth = Layer.effect(
   RelayEnvironmentAuth,
   Effect.gen(function* () {
     const credentials = yield* EnvironmentCredentials.EnvironmentCredentials;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return {
       environmentBearer: Effect.fn("relay.auth.environment.bearer")(function* (
         httpEffect,
         { credential },
       ) {
+        const clientIp = yield* clientIpKey;
+        yield* enforceRateLimit(rateLimiter, "auth", `env-auth:${clientIp}`);
         const token = readHttpAuthorizationCredential(credential);
         const principal = yield* credentials.authenticate(token).pipe(
           Effect.catchTags({
@@ -498,15 +507,17 @@ export const layerHealthApi = HttpApiBuilder.group(
   "health",
   Effect.fnUntraced(function* (handlers) {
     const db = yield* RelayDb.RelayDb;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
     return handlers.handle(
       "health",
-      Effect.fn("relay.api.health")(
-        function* () {
-          yield* db.execute(drizzleSql`SELECT 1`);
-          return { ok: true, service: "relay" as const };
-        },
-        Effect.catch(() => relayInternalErrorResponse("database_unavailable")),
-      ),
+      Effect.fn("relay.api.health")(function* () {
+        const clientIp = yield* clientIpKey;
+        yield* enforceRateLimit(rateLimiter, "auth", `health:${clientIp}`);
+        yield* db
+          .execute(drizzleSql`SELECT 1`)
+          .pipe(Effect.catch(() => relayInternalErrorResponse("database_unavailable")));
+        return { ok: true, service: "relay" as const };
+      }),
     );
   }),
 );
@@ -584,7 +595,7 @@ export const unlinkEnvironmentRecord = Effect.fn("relay.api.client.unlinkEnviron
     }
     // Deprovision after revocation commits; retry even if already revoked to finish failed Cloudflare cleanup.
     const forceDisconnect = input.forceDisconnect === true;
-    const deprovisioned = yield* managedEndpointProvider.deprovision({
+    let deprovisioned = yield* managedEndpointProvider.deprovision({
       userId: input.userId,
       environmentId: input.environmentId,
       target: deprovisionTarget,
@@ -594,12 +605,27 @@ export const unlinkEnvironmentRecord = Effect.fn("relay.api.client.unlinkEnviron
       const key = { userId: input.userId, environmentId: input.environmentId };
       const retryTarget = yield* managedEndpointProvider.prepareDeprovision(key);
       if (retryTarget !== null && (yield* links.getForUser(key)) === null) {
-        yield* managedEndpointProvider.deprovision({
+        deprovisioned = yield* managedEndpointProvider.deprovision({
           ...key,
           target: retryTarget,
           forceDisconnect,
         });
       }
+    }
+    if (deprovisioned) {
+      yield* links
+        .pruneRevokedForUser({
+          userId: input.userId,
+          environmentId: input.environmentId,
+        })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not prune revoked environment link after deprovision", {
+              environmentId: input.environmentId,
+              errorTag: error._tag,
+            }),
+          ),
+        );
     }
     return unlinked;
   },
@@ -701,6 +727,48 @@ export const registerEnvironmentTunnelRecovery = Effect.fn(
   return { status };
 });
 
+function managedEndpointHostnameFromEndpoint(endpoint: RelayManagedEndpoint): string | null {
+  if (endpoint.providerKind !== "cloudflare_tunnel") {
+    return null;
+  }
+  try {
+    const hostname = new URL(endpoint.httpBaseUrl).hostname;
+    const canonical = managedEndpointForHostname(hostname);
+    return canonical.httpBaseUrl === endpoint.httpBaseUrl &&
+      canonical.wsBaseUrl === endpoint.wsBaseUrl
+      ? hostname
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLegacyZoneEndpointMigration(input: {
+  readonly currentEndpoint: RelayManagedEndpoint;
+  readonly recoveredEndpoint: RelayManagedEndpoint;
+  readonly baseDomain: string | undefined;
+  readonly legacyBaseDomains: ReadonlyArray<string> | undefined;
+}): boolean {
+  if (!input.baseDomain || !input.legacyBaseDomains || input.legacyBaseDomains.length === 0) {
+    return false;
+  }
+  const currentHostname = managedEndpointHostnameFromEndpoint(input.currentEndpoint);
+  const recoveredHostname = managedEndpointHostnameFromEndpoint(input.recoveredEndpoint);
+  if (currentHostname === null || recoveredHostname === null) {
+    return false;
+  }
+  if (
+    isManagedEndpointHostname(currentHostname, input.baseDomain) ||
+    !isAllowedManagedEndpointHostname(currentHostname, input.baseDomain, input.legacyBaseDomains) ||
+    !isManagedEndpointHostname(recoveredHostname, input.baseDomain)
+  ) {
+    return false;
+  }
+  const currentLabel = currentHostname.slice(0, currentHostname.indexOf("."));
+  const recoveredLabel = recoveredHostname.slice(0, recoveredHostname.indexOf("."));
+  return currentLabel.length > 0 && currentLabel === recoveredLabel;
+}
+
 export const recoverEnvironmentTunnelRecord = Effect.fn(
   "relay.api.server.recoverEnvironmentTunnelRecord",
 )(function* (input: {
@@ -709,6 +777,7 @@ export const recoverEnvironmentTunnelRecord = Effect.fn(
   readonly environmentPublicKey: string;
   readonly origin: RelayManagedEndpointOrigin;
 }) {
+  const config = yield* RelayConfiguration.RelayConfiguration;
   const links = yield* EnvironmentLinks.EnvironmentLinks;
   const allocations = yield* ManagedEndpointAllocations.ManagedEndpointAllocations;
   const managedEndpointProvider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
@@ -734,11 +803,18 @@ export const recoverEnvironmentTunnelRecord = Effect.fn(
     reuseReadyTunnel: true,
   });
   const recoveredTunnelId = recovered.runtime.tunnelId;
-  if (
-    recoveredTunnelId === undefined ||
-    recovered.endpoint.httpBaseUrl !== link.endpoint.httpBaseUrl ||
-    recovered.endpoint.wsBaseUrl !== link.endpoint.wsBaseUrl
-  ) {
+  const endpointMatches =
+    recovered.endpoint.httpBaseUrl === link.endpoint.httpBaseUrl &&
+    recovered.endpoint.wsBaseUrl === link.endpoint.wsBaseUrl;
+  const endpointMigrated =
+    !endpointMatches &&
+    isLegacyZoneEndpointMigration({
+      currentEndpoint: link.endpoint,
+      recoveredEndpoint: recovered.endpoint,
+      baseDomain: config.managedEndpointBaseDomain,
+      legacyBaseDomains: config.legacyManagedEndpointBaseDomains,
+    });
+  if (recoveredTunnelId === undefined || (!endpointMatches && !endpointMigrated)) {
     if (recoveredTunnelId !== undefined) {
       yield* managedEndpointProvider
         .release({
@@ -758,6 +834,36 @@ export const recoverEnvironmentTunnelRecord = Effect.fn(
         );
     }
     return yield* new HttpApiError.Unauthorized({});
+  }
+  if (endpointMigrated) {
+    const updated = yield* links.updateManagedEndpoint({
+      userId: input.userId,
+      environmentId: input.environmentId,
+      environmentPublicKey: input.environmentPublicKey,
+      endpoint: recovered.endpoint,
+    });
+    if (!updated) {
+      yield* managedEndpointProvider
+        .release({
+          userId: input.userId,
+          environmentId: input.environmentId,
+          expectedTunnelId: recoveredTunnelId,
+        })
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning(
+              "Failed to clean up a migrated tunnel after its link became inactive",
+              {
+                userId: input.userId,
+                environmentId: input.environmentId,
+                tunnelId: recoveredTunnelId,
+                cause,
+              },
+            ),
+          ),
+        );
+      return yield* new HttpApiError.Unauthorized({});
+    }
   }
 
   const enabled = yield* allocations.enableRecovery({

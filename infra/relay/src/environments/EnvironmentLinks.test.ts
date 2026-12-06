@@ -13,7 +13,7 @@ import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 import * as RelayDb from "../db.ts";
-import { relayEnvironmentLinks } from "../persistence/schema.ts";
+import { relayEnvironmentLinks, relayManagedEndpointAllocations } from "../persistence/schema.ts";
 import * as EnvironmentLinks from "./EnvironmentLinks.ts";
 
 describe("EnvironmentLinks", () => {
@@ -27,8 +27,11 @@ describe("EnvironmentLinks", () => {
       execute: () => Effect.void,
       select: () => ({
         from: () => ({
-          where: () => Effect.succeed([{ activeEnvironments: 0 }]),
+          where: () => Effect.succeed([{ activeEnvironments: 0, storedEnvironments: 0 }]),
         }),
+      }),
+      delete: () => ({
+        where: () => Effect.void,
       }),
       update: () => ({
         set: (values: Record<string, unknown>) => ({
@@ -162,9 +165,21 @@ describe("EnvironmentLinks", () => {
   );
 
   it.effect("revokes only the active link owned by the requesting user", () => {
+    const deleteConditions: Array<unknown> = [];
     const updateValues: Array<Record<string, unknown>> = [];
     const whereConditions: Array<unknown> = [];
     const fakeDb = {
+      delete: (table: unknown) => {
+        expect(table).toBe(relayEnvironmentLinks);
+        return {
+          where: (condition: unknown) => {
+            deleteConditions.push(condition);
+            return {
+              returning: () => Effect.succeed([]),
+            };
+          },
+        };
+      },
       update: (table: unknown) => {
         expect(table).toBe(relayEnvironmentLinks);
         return {
@@ -193,12 +208,16 @@ describe("EnvironmentLinks", () => {
       });
 
       expect(revoked).toBe(true);
+      expect(deleteConditions).toHaveLength(1);
       expect(updateValues).toHaveLength(1);
       expect(updateValues[0]?.revokedAt).toEqual(updateValues[0]?.updatedAt);
       expect(typeof updateValues[0]?.revokedAt).toBe("string");
       expect(whereConditions).toHaveLength(1);
 
       const dialect = new PgDialect();
+      const deleteQuery = dialect.sqlToQuery(deleteConditions[0] as never);
+      expect(deleteQuery.sql).toContain("not exists");
+      expect(deleteQuery.sql).toContain('"relay_managed_endpoint_allocations"');
       const query = dialect.sqlToQuery(whereConditions[0] as never);
       expect(query.sql).toContain('"relay_environment_links"."user_id" = $1');
       expect(query.sql).toContain('"relay_environment_links"."environment_id" = $2');
@@ -262,6 +281,18 @@ describe("EnvironmentLinks", () => {
                     .onConflictDoUpdate(config as never),
                 ),
             }),
+          }),
+          delete: (table: typeof relayEnvironmentLinks) => ({
+            where: (condition: SQL | undefined) => {
+              const base = db.delete(table).where(condition);
+              return Object.assign(
+                Effect.promise(() => base),
+                {
+                  returning: (fields: Record<string, unknown>) =>
+                    Effect.promise(() => base.returning(fields as never)),
+                },
+              );
+            },
           }),
           update: (table: typeof relayEnvironmentLinks) => ({
             set: (values: Partial<typeof relayEnvironmentLinks.$inferInsert>) => ({
@@ -396,20 +427,29 @@ describe("EnvironmentLinks", () => {
             if (isOtherCount) {
               return Effect.yieldNow.pipe(
                 Effect.andThen(
-                  Effect.sync(() => [
-                    {
-                      activeEnvironments: [...activeEnvs].filter((id) => id !== envId).length,
-                    },
-                  ]),
+                  Effect.sync(() => {
+                    const count = [...activeEnvs].filter((id) => id !== envId).length;
+                    return [
+                      {
+                        activeEnvironments: count,
+                        storedEnvironments: count,
+                      },
+                    ];
+                  }),
                 ),
               );
             }
             return {
               limit: () =>
-                Effect.sync(() => (activeEnvs.has(envId) ? [{ environmentId: envId }] : [])),
+                Effect.sync(() =>
+                  activeEnvs.has(envId) ? [{ environmentId: envId, revokedAt: null }] : [],
+                ),
             };
           },
         }),
+      }),
+      delete: () => ({
+        where: () => Effect.void,
       }),
       insert: () => ({
         values: (values: { readonly environmentId: string }) => ({
@@ -468,4 +508,204 @@ describe("EnvironmentLinks", () => {
       ),
     );
   });
+
+  it.effect(
+    "bounds stored rows across link/unlink churn while preserving revoked rows that still owe managed-tunnel teardown",
+    () =>
+      Effect.gen(function* () {
+        const pg = yield* Effect.acquireRelease(
+          Effect.promise(() => PGlite.create()),
+          (client) => Effect.promise(() => client.close()),
+        );
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const migrationsDir = yield* path.fromFileUrl(
+          new URL("../../migrations/postgres/", import.meta.url),
+        );
+        for (const name of (yield* fs.readDirectory(migrationsDir)).toSorted()) {
+          const migration = yield* fs.readFileString(`${migrationsDir}${name}/migration.sql`);
+          yield* Effect.promise(() => pg.exec(migration));
+        }
+
+        const db = drizzle({ client: pg });
+        const effectDb = {
+          $client: {
+            withTransaction: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+          },
+          execute: (query: SQL) => Effect.promise(() => db.execute(query)),
+          select: (fields?: Record<string, unknown>) => ({
+            from: (table: typeof relayEnvironmentLinks) => ({
+              where: (condition: SQL | undefined) => {
+                const base = db
+                  .select(fields as never)
+                  .from(table)
+                  .where(condition);
+                const run = Effect.promise(() => base);
+                return Object.assign(run, {
+                  limit: (n: number) => Effect.promise(() => base.limit(n)),
+                });
+              },
+            }),
+          }),
+          insert: (table: typeof relayEnvironmentLinks) => ({
+            values: (values: typeof relayEnvironmentLinks.$inferInsert) => ({
+              onConflictDoUpdate: (config: {
+                target: unknown;
+                set: Partial<typeof relayEnvironmentLinks.$inferInsert>;
+              }) =>
+                Effect.promise(() =>
+                  db
+                    .insert(table)
+                    .values(values)
+                    .onConflictDoUpdate(config as never),
+                ),
+            }),
+          }),
+          delete: (table: typeof relayEnvironmentLinks) => ({
+            where: (condition: SQL | undefined) => {
+              const base = db.delete(table).where(condition);
+              return Object.assign(
+                Effect.promise(() => base),
+                {
+                  returning: (fields: Record<string, unknown>) =>
+                    Effect.promise(() => base.returning(fields as never)),
+                },
+              );
+            },
+          }),
+          update: (table: typeof relayEnvironmentLinks) => ({
+            set: (values: Partial<typeof relayEnvironmentLinks.$inferInsert>) => ({
+              where: (condition: SQL | undefined) => {
+                const base = db.update(table).set(values).where(condition);
+                return Object.assign(
+                  Effect.promise(() => base),
+                  {
+                    returning: (fields: Record<string, unknown>) =>
+                      Effect.promise(() => base.returning(fields as never)),
+                  },
+                );
+              },
+            }),
+          }),
+        } as unknown as RelayDb.RelayDb["Service"];
+
+        const links = yield* Effect.service(EnvironmentLinks.EnvironmentLinks).pipe(
+          Effect.provide(
+            EnvironmentLinks.layer.pipe(Layer.provide(Layer.succeed(RelayDb.RelayDb, effectDb))),
+          ),
+        );
+
+        const upsertEnv = (environmentId: string, managedTunnelsEnabled: boolean) =>
+          links.upsert({
+            userId: "user-churn",
+            request: {
+              notificationsEnabled: true,
+              liveActivitiesEnabled: false,
+              managedTunnelsEnabled,
+            } as never,
+            proof: {
+              environmentId,
+              environmentPublicKey: `key-${environmentId}`,
+              descriptor: { label: environmentId },
+            } as never,
+            endpoint: managedTunnelsEnabled
+              ? {
+                  httpBaseUrl: `https://${environmentId}.b3tunnels.dev/`,
+                  wsBaseUrl: `wss://${environmentId}.b3tunnels.dev/ws`,
+                  providerKind: "cloudflare_tunnel",
+                }
+              : {
+                  httpBaseUrl: "http://127.0.0.1:3773/",
+                  wsBaseUrl: "ws://127.0.0.1:3773/",
+                  providerKind: "manual",
+                },
+          });
+
+        // 1. Repeated publish-only link/unlink churn leaves zero stale rows.
+        for (let i = 0; i < 35; i++) {
+          yield* upsertEnv(`publish-churn-${i}`, false);
+          expect(
+            yield* links.revokeForUser({
+              userId: "user-churn",
+              environmentId: `publish-churn-${i}`,
+            }),
+          ).toBe(true);
+        }
+        expect(yield* Effect.promise(() => db.select().from(relayEnvironmentLinks))).toHaveLength(
+          0,
+        );
+
+        // 2. Managed link with an unreleased allocation keeps its revoked row so ManagedTunnelLimits
+        //    still recognizes teardown is owed.
+        yield* upsertEnv("managed-teardown", true);
+        yield* Effect.promise(() =>
+          db.insert(relayManagedEndpointAllocations).values({
+            userId: "user-churn",
+            environmentId: "managed-teardown",
+            hostname: "prod-managed-teardown.b3tunnels.dev",
+            tunnelId: "tunnel-1",
+            tunnelName: "t3coderelay-managedendpoint-prod-0000000000000001",
+            dnsRecordId: "dns-1",
+            readyAt: "2026-08-25T12:00:00.000Z",
+            origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+            generation: 1,
+            createdAt: "2026-08-25T12:00:00.000Z",
+            updatedAt: "2026-08-25T12:00:00.000Z",
+          }),
+        );
+        expect(
+          yield* links.revokeForUser({ userId: "user-churn", environmentId: "managed-teardown" }),
+        ).toBe(true);
+        const retained = yield* Effect.promise(() => db.select().from(relayEnvironmentLinks));
+        expect(retained).toHaveLength(1);
+        expect(retained[0]?.environmentId).toBe("managed-teardown");
+        expect(retained[0]?.revokedAt).not.toBeNull();
+
+        // Even after another link upsert, the revoked row with an unreleased allocation stays preserved.
+        yield* upsertEnv("active-other", false);
+        expect(yield* Effect.promise(() => db.select().from(relayEnvironmentLinks))).toHaveLength(
+          2,
+        );
+
+        // 3. Once the allocation is removed (deprovision completed), pruneRevokedForUser/upsert deletes it.
+        yield* Effect.promise(() => db.delete(relayManagedEndpointAllocations));
+        yield* links.pruneRevokedForUser({
+          userId: "user-churn",
+          environmentId: "managed-teardown",
+        });
+        const afterCleanup = yield* Effect.promise(() => db.select().from(relayEnvironmentLinks));
+        expect(afterCleanup.map((row) => row.environmentId)).toEqual(["active-other"]);
+
+        // 4. Hard cap on total stored rows bounds even unreleased-teardown churn.
+        for (let i = 0; i < EnvironmentLinks.MAX_STORED_ENVIRONMENT_LINKS - 1; i++) {
+          const envId = `stuck-${i}`;
+          yield* upsertEnv(envId, true);
+          yield* Effect.promise(() =>
+            db.insert(relayManagedEndpointAllocations).values({
+              userId: "user-churn",
+              environmentId: envId,
+              hostname: `prod-${envId}.b3tunnels.dev`,
+              tunnelId: `tunnel-${i}`,
+              tunnelName: `t3coderelay-managedendpoint-prod-${i.toString(16).padStart(16, "0")}`,
+              dnsRecordId: `dns-${i}`,
+              readyAt: "2026-08-25T12:00:00.000Z",
+              origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+              generation: 1,
+              createdAt: "2026-08-25T12:00:00.000Z",
+              updatedAt: "2026-08-25T12:00:00.000Z",
+            }),
+          );
+          yield* links.revokeForUser({ userId: "user-churn", environmentId: envId });
+        }
+        const storedBeforeCap = yield* Effect.promise(() =>
+          db.select().from(relayEnvironmentLinks),
+        );
+        expect(storedBeforeCap).toHaveLength(EnvironmentLinks.MAX_STORED_ENVIRONMENT_LINKS);
+        const overStoredCap = yield* Effect.flip(upsertEnv("over-stored-cap", false));
+        expect(overStoredCap).toMatchObject({
+          _tag: "EnvironmentLinkLimitExceeded",
+          environmentId: "over-stored-cap",
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

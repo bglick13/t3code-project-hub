@@ -10,10 +10,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { and, count, eq, isNull, ne, or, sql } from "drizzle-orm";
+import { and, count, eq, gt, isNotNull, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import * as RelayDb from "../db.ts";
-import { relayEnvironmentLinks } from "../persistence/schema.ts";
+import { relayEnvironmentLinks, relayManagedEndpointAllocations } from "../persistence/schema.ts";
+
+/** Hard bound on total stored rows (active + pending-teardown revoked) per user. */
+export const MAX_STORED_ENVIRONMENT_LINKS = DEFAULT_MAX_LINKED_ENVIRONMENTS * 2;
 
 export interface RelayLinkedEnvironmentRecord extends RelayClientEnvironmentRecord {
   readonly environmentPublicKey: string;
@@ -168,10 +172,20 @@ export class EnvironmentLinks extends Context.Service<
       readonly environmentPublicKey: string;
       readonly liveActivitiesEnabled: boolean;
     }) => Effect.Effect<boolean, EnvironmentLinkEnvironmentLookupPersistenceError>;
+    readonly updateManagedEndpoint: (input: {
+      readonly userId: string;
+      readonly environmentId: string;
+      readonly environmentPublicKey: string;
+      readonly endpoint: RelayManagedEndpoint;
+    }) => Effect.Effect<boolean, EnvironmentLinkEnvironmentLookupPersistenceError>;
     readonly revokeForUser: (input: {
       readonly userId: string;
       readonly environmentId: string;
     }) => Effect.Effect<boolean, EnvironmentLinkRevokePersistenceError>;
+    readonly pruneRevokedForUser: (input: {
+      readonly userId: string;
+      readonly environmentId: string;
+    }) => Effect.Effect<void, EnvironmentLinkRevokePersistenceError>;
   }
 >()("t3code-relay/environments/EnvironmentLinks") {}
 
@@ -189,6 +203,26 @@ function agentAwarenessDeliveryUserKeyCondition(input: {
     eq(relayEnvironmentLinks.environmentPublicKey, input.environmentPublicKey),
   );
 }
+
+// Keep a revoked link while an unreleased managed tunnel allocation still owes teardown,
+// because ManagedTunnelLimits.withdrawnLink reads revoked_at/updated_at to exclude it.
+const unreleasedAllocationForLink = () =>
+  new QueryBuilder()
+    .select({ userId: relayManagedEndpointAllocations.userId })
+    .from(relayManagedEndpointAllocations)
+    .where(
+      and(
+        eq(relayManagedEndpointAllocations.userId, relayEnvironmentLinks.userId),
+        eq(relayManagedEndpointAllocations.environmentId, relayEnvironmentLinks.environmentId),
+        or(
+          isNull(relayManagedEndpointAllocations.tunnelReleasedAt),
+          gt(
+            relayManagedEndpointAllocations.updatedAt,
+            relayManagedEndpointAllocations.tunnelReleasedAt,
+          ),
+        ),
+      ),
+    );
 
 const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
@@ -217,30 +251,56 @@ const make = Effect.gen(function* () {
             yield* db.execute(
               sql`select pg_advisory_xact_lock(hashtextextended(${`environment-link-limit:${input.userId}`}, 0))`,
             );
-            const otherActiveRows = yield* db
-              .select({ activeEnvironments: count() })
+            // Reclaim revoked rows that no longer owe managed-tunnel teardown before checking caps.
+            yield* db
+              .delete(relayEnvironmentLinks)
+              .where(
+                and(
+                  eq(relayEnvironmentLinks.userId, input.userId),
+                  isNotNull(relayEnvironmentLinks.revokedAt),
+                  notExists(unreleasedAllocationForLink()),
+                ),
+              );
+            const otherCounts = yield* db
+              .select({
+                activeEnvironments: count(
+                  sql`case when ${relayEnvironmentLinks.revokedAt} is null then 1 end`,
+                ),
+                storedEnvironments: count(),
+              })
               .from(relayEnvironmentLinks)
               .where(
                 and(
                   eq(relayEnvironmentLinks.userId, input.userId),
                   ne(relayEnvironmentLinks.environmentId, environmentId),
-                  isNull(relayEnvironmentLinks.revokedAt),
                 ),
               );
-            const otherActive = otherActiveRows[0]?.activeEnvironments ?? 0;
-            if (otherActive >= DEFAULT_MAX_LINKED_ENVIRONMENTS) {
-              const existingActive = yield* db
-                .select({ environmentId: relayEnvironmentLinks.environmentId })
+            const otherActive = otherCounts[0]?.activeEnvironments ?? 0;
+            const otherStored = otherCounts[0]?.storedEnvironments ?? 0;
+            if (
+              otherActive >= DEFAULT_MAX_LINKED_ENVIRONMENTS ||
+              otherStored >= MAX_STORED_ENVIRONMENT_LINKS
+            ) {
+              const existingRow = yield* db
+                .select({
+                  environmentId: relayEnvironmentLinks.environmentId,
+                  revokedAt: relayEnvironmentLinks.revokedAt,
+                })
                 .from(relayEnvironmentLinks)
                 .where(
                   and(
                     eq(relayEnvironmentLinks.userId, input.userId),
                     eq(relayEnvironmentLinks.environmentId, environmentId),
-                    isNull(relayEnvironmentLinks.revokedAt),
                   ),
                 )
                 .limit(1);
-              if (existingActive.length === 0) {
+              const isActiveRelink =
+                existingRow[0] !== undefined && existingRow[0].revokedAt === null;
+              const violatesActiveCap =
+                otherActive >= DEFAULT_MAX_LINKED_ENVIRONMENTS && !isActiveRelink;
+              const violatesStoredCap =
+                otherStored >= MAX_STORED_ENVIRONMENT_LINKS && existingRow.length === 0;
+              if (violatesActiveCap || violatesStoredCap) {
                 return yield* new EnvironmentLinkLimitExceeded({
                   userId: input.userId,
                   environmentId,
@@ -555,10 +615,69 @@ const make = Effect.gen(function* () {
       return rows.length > 0;
     }),
 
+    updateManagedEndpoint: Effect.fn("relay.environment_links.update_managed_endpoint")(
+      function* (input) {
+        yield* Effect.annotateCurrentSpan({ "relay.environment_id": input.environmentId });
+        const rows = yield* db
+          .update(relayEnvironmentLinks)
+          .set({
+            endpointHttpBaseUrl: input.endpoint.httpBaseUrl,
+            endpointWsBaseUrl: input.endpoint.wsBaseUrl,
+            endpointProviderKind: input.endpoint.providerKind,
+            updatedAt: DateTime.formatIso(yield* DateTime.now),
+          })
+          .where(
+            and(
+              eq(relayEnvironmentLinks.userId, input.userId),
+              eq(relayEnvironmentLinks.environmentId, input.environmentId),
+              eq(relayEnvironmentLinks.environmentPublicKey, input.environmentPublicKey),
+              eq(relayEnvironmentLinks.endpointProviderKind, "cloudflare_tunnel"),
+              eq(relayEnvironmentLinks.managedTunnelsEnabled, true),
+              isNull(relayEnvironmentLinks.revokedAt),
+            ),
+          )
+          .returning({ environmentId: relayEnvironmentLinks.environmentId })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new EnvironmentLinkEnvironmentLookupPersistenceError({
+                  environmentId: input.environmentId,
+                  cause,
+                }),
+            ),
+          );
+        return rows.length > 0;
+      },
+    ),
+
     revokeForUser: Effect.fn("relay.environment_links.revoke_for_user")(function* (input) {
       yield* Effect.annotateCurrentSpan({
         "relay.environment_id": input.environmentId,
       });
+      const deleted = yield* db
+        .delete(relayEnvironmentLinks)
+        .where(
+          and(
+            eq(relayEnvironmentLinks.userId, input.userId),
+            eq(relayEnvironmentLinks.environmentId, input.environmentId),
+            isNull(relayEnvironmentLinks.revokedAt),
+            notExists(unreleasedAllocationForLink()),
+          ),
+        )
+        .returning({ environmentId: relayEnvironmentLinks.environmentId })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new EnvironmentLinkRevokePersistenceError({
+                userId: input.userId,
+                environmentId: input.environmentId,
+                cause,
+              }),
+          ),
+        );
+      if (deleted.length > 0) {
+        return true;
+      }
       const revokedAt = DateTime.formatIso(yield* DateTime.now);
       const rows = yield* db
         .update(relayEnvironmentLinks)
@@ -586,6 +705,34 @@ const make = Effect.gen(function* () {
         );
       return rows.length > 0;
     }),
+
+    pruneRevokedForUser: Effect.fn("relay.environment_links.prune_revoked_for_user")(
+      function* (input) {
+        yield* Effect.annotateCurrentSpan({
+          "relay.environment_id": input.environmentId,
+        });
+        yield* db
+          .delete(relayEnvironmentLinks)
+          .where(
+            and(
+              eq(relayEnvironmentLinks.userId, input.userId),
+              eq(relayEnvironmentLinks.environmentId, input.environmentId),
+              isNotNull(relayEnvironmentLinks.revokedAt),
+              notExists(unreleasedAllocationForLink()),
+            ),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new EnvironmentLinkRevokePersistenceError({
+                  userId: input.userId,
+                  environmentId: input.environmentId,
+                  cause,
+                }),
+            ),
+          );
+      },
+    ),
   });
 });
 

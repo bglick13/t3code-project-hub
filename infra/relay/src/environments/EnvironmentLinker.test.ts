@@ -139,8 +139,10 @@ function layerTest(input?: {
           findActiveManagedForEnvironment: () => Effect.succeed([]),
           updateLiveActivityPreference: () =>
             Effect.die("unexpected Live Activity preference update"),
+          updateManagedEndpoint: () => Effect.succeed(false),
           setHoldWebhooksWhileOffline: () => Effect.void,
           revokeForUser: () => Effect.succeed(false),
+          pruneRevokedForUser: () => Effect.void,
         }),
         Layer.succeed(EnvironmentCredentials.EnvironmentCredentials, {
           create: () => Effect.succeed("t3env_credential_secret"),
@@ -162,6 +164,7 @@ function layerTest(input?: {
                   providerKind: "cloudflare_tunnel",
                 },
                 runtime: { providerKind: "cloudflare_tunnel", connectorToken: "connector-token" },
+                allocationGeneration: 3,
               })),
         }),
       ),
@@ -446,6 +449,7 @@ describe("EnvironmentLinker", () => {
       const deprovisionCalls: Array<{
         readonly environmentId: string;
         readonly forceDisconnect?: boolean;
+        readonly expectedGeneration?: number;
       }> = [];
       return Effect.gen(function* () {
         const { request } = yield* makeRequest;
@@ -454,9 +458,10 @@ describe("EnvironmentLinker", () => {
           linker.link({ userId: "user_123", request: { ...request, managedTunnelsEnabled: true } }),
         );
         expect(error).toMatchObject({ _tag: "EnvironmentLinkLimitExceeded" });
-        // First deprovision call is leftover check before provision; second is rollback cleanup after cap hit.
+        // First deprovision call is leftover check before provision; second is generation-scoped rollback.
         expect(deprovisionCalls.at(-1)).toEqual({
           environmentId: "env-link-test",
+          expectedGeneration: 3,
           forceDisconnect: true,
         });
       }).pipe(
@@ -475,10 +480,70 @@ describe("EnvironmentLinker", () => {
               Effect.sync(() => {
                 deprovisionCalls.push({
                   environmentId: input.environmentId,
+                  ...(input.expectedGeneration === undefined
+                    ? {}
+                    : { expectedGeneration: input.expectedGeneration }),
                   ...(input.forceDisconnect === undefined
                     ? {}
                     : { forceDisconnect: input.forceDisconnect }),
                 });
+                return true;
+              }),
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "does not delete a concurrent winning link's tunnel during a losing cap-race rollback",
+    () => {
+      let getCalls = 0;
+      const rollbackDeprovisions: Array<unknown> = [];
+      return Effect.gen(function* () {
+        const { request } = yield* makeRequest;
+        const linker = yield* EnvironmentLinker.EnvironmentLinker;
+        const error = yield* Effect.flip(
+          linker.link({ userId: "user_123", request: { ...request, managedTunnelsEnabled: true } }),
+        );
+        expect(error).toMatchObject({ _tag: "EnvironmentLinkLimitExceeded" });
+        // The winning link became active between provision and rollback; rollback must not deprovision it.
+        expect(rollbackDeprovisions).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            getForUser: (input) =>
+              Effect.sync(() => {
+                getCalls += 1;
+                if (getCalls === 1) {
+                  return null;
+                }
+                return {
+                  environmentId: input.environmentId as never,
+                  label: "Winning Concurrent Link",
+                  endpoint: {
+                    httpBaseUrl: "https://winning.example.test/",
+                    wsBaseUrl: "wss://winning.example.test/ws",
+                    providerKind: "cloudflare_tunnel",
+                  },
+                  environmentPublicKey: environmentKeyPair.publicKey,
+                  linkedAt: "2026-08-25T12:00:00.000Z",
+                };
+              }),
+            upsert: (input) =>
+              Effect.fail(
+                new EnvironmentLinks.EnvironmentLinkLimitExceeded({
+                  userId: input.userId,
+                  environmentId: input.proof.environmentId,
+                  maxEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+                  activeEnvironments: DEFAULT_MAX_LINKED_ENVIRONMENTS,
+                }),
+              ),
+            deprovision: (input) =>
+              Effect.sync(() => {
+                if (input.target === undefined) {
+                  rollbackDeprovisions.push(input);
+                }
                 return true;
               }),
           }),

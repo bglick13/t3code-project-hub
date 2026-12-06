@@ -143,7 +143,7 @@ describe("ManagedEndpointAllocations", () => {
   });
 
   it.effect(
-    "migrates hostname and clears old-zone DNS state on reserve when migrateHostname is true",
+    "preserves existing legacy-zone state on reserve and commits cross-zone hostname atomically on recordDns",
     () =>
       Effect.gen(function* () {
         const pg = yield* Effect.acquireRelease(
@@ -176,6 +176,34 @@ describe("ManagedEndpointAllocations", () => {
               }),
             }),
           }),
+          update: (table: typeof relayManagedEndpointAllocations) => ({
+            set: (values: Record<string, unknown>) => ({
+              where: (condition: unknown) => ({
+                returning: (fields: Record<string, unknown>) =>
+                  Effect.promise(() =>
+                    db
+                      .update(table)
+                      .set(values as never)
+                      .where(condition as never)
+                      .returning(fields as never),
+                  ),
+              }),
+            }),
+          }),
+          select: (fields: Record<string, unknown>) => ({
+            from: (table: typeof relayManagedEndpointAllocations) => ({
+              where: (condition: unknown) => ({
+                limit: (n: number) =>
+                  Effect.promise(() =>
+                    db
+                      .select(fields as never)
+                      .from(table)
+                      .where(condition as never)
+                      .limit(n),
+                  ),
+              }),
+            }),
+          }),
         } as unknown as RelayDb.RelayDb["Service"];
 
         yield* Effect.promise(() =>
@@ -198,7 +226,7 @@ describe("ManagedEndpointAllocations", () => {
           ManagedEndpointAllocations.ManagedEndpointAllocations,
         ).pipe(Effect.provide(layerWithDb(effectDb)));
 
-        // Without migrateHostname (recovery path), the existing legacy hostname & DNS ID stay intact.
+        // Reserve must leave existing legacy hostname, DNS id, readyAt, and generation intact.
         const kept = yield* allocations.reserve({
           userId: "user-1",
           environmentId: "env-1",
@@ -212,41 +240,23 @@ describe("ManagedEndpointAllocations", () => {
           generation: 4,
         });
 
-        // With migrateHostname (re-link path), the hostname migrates and old-zone DNS/ready state resets.
-        const migrated = yield* allocations.reserve({
+        // recordDns commits the new-zone hostname + DNS record id atomically without dropping readyAt.
+        const dnsGeneration = yield* allocations.recordDns({
           userId: "user-1",
           environmentId: "env-1",
-          hostname: "prod-0123456789abcdef.b3tunnels.dev",
-          tunnelName: "t3coderelay-managedendpoint-prod-0123456789abcdef",
-          migrateHostname: true,
-        });
-        expect(migrated).toMatchObject({
-          hostname: "prod-0123456789abcdef.b3tunnels.dev",
-          tunnelId: "tunnel-1",
-          dnsRecordId: null,
-          readyAt: null,
-          generation: 5,
-        });
-
-        // Same-zone reserve with migrateHostname leaves dnsRecordId/readyAt/generation untouched.
-        yield* Effect.promise(() =>
-          pg.query(
-            `update relay_managed_endpoint_allocations
-             set dns_record_id = 'new-zone-dns-id', ready_at = '2026-08-25T12:00:00.000Z'
-             where user_id = 'user-1' and environment_id = 'env-1'`,
-          ),
-        );
-        const sameZone = yield* allocations.reserve({
-          userId: "user-1",
-          environmentId: "env-1",
-          hostname: "prod-0123456789abcdef.b3tunnels.dev",
-          tunnelName: "t3coderelay-managedendpoint-prod-0123456789abcdef",
-          migrateHostname: true,
-        });
-        expect(sameZone).toMatchObject({
           hostname: "prod-0123456789abcdef.b3tunnels.dev",
           dnsRecordId: "new-zone-dns-id",
-          readyAt: "2026-08-25T12:00:00.000Z",
+          tunnelId: "tunnel-1",
+          generation: 4,
+        });
+        expect(dnsGeneration).toBe(5);
+
+        const committed = yield* allocations.get({ userId: "user-1", environmentId: "env-1" });
+        expect(committed).toMatchObject({
+          hostname: "prod-0123456789abcdef.b3tunnels.dev",
+          tunnelId: "tunnel-1",
+          dnsRecordId: "new-zone-dns-id",
+          readyAt: "2026-08-25T11:00:00.000Z",
           generation: 5,
         });
       }).pipe(Effect.provide(NodeServices.layer)),
