@@ -4501,6 +4501,22 @@ const make = Effect.gen(function* () {
                 return new ProjectHubStorageError({ operation: "transfer.import.tx", cause });
               }),
             );
+
+          // Publish committed config/coordinator indexes uninterruptibly right after commit,
+          // before backup/transfer cleanup that can be interrupted.
+          yield* Effect.uninterruptible(
+            configService.refreshProjectCache(targetProjectId).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning(
+                  "Project Hub import succeeded, but refreshing config cache failed",
+                  {
+                    targetProjectId,
+                    cause,
+                  },
+                ),
+              ),
+            ),
+          );
         }).pipe(
           Effect.catch((originalError) =>
             Effect.gen(function* () {
@@ -4517,7 +4533,16 @@ const make = Effect.gen(function* () {
               return yield* originalError;
             }),
           ),
-          Effect.onInterrupt(() => restoreAndCleanup("interrupt").pipe(Effect.asVoid)),
+          Effect.onInterrupt(() =>
+            restoreAndCleanup("interrupt").pipe(
+              Effect.andThen(
+                Effect.uninterruptible(
+                  configService.refreshProjectCache(targetProjectId).pipe(Effect.ignore),
+                ),
+              ),
+              Effect.asVoid,
+            ),
+          ),
         );
 
         if (backedUp) {
@@ -4536,17 +4561,6 @@ const make = Effect.gen(function* () {
         if (wroteTransferState) {
           yield* fs.remove(transferStatePath, { force: true }).pipe(Effect.ignore);
         }
-
-        // Refresh in-memory config/coordinator indexes right after the SQL import commits,
-        // even when Coordinator launch is skipped (e.g. preserved Coordinator binding).
-        yield* configService.refreshProjectCache(targetProjectId).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning("Project Hub import succeeded, but refreshing config cache failed", {
-              targetProjectId,
-              cause,
-            }),
-          ),
-        );
 
         let finalCoordinatorThreadId =
           keptCoordinatorThreadId ?? resolvedInitialCoordinatorThreadId;

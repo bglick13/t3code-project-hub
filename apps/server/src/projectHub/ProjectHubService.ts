@@ -1871,7 +1871,7 @@ const make = Effect.gen(function* () {
               : "Bootstrap key belongs to a different source project or environment.",
         });
       }
-      const currentConfig = yield* configService.get(input.projectId);
+      const currentConfig = yield* configService.refreshProjectCache(input.projectId);
       if (currentConfig === null || currentConfig.handoffTombstone != null) {
         return yield* new ProjectHubConflictError({
           entity: "ProjectHubBootstrap",
@@ -2835,17 +2835,26 @@ const make = Effect.gen(function* () {
             );
 
           txCommitted = true;
+          const refreshedConfig = yield* Effect.uninterruptible(
+            configService.refreshProjectCache(input.projectId),
+          );
           if (outcome.replayed) {
             yield* cleanupOwnedBlobs();
           }
-          return outcome;
+          return { ...outcome, refreshedConfig };
         }).pipe(
           Effect.onExit((exit) => {
+            const refreshOnTxExit =
+              Exit.isFailure(exit) && txEntered
+                ? Effect.uninterruptible(
+                    configService.refreshProjectCache(input.projectId).pipe(Effect.ignore),
+                  )
+                : Effect.void;
             if (!Exit.isFailure(exit) || txCommitted || ownedBlobPaths.length === 0) {
-              return Effect.void;
+              return refreshOnTxExit;
             }
             if (!txEntered || preparedArtifacts.length === 0) {
-              return cleanupOwnedBlobs();
+              return cleanupOwnedBlobs().pipe(Effect.andThen(refreshOnTxExit));
             }
             // If cancellation arrived during an uninterruptible SQLite COMMIT, check whether the
             // staged artifact versions durably committed before deleting any blob files.
@@ -2858,6 +2867,9 @@ const make = Effect.gen(function* () {
               `.pipe(
                 Effect.flatMap((rows) => (rows.length > 0 ? Effect.void : cleanupOwnedBlobs())),
                 Effect.ignore,
+                Effect.andThen(
+                  configService.refreshProjectCache(input.projectId).pipe(Effect.ignore),
+                ),
               ),
             );
           }),
@@ -2881,9 +2893,7 @@ const make = Effect.gen(function* () {
           }
         }
 
-        // Refresh in-memory enabled/configured cache, then materialize disk/Coordinator/timers only for active Hubs.
-        const refreshedConfig = yield* configService.refreshProjectCache(input.projectId);
-        const baseConfig = refreshedConfig ?? txOutcome.result.config;
+        const baseConfig = txOutcome.refreshedConfig ?? txOutcome.result.config;
         if (txOutcome.replayed && (!baseConfig.enabled || baseConfig.handoffTombstone != null)) {
           return {
             ...txOutcome.result,

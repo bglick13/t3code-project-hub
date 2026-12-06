@@ -23,7 +23,9 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -57,6 +59,7 @@ import * as RuntimeRequestService from "../orchestration-v2/RuntimeRequestServic
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegenerationService from "../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -1064,6 +1067,73 @@ it.effect(
         expect(ctx).toContain(workerRemoteFast);
         expect(ctx).toContain("branch: t3/remote-fast");
         expect(ctx).not.toContain(workerRemoteStalled);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "publishes hasEnabledHub before post-commit bootstrap analytics cancellation and refreshes cache on receipt replay",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bootstrap-cache-r2-" });
+        const projectId = ProjectId.make("project-bootstrap-cache-r2");
+        const analyticsEntered = yield* Deferred.make<void>();
+        const releaseAnalytics = yield* Deferred.make<void>();
+
+        const analyticsLayer = Layer.mock(AnalyticsService.AnalyticsService)({
+          record: (event) =>
+            event === "project_hub.enabled"
+              ? Deferred.succeed(analyticsEntered, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseAnalytics)),
+                  Effect.as(true),
+                )
+              : Effect.succeed(false),
+          flush: Effect.void,
+        });
+
+        const envLayer = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(analyticsLayer),
+          Layer.provide(NodeServices.layer),
+        );
+        const services = yield* Layer.build(envLayer);
+        const hub = Context.get(services, ProjectHubService.ProjectHubService);
+        const config = Context.get(services, ProjectHubConfigService.ProjectHubConfigService);
+        const contextBuilder = Context.get(services, ProjectContextBuilder.ProjectContextBuilder);
+
+        expect(contextBuilder.hasEnabledHub(projectId)).toBe(false);
+
+        const bootstrapFiber = yield* Effect.forkChild(
+          hub.bootstrapProject({
+            projectId,
+            bootstrapKey: "r2-bootstrap-cancel-key",
+            goal: "Publish cache immediately on SQLite commit",
+            createCoordinatorThread: false,
+            sourceThreadId: null,
+          }),
+        );
+        yield* Deferred.await(analyticsEntered);
+        yield* Fiber.interrupt(bootstrapFiber);
+        const exit = yield* Fiber.await(bootstrapFiber);
+        expect(Exit.isFailure(exit)).toBe(true);
+
+        // Even though bootstrap was interrupted inside post-commit analytics, SQLite committed
+        // and the turn-start cache must already see the Hub as enabled.
+        expect((yield* config.get(projectId))?.enabled).toBe(true);
+        expect(contextBuilder.hasEnabledHub(projectId)).toBe(true);
+
+        // Replaying the committed receipt with createCoordinatorThread: false also keeps the cache fresh.
+        yield* Deferred.succeed(releaseAnalytics, undefined);
+        const replayed = yield* hub.bootstrapProject({
+          projectId,
+          bootstrapKey: "r2-bootstrap-cancel-key",
+          goal: "Publish cache immediately on SQLite commit",
+          createCoordinatorThread: false,
+          sourceThreadId: null,
+        });
+        expect(replayed.config.enabled).toBe(true);
+        expect(contextBuilder.hasEnabledHub(projectId)).toBe(true);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
