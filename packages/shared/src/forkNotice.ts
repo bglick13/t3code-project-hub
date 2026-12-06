@@ -14,6 +14,9 @@ import { isT3RelayUrl } from "./relayUrl.ts";
 /** The fork's name and notice live only here; the brand overlay (brand/brand.json) reads them. */
 export const FORK_PRODUCT_NAME = "B3 Project Hub";
 export const FORK_UPSTREAM_NAME = "T3 Code";
+/** The remote-access feature's name in branded copy, and upstream's trademarked one it replaces. */
+export const FORK_CONNECT_NAME = "B3 Connect";
+export const FORK_UPSTREAM_CONNECT_NAME = "T3 Connect";
 // No trailing period: the notices end their sentences after it.
 export const FORK_UPSTREAM_COMPANY = "T3 Tools, Inc";
 export const FORK_RELEASE_REPOSITORY = "bglick13/t3code-project-hub";
@@ -102,7 +105,7 @@ export function shouldShowHubServerSwitchNotice(
 
 const FORK_NOTICE = msg`An unofficial fork based on the ${{ upstream: FORK_UPSTREAM_NAME }} source code. Not affiliated with ${{ company: FORK_UPSTREAM_COMPANY }}.`;
 
-const CONNECT_RELAY_NOTICE = msg`Uses the ${{ relay: "T3 Connect" }} relay run by ${{ company: FORK_UPSTREAM_COMPANY }}. ${{ product: FORK_PRODUCT_NAME }} is not affiliated with ${{ shortCompany: FORK_CONNECT_RELAY_COMPANY }}.`;
+const CONNECT_RELAY_NOTICE = msg`Uses the ${{ relay: FORK_UPSTREAM_CONNECT_NAME }} relay run by ${{ company: FORK_UPSTREAM_COMPANY }}. ${{ product: FORK_PRODUCT_NAME }} is not affiliated with ${{ shortCompany: FORK_CONNECT_RELAY_COMPANY }}.`;
 
 export function forkNoticeText(resolve: M = mFallback): string {
   return resolve(FORK_NOTICE);

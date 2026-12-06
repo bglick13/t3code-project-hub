@@ -104,19 +104,21 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(downloadStep).toContain("Open Anyway");
     expect(downloadStep).toContain("Update");
 
-    // 2. B3 sign-in, T3 Connect / B3 Relay, and early dogfooding approval
+    // 2. B3 sign-in, B3 Connect / B3 Relay, and early dogfooding approval
     expect(startPage).toContain('href="https://accounts.b3hub.dev"');
-    expect(text).toContain("T3 Connect");
+    expect(text).toContain("B3 Connect");
+    // TRADEMARK.md protects upstream's "T3 Connect"; our relay is B3 Connect.
+    expect(startPage).not.toContain("T3 Connect");
     expect(text).toContain("relay.b3hub.dev");
     expect(text).toContain("Ben");
 
-    // 3. Remote Linux devbox over SSH + enabling T3 Connect on the remote devbox + phone access
+    // 3. Remote Linux devbox over SSH + enabling B3 Connect on the remote devbox + phone access
     const remoteStep = stepText("remote-and-phone");
     expect(remoteStep).toContain("Remote Linux devbox over SSH");
     expect(remoteStep).not.toContain("Remote Linux or Mac devbox");
     expect(remoteStep).toContain("Linux x64 / arm64 devbox");
     expect(remoteStep).toContain("Settings → Environments");
-    expect(remoteStep).toContain("Enable T3 Connect on the remote devbox itself");
+    expect(remoteStep).toContain("Enable B3 Connect on the remote devbox itself");
     expect(remoteStep).toContain("Already running upstream t3 on this devbox?");
     expect(remoteStep).toContain("t3code.service");
     expect(remoteStep).toContain(
@@ -126,17 +128,17 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(remoteStep).toContain("Showing access for");
     expect(remoteStep).toContain("TestFlight");
     expect(remoteStep).toContain("app.b3hub.dev");
-    expect(remoteStep.indexOf("Enable T3 Connect on the remote devbox itself")).toBeLessThan(
+    expect(remoteStep.indexOf("Enable B3 Connect on the remote devbox itself")).toBeLessThan(
       remoteStep.indexOf("Already running upstream t3 on this devbox?"),
     );
     expect(remoteStep.indexOf("Already running upstream t3 on this devbox?")).toBeLessThan(
       remoteStep.indexOf("Phone access"),
     );
 
-    // 4. Claude.ai / MCP connector setup (with remote devbox T3 Connect prerequisite)
+    // 4. Claude.ai / MCP connector setup (with remote devbox B3 Connect prerequisite)
     const mcpStep = stepText("connect-claude");
     expect(mcpStep).toContain("Settings → Sharing & access");
-    expect(mcpStep).toContain("T3 Connect on that remote devbox first");
+    expect(mcpStep).toContain("B3 Connect on that remote devbox first");
     expect(mcpStep).toContain("MCP URL");
     expect(mcpStep).toContain("Copy MCP URL");
     expect(startPage).toContain('href="https://claude.ai"');

@@ -6,7 +6,10 @@
   },
   "releaseRepository": "bglick13/t3code-project-hub",
   "localeVariants": {
-    "de": [["T3-Code", "{{displayNameHyphenated}}"]]
+    "de": [
+      ["T3-Code", "{{displayNameHyphenated}}"],
+      ["T3-Connect", "{{connectNameHyphenated}}"]
+    ]
   },
   "scopes": [
     "apps/web/src/**",
@@ -180,6 +183,11 @@
     { "file": "apps/server/src/cli/acpMcpBridge.ts", "text": "Bridge T3 Code's MCP endpoint" }
   ],
   "patches": [
+    {
+      "file": "apps/web/src/components/clerk/T3ConnectUserProfilePage.tsx",
+      "find": "make it available through T3\n                    Connect.",
+      "replace": "make it available through\n                    {{connectName}}."
+    },
     {
       "file": "apps/web/src/components/sidebar/SidebarChrome.tsx",
       "find": "{\"Code\"}",

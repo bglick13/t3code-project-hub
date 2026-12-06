@@ -43,9 +43,11 @@ export interface BrandDesktopIdentity {
 }
 
 export interface BrandManifest {
-  /** These three are read from packages/shared/src/forkNotice.ts, the one place the name and copy live. */
+  /** These five are read from packages/shared/src/forkNotice.ts, the one place the names and copy live. */
   readonly displayName: string;
   readonly upstreamName: string;
+  readonly connectName: string;
+  readonly upstreamConnectName: string;
   readonly notice: string;
   readonly shortName: string;
   readonly urls: Readonly<Record<string, string>>;
@@ -82,9 +84,14 @@ export const FORK_NOTICE_SOURCE = "packages/shared/src/forkNotice.ts";
  * The fork's name and English notice, read from {@link FORK_NOTICE_SOURCE} as text so this CLI runs
  * before `vp i` (importing it would pull in gt-i18n). A test pins this to the module's own output.
  */
-export function readForkIdentity(
-  repoRoot: string,
-): Pick<BrandManifest, "displayName" | "upstreamName" | "notice"> {
+type ForkIdentityKey =
+  | "displayName"
+  | "upstreamName"
+  | "connectName"
+  | "upstreamConnectName"
+  | "notice";
+
+export function readForkIdentity(repoRoot: string): Pick<BrandManifest, ForkIdentityKey> {
   const source = NodeFS.readFileSync(NodePath.join(repoRoot, FORK_NOTICE_SOURCE), "utf8");
   const find = (pattern: RegExp, what: string) => {
     const value = pattern.exec(source)?.[1];
@@ -99,6 +106,8 @@ export function readForkIdentity(
   return {
     displayName: constant("FORK_PRODUCT_NAME"),
     upstreamName,
+    connectName: constant("FORK_CONNECT_NAME"),
+    upstreamConnectName: constant("FORK_UPSTREAM_CONNECT_NAME"),
     notice: template
       .replaceAll("${{ upstream: FORK_UPSTREAM_NAME }}", upstreamName)
       .replaceAll("${{ company: FORK_UPSTREAM_COMPANY }}", company),
@@ -109,7 +118,7 @@ export function readManifest(repoRoot: string): BrandManifest {
   const manifest: BrandManifest = {
     ...(readJson(NodePath.join(repoRoot, "brand/brand.json")) as Omit<
       BrandManifest,
-      "displayName" | "upstreamName" | "notice"
+      ForkIdentityKey
     >),
     ...readForkIdentity(repoRoot),
   };
@@ -125,8 +134,8 @@ export function readManifest(repoRoot: string): BrandManifest {
       `brand/brand.json: releaseRepository must be this fork's "owner/repo", not ${UPSTREAM_RELEASE_REPOSITORY}.`,
     );
   }
-  if (manifest.displayName.includes(manifest.upstreamName)) {
-    throw new Error("FORK_PRODUCT_NAME must not contain FORK_UPSTREAM_NAME.");
+  if (brandPhrases(manifest).some(([, replacement]) => namesUpstream(replacement, manifest))) {
+    throw new Error("FORK_PRODUCT_NAME and FORK_CONNECT_NAME must not contain an upstream name.");
   }
   if (!manifest.desktop) {
     throw new Error("brand/brand.json: desktop is required.");
@@ -134,10 +143,13 @@ export function readManifest(repoRoot: string): BrandManifest {
   return manifest;
 }
 
-/** Fills `{{displayName}}`, `{{shortName}}`, `{{notice}}`, `{{releaseRepository}}`, `{{urls.<name>}}`, `{{displayNameHyphenated}}`. */
+/** Fills `{{<manifest string>}}` such as `{{displayName}}`, `{{urls.<name>}}`, and `{{<key>Hyphenated}}`. */
 export function renderTemplate(text: string, manifest: BrandManifest): string {
   return text.replace(/\{\{([A-Za-z.]+)\}\}/gu, (whole, key: string) => {
-    if (key === "displayNameHyphenated") return manifest.displayName.replaceAll(" ", "-");
+    const hyphenated = /^(.+)Hyphenated$/u.exec(key)?.[1];
+    if (hyphenated !== undefined) {
+      return renderTemplate(`{{${hyphenated}}}`, manifest).replaceAll(" ", "-");
+    }
     if (key.startsWith("urls.")) {
       const url = manifest.urls[key.slice("urls.".length)];
       if (url === undefined) throw new Error(`Unknown brand template ${whole}.`);
@@ -191,11 +203,44 @@ export function selectModelFacingFiles(
 
 const countOccurrences = (text: string, needle: string) => text.split(needle).length - 1;
 
+/** Each upstream name the overlay replaces, with the fork's name for it. */
+export function brandPhrases(
+  manifest: Pick<
+    BrandManifest,
+    "upstreamName" | "displayName" | "upstreamConnectName" | "connectName"
+  >,
+): ReadonlyArray<readonly [upstream: string, replacement: string]> {
+  return [
+    [manifest.upstreamName, manifest.displayName],
+    [manifest.upstreamConnectName, manifest.connectName],
+  ];
+}
+
+const namesUpstream = (text: string, manifest: BrandManifest) =>
+  brandPhrases(manifest).some(([upstream]) => text.includes(upstream));
+
+const countUpstream = (text: string, manifest: BrandManifest) =>
+  brandPhrases(manifest).reduce((sum, [upstream]) => sum + countOccurrences(text, upstream), 0);
+
+/** Upstream names a line break splits, which the literal substitution cannot see (wrapped JSX text). */
+export function countSplitUpstream(text: string, manifest: BrandManifest): number {
+  return brandPhrases(manifest).reduce((sum, [upstream]) => {
+    const words = upstream.split(" ").map((word) => word.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+    return sum + (text.match(new RegExp(words.join("[ \\t]*\\n\\s*"), "gu"))?.length ?? 0);
+  }, 0);
+}
+
+const rebrandText = (text: string, manifest: BrandManifest) =>
+  brandPhrases(manifest).reduce(
+    (result, [upstream, replacement]) => result.replaceAll(upstream, replacement),
+    text,
+  );
+
 // GT hashes `context` into a string's key but never shows it, so rewriting it would move keys
 // whose English did not change.
 const GT_CONTEXT = /(?:\$context:\s*|\bcontext:\s*|\bcontext=)(["'`])(?:(?!\1).)*\1/gu;
 
-/** Replaces the exact upstream phrase, leaving this file's protected literals byte-identical. */
+/** Replaces the exact upstream names, leaving this file's protected literals byte-identical. */
 export function substituteText(
   text: string,
   file: string,
@@ -209,8 +254,8 @@ export function substituteText(
   literals.forEach((literal, index) => {
     masked = masked.replaceAll(literal, `\u0000BRAND${index}\u0000`);
   });
-  const count = countOccurrences(masked, manifest.upstreamName);
-  let replaced = masked.replaceAll(manifest.upstreamName, manifest.displayName);
+  const count = countUpstream(masked, manifest);
+  let replaced = rebrandText(masked, manifest);
   literals.forEach((literal, index) => {
     replaced = replaced.replaceAll(`\u0000BRAND${index}\u0000`, literal);
   });
@@ -231,11 +276,15 @@ export function applyPatch(text: string, patch: BrandPatch, manifest: BrandManif
 
 const IDENTIFIER_SHAPED = /(?:name|title|client|agent|author|prefix|id|service)\s*[:=]/iu;
 
-export function identifierShapedLines(file: string, text: string, displayName: string): string[] {
+export function identifierShapedLines(
+  file: string,
+  text: string,
+  names: ReadonlyArray<string>,
+): string[] {
   return text
     .split("\n")
     .flatMap((line, index) =>
-      line.includes(displayName) && IDENTIFIER_SHAPED.test(line)
+      names.some((name) => line.includes(name)) && IDENTIFIER_SHAPED.test(line)
         ? [`${file}:${index + 1}: ${line.trim()}`]
         : [],
     );
@@ -255,8 +304,7 @@ export function rekeyCatalogs(input: {
   readonly manifest: BrandManifest;
 }): { readonly locales: Record<string, Catalog>; readonly moved: number } {
   const { app, oldEn, newEn, manifest } = input;
-  const upstream = manifest.upstreamName;
-  const subst = (json: string) => json.replaceAll(upstream, manifest.displayName);
+  const subst = (json: string) => rebrandText(json, manifest);
   const newKeysByText = new Map<string, string[]>();
   for (const [key, value] of Object.entries(newEn)) {
     const text = JSON.stringify(value);
@@ -265,21 +313,36 @@ export function rekeyCatalogs(input: {
 
   const moves = new Map<string, string>();
   const problems: string[] = [];
+  const oldKeysByNewText = new Map<string, string[]>();
   for (const [oldKey, value] of Object.entries(oldEn)) {
     if (Object.hasOwn(newEn, oldKey)) continue;
     const text = JSON.stringify(value);
-    if (!text.includes(upstream)) {
+    if (!namesUpstream(text, manifest)) {
       problems.push(`${app}: ${oldKey} ${text} left the catalog without a brand change.`);
       continue;
     }
-    const matches = newKeysByText.get(subst(text)) ?? [];
-    if (matches.length !== 1) {
+    const newText = subst(text);
+    oldKeysByNewText.set(newText, [...(oldKeysByNewText.get(newText) ?? []), oldKey]);
+  }
+  for (const [newText, oldKeys] of oldKeysByNewText) {
+    const matches = (newKeysByText.get(newText) ?? []).filter((key) => !Object.hasOwn(oldEn, key));
+    const label = `${app}: ${oldKeys.join(", ")} ${JSON.stringify(oldEn[oldKeys[0]!])}`;
+    if (matches.length !== oldKeys.length) {
       problems.push(
-        `${app}: ${oldKey} ${text} matched ${matches.length} regenerated keys, expected exactly 1.`,
+        `${label} matched ${matches.length} regenerated keys, expected exactly ${oldKeys.length}.`,
       );
       continue;
     }
-    moves.set(oldKey, matches[0]!);
+    // One English text under several keys (another GT context, or JSX and a string) can pair in
+    // any order only when every locale translates those keys the same way.
+    const interchangeable = Object.values(input.locales).every(
+      (catalog) => new Set(oldKeys.map((key) => JSON.stringify(catalog[key]))).size === 1,
+    );
+    if (!interchangeable) {
+      problems.push(`${label} has differing translations, so its regenerated keys are ambiguous.`);
+      continue;
+    }
+    oldKeys.forEach((oldKey, index) => moves.set(oldKey, matches[index]!));
   }
   const movedTargets = new Set(moves.values());
   for (const key of Object.keys(newEn)) {
@@ -307,7 +370,7 @@ export function rekeyCatalogs(input: {
       } else if (Object.hasOwn(newEn, key)) {
         // A translation can name the product where its English does not; English that still
         // says the upstream name is protected, so its translation stays too.
-        next[key] = JSON.stringify(newEn[key]).includes(upstream) ? value : rebrand(value);
+        next[key] = namesUpstream(JSON.stringify(newEn[key]), manifest) ? value : rebrand(value);
       }
     }
     locales[locale] = next;
@@ -707,13 +770,19 @@ export async function applyOverlay(input: {
   for (const file of selectSubstitutionFiles(tracked, manifest)) {
     const absolute = NodePath.join(root, file);
     const text = NodeFS.readFileSync(absolute, "utf8");
-    if (!text.includes(manifest.upstreamName)) continue;
+    if (!namesUpstream(text, manifest)) continue;
     const result = substituteText(text, file, manifest);
     if (result.count === 0) continue;
     NodeFS.writeFileSync(absolute, result.text);
     touched.add(file);
     substituted += result.count;
-    identifierShaped.push(...identifierShapedLines(file, result.text, manifest.displayName));
+    identifierShaped.push(
+      ...identifierShapedLines(
+        file,
+        result.text,
+        brandPhrases(manifest).map(([, replacement]) => replacement),
+      ),
+    );
   }
   counts.substitutions = substituted;
 
@@ -797,12 +866,16 @@ export function verifyOverlayText(root: string): VerifyReport {
   const residual: Record<string, number> = { protected: 0 };
   for (const file of selectSubstitutionFiles(tracked, manifest)) {
     const text = NodeFS.readFileSync(NodePath.join(root, file), "utf8");
-    if (!text.includes(manifest.upstreamName)) continue;
+    const split = countSplitUpstream(text, manifest);
+    if (split > 0) {
+      problems.push(
+        `${file}: ${split} upstream names split across lines; patch them in brand.json`,
+      );
+    }
+    if (!namesUpstream(text, manifest)) continue;
     const unprotected = substituteText(text, file, manifest).count;
-    const total = countOccurrences(text, manifest.upstreamName);
-    residual.protected! += total - unprotected;
-    if (unprotected > 0)
-      problems.push(`${file}: ${unprotected} unprotected "${manifest.upstreamName}"`);
+    residual.protected! += countUpstream(text, manifest) - unprotected;
+    if (unprotected > 0) problems.push(`${file}: ${unprotected} unprotected upstream names`);
   }
 
   for (const app of Object.keys(I18N_APPS)) {
@@ -812,15 +885,15 @@ export function verifyOverlayText(root: string): VerifyReport {
       const catalog = readJson(file) as Catalog;
       const leftovers = Object.entries(catalog).filter(
         ([key, value]) =>
-          JSON.stringify(value).includes(manifest.upstreamName) &&
-          !JSON.stringify(en[key]).includes(manifest.upstreamName),
+          namesUpstream(JSON.stringify(value), manifest) &&
+          !namesUpstream(JSON.stringify(en[key]), manifest),
       );
       if (leftovers.length > 0) {
         problems.push(`${app}/${locale}: ${leftovers.length} translations still name the upstream`);
       }
     }
     residual[`${app}:en`] = Object.values(en).filter((value) =>
-      JSON.stringify(value).includes(manifest.upstreamName),
+      namesUpstream(JSON.stringify(value), manifest),
     ).length;
   }
 

@@ -21,7 +21,7 @@ The app uses the `projecthub://` URL scheme and stores its data in `~/.t3` for s
 
 ## Remote access
 
-Remote access uses the self-hosted B3 Project Hub relay (`relay.b3hub.dev`) and hosted web client (`app.b3hub.dev`). B3 Project Hub is not affiliated with T3 Tools. You can also connect over your local network or Tailscale without a relay.
+Remote access (**B3 Connect** in the app) uses the self-hosted B3 Project Hub relay (`relay.b3hub.dev`) and hosted web client (`app.b3hub.dev`). B3 Project Hub is not affiliated with T3 Tools. You can also connect over your local network or Tailscale without a relay.
 
 ## Privacy
 

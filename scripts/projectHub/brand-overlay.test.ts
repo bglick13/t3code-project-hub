@@ -7,7 +7,9 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  FORK_CONNECT_NAME,
   FORK_PRODUCT_NAME,
+  FORK_UPSTREAM_CONNECT_NAME,
   FORK_UPSTREAM_NAME,
   forkNoticeText,
   relayNoticeText,
@@ -17,6 +19,8 @@ import {
   assertDisposableWorktree,
   brandOverlayClearedDesktopEnv,
   brandOverlayEnv,
+  brandPhrases,
+  countSplitUpstream,
   FORK_NOTICE_SOURCE,
   globToRegExp,
   hashFiles,
@@ -48,8 +52,16 @@ const tracked = NodeChildProcess.execFileSync("git", ["ls-files"], {
 
 const fixture: BrandManifest = {
   ...manifest,
-  protect: [{ file: "a/peer.ts", text: 'PREFIX = "T3 Code · "' }],
-  localeVariants: { de: [["T3-Code", "{{displayNameHyphenated}}"]] },
+  protect: [
+    { file: "a/peer.ts", text: 'PREFIX = "T3 Code · "' },
+    { file: "a/peer.ts", text: 'label: "T3 Connect"' },
+  ],
+  localeVariants: {
+    de: [
+      ["T3-Code", "{{displayNameHyphenated}}"],
+      ["T3-Connect", "{{connectNameHyphenated}}"],
+    ],
+  },
 };
 
 describe("substituteText", () => {
@@ -73,6 +85,29 @@ describe("substituteText", () => {
 
   it("protects literals only in their own file", () => {
     expect(substituteText('PREFIX = "T3 Code · "', "b/other.ts", fixture).count).toBe(1);
+  });
+
+  it("renames T3 Connect copy but not the CLI command, env vars, identifiers, or routes", () => {
+    const source = [
+      'const label = "T3 Connect";',
+      'msg`Sign in to ${{ product: "T3 Connect" }}`;',
+      'msg("Run `t3 connect link` to turn T3 Connect on.");',
+      'T3CODE_CONNECT=1; <T3ConnectProfilePage />; path: "t3-connect"; console.error("[t3-connect]");',
+      'gt({ context: "the T3 Connect relay" })`relay`;',
+      'label: "T3 Connect", // protected in a/peer.ts',
+    ].join("\n");
+    const result = substituteText(source, "a/peer.ts", fixture);
+    expect(result.count).toBe(3);
+    expect(result.text).toBe(
+      [
+        'const label = "B3 Connect";',
+        'msg`Sign in to ${{ product: "B3 Connect" }}`;',
+        'msg("Run `t3 connect link` to turn B3 Connect on.");',
+        'T3CODE_CONNECT=1; <T3ConnectProfilePage />; path: "t3-connect"; console.error("[t3-connect]");',
+        'gt({ context: "the T3 Connect relay" })`relay`;',
+        'label: "T3 Connect", // protected in a/peer.ts',
+      ].join("\n"),
+    );
   });
 });
 
@@ -186,6 +221,46 @@ describe("rekeyCatalogs", () => {
         manifest: fixture,
       }),
     ).toThrow(/without a brand change[\s\S]*no source entry/);
+  });
+
+  it("moves T3 Connect translations, including German's hyphenated compounds", () => {
+    const { locales, moved } = rekeyCatalogs({
+      app: "apps/mobile",
+      oldEn: { k1: "Sign in to T3 Connect.", k2: "Quit" },
+      newEn: { n1: "Sign in to B3 Connect.", k2: "Quit" },
+      locales: {
+        de: { k1: "Bei T3 Connect anmelden.", k2: "T3-Connect-Konto beenden" },
+        ja: { k1: "T3 Connect にサインイン", k2: "終了" },
+      },
+      manifest: fixture,
+    });
+    expect(moved).toBe(1);
+    expect(locales.de).toEqual({ n1: "Bei B3 Connect anmelden.", k2: "B3-Connect-Konto beenden" });
+    expect(locales.ja).toEqual({ n1: "B3 Connect にサインイン", k2: "終了" });
+  });
+
+  it("moves one English text kept under several keys only when its translations agree", () => {
+    const input = {
+      app: "apps/web",
+      oldEn: { k1: "Sign in to T3 Connect", k2: "Sign in to T3 Connect" },
+      newEn: { n1: "Sign in to B3 Connect", n2: "Sign in to B3 Connect" },
+      manifest: fixture,
+    };
+    const agreeing = rekeyCatalogs({
+      ...input,
+      locales: { de: { k1: "Bei T3 Connect anmelden", k2: "Bei T3 Connect anmelden" } },
+    });
+    expect(agreeing.moved).toBe(2);
+    expect(agreeing.locales.de).toEqual({
+      n1: "Bei B3 Connect anmelden",
+      n2: "Bei B3 Connect anmelden",
+    });
+    expect(() =>
+      rekeyCatalogs({
+        ...input,
+        locales: { de: { k1: "Bei T3 Connect anmelden", k2: "T3 Connect: Anmelden" } },
+      }),
+    ).toThrow(/differing translations/);
   });
 
   it("keeps translations of English that still names the upstream", () => {
@@ -383,11 +458,23 @@ describe("brand/brand.json", () => {
     const raw = JSON.parse(
       NodeFS.readFileSync(NodePath.join(repoRoot, "brand/brand.json"), "utf8"),
     );
-    for (const key of ["displayName", "upstreamName", "notice", "connectLabel"]) {
+    for (const key of [
+      "displayName",
+      "upstreamName",
+      "connectName",
+      "upstreamConnectName",
+      "notice",
+      "connectLabel",
+    ]) {
       expect(raw, key).not.toHaveProperty(key);
     }
     expect(manifest.displayName).toBe(FORK_PRODUCT_NAME);
     expect(manifest.upstreamName).toBe(FORK_UPSTREAM_NAME);
+    expect(brandPhrases(manifest)).toEqual([
+      [FORK_UPSTREAM_NAME, FORK_PRODUCT_NAME],
+      [FORK_UPSTREAM_CONNECT_NAME, FORK_CONNECT_NAME],
+    ]);
+    expect(renderTemplate("{{connectNameHyphenated}}", manifest)).toBe("B3-Connect");
     expect(manifest.notice).toBe(forkNoticeText());
   });
 
@@ -460,6 +547,51 @@ describe("brand/brand.json", () => {
     ]) {
       expect(substituted.has(file), file).toBe(false);
     }
+  });
+
+  // TRADEMARK.md protects "T3 Connect"; branded copy must not use it for this fork's relay.
+  it("renames every T3 Connect a branded client shows, and keeps upstream's relay attribution", () => {
+    const substituted = selectSubstitutionFiles(tracked, manifest);
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
+    const named = substituted.filter((file) => read(file).includes(FORK_UPSTREAM_CONNECT_NAME));
+    for (const prefix of ["apps/web/", "apps/mobile/", "packages/client-runtime/"]) {
+      expect(named.filter((file) => file.startsWith(prefix)).length, prefix).toBeGreaterThan(5);
+    }
+    const cliCommands = (text: string) => text.match(/\bt3 connect\b/gu)?.length ?? 0;
+    for (const file of named) {
+      const before = read(file);
+      const after = substituteText(before, file, manifest).text;
+      expect(after, file).not.toContain(FORK_UPSTREAM_CONNECT_NAME);
+      expect(cliCommands(after), file).toBe(cliCommands(before));
+    }
+
+    // Wrapped JSX text splits a name across lines, out of the substitution's sight.
+    expect(countSplitUpstream("through T3\n      Connect. T3 Connect, T3  Code", manifest)).toBe(1);
+    const patchedFiles = new Set(manifest.patches.map((patch) => patch.file));
+    for (const file of substituted.filter((path) => /\bT3\s*$/mu.test(read(path)))) {
+      const patched = manifest.patches
+        .filter((patch) => patch.file === file)
+        .reduce((text, patch) => applyPatch(text, patch, manifest), read(file));
+      expect(countSplitUpstream(patched, manifest), file).toBe(0);
+    }
+    expect(patchedFiles).toContain("apps/web/src/components/clerk/T3ConnectUserProfilePage.tsx");
+
+    const relayErrors = substituteText(
+      read("packages/client-runtime/src/relay/errorPresentation.ts"),
+      "packages/client-runtime/src/relay/errorPresentation.ts",
+      manifest,
+    ).text;
+    expect(relayErrors).toContain("This B3 Connect relay does not allow your account.");
+    expect(relayErrors).toContain("The environment's B3 Connect tunnel is still being set up.");
+
+    // Factual attribution: the hosted T3 relay is upstream's T3 Connect, run by T3 Tools.
+    expect(substituted).not.toContain(FORK_NOTICE_SOURCE);
+    expect(relayNoticeText("https://relay.t3.codes")).toContain(
+      `Uses the ${FORK_UPSTREAM_CONNECT_NAME} relay run by T3 Tools, Inc.`,
+    );
+    // Agent-bound text keeps upstream's names, like it keeps "T3 Code".
+    expect(substituted).not.toContain("apps/server/src/triage/triagePrompt.ts");
+    expect(read("apps/server/src/triage/triagePrompt.ts")).toContain(FORK_UPSTREAM_CONNECT_NAME);
   });
 
   it("keeps the t3 launcher marker, so the rebranded app takes over the launcher Nightly wrote", () => {
