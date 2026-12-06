@@ -12,6 +12,10 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+### New
+
+- **Open public beta for B3 Connect & iOS TestFlight**: Hosted B3 Connect (`relay.b3hub.dev`, with tunnels isolated on `b3tunnels.dev`, up to 3 active managed tunnels and 20 linked environments per account) and the iOS TestFlight beta are now open to everyone — see the [Get Started guide](https://b3hub.dev/start) to connect from desktop, web, or iPhone.
+
 ## v0.1.13-nightly.20261206.27 — 2026-12-06
 
 Public-launch branding, security, and access-onboarding polish across desktop, web, mobile, CLI, and `b3hub.dev`.
