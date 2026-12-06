@@ -440,6 +440,13 @@ describe("brand/brand.json", () => {
     expect(patched(stackRebase)).toContain(`GIT_CONFIG_VALUE_1: "${manifest.displayName}",`);
     expect(patched(stackRebase)).not.toContain("t3.codes");
 
+    const starPrompt = "apps/web/src/components/GitHubStarPrompt.tsx";
+    const starPromptOverlaid = substituteText(patched(starPrompt), starPrompt, manifest).text;
+    expect(starPromptOverlaid).toContain(`const REPOSITORY = "${manifest.releaseRepository}";`);
+    expect(starPromptOverlaid).not.toContain("pingdotgg/t3code");
+    expect(starPromptOverlaid).toContain(`Enjoying ${manifest.displayName}?`);
+    expect(starPromptOverlaid).toContain(`It really helps ${manifest.displayName} grow.`);
+
     const modelFacing = new Set(selectModelFacingFiles(tracked, manifest));
     const files = manifest.patches.map((patch) => patch.file);
     expect(files.filter((file) => modelFacing.has(file))).toEqual([]);

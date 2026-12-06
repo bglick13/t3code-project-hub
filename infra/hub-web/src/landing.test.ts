@@ -92,16 +92,18 @@ describe("b3hub.dev /start get-started guide", () => {
   });
 
   it("covers all six onboarding steps in product language", () => {
-    // 1. Desktop app download, accurate platform matrix, macOS Gatekeeper guidance, and in-app updater
+    // 1. Desktop app download, accurate platform matrix, notarized macOS guidance, and in-app updater
     const downloadStep = stepText("download");
     expect(downloadStep).toContain("Apple Silicon macOS ( .dmg )");
     expect(downloadStep).toContain("Linux x64 / arm64 CLI/server archives");
     expect(downloadStep).toContain("newest release at the top");
     expect(downloadStep).toContain("app.b3hub.dev");
     expect(downloadStep).not.toMatch(/desktop build for macOS, Windows, or Linux/iu);
-    expect(downloadStep).toContain("Gatekeeper");
-    expect(downloadStep).toContain("Privacy & Security");
-    expect(downloadStep).toContain("Open Anyway");
+    expect(downloadStep).toContain("Developer ID signed and notarized");
+    expect(downloadStep).toContain("B3 Project Hub.app");
+    expect(downloadStep).toContain("Applications");
+    expect(downloadStep).not.toMatch(/unsigned build/iu);
+    expect(downloadStep).not.toContain("xattr -cr");
     expect(downloadStep).toContain("Update");
 
     // 2. B3 sign-in, B3 Connect / B3 Relay, and free public beta limits
@@ -263,6 +265,81 @@ describe("b3hub.dev /privacy-policy and /legal pages", () => {
     expect(landing).toContain('href="/privacy-policy"');
     expect(landing).toContain('href="/legal"');
   });
+
+  it("names every processor, documents automatic agent feedback, and covers retention, deletion, and security contact", () => {
+    const text = plainText(privacyPage);
+    for (const processor of [
+      "Clerk",
+      "Cloudflare",
+      "PlanetScale",
+      "Axiom",
+      "PostHog",
+      "Apple APNs",
+    ]) {
+      expect(text, processor).toContain(processor);
+    }
+    expect(text).toContain("accounts.b3hub.dev");
+    expect(text).toContain("b3tunnels.dev");
+    expect(text).toContain("Product usage analytics");
+    expect(text).toContain("Automatic agent feedback");
+    expect(text).toContain("3 scrubbed short text fields");
+    expect(text).toContain("300 characters");
+    expect(text).toContain("Builds compiled from source");
+    expect(text).toContain("Settings → Labs");
+    expect(text).toContain("DO_NOT_TRACK=1");
+    expect(text).toContain("Retention:");
+    expect(text).toContain("Deleting your account and data:");
+    expect(privacyPage).toContain('href="https://accounts.b3hub.dev"');
+    expect(privacyPage).toContain(`href="${brand.urls.repository}"`);
+    expect(privacyPage).toContain(`href="${brand.urls.repository}/security/advisories/new"`);
+    expect(privacyPage).toContain('href="/.well-known/security.txt"');
+  });
+});
+
+describe("b3hub.dev social preview card and metadata", () => {
+  it("ships a valid 1200x630 PNG at landing/og-image.png under 120 KB", () => {
+    const png = NodeFS.readFileSync(new URL("../landing/og-image.png", import.meta.url));
+    const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    expect(png.subarray(0, 8).equals(pngSignature)).toBe(true);
+    expect(png.subarray(12, 16).toString("ascii")).toBe("IHDR");
+    expect(png.readUInt32BE(16)).toBe(1200);
+    expect(png.readUInt32BE(20)).toBe(630);
+    expect(png.byteLength).toBeGreaterThan(5_000);
+    expect(png.byteLength).toBeLessThan(120_000);
+    expect(LANDING_HEADERS).toContain("img-src 'self'");
+    expect(LANDING_HEADERS).toContain("/og-image.png");
+  });
+
+  it.each([
+    ["/", landing, "https://b3hub.dev/"],
+    ["/start", startPage, "https://b3hub.dev/start"],
+    ["/changelog", changelogPage, "https://b3hub.dev/changelog"],
+    ["/privacy-policy", privacyPage, "https://b3hub.dev/privacy-policy"],
+    ["/legal", legalPage, "https://b3hub.dev/legal"],
+  ])(
+    "%s includes canonical, OpenGraph, and Twitter Card metadata",
+    (_route, page, canonicalUrl) => {
+      expect(page).toContain(`<link rel="canonical" href="${canonicalUrl}" />`);
+      expect(page).toContain('<meta property="og:type" content="website" />');
+      expect(page).toContain(`<meta property="og:site_name" content="${FORK_PRODUCT_NAME}" />`);
+      expect(page).toMatch(/<meta\s+property="og:title"\s+content="[^"]+"\s*\/>/u);
+      expect(page).toMatch(/<meta\s+property="og:description"\s+content="[^"]+"\s*\/>/u);
+      expect(page).toContain(`<meta property="og:url" content="${canonicalUrl}" />`);
+      expect(page).toContain(
+        '<meta property="og:image" content="https://b3hub.dev/og-image.png" />',
+      );
+      expect(page).toContain('<meta property="og:image:width" content="1200" />');
+      expect(page).toContain('<meta property="og:image:height" content="630" />');
+      expect(page).toMatch(/<meta\s+property="og:image:alt"\s+content="[^"]+"\s*\/>/u);
+      expect(page).toContain('<meta name="twitter:card" content="summary_large_image" />');
+      expect(page).toMatch(/<meta\s+name="twitter:title"\s+content="[^"]+"\s*\/>/u);
+      expect(page).toMatch(/<meta\s+name="twitter:description"\s+content="[^"]+"\s*\/>/u);
+      expect(page).toContain(
+        '<meta name="twitter:image" content="https://b3hub.dev/og-image.png" />',
+      );
+      expect(page).toMatch(/<meta\s+name="twitter:image:alt"\s+content="[^"]+"\s*\/>/u);
+    },
+  );
 });
 
 describe("b3hub.dev static asset routing config", () => {

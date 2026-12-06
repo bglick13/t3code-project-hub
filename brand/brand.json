@@ -189,6 +189,11 @@
       "replace": "make it available through\n                    {{connectName}}."
     },
     {
+      "file": "apps/web/src/components/GitHubStarPrompt.tsx",
+      "find": "const REPOSITORY = \"pingdotgg/t3code\";",
+      "replace": "const REPOSITORY = \"{{releaseRepository}}\";"
+    },
+    {
       "file": "apps/web/src/components/sidebar/SidebarChrome.tsx",
       "find": "{\"Code\"}",
       "replace": "{\"{{shortName}}\"}"

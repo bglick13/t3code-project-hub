@@ -8,10 +8,38 @@
       name="description"
       content="How B3 Project Hub handles your data across the desktop app, web app (app.b3hub.dev), mobile app, and B3 relay (relay.b3hub.dev)."
     />
+    <link rel="canonical" href="https://b3hub.dev/privacy-policy" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="B3 Project Hub" />
+    <meta property="og:title" content="Privacy Policy — B3 Project Hub" />
+    <meta
+      property="og:description"
+      content="How B3 Project Hub handles your data across the desktop app, web app (app.b3hub.dev), mobile app, and B3 relay (relay.b3hub.dev)."
+    />
+    <meta property="og:url" content="https://b3hub.dev/privacy-policy" />
+    <meta property="og:image" content="https://b3hub.dev/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="B3 Project Hub — Every model. One system. Open source, free public beta for macOS, Web, and iPhone."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Privacy Policy — B3 Project Hub" />
+    <meta
+      name="twitter:description"
+      content="How B3 Project Hub handles your data across the desktop app, web app (app.b3hub.dev), mobile app, and B3 relay (relay.b3hub.dev)."
+    />
+    <meta name="twitter:image" content="https://b3hub.dev/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="B3 Project Hub — Every model. One system. Open source, free public beta for macOS, Web, and iPhone."
+    />
     <style>
       :root {
         color-scheme: light dark;
         --bg: #fafaf9;
+        --surface: #f5f5f4;
         --fg: #1c1917;
         --muted: #57534e;
         --accent: #0f766e;
@@ -20,6 +48,7 @@
       @media (prefers-color-scheme: dark) {
         :root {
           --bg: #0c0a09;
+          --surface: #1c1917;
           --fg: #f5f5f4;
           --muted: #a8a29e;
           --accent: #2dd4bf;
@@ -37,7 +66,7 @@
           sans-serif;
       }
       main {
-        max-width: 42rem;
+        max-width: 44rem;
         margin: 0 auto;
         padding: 4rem 1.25rem 3rem;
       }
@@ -53,7 +82,7 @@
         letter-spacing: -0.02em;
       }
       h2 {
-        margin: 2rem 0 0.5rem;
+        margin: 2.25rem 0 0.6rem;
         font-size: 1.15rem;
       }
       .notice {
@@ -65,7 +94,42 @@
         padding-left: 1.25rem;
       }
       li {
-        margin: 0.4rem 0;
+        margin: 0.45rem 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.875em;
+        padding: 0.1rem 0.34rem;
+        border-radius: 0.3rem;
+        background: var(--surface);
+        border: 1px solid var(--line);
+      }
+      .table-wrap {
+        overflow-x: auto;
+        margin: 0.9rem 0 1.25rem;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.94rem;
+      }
+      th,
+      td {
+        text-align: left;
+        vertical-align: top;
+        padding: 0.65rem 0.75rem;
+        border-bottom: 1px solid var(--line);
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+        font-size: 0.82rem;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+      }
+      td:first-child {
+        white-space: nowrap;
+        font-weight: 600;
       }
       a {
         color: var(--accent);
@@ -97,8 +161,9 @@
       <p>
         B3 Project Hub runs your coding agents, git repositories, threads, and Project Hub state on
         the machines you control. Your source code and session transcripts stay on your own
-        computers unless you explicitly send them to a third-party model provider or connect an
-        external MCP client.
+        computers unless you explicitly send them to a third-party model provider, connect an
+        external MCP client, or explicitly approve a feedback card that includes a conversation
+        outline.
       </p>
 
       <h2>Accounts and the B3 Relay</h2>
@@ -106,22 +171,89 @@
         If you sign in to use remote access across desktop,
         <a href="https://app.b3hub.dev">app.b3hub.dev</a>, or mobile, authentication is handled by
         Clerk (<code>accounts.b3hub.dev</code>) and remote routing is handled by the self-hosted B3
-        relay (<code>relay.b3hub.dev</code>). The relay stores the minimum metadata required to
-        authenticate your account, link your environments and mobile devices, route managed tunnels,
-        and deliver optional push notifications.
+        relay (<code>relay.b3hub.dev</code>), with isolated managed tunnels served on
+        <code>b3tunnels.dev</code>. The relay stores the minimum metadata required to authenticate
+        your account, link your environments and mobile devices, route managed tunnels, and deliver
+        optional push notifications. You can also use the desktop app and direct local-network or
+        Tailscale pairing without creating a hosted account.
       </p>
 
-      <h2>Product usage analytics</h2>
+      <h2>Service processors</h2>
+      <p>
+        Hosted B3 Project Hub infrastructure and packaged builds rely on the following service
+        processors:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Processor</th>
+              <th>Role</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Clerk</td>
+              <td>
+                Authentication and account management at
+                <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>.
+              </td>
+            </tr>
+            <tr>
+              <td>Cloudflare</td>
+              <td>
+                Hosting, edge routing, and isolated managed tunnels across
+                <code>b3hub.dev</code>, <code>app.b3hub.dev</code>, <code>relay.b3hub.dev</code>,
+                and <code>b3tunnels.dev</code>.
+              </td>
+            </tr>
+            <tr>
+              <td>PlanetScale</td>
+              <td>
+                Relay database storing account, environment link, device, and tunnel metadata.
+              </td>
+            </tr>
+            <tr>
+              <td>Axiom</td>
+              <td>Relay service logs/traces and optional mobile telemetry ingestion.</td>
+            </tr>
+            <tr>
+              <td>PostHog</td>
+              <td>
+                Pseudonymous product analytics and agent feedback for packaged B3 Project Hub
+                builds.
+              </td>
+            </tr>
+            <tr>
+              <td>Apple APNs</td>
+              <td>Optional iOS push notifications and Live Activities delivery.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Product usage analytics and automatic agent feedback</h2>
       <ul>
         <li>B3 Project Hub never sends analytics or feedback to T3 Tools, Inc.</li>
         <li>
-          Packaged B3 Project Hub builds may send pseudonymous product usage events (such as feature
-          usage and error counts—never source code or prompts) to B3 Project Hub&apos;s own
-          analytics project.
+          <strong>Product usage analytics:</strong> Packaged B3 Project Hub builds may send
+          pseudonymous product usage events (such as feature usage and error counts—never source
+          code or prompts) to B3 Project Hub&apos;s own PostHog project.
         </li>
         <li>
-          You can opt out at any time by disabling telemetry in Settings or by setting
-          <code>DO_NOT_TRACK=1</code> in your environment.
+          <strong>Automatic agent feedback:</strong> In packaged B3 Project Hub releases,
+          <strong>Agent feedback</strong> defaults to <strong>Automatic</strong> in
+          <strong>Settings → Labs</strong> so coding agents can report B3 Project Hub tool and UX
+          friction. Automatic reports send up to 3 scrubbed short text fields (&le;300 characters
+          each) and never send source code or conversation transcripts unless you explicitly approve
+          a feedback card in the app.
+        </li>
+        <li>
+          <strong>Source builds and opt-out:</strong> Builds compiled from source without telemetry
+          environment variables send no telemetry or agent feedback. In packaged builds, you can opt
+          out at any time by disabling telemetry or setting <strong>Agent feedback</strong> to
+          <strong>When I ask</strong> or <strong>Off</strong> in <strong>Settings → Labs</strong>,
+          or by setting <code>DO_NOT_TRACK=1</code> in your environment.
         </li>
       </ul>
 
@@ -132,14 +264,37 @@
         governed by each provider&apos;s own privacy policy.
       </p>
 
-      <h2>Source code and contact</h2>
-      <p>
-        B3 Project Hub is open source under the MIT License at
-        <a href="https://github.com/bglick13/t3code-project-hub"
-          >github.com/bglick13/t3code-project-hub</a
-        >. For privacy or data-deletion questions, open an issue on that repository or contact the
-        maintainer directly.
-      </p>
+      <h2>Retention, deletion, and contact</h2>
+      <ul>
+        <li>
+          <strong>Retention:</strong> Relay account, environment link, and tunnel metadata is
+          retained while your account and links remain active. Service logs, traces, and
+          pseudonymous analytics or feedback events are retained according to each processor&apos;s
+          retention windows.
+        </li>
+        <li>
+          <strong>Deleting your account and data:</strong> Disconnect or unlink environments and
+          mobile devices in-app at any time, delete your Clerk account at
+          <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>, or open a deletion request on
+          <a href="https://github.com/bglick13/t3code-project-hub"
+            >github.com/bglick13/t3code-project-hub</a
+          >.
+        </li>
+        <li>
+          <strong>Security reports:</strong> Report security vulnerabilities via
+          <a href="https://github.com/bglick13/t3code-project-hub/security/advisories/new"
+            >GitHub Private Vulnerability Reporting</a
+          >
+          (also published at <a href="/.well-known/security.txt">/.well-known/security.txt</a>).
+        </li>
+        <li>
+          <strong>Open source and questions:</strong> B3 Project Hub is open source under the MIT
+          License at
+          <a href="https://github.com/bglick13/t3code-project-hub"
+            >github.com/bglick13/t3code-project-hub</a
+          >. For privacy or data-deletion questions, open an issue on that repository.
+        </li>
+      </ul>
 
       <footer>
         <p>

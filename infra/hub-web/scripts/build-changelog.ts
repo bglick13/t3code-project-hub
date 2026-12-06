@@ -160,6 +160,33 @@ export function renderChangelogDocument(
       name="description"
       content="Human-readable release notes for ${productEsc} across macOS desktop, remote Linux devboxes, the hosted web app, and iOS TestFlight."
     />
+    <link rel="canonical" href="https://b3hub.dev/changelog" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="${productEsc}" />
+    <meta property="og:title" content="Changelog — ${productEsc}" />
+    <meta
+      property="og:description"
+      content="Human-readable release notes for ${productEsc} across macOS desktop, remote Linux devboxes, the hosted web app, and iOS TestFlight."
+    />
+    <meta property="og:url" content="https://b3hub.dev/changelog" />
+    <meta property="og:image" content="https://b3hub.dev/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="${productEsc} — Every model. One system. Open source, free public beta for macOS, Web, and iPhone."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Changelog — ${productEsc}" />
+    <meta
+      name="twitter:description"
+      content="Human-readable release notes for ${productEsc} across macOS desktop, remote Linux devboxes, the hosted web app, and iOS TestFlight."
+    />
+    <meta name="twitter:image" content="https://b3hub.dev/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="${productEsc} — Every model. One system. Open source, free public beta for macOS, Web, and iPhone."
+    />
     <style>
       :root {
         color-scheme: light dark;
