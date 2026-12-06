@@ -1,4 +1,5 @@
 import { RelayProtectedError } from "@t3tools/contracts/relay";
+import { FORK_WAITLIST_URL, isForkRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -59,14 +60,16 @@ export function relayRetryAfterMillis(error: unknown): number | undefined {
   return undefined;
 }
 
-function recoveryHint(error: RelayProtectedError): string {
+function recoveryHint(error: RelayProtectedError, requestUrl?: string): string {
   switch (error._tag) {
     case "RelayEnvironmentLinkLimitExceededError":
       return "Unlink an unused environment in T3 Connect, then restart T3 Code on this machine.";
     case "RelayAuthInvalidError":
       return "Run `t3 connect login` to check this machine's authorization. If the stored credential was revoked, sign out with `t3 connect logout`, then run `t3 connect` again. Restart T3 Code after signing in.";
     case "RelayUserNotAllowedError":
-      return "This relay admits only listed accounts. Sign in with an allowed account (`t3 connect logout`, then `t3 connect`), or ask the relay's operator to add yours.";
+      return isForkRelayUrl(requestUrl)
+        ? `This relay is invite-only, and your account is not approved yet. Sign in with an allowed account (\`t3 connect logout\`, then \`t3 connect\`), or join the beta waitlist at ${FORK_WAITLIST_URL}.`
+        : "This relay admits only listed accounts. Sign in with an allowed account (`t3 connect logout`, then `t3 connect`), or ask the relay's operator to add yours.";
     case "RelayEnvironmentLinkProofInvalidError":
       if (error.reason === "environment_key_mismatch") {
         return "T3 Connect already has this environment linked with a different key. Unlink it in T3 Connect, then restart T3 Code on this machine.";
@@ -89,7 +92,7 @@ export const filterRelayResponse = Effect.fn("cloud.filter_relay_response")(func
   const ray = response.headers["cf-ray"];
   const requestId = ray && /^[a-zA-Z0-9-]{1,128}$/.test(ray) ? ` Cloudflare Ray ID: ${ray}.` : "";
   const description = Option.isSome(decoded)
-    ? `T3 Connect: ${decoded.value.message}. ${recoveryHint(decoded.value)} Trace ID: ${decoded.value.traceId}.`
+    ? `T3 Connect: ${decoded.value.message}. ${recoveryHint(decoded.value, response.request.url)} Trace ID: ${decoded.value.traceId}.`
     : `T3 Connect relay returned HTTP ${response.status} without a recognized error response. Check relay access and any proxy or firewall restrictions, then restart T3 Code.${requestId}`;
 
   // Only a schema-decoded expired-proof 401 is retryable for clock skew; every other 401 is permanent.

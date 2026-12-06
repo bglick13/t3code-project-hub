@@ -24337,5 +24337,7 @@
   "6acab0990c6361b2": "Afficher",
   "99e3718783dff0d0": "Filtre d'activité du coordinateur",
   "da484aa72a412ec4": "Toute l'activité",
-  "897cae2c7df397d4": "Pour moi"
+  "897cae2c7df397d4": "Pour moi",
+  "20a3afc6de0d79f4": ["Rejoignez la liste d’attente bêta sur ", ["url"], "."],
+  "9f7290f89440e920": "Rejoindre la liste d’attente"
 }

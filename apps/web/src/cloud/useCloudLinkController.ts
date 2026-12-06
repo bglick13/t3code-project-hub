@@ -3,6 +3,7 @@ import { useAuth } from "@clerk/react";
 import { findErrorTraceId, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { AuthRelayReadScope, AuthRelayWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
+import { FORK_WAITLIST_URL } from "@t3tools/shared/forkNotice";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -15,7 +16,8 @@ import { msg } from "gt-react";
 import { toastManager } from "../components/ui/toast";
 import { m } from "../i18n/messages";
 import { stackedThreadToast } from "../components/ui/toastHelpers";
-import { relayFailureReason } from "./relayFailureReason";
+import { ensureLocalApi } from "../localApi";
+import { isForkRelayUserNotAllowed, relayFailureReason } from "./relayFailureReason";
 import { relayEnvironmentDiscovery } from "../state/relay";
 import {
   readEnvironmentCanConfigureRelay,
@@ -80,20 +82,29 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
     const traceId = findErrorTraceId(cause);
     console.error("[t3-connect] Could not update T3 Connect", { message, traceId, cause });
     setOperationError(traceId ? m(msg`${{ message }} Trace ID: ${{ traceId }}`) : message);
+    const showWaitlistAction = isForkRelayUserNotAllowed(cause);
     toastManager.add(
       stackedThreadToast({
         type: "error",
         title: m(msg("Could not update T3 Connect")),
         description: reason ?? relayFailureReason(cause) ?? message,
-        ...(traceId
+        ...(showWaitlistAction
           ? {
               actionProps: {
-                children: m(msg("Copy trace ID")),
-                onClick: () => void navigator.clipboard?.writeText(traceId),
+                children: m(msg("Join waitlist")),
+                onClick: () => void ensureLocalApi().shell.openExternal(FORK_WAITLIST_URL),
               },
               actionVariant: "outline",
             }
-          : {}),
+          : traceId
+            ? {
+                actionProps: {
+                  children: m(msg("Copy trace ID")),
+                  onClick: () => void navigator.clipboard?.writeText(traceId),
+                },
+                actionVariant: "outline",
+              }
+            : {}),
         data: { hideCopyButton: true },
       }),
     );

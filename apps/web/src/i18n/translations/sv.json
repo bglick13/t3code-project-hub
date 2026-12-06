@@ -24083,5 +24083,7 @@
   "6acab0990c6361b2": "Visa",
   "99e3718783dff0d0": "Aktivitetsfilter för koordinator",
   "da484aa72a412ec4": "All aktivitet",
-  "897cae2c7df397d4": "För mig"
+  "897cae2c7df397d4": "För mig",
+  "20a3afc6de0d79f4": ["Gå med på betaväntelistan på ", ["url"], "."],
+  "9f7290f89440e920": "Gå med på väntelistan"
 }

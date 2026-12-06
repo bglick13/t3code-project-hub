@@ -23,6 +23,9 @@ export function isSecureRelayUrl(value: string): boolean {
 
 /** Every host under this domain counts as T3's, so a sibling relay host is rejected too. */
 const OFFICIAL_T3_DOMAIN = "t3.codes";
+/** The hosted B3 Connect relay origin and its Clerk beta waitlist destination. */
+const FORK_RELAY_HOST = "relay.b3hub.dev";
+export const FORK_WAITLIST_URL = "https://accounts.b3hub.dev/waitlist";
 
 const relayUrlHost = (value: string): string | undefined => {
   try {
@@ -31,6 +34,11 @@ const relayUrlHost = (value: string): string | undefined => {
     return undefined;
   }
 };
+
+export function isForkRelayUrl(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return relayUrlHost(value) === FORK_RELAY_HOST;
+}
 
 /**
  * True when `value` names a T3 relay host however it is spelled (case, trailing dot, port,

@@ -258,7 +258,10 @@ function describeManagedRelayFailure(cause: Cause.Cause<unknown>): {
   const error = Cause.squash(cause);
   const traceId = findErrorTraceId(error);
   if (isManagedRelayRequestFailedError(error) && error.relayError) {
-    return { ...translatableMessage(...relayProtectedErrorText(error.relayError)), traceId };
+    return {
+      ...translatableMessage(...relayProtectedErrorText(error.relayError, error.relayUrl)),
+      traceId,
+    };
   }
   return error instanceof Error
     ? { ...messageFromError(error), traceId }

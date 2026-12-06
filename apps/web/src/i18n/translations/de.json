@@ -24304,5 +24304,7 @@
   "6acab0990c6361b2": "Anzeigen",
   "99e3718783dff0d0": "Aktivitätsfilter des Koordinators",
   "da484aa72a412ec4": "Alle Aktivitäten",
-  "897cae2c7df397d4": "Für mich"
+  "897cae2c7df397d4": "Für mich",
+  "20a3afc6de0d79f4": ["Trage dich auf der Beta-Warteliste unter ", ["url"], " ein."],
+  "9f7290f89440e920": "Auf Warteliste eintragen"
 }

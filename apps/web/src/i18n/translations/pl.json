@@ -25914,5 +25914,7 @@
   "6acab0990c6361b2": "Pokaż",
   "99e3718783dff0d0": "Filtr aktywności koordynatora",
   "da484aa72a412ec4": "Cała aktywność",
-  "897cae2c7df397d4": "Dla mnie"
+  "897cae2c7df397d4": "Dla mnie",
+  "20a3afc6de0d79f4": ["Dołącz do listy oczekujących bety na ", ["url"], "."],
+  "9f7290f89440e920": "Dołącz do listy oczekujących"
 }

@@ -188,6 +188,13 @@ describe("b3hub.dev /start get-started guide", () => {
 
 describe("b3hub.dev invite-only beta messaging on / and /start", () => {
   const WAITLIST_URL = "https://accounts.b3hub.dev/waitlist";
+  const stepHtml = (id: string) =>
+    startPage.match(
+      new RegExp(
+        `<li class="step" id="${id}">[\\s\\S]*?<\\/li>(?=\\s*(?:<li class="step"|<\\/ol>))`,
+        "u",
+      ),
+    )?.[0] ?? "";
 
   it.each([
     ["/", landing],
@@ -199,6 +206,13 @@ describe("b3hub.dev invite-only beta messaging on / and /start", () => {
     expect(text).toContain("with no account");
     expect(text).toMatch(/B3 Connect relay \(\s*relay\.b3hub\.dev/u);
     expect(text).toMatch(/TestFlight beta are invite-only during beta/u);
+  });
+
+  it("points every waitlist CTA on /start (intro, relay step, and TestFlight step) to the Clerk waitlist", () => {
+    const introBeforeSteps = startPage.split('<ol class="steps">')[0] ?? "";
+    expect(introBeforeSteps).toContain(`href="${WAITLIST_URL}"`);
+    expect(stepHtml("sign-in")).toContain(`href="${WAITLIST_URL}"`);
+    expect(stepHtml("remote-and-phone")).toContain(`href="${WAITLIST_URL}"`);
   });
 
   // Public visitors have no way to reach a maintainer by name; access goes through the waitlist.

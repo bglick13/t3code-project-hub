@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
+import { FORK_WAITLIST_URL } from "@t3tools/shared/forkNotice";
 import { ServerIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { useRef, useState } from "react";
@@ -14,7 +15,8 @@ import {
   useManagedRelayEnvironments,
   useManagedTunnelUsage,
 } from "../../cloud/managedRelayState";
-import { relayFailureReason } from "../../cloud/relayFailureReason";
+import { isForkRelayUserNotAllowed, relayFailureReason } from "../../cloud/relayFailureReason";
+import { ensureLocalApi } from "../../localApi";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { TunnelUsageMeter } from "../cloud/TunnelUsage";
@@ -204,20 +206,29 @@ export function T3ConnectUserProfilePage() {
       traceId,
       cause,
     });
+    const showWaitlistAction = isForkRelayUserNotAllowed(cause);
     toastManager.add(
       stackedThreadToast({
         type: "error",
         title: gt`Could not deregister server`,
         description: relayFailureReason(cause) ?? message,
-        ...(traceId
+        ...(showWaitlistAction
           ? {
               actionProps: {
-                children: gt`Copy trace ID`,
-                onClick: () => void navigator.clipboard?.writeText(traceId),
+                children: m(msg("Join waitlist")),
+                onClick: () => void ensureLocalApi().shell.openExternal(FORK_WAITLIST_URL),
               },
               actionVariant: "outline",
             }
-          : {}),
+          : traceId
+            ? {
+                actionProps: {
+                  children: gt`Copy trace ID`,
+                  onClick: () => void navigator.clipboard?.writeText(traceId),
+                },
+                actionVariant: "outline",
+              }
+            : {}),
         data: { hideCopyButton: true },
       }),
     );

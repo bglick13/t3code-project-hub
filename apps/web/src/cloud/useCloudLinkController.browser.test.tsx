@@ -9,6 +9,7 @@ import {
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import {
   RelayEnvironmentLinkLimitExceededError,
+  RelayUserNotAllowedError,
   type RelayManagedEndpointProviderKind,
 } from "@t3tools/contracts/relay";
 import * as Cause from "effect/Cause";
@@ -256,5 +257,39 @@ describe("useCloudLinkController", () => {
     expect(screen.controller()?.tunnelLimit).toBe(3);
     expect(screen.controller()?.operationError).toBeNull();
     expect(testState.toast).not.toHaveBeenCalled();
+  });
+
+  it("offers a waitlist action in the error toast when the hosted B3 relay denies access", async () => {
+    using _setup = setup();
+    testState.snapshot = { ...linkedState, linked: false, managedTunnelActive: false };
+    testState.link.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          new CloudEnvironmentLinkError({
+            message: "environment-links failed",
+            cause: new ManagedRelay.ManagedRelayRequestFailedError({
+              action: "link relay environment",
+              relayUrl: "https://relay.b3hub.dev",
+              cause: null,
+              traceId: "trace-deny",
+              relayError: new RelayUserNotAllowedError({
+                code: "user_not_allowed",
+                traceId: "trace-deny",
+              }),
+            }),
+          }),
+        ),
+      ),
+    );
+    await using screen = await mountController();
+
+    expect(await screen.reconcile({ managedTunnel: true, publish: false })).toBe(false);
+    expect(testState.toast).toHaveBeenCalledTimes(1);
+    const toastArg = testState.toast.mock.calls[0]?.[0] as {
+      description?: string;
+      actionProps?: { children?: string };
+    };
+    expect(toastArg.description).toContain("https://accounts.b3hub.dev/waitlist");
+    expect(toastArg.actionProps?.children).toBe("Join waitlist");
   });
 });

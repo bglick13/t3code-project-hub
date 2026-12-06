@@ -23929,5 +23929,7 @@
   "6acab0990c6361b2": "Show",
   "99e3718783dff0d0": "Coordinator activity filter",
   "da484aa72a412ec4": "All activity",
-  "897cae2c7df397d4": "For me"
+  "897cae2c7df397d4": "For me",
+  "20a3afc6de0d79f4": ["Join the beta waitlist at ", ["url"], "."],
+  "9f7290f89440e920": "Join waitlist"
 }

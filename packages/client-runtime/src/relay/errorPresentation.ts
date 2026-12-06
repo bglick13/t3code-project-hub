@@ -3,6 +3,7 @@ import {
   type RelayEnvironmentStatusResponse,
   type RelayProtectedError,
 } from "@t3tools/contracts/relay";
+import { FORK_RELAY_WAITLIST_HINT, isForkRelayUrl } from "@t3tools/shared/forkNotice";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -34,7 +35,10 @@ export function dpopFailureText(
 }
 
 /** The relay's refusal as marked sentences, for errors that carry `i18nMessage`. */
-export function relayProtectedErrorText(error: RelayProtectedError): MarkedText {
+export function relayProtectedErrorText(
+  error: RelayProtectedError,
+  relayUrl?: string | null,
+): MarkedText {
   switch (error._tag) {
     case "RelayAuthInvalidError":
       switch (error.reason) {
@@ -46,12 +50,12 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
         case "not_authorized":
           return [msg("Relay rejected the authenticated request.")];
       }
-    case "RelayUserNotAllowedError":
-      return [
-        msg(
-          "This T3 Connect relay is invite-only, and your account has not been approved yet. Sign in with an approved account, or request access from the relay's operator.",
-        ),
-      ];
+    case "RelayUserNotAllowedError": {
+      const base = msg(
+        "This T3 Connect relay is invite-only, and your account has not been approved yet. Sign in with an approved account, or request access from the relay's operator.",
+      );
+      return isForkRelayUrl(relayUrl) ? [base, FORK_RELAY_WAITLIST_HINT] : [base];
+    }
     case "RelayAdmissionUnavailableError":
       return [msg("Relay could not verify account access right now. Try again in a moment.")];
     case "RelayEnvironmentLinkProofExpiredError":
@@ -109,8 +113,9 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
 export function relayProtectedErrorMessage(
   error: RelayProtectedError,
   resolve: M = mFallback,
+  relayUrl?: string | null,
 ): string {
-  return resolveMarkedText(relayProtectedErrorText(error), resolve);
+  return resolveMarkedText(relayProtectedErrorText(error, relayUrl), resolve);
 }
 
 // The relay cuts off a request it cannot finish in time with a 504 that no
@@ -122,8 +127,9 @@ export const RELAY_GATEWAY_TIMEOUT_MESSAGE = msg(
 export function relayRequestFailureText(error: {
   readonly relayError?: RelayProtectedError | undefined;
   readonly status?: number | undefined;
+  readonly relayUrl?: string | undefined;
 }): MarkedText | null {
-  if (error.relayError) return relayProtectedErrorText(error.relayError);
+  if (error.relayError) return relayProtectedErrorText(error.relayError, error.relayUrl);
   if (error.status === 504) return [RELAY_GATEWAY_TIMEOUT_MESSAGE];
   if (error.status !== undefined)
     return [msg`Relay returned an unexpected HTTP ${{ status: error.status }}.`];
@@ -134,6 +140,7 @@ export function relayRequestFailureDetail(
   error: {
     readonly relayError?: RelayProtectedError | undefined;
     readonly status?: number | undefined;
+    readonly relayUrl?: string | undefined;
   },
   resolve: M = mFallback,
 ): string | null {
