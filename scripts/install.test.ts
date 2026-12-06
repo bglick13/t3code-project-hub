@@ -233,8 +233,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
         const page = url.searchParams.get("page") === "1" ? [{ tag_name: `v${version}` }] : [];
         return response.end(JSON.stringify(page, null, 2));
       }
-      // With no stable release, github.com redirects releases/latest to the HTML releases list.
-      response.end("<!doctype html><title>Releases</title>");
+      // With no stable release, github.com redirects releases/latest to the releases index JSON without a matching stable tag.
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ releases: [] }));
     });
     try {
       await NodeFSP.mkdir(target, { recursive: true });
@@ -278,6 +279,28 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer chan
       expect(stable.code, stable.output).not.toBe(0);
       expect(stable.output).toContain("could not find a stable release");
       expect(stable.output).toContain("T3CODE_CHANNEL=nightly");
+
+      const badVersion = await new Promise<{ code: number | null; output: string }>(
+        (resolve, reject) => {
+          const child = NodeChildProcess.spawn("sh", [installer], {
+            env: {
+              ...process.env,
+              T3CODE_VERSION: "oops",
+              T3CODE_HOME: NodePath.join(root, "home"),
+              T3CODE_INSTALL_BIN_DIR: NodePath.join(root, "bin"),
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let output = "";
+          child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+          child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+          child.on("error", reject);
+          child.on("close", (code) => resolve({ code, output }));
+        },
+      );
+      expect(badVersion.code, badVersion.output).not.toBe(0);
+      expect(badVersion.output).toContain(FORK_NOTICE);
+      expect(badVersion.output).toContain("invalid T3CODE_VERSION");
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

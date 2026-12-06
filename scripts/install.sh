@@ -75,28 +75,6 @@ valid_version() {
   esac
 }
 
-version="${T3CODE_VERSION:-}"
-if [ -n "$version" ]; then
-  case "$version" in v[0123456789]*) version="${version#v}" ;; esac
-  valid_version "$version" || fail "invalid T3CODE_VERSION; expected X.Y.Z, X.Y.Z-hub.N, or X.Y.Z-(nightly|preview).<date>.<run>"
-fi
-
-t3_home="${T3CODE_HOME:-$HOME/.t3}"
-case "$t3_home" in
-  /*) ;;
-  *)
-    # Preserve cwd's trailing newlines; trim only pwd's newline and the sentinel.
-    t3_cwd="$(pwd -P && printf .)"
-    t3_home="${t3_cwd%??}/$t3_home"
-    ;;
-esac
-bin_dir="${T3CODE_INSTALL_BIN_DIR:-$HOME/.local/bin}"
-# Trailing slashes would put `//` in the paths the t3 command guard compares.
-while [ "${t3_home%/}" != "$t3_home" ] && [ "$t3_home" != / ]; do t3_home="${t3_home%/}"; done
-while [ "${bin_dir%/}" != "$bin_dir" ] && [ "$bin_dir" != / ]; do bin_dir="${bin_dir%/}"; done
-# Absolute, so the PATH hint never adds a folder that changes with the working directory.
-case "$bin_dir" in /*) ;; *) bin_dir="$PWD/$bin_dir" ;; esac
-
 # ANSI stays on stderr, so `curl ... | sh` still gets progress.
 interactive=false
 if [ -t 2 ] && [ "${TERM:-}" != dumb ]; then interactive=true; fi
@@ -119,6 +97,29 @@ if "$interactive"; then
   printf '%s\n' "$reset" >&2
 fi
 printf '  %s%s%s\n\n' "$muted" 'B3 Project Hub — an unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.' "$reset" >&2
+
+version="${T3CODE_VERSION:-}"
+if [ -n "$version" ]; then
+  case "$version" in v[0123456789]*) version="${version#v}" ;; esac
+  valid_version "$version" || fail "invalid T3CODE_VERSION; expected X.Y.Z, X.Y.Z-hub.N, or X.Y.Z-(nightly|preview).<date>.<run>"
+fi
+
+t3_home="${T3CODE_HOME:-$HOME/.t3}"
+case "$t3_home" in
+  /*) ;;
+  *)
+    # Preserve cwd's trailing newlines; trim only pwd's newline and the sentinel.
+    t3_cwd="$(pwd -P && printf .)"
+    t3_home="${t3_cwd%??}/$t3_home"
+    ;;
+esac
+bin_dir="${T3CODE_INSTALL_BIN_DIR:-$HOME/.local/bin}"
+# Trailing slashes would put `//` in the paths the t3 command guard compares.
+while [ "${t3_home%/}" != "$t3_home" ] && [ "$t3_home" != / ]; do t3_home="${t3_home%/}"; done
+while [ "${bin_dir%/}" != "$bin_dir" ] && [ "$bin_dir" != / ]; do bin_dir="${bin_dir%/}"; done
+# Absolute, so the PATH hint never adds a folder that changes with the working directory.
+case "$bin_dir" in /*) ;; *) bin_dir="$PWD/$bin_dir" ;; esac
+
 step "Finding your release..."
 
 # Sleeps 1, 2, then 4 s before retrying a 408, 429, 5xx, or network error. Not curl
