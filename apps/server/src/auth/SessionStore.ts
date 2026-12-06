@@ -554,9 +554,18 @@ function toClientMetadata(record: {
   };
 }
 
+const CLOUD_CONNECT_SESSION_SUBJECT = "cloud-connect";
+export const CLOUD_CONNECT_DISPLAY_LABEL = "T3 Connect";
+
 function toAuthClientSession(input: Omit<AuthClientSession, "current">): AuthClientSession {
+  // Derive the display label so existing SQLite cloud-connect sessions pick up rebranded builds without re-pairing.
+  const client =
+    input.subject === CLOUD_CONNECT_SESSION_SUBJECT
+      ? { ...input.client, label: CLOUD_CONNECT_DISPLAY_LABEL }
+      : input.client;
   return {
     ...input,
+    client,
     current: false,
   };
 }

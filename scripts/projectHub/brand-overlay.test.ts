@@ -561,9 +561,16 @@ describe("brand/brand.json", () => {
     for (const file of named) {
       const before = read(file);
       const after = substituteText(before, file, manifest).text;
-      expect(after, file).not.toContain(FORK_UPSTREAM_CONNECT_NAME);
+      expect(substituteText(after, file, manifest).count, file).toBe(0);
       expect(cliCommands(after), file).toBe(cliCommands(before));
     }
+
+    const sessionStore = substituteText(
+      read("apps/server/src/auth/SessionStore.ts"),
+      "apps/server/src/auth/SessionStore.ts",
+      manifest,
+    ).text;
+    expect(sessionStore).toContain(`CLOUD_CONNECT_DISPLAY_LABEL = "${FORK_CONNECT_NAME}"`);
 
     // Wrapped JSX text splits a name across lines, out of the substitution's sight.
     expect(countSplitUpstream("through T3\n      Connect. T3 Connect, T3  Code", manifest)).toBe(1);

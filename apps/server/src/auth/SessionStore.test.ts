@@ -680,4 +680,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       }
     }).pipe(Effect.provide(layerSessionStore())),
   );
+
+  it.effect("derives the cloud-connect display label for pre-existing persisted sessions", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+
+      const connect = yield* sessions.issue({
+        subject: "cloud-connect",
+        scopes: ["orchestration:read"],
+        client: {
+          label: "Legacy Connect Label",
+          deviceType: "mobile",
+          os: "iOS",
+          browser: "Safari",
+        },
+      });
+      const phone = yield* sessions.issue({
+        subject: "one-time-token",
+        scopes: ["orchestration:read"],
+        client: {
+          label: "Custom Phone",
+          deviceType: "mobile",
+        },
+      });
+
+      const active = yield* sessions.listActive();
+      expect(active.find((entry) => entry.sessionId === connect.sessionId)?.client.label).toBe(
+        SessionStore.CLOUD_CONNECT_DISPLAY_LABEL,
+      );
+      expect(active.find((entry) => entry.sessionId === phone.sessionId)?.client.label).toBe(
+        "Custom Phone",
+      );
+    }).pipe(Effect.provide(layerSessionStore())),
+  );
 });
