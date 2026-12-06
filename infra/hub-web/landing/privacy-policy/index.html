@@ -244,16 +244,26 @@
           <strong>Automatic agent feedback:</strong> In packaged B3 Project Hub releases,
           <strong>Agent feedback</strong> defaults to <strong>Automatic</strong> in
           <strong>Settings → Labs</strong> so coding agents can report B3 Project Hub tool and UX
-          friction. Automatic reports send up to 3 scrubbed short text fields (&le;300 characters
-          each) and never send source code or conversation transcripts unless you explicitly approve
-          a feedback card in the app.
+          friction. Automatic (unprompted) reports keep the agent&apos;s three scrubbed text fields
+          on your machine and send only anonymous structured metadata (such as category, subject,
+          failed call error code, and provider/model dimensions) to PostHog. Only when you
+          explicitly approve a feedback card in the app can the report send those three scrubbed
+          short text fields (&le;300 characters each) and a conversation outline&mdash;with
+          conversation text included only if you explicitly select it.
         </li>
         <li>
-          <strong>Source builds and opt-out:</strong> Builds compiled from source without telemetry
-          environment variables send no telemetry or agent feedback. In packaged builds, you can opt
-          out at any time by disabling telemetry or setting <strong>Agent feedback</strong> to
+          <strong>Server source builds and opt-out:</strong> Server builds compiled from source
+          without PostHog telemetry environment variables send no server analytics or agent
+          feedback. In packaged builds, opt out of server analytics or agent feedback at any time by
+          disabling telemetry or setting <strong>Agent feedback</strong> to
           <strong>When I ask</strong> or <strong>Off</strong> in <strong>Settings → Labs</strong>,
-          or by setting <code>DO_NOT_TRACK=1</code> in your environment.
+          or by setting <code>DO_NOT_TRACK=1</code> in your server environment.
+        </li>
+        <li>
+          <strong>Mobile diagnostics:</strong> Mobile builds configured with a relay (including
+          source builds configured with a relay URL) default to sending crash reports and connection
+          traces to Axiom through the relay. Turn either off at any time under
+          <strong>Settings → Diagnostics</strong> in the mobile app.
         </li>
       </ul>
 
@@ -273,12 +283,15 @@
           retention windows.
         </li>
         <li>
-          <strong>Deleting your account and data:</strong> Disconnect or unlink environments and
-          mobile devices in-app at any time, delete your Clerk account at
-          <a href="https://accounts.b3hub.dev">accounts.b3hub.dev</a>, or open a deletion request on
-          <a href="https://github.com/bglick13/t3code-project-hub"
-            >github.com/bglick13/t3code-project-hub</a
-          >.
+          <strong>Unlinking environments and devices:</strong> Disconnect or unlink an environment
+          or mobile device in-app at any time to revoke its relay access immediately.
+        </li>
+        <li>
+          <strong>Deleting your account:</strong> Delete your Clerk account at
+          <a href="https://accounts.b3hub.dev/user">accounts.b3hub.dev/user</a>. Account deletion
+          queues automated relay cleanup to tear down your managed tunnels and remove your relay
+          rows while retaining a minimal deletion record so backups cannot restore deleted data.
+          Local repositories, projects, and thread history remain on your own machines.
         </li>
         <li>
           <strong>Security reports:</strong> Report security vulnerabilities via
@@ -292,7 +305,8 @@
           License at
           <a href="https://github.com/bglick13/t3code-project-hub"
             >github.com/bglick13/t3code-project-hub</a
-          >. For privacy or data-deletion questions, open an issue on that repository.
+          >. For privacy or data-deletion questions, open an issue on that repository (please keep
+          personal details and secrets out of public issues).
         </li>
       </ul>
 

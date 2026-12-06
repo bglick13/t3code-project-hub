@@ -16,6 +16,10 @@ Then run:
 
 - **Open public beta for B3 Connect & iOS TestFlight**: Hosted B3 Connect (`relay.b3hub.dev`, with tunnels isolated on `b3tunnels.dev`, up to 3 active managed tunnels and 20 linked environments per account) and the iOS TestFlight beta are now open to everyone — see the [Get Started guide](https://b3hub.dev/start) to connect from desktop, web, or iPhone.
 
+### Improved
+
+- **Public-launch web & privacy polish**: Added OpenGraph and Twitter social preview cards (`og-image.png`) across `b3hub.dev`, expanded `/privacy-policy` with full processor, feedback, mobile diagnostics, and account-deletion disclosures, and updated `/start` to reflect Apple Developer ID signed and notarized macOS releases.
+
 ### Fixed
 
 - **In-app GitHub star prompt repository**: Packaged B3 Project Hub builds now direct the GitHub star prompt to `bglick13/t3code-project-hub` instead of upstream `pingdotgg/t3code`.
