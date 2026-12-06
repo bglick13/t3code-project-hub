@@ -364,7 +364,8 @@ describe("b3hub.dev /.well-known/security.txt", () => {
     expect(expires[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u);
     const expiresAt = Date.parse(expires[0] ?? "");
     expect(expiresAt).toBeGreaterThan(issuedAt);
-    expect(expiresAt - issuedAt).toBeLessThanOrEqual(365 * 24 * 60 * 60 * 1000);
+    expect(expiresAt - issuedAt).toBeLessThan(365 * 24 * 60 * 60 * 1000);
+    expect(securityTxt.endsWith("\n")).toBe(true);
   });
 
   it("never points researchers at upstream T3 Code contacts", () => {

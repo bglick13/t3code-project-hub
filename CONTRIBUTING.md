@@ -55,24 +55,22 @@ Name the model and harness that wrote the code, if any.
 
 <a id="open-pr-limit"></a>
 
-### Limits
+### Review process
 
-Automation inherited from upstream runs on this repository too:
+Fork PRs require maintainer approval before CI runs, and PRs are reviewed manually rather than by
+automated triage bots. Keep PRs small, focused, and rebased against `main`; stale or conflicting
+PRs may be closed to keep the queue manageable.
 
-- You can have 3 open PRs. A fourth is closed when you open it.
-- <a id="conflict-window"></a>A PR that conflicts with `main` gets a `needs-rebase` label and is
-  closed after 7 days without activity.
-
-<a id="closure-and-reconsideration"></a>
+<a id="conflict-window"></a><a id="closure-and-reconsideration"></a>
 
 ### When your PR is closed
 
 Address the reason and comment on the PR, or open a focused replacement PR that links the old one.
 
-## Bans
+## Conduct
 
-Spamming us with automation, repeated pings, or a second account to get around a limit gets an
-account banned. Issues and PRs from a banned account are closed when they are opened.
+Spamming the repository with automation or repeated pings may result in issues or PRs being closed
+and accounts being blocked.
 
 ## Branding
 
