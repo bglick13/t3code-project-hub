@@ -39,7 +39,7 @@ Set `vars.HUB_IOS_EXTERNAL_BETA_GROUPS` (in the `hub-release` environment or rep
 ## Public flip checklist
 
 - [ ] Publish a nightly after this change and install it by hand once. Builds before it have updates turned off at build time and ship no feed file, so they never update themselves.
-- [ ] After the flip, `curl -sI https://github.com/bglick13/t3code-project-hub/releases.atom` answers 200, and so does `curl -sIL` on the newest nightly's `releases/download/<tag>/nightly-mac.yml`.
+- [ ] After the flip, `curl -sI https://github.com/pangramlabs/t3code-project-hub/releases.atom` answers 200, and so does `curl -sIL` on the newest nightly's `releases/download/<tag>/nightly-mac.yml`.
 - [ ] The newest nightly tag carries `nightly-mac.yml`. electron-updater reads only the newest nightly, and an older release without the file offers nothing until the next nightly is published.
 - [ ] Stable-track installs need a published `v<upstream>-hub.<N>` release marked latest. Until one exists, they are offered nothing.
 - [ ] Do not create a release named `update-feed`. Upstream's updater reads `update-feed/nightly.json` from it, and the fork does not maintain that file.

@@ -358,7 +358,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         const optedIn = resolvePersonalDesktopBuildOverlay({
           ...completeCoexistEnv,
           T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "false",
-          T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: "pangramlabs/t3code-project-hub",
         });
         assert.equal(optedIn?.disableAutoUpdate, false);
         assert.deepStrictEqual(optedIn?.runtimeOverlay, {

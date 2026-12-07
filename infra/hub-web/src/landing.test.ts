@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Reads checked-in files synchronously.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import { forkNoticeText, FORK_PRODUCT_NAME } from "@t3tools/shared/forkNotice";
 import { buildT3ProjectFileJsonSchema } from "@t3tools/shared/t3ProjectFile";
@@ -10,7 +12,7 @@ import {
   validateHubChangelog,
 } from "../../../scripts/projectHub/release-changelog.ts";
 import { renderChangelogDocument, renderChangelogHtml } from "../scripts/build-changelog.ts";
-import { LANDING_ASSETS_CONFIG, LANDING_HEADERS } from "./landingAssets.ts";
+import { LANDING_ASSETS_CONFIG, LANDING_HEADERS, stageLandingAssets } from "./landingAssets.ts";
 
 const readText = (relativePath: string) =>
   NodeFS.readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -128,7 +130,7 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(remoteStep).toContain("Already running upstream t3 on this devbox?");
     expect(remoteStep).toContain("t3code.service");
     expect(remoteStep).toContain(
-      "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install",
+      "curl -fsSL https://b3hub.dev/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install",
     );
     expect(remoteStep).toContain("Settings → Sharing & access");
     expect(remoteStep).toContain("Showing access for");
@@ -486,10 +488,10 @@ describe("b3hub.dev /.well-known/security.txt", () => {
 
   it("routes reports to B3 Project Hub private vulnerability reporting with RFC 9116 fields", () => {
     expect(values("Contact")).toEqual([
-      "https://github.com/bglick13/t3code-project-hub/security/advisories/new",
+      "https://github.com/pangramlabs/t3code-project-hub/security/advisories/new",
     ]);
     expect(values("Policy")).toEqual([
-      "https://github.com/bglick13/t3code-project-hub/blob/main/SECURITY.md",
+      "https://github.com/pangramlabs/t3code-project-hub/blob/main/SECURITY.md",
     ]);
     expect(values("Canonical")).toEqual(["https://b3hub.dev/.well-known/security.txt"]);
     expect(values("Preferred-Languages")).toEqual(["en"]);
@@ -513,10 +515,42 @@ describe("b3hub.dev /.well-known/security.txt", () => {
     expect(securityTxt).not.toContain("mailto:");
   });
 
-  it("is served as UTF-8 plain text from the landing asset directory", () => {
+  it("is served as UTF-8 plain text from the staged landing asset directory", () => {
     expect(LANDING_HEADERS).toContain(
       "/.well-known/security.txt\n  Content-Type: text/plain; charset=utf-8",
     );
-    expect(alchemyConfig).toContain("directory: `${import.meta.dirname}/landing`");
+    expect(alchemyConfig).toContain("stageLandingAssets()");
+    expect(alchemyConfig).toContain("directory: landingDirectory");
+  });
+});
+
+describe("b3hub.dev /install.sh and /install.ps1", () => {
+  it("stages the canonical scripts/install.{sh,ps1} with pangramlabs/t3code-project-hub defaults and plain-text cache headers", () => {
+    const stagedDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "hub-web-landing-"));
+    try {
+      expect(stageLandingAssets(stagedDir)).toBe(stagedDir);
+
+      const canonicalSh = readText("../../../scripts/install.sh");
+      const canonicalPs1 = readText("../../../scripts/install.ps1");
+      const stagedSh = NodeFS.readFileSync(NodePath.join(stagedDir, "install.sh"), "utf8");
+      const stagedPs1 = NodeFS.readFileSync(NodePath.join(stagedDir, "install.ps1"), "utf8");
+
+      expect(stagedSh).toBe(canonicalSh);
+      expect(stagedPs1).toBe(canonicalPs1);
+      expect(stagedSh).toContain('repo="pangramlabs/t3code-project-hub"');
+      expect(stagedPs1).toContain('$repo = "pangramlabs/t3code-project-hub"');
+      expect(NodeFS.existsSync(NodePath.join(stagedDir, "index.html"))).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(stagedDir, "start/index.html"))).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(stagedDir, ".well-known/security.txt"))).toBe(true);
+    } finally {
+      NodeFS.rmSync(stagedDir, { recursive: true, force: true });
+    }
+
+    expect(LANDING_HEADERS).toContain(
+      "/install.sh\n  Content-Type: text/plain; charset=utf-8\n  Cache-Control: public, max-age=300",
+    );
+    expect(LANDING_HEADERS).toContain(
+      "/install.ps1\n  Content-Type: text/plain; charset=utf-8\n  Cache-Control: public, max-age=300",
+    );
   });
 });

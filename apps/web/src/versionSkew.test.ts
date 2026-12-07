@@ -4,6 +4,16 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const branding = vi.hoisted(() => ({ APP_VERSION: "0.0.34" }));
 vi.mock("./branding", () => branding);
+const cliReleaseState = vi.hoisted(() => ({ releaseRepository: undefined as string | undefined }));
+vi.mock("@t3tools/shared/cliRelease", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/shared/cliRelease")>();
+  return {
+    ...actual,
+    get CLI_RELEASE_REPOSITORY() {
+      return cliReleaseState.releaseRepository ?? actual.CLI_RELEASE_REPOSITORY;
+    },
+  };
+});
 
 import { APP_VERSION } from "./branding";
 import {
@@ -44,9 +54,9 @@ describe("versionSkew", () => {
     ).toBe("'/opt/maria'\\''s bin/t3' update --base-dir '/data/t3 home' 0.0.45");
   });
   it("gives a fork's version a GitHub-release install command, since it is not on npm", () => {
-    const fork = "bglick13/t3code-project-hub";
+    const fork = "pangramlabs/t3code-project-hub";
     const install =
-      "curl -fsSL 'https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh' | T3CODE_VERSION='0.1.13-hub.10' T3CODE_RELEASE_BASE_URL='https://github.com/bglick13/t3code-project-hub/releases/download' sh";
+      "curl -fsSL 'https://raw.githubusercontent.com/pangramlabs/t3code-project-hub/main/scripts/install.sh' | T3CODE_VERSION='0.1.13-hub.10' T3CODE_RELEASE_BASE_URL='https://github.com/pangramlabs/t3code-project-hub/releases/download' sh";
     // A standalone host, such as an SSH runtime launched directly, reports no installation.
     expect(manualServerUpdateCommand("0.1.13-hub.10", undefined, fork)).toBe(install);
     expect(
@@ -67,6 +77,7 @@ describe("versionSkew", () => {
 
   beforeEach(() => {
     branding.APP_VERSION = "0.0.34";
+    cliReleaseState.releaseRepository = undefined;
   });
 
   it("dismisses only the current failed attempt without clearing its retry state", () => {
@@ -143,10 +154,46 @@ describe("versionSkew", () => {
       },
     });
     // This build installs from upstream, so a fork server cannot take its version.
+    expect(resolveServerConfigVersionMismatch(config("pangramlabs/t3code-project-hub"))).toBeNull();
     expect(resolveServerConfigVersionMismatch(config("bglick13/t3code-project-hub"))).toBeNull();
     expect(resolveServerConfigVersionMismatch(config())).toMatchObject({
       serverVersion: "0.0.30",
     });
+  });
+
+  it("recognizes legacy bglick13/t3code-project-hub servers as same train for pangramlabs/t3code-project-hub builds", () => {
+    branding.APP_VERSION = "0.1.13-nightly.20261207.29";
+    cliReleaseState.releaseRepository = "pangramlabs/t3code-project-hub";
+    const config = (serverVersion: string, releaseRepository?: string) => ({
+      environment: {
+        environmentId: EnvironmentId.make("remote"),
+        label: "remote",
+        platform: { os: "linux" as const, arch: "x64" as const },
+        serverVersion,
+        ...(releaseRepository === undefined ? {} : { releaseRepository }),
+        capabilities: { repositoryIdentity: true },
+      },
+    });
+    expect(
+      resolveServerConfigVersionMismatch(
+        config("0.1.13-nightly.20261206.28", "bglick13/t3code-project-hub"),
+      ),
+    ).toMatchObject({
+      clientVersion: "0.1.13-nightly.20261207.29",
+      serverVersion: "0.1.13-nightly.20261206.28",
+    });
+    expect(
+      resolveServerConfigVersionMismatch(
+        config("0.1.13-nightly.20261206.28", "pangramlabs/t3code-project-hub"),
+      ),
+    ).toMatchObject({
+      clientVersion: "0.1.13-nightly.20261207.29",
+      serverVersion: "0.1.13-nightly.20261206.28",
+    });
+    expect(
+      resolveServerConfigVersionMismatch(config("0.1.13-nightly.20261206.28", "pingdotgg/t3code")),
+    ).toBeNull();
+    expect(resolveServerConfigVersionMismatch(config("0.1.13-nightly.20261206.28"))).toBeNull();
   });
 
   // regression: #7579 versions were compared as strings, not semver

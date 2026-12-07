@@ -1,8 +1,8 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
 
 const FALLBACK_TRIAGE_COMMAND = "t3 triage";
-export const BOOT_ERROR_DOWNLOAD_URL = "https://github.com/bglick13/t3code-project-hub/releases";
-export const BOOT_ERROR_ISSUE_URL = "https://github.com/bglick13/t3code-project-hub/issues/new";
+export const BOOT_ERROR_DOWNLOAD_URL = "https://github.com/pangramlabs/t3code-project-hub/releases";
+export const BOOT_ERROR_ISSUE_URL = "https://github.com/pangramlabs/t3code-project-hub/issues/new";
 const LAST_FAILURE_KEY = "t3code:boot-failed-at";
 const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;

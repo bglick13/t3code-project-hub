@@ -3,8 +3,8 @@
 # Report any issue affecting B3 Project Hub or B3-operated hosts (including
 # inherited flaws) via the Contact URL below. Upstream-only issues affecting
 # T3 Tools infrastructure belong upstream: https://github.com/pingdotgg/t3code/security
-Contact: https://github.com/bglick13/t3code-project-hub/security/advisories/new
+Contact: https://github.com/pangramlabs/t3code-project-hub/security/advisories/new
 Expires: 2027-12-01T00:00:00.000Z
 Preferred-Languages: en
 Canonical: https://b3hub.dev/.well-known/security.txt
-Policy: https://github.com/bglick13/t3code-project-hub/blob/main/SECURITY.md
+Policy: https://github.com/pangramlabs/t3code-project-hub/blob/main/SECURITY.md

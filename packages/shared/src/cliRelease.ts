@@ -9,9 +9,18 @@ export const CLI_RELEASE_REPOSITORY: string = UPSTREAM_CLI_RELEASE_REPOSITORY;
 /** Only upstream also publishes `t3` to npm; a fork's releases exist only on GitHub. */
 export const CLI_RELEASES_ON_NPM = CLI_RELEASE_REPOSITORY === UPSTREAM_CLI_RELEASE_REPOSITORY;
 
+/** Legacy repository slugs that now redirect to a renamed release repository. */
+const CLI_RELEASE_REPOSITORY_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["bglick13/t3code-project-hub", "pangramlabs/t3code-project-hub"],
+]);
+
 /** The repository a server installs and updates from. Older servers do not report one; they are upstream's. */
 export function cliReleaseRepositoryOf(reported: string | undefined): string {
   return (reported ?? UPSTREAM_CLI_RELEASE_REPOSITORY).toLowerCase();
+}
+
+function canonicalCliReleaseRepository(repository: string): string {
+  return CLI_RELEASE_REPOSITORY_ALIASES.get(repository) ?? repository;
 }
 
 /**
@@ -24,7 +33,10 @@ export function foreignCliReleaseRepository(
   releaseRepository: string | undefined,
 ): string | null {
   const repository = cliReleaseRepositoryOf(serverRepository);
-  return repository === cliReleaseRepositoryOf(releaseRepository) ? null : repository;
+  return canonicalCliReleaseRepository(repository) ===
+    canonicalCliReleaseRepository(cliReleaseRepositoryOf(releaseRepository))
+    ? null
+    : repository;
 }
 /** `repository`'s public releases page; this build's own by default. */
 export function cliReleasesPageUrl(repository: string = CLI_RELEASE_REPOSITORY): string {

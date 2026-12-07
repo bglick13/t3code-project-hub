@@ -3,7 +3,7 @@
 Report vulnerabilities affecting B3 Project Hub or B3-operated infrastructure (`b3hub.dev`,
 `app.b3hub.dev`, `relay.b3hub.dev`, `clerk.b3hub.dev`) — including inherited upstream flaws that
 affect B3-operated hosts — through
-[GitHub private vulnerability reporting](https://github.com/bglick13/t3code-project-hub/security/advisories/new).
+[GitHub private vulnerability reporting](https://github.com/pangramlabs/t3code-project-hub/security/advisories/new).
 Upstream-only vulnerabilities affecting official T3 Code or T3 Tools-operated infrastructure belong
 with [upstream T3 Code](https://github.com/pingdotgg/t3code/security). The
 [security policy](.github/SECURITY.md) covers scope, disclosure, and safe harbor.

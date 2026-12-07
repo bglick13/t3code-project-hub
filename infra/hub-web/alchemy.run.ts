@@ -5,7 +5,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 
 import { APP_ASSETS_CONFIG } from "./src/appWorker.ts";
-import { LANDING_ASSETS_CONFIG } from "./src/landingAssets.ts";
+import { LANDING_ASSETS_CONFIG, stageLandingAssets } from "./src/landingAssets.ts";
 
 // Only prod attaches the public hostnames; any other stage would take them over from prod.
 const PROD_STAGE = "prod";
@@ -33,10 +33,12 @@ export default Alchemy.Stack(
       workersDev: !isProd,
     });
 
+    const landingDirectory = yield* Effect.sync(() => stageLandingAssets());
+
     const landing = yield* Cloudflare.Worker("Landing", {
       compatibility,
       assets: {
-        directory: `${import.meta.dirname}/landing`,
+        directory: landingDirectory,
         ...LANDING_ASSETS_CONFIG,
       },
       domain: isProd ? { name: zone, redirects: [`www.${zone}`] } : null,

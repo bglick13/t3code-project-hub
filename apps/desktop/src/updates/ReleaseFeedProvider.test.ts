@@ -17,7 +17,7 @@ const { HttpError } = requireFromUpdater("builder-util-runtime") as {
   HttpError: new (statusCode: number) => Error;
 };
 
-const REPO = "/bglick13/t3code-project-hub";
+const REPO = "/pangramlabs/t3code-project-hub";
 const NIGHTLY = "v0.1.13-nightly.20261130.5";
 
 const atomFeed = (tags: ReadonlyArray<string>) =>
@@ -46,7 +46,7 @@ const check = async (
     return answer;
   };
   const provider = new ReleaseFeedProvider(
-    { provider: "github", owner: "bglick13", repo: "t3code-project-hub" },
+    { provider: "github", owner: "pangramlabs", repo: "t3code-project-hub" },
     // Only the fields the provider reads; a real AppUpdater needs Electron.
     {
       allowPrerelease: channel === "nightly",

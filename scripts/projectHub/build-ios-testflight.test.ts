@@ -387,7 +387,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           "remote",
           "add",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         const okParsed = parseBuildIosTestFlightArgs([
@@ -508,7 +508,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           "remote",
           "add",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         // Reject --upload in prebuild-only mode.
@@ -1145,7 +1145,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           "remote",
           "add",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         assert.include(formatBuildIosTestFlightHelp(), "--expo-slug");

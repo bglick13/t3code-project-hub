@@ -77,7 +77,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer home
   });
 });
 
-const RELEASE_REPO = "bglick13/t3code-project-hub";
+const RELEASE_REPO = "pangramlabs/t3code-project-hub";
 
 // regression: #22490
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("installer channel lookup", () => {
@@ -359,7 +359,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       }
     });
 
-    it("defaults archive downloads to bglick13/t3code-project-hub and honors T3CODE_VERSION / T3CODE_RELEASE_BASE_URL overrides", async () => {
+    it("defaults archive downloads to pangramlabs/t3code-project-hub and honors T3CODE_VERSION / T3CODE_RELEASE_BASE_URL overrides", async () => {
       const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-install-override-"));
       const arch = HostProcess.Architecture.defaultValue() === "arm64" ? "arm64" : "x64";
       const version = "0.1.13-hub.1";
@@ -712,7 +712,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
 );
 
 describe("install.ps1 release defaults parity", () => {
-  it("defaults to bglick13/t3code-project-hub and matches stable -hub.N and nightly tag patterns", async () => {
+  it("defaults to pangramlabs/t3code-project-hub and matches stable -hub.N and nightly tag patterns", async () => {
     const source = await NodeFSP.readFile(
       NodePath.resolve(import.meta.dirname, "install.ps1"),
       "utf8",

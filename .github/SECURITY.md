@@ -6,7 +6,7 @@ maintained by T3 Tools, Inc.
 ## Report a vulnerability
 
 Report vulnerabilities privately through
-[GitHub private vulnerability reporting](https://github.com/bglick13/t3code-project-hub/security/advisories/new).
+[GitHub private vulnerability reporting](https://github.com/pangramlabs/t3code-project-hub/security/advisories/new).
 Do not open a public issue, pull request, or discussion for a security problem, and please do not
 disclose it publicly until we have had a reasonable chance to investigate and ship a fix.
 

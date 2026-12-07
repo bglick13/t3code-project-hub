@@ -1,6 +1,6 @@
 name: Hub Release
 
-# Fork-only release train for B3 Project Hub (bglick13/t3code-project-hub).
+# Fork-only release train for B3 Project Hub (pangramlabs/t3code-project-hub).
 # Upstream's release.yml and release-desktop.yml stay untouched and disabled on
 # the fork; this mirrors their build steps on GitHub-hosted runners. Every build
 # job brands its own checkout with scripts/projectHub/brand-overlay.ts.

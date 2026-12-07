@@ -153,7 +153,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         );
 
         const privateForkEnv = {
-          T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: "pangramlabs/t3code-project-hub",
         };
         const privateFork = evaluateDesktopUpdaterEnv(privateForkEnv, false);
         assert.equal(privateFork.ok, true);
@@ -162,7 +162,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
 
         // Private update repo alongside upstream GITHUB_REPOSITORY strips only GITHUB_REPOSITORY
         const mixedEnv = {
-          T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: "pangramlabs/t3code-project-hub",
           GITHUB_REPOSITORY: "pingdotgg/t3code",
         };
         assert.equal(evaluateDesktopUpdaterEnv(mixedEnv, false).ok, true);
@@ -203,10 +203,10 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
 
         // Full GitHub URLs and .git-suffixed slugs are rejected because build-desktop-artifact expects bare owner/repo
         for (const nonBare of [
-          "https://github.com/bglick13/t3code-project-hub",
-          "https://github.com/bglick13/t3code-project-hub.git",
-          "git@github.com:bglick13/t3code-project-hub.git",
-          "bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
+          "git@github.com:pangramlabs/t3code-project-hub.git",
+          "pangramlabs/t3code-project-hub.git",
         ]) {
           const rejected = evaluateDesktopUpdaterEnv(
             { T3CODE_DESKTOP_UPDATE_REPOSITORY: nonBare },
@@ -214,11 +214,11 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           );
           assert.equal(rejected.ok, false, `expected ${nonBare} to be rejected`);
           assert.match(rejected.errors[0]!, /bare "owner\/repo"/);
-          assert.match(rejected.errors[0]!, /bglick13\/t3code-project-hub/);
+          assert.match(rejected.errors[0]!, /pangramlabs\/t3code-project-hub/);
         }
 
         const rejectedGithubRepoUrl = evaluateDesktopUpdaterEnv(
-          { GITHUB_REPOSITORY: "https://github.com/bglick13/t3code-project-hub" },
+          { GITHUB_REPOSITORY: "https://github.com/pangramlabs/t3code-project-hub" },
           false,
         );
         assert.equal(rejectedGithubRepoUrl.ok, false);
@@ -467,7 +467,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           "remote",
           "add",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         const liveBaseDirRejected = yield* runBuildPersonalRelease(
@@ -565,7 +565,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           assert.equal(parsed.options.outputDir, "/tmp/hub-release");
 
           const planned = planPersonalReleaseCommands(parsed.options, {
-            T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+            T3CODE_DESKTOP_UPDATE_REPOSITORY: "pangramlabs/t3code-project-hub",
           });
           assert.equal(planned.length, 1);
           const cmd = formatPlannedCommand(planned[0]!);
@@ -694,7 +694,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           "remote",
           "add",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         // Coexistence build pointing --app-base-dir at live ~/.t3 MUST fail preflight
@@ -863,7 +863,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           "remote",
           "add",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         const noHomePreflight = yield* runBuildPersonalRelease(
@@ -1158,10 +1158,10 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           JSON.stringify({
             shortName: "Project Hub",
             urls: {
-              repository: "https://github.com/bglick13/t3code-project-hub",
-              releases: "https://github.com/bglick13/t3code-project-hub/releases",
+              repository: "https://github.com/pangramlabs/t3code-project-hub",
+              releases: "https://github.com/pangramlabs/t3code-project-hub/releases",
             },
-            releaseRepository: "bglick13/t3code-project-hub",
+            releaseRepository: "pangramlabs/t3code-project-hub",
             localeVariants: {},
             scopes: [],
             exclude: [],
@@ -1208,7 +1208,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           "remote",
           "add",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         const head = (yield* runGitCapture(repoDir, ["rev-parse", "HEAD"])).stdout.trim();

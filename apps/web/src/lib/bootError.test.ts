@@ -139,7 +139,11 @@ describe("updateActionFor", () => {
 
 describe("boot error links", () => {
   it("points download and issue links at the B3 Project Hub repository", () => {
-    expect(BOOT_ERROR_DOWNLOAD_URL).toBe("https://github.com/bglick13/t3code-project-hub/releases");
-    expect(BOOT_ERROR_ISSUE_URL).toBe("https://github.com/bglick13/t3code-project-hub/issues/new");
+    expect(BOOT_ERROR_DOWNLOAD_URL).toBe(
+      "https://github.com/pangramlabs/t3code-project-hub/releases",
+    );
+    expect(BOOT_ERROR_ISSUE_URL).toBe(
+      "https://github.com/pangramlabs/t3code-project-hub/issues/new",
+    );
   });
 });

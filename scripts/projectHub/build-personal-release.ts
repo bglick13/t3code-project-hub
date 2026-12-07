@@ -1162,7 +1162,7 @@ const validateCoexistUserDataCanonicalPath = Effect.fn(
 export function formatTrademarkReminder(): string {
   return [
     "TRADEMARK.md compliance reminder:",
-    "  - Private personal use (private bglick13/t3code-project-hub fork on your own devices): OK.",
+    "  - Private personal use (private pangramlabs/t3code-project-hub fork on your own devices): OK.",
     "  - Any public fork, shared build, website, npm package, or App Store/TestFlight distribution:",
     '    MUST replace "T3 Code"/"T3 Connect" names, assets/ icons, com.t3tools.t3code, and t3code:// scheme,',
     "    and prominently mark the derivative as unofficial.",

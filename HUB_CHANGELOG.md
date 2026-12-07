@@ -1,6 +1,6 @@
 # B3 Project Hub Changelog
 
-Release notes for [B3 Project Hub](https://b3hub.dev). Download installers and CLI archives from [GitHub Releases](https://github.com/bglick13/t3code-project-hub/releases).
+Release notes for [B3 Project Hub](https://b3hub.dev). Download installers and CLI archives from [GitHub Releases](https://github.com/pangramlabs/t3code-project-hub/releases).
 
 ## Unreleased
 

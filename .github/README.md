@@ -14,7 +14,7 @@ It is not an official T3 Code build. T3 Tools, Inc. does not make, endorse, or s
 
 Current GitHub Releases ship the desktop app for Apple Silicon macOS (`.dmg`) and Linux `x64`/`arm64` CLI/server archives for remote devboxes.
 
-1. Download the latest `.dmg` from [Releases](https://github.com/bglick13/t3code-project-hub/releases) (or follow the [get-started guide](https://b3hub.dev/start)).
+1. Download the latest `.dmg` from [Releases](https://github.com/pangramlabs/t3code-project-hub/releases) (or follow the [get-started guide](https://b3hub.dev/start)).
 2. Drag B3 Project Hub into Applications and open it.
 3. On iPhone, install the public beta via [TestFlight](https://testflight.apple.com/join/13ycxvTs).
 

@@ -60,7 +60,7 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   if (Option.isNone(runtime)) {
     const reason =
       platform === "linux"
-        ? "Only the standalone t3 can install itself. Use `curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh`, or Settings in the desktop app."
+        ? "Only the standalone t3 can install itself. Use `curl -fsSL https://b3hub.dev/install.sh | T3CODE_CHANNEL=nightly sh`, or Settings in the desktop app."
         : platform === "darwin"
           ? "Only the standalone t3 can install itself. On Apple Silicon macOS, install the B3 Project Hub desktop app from https://b3hub.dev/start and use Settings in the desktop app."
           : "Only the standalone t3 can install itself. A Windows CLI installer is not published yet; see https://b3hub.dev/start for setup options.";

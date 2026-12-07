@@ -301,14 +301,14 @@ it.effect(
                 headers: { "x-github-event": "check_run", "content-type": "application/json" },
                 bodyText: JSON.stringify({
                   action: "completed",
-                  repository: { full_name: "bglick13/t3code-project-hub" },
+                  repository: { full_name: "pangramlabs/t3code-project-hub" },
                   check_run: {
                     id: 99102,
                     name: "server-unit-tests",
                     conclusion: "failure",
                     head_sha: baseSha,
                     html_url:
-                      "https://github.com/bglick13/t3code-project-hub/runs/99102?token=ghp_secretvalue1234567890",
+                      "https://github.com/pangramlabs/t3code-project-hub/runs/99102?token=ghp_secretvalue1234567890",
                     check_suite: { head_branch: "feat/project-hub" },
                     output: {
                       title: "TypeError in ProjectHubEventFeeders",
@@ -472,7 +472,7 @@ it.effect(
               taskId: fixTaskId,
               force: true,
               linkedBranch: "t3/fix-server-unit-tests",
-              linkedPrUrl: "https://github.com/bglick13/t3code-project-hub/pull/413",
+              linkedPrUrl: "https://github.com/pangramlabs/t3code-project-hub/pull/413",
               resultSummary: "PASS: vp test run ProjectHubEventFeeders.test.ts (42/42)",
               resultArtifactIds: [verifyArtifact.artifact.id],
             });
@@ -486,14 +486,14 @@ it.effect(
                 projectId,
                 dedupeKey: execRows[0]!.dedupe_key,
                 source: "github_check_run",
-                repository: "bglick13/t3code-project-hub",
+                repository: "pangramlabs/t3code-project-hub",
                 branch: "feat/project-hub",
                 commitSha: baseSha,
                 prNumber: null,
                 jobId: "99102",
                 failureName: "server-unit-tests",
                 summary: "TypeError in ProjectHubEventFeeders: Optional header missing",
-                url: "https://github.com/bglick13/t3code-project-hub/runs/99102",
+                url: "https://github.com/pangramlabs/t3code-project-hub/runs/99102",
               }).pipe(Effect.provideService(SqlClient.SafeIntegers, true));
 
             assert.equal(workflowResult.outcome, "approval_requested_urgent");

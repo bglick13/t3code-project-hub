@@ -2303,7 +2303,7 @@ describe("projectHubLive capability transitions", () => {
   );
 });
 
-const FORK = "bglick13/t3code-project-hub";
+const FORK = "pangramlabs/t3code-project-hub";
 
 /** Runs one update command against a host whose UI config and session config can disagree. */
 const runGuardedUpdate = Effect.fnUntraced(function* (input: {

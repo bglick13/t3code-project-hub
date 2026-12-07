@@ -211,7 +211,7 @@ describe("merge-train pure helpers", () => {
     expect(
       evaluateMergeTrainRemoteSafety({
         remote: "origin",
-        pushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+        pushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
       }).ok,
     ).toBe(false);
 
@@ -267,14 +267,14 @@ describe("merge-train pure helpers", () => {
     expect(
       evaluateMergeTrainRemoteSafety({
         remote: "fork",
-        pushUrls: ["http://github.com/bglick13/t3code-project-hub.git"],
+        pushUrls: ["http://github.com/pangramlabs/t3code-project-hub.git"],
       }).ok,
     ).toBe(false);
 
     expect(
       evaluateMergeTrainRemoteSafety({
         remote: "fork",
-        pushUrls: ["ftp://example.com/bglick13/t3code-project-hub.git"],
+        pushUrls: ["ftp://example.com/pangramlabs/t3code-project-hub.git"],
       }).ok,
     ).toBe(false);
 
@@ -296,8 +296,8 @@ describe("merge-train pure helpers", () => {
       evaluateMergeTrainRemoteSafety({
         remote: "fork",
         pushUrls: [
-          "https://github.com/bglick13/t3code-project-hub.git",
-          "https://github.com/bglick13/t3code-mirror.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-mirror.git",
         ],
       }).ok,
     ).toBe(false);
@@ -305,19 +305,19 @@ describe("merge-train pure helpers", () => {
     expect(
       evaluateMergeTrainRemoteSafety({
         remote: "fork",
-        pushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+        pushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
       }),
     ).toEqual({
       ok: true,
       errors: [],
-      verifiedPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
+      verifiedPushUrl: "https://github.com/pangramlabs/t3code-project-hub.git",
     });
 
     for (const allowedUrl of [
-      "ssh://git@ssh.github.com:443/bglick13/t3code-project-hub.git",
-      "git://github.com/bglick13/t3code-project-hub.git",
+      "ssh://git@ssh.github.com:443/pangramlabs/t3code-project-hub.git",
+      "git://github.com/pangramlabs/t3code-project-hub.git",
       "file:///tmp/fork.git",
-      "git@github.com:bglick13/t3code-project-hub.git",
+      "git@github.com:pangramlabs/t3code-project-hub.git",
       "/var/tmp/fork.git",
       "../fork.git",
     ]) {
@@ -367,7 +367,7 @@ describe("merge-train pure helpers", () => {
         worktreePath: "/Users/dev/worktrees/t3code/.t3-merge-train-x/worktree",
         candidateOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         targetOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        verifiedPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
+        verifiedPushUrl: "https://github.com/pangramlabs/t3code-project-hub.git",
       },
     );
     expect(planned.map((step) => step.command)).toContain("vp");
@@ -395,16 +395,16 @@ describe("merge-train pure helpers", () => {
           step.args[1] === "http.followRedirects=false" &&
           step.args[2] === "-c" &&
           step.args[3] ===
-            "http.https://github.com/bglick13/t3code-project-hub.git.followRedirects=false" &&
+            "http.https://github.com/pangramlabs/t3code-project-hub.git.followRedirects=false" &&
           step.args[4] === "push" &&
           step.args.includes("--force-with-lease=refs/heads/main:<checked-remote-oid>") &&
-          step.args.includes("https://github.com/bglick13/t3code-project-hub.git") &&
+          step.args.includes("https://github.com/pangramlabs/t3code-project-hub.git") &&
           step.args.includes("<verified-sha>:refs/heads/main"),
       ),
     ).toBe(true);
 
     const standardPinned = buildPinnedRemoteGitInvocation({
-      verifiedPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
+      verifiedPushUrl: "https://github.com/pangramlabs/t3code-project-hub.git",
       destinationToken: "t3-merge-train-verified-abc:",
       subcommandArgs: [
         "push",
@@ -418,11 +418,11 @@ describe("merge-train pure helpers", () => {
       "-c",
       "http.followRedirects=false",
       "-c",
-      "http.https://github.com/bglick13/t3code-project-hub.git.followRedirects=false",
+      "http.https://github.com/pangramlabs/t3code-project-hub.git.followRedirects=false",
       "-c",
-      "url.https://github.com/bglick13/t3code-project-hub.git.insteadOf=t3-merge-train-verified-abc:",
+      "url.https://github.com/pangramlabs/t3code-project-hub.git.insteadOf=t3-merge-train-verified-abc:",
       "-c",
-      "url.https://github.com/bglick13/t3code-project-hub.git.pushInsteadOf=t3-merge-train-verified-abc:",
+      "url.https://github.com/pangramlabs/t3code-project-hub.git.pushInsteadOf=t3-merge-train-verified-abc:",
       "push",
       "--no-follow-tags",
       "t3-merge-train-verified-abc:",
@@ -1984,8 +1984,8 @@ describe("merge-train git integration", () => {
       Effect.scoped(
         Effect.gen(function* () {
           const { repoDir } = yield* createTestGitFixture();
-          const verifiedPushUrl = "https://github.com/bglick13/t3code-project-hub.git";
-          const verifiedEqualsUrl = "https://example.com/bglick13/t3code-project-hub.git?v=1";
+          const verifiedPushUrl = "https://github.com/pangramlabs/t3code-project-hub.git";
+          const verifiedEqualsUrl = "https://example.com/pangramlabs/t3code-project-hub.git?v=1";
 
           // Configure generic, prefix, trailing-slash, and exact-URL redirect rules as true in .git/config.
           for (const key of [

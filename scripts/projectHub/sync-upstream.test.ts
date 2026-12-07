@@ -95,11 +95,11 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         );
         assert.equal(isUpstreamRepositoryUrl("git@github.com:pingdotgg/t3code.git"), true);
         assert.equal(
-          parseGitHubRepoSlug("ssh://git@github.com:22/bglick13/t3code-project-hub.git"),
-          "bglick13/t3code-project-hub",
+          parseGitHubRepoSlug("ssh://git@github.com:22/pangramlabs/t3code-project-hub.git"),
+          "pangramlabs/t3code-project-hub",
         );
         assert.equal(
-          isUpstreamRepositoryUrl("https://github.com/bglick13/t3code-project-hub.git"),
+          isUpstreamRepositoryUrl("https://github.com/pangramlabs/t3code-project-hub.git"),
           false,
         );
 
@@ -111,7 +111,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           originPushUrls: ["DISABLED"],
           originExplicitPushUrls: ["DISABLED"],
           forkRemote: "fork",
-          forkPushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+          forkPushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
           requireForkRemote: true,
         });
         assert.equal(safe.ok, true);
@@ -124,7 +124,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           upstreamPushUrls: ["DISABLED", "ssh://git@github.com:22/pingdotgg/t3code.git"],
           upstreamExplicitPushUrls: ["DISABLED", "ssh://git@github.com:22/pingdotgg/t3code.git"],
           forkRemote: "fork",
-          forkPushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+          forkPushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
           requireForkRemote: true,
         });
         assert.equal(multiOriginPush.ok, false);
@@ -137,7 +137,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           upstreamPushUrls: ["DISABLED"],
           upstreamExplicitPushUrls: [],
           forkRemote: "fork",
-          forkPushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+          forkPushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
           requireForkRemote: true,
         });
         assert.equal(implicitDisabled.ok, false);
@@ -151,7 +151,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           originPushUrls: ["https://github.com/pingdotgg/t3code.git"],
           originExplicitPushUrls: [],
           forkRemote: "fork",
-          forkPushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+          forkPushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
           requireForkRemote: true,
         });
         assert.equal(nonOriginUpstreamWithLiveOrigin.ok, false);
@@ -165,7 +165,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           upstreamExplicitPushUrls: ["DISABLED"],
           forkRemote: "fork",
           forkPushUrls: [
-            "https://github.com/bglick13/t3code-project-hub.git",
+            "https://github.com/pangramlabs/t3code-project-hub.git",
             "ssh://git@github.com:22/pingdotgg/t3code.git",
           ],
           requireForkRemote: true,
@@ -188,19 +188,19 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
 
         // Approved GitHub transport schemes pass; file://, custom://, and ext:: helpers are rejected
         assert.equal(
-          parseGitHubRepoSlug("http://github.com/bglick13/t3code-project-hub.git"),
-          "bglick13/t3code-project-hub",
+          parseGitHubRepoSlug("http://github.com/pangramlabs/t3code-project-hub.git"),
+          "pangramlabs/t3code-project-hub",
         );
         assert.equal(
-          parseGitHubRepoSlug("git://github.com/bglick13/t3code-project-hub.git"),
-          "bglick13/t3code-project-hub",
+          parseGitHubRepoSlug("git://github.com/pangramlabs/t3code-project-hub.git"),
+          "pangramlabs/t3code-project-hub",
         );
         for (const disallowedUrl of [
-          "file://github.com/bglick13/t3code-project-hub.git",
-          "file:///tmp/bglick13/t3code-project-hub.git",
-          "custom://github.com/bglick13/t3code-project-hub.git",
-          "ext::git@github.com:bglick13/t3code-project-hub.git",
-          "ext::https://github.com/bglick13/t3code-project-hub.git",
+          "file://github.com/pangramlabs/t3code-project-hub.git",
+          "file:///tmp/pangramlabs/t3code-project-hub.git",
+          "custom://github.com/pangramlabs/t3code-project-hub.git",
+          "ext::git@github.com:pangramlabs/t3code-project-hub.git",
+          "ext::https://github.com/pangramlabs/t3code-project-hub.git",
         ]) {
           assert.equal(
             parseGitHubRepoSlug(disallowedUrl),
@@ -232,8 +232,8 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           upstreamExplicitPushUrls: ["DISABLED"],
           forkRemote: "fork",
           forkPushUrls: [
-            "https://github.com/bglick13/t3code-project-hub.git",
-            "git@github.com:bglick13/t3code-project-hub.git",
+            "https://github.com/pangramlabs/t3code-project-hub.git",
+            "git@github.com:pangramlabs/t3code-project-hub.git",
           ],
           requireForkRemote: true,
           requireSingleForkPushUrl: true,
@@ -267,7 +267,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         "remote",
         "add",
         "fork",
-        "https://github.com/bglick13/t3code-project-hub.git",
+        "https://github.com/pangramlabs/t3code-project-hub.git",
       ]);
       yield* runGitCapture(sandbox, [
         "remote",
@@ -275,7 +275,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         "--add",
         "--push",
         "fork",
-        "https://github.com/bglick13/t3code-project-hub.git",
+        "https://github.com/pangramlabs/t3code-project-hub.git",
       ]);
       yield* runGitCapture(sandbox, [
         "remote",
@@ -292,7 +292,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         "https://github.com:443/pingdotgg/t3code.git",
       ]);
       assert.deepStrictEqual(inspected.forkPushUrls, [
-        "https://github.com/bglick13/t3code-project-hub.git",
+        "https://github.com/pangramlabs/t3code-project-hub.git",
         "ssh://git@github.com:22/pingdotgg/t3code.git",
       ]);
 
@@ -370,7 +370,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         assert.deepStrictEqual(
           buildForkPushArgs({
             forkRemote: "fork",
-            forkPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
+            forkPushUrl: "https://github.com/pangramlabs/t3code-project-hub.git",
             branch: "feat/project-hub",
             expectedForkBranchOid: "",
           }),
@@ -378,7 +378,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             "push",
             "--no-follow-tags",
             "--force-with-lease=refs/heads/feat/project-hub:",
-            "https://github.com/bglick13/t3code-project-hub.git",
+            "https://github.com/pangramlabs/t3code-project-hub.git",
             "refs/heads/feat/project-hub:refs/heads/feat/project-hub",
           ],
         );
@@ -1105,18 +1105,18 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
 
         assert.deepStrictEqual(
           parseGitUrlRewriteRules(
-            "url.https://github.com/pingdotgg/t3code.git.pushinsteadof\nhttps://github.com/bglick13/t3code-project-hub.git\0url.https://github.com/pingdotgg/t3code.git.insteadof\nhttps://github.com/bglick13/\0",
+            "url.https://github.com/pingdotgg/t3code.git.pushinsteadof\nhttps://github.com/pangramlabs/t3code-project-hub.git\0url.https://github.com/pingdotgg/t3code.git.insteadof\nhttps://github.com/pangramlabs/\0",
           ),
           [
             {
               kind: "pushInsteadOf",
               base: "https://github.com/pingdotgg/t3code.git",
-              prefix: "https://github.com/bglick13/t3code-project-hub.git",
+              prefix: "https://github.com/pangramlabs/t3code-project-hub.git",
             },
             {
               kind: "insteadOf",
               base: "https://github.com/pingdotgg/t3code.git",
-              prefix: "https://github.com/bglick13/",
+              prefix: "https://github.com/pangramlabs/",
             },
           ],
         );
@@ -1127,7 +1127,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           upstreamPushUrls: ["DISABLED"],
           upstreamExplicitPushUrls: ["DISABLED"],
           forkRemote: "fork",
-          forkPushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+          forkPushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
           requireForkRemote: true,
           urlRewriteInspectionError: "simulated config parse failure",
         });
@@ -1148,13 +1148,18 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* git(["init", "-b", "main"]);
         yield* git(["remote", "add", "origin", "https://github.com/pingdotgg/t3code.git"]);
         yield* git(["remote", "set-url", "--push", "origin", "DISABLED"]);
-        yield* git(["remote", "add", "fork", "https://github.com/bglick13/t3code-project-hub.git"]);
+        yield* git([
+          "remote",
+          "add",
+          "fork",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
+        ]);
         yield* git([
           "remote",
           "set-url",
           "--push",
           "fork",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
 
         // 1) Explicit remote.fork.pushurl bypasses pushInsteadOf during `remote get-url --push`,
@@ -1162,11 +1167,11 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* git([
           "config",
           "url.https://github.com/pingdotgg/t3code.git.pushInsteadOf",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
         const pushInsteadOfInspected = yield* inspectGitRemotes(repoDir, "origin", "fork");
         assert.deepStrictEqual(pushInsteadOfInspected.forkPushUrls, [
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
         const pushInsteadOfReport = evaluateRemoteSafety({
           upstreamRemote: "origin",
@@ -1196,17 +1201,17 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* git(["remote", "set-url", "fork", "fork-alias:"]);
         yield* git([
           "config",
-          "url.https://github.com/bglick13/t3code-project-hub.git.insteadOf",
+          "url.https://github.com/pangramlabs/t3code-project-hub.git.insteadOf",
           "fork-alias:",
         ]);
         yield* git([
           "config",
           "url.https://github.com/pingdotgg/t3code.git.insteadOf",
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
         const insteadOfInspected = yield* inspectGitRemotes(repoDir, "origin", "fork");
         assert.deepStrictEqual(insteadOfInspected.forkPushUrls, [
-          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/pangramlabs/t3code-project-hub.git",
         ]);
         const insteadOfReport = evaluateRemoteSafety({
           upstreamRemote: "origin",
@@ -1394,7 +1399,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-url-rewrite-r4-" });
 
         const parsedRules = parseGitUrlRewriteRules(
-          "url.https://github.com/pingdotgg/t3code.git.insteadof\n\0url.https://github.com/pingdotgg/t3code.git.pushinsteadof\n\0url..pushinsteadof\nhttps://github.com/bglick13/t3code-project-hub.git\0url..insteadof\nhttps://github.com/bglick13/\0",
+          "url.https://github.com/pingdotgg/t3code.git.insteadof\n\0url.https://github.com/pingdotgg/t3code.git.pushinsteadof\n\0url..pushinsteadof\nhttps://github.com/pangramlabs/t3code-project-hub.git\0url..insteadof\nhttps://github.com/pangramlabs/\0",
         );
         assert.deepStrictEqual(parsedRules, [
           {
@@ -1410,24 +1415,24 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           {
             kind: "pushInsteadOf",
             base: "",
-            prefix: "https://github.com/bglick13/t3code-project-hub.git",
+            prefix: "https://github.com/pangramlabs/t3code-project-hub.git",
           },
           {
             kind: "insteadOf",
             base: "",
-            prefix: "https://github.com/bglick13/",
+            prefix: "https://github.com/pangramlabs/",
           },
         ]);
 
         assert.equal(
-          findMatchingUrlRewriteRules("https://github.com/bglick13/t3code-project-hub.git", [
+          findMatchingUrlRewriteRules("https://github.com/pangramlabs/t3code-project-hub.git", [
             parsedRules[0]!,
           ]).length,
           1,
         );
         assert.equal(findMatchingUrlRewriteRules("DISABLED", [parsedRules[1]!]).length, 1);
         assert.equal(
-          findMatchingUrlRewriteRules("https://github.com/bglick13/t3code-project-hub.git", [
+          findMatchingUrlRewriteRules("https://github.com/pangramlabs/t3code-project-hub.git", [
             parsedRules[2]!,
           ]).length,
           1,
@@ -1557,7 +1562,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           upstreamPushUrls: ["DISABLED"],
           upstreamExplicitPushUrls: ["DISABLED"],
           forkRemote: "fork",
-          forkPushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+          forkPushUrls: ["https://github.com/pangramlabs/t3code-project-hub.git"],
           requireForkRemote: true,
           urlRewriteRules: corruptInspected.urlRewriteRules,
           ...(corruptInspected.urlRewriteInspectionError

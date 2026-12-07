@@ -340,7 +340,7 @@ describe("updateOutdatedHost", () => {
       // The button had no descriptor; the one fetched for the update names a fork.
       const manual = {
         ...descriptor(undefined, "0.1.12-hub.1"),
-        releaseRepository: "bglick13/t3code-project-hub",
+        releaseRepository: "pangramlabs/t3code-project-hub",
       };
       let opened = false;
       const error = yield* Effect.flip(
@@ -408,9 +408,9 @@ describe("updateOutdatedHost", () => {
       );
       expect(error).toMatchObject({
         _tag: "ForeignReleaseRepositoryError",
-        serverRepository: "bglick13/t3code-project-hub",
+        serverRepository: "pangramlabs/t3code-project-hub",
         message:
-          "This server installs releases from bglick13/t3code-project-hub; 0.0.46 comes from pingdotgg/t3code.",
+          "This server installs releases from pangramlabs/t3code-project-hub; 0.0.46 comes from pingdotgg/t3code.",
       });
       expect(opened).toBe(false);
     }),

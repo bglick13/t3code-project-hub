@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { cliArchiveTarCommand, newestCliReleaseVersion, parseChecksums } from "./cliRelease.ts";
+import {
+  cliArchiveTarCommand,
+  foreignCliReleaseRepository,
+  newestCliReleaseVersion,
+  parseChecksums,
+} from "./cliRelease.ts";
 
 describe("cliRelease", () => {
   it("parses sha256sum output including binary-mode markers", () => {
@@ -53,5 +58,41 @@ describe("cliRelease", () => {
     expect(
       newestCliReleaseVersion([{ tag_name: "v1.2.2" }, { tag_name: "v1.2.3" }], "stable"),
     ).toBe("1.2.3");
+  });
+
+  it("treats the legacy bglick13/t3code-project-hub slug as equivalent to pangramlabs/t3code-project-hub", () => {
+    expect(
+      foreignCliReleaseRepository("bglick13/t3code-project-hub", "pangramlabs/t3code-project-hub"),
+    ).toBeNull();
+    expect(
+      foreignCliReleaseRepository("BGLICK13/T3Code-Project-Hub", "PANGRAMLABS/T3Code-Project-Hub"),
+    ).toBeNull();
+    expect(
+      foreignCliReleaseRepository("pangramlabs/t3code-project-hub", "bglick13/t3code-project-hub"),
+    ).toBeNull();
+    expect(
+      foreignCliReleaseRepository(
+        "pangramlabs/t3code-project-hub",
+        "pangramlabs/t3code-project-hub",
+      ),
+    ).toBeNull();
+  });
+
+  it("still treats upstream and unrelated repositories as foreign to pangramlabs/t3code-project-hub", () => {
+    expect(foreignCliReleaseRepository("pingdotgg/t3code", "pangramlabs/t3code-project-hub")).toBe(
+      "pingdotgg/t3code",
+    );
+    expect(foreignCliReleaseRepository(undefined, "pangramlabs/t3code-project-hub")).toBe(
+      "pingdotgg/t3code",
+    );
+    expect(foreignCliReleaseRepository("other/t3code-fork", "pangramlabs/t3code-project-hub")).toBe(
+      "other/t3code-fork",
+    );
+    expect(foreignCliReleaseRepository("bglick13/t3code-project-hub", undefined)).toBe(
+      "bglick13/t3code-project-hub",
+    );
+    expect(foreignCliReleaseRepository("pangramlabs/t3code-project-hub", undefined)).toBe(
+      "pangramlabs/t3code-project-hub",
+    );
   });
 });

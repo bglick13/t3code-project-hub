@@ -489,7 +489,7 @@ describe("DesktopUpdates", () => {
       appVersion: "0.1.13-nightly.20261129.3",
       beforeSetUpdateChannel: Effect.void,
       env: { T3CODE_DESKTOP_MOCK_UPDATES: "false" },
-      appUpdateYml: "provider: github\nowner: bglick13\nrepo: t3code-project-hub\n",
+      appUpdateYml: "provider: github\nowner: pangramlabs\nrepo: t3code-project-hub\n",
     });
 
     return Effect.scoped(

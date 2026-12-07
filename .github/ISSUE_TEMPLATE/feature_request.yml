@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         Use this form to suggest an improvement to B3 Project Hub.
-        Report broken behavior with the [bug report form](https://github.com/bglick13/t3code-project-hub/issues/new?template=bug_report.yml).
+        Report broken behavior with the [bug report form](https://github.com/pangramlabs/t3code-project-hub/issues/new?template=bug_report.yml).
         Search existing issues first and keep the request focused on one idea.
 
   - type: checkboxes

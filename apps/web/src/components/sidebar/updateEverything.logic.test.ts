@@ -72,7 +72,7 @@ describe("collectServerUpdateTargets", () => {
             ...base.serverConfig!,
             environment: {
               ...base.serverConfig!.environment,
-              releaseRepository: "bglick13/t3code-project-hub",
+              releaseRepository: "pangramlabs/t3code-project-hub",
             },
           },
         },
@@ -81,7 +81,7 @@ describe("collectServerUpdateTargets", () => {
     );
     expect(targets).toEqual([]);
     expect(skipped.map((entry) => [entry.label, entry.reason])).toEqual([
-      ["hub-service", "installs releases from bglick13/t3code-project-hub"],
+      ["hub-service", "installs releases from pangramlabs/t3code-project-hub"],
     ]);
   });
 
@@ -280,16 +280,21 @@ describe("collectChannelSwitchTargets", () => {
   });
 
   it("sends a release only to servers that install from the repository that resolved it", () => {
-    const fork = "bglick13/t3code-project-hub";
-    const forkHost = (base: UpdateEverythingMachine): UpdateEverythingMachine => ({
+    const fork = "pangramlabs/t3code-project-hub";
+    const legacyFork = "bglick13/t3code-project-hub";
+    const forkHost = (
+      base: UpdateEverythingMachine,
+      releaseRepository: string = fork,
+    ): UpdateEverythingMachine => ({
       ...base,
       serverConfig: {
         ...base.serverConfig!,
-        environment: { ...base.serverConfig!.environment, releaseRepository: fork },
+        environment: { ...base.serverConfig!.environment, releaseRepository },
       },
     });
     const machines = [
       forkHost(host(machine("hub-service", "0.1.2-hub.1", "boot-service"), 69)),
+      forkHost(host(machine("legacy-hub-service", "0.1.2-hub.1", "boot-service"), 69), legacyFork),
       host(machine("upstream-service", "0.1.2", "boot-service"), 69),
     ];
     const hubNightly = {
@@ -299,7 +304,10 @@ describe("collectChannelSwitchTargets", () => {
       releaseRepository: fork,
     };
     const fromHub = collectChannelSwitchTargets(machines, hubNightly);
-    expect(fromHub.targets.map((target) => target.serverLabel)).toEqual(["hub-service"]);
+    expect(fromHub.targets.map((target) => target.serverLabel)).toEqual([
+      "hub-service",
+      "legacy-hub-service",
+    ]);
     expect(fromHub.skipped.map((entry) => [entry.label, entry.reason])).toEqual([
       ["upstream-service", "installs releases from pingdotgg/t3code"],
     ]);
@@ -309,11 +317,12 @@ describe("collectChannelSwitchTargets", () => {
     expect(fromUpstream.targets.map((target) => target.serverLabel)).toEqual(["upstream-service"]);
     expect(fromUpstream.skipped.map((entry) => [entry.label, entry.reason])).toEqual([
       ["hub-service", `installs releases from ${fork}`],
+      ["legacy-hub-service", `installs releases from ${legacyFork}`],
     ]);
   });
 
   it("never sends a foreign host a track-only request", () => {
-    const fork = "bglick13/t3code-project-hub";
+    const fork = "pangramlabs/t3code-project-hub";
     const { targets, skipped } = collectChannelSwitchTargets(
       // Already current on Stable, so it would get only a request to save its track.
       [host(machine("upstream-desktop", "0.1.3", "desktop-managed"), 69, "darwin")],
@@ -326,7 +335,7 @@ describe("collectChannelSwitchTargets", () => {
   });
 
   it("moves a fork host on the same core to a newer build of its train", () => {
-    const fork = "bglick13/t3code-project-hub";
+    const fork = "pangramlabs/t3code-project-hub";
     const hubHost: UpdateEverythingMachine = {
       ...host(machine("hub-service", "0.1.13-hub.2", "boot-service"), 69),
     };

@@ -94,7 +94,7 @@ describe("resolveStartupRecoveryOffer", () => {
     expect(resolveStartupRecoveryOffer(updateState({ status: "up-to-date" }), null)).toEqual({
       _tag: "Releases",
     });
-    expect(RELEASES_URL).toBe("https://github.com/bglick13/t3code-project-hub/releases");
+    expect(RELEASES_URL).toBe("https://github.com/pangramlabs/t3code-project-hub/releases");
   });
 });
 

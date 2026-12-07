@@ -6,7 +6,7 @@
 # not affiliated with T3 Tools, Inc. Variable names keep their T3CODE_ prefix so
 # existing scripts and documented commands keep working.
 #
-#   curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | sh
+#   curl -fsSL https://b3hub.dev/install.sh | sh
 #
 # Environment:
 #   T3CODE_CHANNEL           release train to follow: nightly, stable, or preview
@@ -21,7 +21,7 @@
 # instead of fetching the release again.
 set -eu
 
-repo="bglick13/t3code-project-hub"
+repo="pangramlabs/t3code-project-hub"
 base_url="${T3CODE_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}"
 while [ "${base_url%/}" != "$base_url" ] && [ "$base_url" != / ]; do base_url="${base_url%/}"; done
 

@@ -112,6 +112,15 @@ describe("shouldShowHubServerSwitchNotice", () => {
         ...standaloneLinuxDevbox,
         environment: {
           ...standaloneLinuxDevbox.environment,
+          releaseRepository: "bglick13/t3code-project-hub",
+        },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowHubServerSwitchNotice({
+        ...standaloneLinuxDevbox,
+        environment: {
+          ...standaloneLinuxDevbox.environment,
           serverVersion: "0.1.10-hub.1",
         },
       }),

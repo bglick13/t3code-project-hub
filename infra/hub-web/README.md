@@ -3,7 +3,7 @@
 The fork's public web surfaces, deployed with Alchemy as stack `B3HubWeb` (stage `prod`):
 
 - **`app.b3hub.dev`**: the hosted web app. It's the personal-flavor web client, built against our relay and Clerk (`HUB_*` repository variables). It never sets `VITE_HTTP_URL` or `VITE_WS_URL`, so it picks a backend at pairing time, like app.t3.codes.
-- **`b3hub.dev`**: static landing page ([`landing/index.html`](./landing/index.html)) and coworker setup guide at `/start` ([`landing/start/index.html`](./landing/start/index.html)), served with `htmlHandling: "drop-trailing-slash"`. `www.b3hub.dev` 301-redirects to it. This is also Clerk's home URL.
+- **`b3hub.dev`**: static landing page ([`landing/index.html`](./landing/index.html)), setup guide at `/start` ([`landing/start/index.html`](./landing/start/index.html)), and the canonical CLI installers staged from `scripts/install.{sh,ps1}` at `/install.sh` and `/install.ps1`, served with `htmlHandling: "drop-trailing-slash"`. `www.b3hub.dev` 301-redirects to it. This is also Clerk's home URL.
 
 Both sites are Cloudflare Workers static assets in the account and state store the relay already uses. We chose Workers over Pages because Alchemy's Cloudflare provider deploys Workers natively. That gives custom domains, the www redirect rule and plan/deploy modes in one stack, with no second vendor or deploy path.
 
@@ -75,7 +75,7 @@ If any `id` comes back empty, look up the exact name with `jq -r '.result[].name
 ### 2. GitHub `web-prod` environment
 
 ```sh
-repo=bglick13/t3code-project-hub
+repo=pangramlabs/t3code-project-hub
 gh api -X PUT "repos/$repo/environments/web-prod" --input - <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
 gh api -X POST "repos/$repo/environments/web-prod/deployment-branch-policies" -f name=main -f type=branch
 gh variable set CLOUDFLARE_ACCOUNT_ID --env web-prod --repo "$repo" --body "$ACCOUNT_ID"
@@ -127,4 +127,5 @@ curl -sI https://app.b3hub.dev/threads/x | grep -i -E 'x-frame-options|content-s
 curl -sI https://www.b3hub.dev/ | grep -i -E '^(HTTP|location)'   # 301 → https://b3hub.dev/
 curl -sI https://b3hub.dev/start | grep -i -E '^(HTTP|content-security-policy)'
 curl -sI https://b3hub.dev/start/ | grep -i -E '^(HTTP|location)' # 307 → /start
+curl -sI https://b3hub.dev/install.sh | grep -i -E '^(HTTP|content-type|cache-control)'
 ```

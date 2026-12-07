@@ -2218,7 +2218,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote pairing
   const NEWER_VERSION = "0.1.13-nightly.20261202.21";
   const ADOPTED_VERSION = "0.1.10";
   const UPGRADE_COMMAND =
-    "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
+    "curl -fsSL https://b3hub.dev/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
 
   const runPairingFixture = (input: {
     readonly runtimeJson?: string;

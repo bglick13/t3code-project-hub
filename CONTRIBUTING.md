@@ -11,11 +11,11 @@ fastest.
 ## Where things go
 
 - **Bugs in B3 Project Hub:** open a
-  [bug report](https://github.com/bglick13/t3code-project-hub/issues/new?template=bug_report.yml).
+  [bug report](https://github.com/pangramlabs/t3code-project-hub/issues/new?template=bug_report.yml).
 - **Ideas and improvements:** open a
-  [feature request](https://github.com/bglick13/t3code-project-hub/issues/new?template=feature_request.yml).
+  [feature request](https://github.com/pangramlabs/t3code-project-hub/issues/new?template=feature_request.yml).
 - **Security vulnerabilities:** report them
-  [privately](https://github.com/bglick13/t3code-project-hub/security/advisories/new). See the
+  [privately](https://github.com/pangramlabs/t3code-project-hub/security/advisories/new). See the
   [security policy](.github/SECURITY.md).
 - **Problems that also happen in upstream T3 Code** and have nothing to do with Project Hub or the
   B3-hosted services: report them to [pingdotgg/t3code](https://github.com/pingdotgg/t3code), where
@@ -26,7 +26,7 @@ Search open issues and PRs first. A comment with a repro on an existing issue be
 ## Pull requests
 
 Open PRs against `main` on
-[bglick13/t3code-project-hub](https://github.com/bglick13/t3code-project-hub). For anything larger
+[pangramlabs/t3code-project-hub](https://github.com/pangramlabs/t3code-project-hub). For anything larger
 than an obvious bug fix, open an issue first so we can agree on the approach before you write it.
 Changes that diverge from upstream T3 Code outside the Project Hub areas make every upstream merge
 harder, so we are cautious about them.

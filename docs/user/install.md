@@ -39,7 +39,7 @@ If `t3` reports a server is already running, connect with `t3 pair` or pass a se
 There is no standalone `t3` binary for Intel Macs, and prebuilt B3 Project Hub macOS desktop builds are Apple Silicon (`arm64`) only. Build and run a server from source with `vp` ([development runbook](../operations/00_development.md#first-checkout)):
 
 ```bash
-git clone https://github.com/bglick13/t3code-project-hub
+git clone https://github.com/pangramlabs/t3code-project-hub
 cd t3code-project-hub && vp i && vp run build:desktop
 node apps/server/dist/bin.mjs
 ```

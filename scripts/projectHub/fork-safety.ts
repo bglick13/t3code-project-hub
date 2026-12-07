@@ -9,7 +9,7 @@ import { isT3RelayUrl, normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl"
 export { isT3RelayUrl } from "@t3tools/shared/relayUrl";
 
 export const UPSTREAM_REPO_SLUG = "pingdotgg/t3code";
-export const PERSONAL_FORK_DEFAULT_REPO = "bglick13/t3code-project-hub";
+export const PERSONAL_FORK_DEFAULT_REPO = "pangramlabs/t3code-project-hub";
 export const OFFICIAL_T3_RELAY_URL = "https://relay.t3.codes";
 export const OFFICIAL_T3_HOSTED_APP_URL = "https://app.t3.codes";
 /** T3 Connect's official production Clerk Frontend API and CLI OAuth client. */

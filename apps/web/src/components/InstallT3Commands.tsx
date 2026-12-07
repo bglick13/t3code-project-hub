@@ -20,7 +20,7 @@ export function InstallT3Commands({
       <p className="text-xs text-muted-foreground">
         <T>Linux (x64, arm64)</T>
       </p>
-      <CommandBlock command="curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh" />
+      <CommandBlock command="curl -fsSL https://b3hub.dev/install.sh | T3CODE_CHANNEL=nightly sh" />
       <p className="text-xs text-muted-foreground">
         <T>
           macOS (Apple Silicon): install the B3 Project Hub desktop app from{" "}

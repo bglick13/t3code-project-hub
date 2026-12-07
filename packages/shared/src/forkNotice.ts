@@ -8,6 +8,7 @@ import {
   CLI_RELEASE_REPOSITORY,
   CLI_RELEASES_ON_NPM,
   cliArchivePlatformKey,
+  foreignCliReleaseRepository,
 } from "./cliRelease.ts";
 import { isT3RelayUrl } from "./relayUrl.ts";
 
@@ -19,9 +20,9 @@ export const FORK_CONNECT_NAME = "B3 Connect";
 export const FORK_UPSTREAM_CONNECT_NAME = "T3 Connect";
 // No trailing period: the notices end their sentences after it.
 export const FORK_UPSTREAM_COMPANY = "T3 Tools, Inc";
-export const FORK_RELEASE_REPOSITORY = "bglick13/t3code-project-hub";
+export const FORK_RELEASE_REPOSITORY = "pangramlabs/t3code-project-hub";
 export const HUB_SERVER_SWITCH_COMMAND =
-  "curl -fsSL https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
+  "curl -fsSL https://b3hub.dev/install.sh | T3CODE_CHANNEL=nightly sh && ~/.local/bin/t3 service install";
 const FORK_CONNECT_RELAY_COMPANY = "T3 Tools";
 const HUB_VERSION_MARKER = /(?:^hub-|-hub(?:\.|$))/iu;
 
@@ -51,10 +52,13 @@ function isForkServerDescriptor(
   }
   const reportedRepository = environment.releaseRepository?.trim().toLowerCase();
   if (reportedRepository) {
-    if (reportedRepository === FORK_RELEASE_REPOSITORY.toLowerCase()) {
+    if (foreignCliReleaseRepository(reportedRepository, FORK_RELEASE_REPOSITORY) === null) {
       return true;
     }
-    if (!CLI_RELEASES_ON_NPM && reportedRepository === CLI_RELEASE_REPOSITORY.toLowerCase()) {
+    if (
+      !CLI_RELEASES_ON_NPM &&
+      foreignCliReleaseRepository(reportedRepository, CLI_RELEASE_REPOSITORY) === null
+    ) {
       return true;
     }
   }

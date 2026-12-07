@@ -9,8 +9,8 @@ body:
     attributes:
       value: |
         Use this form for broken behavior, regressions, crashes, or reliability problems in B3 Project Hub.
-        Suggest improvements with the [feature request form](https://github.com/bglick13/t3code-project-hub/issues/new?template=feature_request.yml).
-        Report security problems [privately](https://github.com/bglick13/t3code-project-hub/security/advisories/new), not here.
+        Suggest improvements with the [feature request form](https://github.com/pangramlabs/t3code-project-hub/issues/new?template=feature_request.yml).
+        Report security problems [privately](https://github.com/pangramlabs/t3code-project-hub/security/advisories/new), not here.
         Search existing issues first and keep the report focused on one problem.
 
   - type: checkboxes

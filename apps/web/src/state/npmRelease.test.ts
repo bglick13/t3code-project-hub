@@ -180,7 +180,7 @@ it.effect("labels the release with the repository the answering server installs 
   Effect.gen(function* () {
     const query = setup();
     vi.mocked(serverEnvironment.configValueAtom).mockImplementation((environmentId) =>
-      Atom.make(configFor(environmentId, true, "bglick13/t3code-project-hub")),
+      Atom.make(configFor(environmentId, true, "pangramlabs/t3code-project-hub")),
     );
     query.mockReturnValue(Atom.make(AsyncResult.success({ version, databaseMigration: 42 })));
     const registry = AtomRegistry.make();
@@ -190,7 +190,7 @@ it.effect("labels the release with the repository the answering server installs 
       expect(yield* AtomRegistry.getResult(registry, release, { suspendOnWaiting: true })).toEqual({
         version,
         databaseMigration: 42,
-        releaseRepository: "bglick13/t3code-project-hub",
+        releaseRepository: "pangramlabs/t3code-project-hub",
       });
     } finally {
       unmount();
@@ -206,7 +206,7 @@ it("names the GitHub repository a fork server looks up, and none for npm", () =>
       configFor(
         environmentId,
         true,
-        environmentId === second ? "bglick13/t3code-project-hub" : undefined,
+        environmentId === second ? "pangramlabs/t3code-project-hub" : undefined,
       ),
     ),
   );
@@ -219,7 +219,7 @@ it("names the GitHub repository a fork server looks up, and none for npm", () =>
     registry.set(primaryEnvironmentIdAtom, first);
     expect(registry.get(releaseLookupRepositoryAtom)).toBeUndefined();
     registry.set(primaryEnvironmentIdAtom, second);
-    expect(registry.get(releaseLookupRepositoryAtom)).toBe("bglick13/t3code-project-hub");
+    expect(registry.get(releaseLookupRepositoryAtom)).toBe("pangramlabs/t3code-project-hub");
   } finally {
     registry.dispose();
   }

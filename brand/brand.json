@@ -1,10 +1,10 @@
 {
   "shortName": "Project Hub",
   "urls": {
-    "repository": "https://github.com/bglick13/t3code-project-hub",
-    "releases": "https://github.com/bglick13/t3code-project-hub/releases"
+    "repository": "https://github.com/pangramlabs/t3code-project-hub",
+    "releases": "https://github.com/pangramlabs/t3code-project-hub/releases"
   },
-  "releaseRepository": "bglick13/t3code-project-hub",
+  "releaseRepository": "pangramlabs/t3code-project-hub",
   "localeVariants": {
     "de": [
       ["T3-Code", "{{displayNameHyphenated}}"],
@@ -221,12 +221,12 @@
     {
       "file": "scripts/build-desktop-artifact.ts",
       "find": "maintainer: \"T3 Tools <hello@t3.codes>\"",
-      "replace": "maintainer: \"bglick13\""
+      "replace": "maintainer: \"pangramlabs\""
     },
     {
       "file": "scripts/build-desktop-artifact.ts",
       "find": "author: \"T3 Tools\"",
-      "replace": "author: \"bglick13\""
+      "replace": "author: \"pangramlabs\""
     },
     {
       "file": "packages/source-control-github/src/server/githubStackRebase.ts",

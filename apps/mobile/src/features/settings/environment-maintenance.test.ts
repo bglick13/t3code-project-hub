@@ -144,7 +144,7 @@ describe("environment release checks", () => {
       "fetch",
       vi.fn(async (url: string) => {
         requested.push(url);
-        if (url === "https://github.com/bglick13/t3code-project-hub/releases/latest") {
+        if (url === "https://github.com/pangramlabs/t3code-project-hub/releases/latest") {
           return Response.json({ tag_name: "v0.1.13-hub.10" });
         }
         if (url === "https://github.com/pingdotgg/t3code/releases/latest") {
@@ -155,14 +155,14 @@ describe("environment release checks", () => {
     );
     expect(
       await findEnvironmentUpdate(
-        { serverVersion: "0.1.13-hub.2", releaseRepository: "bglick13/t3code-project-hub" },
+        { serverVersion: "0.1.13-hub.2", releaseRepository: "pangramlabs/t3code-project-hub" },
         signal,
       ),
     ).toBe("0.1.13-hub.10");
     // A server that reports no repository is upstream's, whatever this app was built from.
     expect(await findEnvironmentUpdate({ serverVersion: "0.1.13" }, signal)).toBe("0.1.14");
     expect(requested).toEqual([
-      "https://github.com/bglick13/t3code-project-hub/releases/latest",
+      "https://github.com/pangramlabs/t3code-project-hub/releases/latest",
       "https://github.com/pingdotgg/t3code/releases/latest",
     ]);
   });
