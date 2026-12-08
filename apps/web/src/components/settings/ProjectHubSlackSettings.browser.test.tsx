@@ -1,9 +1,10 @@
 import { EnvironmentId, ProjectId, type ProjectHubSlackStatus } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { ProjectHubSlackSettings } from "./ProjectHubSlackSettings";
 
 const envId = EnvironmentId.make("env-local");
@@ -47,6 +48,9 @@ const state = vi.hoisted(() => ({
   status: null as ProjectHubSlackStatus | null,
   calls: [] as Array<{ readonly name: string; readonly input: unknown }>,
   runners: new Map<string, (payload: { readonly input: unknown }) => Promise<unknown>>(),
+  nextLinkCodeExpiresAt: null as string | null,
+  failNextGetStatus: false,
+  preservePendingLinkOnDisconnect: false,
 }));
 
 vi.mock(import("./SettingsScopeContext"), async (original) => ({
@@ -118,6 +122,10 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
     if (!state.runners.has(name)) {
       state.runners.set(name, async (payload: { readonly input: unknown }) => {
         state.calls.push({ name, input: payload.input });
+        if (name === "getStatus" && state.failNextGetStatus) {
+          state.failNextGetStatus = false;
+          return { _tag: "Failure", cause: Cause.fail(new Error("Server unreachable")) };
+        }
         if (name === "connect") {
           state.status = baseStatus({
             configured: true,
@@ -131,11 +139,22 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
             botTokenLast4: "9876",
             numConnections: 1,
           });
+        } else if (name === "disconnect") {
+          state.status = {
+            ...state.status!,
+            enabled: false,
+            connectionState: "disconnected",
+            pendingLinkCode: state.preservePendingLinkOnDisconnect
+              ? state.status!.pendingLinkCode
+              : null,
+          };
         } else if (name === "createLinkCode") {
+          const expiresAt = state.nextLinkCodeExpiresAt ?? "2099-12-08T14:10:00.000Z";
+          state.nextLinkCodeExpiresAt = null;
           state.status = {
             ...state.status!,
             pendingLinkCode: {
-              expiresAt: "2026-12-08T14:00:00.000Z",
+              expiresAt,
               remainingAttempts: 5,
             },
           };
@@ -145,7 +164,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
               status: state.status,
               linkCode: {
                 code: "ABCD-EFGH",
-                expiresAt: "2026-12-08T14:00:00.000Z",
+                expiresAt,
                 remainingAttempts: 5,
               },
             },
@@ -181,6 +200,9 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 function setup(initial: ProjectHubSlackStatus) {
   state.status = initial;
   state.calls = [];
+  state.nextLinkCodeExpiresAt = null;
+  state.failNextGetStatus = false;
+  state.preservePendingLinkOnDisconnect = false;
 }
 
 describe("ProjectHubSlackSettings", () => {
@@ -254,5 +276,52 @@ describe("ProjectHubSlackSettings", () => {
       .element(screen.getByText("Multiple Socket Mode connections detected"))
       .toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Verify & Connect" })).toBeDisabled();
+  });
+
+  it("clears the displayed link code on ordinary disconnect, failed status refresh, and expiry", async () => {
+    const connectedStatus = baseStatus({
+      configured: true,
+      enabled: true,
+      connectionState: "connected",
+      teamId: "T01TEAM",
+      teamName: "Acme Workspace",
+      appId: "A01APP",
+      botUserId: "U01BOT",
+      appTokenLast4: "1234",
+      botTokenLast4: "9876",
+      numConnections: 1,
+    });
+    setup(connectedStatus);
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    // 1. Ordinary Disconnect clears displayed code even if a server response kept pendingLinkCode.
+    await screen.getByRole("button", { name: "Generate link code" }).click();
+    await expect.element(screen.getByText(/ABCD-EFGH/)).toBeVisible();
+    state.preservePendingLinkOnDisconnect = true;
+    await screen.getByRole("button", { name: "Disconnect" }).click();
+    await vi.waitFor(() => {
+      expect(screen.getByText(/ABCD-EFGH/).query()).toBeNull();
+    });
+
+    // 2. Failed status refresh clears the local displayed code.
+    state.status = connectedStatus;
+    await screen.getByRole("button", { name: "Refresh" }).click();
+    await expect.element(screen.getByText("Connected", { exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: "Generate link code" }).click();
+    await expect.element(screen.getByText(/ABCD-EFGH/)).toBeVisible();
+    state.failNextGetStatus = true;
+    await screen.getByRole("button", { name: "Refresh" }).click();
+    await vi.waitFor(() => {
+      expect(screen.getByText(/ABCD-EFGH/).query()).toBeNull();
+    });
+
+    // 3. Passing server expiresAt clears the displayed code automatically via timer.
+    using _timers = fakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T14:00:00.000Z"));
+    state.nextLinkCodeExpiresAt = "2026-12-08T14:10:00.000Z";
+    await screen.getByRole("button", { name: "Generate link code" }).click();
+    await expect.element(screen.getByText(/ABCD-EFGH/)).toBeVisible();
+    await act(() => vi.advanceTimersByTime(10 * 60 * 1000));
+    expect(screen.getByText(/ABCD-EFGH/).query()).toBeNull();
   });
 });

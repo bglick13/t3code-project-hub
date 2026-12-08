@@ -354,6 +354,10 @@ export interface CoordinatorDispatchPort {
   readonly getCoordinatorMode?: (
     coordinatorThreadId: ThreadId,
   ) => Effect.Effect<CoordinatorModeSnapshot | null, ProjectHubStorageError>;
+  readonly getActiveCoordinatorRunId?: (input: {
+    readonly projectId: ProjectId;
+    readonly coordinatorThreadId: ThreadId;
+  }) => Effect.Effect<RunId | null, ProjectHubStorageError>;
   readonly findCommittedThreadDispatch?: (
     commandId: CommandId,
   ) => Effect.Effect<CommittedThreadDispatchLookup, ProjectHubStorageError>;
@@ -469,6 +473,38 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
             interactionMode: shell.interactionMode,
           };
         },
+      ),
+      getActiveCoordinatorRunId: Effect.fn(
+        "ProjectHubCoordinatorDispatcher.getActiveCoordinatorRunId",
+      )(
+        function* (input) {
+          if (Option.isSome(threadManagementOpt)) {
+            return yield* threadManagementOpt.value
+              .getActiveRunId({
+                projectId: input.projectId,
+                threadId: input.coordinatorThreadId,
+              })
+              .pipe(
+                Effect.catch(() =>
+                  threadManagementOpt.value
+                    .getThreadShell(input.coordinatorThreadId)
+                    .pipe(
+                      Effect.map((shell) =>
+                        shell === null || shell.deletedAt !== null ? null : shell.activeRunId,
+                      ),
+                    ),
+                ),
+              );
+          }
+          if (Option.isSome(projectionStoreOpt)) {
+            const shell = yield* projectionStoreOpt.value.getThreadShell(input.coordinatorThreadId);
+            return shell === null || shell.deletedAt !== null ? null : shell.activeRunId;
+          }
+          return null;
+        },
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "coordinator.readActiveRun", cause }),
+        ),
       ),
       findCommittedThreadDispatch: Effect.fn(
         "ProjectHubCoordinatorDispatcher.findCommittedThreadDispatch",
@@ -1673,7 +1709,12 @@ const readSlackInboxMetadata = (
   };
 };
 
-function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
+function formatInboxBatchPrompt(
+  events: ReadonlyArray<ProjectInboxEvent>,
+  options?: {
+    readonly existingSlackDestinations?: ReadonlySet<string> | undefined;
+  },
+): {
   readonly prompt: string;
   readonly includedEventIds: ReadonlyArray<string>;
   readonly omittedEventIds: ReadonlyArray<string>;
@@ -1712,15 +1753,21 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
       !Array.isArray(event.payload) &&
       (event.payload as { readonly artifactComment?: unknown }).artifactComment !== undefined,
   );
-  const slackDestinations = new Set<string>();
+  const batchSlackDestinations = new Set<string>();
   for (const event of orderedEvents) {
     const slackMeta = readSlackInboxMetadata(event);
     if (slackMeta !== null) {
-      slackDestinations.add(`${slackMeta.teamId}:${slackMeta.channelId}:${slackMeta.threadTs}`);
+      batchSlackDestinations.add(
+        `${slackMeta.teamId}:${slackMeta.channelId}:${slackMeta.threadTs}`,
+      );
     }
   }
-  const hasSlackMessage = slackDestinations.size > 0;
-  const hasMultipleSlackDestinations = slackDestinations.size > 1;
+  const allSlackDestinations = new Set<string>(options?.existingSlackDestinations ?? []);
+  for (const dest of batchSlackDestinations) {
+    allSlackDestinations.add(dest);
+  }
+  const hasSlackMessage = batchSlackDestinations.size > 0;
+  const hasMultipleSlackDestinations = hasSlackMessage && allSlackDestinations.size > 1;
   const baseFooterLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
@@ -2112,6 +2159,57 @@ const make = Effect.gen(function* () {
       ),
     );
   });
+
+  const readActiveCoordinatorRunId = Effect.fn("ProjectHubRuntime.readActiveCoordinatorRunId")(
+    function* (
+      projectId: ProjectId,
+      coordinatorThreadId: ThreadId,
+    ): Effect.fn.Return<
+      | { readonly ok: true; readonly runId: RunId | null }
+      | { readonly ok: false; readonly error: unknown }
+    > {
+      return yield* Effect.gen(function* () {
+        if (dispatcher.getActiveCoordinatorRunId !== undefined) {
+          return yield* dispatcher.getActiveCoordinatorRunId({
+            projectId,
+            coordinatorThreadId,
+          });
+        }
+        if (Option.isSome(threadManagementOpt)) {
+          return yield* threadManagementOpt.value
+            .getActiveRunId({
+              projectId,
+              threadId: coordinatorThreadId,
+            })
+            .pipe(
+              Effect.catch(() =>
+                threadManagementOpt.value
+                  .getThreadShell(coordinatorThreadId)
+                  .pipe(
+                    Effect.map((shell) =>
+                      shell === null || shell.deletedAt !== null ? null : shell.activeRunId,
+                    ),
+                  ),
+              ),
+            );
+        }
+        if (Option.isSome(projectionStoreOpt)) {
+          const shell = yield* projectionStoreOpt.value.getThreadShell(coordinatorThreadId);
+          return shell === null || shell.deletedAt !== null ? null : shell.activeRunId;
+        }
+        return null;
+      }).pipe(
+        Effect.map((runId) => ({ ok: true as const, runId })),
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectHub failed to read active Coordinator run", {
+            projectId,
+            coordinatorThreadId,
+            error: String(error),
+          }).pipe(Effect.as({ ok: false as const, error })),
+        ),
+      );
+    },
+  );
 
   const scheduleWorkerDeliveryRecovery = Effect.fn(
     "ProjectHubRuntime.scheduleWorkerDeliveryRecovery",
@@ -2542,14 +2640,111 @@ const make = Effect.gen(function* () {
               }
             }
 
-            const { prompt, includedEventIds, omittedEventIds } =
-              formatInboxBatchPrompt(eligibleEvents);
+            const hasSlackEligibleEvents = eligibleEvents.some(
+              (event) => readSlackInboxMetadata(event) !== null,
+            );
+            let preboundCoordinatorRunId: RunId | null = null;
+            let existingSlackDestinations: Set<string> | undefined = undefined;
+            if (hasSlackEligibleEvents) {
+              const activeRunResult = yield* restore(
+                readActiveCoordinatorRunId(projectId, coordinatorThreadId),
+              ).pipe(
+                Effect.onInterrupt(() =>
+                  inboxService.requeuePreservedBatch(projectId, batch.batchId).pipe(
+                    Effect.catch(() =>
+                      Effect.sync(() => {
+                        trackStuckBatchId(projectId, batch.batchId);
+                      }),
+                    ),
+                  ),
+                ),
+              );
+              if (!activeRunResult.ok) {
+                return yield* requeueForReconcileRetry();
+              }
+              preboundCoordinatorRunId = activeRunResult.runId;
+              if (preboundCoordinatorRunId !== null) {
+                const priorRunEventsResult = yield* inboxService
+                  .listEventsForCoordinatorRun(projectId, preboundCoordinatorRunId)
+                  .pipe(
+                    Effect.map((events) => ({ ok: true as const, events })),
+                    Effect.catch((error) =>
+                      Effect.logWarning(
+                        "ProjectHub failed to load existing Slack destinations for active Coordinator run",
+                        {
+                          projectId,
+                          batchId: batch.batchId,
+                          runId: preboundCoordinatorRunId,
+                          error: String(error),
+                        },
+                      ).pipe(
+                        Effect.as({
+                          ok: false as const,
+                          events: [] as ReadonlyArray<ProjectInboxEvent>,
+                        }),
+                      ),
+                    ),
+                  );
+                if (!priorRunEventsResult.ok) {
+                  return yield* requeueForReconcileRetry();
+                }
+                const eligibleIdSet = new Set(eligibleEvents.map((event) => event.id));
+                existingSlackDestinations = new Set<string>();
+                for (const priorEvent of priorRunEventsResult.events) {
+                  if (eligibleIdSet.has(priorEvent.id)) continue;
+                  const slackMeta = readSlackInboxMetadata(priorEvent);
+                  if (slackMeta !== null) {
+                    existingSlackDestinations.add(
+                      `${slackMeta.teamId}:${slackMeta.channelId}:${slackMeta.threadTs}`,
+                    );
+                  }
+                }
+              }
+            }
+
+            const { prompt, includedEventIds, omittedEventIds } = formatInboxBatchPrompt(
+              eligibleEvents,
+              existingSlackDestinations !== undefined ? { existingSlackDestinations } : undefined,
+            );
             const includedIdSet = new Set(includedEventIds);
             const includedEvents = eligibleEvents.filter((event) => includedIdSet.has(event.id));
             const includedLimits = eventsWithLimits
               .filter(({ event, limit }) => limit !== null && includedIdSet.has(event.id))
               .map(({ limit }) => limit!);
             effectiveDispatchModeLimit = narrowestDispatchModeLimit(includedLimits);
+
+            // Persist the active run linkage BEFORE steering so concurrent notify_user calls
+            // observe every Slack destination attached to this run and never leak across channels.
+            if (
+              hasSlackEligibleEvents &&
+              (preboundCoordinatorRunId !== null ||
+                includedEvents.some((event) => event.coordinatorRunId !== null))
+            ) {
+              const preboundOk = yield* inboxService
+                .prebindBatchRunId(
+                  projectId,
+                  batch.batchId,
+                  preboundCoordinatorRunId,
+                  includedEventIds,
+                )
+                .pipe(
+                  Effect.as(true),
+                  Effect.catch((error) =>
+                    Effect.logWarning(
+                      "ProjectHub failed to pre-bind steered batch to active Coordinator run",
+                      {
+                        projectId,
+                        batchId: batch.batchId,
+                        runId: preboundCoordinatorRunId,
+                        error: String(error),
+                      },
+                    ).pipe(Effect.as(false)),
+                  ),
+                );
+              if (!preboundOk) {
+                return yield* requeueForReconcileRetry();
+              }
+            }
 
             const result = yield* restore(
               dispatcher.wakeCoordinator({

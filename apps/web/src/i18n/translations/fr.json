@@ -24688,13 +24688,12 @@
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Opérateurs Slack autorisés",
   "2c43128b48688a43": "Project Hubs activés pour Slack",
-  "786801ae9396f30b": [
+  "2c7b1bb4e90cff13": [
     "Un code de liaison à usage unique est actif · ",
     {
       "i": 1,
       "v": "v"
     },
-    " ",
-    "tentatives restantes. Générez un nouveau code pour en afficher un dans cette session."
+    " tentatives restantes. Générez un nouveau code pour en afficher un dans cette session."
   ]
 }

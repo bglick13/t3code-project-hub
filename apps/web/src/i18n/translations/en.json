@@ -24280,13 +24280,13 @@
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Authorized Slack operators",
   "2c43128b48688a43": "Slack-enabled Project Hubs",
-  "786801ae9396f30b": [
-    "A single-use link code is active · ",
+  "2c7b1bb4e90cff13": [
+    "A single-use link code is active ·",
+    " ",
     {
       "i": 1,
       "v": "v"
     },
-    " ",
-    "attempts remaining. Generate a new code to view one in this session."
+    " attempts remaining. Generate a new code to view one in this session."
   ]
 }

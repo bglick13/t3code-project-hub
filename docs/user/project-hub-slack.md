@@ -11,7 +11,7 @@ Connect a bring-your-own Slack app over Socket Mode so you can message enabled P
 ## Setup
 
 1. Open **Settings → Project Hub** on the environment you want to bridge.
-2. Click **Create Slack App** to open Slack with the pre-filled app manifest (or expand **Manifest YAML** to copy it manually).
+2. Click **Create Slack App** to open Slack with the pre-filled app manifest (or expand **Manifest YAML** to copy it manually). The manifest includes `users:read` so B3 can verify via `bots.info` that your Bot token belongs to the same Slack app as your App-Level token.
 3. In Slack's app settings:
    - Under **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope (`xapp-...`).
    - Under **Install App**, install the app to your workspace and copy the **Bot User OAuth Token** (`xoxb-...`).

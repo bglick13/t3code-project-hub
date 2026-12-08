@@ -26264,13 +26264,12 @@
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Autoryzowani operatorzy Slacka",
   "2c43128b48688a43": "Project Huby z włączonym Slackiem",
-  "786801ae9396f30b": [
+  "2c7b1bb4e90cff13": [
     "Jednorazowy kod łączenia jest aktywny · pozostało prób: ",
     {
       "i": 1,
       "v": "v"
     },
-    " ",
-    "Wygeneruj nowy kod, aby wyświetlić go w tej sesji."
+    " Wygeneruj nowy kod, aby wyświetlić go w tej sesji."
   ]
 }

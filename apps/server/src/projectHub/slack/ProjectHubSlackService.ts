@@ -235,11 +235,25 @@ const make = Effect.gen(function* () {
     lastConnectedAt: null,
   });
 
-  // Service-owned bounded queue & scope keep ACKed Socket Mode envelopes alive across reconnects.
+  // Service-owned bounded queues & scope keep ACKed Socket Mode envelopes alive across reconnects
+  // while keeping slow Slack HTTP calls (👀 reactions, command replies) off the SQLite commit path.
   const handlerScope = yield* Scope.make();
   const inboundQueue = yield* Queue.bounded<SlackEventsApiEnvelope, Cause.Done>(
     INBOUND_QUEUE_CAPACITY,
   );
+  const reactionQueue = yield* Queue.dropping<
+    { readonly teamId: string; readonly channelId: string; readonly ts: string },
+    Cause.Done
+  >(INBOUND_QUEUE_CAPACITY);
+  const statelessReplyQueue = yield* Queue.dropping<
+    {
+      readonly botToken: string;
+      readonly channel: string;
+      readonly threadTs: string;
+      readonly text: string;
+    },
+    Cause.Done
+  >(INBOUND_QUEUE_CAPACITY);
 
   const checkAndRecordInboundDedupe = (key: string, nowMs: number): boolean => {
     const cutoff = nowMs - INBOUND_DEDUPE_TTL_MS;
@@ -455,6 +469,23 @@ const make = Effect.gen(function* () {
         ),
       );
 
+  const enqueueStatelessReply = (
+    botToken: string,
+    channel: string,
+    threadTs: string,
+    text: string,
+  ): void => {
+    Queue.offerUnsafe(statelessReplyQueue, { botToken, channel, threadTs, text });
+  };
+
+  const enqueueReactionEyes = (input: {
+    readonly teamId: string;
+    readonly channelId: string;
+    readonly ts: string;
+  }): void => {
+    Queue.offerUnsafe(reactionQueue, input);
+  };
+
   const formatEnabledHubsList = (hubs: ReadonlyArray<SlackRoutableHub>): string => {
     if (hubs.length === 0) {
       return "No Project Hubs are currently enabled for Slack. Enable a Hub in B3 Settings → Project Hub → Slack.";
@@ -538,7 +569,7 @@ const make = Effect.gen(function* () {
       if (pending === null || nowMs > pending.expiresAtMs || pending.remainingAttempts <= 0) {
         yield* Ref.set(pendingLinkCodeRef, null);
         if (botToken !== null) {
-          yield* postStatelessReply(
+          enqueueStatelessReply(
             botToken,
             event.channelId,
             event.threadTs,
@@ -554,7 +585,7 @@ const make = Effect.gen(function* () {
           nextRemaining > 0 ? { ...pending, remainingAttempts: nextRemaining } : null,
         );
         if (botToken !== null) {
-          yield* postStatelessReply(
+          enqueueStatelessReply(
             botToken,
             event.channelId,
             event.threadTs,
@@ -574,7 +605,7 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.ignore);
       yield* Ref.set(pendingLinkCodeRef, null);
       if (botToken !== null) {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -611,7 +642,7 @@ const make = Effect.gen(function* () {
     if (minuteCount >= OPERATOR_LIMIT_PER_MINUTE || hourWindow.length >= OPERATOR_LIMIT_PER_HOUR) {
       operatorRateWindows.set(event.userId, hourWindow);
       if (botToken !== null) {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -656,7 +687,7 @@ const make = Effect.gen(function* () {
         return { outcome: "command_replied", command: decision.command };
       }
       if (decision.command === "help") {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -672,7 +703,7 @@ const make = Effect.gen(function* () {
         return { outcome: "command_replied", command: "help" };
       }
       if (decision.command === "hubs") {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -681,7 +712,7 @@ const make = Effect.gen(function* () {
         return { outcome: "command_replied", command: "hubs" };
       }
       if (decision.command === "link") {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -691,7 +722,7 @@ const make = Effect.gen(function* () {
       }
       if (decision.command === "home_show") {
         const currentHome = enabledHubs.find((hub) => hub.homeChannelId === event.channelId);
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -703,7 +734,7 @@ const make = Effect.gen(function* () {
       }
       if (decision.command === "home_off") {
         if (event.isDm) {
-          yield* postStatelessReply(
+          enqueueStatelessReply(
             botToken,
             event.channelId,
             event.threadTs,
@@ -717,7 +748,7 @@ const make = Effect.gen(function* () {
           SET home_channel_id = NULL, updated_at = ${updatedAt}
           WHERE home_channel_id = ${event.channelId}
         `.pipe(Effect.ignore);
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -727,7 +758,7 @@ const make = Effect.gen(function* () {
       }
       if (decision.command === "home_set") {
         if (event.isDm) {
-          yield* postStatelessReply(
+          enqueueStatelessReply(
             botToken,
             event.channelId,
             event.threadTs,
@@ -737,7 +768,7 @@ const make = Effect.gen(function* () {
         }
         const targetHub = enabledHubs.find((hub) => hub.handle === decision.handle);
         if (targetHub === undefined) {
-          yield* postStatelessReply(
+          enqueueStatelessReply(
             botToken,
             event.channelId,
             event.threadTs,
@@ -763,7 +794,7 @@ const make = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.ignore);
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -779,7 +810,7 @@ const make = Effect.gen(function* () {
         const boundLabel = decision.boundHandle
           ? `\`${decision.boundHandle}\``
           : decision.boundProjectId;
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -791,7 +822,7 @@ const make = Effect.gen(function* () {
 
     if (decision.kind === "bound_hub_disabled") {
       if (botToken !== null) {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -803,7 +834,7 @@ const make = Effect.gen(function* () {
 
     if (decision.kind === "unknown_handle") {
       if (botToken !== null) {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -815,7 +846,7 @@ const make = Effect.gen(function* () {
 
     if (decision.kind === "empty_message") {
       if (botToken !== null) {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -827,7 +858,7 @@ const make = Effect.gen(function* () {
 
     if (decision.kind === "ambiguous") {
       if (botToken !== null) {
-        yield* postStatelessReply(
+        enqueueStatelessReply(
           botToken,
           event.channelId,
           event.threadTs,
@@ -941,14 +972,13 @@ const make = Effect.gen(function* () {
     }
 
     boundThreads.set(tKey, decision.projectId);
-    // Add eyes reaction strictly AFTER durable SQLite inbox commit.
-    yield* outboundMirror
-      .onInboundAccepted({
-        teamId: event.teamId,
-        channelId: event.channelId,
-        ts: event.ts,
-      })
-      .pipe(Effect.ignore);
+    // Dispatch eyes reaction asynchronously strictly AFTER durable SQLite inbox commit so slow
+    // Slack HTTP / Retry-After sleeps never block committing subsequent ACKed envelopes.
+    enqueueReactionEyes({
+      teamId: event.teamId,
+      channelId: event.channelId,
+      ts: event.ts,
+    });
 
     return {
       outcome: "enqueued",
@@ -961,7 +991,7 @@ const make = Effect.gen(function* () {
     envelope,
   ) => inboundMutex.withPermits(1)(handleEventsApiEnvelopeInternal(envelope));
 
-  // Long-lived inbound worker survives WebSocket reconnects and drains cleanly on service shutdown.
+  // Long-lived commit-only inbound worker survives WebSocket reconnects and drains cleanly on shutdown.
   const inboundWorkerFiber = yield* Effect.forkIn(
     Effect.gen(function* () {
       while (true) {
@@ -971,6 +1001,54 @@ const make = Effect.gen(function* () {
         );
         if (Option.isNone(next)) return;
         yield* handleEventsApiEnvelope(next.value).pipe(Effect.asVoid, Effect.ignore);
+      }
+    }).pipe(Effect.ignoreCause),
+    handlerScope,
+  );
+
+  // Separate background workers for Slack HTTP side effects (👀 reactions & stateless replies)
+  // so 429 Retry-After sleeps never stall the inbound SQLite commit worker.
+  yield* Effect.forkIn(
+    Effect.gen(function* () {
+      while (true) {
+        const next = yield* Queue.take(reactionQueue).pipe(
+          Effect.asSome,
+          Effect.orElseSucceed(() =>
+            Option.none<{
+              readonly teamId: string;
+              readonly channelId: string;
+              readonly ts: string;
+            }>(),
+          ),
+        );
+        if (Option.isNone(next)) return;
+        yield* outboundMirror.onInboundAccepted(next.value).pipe(Effect.ignore);
+      }
+    }).pipe(Effect.ignoreCause),
+    handlerScope,
+  );
+
+  yield* Effect.forkIn(
+    Effect.gen(function* () {
+      while (true) {
+        const next = yield* Queue.take(statelessReplyQueue).pipe(
+          Effect.asSome,
+          Effect.orElseSucceed(() =>
+            Option.none<{
+              readonly botToken: string;
+              readonly channel: string;
+              readonly threadTs: string;
+              readonly text: string;
+            }>(),
+          ),
+        );
+        if (Option.isNone(next)) return;
+        yield* postStatelessReply(
+          next.value.botToken,
+          next.value.channel,
+          next.value.threadTs,
+          next.value.text,
+        );
       }
     }).pipe(Effect.ignoreCause),
     handlerScope,
@@ -1090,7 +1168,7 @@ const make = Effect.gen(function* () {
                   }));
                   yield* Effect.logInfo("Slack Socket Mode received disconnect", { reason });
                 }),
-                onEventsApi: (envelope) => Queue.offer(inboundQueue, envelope).pipe(Effect.asVoid),
+                tryEnqueueEventsApi: (envelope) => Queue.offerUnsafe(inboundQueue, envelope),
               },
             })
             .pipe(
@@ -1264,32 +1342,44 @@ const make = Effect.gen(function* () {
         );
 
         const tokenAppId = extractAppIdFromAppToken(appToken);
-        let verifiedBotAppId: string | null = null;
-        if (authResult.botId !== null) {
-          const botInfoResult = yield* slackClient
-            .botsInfo({ botToken, botId: authResult.botId })
-            .pipe(
-              Effect.map((info) => ({ ok: true as const, info })),
-              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-            );
-          if (botInfoResult.ok) {
-            verifiedBotAppId = botInfoResult.info.appId;
-            if (
-              tokenAppId !== null &&
-              verifiedBotAppId !== null &&
-              verifiedBotAppId !== tokenAppId
-            ) {
-              return yield* new ProjectHubValidationError({
-                field: "appToken",
-                reason: `App-Level Token (${tokenAppId}) and Bot User OAuth Token (${verifiedBotAppId}) belong to different Slack apps.`,
-              });
-            }
-          } else if (botInfoResult.error.slackError !== "missing_scope") {
-            return yield* new ProjectHubValidationError({
-              field: "botToken",
-              reason: botInfoResult.error.message,
-            });
-          }
+        if (tokenAppId === null) {
+          return yield* new ProjectHubValidationError({
+            field: "appToken",
+            reason: "App-Level Token must include a valid Slack App ID (format 'xapp-1-A...-...').",
+          });
+        }
+        if (authResult.botId === null || authResult.botId.trim().length === 0) {
+          return yield* new ProjectHubValidationError({
+            field: "botToken",
+            reason:
+              "Slack auth.test did not return a bot_id. Verify you pasted a Bot User OAuth Token (xoxb-) from the same Slack app as your App-Level Token.",
+          });
+        }
+        const botInfo = yield* slackClient.botsInfo({ botToken, botId: authResult.botId }).pipe(
+          Effect.mapError(
+            (error) =>
+              new ProjectHubValidationError({
+                field: "botToken",
+                reason:
+                  error.slackError === "missing_scope"
+                    ? "Bot User OAuth Token is missing the 'users:read' scope required to verify it belongs to the same Slack app as the App-Level Token. Update your Slack app manifest and reinstall the app."
+                    : error.message,
+              }),
+          ),
+        );
+        const verifiedBotAppId = botInfo.appId?.trim().toUpperCase() ?? null;
+        if (verifiedBotAppId === null || verifiedBotAppId.length === 0) {
+          return yield* new ProjectHubValidationError({
+            field: "botToken",
+            reason:
+              "Could not verify the Bot User OAuth Token's Slack App ID via bots.info. Ensure the app has the 'users:read' scope and belongs to the same Slack app as the App-Level Token.",
+          });
+        }
+        if (verifiedBotAppId !== tokenAppId) {
+          return yield* new ProjectHubValidationError({
+            field: "appToken",
+            reason: `App-Level Token (${tokenAppId}) and Bot User OAuth Token (${verifiedBotAppId}) belong to different Slack apps.`,
+          });
         }
 
         yield* slackClient.openSocketConnection(appToken).pipe(
@@ -1364,6 +1454,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* stopSocketLoop();
         const updatedAt = yield* nowIso;
+        yield* Ref.set(pendingLinkCodeRef, null);
         if (input?.clearTokens === true) {
           yield* removeSecretString(SLACK_APP_TOKEN_SECRET_NAME);
           yield* removeSecretString(SLACK_BOT_TOKEN_SECRET_NAME);
@@ -1372,7 +1463,6 @@ const make = Effect.gen(function* () {
               (cause) => new ProjectHubStorageError({ operation: "slack.clearWorkspace", cause }),
             ),
           );
-          yield* Ref.set(pendingLinkCodeRef, null);
           recentInboundEvents.clear();
         } else {
           yield* db.sql`
@@ -1636,6 +1726,8 @@ const make = Effect.gen(function* () {
         Effect.timeoutOption(Duration.millis(SHUTDOWN_DRAIN_TIMEOUT_MS)),
         Effect.ignore,
       );
+      yield* Queue.end(reactionQueue).pipe(Effect.ignore);
+      yield* Queue.end(statelessReplyQueue).pipe(Effect.ignore);
       yield* Scope.close(handlerScope, Exit.void).pipe(Effect.ignore);
     }).pipe(Effect.ignore),
   );

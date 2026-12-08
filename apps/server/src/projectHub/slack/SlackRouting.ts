@@ -24,6 +24,7 @@ oauth_config:
       - reactions:write
       - channels:history
       - groups:history
+      - users:read
 settings:
   event_subscriptions:
     bot_events:

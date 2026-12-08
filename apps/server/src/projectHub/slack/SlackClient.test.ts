@@ -10,6 +10,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import { FetchHttpClient } from "effect/http";
 
@@ -442,6 +443,71 @@ it.live(
           },
         });
         expect(deadOutcome.reason).toBe("liveness_timeout");
+      }),
+    ),
+);
+
+it.live(
+  "gates Socket Mode ACKs on non-blocking bounded admission and withholds ACK when full",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* startLoopbackSlackFixture();
+        const client = yield* SlackClient.makeSlackClient({
+          apiBaseUrl: fixture.apiBaseUrl,
+          allowCustomSocketHost: true,
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+
+        const bounded = yield* Queue.bounded<{ readonly event_id?: string | undefined }>(2);
+
+        const sessionFiber = yield* Effect.forkChild(
+          client.runSocketSession({
+            socketUrl: fixture.socketUrl,
+            handlers: {
+              tryEnqueueEventsApi: (envelope) => Queue.offerUnsafe(bounded, envelope),
+            },
+          }),
+        );
+
+        const serverWs = yield* Effect.promise(() => fixture.nextWsConnected());
+        const sendEnvelope = (envelopeId: string, eventId: string) => {
+          serverWs.send(
+            JSON.stringify({
+              envelope_id: envelopeId,
+              type: "events_api",
+              payload: {
+                team_id: "T01LOOP",
+                api_app_id: "A01APP",
+                event_id: eventId,
+                event: {
+                  type: "app_mention",
+                  user: "U01ALICE",
+                  channel: "C01TEST",
+                  ts: `3.${eventId}`,
+                  text: "hello",
+                },
+              },
+            }),
+          );
+        };
+
+        // First two envelopes fit in the 2-slot bounded queue and are ACKed immediately.
+        sendEnvelope("env-cap-1", "EvCap1");
+        sendEnvelope("env-cap-2", "EvCap2");
+        yield* Effect.promise(() => fixture.waitForAck("env-cap-1"));
+        yield* Effect.promise(() => fixture.waitForAck("env-cap-2"));
+
+        // Third envelope overflows the full bounded queue: ACK MUST be withheld (no suspended fiber).
+        sendEnvelope("env-cap-3-overflow", "EvCap3");
+        // Follow with disconnect so the pump processes env-cap-3-overflow before returning.
+        serverWs.send(JSON.stringify({ type: "disconnect", reason: "refresh_requested" }));
+
+        const outcome = yield* Fiber.join(sessionFiber);
+        expect(outcome.reason).toBe("refresh_requested");
+        expect(fixture.receivedAcks).toContain("env-cap-1");
+        expect(fixture.receivedAcks).toContain("env-cap-2");
+        expect(fixture.receivedAcks).not.toContain("env-cap-3-overflow");
+        expect(Queue.sizeUnsafe(bounded)).toBe(2);
       }),
     ),
 );

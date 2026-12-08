@@ -555,6 +555,16 @@ export class ProjectInboxService extends Context.Service<
       } | null,
       ProjectHubStorageError
     >;
+    readonly listEventsForCoordinatorRun: (
+      projectId: ProjectId,
+      coordinatorRunId: RunId,
+    ) => Effect.Effect<ReadonlyArray<ProjectInboxEvent>, ProjectHubStorageError>;
+    readonly prebindBatchRunId: (
+      projectId: ProjectId,
+      batchId: string,
+      coordinatorRunId: RunId | null,
+      includedEventIds: ReadonlyArray<string>,
+    ) => Effect.Effect<void, ProjectHubStorageError>;
     readonly completeBatch: (
       projectId: ProjectId,
       batchId: string,
@@ -1351,6 +1361,53 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const listEventsForCoordinatorRun: ProjectInboxService["Service"]["listEventsForCoordinatorRun"] =
+    Effect.fn("ProjectInboxService.listEventsForCoordinatorRun")(
+      function* (projectId, coordinatorRunId) {
+        const rows = yield* db.sql<InboxRow>`
+        SELECT *
+        FROM hub_inbox_events
+        WHERE project_id = ${projectId}
+          AND coordinator_run_id = ${coordinatorRunId}
+          AND status IN ('processing', 'completed')
+        ORDER BY created_at ASC, id ASC
+      `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "inbox.listEventsForCoordinatorRun", cause }),
+          ),
+        );
+        return rows.map(decodeRow);
+      },
+    );
+
+  const prebindBatchRunId: ProjectInboxService["Service"]["prebindBatchRunId"] = Effect.fn(
+    "ProjectInboxService.prebindBatchRunId",
+  )(function* (projectId, batchId, coordinatorRunId, includedEventIds) {
+    if (includedEventIds.length === 0) return;
+    yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          for (let i = 0; i < includedEventIds.length; i += SQL_IN_CHUNK_SIZE) {
+            const chunk = includedEventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
+            yield* db.sql`
+              UPDATE hub_inbox_events
+              SET coordinator_run_id = ${coordinatorRunId}
+              WHERE project_id = ${projectId}
+                AND coalesced_into_batch_id = ${batchId}
+                AND status = 'processing'
+                AND id IN ${db.sql.in(chunk)}
+            `;
+          }
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.prebindBatchRunId", cause }),
+        ),
+      );
+  });
+
   const completeBatch: ProjectInboxService["Service"]["completeBatch"] = Effect.fn(
     "ProjectInboxService.completeBatch",
   )(function* (projectId, batchId, coordinatorRunId = null, options) {
@@ -1445,7 +1502,7 @@ const make = Effect.gen(function* () {
     if (requeue) {
       yield* db.sql`
         UPDATE hub_inbox_events
-        SET status = 'pending'
+        SET status = 'pending', coordinator_run_id = NULL
         WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
       `.pipe(
         Effect.mapError(
@@ -1455,7 +1512,7 @@ const make = Effect.gen(function* () {
     } else if (includedEventIds === undefined && omittedEventIds.length === 0) {
       yield* db.sql`
         UPDATE hub_inbox_events
-        SET status = 'failed', processed_at = ${now}
+        SET status = 'failed', coordinator_run_id = NULL, processed_at = ${now}
         WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
       `.pipe(
         Effect.mapError(
@@ -1470,7 +1527,7 @@ const make = Effect.gen(function* () {
               const chunk = omittedEventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
               yield* db.sql`
                 UPDATE hub_inbox_events
-                SET status = 'pending', coalesced_into_batch_id = NULL
+                SET status = 'pending', coalesced_into_batch_id = NULL, coordinator_run_id = NULL
                 WHERE project_id = ${projectId}
                   AND coalesced_into_batch_id = ${batchId}
                   AND id IN ${db.sql.in(chunk)}
@@ -1480,7 +1537,7 @@ const make = Effect.gen(function* () {
             if (includedEventIds === undefined) {
               yield* db.sql`
                 UPDATE hub_inbox_events
-                SET status = 'failed', processed_at = ${now}
+                SET status = 'failed', coordinator_run_id = NULL, processed_at = ${now}
                 WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
               `;
               return;
@@ -1490,7 +1547,7 @@ const make = Effect.gen(function* () {
               const chunk = includedEventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
               yield* db.sql`
                 UPDATE hub_inbox_events
-                SET status = 'failed', processed_at = ${now}
+                SET status = 'failed', coordinator_run_id = NULL, processed_at = ${now}
                 WHERE project_id = ${projectId}
                   AND coalesced_into_batch_id = ${batchId}
                   AND id IN ${db.sql.in(chunk)}
@@ -2555,6 +2612,8 @@ const make = Effect.gen(function* () {
     listProjectsWithProcessingBatches,
     listProcessingBatchIds,
     claimPendingBatch,
+    listEventsForCoordinatorRun,
+    prebindBatchRunId,
     completeBatch,
     requeuePreservedBatch,
     failBatch,

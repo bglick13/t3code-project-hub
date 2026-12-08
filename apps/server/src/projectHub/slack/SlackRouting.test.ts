@@ -41,6 +41,7 @@ describe("SlackRouting", () => {
     expect(SLACK_APP_MANIFEST_YAML).toContain("app_mentions:read");
     expect(SLACK_APP_MANIFEST_YAML).toContain("channels:history");
     expect(SLACK_APP_MANIFEST_YAML).toContain("groups:history");
+    expect(SLACK_APP_MANIFEST_YAML).toContain("users:read");
     expect(SLACK_APP_MANIFEST_YAML).toContain("message.channels");
     expect(SLACK_APP_MANIFEST_YAML).toContain("message.groups");
     expect(SLACK_APP_MANIFEST_YAML).toContain("socket_mode_enabled: true");
@@ -53,7 +54,13 @@ describe("SlackRouting", () => {
           readonly messages_tab_read_only_enabled?: boolean;
         };
       };
+      readonly oauth_config?: {
+        readonly scopes?: {
+          readonly bot?: ReadonlyArray<string>;
+        };
+      };
     };
+    expect(parsed.oauth_config?.scopes?.bot).toContain("users:read");
     expect(parsed.features?.app_home).toEqual({
       home_tab_enabled: false,
       messages_tab_enabled: true,
@@ -64,6 +71,7 @@ describe("SlackRouting", () => {
     expect(url).toMatch(/^https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_yaml=/);
     const decodedYaml = decodeURIComponent(new URL(url).searchParams.get("manifest_yaml") ?? "");
     const decodedParsed = Yaml.parse(decodedYaml) as typeof parsed;
+    expect(decodedParsed.oauth_config?.scopes?.bot).toContain("users:read");
     expect(decodedParsed.features?.app_home).toEqual({
       home_tab_enabled: false,
       messages_tab_enabled: true,

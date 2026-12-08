@@ -68,7 +68,8 @@ export interface SlackSocketHelloInfo {
 export interface SlackSocketSessionHandlers {
   readonly onHello?: (info: SlackSocketHelloInfo) => Effect.Effect<void, SlackClientError>;
   readonly onDisconnect?: (reason: string) => Effect.Effect<void>;
-  readonly onEventsApi: (envelope: SlackEventsApiEnvelope) => Effect.Effect<void>;
+  readonly tryEnqueueEventsApi?: (envelope: SlackEventsApiEnvelope) => boolean;
+  readonly onEventsApi?: (envelope: SlackEventsApiEnvelope) => Effect.Effect<void>;
 }
 
 export interface SlackSocketSessionOutcome {
@@ -558,6 +559,21 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         });
 
         const pump = Effect.gen(function* () {
+          let lastBackpressureWarnMs = 0;
+          let withheldAckCount = 0;
+          const sendAck = (envelopeId: string | null) =>
+            envelopeId === null
+              ? Effect.void
+              : Effect.sync(() => {
+                  if (ws.readyState === NodeWS.WebSocket.OPEN) {
+                    try {
+                      ws.send(encodeJson({ envelope_id: envelopeId }));
+                    } catch {
+                      // ignore
+                    }
+                  }
+                });
+
           while (true) {
             const ev = yield* Queue.take(eventQueue);
             if (ev._tag === "error") {
@@ -581,20 +597,44 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
               typeof frame.envelope_id === "string" && frame.envelope_id.length > 0
                 ? frame.envelope_id
                 : null;
-            if (envelopeId !== null) {
-              // ACK immediately before async handler work so Slack always sees <50ms ACK.
-              yield* Effect.sync(() => {
-                if (ws.readyState === NodeWS.WebSocket.OPEN) {
-                  try {
-                    ws.send(encodeJson({ envelope_id: envelopeId }));
-                  } catch {
-                    // ignore
+            const frameType = typeof frame.type === "string" ? frame.type : "";
+
+            if (
+              frameType === "events_api" &&
+              frame.payload !== null &&
+              typeof frame.payload === "object" &&
+              !Array.isArray(frame.payload)
+            ) {
+              const payload = frame.payload as SlackEventsApiEnvelope;
+              if (input.handlers.tryEnqueueEventsApi !== undefined) {
+                // Gate Socket Mode ACK on non-blocking bounded admission so full queues
+                // never leak suspended fibers or ACK envelopes that cannot be buffered.
+                const admitted = input.handlers.tryEnqueueEventsApi(payload);
+                if (!admitted) {
+                  withheldAckCount += 1;
+                  const nowMs = clock.currentTimeMillisUnsafe();
+                  if (lastBackpressureWarnMs === 0 || nowMs - lastBackpressureWarnMs >= 5_000) {
+                    const count = withheldAckCount;
+                    withheldAckCount = 0;
+                    lastBackpressureWarnMs = nowMs;
+                    yield* Effect.logWarning(
+                      "Slack Socket Mode inbound queue full; withholding ACK for redelivery",
+                      { envelopeId, withheldAckCount: count },
+                    );
                   }
+                  continue;
                 }
-              });
+                yield* sendAck(envelopeId);
+                continue;
+              }
+              yield* sendAck(envelopeId);
+              if (input.handlers.onEventsApi !== undefined) {
+                yield* spawnHandler(input.handlers.onEventsApi(payload));
+              }
+              continue;
             }
 
-            const frameType = typeof frame.type === "string" ? frame.type : "";
+            yield* sendAck(envelopeId);
             if (frameType === "hello") {
               const numConnections =
                 typeof frame.num_connections === "number" && Number.isFinite(frame.num_connections)
@@ -664,17 +704,6 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
                 }
               });
               return;
-            }
-
-            if (
-              frameType === "events_api" &&
-              frame.payload !== null &&
-              typeof frame.payload === "object" &&
-              !Array.isArray(frame.payload)
-            ) {
-              yield* spawnHandler(
-                input.handlers.onEventsApi(frame.payload as SlackEventsApiEnvelope),
-              );
             }
           }
         });

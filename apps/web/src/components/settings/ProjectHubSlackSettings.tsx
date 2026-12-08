@@ -253,8 +253,17 @@ function ProjectHubSlackEnvironmentPanel({
   const applyStatus = (next: ProjectHubSlackStatus) => {
     setStatus(next);
     setCreatedLinkCode((prev) => {
-      if (prev === null || next.pendingLinkCode === null) return null;
+      if (
+        prev === null ||
+        !next.enabled ||
+        next.connectionState === "disconnected" ||
+        next.pendingLinkCode === null
+      ) {
+        return null;
+      }
       if (prev.expiresAt !== next.pendingLinkCode.expiresAt) return null;
+      const expiresAtMs = Date.parse(prev.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return null;
       return {
         ...prev,
         remainingAttempts: next.pendingLinkCode.remainingAttempts,
@@ -271,6 +280,7 @@ function ProjectHubSlackEnvironmentPanel({
     if (result._tag === "Success") {
       applyStatus(result.value);
     } else {
+      setCreatedLinkCode(null);
       setLoadError(
         thrownErrorMessage(squashAtomCommandFailure(result), resolveMessage) ??
           gt`Could not load Slack status.`,
@@ -289,8 +299,17 @@ function ProjectHubSlackEnvironmentPanel({
       if (result._tag === "Success") {
         setStatus(result.value);
         setCreatedLinkCode((prev) => {
-          if (prev === null || result.value.pendingLinkCode === null) return null;
+          if (
+            prev === null ||
+            !result.value.enabled ||
+            result.value.connectionState === "disconnected" ||
+            result.value.pendingLinkCode === null
+          ) {
+            return null;
+          }
           if (prev.expiresAt !== result.value.pendingLinkCode.expiresAt) return null;
+          const expiresAtMs = Date.parse(prev.expiresAt);
+          if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) return null;
           return {
             ...prev,
             remainingAttempts: result.value.pendingLinkCode.remainingAttempts,
@@ -298,6 +317,7 @@ function ProjectHubSlackEnvironmentPanel({
         });
         setLoadError(null);
       } else {
+        setCreatedLinkCode(null);
         setLoadError(
           thrownErrorMessage(squashAtomCommandFailure(result), resolveMessage) ??
             gt`Could not load Slack status.`,
@@ -308,6 +328,19 @@ function ProjectHubSlackEnvironmentPanel({
       active = false;
     };
   }, [canRead, environmentId, gt, runGetStatus]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clear displayed one-time link code when its server expiry passes
+  useEffect(() => {
+    if (createdLinkCode === null) return;
+    const expiresAtMs = Date.parse(createdLinkCode.expiresAt);
+    const delayMs = Number.isFinite(expiresAtMs) ? Math.max(0, expiresAtMs - Date.now()) : 0;
+    const timer = window.setTimeout(() => {
+      setCreatedLinkCode(null);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [createdLinkCode]);
 
   const handleConnect = async () => {
     setBusyAction("connect");
@@ -347,6 +380,7 @@ function ProjectHubSlackEnvironmentPanel({
     });
     setBusyAction(null);
     if (result._tag === "Success") {
+      setCreatedLinkCode(null);
       applyStatus(result.value);
       toastManager.add(
         stackedThreadToast({

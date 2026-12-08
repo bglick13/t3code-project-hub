@@ -1,5 +1,6 @@
-import type { ProjectId, ProjectOutboxMessage, RunId } from "@t3tools/contracts";
+import type { ProjectId, ProjectOutboxMessage, RunId, ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -11,6 +12,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as ProjectOutboxService from "../ProjectOutboxService.ts";
@@ -43,13 +45,28 @@ const PERMANENT_SLACK_POST_ERRORS: ReadonlySet<string> = new Set([
   "no_text",
 ]);
 
+// Only definite pre-commit rejections may return to 'pending' for retry. Server errors such as
+// internal_error, fatal_error, or request_timeout may have already posted and stay 'ambiguous'.
+const RETRYABLE_SLACK_POST_ERRORS: ReadonlySet<string> = new Set(["ratelimited"]);
+
+const PERMANENT_SLACK_REACTION_ERRORS: ReadonlySet<string> = new Set([
+  "message_not_found",
+  "channel_not_found",
+  "not_in_channel",
+  "is_archived",
+  "too_many_reactions",
+]);
+
+const MAX_REACTION_RECONCILE_BATCHES = 4;
+
 type SlackReactionState =
   | "pending"
   | "seen"
   | "done_pending"
   | "failed_pending"
   | "done"
-  | "failed";
+  | "failed"
+  | "retired";
 
 interface WorkspaceRow {
   readonly team_id: string;
@@ -75,8 +92,16 @@ interface OutboundDestinationRow {
 }
 
 interface SlackHubMirrorRow {
-  readonly enabled: number;
+  readonly hub_enabled: number;
+  readonly slack_enabled: number;
   readonly mirror_outbox_mode: string;
+}
+
+interface StaleReactionRunRow extends InboundMessageKey {
+  readonly project_id: string;
+  readonly coordinator_run_id: string;
+  readonly coordinator_thread_id: string | null;
+  readonly created_at: string;
 }
 
 interface OutboxSlackStateRow {
@@ -139,15 +164,16 @@ function formatSlackOutboundText(title: string, body: string): string {
 function classifyPostError(
   error: SlackClient.SlackClientError,
 ): "permanent_rejection" | "retryable_rejection" | "ambiguous" {
-  // Explicit Slack `{ ok: false, error: "..." }` means Slack rejected the request without posting.
-  if (
-    error.slackError !== undefined &&
-    error.slackError !== "invalid_json" &&
-    error.slackError !== "missing_message_receipt"
-  ) {
-    return PERMANENT_SLACK_POST_ERRORS.has(error.slackError)
-      ? "permanent_rejection"
-      : "retryable_rejection";
+  if (error.slackError !== undefined) {
+    if (PERMANENT_SLACK_POST_ERRORS.has(error.slackError)) {
+      return "permanent_rejection";
+    }
+    if (RETRYABLE_SLACK_POST_ERRORS.has(error.slackError)) {
+      return "retryable_rejection";
+    }
+    // internal_error, fatal_error, request_timeout, invalid_json, missing_message_receipt, etc.
+    // may have already posted to Slack; never blindly auto-retry them.
+    return "ambiguous";
   }
   if (error.status !== undefined && error.status >= 400 && error.status < 500) {
     return error.status === 429 ? "retryable_rejection" : "permanent_rejection";
@@ -198,6 +224,7 @@ const make = Effect.gen(function* () {
   const stateOwnership = yield* StateOwnership.StateOwnership;
   const slackClient = yield* SlackClient.SlackClient;
   const managedPolicyOpt = yield* Effect.serviceOption(ManagedPolicy.ManagedPolicy);
+  const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
 
   const deliveryMutex = Semaphore.makeUnsafe(1);
   const reactionMutex = Semaphore.makeUnsafe(1);
@@ -251,19 +278,42 @@ const make = Effect.gen(function* () {
     return rows[0] ?? null;
   });
 
+  const retireInboundReaction = (
+    key: InboundMessageKey,
+    expectedState: SlackReactionState,
+    terminalState: "done" | "failed" | "retired",
+  ) =>
+    db.sql`
+      UPDATE hub_slack_messages
+      SET reaction_state = ${terminalState}, delivery_state = 'reaction_retired'
+      WHERE team_id = ${key.team_id}
+        AND channel_id = ${key.channel_id}
+        AND ts = ${key.ts}
+        AND direction = 'inbound'
+        AND reaction_state = ${expectedState}
+    `.pipe(Effect.ignore);
+
   // Serializes per-message reaction API transitions against persisted desired state so fast turns
-  // never leave a stale 👀 behind and transient failures reconcile cleanly.
-  const reconcileInboundReaction = (botToken: string, key: InboundMessageKey) =>
+  // never leave a stale 👀 behind, transient failures reconcile cleanly, and deleted messages retire.
+  const reconcileInboundReaction = (
+    botToken: string,
+    key: InboundMessageKey,
+  ): Effect.Effect<boolean> =>
     reactionMutex.withPermits(1)(
       Effect.gen(function* () {
         let row = yield* readInboundReactionRow(key);
-        if (row === null || row.reaction_state === "done" || row.reaction_state === "failed") {
-          return;
+        if (
+          row === null ||
+          row.reaction_state === "done" ||
+          row.reaction_state === "failed" ||
+          row.reaction_state === "retired"
+        ) {
+          return false;
         }
 
         if (row.reaction_state === "pending") {
           const pendingRow = row;
-          const eyesOk = yield* slackClient
+          const eyesOutcome = yield* slackClient
             .addReaction({
               botToken,
               channel: pendingRow.channel_id,
@@ -271,15 +321,28 @@ const make = Effect.gen(function* () {
               name: "eyes",
             })
             .pipe(
-              Effect.as(true),
-              Effect.catch((error) =>
-                Effect.logWarning("SlackOutboundMirror failed to add eyes reaction", {
+              Effect.as("ok" as const),
+              Effect.catch((error) => {
+                if (error.slackError === "already_reacted") {
+                  return Effect.succeed("ok" as const);
+                }
+                if (
+                  error.slackError !== undefined &&
+                  PERMANENT_SLACK_REACTION_ERRORS.has(error.slackError)
+                ) {
+                  return Effect.succeed("permanent" as const);
+                }
+                return Effect.logWarning("SlackOutboundMirror failed to add eyes reaction", {
                   channelId: pendingRow.channel_id,
                   error: error.message,
-                }).pipe(Effect.as(false)),
-              ),
+                }).pipe(Effect.as("transient" as const));
+              }),
             );
-          if (!eyesOk) return;
+          if (eyesOutcome === "transient") return false;
+          if (eyesOutcome === "permanent") {
+            yield* retireInboundReaction(pendingRow, "pending", "retired");
+            return true;
+          }
 
           const updated = yield* db.sql<{ readonly reaction_state: SlackReactionState }>`
             UPDATE hub_slack_messages
@@ -297,12 +360,12 @@ const make = Effect.gen(function* () {
           );
 
           if (updated.length > 0) {
-            return;
+            return true;
           }
           // Row concurrently moved to done_pending/failed_pending while addReaction was in flight;
           // immediately proceed to remove 👀 and apply the terminal reaction.
           row = yield* readInboundReactionRow(key);
-          if (row === null) return;
+          if (row === null) return true;
         }
 
         const currentRow = row;
@@ -310,15 +373,15 @@ const make = Effect.gen(function* () {
           currentRow.reaction_state !== "done_pending" &&
           currentRow.reaction_state !== "failed_pending"
         ) {
-          return;
+          return false;
         }
 
         const isOk = currentRow.reaction_state === "done_pending";
         const terminalName = isOk ? "white_check_mark" : "warning";
-        const nextReactionState: SlackReactionState = isOk ? "done" : "failed";
+        const nextReactionState: "done" | "failed" = isOk ? "done" : "failed";
         const nextDeliveryState = isOk ? "reacted_ok" : "reacted_error";
 
-        const eyesRemovedOk = yield* slackClient
+        const eyesRemovedOutcome = yield* slackClient
           .removeReaction({
             botToken,
             channel: currentRow.channel_id,
@@ -326,16 +389,29 @@ const make = Effect.gen(function* () {
             name: "eyes",
           })
           .pipe(
-            Effect.as(true),
-            Effect.catch((error) =>
-              Effect.logWarning("SlackOutboundMirror failed to remove eyes reaction", {
+            Effect.as("ok" as const),
+            Effect.catch((error) => {
+              if (error.slackError === "no_reaction") {
+                return Effect.succeed("ok" as const);
+              }
+              if (
+                error.slackError !== undefined &&
+                PERMANENT_SLACK_REACTION_ERRORS.has(error.slackError)
+              ) {
+                return Effect.succeed("permanent" as const);
+              }
+              return Effect.logWarning("SlackOutboundMirror failed to remove eyes reaction", {
                 channelId: currentRow.channel_id,
                 error: error.message,
-              }).pipe(Effect.as(false)),
-            ),
+              }).pipe(Effect.as("transient" as const));
+            }),
           );
+        if (eyesRemovedOutcome === "permanent") {
+          yield* retireInboundReaction(currentRow, currentRow.reaction_state, nextReactionState);
+          return true;
+        }
 
-        const terminalAddedOk = yield* slackClient
+        const terminalAddedOutcome = yield* slackClient
           .addReaction({
             botToken,
             channel: currentRow.channel_id,
@@ -343,18 +419,31 @@ const make = Effect.gen(function* () {
             name: terminalName,
           })
           .pipe(
-            Effect.as(true),
-            Effect.catch((error) =>
-              Effect.logWarning("SlackOutboundMirror failed to add terminal reaction", {
+            Effect.as("ok" as const),
+            Effect.catch((error) => {
+              if (error.slackError === "already_reacted") {
+                return Effect.succeed("ok" as const);
+              }
+              if (
+                error.slackError !== undefined &&
+                PERMANENT_SLACK_REACTION_ERRORS.has(error.slackError)
+              ) {
+                return Effect.succeed("permanent" as const);
+              }
+              return Effect.logWarning("SlackOutboundMirror failed to add terminal reaction", {
                 channelId: currentRow.channel_id,
                 reactionName: terminalName,
                 error: error.message,
-              }).pipe(Effect.as(false)),
-            ),
+              }).pipe(Effect.as("transient" as const));
+            }),
           );
+        if (terminalAddedOutcome === "permanent") {
+          yield* retireInboundReaction(currentRow, currentRow.reaction_state, nextReactionState);
+          return true;
+        }
 
-        if (!eyesRemovedOk || !terminalAddedOk) {
-          return;
+        if (eyesRemovedOutcome !== "ok" || terminalAddedOutcome !== "ok") {
+          return false;
         }
 
         yield* db.sql`
@@ -366,6 +455,7 @@ const make = Effect.gen(function* () {
             AND direction = 'inbound'
             AND reaction_state = ${currentRow.reaction_state}
         `.pipe(Effect.ignore);
+        return true;
       }),
     );
 
@@ -501,13 +591,25 @@ const make = Effect.gen(function* () {
       }
 
       const hubRows = yield* db.sql<SlackHubMirrorRow>`
-        SELECT enabled, mirror_outbox_mode
-        FROM hub_slack_hubs
-        WHERE project_id = ${message.projectId}
+        SELECT
+          p.enabled AS hub_enabled,
+          h.enabled AS slack_enabled,
+          h.mirror_outbox_mode
+        FROM hub_projects p
+        INNER JOIN hub_slack_hubs h ON h.project_id = p.project_id
+        WHERE p.project_id = ${message.projectId}
         LIMIT 1
       `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackHubMirrorRow>));
       const hubRow = hubRows[0];
-      if (hubRow === undefined || hubRow.enabled !== 1 || hubRow.mirror_outbox_mode === "off") {
+      if (
+        hubRow === undefined ||
+        hubRow.hub_enabled !== 1 ||
+        hubRow.slack_enabled !== 1 ||
+        hubRow.mirror_outbox_mode === "off"
+      ) {
+        if (hubRow !== undefined && hubRow.hub_enabled !== 1) {
+          yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
+        }
         return { delivered: false, reason: "hub_disabled" };
       }
 
@@ -545,6 +647,7 @@ const make = Effect.gen(function* () {
           INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
           WHERE m.project_id = ${message.projectId}
             AND e.coordinator_run_id = ${message.sourceRunId}
+            AND e.status IN ('processing', 'completed')
             AND m.direction = 'inbound'
         `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
         if (destinations.length === 0) {
@@ -691,27 +794,146 @@ const make = Effect.gen(function* () {
     `.pipe(Effect.ignore);
   });
 
+  const promoteSettledInboundReactions = Effect.fn(
+    "SlackOutboundMirror.promoteSettledInboundReactions",
+  )(function* (teamId: string) {
+    // 1. Any inbound Slack message whose inbox event failed promotes to failed_pending.
+    yield* db.sql`
+      UPDATE hub_slack_messages
+      SET reaction_state = 'failed_pending'
+      WHERE team_id = ${teamId}
+        AND direction = 'inbound'
+        AND reaction_state IN ('pending', 'seen')
+        AND inbox_event_id IN (
+          SELECT id FROM hub_inbox_events
+          WHERE status = 'failed'
+        )
+    `.pipe(Effect.ignore);
+
+    if (Option.isNone(projectionStoreOpt)) return;
+    const projectionStore = projectionStoreOpt.value;
+
+    // 2. Inspect 'pending'/'seen' rows whose dispatched Coordinator run already settled durably
+    //    (e.g., across a server restart that dropped the in-memory run.updated callback).
+    const candidates = yield* db.sql<StaleReactionRunRow>`
+      SELECT
+        m.team_id,
+        m.channel_id,
+        m.ts,
+        m.project_id,
+        e.coordinator_run_id,
+        p.coordinator_thread_id,
+        m.created_at
+      FROM hub_slack_messages m
+      INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
+      INNER JOIN hub_projects p ON p.project_id = m.project_id
+      WHERE m.team_id = ${teamId}
+        AND m.direction = 'inbound'
+        AND m.reaction_state IN ('pending', 'seen')
+        AND e.status = 'completed'
+        AND e.coordinator_run_id IS NOT NULL
+      ORDER BY m.created_at ASC
+      LIMIT 50
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StaleReactionRunRow>));
+    if (candidates.length === 0) return;
+
+    const runsByThread = new Map<
+      ThreadId,
+      {
+        readonly runStatusById: ReadonlyMap<string, string>;
+        readonly threadCreatedAt: string | null;
+      }
+    >();
+
+    for (const row of candidates) {
+      if (row.coordinator_thread_id === null || row.coordinator_thread_id.length === 0) continue;
+      const threadId = row.coordinator_thread_id as ThreadId;
+      let cached = runsByThread.get(threadId);
+      if (cached === undefined) {
+        const [records, shell] = yield* Effect.all([
+          projectionStore
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(Effect.orElseSucceed(() => null)),
+          projectionStore.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => null)),
+        ]);
+        const runStatusById = new Map<string, string>();
+        for (const run of records?.runs ?? []) {
+          runStatusById.set(run.id, run.status);
+        }
+        const entry = {
+          runStatusById,
+          threadCreatedAt: shell !== null ? DateTime.formatIso(shell.createdAt) : null,
+        };
+        runsByThread.set(threadId, entry);
+        cached = entry;
+      }
+
+      const runStatus = cached.runStatusById.get(row.coordinator_run_id);
+      let nextPendingState: "done_pending" | "failed_pending" | null = null;
+      if (runStatus === "completed") {
+        nextPendingState = "done_pending";
+      } else if (
+        runStatus === "failed" ||
+        runStatus === "cancelled" ||
+        runStatus === "interrupted" ||
+        runStatus === "rolled_back"
+      ) {
+        nextPendingState = "failed_pending";
+      } else if (
+        runStatus === undefined &&
+        cached.threadCreatedAt !== null &&
+        cached.threadCreatedAt > row.created_at
+      ) {
+        // Coordinator thread rotated after this message arrived; the previous thread's run settled.
+        nextPendingState = "done_pending";
+      }
+
+      if (nextPendingState !== null) {
+        yield* db.sql`
+          UPDATE hub_slack_messages
+          SET reaction_state = ${nextPendingState}
+          WHERE team_id = ${row.team_id}
+            AND channel_id = ${row.channel_id}
+            AND ts = ${row.ts}
+            AND direction = 'inbound'
+            AND reaction_state IN ('pending', 'seen')
+        `.pipe(Effect.ignore);
+      }
+    }
+  });
+
   const reconcileNow: SlackOutboundMirror["Service"]["reconcileNow"] = Effect.fn(
     "SlackOutboundMirror.reconcileNow",
   )(function* () {
     const active = yield* readActiveWorkspaceAndBotToken();
     if (!active.ok) return;
 
-    // 1. Reconcile both pending 👀 acknowledgements and pending terminal ✅/⚠️ transitions.
-    const pendingReactions = yield* db.sql<InboundMessageKey>`
-      SELECT team_id, channel_id, ts
-      FROM hub_slack_messages
-      WHERE team_id = ${active.teamId}
-        AND direction = 'inbound'
-        AND reaction_state IN ('pending', 'done_pending', 'failed_pending')
-      ORDER BY created_at ASC
-      LIMIT 25
-    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<InboundMessageKey>));
-    for (const row of pendingReactions) {
-      yield* reconcileInboundReaction(active.botToken, row);
+    // 1. Promote any stale 'pending'/'seen' rows whose Coordinator run or inbox event already settled.
+    yield* promoteSettledInboundReactions(active.teamId);
+
+    // 2. Reconcile pending 👀 acknowledgements and pending terminal ✅/⚠️ transitions.
+    //    Retire permanently deleted messages so they never starve newer rows behind a 25-row window.
+    for (let batch = 0; batch < MAX_REACTION_RECONCILE_BATCHES; batch += 1) {
+      const pendingReactions = yield* db.sql<InboundMessageKey>`
+        SELECT team_id, channel_id, ts
+        FROM hub_slack_messages
+        WHERE team_id = ${active.teamId}
+          AND direction = 'inbound'
+          AND reaction_state IN ('pending', 'done_pending', 'failed_pending')
+        ORDER BY created_at ASC
+        LIMIT 25
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<InboundMessageKey>));
+      if (pendingReactions.length === 0) break;
+      let progressed = 0;
+      for (const row of pendingReactions) {
+        if (yield* reconcileInboundReaction(active.botToken, row)) {
+          progressed += 1;
+        }
+      }
+      if (pendingReactions.length < 25 || progressed === 0) break;
     }
 
-    // 2. Recover eligible Slack-correlated outbox messages without starvation from non-Slack rows.
+    // 3. Recover eligible Slack-correlated outbox messages for enabled Hubs without starvation.
     const cutoff = isoFromEpochMs((yield* nowEpochMs) - OUTBOX_RECOVERY_WINDOW_HOURS * 3_600_000);
     const pendingOutbox = yield* db.sql<PendingOutboxRecoveryRow>`
       SELECT
@@ -724,8 +946,10 @@ const make = Effect.gen(function* () {
         o.reply_to_inbox_event_id,
         o.answer_revision
       FROM hub_outbox_messages o
+      INNER JOIN hub_projects p ON p.project_id = o.project_id
       INNER JOIN hub_slack_hubs h ON h.project_id = o.project_id
-      WHERE h.enabled = 1
+      WHERE p.enabled = 1
+        AND h.enabled = 1
         AND h.mirror_outbox_mode != 'off'
         AND o.level != 'silent'
         AND o.slack_reply_eligible = 1
@@ -745,6 +969,7 @@ const make = Effect.gen(function* () {
             INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
             WHERE m.project_id = o.project_id
               AND e.coordinator_run_id = o.source_run_id
+              AND e.status IN ('processing', 'completed')
               AND m.direction = 'inbound'
           ))
         )
