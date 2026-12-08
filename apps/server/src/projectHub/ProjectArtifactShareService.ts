@@ -136,7 +136,7 @@ export class ArtifactShareRelayTransport extends Context.Service<
   ArtifactShareRelayTransportService
 >()("t3/projectHub/ProjectArtifactShareService/ArtifactShareRelayTransport") {}
 
-function extractRelayErrorMessage(
+export function extractRelayErrorMessage(
   error: unknown,
   fallback: string,
 ): {
@@ -147,6 +147,13 @@ function extractRelayErrorMessage(
     const tag = "_tag" in error && typeof error._tag === "string" ? error._tag : undefined;
     if (tag === "RelayShareNotFoundError") {
       return { message: "Shared artifact was not found on the relay.", status: 404 };
+    }
+    if (tag === "RelayShareForbiddenError") {
+      return {
+        message:
+          "This share belongs to a different B3 Connect account and must be revoked from that account.",
+        status: 403,
+      };
     }
     if (tag === "RelayShareQuotaExceededError" && "reason" in error) {
       const reason = String(error.reason);
@@ -1036,7 +1043,8 @@ const make = Effect.gen(function* () {
 
     const environmentId = yield* relay.getEnvironmentId();
     yield* relay.revoke(environmentId, existingRow.share_id).pipe(
-      // Treat already-revoked/not-found on relay as idempotent cleanup so local state never jams.
+      // Only remove the local binding on confirmed revoke or genuine 404 (share no longer exists).
+      // 403 (owner_mismatch after relinking to another account) and 503 (purge failed) keep it intact.
       Effect.catch((error) =>
         error.status === 404
           ? Effect.succeed({ ok: true })

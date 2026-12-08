@@ -24,7 +24,6 @@ import * as HttpApiError from "effect/http-api/HttpApiError";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
-import { MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES } from "@t3tools/contracts";
 import {
   RelayApi,
   RelayAgentActivityPublishProofExpiredError,
@@ -60,8 +59,10 @@ import {
   RelayAdmissionUnavailableError,
   RelayUserNotAllowedError,
   RelayServerSharePublishRequest,
+  RelayServerShareUpdateConfigRequest,
   RelayServerShareUpdateSnapshotRequest,
   RelayShareAccessDeniedError,
+  RelayShareForbiddenError,
   RelayShareIdentityUnavailableError,
   RelayShareNotFoundError,
   RelayShareQuotaExceededError,
@@ -300,10 +301,11 @@ export function redactRelayShareUrl(url: string): string {
   return `${origin}${RELAY_SHARE_PATH_PREFIX}<redacted>${suffix}`;
 }
 
-// 16 KiB cap for abuse reports; base64(5 MiB) + 64 KiB JSON metadata (~7.05 MiB) for snapshot uploads.
+// 16 KiB cap for abuse reports; 64 KiB for share config updates; 12 MiB raw wire cap for 5 MiB
+// decoded snapshots (JSON escaping of quotes/newlines/control chars can expand 5 MiB text past 7 MiB).
 export const MAX_SHARE_REPORT_HTTP_BODY_BYTES = 16 * 1024;
-export const MAX_SHARE_SNAPSHOT_HTTP_BODY_BYTES =
-  Math.ceil((MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES * 4) / 3) + 64 * 1024;
+export const MAX_SHARE_CONFIG_HTTP_BODY_BYTES = 64 * 1024;
+export const MAX_SHARE_SNAPSHOT_HTTP_BODY_BYTES = 12 * 1024 * 1024;
 
 class ShareBodyTooLargeError extends Schema.TaggedError<ShareBodyTooLargeError>()(
   "ShareBodyTooLargeError",
@@ -321,6 +323,9 @@ const decodeSharePublishBody = Schema.decodeUnknownEffect(
 );
 const decodeShareUpdateSnapshotBody = Schema.decodeUnknownEffect(
   Schema.fromJsonString(RelayServerShareUpdateSnapshotRequest),
+);
+const decodeShareUpdateConfigBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayServerShareUpdateConfigRequest),
 );
 const decodeShareReportBody = Schema.decodeUnknownEffect(
   Schema.fromJsonString(RelayShareReportRequest),
@@ -1900,6 +1905,12 @@ export const layerServerApi = HttpApiBuilder.group(
               }),
             ArtifactShareNotFoundError: (_error, traceId) =>
               new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
             ArtifactShareValidationError: (error, traceId) =>
               new RelayShareValidationError({
                 code: "share_invalid",
@@ -1922,10 +1933,10 @@ export const layerServerApi = HttpApiBuilder.group(
           mapRelayCommonApiErrors("not_authorized"),
         ),
       )
-      .handle(
+      .handleRaw(
         "updateArtifactShareConfig",
         Effect.fn("relay.api.server.updateArtifactShareConfig")(
-          function* ({ params, payload }) {
+          function* ({ params, request }) {
             yield* requireOwnEnvironment(params.environmentId);
             const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
             if (sharesOpt._tag === "None") {
@@ -1937,6 +1948,11 @@ export const layerServerApi = HttpApiBuilder.group(
               Effect.tapError(appendAdmissionUnavailableRetryAfter),
             );
             yield* enforceShareRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_CONFIG_HTTP_BODY_BYTES,
+              decodeShareUpdateConfigBody,
+            );
             return yield* sharesOpt.value.updateConfig({
               caller: principal,
               ownerUserId,
@@ -1946,8 +1962,26 @@ export const layerServerApi = HttpApiBuilder.group(
           },
           mapErrorTags({
             ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ShareBodyTooLargeError: (_error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: "snapshot_too_large",
+                traceId,
+              }),
+            ShareBodyInvalidError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
             ArtifactShareNotFoundError: (_error, traceId) =>
               new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
             ArtifactShareValidationError: (error, traceId) =>
               new RelayShareValidationError({
                 code: "share_invalid",
@@ -1996,6 +2030,12 @@ export const layerServerApi = HttpApiBuilder.group(
             ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
             ArtifactShareNotFoundError: (_error, traceId) =>
               new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
             ArtifactSharePersistenceError: (_error, traceId) =>
               new RelayInternalError({
                 code: "internal_error",
@@ -2029,6 +2069,12 @@ export const layerServerApi = HttpApiBuilder.group(
             ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
             ArtifactShareNotFoundError: (_error, traceId) =>
               new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
             ArtifactSharePurgeUnavailableError: (_error, traceId) =>
               new RelayShareUnavailableError({
                 code: "share_unavailable",

@@ -455,6 +455,12 @@ describe("AccountDeletion", () => {
     () => {
       const calls: Array<string> = [];
       let failR2Delete = true;
+      let shareRows: ReadonlyArray<{ readonly shareId: string; readonly r2ObjectKey: string }> = [
+        {
+          shareId: "share-del-1",
+          r2ObjectKey: "shares/user_shares/share-del-1/1-abc.bin",
+        },
+      ];
       const fakeDb = {
         execute: (query: SQL) =>
           Effect.sync(() => {
@@ -466,7 +472,7 @@ describe("AccountDeletion", () => {
               const name = getTableName(table);
               const rows = Effect.sync(() => {
                 calls.push(`select ${name}`);
-                return name === "relay_artifact_shares" ? [{ shareId: "share-del-1" }] : [];
+                return name === "relay_artifact_shares" ? shareRows : [];
               });
               return Object.assign(rows, { limit: () => Effect.succeed([]) });
             },
@@ -490,7 +496,9 @@ describe("AccountDeletion", () => {
               returning: () =>
                 Effect.as(
                   done,
-                  name === "relay_artifact_shares" ? [{ shareId: "share-del-1" }] : [],
+                  name === "relay_artifact_shares"
+                    ? shareRows.map((row) => ({ shareId: row.shareId }))
+                    : [],
                 ),
             });
           },
@@ -525,18 +533,24 @@ describe("AccountDeletion", () => {
         expect(err.stage).toBe("purge-shared-artifacts");
         expect(calls).toContain("lock artifact-share-owner:user_shares");
         expect(calls).toContain("update relay_artifact_shares");
-        expect(calls).toContain("r2-delete-prefix shares/share-del-1/");
+        expect(calls).toContain("r2-delete-prefix shares/user_shares/");
         expect(calls.some((call) => call.startsWith("delete relay_artifact_shares"))).toBe(false);
 
-        // Once R2 recovers, retrying deletes the share rows under the per-owner advisory lock.
+        // Once R2 recovers, retrying purges shares/<ownerUserId>/ and deletes the share rows under the per-owner advisory lock.
         calls.length = 0;
         failR2Delete = false;
         yield* accounts.deleteAccount({ userId: "user_shares" });
         expect(
           calls.filter((call) => call === "lock artifact-share-owner:user_shares"),
         ).toHaveLength(2);
-        expect(calls).toContain("r2-delete-prefix shares/share-del-1/");
+        expect(calls).toContain("r2-delete-prefix shares/user_shares/");
         expect(calls).toContain("delete relay_artifact_shares");
+
+        // Even when no DB rows exist, AccountDeletion still sweeps shares/<ownerUserId>/ to purge orphaned R2 objects.
+        calls.length = 0;
+        shareRows = [];
+        yield* accounts.deleteAccount({ userId: "user_orphans" });
+        expect(calls).toContain("r2-delete-prefix shares/user_orphans/");
       }).pipe(
         Effect.provide(
           AccountDeletion.layer.pipe(

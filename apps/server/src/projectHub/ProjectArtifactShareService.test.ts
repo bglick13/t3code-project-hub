@@ -131,7 +131,9 @@ const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
               message:
                 recorded.revokeErrorStatus === 404
                   ? "Not found"
-                  : "R2 purge temporarily unavailable",
+                  : recorded.revokeErrorStatus === 403
+                    ? "This share belongs to a different B3 Connect account and must be revoked from that account."
+                    : "R2 purge temporarily unavailable",
             }),
           );
         }
@@ -354,6 +356,31 @@ describe("ProjectArtifactShareService", () => {
         expect(listed.shares.length).toBe(1);
         expect(listed.shares[0]?.shareUrl).toBe("https://app.b3hub.dev/s/tok-rotated-2");
 
+        // 403 owner_mismatch on revoke (relinked account) MUST preserve local binding and return actionable error!
+        recorded.revokeErrorStatus = 403;
+        const ownerMismatchErr = yield* shares
+          .revokeShare({ projectId, artifactId: created.artifact.id })
+          .pipe(Effect.flip);
+        expect(ownerMismatchErr._tag).toBe("ProjectHubValidationError");
+        if (ownerMismatchErr._tag === "ProjectHubValidationError") {
+          expect(ownerMismatchErr.reason).toContain("different B3 Connect account");
+        }
+        const stillBoundAfter403 = yield* shares.getShare({
+          projectId,
+          artifactId: created.artifact.id,
+        });
+        expect(stillBoundAfter403.share).not.toBeNull();
+        expect(
+          ProjectArtifactShareService.extractRelayErrorMessage(
+            { _tag: "RelayShareForbiddenError", code: "share_forbidden", reason: "owner_mismatch" },
+            "fallback",
+          ),
+        ).toEqual({
+          status: 403,
+          message:
+            "This share belongs to a different B3 Connect account and must be revoked from that account.",
+        });
+
         // Retryable 503 R2 purge failure on revoke MUST keep local binding intact!
         recorded.revokeErrorStatus = 503;
         const revokeErr = yield* shares
@@ -378,6 +405,28 @@ describe("ProjectArtifactShareService", () => {
           artifactId: created.artifact.id,
         });
         expect(afterRevoke.share).toBeNull();
+
+        // Genuine 404 on revoke (share truly no longer exists) still cleans up local binding.
+        const republished = yield* shares.publishShare({
+          projectId,
+          artifactId: created.artifact.id,
+          accessMode: "public",
+          defaultRole: "viewer",
+          grants: [],
+          showOwnerName: false,
+        });
+        expect(republished.status).toBe("published");
+        recorded.revokeErrorStatus = 404;
+        const cleaned404 = yield* shares.revokeShare({
+          projectId,
+          artifactId: created.artifact.id,
+        });
+        expect(cleaned404.revoked).toBe(true);
+        const after404 = yield* shares.getShare({
+          projectId,
+          artifactId: created.artifact.id,
+        });
+        expect(after404.share).toBeNull();
       }).pipe(Effect.provide(makeTestLayer(rootDir, recorded)));
     }).pipe(Effect.provide(NodeServices.layer)),
   );

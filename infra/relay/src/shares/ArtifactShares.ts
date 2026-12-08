@@ -29,6 +29,7 @@ import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -71,19 +72,20 @@ export function matchesRasterImageSignature(mimeType: string, bytes: Uint8Array)
 const bytesToHex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+export const r2PrefixForOwner = (ownerUserId: string): string =>
+  `${SHARE_PREFIX}${encodeURIComponent(ownerUserId)}/`;
+
+export const r2PrefixForShare = (ownerUserId: string, shareId: string): string =>
+  `${r2PrefixForOwner(ownerUserId)}${shareId}/`;
+
+export const r2LegacyPrefixForShare = (shareId: string): string => `${SHARE_PREFIX}${shareId}/`;
+
 export const r2KeyForShareSnapshot = (
+  ownerUserId: string,
   shareId: string,
-  snapshotSeq: number,
-  contentSha256: string,
-): string => `${SHARE_PREFIX}${shareId}/s${snapshotSeq}-${contentSha256}`;
-
-export const r2KeyForShareUpload = (
-  shareId: string,
-  uploadId: string,
-  contentSha256: string,
-): string => `${SHARE_PREFIX}${shareId}/u-${uploadId}-${contentSha256}`;
-
-export const r2PrefixForShare = (shareId: string): string => `${SHARE_PREFIX}${shareId}/`;
+  snapshotVersion: number,
+  randomId: string,
+): string => `${r2PrefixForShare(ownerUserId, shareId)}${snapshotVersion}-${randomId}.bin`;
 
 /**
  * Serializes all per-owner share quota mutations, revocations, and account-deletion sweeps
@@ -100,6 +102,11 @@ export const acquireArtifactShareOwnerLock = (
 export class ArtifactShareNotFoundError extends Schema.TaggedError<ArtifactShareNotFoundError>()(
   "ArtifactShareNotFoundError",
   { reason: Schema.String },
+) {}
+
+export class ArtifactShareForbiddenError extends Schema.TaggedError<ArtifactShareForbiddenError>()(
+  "ArtifactShareForbiddenError",
+  { reason: Schema.Literals(["owner_mismatch"]) },
 ) {}
 
 export class ArtifactShareUnauthorizedError extends Schema.TaggedError<ArtifactShareUnauthorizedError>()(
@@ -157,6 +164,7 @@ export class ArtifactSharePurgeUnavailableError extends Schema.TaggedError<Artif
 
 export type ArtifactShareError =
   | ArtifactShareNotFoundError
+  | ArtifactShareForbiddenError
   | ArtifactShareUnauthorizedError
   | ArtifactShareSignInRequiredError
   | ArtifactShareAccessDeniedError
@@ -167,6 +175,7 @@ export type ArtifactShareError =
   | ArtifactSharePersistenceError;
 
 const isArtifactShareNotFoundError = Schema.is(ArtifactShareNotFoundError);
+const isArtifactShareForbiddenError = Schema.is(ArtifactShareForbiddenError);
 const isArtifactShareQuotaExceededError = Schema.is(ArtifactShareQuotaExceededError);
 const isArtifactShareValidationError = Schema.is(ArtifactShareValidationError);
 const isArtifactSharePersistenceError = Schema.is(ArtifactSharePersistenceError);
@@ -175,9 +184,11 @@ const isDomainShareError = (
   error: unknown,
 ): error is
   | ArtifactShareNotFoundError
+  | ArtifactShareForbiddenError
   | ArtifactShareQuotaExceededError
   | ArtifactShareValidationError =>
   isArtifactShareNotFoundError(error) ||
+  isArtifactShareForbiddenError(error) ||
   isArtifactShareQuotaExceededError(error) ||
   isArtifactShareValidationError(error);
 
@@ -214,6 +225,7 @@ export class ArtifactShares extends Context.Service<
     }) => Effect.Effect<
       RelayServerShareUpdateSnapshotResponse,
       | ArtifactShareNotFoundError
+      | ArtifactShareForbiddenError
       | ArtifactShareValidationError
       | ArtifactShareQuotaExceededError
       | ArtifactSharePersistenceError
@@ -226,6 +238,7 @@ export class ArtifactShares extends Context.Service<
     }) => Effect.Effect<
       RelayServerShareUpdateConfigResponse,
       | ArtifactShareNotFoundError
+      | ArtifactShareForbiddenError
       | ArtifactShareValidationError
       | ArtifactShareQuotaExceededError
       | ArtifactSharePersistenceError
@@ -236,7 +249,7 @@ export class ArtifactShares extends Context.Service<
       readonly shareId: string;
     }) => Effect.Effect<
       RelayServerShareRotateResponse,
-      ArtifactShareNotFoundError | ArtifactSharePersistenceError
+      ArtifactShareNotFoundError | ArtifactShareForbiddenError | ArtifactSharePersistenceError
     >;
     readonly revoke: (input: {
       readonly caller: EnvironmentShareCaller;
@@ -245,6 +258,7 @@ export class ArtifactShares extends Context.Service<
     }) => Effect.Effect<
       void,
       | ArtifactShareNotFoundError
+      | ArtifactShareForbiddenError
       | ArtifactSharePurgeUnavailableError
       | ArtifactSharePersistenceError
     >;
@@ -442,10 +456,15 @@ const make = Effect.gen(function* () {
       error: unknown,
     ):
       | ArtifactShareNotFoundError
+      | ArtifactShareForbiddenError
       | ArtifactShareQuotaExceededError
       | ArtifactShareValidationError
       | ArtifactSharePersistenceError =>
-      isDomainShareError(error) ? error : mapPersistenceError(operation)(error);
+      isDomainShareError(error)
+        ? error
+        : isArtifactSharePersistenceError(error)
+          ? error
+          : mapPersistenceError(operation)(error);
 
   const resolveOwnerDisplayName = Effect.fn("ArtifactShares.resolveOwnerDisplayName")(
     function* (input: {
@@ -585,31 +604,7 @@ const make = Effect.gen(function* () {
     });
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const { shareToken, shareTokenHash } = yield* generateShareToken;
-
-    const preExistingRows = yield* db
-      .select({ shareId: relayArtifactShares.shareId })
-      .from(relayArtifactShares)
-      .where(
-        and(
-          eq(relayArtifactShares.ownerUserId, input.ownerUserId),
-          eq(relayArtifactShares.environmentId, input.caller.environmentId),
-          eq(relayArtifactShares.environmentPublicKey, input.caller.environmentPublicKey),
-          eq(relayArtifactShares.sourceArtifactId, input.payload.sourceArtifactId),
-          isNull(relayArtifactShares.revokedAt),
-        ),
-      )
-      .limit(1)
-      .pipe(Effect.mapError(mapPersistenceError("publish.findExisting")));
-
-    const candidateShareId = preExistingRows[0]?.shareId ?? (yield* random.uuidV4());
-    const uploadId = yield* random.uuidV4();
-    const uploadedR2Key = r2KeyForShareUpload(candidateShareId, uploadId, contentSha256);
-
-    yield* objects
-      .put(uploadedR2Key, decoded.bytes, { contentType: decoded.mimeType })
-      .pipe(Effect.mapError(mapPersistenceError("publish.putR2")));
-
-    const uploadedKeys: Array<string> = [uploadedR2Key];
+    const uploadedKeys: Array<string> = [];
 
     const committed = yield* transactions
       .withTransaction(
@@ -639,20 +634,21 @@ const make = Effect.gen(function* () {
               : null,
           });
 
-          const shareId = existing?.shareId ?? candidateShareId;
+          const shareId = existing?.shareId ?? (yield* random.uuidV4());
           const snapshotSeq = existing ? existing.snapshotSeq + 1 : 1;
           const createdAt = existing?.createdAt ?? nowIso;
+          const uploadId = yield* random.uuidV4();
+          const finalR2Key = r2KeyForShareSnapshot(
+            input.ownerUserId,
+            shareId,
+            snapshotSeq,
+            uploadId,
+          );
 
-          let finalR2Key = uploadedR2Key;
-          if (shareId !== candidateShareId) {
-            // A concurrent initial publish created a different shareId for the same artifact.
-            // Write under the winning share prefix so revoke prefix sweeps always find every object.
-            finalR2Key = r2KeyForShareUpload(shareId, uploadId, contentSha256);
-            uploadedKeys.push(finalR2Key);
-            yield* objects
-              .put(finalR2Key, decoded.bytes, { contentType: decoded.mimeType })
-              .pipe(Effect.mapError(mapPersistenceError("publish.putR2Aligned")));
-          }
+          uploadedKeys.push(finalR2Key);
+          yield* objects
+            .put(finalR2Key, decoded.bytes, { contentType: decoded.mimeType })
+            .pipe(Effect.mapError(mapPersistenceError("publish.putR2")));
 
           if (existing) {
             yield* db
@@ -720,23 +716,22 @@ const make = Effect.gen(function* () {
         }),
       )
       .pipe(
-        Effect.tapError(() => objects.delete(uploadedKeys).pipe(Effect.ignore)),
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) || uploadedKeys.length === 0
+            ? Effect.void
+            : objects.delete(uploadedKeys).pipe(Effect.ignore),
+        ),
         Effect.mapError((error) =>
-          isArtifactShareQuotaExceededError(error) || isArtifactShareValidationError(error)
+          isArtifactShareQuotaExceededError(error) ||
+          isArtifactShareValidationError(error) ||
+          isArtifactSharePersistenceError(error)
             ? error
             : mapPersistenceError("publish.db")(error),
         ),
       );
 
-    const keysToDelete: Array<string> = [];
     if (committed.previousR2ObjectKey && committed.previousR2ObjectKey !== committed.finalR2Key) {
-      keysToDelete.push(committed.previousR2ObjectKey);
-    }
-    if (uploadedR2Key !== committed.finalR2Key) {
-      keysToDelete.push(uploadedR2Key);
-    }
-    if (keysToDelete.length > 0) {
-      yield* objects.delete(keysToDelete).pipe(Effect.ignore);
+      yield* objects.delete([committed.previousR2ObjectKey]).pipe(Effect.ignore);
     }
 
     return {
@@ -762,19 +757,21 @@ const make = Effect.gen(function* () {
     const rows = yield* db
       .select()
       .from(relayArtifactShares)
-      .where(
-        and(
-          eq(relayArtifactShares.shareId, input.shareId),
-          eq(relayArtifactShares.ownerUserId, input.ownerUserId),
-          eq(relayArtifactShares.environmentId, input.caller.environmentId),
-          eq(relayArtifactShares.environmentPublicKey, input.caller.environmentPublicKey),
-          isNull(relayArtifactShares.revokedAt),
-        ),
-      )
+      .where(eq(relayArtifactShares.shareId, input.shareId))
       .limit(1)
       .pipe(Effect.mapError(mapPersistenceError("loadOwnedActiveShare")));
     const row = rows[0];
     if (!row) {
+      return yield* new ArtifactShareNotFoundError({ reason: "share_not_found" });
+    }
+    if (row.ownerUserId !== input.ownerUserId) {
+      return yield* new ArtifactShareForbiddenError({ reason: "owner_mismatch" });
+    }
+    if (
+      row.environmentId !== input.caller.environmentId ||
+      row.environmentPublicKey !== input.caller.environmentPublicKey ||
+      row.revokedAt !== null
+    ) {
       return yield* new ArtifactShareNotFoundError({ reason: "share_not_found" });
     }
     return row;
@@ -807,13 +804,8 @@ const make = Effect.gen(function* () {
       : undefined;
 
     const contentSha256 = yield* sha256Hex(decoded.bytes);
-    const uploadId = yield* random.uuidV4();
-    const r2ObjectKey = r2KeyForShareUpload(input.shareId, uploadId, contentSha256);
     const nowIso = DateTime.formatIso(yield* DateTime.now);
-
-    yield* objects
-      .put(r2ObjectKey, decoded.bytes, { contentType: decoded.mimeType })
-      .pipe(Effect.mapError(mapPersistenceError("updateSnapshot.putR2")));
+    const uploadedKeys: Array<string> = [];
 
     const committed = yield* transactions
       .withTransaction(
@@ -829,6 +821,19 @@ const make = Effect.gen(function* () {
           });
 
           const snapshotSeq = existing.snapshotSeq + 1;
+          const uploadId = yield* random.uuidV4();
+          const r2ObjectKey = r2KeyForShareSnapshot(
+            input.ownerUserId,
+            existing.shareId,
+            snapshotSeq,
+            uploadId,
+          );
+
+          uploadedKeys.push(r2ObjectKey);
+          yield* objects
+            .put(r2ObjectKey, decoded.bytes, { contentType: decoded.mimeType })
+            .pipe(Effect.mapError(mapPersistenceError("updateSnapshot.putR2")));
+
           const nextAccessMode =
             input.payload.accessMode ?? (existing.accessMode as ActiveShareAccessMode);
           const nextDefaultRole = input.payload.defaultRole ?? (existing.defaultRole as ShareRole);
@@ -870,16 +875,21 @@ const make = Effect.gen(function* () {
             defaultRole: nextDefaultRole,
             grants: finalGrants,
             snapshotSeq,
+            r2ObjectKey,
             previousR2ObjectKey: existing.r2ObjectKey,
           };
         }),
       )
       .pipe(
-        Effect.tapError(() => objects.delete([r2ObjectKey]).pipe(Effect.ignore)),
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) || uploadedKeys.length === 0
+            ? Effect.void
+            : objects.delete(uploadedKeys).pipe(Effect.ignore),
+        ),
         Effect.mapError(mapTxError("updateSnapshot.db")),
       );
 
-    if (committed.previousR2ObjectKey && committed.previousR2ObjectKey !== r2ObjectKey) {
+    if (committed.previousR2ObjectKey && committed.previousR2ObjectKey !== committed.r2ObjectKey) {
       yield* objects.delete([committed.previousR2ObjectKey]).pipe(Effect.ignore);
     }
 
@@ -964,7 +974,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError((error) =>
-          isArtifactShareNotFoundError(error)
+          isArtifactShareNotFoundError(error) || isArtifactShareForbiddenError(error)
             ? error
             : mapPersistenceError("rotateToken.db")(error),
         ),
@@ -993,21 +1003,26 @@ const make = Effect.gen(function* () {
           const rows = yield* db
             .select({
               shareId: relayArtifactShares.shareId,
+              ownerUserId: relayArtifactShares.ownerUserId,
+              environmentId: relayArtifactShares.environmentId,
+              environmentPublicKey: relayArtifactShares.environmentPublicKey,
               revokedAt: relayArtifactShares.revokedAt,
               r2ObjectKey: relayArtifactShares.r2ObjectKey,
             })
             .from(relayArtifactShares)
-            .where(
-              and(
-                eq(relayArtifactShares.shareId, input.shareId),
-                eq(relayArtifactShares.ownerUserId, input.ownerUserId),
-                eq(relayArtifactShares.environmentId, input.caller.environmentId),
-                eq(relayArtifactShares.environmentPublicKey, input.caller.environmentPublicKey),
-              ),
-            )
+            .where(eq(relayArtifactShares.shareId, input.shareId))
             .limit(1);
           const row = rows[0];
           if (!row) {
+            return yield* new ArtifactShareNotFoundError({ reason: "share_not_found" });
+          }
+          if (row.ownerUserId !== input.ownerUserId) {
+            return yield* new ArtifactShareForbiddenError({ reason: "owner_mismatch" });
+          }
+          if (
+            row.environmentId !== input.caller.environmentId ||
+            row.environmentPublicKey !== input.caller.environmentPublicKey
+          ) {
             return yield* new ArtifactShareNotFoundError({ reason: "share_not_found" });
           }
           if (row.revokedAt === null) {
@@ -1021,13 +1036,14 @@ const make = Effect.gen(function* () {
           }
           return {
             shareId: row.shareId,
+            r2ObjectKey: row.r2ObjectKey,
             needsR2Purge: row.r2ObjectKey.length > 0,
           };
         }),
       )
       .pipe(
         Effect.mapError((error) =>
-          isArtifactShareNotFoundError(error)
+          isArtifactShareNotFoundError(error) || isArtifactShareForbiddenError(error)
             ? error
             : mapPersistenceError("revoke.markRevoked")(error),
         ),
@@ -1039,13 +1055,23 @@ const make = Effect.gen(function* () {
 
     // Step 2: Purge all R2 objects under the share prefix. Never swallow errors: return a
     // retryable 503 so the local server keeps its binding and retries until R2 purge succeeds.
+    const ownerSharePrefix = r2PrefixForShare(input.ownerUserId, state.shareId);
     yield* objects
-      .deletePrefix(r2PrefixForShare(state.shareId))
+      .deletePrefix(ownerSharePrefix)
       .pipe(
         Effect.mapError(
           (cause) => new ArtifactSharePurgeUnavailableError({ shareId: state.shareId, cause }),
         ),
       );
+    if (!state.r2ObjectKey.startsWith(ownerSharePrefix)) {
+      yield* objects
+        .deletePrefix(r2LegacyPrefixForShare(state.shareId))
+        .pipe(
+          Effect.mapError(
+            (cause) => new ArtifactSharePurgeUnavailableError({ shareId: state.shareId, cause }),
+          ),
+        );
+    }
 
     // Step 3: Record purge completion by clearing r2_object_key so storage quota is released.
     const purgedIso = DateTime.formatIso(yield* DateTime.now);
@@ -1068,52 +1094,97 @@ const make = Effect.gen(function* () {
   const loadAuthorizedShareForViewer = Effect.fn("ArtifactShares.loadAuthorizedShareForViewer")(
     function* (input: { readonly token: string; readonly viewerUserId: string | null }) {
       const tokenHash = yield* sha256TextHex(input.token);
-      const rows = yield* db
-        .select()
+
+      if (input.viewerUserId === null) {
+        const rows = yield* db
+          .select()
+          .from(relayArtifactShares)
+          .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+          .limit(1)
+          .pipe(Effect.mapError(mapPersistenceError("viewer.findByToken")));
+        const share = rows[0];
+        if (!share || share.revokedAt !== null || share.takedownAt !== null) {
+          return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+        }
+        if (share.accessMode === "public") {
+          return { share, effectiveRole: share.defaultRole as ShareEffectiveRole };
+        }
+        return yield* new ArtifactShareSignInRequiredError({});
+      }
+
+      // Quick existence check avoids calling Clerk for unknown/revoked tokens without carrying any
+      // snapshot fields (such as r2ObjectKey) across the Clerk await.
+      const precheckRows = yield* db
+        .select({
+          revokedAt: relayArtifactShares.revokedAt,
+          takedownAt: relayArtifactShares.takedownAt,
+        })
         .from(relayArtifactShares)
         .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
         .limit(1)
-        .pipe(Effect.mapError(mapPersistenceError("viewer.findByToken")));
-      const share = rows[0];
-      if (!share || share.revokedAt !== null || share.takedownAt !== null) {
+        .pipe(Effect.mapError(mapPersistenceError("viewer.precheckByToken")));
+      const precheck = precheckRows[0];
+      if (!precheck || precheck.revokedAt !== null || precheck.takedownAt !== null) {
         return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
       }
 
-      let effectiveRole: ShareEffectiveRole | null = null;
-      let identityUnavailable = false;
+      const identity = yield* shareIdentity.lookupUser(input.viewerUserId);
 
-      if (input.viewerUserId !== null) {
-        const identity = yield* shareIdentity.lookupUser(input.viewerUserId);
-        if (identity.status === "unavailable") {
-          identityUnavailable = true;
-        } else if (identity.status === "active") {
-          if (identity.userId === share.ownerUserId) {
-            effectiveRole = "owner";
-          } else {
-            const grants = yield* db
-              .select({
-                grantType: relayArtifactShareGrants.grantType,
-                principalNormalized: relayArtifactShareGrants.principalNormalized,
-                role: relayArtifactShareGrants.role,
-              })
-              .from(relayArtifactShareGrants)
-              .where(eq(relayArtifactShareGrants.shareId, share.shareId))
-              .pipe(Effect.mapError(mapPersistenceError("viewer.listGrants")));
-            effectiveRole = resolveGrantRoleForIdentity(
-              grants,
-              identity.verifiedEmails,
-              identity.verifiedDomains,
-            );
-          }
+      // Load share + grants together inside one REPEATABLE READ transaction AFTER Clerk resolution
+      // so a concurrent snapshot/policy update can never pair an older r2ObjectKey with newer grants.
+      const snapshot = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* db.execute(sql`set transaction isolation level repeatable read read only`);
+            const rows = yield* db
+              .select()
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+              .limit(1);
+            const share = rows[0];
+            if (!share || share.revokedAt !== null || share.takedownAt !== null) {
+              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+            }
+            const grants =
+              identity.status === "active" && identity.userId !== share.ownerUserId
+                ? yield* db
+                    .select({
+                      grantType: relayArtifactShareGrants.grantType,
+                      principalNormalized: relayArtifactShareGrants.principalNormalized,
+                      role: relayArtifactShareGrants.role,
+                    })
+                    .from(relayArtifactShareGrants)
+                    .where(eq(relayArtifactShareGrants.shareId, share.shareId))
+                : [];
+            return { share, grants };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error)
+              ? error
+              : mapPersistenceError("viewer.loadAuthorizedSnapshot")(error),
+          ),
+        );
+
+      const { share, grants } = snapshot;
+      let effectiveRole: ShareEffectiveRole | null = null;
+      if (identity.status === "active") {
+        if (identity.userId === share.ownerUserId) {
+          effectiveRole = "owner";
+        } else {
+          effectiveRole = resolveGrantRoleForIdentity(
+            grants,
+            identity.verifiedEmails,
+            identity.verifiedDomains,
+          );
         }
       }
 
       if (effectiveRole === null) {
         if (share.accessMode === "public") {
           effectiveRole = share.defaultRole;
-        } else if (input.viewerUserId === null) {
-          return yield* new ArtifactShareSignInRequiredError({});
-        } else if (identityUnavailable) {
+        } else if (identity.status === "unavailable") {
           return yield* new ArtifactShareIdentityUnavailableError({});
         } else {
           return yield* new ArtifactShareAccessDeniedError({});
@@ -1245,6 +1316,7 @@ const make = Effect.gen(function* () {
           return yield* db
             .select({
               shareId: relayArtifactShares.shareId,
+              r2ObjectKey: relayArtifactShares.r2ObjectKey,
             })
             .from(relayArtifactShares)
             .where(eq(relayArtifactShares.ownerUserId, userId));
@@ -1252,10 +1324,17 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(mapPersistenceError("deleteAllForUser.list")));
 
+    const ownerPrefix = r2PrefixForOwner(userId);
+    yield* objects
+      .deletePrefix(ownerPrefix)
+      .pipe(Effect.mapError(mapPersistenceError("deleteAllForUser.deleteR2")));
+
     for (const row of rows) {
-      yield* objects
-        .deletePrefix(r2PrefixForShare(row.shareId))
-        .pipe(Effect.mapError(mapPersistenceError("deleteAllForUser.deleteR2")));
+      if (row.r2ObjectKey.length > 0 && !row.r2ObjectKey.startsWith(ownerPrefix)) {
+        yield* objects
+          .deletePrefix(r2LegacyPrefixForShare(row.shareId))
+          .pipe(Effect.mapError(mapPersistenceError("deleteAllForUser.deleteLegacyR2")));
+      }
     }
 
     const purgedIds = new Set(rows.map((row) => row.shareId));

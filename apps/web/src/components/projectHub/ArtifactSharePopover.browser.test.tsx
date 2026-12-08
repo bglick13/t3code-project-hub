@@ -303,3 +303,97 @@ it("keeps management and revoke controls accessible when an already-shared artif
   expect(revokeCalls).toHaveLength(1);
   expect(onShareChanged).toHaveBeenCalledWith("art-1", null);
 });
+
+it("resets draft access policy when switching from a public shared artifact to an email_list shared artifact", async () => {
+  updateCalls.length = 0;
+  const publicArtifact: ProjectArtifactMeta = {
+    ...baseArtifact,
+    id: "art-public",
+    slug: "public-doc",
+    title: "Public Doc",
+    currentVersion: 2,
+  };
+  const publicShare: ArtifactShareSummary = {
+    shareId: "share-public",
+    artifactId: publicArtifact.id,
+    shareUrl: "https://app.b3hub.dev/s/tok-public",
+    accessMode: "public",
+    defaultRole: "commenter",
+    grants: [],
+    publishedVersion: 2,
+    snapshotSeq: 1,
+    notifyMode: "digest",
+    showOwnerName: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const restrictedArtifact: ProjectArtifactMeta = {
+    ...baseArtifact,
+    id: "art-restricted",
+    slug: "restricted-doc",
+    title: "Restricted Doc",
+    currentVersion: 3,
+  };
+  const restrictedShare: ArtifactShareSummary = {
+    shareId: "share-restricted",
+    artifactId: restrictedArtifact.id,
+    shareUrl: "https://app.b3hub.dev/s/tok-restricted",
+    accessMode: "email_list",
+    defaultRole: "viewer",
+    grants: [{ grantType: "email", principal: "alice@acme.com", role: "viewer" }],
+    publishedVersion: 1,
+    snapshotSeq: 1,
+    notifyMode: "digest",
+    showOwnerName: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const onShareChanged = vi.fn();
+  currentMockShare = publicShare;
+
+  await using screen = await render(
+    <ArtifactSharePopover
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      artifact={publicArtifact}
+      share={publicShare}
+      relayConnected={true}
+      onShareChanged={onShareChanged}
+    />,
+  );
+
+  // Open the public artifact popover first.
+  await userEvent.click(screen.getByRole("button", { name: "Shared" }));
+  await expect.element(screen.getByText("Public")).toBeVisible();
+
+  // Switch to the restricted email_list artifact on the same component slot.
+  currentMockShare = restrictedShare;
+  await screen.rerender(
+    <ArtifactSharePopover
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      artifact={restrictedArtifact}
+      share={restrictedShare}
+      relayConnected={true}
+      onShareChanged={onShareChanged}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Shared" }));
+  await expect.element(screen.getByText("Email list")).toBeVisible();
+  await expect.element(screen.getByText("alice@acme.com")).toBeVisible();
+  await expect.element(screen.getByText(/Outdated: v1 shared, v3 local/i)).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Update shared snapshot" }));
+  expect(updateCalls).toHaveLength(1);
+  expect(updateCalls[0]?.artifactId).toBe(restrictedArtifact.id);
+  expect(updateCalls[0]?.republishSnapshot).toBe(true);
+  expect(updateCalls[0]?.accessMode).toBe("email_list");
+  expect(updateCalls[0]?.defaultRole).toBe("viewer");
+  expect(updateCalls[0]?.showOwnerName).toBe(false);
+  expect(updateCalls[0]?.grants).toEqual([
+    { grantType: "email", principal: "alice@acme.com", role: "viewer" },
+  ]);
+});

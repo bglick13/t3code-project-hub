@@ -1511,6 +1511,7 @@ export function ProjectHubArtifactsTab({
                     ) : null}
 
                     <ArtifactSharePopover
+                      key={displayArtifact.id}
                       environmentId={environmentId}
                       projectId={projectId}
                       artifact={displayArtifact}
@@ -1613,6 +1614,7 @@ export function ProjectHubArtifactsTab({
                     ) : null}
 
                     <ArtifactSharePopover
+                      key={displayArtifact.id}
                       environmentId={environmentId}
                       projectId={projectId}
                       artifact={displayArtifact}

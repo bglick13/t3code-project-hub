@@ -1486,6 +1486,20 @@ export class RelayShareNotFoundError extends Schema.TaggedError<RelayShareNotFou
   }
 }
 
+export class RelayShareForbiddenError extends Schema.TaggedError<RelayShareForbiddenError>()(
+  "RelayShareForbiddenError",
+  {
+    code: Schema.Literal("share_forbidden"),
+    reason: Schema.Literals(["owner_mismatch"]),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 403 },
+) {
+  override get message(): string {
+    return "This shared artifact belongs to a different B3 Connect account";
+  }
+}
+
 export class RelayShareSignInRequiredError extends Schema.TaggedError<RelayShareSignInRequiredError>()(
   "RelayShareSignInRequiredError",
   {
@@ -1715,6 +1729,7 @@ const RelayServerShareErrors = [
   RelayUserNotAllowedError,
   RelayAdmissionUnavailableError,
   RelayShareNotFoundError,
+  RelayShareForbiddenError,
   RelayShareValidationError,
   RelayShareQuotaExceededError,
   RelayShareUnavailableError,

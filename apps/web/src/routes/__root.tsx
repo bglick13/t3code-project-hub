@@ -54,7 +54,7 @@ import { useUiStateStore } from "../uiStateStore";
 import { configureClientTracing } from "../observability/clientTracing";
 import { resolveInitialServerAuthGateState } from "../environments/primary";
 import {
-  GUEST_PAGE_PATH,
+  isGuestPageRoute,
   isSharedArtifactRoute,
   isStandalonePublicRoute,
   redactShareTokensFromText,
@@ -74,7 +74,7 @@ export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
     // Guest links open on the owner's tunnel host in a browser with no T3 session, and must
     // not trigger pairing or an environment connection.
-    if (location.pathname === GUEST_PAGE_PATH) {
+    if (isGuestPageRoute(location.pathname)) {
       return {
         authGateState: {
           status: "guest",

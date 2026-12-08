@@ -25,7 +25,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -71,9 +71,16 @@ function grantsEqual(
   );
 }
 
+function shareSummarySignature(share: ArtifactShareSummary | null): string {
+  if (share === null) return "none";
+  const grantKey = share.grants
+    .map((entry) => `${entry.grantType}:${entry.principal}:${entry.role}`)
+    .join(",");
+  return `${share.shareId}:${share.updatedAt}:${share.accessMode}:${share.defaultRole}:${share.showOwnerName ? "1" : "0"}:${grantKey}`;
+}
+
 export function ArtifactSharePopover(props: ArtifactSharePopoverProps) {
-  const formResetKey = `${props.artifact.id}:${props.share?.shareId ?? "none"}:${props.share?.updatedAt ?? ""}:${props.relayConnected ? "1" : "0"}`;
-  return <ArtifactSharePopoverInner key={formResetKey} {...props} />;
+  return <ArtifactSharePopoverInner key={props.artifact.id} {...props} />;
 }
 
 function ArtifactSharePopoverInner({
@@ -108,9 +115,16 @@ function ArtifactSharePopoverInner({
     reportFailure: false,
   });
 
+  const shareSignature = shareSummarySignature(share);
   const [open, setOpen] = useState(false);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [liveRelayConnected, setLiveRelayConnected] = useState(relayConnected);
+  const [syncedRelayConnected, setSyncedRelayConnected] = useState(relayConnected);
+  const [syncedShareSignature, setSyncedShareSignature] = useState(shareSignature);
+  const [isDirty, setIsDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  const openRef = useRef(false);
+  const refreshSeqRef = useRef(0);
   const [accessMode, setAccessMode] = useState<ActiveShareAccessMode>(
     share?.accessMode ?? "email_list",
   );
@@ -126,6 +140,21 @@ function ArtifactSharePopoverInner({
     [],
   );
   const [pendingSecretAction, setPendingSecretAction] = useState<PendingSecretAction | null>(null);
+
+  if (syncedRelayConnected !== relayConnected) {
+    setSyncedRelayConnected(relayConnected);
+    setLiveRelayConnected(relayConnected);
+  }
+
+  if (syncedShareSignature !== shareSignature) {
+    setSyncedShareSignature(shareSignature);
+    if (!isDirty) {
+      setAccessMode(share?.accessMode ?? "email_list");
+      setDefaultRole(share?.defaultRole ?? "viewer");
+      setGrants(share?.grants ?? []);
+      setShowOwnerName(share?.showOwnerName ?? false);
+    }
+  }
 
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: {
@@ -148,16 +177,39 @@ function ArtifactSharePopoverInner({
       showOwnerName !== share.showOwnerName ||
       !grantsEqual(grants, share.grants));
 
+  const markDirty = () => {
+    dirtyRef.current = true;
+    setIsDirty(true);
+  };
+
+  const syncDraftFromShare = (nextShare: ArtifactShareSummary | null) => {
+    dirtyRef.current = false;
+    setIsDirty(false);
+    setAccessMode(nextShare?.accessMode ?? "email_list");
+    setDefaultRole(nextShare?.defaultRole ?? "viewer");
+    setGrants(nextShare?.grants ?? []);
+    setShowOwnerName(nextShare?.showOwnerName ?? false);
+    setGrantInput("");
+    setGrantError(null);
+  };
+
   const refreshShareStatus = async () => {
     if (!canReadShare) return;
+    const seq = ++refreshSeqRef.current;
     setLoadingStatus(true);
     setActionError(null);
     const result = await getShareCmd({
       environmentId,
       input: { projectId, artifactId: artifact.id },
     });
+    if (seq !== refreshSeqRef.current || !openRef.current) {
+      return;
+    }
     if (result._tag === "Success") {
       setLiveRelayConnected(result.value.relayConnected);
+      if (!dirtyRef.current) {
+        syncDraftFromShare(result.value.share);
+      }
       onShareChanged(artifact.id, result.value.share);
     } else {
       setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to load share status.`);
@@ -166,10 +218,14 @@ function ArtifactSharePopoverInner({
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
+    openRef.current = nextOpen;
     setOpen(nextOpen);
     if (nextOpen) {
+      syncDraftFromShare(share);
       void refreshShareStatus();
     } else {
+      refreshSeqRef.current += 1;
+      setLoadingStatus(false);
       setSecretWarnings([]);
       setPendingSecretAction(null);
       setActionError(null);
@@ -189,6 +245,7 @@ function ArtifactSharePopoverInner({
       return;
     }
     const nextGrant = parsed.grant;
+    markDirty();
     setGrants((prev) => {
       const exists = prev.some(
         (item) => item.grantType === nextGrant.grantType && item.principal === nextGrant.principal,
@@ -206,6 +263,7 @@ function ArtifactSharePopoverInner({
   };
 
   const handleRemoveGrant = (target: ArtifactShareGrant) => {
+    markDirty();
     setGrants((prev) =>
       prev.filter(
         (item) => !(item.grantType === target.grantType && item.principal === target.principal),
@@ -214,6 +272,7 @@ function ArtifactSharePopoverInner({
   };
 
   const handleChangeGrantRole = (target: ArtifactShareGrant, role: ShareRole) => {
+    markDirty();
     setGrants((prev) =>
       prev.map((item) =>
         item.grantType === target.grantType && item.principal === target.principal
@@ -250,6 +309,7 @@ function ArtifactSharePopoverInner({
     }
     setSecretWarnings([]);
     setPendingSecretAction(null);
+    syncDraftFromShare(result.value.share);
     onShareChanged(artifact.id, result.value.share);
     toastManager.add({
       type: "success",
@@ -289,6 +349,7 @@ function ArtifactSharePopoverInner({
     }
     setSecretWarnings([]);
     setPendingSecretAction(null);
+    syncDraftFromShare(result.value.share);
     onShareChanged(artifact.id, result.value.share);
     toastManager.add({
       type: "success",
@@ -327,6 +388,7 @@ function ArtifactSharePopoverInner({
       setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to revoke share link.`);
       return;
     }
+    syncDraftFromShare(null);
     onShareChanged(artifact.id, null);
     toastManager.add({
       type: "success",
@@ -461,6 +523,7 @@ function ArtifactSharePopoverInner({
                     disabled={!canManageShare || busy}
                     onValueChange={(value) => {
                       if (value === "email_list" || value === "public") {
+                        markDirty();
                         setAccessMode(value);
                       }
                     }}
@@ -484,6 +547,7 @@ function ArtifactSharePopoverInner({
                     disabled={!canManageShare || busy}
                     onValueChange={(value) => {
                       if (value === "viewer" || value === "commenter") {
+                        markDirty();
                         setDefaultRole(value);
                       }
                     }}
@@ -619,7 +683,10 @@ function ArtifactSharePopoverInner({
                   size="sm"
                   checked={showOwnerName}
                   disabled={!canManageShare || busy}
-                  onCheckedChange={setShowOwnerName}
+                  onCheckedChange={(checked) => {
+                    markDirty();
+                    setShowOwnerName(checked);
+                  }}
                 />
               </label>
 
