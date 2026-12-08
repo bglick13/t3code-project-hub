@@ -16,6 +16,7 @@ import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectArtifactService from "../ProjectArtifactService.ts";
 import * as ProjectBoardService from "../ProjectBoardService.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
@@ -154,6 +155,7 @@ const makeHarnessLayer = (options: {
   readonly policyDenyWebhooks?: boolean;
   readonly slackOverrides?: FakeSlackClientOverrides;
   readonly onCall?: (call: RecordedSlackApiCall) => void;
+  readonly projects?: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
 }) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -194,11 +196,19 @@ const makeHarnessLayer = (options: {
         ).pipe(Effect.orDie),
       );
 
+      const projectLayer =
+        options.projects !== undefined
+          ? Layer.succeed(ProjectService.ProjectService, {
+              snapshot: Effect.succeed({ projects: options.projects }),
+            } as unknown as ProjectService.ProjectService["Service"])
+          : Layer.empty;
+
       const baseEnv = Layer.mergeAll(
         timerAndTransferLayer,
         secretLayer,
         ownershipLayer,
         policyLayer,
+        projectLayer,
         makeFakeSlackClient(options.calls, options.slackOverrides, options.onCall),
       );
 
@@ -1864,5 +1874,178 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeHarnessLayer({ suffix: "r2-p2-4-p2-5", calls })));
+  },
+);
+
+it.effect(
+  "routes by project name and derived slug with handle=null, supports home <project name>, and disambiguates collisions",
+  () => {
+    const calls: Array<RecordedSlackApiCall> = [];
+    const postCountDeferred = {
+      hubs: Deferred.makeUnsafe<string>(),
+      homeSet: Deferred.makeUnsafe<string>(),
+      collision: Deferred.makeUnsafe<string>(),
+    };
+    const projectT3 = ProjectId.make("project-t3code");
+    const projectVerifyA = ProjectId.make("project-pangram-verify-a");
+    const projectVerifyB = ProjectId.make("project-pangram-verify-b");
+    let postIndex = 0;
+
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+
+      yield* config.upsert({
+        projectId: projectT3,
+        goal: "t3code",
+        coordinatorThreadId: ThreadId.make("thread-coord-t3"),
+      });
+      yield* config.upsert({
+        projectId: projectVerifyA,
+        goal: "Pangram Verify A",
+        coordinatorThreadId: ThreadId.make("thread-coord-verify-a"),
+      });
+      yield* config.upsert({
+        projectId: projectVerifyB,
+        goal: "Pangram Verify B",
+        coordinatorThreadId: ThreadId.make("thread-coord-verify-b"),
+      });
+
+      yield* slack.connect({
+        appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+        botToken: "xoxb-123456-789012-secrettoken9876",
+        enabled: true,
+      });
+      yield* slack.updateUsers({ action: "add", userId: "U01ALICE", displayName: "Alice" });
+
+      // Enable two Hubs with handle=null (no manual handles configured).
+      yield* slack.updateHub({ projectId: projectT3, enabled: true, handle: null });
+      yield* slack.updateHub({ projectId: projectVerifyA, enabled: true, handle: null });
+
+      // Route by multi-word project name directly in DM without a manual handle.
+      const verifyRoute = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event_id: "EvTitleRoute1",
+        event: {
+          type: "message",
+          channel_type: "im",
+          user: "U01ALICE",
+          channel: "D01ALICE",
+          ts: "1733667000.000100",
+          text: "Pangram Verify: check the nightly run",
+        },
+      });
+      expect(verifyRoute.outcome).toBe("enqueued");
+      if (verifyRoute.outcome === "enqueued") {
+        expect(verifyRoute.projectId).toBe(projectVerifyA);
+      }
+
+      // Route by #slug directly in a channel mention without a manual handle.
+      const t3Route = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event_id: "EvSlugRoute1",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01ALICE",
+          channel: "C01ENG",
+          ts: "1733667001.000100",
+          text: "<@U01BOT> #t3code check CI",
+        },
+      });
+      expect(t3Route.outcome).toBe("enqueued");
+      if (t3Route.outcome === "enqueued") {
+        expect(t3Route.projectId).toBe(projectT3);
+      }
+
+      // `hubs` shows derived project tags (never "(no handle set)").
+      const hubsRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event_id: "EvHubsDerived",
+        event: {
+          type: "message",
+          channel_type: "im",
+          user: "U01ALICE",
+          channel: "D01ALICE",
+          ts: "1733667002.000100",
+          text: "hubs",
+        },
+      });
+      expect(hubsRes).toEqual({ outcome: "command_replied", command: "hubs" });
+      const hubsText = yield* Deferred.await(postCountDeferred.hubs);
+      expect(hubsText).toContain("`t3code`");
+      expect(hubsText).toContain("`pangram-verify` (Pangram Verify)");
+      expect(hubsText).not.toContain("(no handle set)");
+
+      // `home Pangram Verify` binds the channel default without requiring a custom handle.
+      const homeSetRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event_id: "EvHomeTitleSet",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01ALICE",
+          channel: "C01VERIFY",
+          ts: "1733667003.000100",
+          text: "<@U01BOT> home Pangram Verify",
+        },
+      });
+      expect(homeSetRes).toEqual({ outcome: "command_replied", command: "home_set" });
+      const homeSetText = yield* Deferred.await(postCountDeferred.homeSet);
+      expect(homeSetText).toContain("`pangram-verify` (Pangram Verify)");
+
+      // Enable a second Hub with the same projectTitle -> explicit collision disambiguation reply!
+      yield* slack.updateHub({ projectId: projectVerifyB, enabled: true, handle: null });
+      const collisionRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event_id: "EvCollision1",
+        event: {
+          type: "message",
+          channel_type: "im",
+          user: "U01ALICE",
+          channel: "D01ALICE",
+          ts: "1733667004.000100",
+          text: "Pangram Verify: which one gets this?",
+        },
+      });
+      expect(collisionRes).toEqual({ outcome: "hint_replied", reason: "ambiguous_tag" });
+      const collisionText = yield* Deferred.await(postCountDeferred.collision);
+      expect(collisionText).toContain("Multiple enabled Hubs match `Pangram Verify`");
+      expect(collisionText).toContain(projectVerifyA);
+      expect(collisionText).toContain(projectVerifyB);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarnessLayer({
+          suffix: "project-name-routing",
+          calls,
+          projects: [
+            { id: projectT3, title: "t3code" },
+            { id: projectVerifyA, title: "Pangram Verify" },
+            { id: projectVerifyB, title: "Pangram Verify" },
+          ],
+          onCall: (call) => {
+            if (call.kind === "postMessage" && call.text !== undefined) {
+              postIndex += 1;
+              if (postIndex === 1) {
+                Deferred.doneUnsafe(postCountDeferred.hubs, Exit.succeed(call.text));
+              } else if (postIndex === 2) {
+                Deferred.doneUnsafe(postCountDeferred.homeSet, Exit.succeed(call.text));
+              } else if (postIndex === 3) {
+                Deferred.doneUnsafe(postCountDeferred.collision, Exit.succeed(call.text));
+              }
+            }
+          },
+        }),
+      ),
+    );
   },
 );

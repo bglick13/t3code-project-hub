@@ -24179,10 +24179,8 @@
   "b7945e8623ef9b97": "Slack User ID",
   "a1f68cc0174a4a56": "Display name (optional)",
   "90d1527efccc70ef": "Operator display name",
-  "ffa1b6edda92383f": "Choose which Project Hubs accept Slack messages, assign addressing handles, and optionally pin a channel home.",
   "3a069e29e30b737f": "Hub disabled",
   "edc1b4371931bc0a": "Enable Slack",
-  "93bed6914f4e45c0": "Handle",
   "f90d73d622ff411d": "Home channel ID (optional)",
   "d1e6ada01d7cd534": "Your session does not have permission to view Project Hub Slack settings.",
   "04846d1981b2758f": "Could not load Slack bridge status",
@@ -24275,7 +24273,6 @@
   ],
   "c40f17b503c93564": "No Slack operators are authorized yet. Generate a link code or add a Slack user ID below.",
   "c681c6a03e8899d3": "Add operator",
-  "6c8dd2916eb6dd7d": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to configure its Slack handle.",
   "d0dd0384ce558a0b": "Connect an environment to configure Project Hub Slack settings.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Authorized Slack operators",
@@ -24292,5 +24289,10 @@
   "86655d6b9c31a680": "Replies only",
   "a9d21f5f286ab5cc": "Replies + home alerts",
   "e0f611f162e599a8": ["Outbox mirroring for ", ["project"]],
-  "692699ae8d55ee26": "Outbox mirroring"
+  "692699ae8d55ee26": "Outbox mirroring",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

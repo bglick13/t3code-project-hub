@@ -23485,10 +23485,8 @@
   "b7945e8623ef9b97": "Slack ユーザー ID",
   "a1f68cc0174a4a56": "表示名（任意）",
   "90d1527efccc70ef": "オペレーター表示名",
-  "ffa1b6edda92383f": "Slack メッセージを受け取る Project Hub を選択し、ハンドルや任意のホームチャンネルを設定します。",
   "3a069e29e30b737f": "Hub 無効",
   "edc1b4371931bc0a": "Slack を有効化",
-  "93bed6914f4e45c0": "ハンドル",
   "f90d73d622ff411d": "ホームチャンネル ID（任意）",
   "d1e6ada01d7cd534": "このセッションには Project Hub の Slack 設定を閲覧する権限がありません。",
   "04846d1981b2758f": "Slack ブリッジの状態を読み込めませんでした",
@@ -23581,7 +23579,6 @@
   ],
   "c40f17b503c93564": "承認済みの Slack オペレーターはまだいません。リンクコードを生成するか、下から Slack ユーザー ID を追加してください。",
   "c681c6a03e8899d3": "オペレーターを追加",
-  "6c8dd2916eb6dd7d": "この環境にはまだ Project Hub がありません。Slack ハンドルを設定するには、まずプロジェクトで Project Hub を有効にしてください。",
   "d0dd0384ce558a0b": "Project Hub の Slack 設定を構成するには環境に接続してください。",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "承認済み Slack オペレーター",
@@ -23597,5 +23594,10 @@
   "86655d6b9c31a680": "返信のみ",
   "a9d21f5f286ab5cc": "返信 + ホーム通知",
   "e0f611f162e599a8": [["project"], " のOutboxミラーリング"],
-  "692699ae8d55ee26": "Outboxミラーリング"
+  "692699ae8d55ee26": "Outboxミラーリング",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

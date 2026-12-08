@@ -26028,10 +26028,8 @@
   "b7945e8623ef9b97": "ID пользователя Slack",
   "a1f68cc0174a4a56": "Отображаемое имя (необязательно)",
   "90d1527efccc70ef": "Отображаемое имя оператора",
-  "ffa1b6edda92383f": "Выберите, какие Project Hub принимают сообщения из Slack, задайте псевдонимы и при желании закрепите основной канал.",
   "3a069e29e30b737f": "Hub отключён",
   "edc1b4371931bc0a": "Включить Slack",
-  "93bed6914f4e45c0": "Псевдоним",
   "f90d73d622ff411d": "ID основного канала (необязательно)",
   "d1e6ada01d7cd534": "У вашей сессии нет прав на просмотр настроек Slack для Project Hub.",
   "04846d1981b2758f": "Не удалось загрузить состояние моста Slack",
@@ -26123,7 +26121,6 @@
   ],
   "c40f17b503c93564": "Пока нет авторизованных операторов Slack. Создайте код привязки или добавьте ID пользователя Slack ниже.",
   "c681c6a03e8899d3": "Добавить оператора",
-  "6c8dd2916eb6dd7d": "В этой среде пока нет Project Hub. Сначала включите Project Hub для проекта, чтобы настроить его псевдоним Slack.",
   "d0dd0384ce558a0b": "Подключите среду, чтобы настроить интеграцию Project Hub со Slack.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Авторизованные операторы Slack",
@@ -26139,5 +26136,10 @@
   "86655d6b9c31a680": "Только ответы",
   "a9d21f5f286ab5cc": "Ответы + оповещения канала",
   "e0f611f162e599a8": ["Зеркалирование Outbox для ", ["project"]],
-  "692699ae8d55ee26": "Зеркалирование Outbox"
+  "692699ae8d55ee26": "Зеркалирование Outbox",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

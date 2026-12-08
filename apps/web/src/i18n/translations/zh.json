@@ -22933,10 +22933,8 @@
   "b7945e8623ef9b97": "Slack 用户 ID",
   "a1f68cc0174a4a56": "显示名称（可选）",
   "90d1527efccc70ef": "操作员显示名称",
-  "ffa1b6edda92383f": "选择哪些 Project Hub 接受 Slack 消息，分配路由别名，并可选择固定默认频道。",
   "3a069e29e30b737f": "Hub 已禁用",
   "edc1b4371931bc0a": "启用 Slack",
-  "93bed6914f4e45c0": "别名",
   "f90d73d622ff411d": "默认频道 ID（可选）",
   "d1e6ada01d7cd534": "您的会话无权查看 Project Hub Slack 设置。",
   "04846d1981b2758f": "无法加载 Slack 桥接状态",
@@ -23029,7 +23027,6 @@
   ],
   "c40f17b503c93564": "尚未授权任何 Slack 操作员。请生成绑定码或在下方添加 Slack 用户 ID。",
   "c681c6a03e8899d3": "添加操作员",
-  "6c8dd2916eb6dd7d": "此环境尚未创建任何 Project Hub。请先在项目中启用 Project Hub，再配置其 Slack 别名。",
   "d0dd0384ce558a0b": "请连接一个环境以配置 Project Hub Slack 设置。",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "已授权的 Slack 操作员",
@@ -23045,5 +23042,10 @@
   "86655d6b9c31a680": "仅回复",
   "a9d21f5f286ab5cc": "回复 + 主频道提醒",
   "e0f611f162e599a8": [["project"], " 的 Outbox 镜像"],
-  "692699ae8d55ee26": "Outbox 镜像"
+  "692699ae8d55ee26": "Outbox 镜像",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

@@ -2655,6 +2655,26 @@ export const ProjectHubSlackHubConfig = Schema.Struct({
 });
 export type ProjectHubSlackHubConfig = typeof ProjectHubSlackHubConfig.Type;
 
+const SLACK_DERIVED_HANDLE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const SLACK_RESERVED_HANDLES: ReadonlySet<string> = new Set(["help", "hubs", "home", "link"]);
+
+export function deriveSlackHandleFromProjectTitle(projectTitle: string): string | null {
+  const ascii = projectTitle
+    .normalize("NFKD")
+    .replaceAll(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const slug = ascii
+    .replaceAll(/[^a-z0-9_-]+/g, "-")
+    .replaceAll(/-{2,}/g, "-")
+    .replaceAll(/^[-_]+|[-_]+$/g, "")
+    .slice(0, 32)
+    .replaceAll(/[-_]+$/g, "");
+  if (slug.length === 0) return null;
+  if (!SLACK_DERIVED_HANDLE_PATTERN.test(slug)) return null;
+  if (SLACK_RESERVED_HANDLES.has(slug)) return null;
+  return slug;
+}
+
 export const ProjectHubSlackPendingLinkCodeStatus = Schema.Struct({
   expiresAt: IsoDateTime,
   remainingAttempts: NonNegativeInt,

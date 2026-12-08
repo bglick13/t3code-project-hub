@@ -24333,10 +24333,8 @@
   "b7945e8623ef9b97": "Slack-användar-ID",
   "a1f68cc0174a4a56": "Visningsnamn (valfritt)",
   "90d1527efccc70ef": "Operatörens visningsnamn",
-  "ffa1b6edda92383f": "Välj vilka Project Hubs som tar emot Slack-meddelanden, tilldela handles och ange valfri hemkanal.",
   "3a069e29e30b737f": "Hub inaktiverad",
   "edc1b4371931bc0a": "Aktivera Slack",
-  "93bed6914f4e45c0": "Handle",
   "f90d73d622ff411d": "Hemkanal-ID (valfritt)",
   "d1e6ada01d7cd534": "Din session saknar behörighet att visa Project Hubs Slack-inställningar.",
   "04846d1981b2758f": "Kunde inte läsa in status för Slack-bryggan",
@@ -24429,7 +24427,6 @@
   ],
   "c40f17b503c93564": "Inga Slack-operatörer är auktoriserade ännu. Skapa en länkkod eller lägg till ett Slack-användar-ID nedan.",
   "c681c6a03e8899d3": "Lägg till operatör",
-  "6c8dd2916eb6dd7d": "Det finns inga Project Hubs i den här miljön ännu. Aktivera Project Hub på ett projekt först för att konfigurera dess Slack-handle.",
   "d0dd0384ce558a0b": "Anslut en miljö för att konfigurera Project Hubs Slack-inställningar.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Auktoriserade Slack-operatörer",
@@ -24445,5 +24442,10 @@
   "86655d6b9c31a680": "Endast svar",
   "a9d21f5f286ab5cc": "Svar + kanalvarningar",
   "e0f611f162e599a8": ["Outbox-spegling för ", ["project"]],
-  "692699ae8d55ee26": "Outbox-spegling"
+  "692699ae8d55ee26": "Outbox-spegling",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

@@ -326,4 +326,44 @@ describe("ProjectHubSlackSettings", () => {
     await act(() => vi.advanceTimersByTime(10 * 60 * 1000));
     expect(screen.getByText(/ABCD-EFGH/).query()).toBeNull();
   });
+
+  it("displays derived project-name tags, default handle placeholders, and collision warnings", async () => {
+    setup(
+      baseStatus({
+        configured: true,
+        enabled: true,
+        connectionState: "connected",
+        hubs: [
+          {
+            projectId: ProjectId.make("project-verify-1"),
+            projectTitle: "Pangram Verify",
+            hubEnabled: true,
+            enabled: true,
+            handle: null,
+            homeChannelId: null,
+            mirrorOutboxMode: "correlated_only",
+          },
+          {
+            projectId: ProjectId.make("project-verify-2"),
+            projectTitle: "Pangram Verify",
+            hubEnabled: true,
+            enabled: true,
+            handle: null,
+            homeChannelId: null,
+            mirrorOutboxMode: "correlated_only",
+          },
+        ],
+      }),
+    );
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    const handleInputs = screen.getByLabelText("Slack handle for Pangram Verify");
+    await expect
+      .element(handleInputs.first())
+      .toHaveAttribute("placeholder", "Default: pangram-verify");
+    await expect.element(screen.getByText("pangram-verify:").first()).toBeVisible();
+    await expect
+      .element(screen.getByText("Name collision: set a custom handle").first())
+      .toBeVisible();
+  });
 });

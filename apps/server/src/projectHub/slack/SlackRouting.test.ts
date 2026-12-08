@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { deriveSlackHandleFromProjectTitle, ProjectId } from "@t3tools/contracts";
 import * as Yaml from "yaml";
 
 import {
@@ -33,6 +33,55 @@ const HUB_BETA: SlackRoutableHub = {
   projectId: ProjectId.make("project-beta"),
   projectTitle: "Beta",
   handle: "beta",
+  homeChannelId: null,
+};
+
+const HUB_T3CODE: SlackRoutableHub = {
+  projectId: ProjectId.make("project-t3code"),
+  projectTitle: "t3code",
+  handle: null,
+  homeChannelId: null,
+};
+
+const HUB_PANGRAM: SlackRoutableHub = {
+  projectId: ProjectId.make("project-pangram"),
+  projectTitle: "Pangram",
+  handle: null,
+  homeChannelId: null,
+};
+
+const HUB_PANGRAM_VERIFY: SlackRoutableHub = {
+  projectId: ProjectId.make("project-pangram-verify"),
+  projectTitle: "Pangram Verify",
+  handle: null,
+  homeChannelId: null,
+};
+
+const HUB_PANGRAM_VERIFY_DUP: SlackRoutableHub = {
+  projectId: ProjectId.make("project-pangram-verify-2"),
+  projectTitle: "Pangram Verify",
+  handle: null,
+  homeChannelId: null,
+};
+
+const HUB_VERIFY_DERIVED: SlackRoutableHub = {
+  projectId: ProjectId.make("project-verify-derived"),
+  projectTitle: "Verify",
+  handle: null,
+  homeChannelId: null,
+};
+
+const HUB_VERIFY_CUSTOM: SlackRoutableHub = {
+  projectId: ProjectId.make("project-verify-custom"),
+  projectTitle: "Pangram Verify",
+  handle: "verify",
+  homeChannelId: null,
+};
+
+const HUB_NOTE_TITLE: SlackRoutableHub = {
+  projectId: ProjectId.make("project-note"),
+  projectTitle: "Note",
+  handle: null,
   homeChannelId: null,
 };
 
@@ -93,6 +142,15 @@ describe("SlackRouting", () => {
     expect(normalizeSlackHandle("home")).toBeNull();
     expect(normalizeSlackHandle("link")).toBeNull();
     expect(normalizeSlackHandle("bad handle!")).toBeNull();
+  });
+
+  it("derives normalized Slack slugs from project titles", () => {
+    expect(deriveSlackHandleFromProjectTitle("t3code")).toBe("t3code");
+    expect(deriveSlackHandleFromProjectTitle("Pangram Verify")).toBe("pangram-verify");
+    expect(deriveSlackHandleFromProjectTitle("Café App (v2)")).toBe("cafe-app-v2");
+    expect(deriveSlackHandleFromProjectTitle("my_repo_2")).toBe("my_repo_2");
+    expect(deriveSlackHandleFromProjectTitle("help")).toBeNull();
+    expect(deriveSlackHandleFromProjectTitle("🚀")).toBeNull();
   });
 
   it("unwraps Slack mrkdwn links, decodes entities, and caps at 4,000 chars", () => {
@@ -349,6 +407,267 @@ describe("SlackRouting", () => {
       expected: {
         kind: "ambiguous",
         enabledHubs: [HUB_ALPHA, HUB_BETA],
+      },
+    },
+    {
+      name: "project name routing: single-word project name with colon routes with handle=null",
+      rawText: "t3code: check CI",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "check CI",
+        matchedBy: "explicit_colon",
+      },
+    },
+    {
+      name: "project name routing: #name and @name prefixes route with handle=null",
+      rawText: `<@${BOT_ID}> #t3code hi there`,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "hi there",
+        matchedBy: "explicit_tag",
+      },
+    },
+    {
+      name: "project name routing: @name prefix routes with handle=null",
+      rawText: "@t3code hi there",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "hi there",
+        matchedBy: "explicit_tag",
+      },
+    },
+    {
+      name: "project name routing: bare single-word project name routes with handle=null",
+      rawText: `<@${BOT_ID}> t3code check nightly`,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "check nightly",
+        matchedBy: "explicit_handle",
+      },
+    },
+    {
+      name: "project name routing: multi-word project title with colon routes with handle=null",
+      rawText: "Pangram Verify: check PR #42",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_PANGRAM_VERIFY.projectId,
+        handle: null,
+        body: "check PR #42",
+        matchedBy: "explicit_colon",
+      },
+    },
+    {
+      name: "project name routing: multi-word project title with em-dash routes with handle=null",
+      rawText: "Pangram Verify — check PR #42",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_PANGRAM_VERIFY.projectId,
+        handle: null,
+        body: "check PR #42",
+        matchedBy: "explicit_tag",
+      },
+    },
+    {
+      name: "project name routing: derived slug with colon routes multi-word project",
+      rawText: "pangram-verify: check PR #42",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_PANGRAM_VERIFY.projectId,
+        handle: null,
+        body: "check PR #42",
+        matchedBy: "explicit_colon",
+      },
+    },
+    {
+      name: "project name routing: #slug routes multi-word project",
+      rawText: "#pangram-verify check PR #42",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_PANGRAM_VERIFY.projectId,
+        handle: null,
+        body: "check PR #42",
+        matchedBy: "explicit_tag",
+      },
+    },
+    {
+      name: "longest-match first: multi-word title wins over single-word prefix Hub",
+      rawText: "Pangram Verify: check PR #42",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_PANGRAM, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "route",
+        projectId: HUB_PANGRAM_VERIFY.projectId,
+        handle: null,
+        body: "check PR #42",
+        matchedBy: "explicit_colon",
+      },
+    },
+    {
+      name: "precedence: explicit custom handle wins over derived project title/slug",
+      rawText: "verify: deploy staging",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_VERIFY_DERIVED, HUB_VERIFY_CUSTOM],
+      expected: {
+        kind: "route",
+        projectId: HUB_VERIFY_CUSTOM.projectId,
+        handle: "verify",
+        body: "deploy staging",
+        matchedBy: "explicit_colon",
+      },
+    },
+    {
+      name: "collision: two enabled Hubs sharing a project title return explicit ambiguous_tag",
+      rawText: "Pangram Verify: deploy staging",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_PANGRAM_VERIFY, HUB_PANGRAM_VERIFY_DUP],
+      expected: {
+        kind: "ambiguous_tag",
+        requestedTag: "Pangram Verify",
+        matchingHubs: [HUB_PANGRAM_VERIFY, HUB_PANGRAM_VERIFY_DUP],
+      },
+    },
+    {
+      name: "collision: two enabled Hubs sharing a derived slug return explicit ambiguous_tag",
+      rawText: "#pangram-verify deploy staging",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_PANGRAM_VERIFY, HUB_PANGRAM_VERIFY_DUP],
+      expected: {
+        kind: "ambiguous_tag",
+        requestedTag: "pangram-verify",
+        matchingHubs: [HUB_PANGRAM_VERIFY, HUB_PANGRAM_VERIFY_DUP],
+      },
+    },
+    {
+      name: "stopwords: Note: in bound thread is not hijacked even if another Hub is titled Note",
+      rawText: "Note: remember to update changelog",
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: HUB_T3CODE.projectId,
+      hubs: [HUB_T3CODE, HUB_NOTE_TITLE],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "Note: remember to update changelog",
+        matchedBy: "bound_thread",
+      },
+    },
+    {
+      name: "stopwords: Note: in single-hub DM routes normally without triggering unknown_handle",
+      rawText: "Note: remember to update changelog",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "Note: remember to update changelog",
+        matchedBy: "single_dm_hub",
+      },
+    },
+    {
+      name: "stopwords: Status: in multi-hub DM falls through to ambiguous rather than unknown_handle",
+      rawText: "Status: everything is green",
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "ambiguous",
+        enabledHubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      },
+    },
+    {
+      name: "precedence (4): single enabled Hub in channel mention routes without home channel",
+      rawText: `<@${BOT_ID}> what is on the board today?`,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "what is on the board today?",
+        matchedBy: "single_hub",
+      },
+    },
+    {
+      name: "operator command: home supports multi-word project title without hijacking prose",
+      rawText: `<@${BOT_ID}> home Pangram Verify`,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE, HUB_PANGRAM_VERIFY],
+      expected: {
+        kind: "command",
+        command: "home_set",
+        handle: "Pangram Verify",
+      },
+    },
+    {
+      name: "prose starting with home is not hijacked as a home_set command",
+      rawText: `<@${BOT_ID}> home page is broken`,
+      channelId: "C01GENERAL",
+      isDm: false,
+      boundProjectId: null,
+      hubs: [HUB_T3CODE],
+      expected: {
+        kind: "route",
+        projectId: HUB_T3CODE.projectId,
+        handle: null,
+        body: "home page is broken",
+        matchedBy: "single_hub",
       },
     },
   ])("resolveSlackRoute: $name", ({ rawText, channelId, isDm, boundProjectId, hubs, expected }) => {

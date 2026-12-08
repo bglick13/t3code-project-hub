@@ -49,10 +49,12 @@ import * as SlackOutboundMirror from "./SlackOutboundMirror.ts";
 import {
   buildSlackCreateAppUrl,
   extractAppIdFromAppToken,
+  getEffectiveSlackHubTag,
   isHumanSideChatterInBoundThread,
   isValidSlackChannelId,
   isValidSlackUserId,
   maskTokenLast4,
+  matchSlackHubsByTarget,
   normalizeSlackHandle,
   parseLinkCommand,
   resolveSlackRoute,
@@ -513,15 +515,39 @@ const make = Effect.gen(function* () {
     Queue.offerUnsafe(reactionQueue, input);
   };
 
+  const formatHubLabel = (hub: SlackRoutableHub): string => {
+    const tag = getEffectiveSlackHubTag(hub);
+    if (tag === null) {
+      return `${hub.projectTitle} (set a custom handle in Settings)`;
+    }
+    return hub.projectTitle.trim().toLowerCase() === tag
+      ? `\`${tag}\``
+      : `\`${tag}\` (${hub.projectTitle})`;
+  };
+
   const formatEnabledHubsList = (hubs: ReadonlyArray<SlackRoutableHub>): string => {
     if (hubs.length === 0) {
       return "No Project Hubs are currently enabled for Slack. Enable a Hub in B3 Settings → Project Hub → Slack.";
     }
+    const tagCounts = new Map<string, number>();
+    const titleCounts = new Map<string, number>();
+    for (const hub of hubs) {
+      const tag = getEffectiveSlackHubTag(hub);
+      if (tag !== null) {
+        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+      }
+      const titleKey = hub.projectTitle.trim().toLowerCase();
+      titleCounts.set(titleKey, (titleCounts.get(titleKey) ?? 0) + 1);
+    }
     return hubs
       .map((hub) => {
-        const handleLabel = hub.handle ? `\`${hub.handle}\`` : "(no handle set)";
+        const tag = getEffectiveSlackHubTag(hub);
+        const titleKey = hub.projectTitle.trim().toLowerCase();
+        const isColliding =
+          (tag !== null && (tagCounts.get(tag) ?? 0) > 1) || (titleCounts.get(titleKey) ?? 0) > 1;
+        const idSuffix = isColliding ? ` [\`${hub.projectId}\`]` : "";
         const homeLabel = hub.homeChannelId ? ` (home: <#${hub.homeChannelId}>)` : "";
-        return `• ${handleLabel}: ${hub.projectTitle}${homeLabel}`;
+        return `• ${formatHubLabel(hub)}${idSuffix}${homeLabel}`;
       })
       .join("\n");
   };
@@ -636,7 +662,7 @@ const make = Effect.gen(function* () {
           botToken,
           event.channelId,
           event.threadTs,
-          "Authorized. You can now message enabled B3 Project Hubs from Slack. Send `hubs` to see available handles or `help` for commands.",
+          "Authorized. You can now message enabled B3 Project Hubs from Slack by project name or custom handle. Send `hubs` to see available Hubs or `help` for commands.",
         );
       }
       return { outcome: "enrolled_user", userId: event.userId };
@@ -720,9 +746,9 @@ const make = Effect.gen(function* () {
           event.threadTs,
           [
             "*B3 Project Hub Slack commands:*",
-            "• `hubs`: list Slack-enabled Project Hubs and handles",
-            "• `<handle>: <message>`: route a message to a specific Hub",
-            "• `home <handle>`: set this channel's default Hub",
+            "• `hubs`: list Slack-enabled Project Hubs and tags",
+            "• `<project>: <message>`, `#<project> <message>`, or `<Project Name>: <message>`: route a message to a specific Hub",
+            "• `home <project>`: set this channel's default Hub",
             "• `home off`: clear this channel's default Hub",
             "• Follow-up replies in a bound thread route automatically without tagging the bot (start with `<@teammate>` to talk to a teammate undisturbed).",
           ].join("\n"),
@@ -754,8 +780,8 @@ const make = Effect.gen(function* () {
           event.channelId,
           event.threadTs,
           currentHome !== undefined
-            ? `This channel's default Hub is \`${currentHome.handle ?? currentHome.projectId}\` (${currentHome.projectTitle}).`
-            : "This channel does not have a default Hub set. Run `home <handle>` to set one.",
+            ? `This channel's default Hub is ${formatHubLabel(currentHome)}.`
+            : "This channel does not have a default Hub set. Run `home <project>` to set one.",
         );
         return { outcome: "command_replied", command: "home_show" };
       }
@@ -789,20 +815,30 @@ const make = Effect.gen(function* () {
             botToken,
             event.channelId,
             event.threadTs,
-            "`home <handle>` only applies to channels, not direct messages.",
+            "`home <project>` only applies to channels, not direct messages.",
           );
           return { outcome: "command_replied", command: "home_set" };
         }
-        const targetHub = enabledHubs.find((hub) => hub.handle === decision.handle);
-        if (targetHub === undefined) {
+        const matchedHubs = matchSlackHubsByTarget(enabledHubs, decision.handle);
+        if (matchedHubs.length === 0) {
           enqueueStatelessReply(
             botToken,
             event.channelId,
             event.threadTs,
-            `Unknown Hub handle \`${decision.handle}\`.\n${formatEnabledHubsList(enabledHubs)}`,
+            `No enabled Hub matches \`${decision.handle}\`.\n${formatEnabledHubsList(enabledHubs)}`,
           );
           return { outcome: "command_replied", command: "home_set" };
         }
+        if (matchedHubs.length > 1) {
+          enqueueStatelessReply(
+            botToken,
+            event.channelId,
+            event.threadTs,
+            `Multiple enabled Hubs match \`${decision.handle}\`:\n${formatEnabledHubsList(matchedHubs)}\nSet a custom handle in B3 Settings → Project Hub → Slack to disambiguate.`,
+          );
+          return { outcome: "command_replied", command: "home_set" };
+        }
+        const targetHub = matchedHubs[0]!;
         const updatedAt = yield* nowIso;
         yield* db.sql
           .withTransaction(
@@ -825,7 +861,7 @@ const make = Effect.gen(function* () {
           botToken,
           event.channelId,
           event.threadTs,
-          `Set this channel's default Hub to \`${targetHub.handle}\` (${targetHub.projectTitle}).`,
+          `Set this channel's default Hub to ${formatHubLabel(targetHub)}.`,
         );
         return { outcome: "command_replied", command: "home_set" };
       }
@@ -834,9 +870,12 @@ const make = Effect.gen(function* () {
 
     if (decision.kind === "bound_thread_conflict") {
       if (botToken !== null) {
-        const boundLabel = decision.boundHandle
-          ? `\`${decision.boundHandle}\``
-          : decision.boundProjectId;
+        const boundHub = enabledHubs.find((hub) => hub.projectId === decision.boundProjectId);
+        const boundLabel = boundHub
+          ? formatHubLabel(boundHub)
+          : decision.boundHandle
+            ? `\`${decision.boundHandle}\``
+            : decision.boundProjectId;
         enqueueStatelessReply(
           botToken,
           event.channelId,
@@ -871,6 +910,18 @@ const make = Effect.gen(function* () {
       return { outcome: "hint_replied", reason: "unknown_handle" };
     }
 
+    if (decision.kind === "ambiguous_tag") {
+      if (botToken !== null) {
+        enqueueStatelessReply(
+          botToken,
+          event.channelId,
+          event.threadTs,
+          `Multiple enabled Hubs match \`${decision.requestedTag}\`:\n${formatEnabledHubsList(decision.matchingHubs)}\nSet a custom handle in B3 Settings → Project Hub → Slack or set a channel default with \`home <handle>\` to disambiguate.`,
+        );
+      }
+      return { outcome: "hint_replied", reason: "ambiguous_tag" };
+    }
+
     if (decision.kind === "empty_message") {
       if (botToken !== null) {
         enqueueStatelessReply(
@@ -889,7 +940,7 @@ const make = Effect.gen(function* () {
           botToken,
           event.channelId,
           event.threadTs,
-          `Which Project Hub should receive this message? Prefix with \`<handle>:\` (or set a channel default with \`home <handle>\`).\n${formatEnabledHubsList(decision.enabledHubs)}`,
+          `Which Project Hub should receive this message? Prefix with a project name or tag like \`<project>:\` or \`#<project>\` (or set a channel default with \`home <project>\`).\n${formatEnabledHubsList(decision.enabledHubs)}`,
         );
       }
       return { outcome: "hint_replied", reason: "ambiguous" };

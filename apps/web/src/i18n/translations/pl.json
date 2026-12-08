@@ -26164,10 +26164,8 @@
   "b7945e8623ef9b97": "ID użytkownika Slack",
   "a1f68cc0174a4a56": "Nazwa wyświetlana (opcjonalnie)",
   "90d1527efccc70ef": "Nazwa wyświetlana operatora",
-  "ffa1b6edda92383f": "Wybierz, które Project Huby przyjmują wiadomości ze Slacka, przypisz aliasy i opcjonalnie ustaw kanał domowy.",
   "3a069e29e30b737f": "Hub wyłączony",
   "edc1b4371931bc0a": "Włącz Slacka",
-  "93bed6914f4e45c0": "Alias",
   "f90d73d622ff411d": "ID kanału domowego (opcjonalnie)",
   "d1e6ada01d7cd534": "Twoja sesja nie ma uprawnień do przeglądania ustawień Slacka w Project Hub.",
   "04846d1981b2758f": "Nie udało się wczytać statusu mostu Slack",
@@ -26259,7 +26257,6 @@
   ],
   "c40f17b503c93564": "Żaden operator Slacka nie jest jeszcze autoryzowany. Wygeneruj kod łączenia lub dodaj ID użytkownika Slacka poniżej.",
   "c681c6a03e8899d3": "Dodaj operatora",
-  "6c8dd2916eb6dd7d": "W tym środowisku nie ma jeszcze żadnego Project Huba. Najpierw włącz Project Hub w projekcie, aby skonfigurować jego alias Slacka.",
   "d0dd0384ce558a0b": "Połącz środowisko, aby skonfigurować ustawienia Slacka w Project Hub.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Autoryzowani operatorzy Slacka",
@@ -26275,5 +26272,10 @@
   "86655d6b9c31a680": "Tylko odpowiedzi",
   "a9d21f5f286ab5cc": "Odpowiedzi + alerty kanału",
   "e0f611f162e599a8": ["Odbicie Outbox dla ", ["project"]],
-  "692699ae8d55ee26": "Odbicie Outbox"
+  "692699ae8d55ee26": "Odbicie Outbox",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

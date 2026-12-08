@@ -24488,10 +24488,8 @@
   "b7945e8623ef9b97": "ID de usuário do Slack",
   "a1f68cc0174a4a56": "Nome de exibição (opcional)",
   "90d1527efccc70ef": "Nome de exibição do operador",
-  "ffa1b6edda92383f": "Escolha quais Project Hubs aceitam mensagens do Slack, defina handles e, opcionalmente, fixe um canal padrão.",
   "3a069e29e30b737f": "Hub desativado",
   "edc1b4371931bc0a": "Ativar Slack",
-  "93bed6914f4e45c0": "Handle",
   "f90d73d622ff411d": "ID do canal padrão (opcional)",
   "d1e6ada01d7cd534": "Sua sessão não tem permissão para visualizar as configurações do Slack do Project Hub.",
   "04846d1981b2758f": "Não foi possível carregar o status da ponte do Slack",
@@ -24584,7 +24582,6 @@
   ],
   "c40f17b503c93564": "Nenhum operador do Slack foi autorizado ainda. Gere um código de vínculo ou adicione um ID de usuário do Slack abaixo.",
   "c681c6a03e8899d3": "Adicionar operador",
-  "6c8dd2916eb6dd7d": "Ainda não há Project Hubs neste ambiente. Ative o Project Hub em um projeto primeiro para configurar seu handle do Slack.",
   "d0dd0384ce558a0b": "Conecte um ambiente para configurar as opções do Slack do Project Hub.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Operadores do Slack autorizados",
@@ -24600,5 +24597,10 @@
   "86655d6b9c31a680": "Apenas respostas",
   "a9d21f5f286ab5cc": "Respostas + alertas no canal",
   "e0f611f162e599a8": ["Espelhamento da Outbox para ", ["project"]],
-  "692699ae8d55ee26": "Espelhamento da Outbox"
+  "692699ae8d55ee26": "Espelhamento da Outbox",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

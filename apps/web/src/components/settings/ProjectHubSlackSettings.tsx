@@ -1,13 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProjectHubSlackConnectionState,
-  ProjectHubSlackCreatedLinkCode,
-  ProjectHubSlackHubConfig,
-  ProjectHubSlackMirrorOutboxMode,
-  ProjectHubSlackStatus,
+import {
+  deriveSlackHandleFromProjectTitle,
+  type EnvironmentId,
+  type ProjectHubSlackConnectionState,
+  type ProjectHubSlackCreatedLinkCode,
+  type ProjectHubSlackHubConfig,
+  type ProjectHubSlackMirrorOutboxMode,
+  type ProjectHubSlackStatus,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
@@ -73,11 +74,13 @@ const MIRROR_OUTBOX_MODE_LABELS: Readonly<Record<ProjectHubSlackMirrorOutboxMode
 
 function HubSlackConfigRow({
   hub,
+  hasDerivedCollision,
   canEdit,
   saving,
   onSave,
 }: {
   readonly hub: ProjectHubSlackHubConfig;
+  readonly hasDerivedCollision: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
   readonly onSave: (input: {
@@ -111,6 +114,8 @@ function HubSlackConfigRow({
 
   const normalizedHandle = handle.trim().toLowerCase() || null;
   const normalizedHomeChannelId = homeChannelId.trim().toUpperCase() || null;
+  const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
+  const activeTag = normalizedHandle ?? derivedSlug;
   const isDirty =
     enabled !== hub.enabled ||
     normalizedHandle !== (hub.handle ?? null) ||
@@ -120,11 +125,21 @@ function HubSlackConfigRow({
   return (
     <div className="flex flex-col gap-3 px-3 py-3 sm:px-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{hub.projectTitle}</span>
+          {activeTag !== null ? (
+            <Badge variant="outline" size="sm">
+              <code className="font-mono">{`${activeTag}:`}</code>
+            </Badge>
+          ) : null}
           {!hub.hubEnabled ? (
             <Badge variant="secondary" size="sm">
               <T>Hub disabled</T>
+            </Badge>
+          ) : null}
+          {hasDerivedCollision && normalizedHandle === null ? (
+            <Badge variant="warning" size="sm">
+              <T>Name collision: set a custom handle</T>
             </Badge>
           ) : null}
         </div>
@@ -144,13 +159,13 @@ function HubSlackConfigRow({
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-muted-foreground">
-            <T>Handle</T>
+            <T>Custom handle (optional)</T>
           </label>
           <Input
             size="sm"
             value={handle}
             disabled={!canEdit || saving}
-            placeholder={gt`e.g. t3code`}
+            placeholder={derivedSlug ? gt`Default: ${{ slug: derivedSlug }}` : gt`e.g. t3code`}
             aria-label={gt`Slack handle for ${{ project: hub.projectTitle }}`}
             onChange={(event) => setHandle(event.currentTarget.value)}
           />
@@ -536,6 +551,15 @@ function ProjectHubSlackEnvironmentPanel({
     status?.policyDeniedBy === null &&
     ((appTokenInput.trim().length > 0 && botTokenInput.trim().length > 0) ||
       Boolean(status?.configured));
+
+  const derivedSlugCounts = new Map<string, number>();
+  for (const hub of status?.hubs ?? []) {
+    if (!hub.hubEnabled || !hub.enabled || hub.handle !== null) continue;
+    const slug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
+    if (slug !== null) {
+      derivedSlugCounts.set(slug, (derivedSlugCounts.get(slug) ?? 0) + 1);
+    }
+  }
 
   return (
     <SettingsPageContainer>
@@ -933,24 +957,34 @@ function ProjectHubSlackEnvironmentPanel({
 
       <SettingsSection {...searchableSetting("project-hub-slack-hubs")}>
         <div className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-          {gt`Choose which Project Hubs accept Slack messages, assign addressing handles, and optionally pin a channel home.`}
+          {gt`Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.`}
         </div>
         {status && status.hubs.length > 0 ? (
-          status.hubs.map((hub) => (
-            <HubSlackConfigRow
-              key={hub.projectId}
-              hub={hub}
-              canEdit={canUpdateHub}
-              saving={busyAction === `hub:${hub.projectId}`}
-              onSave={handleSaveHub}
-            />
-          ))
+          status.hubs.map((hub) => {
+            const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
+            const hasDerivedCollision =
+              hub.hubEnabled &&
+              hub.enabled &&
+              hub.handle === null &&
+              derivedSlug !== null &&
+              (derivedSlugCounts.get(derivedSlug) ?? 0) > 1;
+            return (
+              <HubSlackConfigRow
+                key={hub.projectId}
+                hub={hub}
+                hasDerivedCollision={hasDerivedCollision}
+                canEdit={canUpdateHub}
+                saving={busyAction === `hub:${hub.projectId}`}
+                onSave={handleSaveHub}
+              />
+            );
+          })
         ) : (
           <div className="px-3 py-4 sm:px-4">
             <p className="text-xs text-muted-foreground">
               <T>
                 No Project Hubs exist on this environment yet. Enable Project Hub on a project first
-                to configure its Slack handle.
+                to connect it to Slack.
               </T>
             </p>
           </div>

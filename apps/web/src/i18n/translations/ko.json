@@ -23334,10 +23334,8 @@
   "b7945e8623ef9b97": "Slack 사용자 ID",
   "a1f68cc0174a4a56": "표시 이름(선택 사항)",
   "90d1527efccc70ef": "운영자 표시 이름",
-  "ffa1b6edda92383f": "Slack 메시지를 받을 Project Hub를 선택하고, 호출 핸들과 선택적 홈 채널을 지정합니다.",
   "3a069e29e30b737f": "Hub 비활성화됨",
   "edc1b4371931bc0a": "Slack 활성화",
-  "93bed6914f4e45c0": "핸들",
   "f90d73d622ff411d": "홈 채널 ID(선택 사항)",
   "d1e6ada01d7cd534": "현재 세션에는 Project Hub Slack 설정을 볼 권한이 없습니다.",
   "04846d1981b2758f": "Slack 브리지 상태를 불러올 수 없습니다",
@@ -23430,7 +23428,6 @@
   ],
   "c40f17b503c93564": "아직 승인된 Slack 운영자가 없습니다. 링크 코드를 생성하거나 아래에 Slack 사용자 ID를 추가하세요.",
   "c681c6a03e8899d3": "운영자 추가",
-  "6c8dd2916eb6dd7d": "이 환경에 아직 Project Hub가 없습니다. Slack 핸들을 설정하려면 먼저 프로젝트에서 Project Hub를 활성화하세요.",
   "d0dd0384ce558a0b": "Project Hub Slack 설정을 구성하려면 환경에 연결하세요.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "승인된 Slack 운영자",
@@ -23446,5 +23443,10 @@
   "86655d6b9c31a680": "답장만",
   "a9d21f5f286ab5cc": "답장 + 홈 알림",
   "e0f611f162e599a8": [["project"], "의 Outbox 미러링"],
-  "692699ae8d55ee26": "Outbox 미러링"
+  "692699ae8d55ee26": "Outbox 미러링",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

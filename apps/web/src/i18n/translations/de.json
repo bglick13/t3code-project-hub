@@ -24554,10 +24554,8 @@
   "b7945e8623ef9b97": "Slack-Benutzer-ID",
   "a1f68cc0174a4a56": "Anzeigename (optional)",
   "90d1527efccc70ef": "Anzeigename des Operators",
-  "ffa1b6edda92383f": "Wählen Sie aus, welche Project Hubs Slack-Nachrichten annehmen, vergeben Sie Handles und legen Sie optional einen Standardkanal fest.",
   "3a069e29e30b737f": "Hub deaktiviert",
   "edc1b4371931bc0a": "Slack aktivieren",
-  "93bed6914f4e45c0": "Handle",
   "f90d73d622ff411d": "Heimkanal-ID (optional)",
   "d1e6ada01d7cd534": "Ihre Sitzung hat keine Berechtigung, die Slack-Einstellungen von Project Hub anzuzeigen.",
   "04846d1981b2758f": "Status der Slack-Bridge konnte nicht geladen werden",
@@ -24650,7 +24648,6 @@
   ],
   "c40f17b503c93564": "Es sind noch keine Slack-Operatoren autorisiert. Erstellen Sie einen Verknüpfungscode oder fügen Sie unten eine Slack-Benutzer-ID hinzu.",
   "c681c6a03e8899d3": "Operator hinzufügen",
-  "6c8dd2916eb6dd7d": "In dieser Umgebung gibt es noch keine Project Hubs. Aktivieren Sie zuerst Project Hub für ein Projekt, um dessen Slack-Handle festzulegen.",
   "d0dd0384ce558a0b": "Verbinden Sie eine Umgebung, um die Project-Hub-Slack-Einstellungen zu konfigurieren.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Autorisierte Slack-Operatoren",
@@ -24666,5 +24663,10 @@
   "86655d6b9c31a680": "Nur Antworten",
   "a9d21f5f286ab5cc": "Antworten + Kanal-Warnungen",
   "e0f611f162e599a8": ["Outbox-Spiegelung für ", ["project"]],
-  "692699ae8d55ee26": "Outbox-Spiegelung"
+  "692699ae8d55ee26": "Outbox-Spiegelung",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

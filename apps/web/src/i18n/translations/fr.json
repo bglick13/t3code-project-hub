@@ -24587,10 +24587,8 @@
   "b7945e8623ef9b97": "ID utilisateur Slack",
   "a1f68cc0174a4a56": "Nom affiché (facultatif)",
   "90d1527efccc70ef": "Nom affiché de l'opérateur",
-  "ffa1b6edda92383f": "Choisissez les Project Hubs qui acceptent les messages Slack, attribuez des identifiants et épinglez éventuellement un canal principal.",
   "3a069e29e30b737f": "Hub désactivé",
   "edc1b4371931bc0a": "Activer Slack",
-  "93bed6914f4e45c0": "Identifiant",
   "f90d73d622ff411d": "ID du canal principal (facultatif)",
   "d1e6ada01d7cd534": "Votre session n'a pas l'autorisation de consulter les paramètres Slack de Project Hub.",
   "04846d1981b2758f": "Impossible de charger l'état du pont Slack",
@@ -24683,7 +24681,6 @@
   ],
   "c40f17b503c93564": "Aucun opérateur Slack n'est encore autorisé. Générez un code de liaison ou ajoutez un ID utilisateur Slack ci-dessous.",
   "c681c6a03e8899d3": "Ajouter un opérateur",
-  "6c8dd2916eb6dd7d": "Aucun Project Hub n'existe encore sur cet environnement. Activez d'abord Project Hub sur un projet pour configurer son identifiant Slack.",
   "d0dd0384ce558a0b": "Connectez un environnement pour configurer les paramètres Slack de Project Hub.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Opérateurs Slack autorisés",
@@ -24699,5 +24696,10 @@
   "86655d6b9c31a680": "Réponses uniquement",
   "a9d21f5f286ab5cc": "Réponses + alertes du canal",
   "e0f611f162e599a8": ["Miroir Outbox pour ", ["project"]],
-  "692699ae8d55ee26": "Miroir Outbox"
+  "692699ae8d55ee26": "Miroir Outbox",
+  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
+  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
+  "4612307f1501fd59": "Name collision: set a custom handle",
+  "1828b37cfe4e0e75": "Custom handle (optional)",
+  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
 }

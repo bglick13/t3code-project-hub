@@ -1,4 +1,4 @@
-import type { ProjectId } from "@t3tools/contracts";
+import { deriveSlackHandleFromProjectTitle, type ProjectId } from "@t3tools/contracts";
 
 import { truncateWithMarker } from "../projectHubUtils.ts";
 
@@ -51,21 +51,26 @@ const RESERVED_SLACK_HANDLES: ReadonlySet<string> = new Set(["help", "hubs", "ho
 
 const CONVERSATIONAL_STOPWORDS: ReadonlySet<string> = new Set([
   "a",
+  "also",
   "an",
   "are",
+  "btw",
   "can",
   "check",
+  "context",
   "could",
   "did",
   "do",
   "does",
   "fix",
+  "fyi",
   "get",
   "hello",
   "hey",
   "hi",
   "how",
   "i",
+  "info",
   "is",
   "it",
   "just",
@@ -73,14 +78,20 @@ const CONVERSATIONAL_STOPWORDS: ReadonlySet<string> = new Set([
   "list",
   "make",
   "no",
+  "note",
   "ok",
   "okay",
   "ping",
   "please",
   "pls",
+  "ps",
+  "question",
+  "re",
+  "reminder",
   "run",
   "show",
   "status",
+  "summary",
   "sure",
   "test",
   "thank",
@@ -88,8 +99,11 @@ const CONVERSATIONAL_STOPWORDS: ReadonlySet<string> = new Set([
   "that",
   "the",
   "this",
+  "tldr",
+  "todo",
   "update",
   "wait",
+  "warning",
   "we",
   "what",
   "when",
@@ -316,6 +330,267 @@ export interface SlackRoutableHub {
   readonly homeChannelId: string | null;
 }
 
+export function getEffectiveSlackHubTag(
+  hub: Pick<SlackRoutableHub, "handle" | "projectTitle">,
+): string | null {
+  return hub.handle ?? deriveSlackHandleFromProjectTitle(hub.projectTitle);
+}
+
+function normalizeProjectTitleForMatch(title: string): string {
+  return title.trim().replaceAll(/\s+/g, " ").toLowerCase();
+}
+
+export function matchSlackHubsByTarget(
+  enabledHubs: ReadonlyArray<SlackRoutableHub>,
+  rawTarget: string,
+): ReadonlyArray<SlackRoutableHub> {
+  const trimmed = rawTarget.trim().replace(/^[#@]/, "").trim();
+  if (trimmed.length === 0) return [];
+  const normalizedToken = trimmed.toLowerCase();
+  const normalizedTitle = normalizeProjectTitleForMatch(trimmed);
+
+  const customMatches = enabledHubs.filter((hub) => hub.handle === normalizedToken);
+  if (customMatches.length > 0) {
+    return customMatches;
+  }
+
+  return enabledHubs.filter((hub) => {
+    const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
+    const hubTitle = normalizeProjectTitleForMatch(hub.projectTitle);
+    return (
+      (derivedSlug !== null && derivedSlug === normalizedToken) ||
+      (hubTitle.length > 0 && hubTitle === normalizedTitle)
+    );
+  });
+}
+
+type PrefixMatchDelimiter = "symbol" | "colon" | "dash" | "bare";
+
+interface PrefixMatchCandidate {
+  readonly hub: SlackRoutableHub;
+  readonly matchedTextLength: number;
+  readonly explicitRank: 0 | 1;
+  readonly tierRank: 0 | 1;
+  readonly delimiter: PrefixMatchDelimiter;
+  readonly rawTag: string;
+  readonly body: string;
+}
+
+function comparePrefixMatchCandidates(a: PrefixMatchCandidate, b: PrefixMatchCandidate): number {
+  if (a.matchedTextLength !== b.matchedTextLength) {
+    return a.matchedTextLength - b.matchedTextLength;
+  }
+  if (a.explicitRank !== b.explicitRank) {
+    return a.explicitRank - b.explicitRank;
+  }
+  return a.tierRank - b.tierRank;
+}
+
+function matchSingleTokenIdentifier(input: {
+  readonly stripped: string;
+  readonly token: string;
+  readonly isCustomHandle: boolean;
+  readonly explicitOnly: boolean;
+}): {
+  readonly delimiter: PrefixMatchDelimiter;
+  readonly body: string;
+} | null {
+  if (RESERVED_SLACK_HANDLES.has(input.token)) {
+    return null;
+  }
+  const escaped = escapeRegExp(input.token);
+
+  const symbolMatch = new RegExp(`^[#@]${escaped}:?(?:\\s+([\\s\\S]*)|$)`, "i").exec(
+    input.stripped,
+  );
+  if (symbolMatch !== null) {
+    return { delimiter: "symbol", body: symbolMatch[1] ?? "" };
+  }
+
+  const isStopword = CONVERSATIONAL_STOPWORDS.has(input.token);
+  if (!input.isCustomHandle && isStopword) {
+    return null;
+  }
+
+  const colonMatch = new RegExp(`^${escaped}:(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
+  if (colonMatch !== null) {
+    return { delimiter: "colon", body: colonMatch[1] ?? "" };
+  }
+
+  const dashMatch = new RegExp(
+    `^${escaped}(?:\\s*(?:\\u2014|\\u2013)\\s*([\\s\\S]*)|\\s+-(?:\\s+([\\s\\S]*)|$))`,
+    "i",
+  ).exec(input.stripped);
+  if (dashMatch !== null) {
+    return { delimiter: "dash", body: dashMatch[1] ?? dashMatch[2] ?? "" };
+  }
+
+  if (input.explicitOnly || isStopword) {
+    return null;
+  }
+
+  const bareMatch = new RegExp(`^${escaped}(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
+  if (bareMatch !== null) {
+    return { delimiter: "bare", body: bareMatch[1] ?? "" };
+  }
+
+  return null;
+}
+
+function matchExactProjectTitle(input: {
+  readonly stripped: string;
+  readonly projectTitle: string;
+  readonly explicitOnly: boolean;
+}): {
+  readonly delimiter: PrefixMatchDelimiter;
+  readonly matchedTextLength: number;
+  readonly rawTag: string;
+  readonly body: string;
+} | null {
+  const trimmedTitle = input.projectTitle.trim();
+  if (trimmedTitle.length === 0) return null;
+  const words = trimmedTitle.split(/\s+/);
+  const normalizedTitle = words.join(" ").toLowerCase();
+  if (RESERVED_SLACK_HANDLES.has(normalizedTitle)) return null;
+  if (words.length === 1 && CONVERSATIONAL_STOPWORDS.has(normalizedTitle)) {
+    return null;
+  }
+
+  const titlePattern = words.map(escapeRegExp).join("\\s+");
+
+  const colonMatch = new RegExp(`^${titlePattern}:(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
+  if (colonMatch !== null) {
+    return {
+      delimiter: "colon",
+      matchedTextLength: normalizedTitle.length,
+      rawTag: trimmedTitle,
+      body: colonMatch[1] ?? "",
+    };
+  }
+
+  const dashMatch = new RegExp(
+    `^${titlePattern}(?:\\s*(?:\\u2014|\\u2013)\\s*([\\s\\S]*)|\\s+-(?:\\s+([\\s\\S]*)|$))`,
+    "i",
+  ).exec(input.stripped);
+  if (dashMatch !== null) {
+    return {
+      delimiter: "dash",
+      matchedTextLength: normalizedTitle.length,
+      rawTag: trimmedTitle,
+      body: dashMatch[1] ?? dashMatch[2] ?? "",
+    };
+  }
+
+  if (input.explicitOnly) {
+    return null;
+  }
+
+  const bareMatch = new RegExp(`^${titlePattern}(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
+  if (bareMatch !== null) {
+    return {
+      delimiter: "bare",
+      matchedTextLength: normalizedTitle.length,
+      rawTag: trimmedTitle,
+      body: bareMatch[1] ?? "",
+    };
+  }
+
+  return null;
+}
+
+function findBestPrefixMatches(
+  stripped: string,
+  enabledHubs: ReadonlyArray<SlackRoutableHub>,
+  options: { readonly explicitOnly: boolean },
+): ReadonlyArray<PrefixMatchCandidate> {
+  const perHubBest: Array<PrefixMatchCandidate> = [];
+
+  for (const hub of enabledHubs) {
+    const hubCandidates: Array<PrefixMatchCandidate> = [];
+
+    if (hub.handle !== null) {
+      const customMatch = matchSingleTokenIdentifier({
+        stripped,
+        token: hub.handle,
+        isCustomHandle: true,
+        explicitOnly: options.explicitOnly,
+      });
+      if (customMatch !== null) {
+        hubCandidates.push({
+          hub,
+          matchedTextLength: hub.handle.length,
+          explicitRank: customMatch.delimiter === "bare" ? 0 : 1,
+          tierRank: 1,
+          delimiter: customMatch.delimiter,
+          rawTag: hub.handle,
+          body: customMatch.body,
+        });
+      }
+    }
+
+    const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
+    if (derivedSlug !== null) {
+      const slugMatch = matchSingleTokenIdentifier({
+        stripped,
+        token: derivedSlug,
+        isCustomHandle: false,
+        explicitOnly: options.explicitOnly,
+      });
+      if (slugMatch !== null) {
+        hubCandidates.push({
+          hub,
+          matchedTextLength: derivedSlug.length,
+          explicitRank: slugMatch.delimiter === "bare" ? 0 : 1,
+          tierRank: 0,
+          delimiter: slugMatch.delimiter,
+          rawTag: derivedSlug,
+          body: slugMatch.body,
+        });
+      }
+    }
+
+    const titleMatch = matchExactProjectTitle({
+      stripped,
+      projectTitle: hub.projectTitle,
+      explicitOnly: options.explicitOnly,
+    });
+    if (titleMatch !== null) {
+      hubCandidates.push({
+        hub,
+        matchedTextLength: titleMatch.matchedTextLength,
+        explicitRank: titleMatch.delimiter === "bare" ? 0 : 1,
+        tierRank: 0,
+        delimiter: titleMatch.delimiter,
+        rawTag: titleMatch.rawTag,
+        body: titleMatch.body,
+      });
+    }
+
+    if (hubCandidates.length > 0) {
+      let bestForHub = hubCandidates[0]!;
+      for (let i = 1; i < hubCandidates.length; i += 1) {
+        if (comparePrefixMatchCandidates(hubCandidates[i]!, bestForHub) > 0) {
+          bestForHub = hubCandidates[i]!;
+        }
+      }
+      perHubBest.push(bestForHub);
+    }
+  }
+
+  if (perHubBest.length === 0) return [];
+
+  let globalBest = perHubBest[0]!;
+  for (let i = 1; i < perHubBest.length; i += 1) {
+    if (comparePrefixMatchCandidates(perHubBest[i]!, globalBest) > 0) {
+      globalBest = perHubBest[i]!;
+    }
+  }
+
+  return perHubBest.filter(
+    (candidate) => comparePrefixMatchCandidates(candidate, globalBest) === 0,
+  );
+}
+
 export type SlackRouteDecision =
   | { readonly kind: "command"; readonly command: "help" | "hubs" | "home_off" | "home_show" }
   | { readonly kind: "command"; readonly command: "home_set"; readonly handle: string }
@@ -329,8 +604,10 @@ export type SlackRouteDecision =
         | "bound_thread"
         | "explicit_colon"
         | "explicit_handle"
+        | "explicit_tag"
         | "channel_home"
-        | "single_dm_hub";
+        | "single_dm_hub"
+        | "single_hub";
     }
   | {
       readonly kind: "bound_thread_conflict";
@@ -348,6 +625,11 @@ export type SlackRouteDecision =
       readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
     }
   | {
+      readonly kind: "ambiguous_tag";
+      readonly requestedTag: string;
+      readonly matchingHubs: ReadonlyArray<SlackRoutableHub>;
+    }
+  | {
       readonly kind: "empty_message";
       readonly projectId: ProjectId;
       readonly handle: string | null;
@@ -357,6 +639,8 @@ export type SlackRouteDecision =
       readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
     };
 
+// Precedence: (1) bound thread, (2) explicit tag/project prefix (longest-match, custom handle > derived),
+// (3) channel home default, (4) single enabled Hub default, (5) stateless disambiguation hint.
 export function resolveSlackRoute(input: {
   readonly rawText: string;
   readonly botUserId: string;
@@ -376,9 +660,16 @@ export function resolveSlackRoute(input: {
   if (/^home\s+off$/i.test(stripped)) {
     return { kind: "command", command: "home_off" };
   }
-  const homeSetMatch = /^home\s+([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$/i.exec(stripped);
-  if (homeSetMatch?.[1] !== undefined) {
-    return { kind: "command", command: "home_set", handle: homeSetMatch[1].toLowerCase() };
+  const singleHomeSetMatch = /^home\s+[#@]?([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})$/i.exec(stripped);
+  if (singleHomeSetMatch?.[1] !== undefined) {
+    return { kind: "command", command: "home_set", handle: singleHomeSetMatch[1].toLowerCase() };
+  }
+  const multiWordHomeSetMatch = /^home\s+(.+)$/i.exec(stripped);
+  if (
+    multiWordHomeSetMatch?.[1] !== undefined &&
+    matchSlackHubsByTarget(input.enabledHubs, multiWordHomeSetMatch[1]).length > 0
+  ) {
+    return { kind: "command", command: "home_set", handle: multiWordHomeSetMatch[1].trim() };
   }
   if (/^home$/i.test(stripped)) {
     return { kind: "command", command: "home_show" };
@@ -388,20 +679,21 @@ export function resolveSlackRoute(input: {
     return { kind: "command", command: "link", code: linkMatch[1].toUpperCase() };
   }
 
-  // Explicit `<alias>:` requires whitespace or end-of-string after `:` so URLs like `https://...` don't match.
-  const explicitColonMatch = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,31}):(?:\s+([\s\S]*)|$)/.exec(stripped);
-  const explicitColonHandle = explicitColonMatch?.[1]?.toLowerCase() ?? null;
-  const explicitColonBody = explicitColonMatch?.[2] ?? "";
-
   // Precedence (1): Bound thread -> pinned project_id.
   if (input.boundProjectId !== null) {
     const boundHub = input.enabledHubs.find((hub) => hub.projectId === input.boundProjectId);
     if (boundHub === undefined) {
       return { kind: "bound_hub_disabled", boundProjectId: input.boundProjectId };
     }
-    if (explicitColonHandle !== null) {
-      if (boundHub.handle !== null && explicitColonHandle === boundHub.handle) {
-        const body = unwrapSlackMrkdwn(explicitColonBody);
+    const explicitMatches = findBestPrefixMatches(stripped, input.enabledHubs, {
+      explicitOnly: true,
+    });
+    if (explicitMatches.length > 0) {
+      const boundMatch = explicitMatches.find(
+        (candidate) => candidate.hub.projectId === boundHub.projectId,
+      );
+      if (boundMatch !== undefined) {
+        const body = unwrapSlackMrkdwn(boundMatch.body);
         if (body.length === 0) {
           return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
         }
@@ -413,19 +705,14 @@ export function resolveSlackRoute(input: {
           matchedBy: "bound_thread",
         };
       }
-      // Only treat `<word>:` as a conflict in a bound thread if `<word>` matches another enabled Hub;
-      // everyday prefixes like "Also: ...", "FYI: ...", or "Note: ..." route normally to the bound Hub.
-      const conflictingHub = input.enabledHubs.find(
-        (hub) => hub.projectId !== boundHub.projectId && hub.handle === explicitColonHandle,
-      );
-      if (conflictingHub !== undefined) {
-        return {
-          kind: "bound_thread_conflict",
-          boundProjectId: boundHub.projectId,
-          boundHandle: boundHub.handle,
-          requestedHandle: explicitColonHandle,
-        };
-      }
+      // Only treat explicit addressing as a conflict in a bound thread if it matches another enabled Hub;
+      // everyday prefixes like "Also: ...", "FYI: ...", "Note: ...", or "Status: ..." route normally.
+      return {
+        kind: "bound_thread_conflict",
+        boundProjectId: boundHub.projectId,
+        boundHandle: boundHub.handle,
+        requestedHandle: explicitMatches[0]!.rawTag,
+      };
     }
     const body = unwrapSlackMrkdwn(stripped);
     if (body.length === 0) {
@@ -440,49 +727,53 @@ export function resolveSlackRoute(input: {
     };
   }
 
-  // Precedence (2a): Explicit `<handle>:` (trailing colon forces explicit alias match; typos error cleanly).
-  if (explicitColonHandle !== null) {
-    const matched = input.enabledHubs.find((hub) => hub.handle === explicitColonHandle);
-    if (matched === undefined) {
-      return {
-        kind: "unknown_handle",
-        requestedHandle: explicitColonHandle,
-        enabledHubs: input.enabledHubs,
-      };
-    }
-    const body = unwrapSlackMrkdwn(explicitColonBody);
+  // Precedence (2): Explicit leading tag / project name prefix (longest-match first, custom handle > derived).
+  const prefixMatches = findBestPrefixMatches(stripped, input.enabledHubs, { explicitOnly: false });
+  if (prefixMatches.length === 1) {
+    const matched = prefixMatches[0]!;
+    const body = unwrapSlackMrkdwn(matched.body);
     if (body.length === 0) {
-      return { kind: "empty_message", projectId: matched.projectId, handle: matched.handle };
+      return {
+        kind: "empty_message",
+        projectId: matched.hub.projectId,
+        handle: matched.hub.handle,
+      };
     }
     return {
       kind: "route",
-      projectId: matched.projectId,
-      handle: matched.handle,
+      projectId: matched.hub.projectId,
+      handle: matched.hub.handle,
       body,
-      matchedBy: "explicit_colon",
+      matchedBy:
+        matched.delimiter === "colon"
+          ? "explicit_colon"
+          : matched.delimiter === "bare"
+            ? "explicit_handle"
+            : "explicit_tag",
+    };
+  }
+  if (prefixMatches.length > 1) {
+    return {
+      kind: "ambiguous_tag",
+      requestedTag: prefixMatches[0]!.rawTag,
+      matchingHubs: prefixMatches.map((candidate) => candidate.hub),
     };
   }
 
-  // Precedence (2b): Explicit bare `<handle>` prefix (exact case-insensitive match, excluding reserved & stopwords).
-  const bareHandleMatch = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,31})(?:\s+([\s\S]*)|$)/.exec(stripped);
-  if (bareHandleMatch?.[1] !== undefined) {
-    const candidate = bareHandleMatch[1].toLowerCase();
-    if (!RESERVED_SLACK_HANDLES.has(candidate) && !CONVERSATIONAL_STOPWORDS.has(candidate)) {
-      const matched = input.enabledHubs.find((hub) => hub.handle === candidate);
-      if (matched !== undefined) {
-        const body = unwrapSlackMrkdwn(bareHandleMatch[2] ?? "");
-        if (body.length === 0) {
-          return { kind: "empty_message", projectId: matched.projectId, handle: matched.handle };
-        }
-        return {
-          kind: "route",
-          projectId: matched.projectId,
-          handle: matched.handle,
-          body,
-          matchedBy: "explicit_handle",
-        };
-      }
-    }
+  // Trailing colon after a non-stopword single token errors cleanly on typos instead of falling through;
+  // requires whitespace or end-of-string after `:` so URLs like `https://...` don't match.
+  const explicitColonMatch = /^([a-zA-Z0-9][a-zA-Z0-9_-]{0,31}):(?:\s+([\s\S]*)|$)/.exec(stripped);
+  const explicitColonHandle = explicitColonMatch?.[1]?.toLowerCase() ?? null;
+  if (
+    explicitColonHandle !== null &&
+    !CONVERSATIONAL_STOPWORDS.has(explicitColonHandle) &&
+    !RESERVED_SLACK_HANDLES.has(explicitColonHandle)
+  ) {
+    return {
+      kind: "unknown_handle",
+      requestedHandle: explicitColonHandle,
+      enabledHubs: input.enabledHubs,
+    };
   }
 
   // Precedence (3): Channel default (`home`).
@@ -505,8 +796,8 @@ export function resolveSlackRoute(input: {
     };
   }
 
-  // Precedence (4): Single enabled Hub in DM.
-  if (input.isDm && input.enabledHubs.length === 1) {
+  // Precedence (4): Single-enabled-hub default (when only 1 Hub is enabled for Slack).
+  if (input.enabledHubs.length === 1) {
     const onlyHub = input.enabledHubs[0]!;
     const body = unwrapSlackMrkdwn(stripped);
     if (body.length === 0) {
@@ -517,11 +808,11 @@ export function resolveSlackRoute(input: {
       projectId: onlyHub.projectId,
       handle: onlyHub.handle,
       body,
-      matchedBy: "single_dm_hub",
+      matchedBy: input.isDm ? "single_dm_hub" : "single_hub",
     };
   }
 
-  // Precedence (5): Stateless threaded hint listing enabled handles.
+  // Precedence (5): Stateless threaded hint listing enabled Hubs.
   return {
     kind: "ambiguous",
     enabledHubs: input.enabledHubs,
