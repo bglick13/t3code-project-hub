@@ -1075,11 +1075,11 @@ export function SharedArtifactPageContent({
   };
 
   return (
-    <div className="flex min-h-dvh flex-col bg-background text-foreground">
+    <div className="flex h-dvh max-h-full flex-col overflow-hidden bg-background pb-safe text-foreground">
       {/* Persistent unforgeable UGC header bar rendered outside any artifact iframe. */}
       <header
         role="banner"
-        className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-4 py-2 backdrop-blur-xs"
+        className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-4 py-2 backdrop-blur-xs"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
           <Badge variant="secondary" size="sm">
@@ -1114,12 +1114,12 @@ export function SharedArtifactPageContent({
 
       <main className="flex min-h-0 flex-1 flex-col">
         {state.status === "loading" ? (
-          <div className="flex flex-1 items-center justify-center gap-2 p-8 text-sm text-muted-foreground">
+          <div className="flex min-h-0 flex-1 items-center-safe justify-center gap-2 overflow-y-auto scrollbar-gutter-both p-8 text-sm text-muted-foreground">
             <Spinner size="sm" />
             <T>Loading shared artifact...</T>
           </div>
         ) : state.status === "sign_in_required" ? (
-          <div className="flex flex-1 items-center justify-center p-6">
+          <div className="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto scrollbar-gutter-both p-6">
             <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-border bg-card p-6 text-center">
               <LockIcon className="size-6 text-muted-foreground" />
               <h1 className="text-base font-semibold text-foreground">
@@ -1138,7 +1138,7 @@ export function SharedArtifactPageContent({
             </div>
           </div>
         ) : state.status === "access_denied" ? (
-          <div className="flex flex-1 items-center justify-center p-6">
+          <div className="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto scrollbar-gutter-both p-6">
             <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-border bg-card p-6 text-center">
               <LockIcon className="size-6 text-muted-foreground" />
               <h1 className="text-base font-semibold text-foreground">
@@ -1162,7 +1162,7 @@ export function SharedArtifactPageContent({
             </div>
           </div>
         ) : state.status === "not_found" ? (
-          <div className="flex flex-1 items-center justify-center p-6">
+          <div className="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto scrollbar-gutter-both p-6">
             <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-border bg-card p-6 text-center">
               <AlertTriangleIcon className="size-6 text-muted-foreground" />
               <h1 className="text-base font-semibold text-foreground">
@@ -1174,7 +1174,7 @@ export function SharedArtifactPageContent({
             </div>
           </div>
         ) : state.status === "unavailable" ? (
-          <div className="flex flex-1 items-center justify-center p-6">
+          <div className="flex min-h-0 flex-1 items-center-safe justify-center overflow-y-auto scrollbar-gutter-both p-6">
             <div className="flex max-w-md flex-col items-center gap-3 rounded-lg border border-border bg-card p-6 text-center">
               <AlertTriangleIcon className="size-6 text-muted-foreground" />
               <h1 className="text-base font-semibold text-foreground">
@@ -1193,7 +1193,7 @@ export function SharedArtifactPageContent({
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-            <ScrollArea className="min-h-0 flex-1">
+            <ScrollArea className="min-h-0 min-w-0 flex-1">
               <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-6 sm:px-6">
                 <div className="flex flex-col gap-2 border-b border-border pb-4">
                   <div className="flex flex-wrap items-center gap-2">
@@ -1300,7 +1300,7 @@ export function SharedArtifactPageContent({
             {showCommentsSection && commentsPanelOpen ? (
               <aside
                 aria-label={gt`Shared artifact comments`}
-                className="flex min-h-[320px] w-full shrink-0 flex-col border-t border-border lg:min-h-0 lg:w-96 lg:border-t-0 lg:border-l"
+                className="flex h-[45%] min-h-0 w-full shrink-0 flex-col border-t border-border lg:h-full lg:w-96 lg:border-t-0 lg:border-l"
               >
                 <ArtifactCommentRail
                   mode="shared"

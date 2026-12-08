@@ -946,3 +946,179 @@ it("refreshes an open reviewer tab on live snapshot updates while preserving dra
   await expect.element(screen.getByText("Draft preserved across comments refresh")).toBeVisible();
   expect(submittedPayloads.map((p) => p.artifactVersion)).toEqual([1, 2, 3]);
 });
+
+it("scrolls a tall shared markdown artifact inside a viewport-constrained overflow-hidden host", async () => {
+  const prevViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1280, 600);
+  await using _restoreViewport = {
+    [Symbol.asyncDispose]: () => page.viewport(prevViewport.width, prevViewport.height),
+  };
+
+  const tallMarkdown = Array.from(
+    { length: 60 },
+    (_, i) =>
+      `## Section ${i + 1}\n\nParagraph ${i + 1} with enough vertical content to exceed the viewport height.`,
+  ).join("\n\n");
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/v1/shares/tok-tall")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            title: "Tall Design Spec",
+            content: tallMarkdown,
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  const host = document.createElement("div");
+  host.style.height = "600px";
+  host.style.overflow = "hidden";
+
+  await using screen = await render(
+    <SharedArtifactPageContent
+      shareToken="tok-tall"
+      auth={makeAuth()}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+    { container: host },
+  );
+
+  await expect.element(screen.getByText("Tall Design Spec")).toBeVisible();
+  const viewport = host.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  expect(viewport).not.toBeNull();
+  expect(viewport!.clientHeight).toBeGreaterThan(0);
+  expect(viewport!.clientHeight).toBeLessThanOrEqual(600);
+  expect(viewport!.scrollHeight).toBeGreaterThan(viewport!.clientHeight);
+
+  viewport!.scrollTop = 300;
+  expect(viewport!.scrollTop).toBeGreaterThan(0);
+});
+
+it("keeps artifact and comments panes independently scrollable without clipping on narrow and desktop viewports", async () => {
+  const prevViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(390, 667);
+  await using _restoreViewport = {
+    [Symbol.asyncDispose]: () => page.viewport(prevViewport.width, prevViewport.height),
+  };
+
+  const tallMarkdown = Array.from(
+    { length: 40 },
+    (_, i) => `Paragraph ${i + 1} inside a shared artifact view.`,
+  ).join("\n\n");
+  const manyComments: ReadonlyArray<RelayPublicShareComment> = Array.from(
+    { length: 15 },
+    (_, i) => ({
+      id: `cloud-scroll-${i + 1}`,
+      shareId: "share-scroll",
+      seq: i + 1,
+      parentCommentId: null,
+      origin: "external",
+      anchorKind: "document",
+      artifactVersion: 2,
+      quote: "",
+      prefixContext: "",
+      suffixContext: "",
+      startOffset: 0,
+      endOffset: 0,
+      authorDisplayName: `Reviewer ${i + 1}`,
+      authorEmail: null,
+      isOwnComment: false,
+      isOwnerAuthor: false,
+      body: `Comment body ${i + 1} with enough lines to force the comments rail to scroll.`,
+      resolvedAt: null,
+      resolvedBy: null,
+      hiddenAt: null,
+      hiddenBy: null,
+      createdAt: `2026-12-08T01:${String(i).padStart(2, "0")}:00.000Z`,
+      updatedAt: `2026-12-08T01:${String(i).padStart(2, "0")}:00.000Z`,
+    }),
+  );
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/v1/shares/tok-scroll-panes")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            shareId: "share-scroll",
+            title: "Two-Pane Scroll Spec",
+            effectiveRole: "commenter",
+            content: tallMarkdown,
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/v1/shares/tok-scroll-panes/comments")) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-scroll",
+        effectiveRole: "commenter",
+        canComment: false,
+        isSignedIn: false,
+        comments: manyComments,
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  // Match #root with safe-area top padding so the root shell must fit inside host content height.
+  const host = document.createElement("div");
+  host.style.boxSizing = "border-box";
+  host.style.height = "667px";
+  host.style.paddingTop = "44px";
+  host.style.overflow = "hidden";
+
+  await using screen = await render(
+    <SharedArtifactPageContent
+      shareToken="tok-scroll-panes"
+      auth={makeAuth()}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+    { container: host },
+  );
+
+  await expect.element(screen.getByText("Two-Pane Scroll Spec")).toBeVisible();
+  await expect.element(screen.getByText("Reviewer 1")).toBeVisible();
+
+  const assertBothPanesScroll = () => {
+    const viewports = host.querySelectorAll<HTMLElement>('[data-slot="scroll-area-viewport"]');
+    expect(viewports.length).toBe(2);
+    const hostRect = host.getBoundingClientRect();
+    for (const vp of viewports) {
+      expect(vp.clientHeight).toBeGreaterThan(100);
+      expect(vp.getBoundingClientRect().bottom).toBeLessThanOrEqual(hostRect.bottom + 1);
+      expect(vp.scrollHeight).toBeGreaterThan(vp.clientHeight);
+      vp.scrollTop = 120;
+      expect(vp.scrollTop).toBeGreaterThan(0);
+    }
+    return [viewports[0]!, viewports[1]!] as const;
+  };
+
+  // Narrow/mobile stacked layout (< lg).
+  assertBothPanesScroll();
+
+  // Desktop side-by-side layout (lg:flex-row).
+  await page.viewport(1280, 600);
+  host.style.height = "600px";
+  host.style.paddingTop = "0px";
+  await vi.waitFor(() => {
+    const [artifactViewport, commentsViewport] = assertBothPanesScroll();
+    expect(commentsViewport.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+      artifactViewport.getBoundingClientRect().right - 1,
+    );
+  });
+});

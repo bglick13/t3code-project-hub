@@ -14,7 +14,7 @@ function SharedArtifactRoute() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-dvh items-center justify-center">
+        <div className="flex h-dvh max-h-full items-center justify-center">
           <Spinner size="sm" />
         </div>
       }
