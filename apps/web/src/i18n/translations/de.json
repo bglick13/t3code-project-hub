@@ -24662,5 +24662,9 @@
       "v": "v"
     },
     " Versuche übrig. Erstelle einen neuen Code, um ihn in dieser Sitzung anzuzeigen."
-  ]
+  ],
+  "86655d6b9c31a680": "Nur Antworten",
+  "a9d21f5f286ab5cc": "Antworten + Kanal-Warnungen",
+  "e0f611f162e599a8": ["Outbox-Spiegelung für ", ["project"]],
+  "692699ae8d55ee26": "Outbox-Spiegelung"
 }

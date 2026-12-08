@@ -59,8 +59,14 @@ describe("SlackRouting", () => {
           readonly bot?: ReadonlyArray<string>;
         };
       };
+      readonly settings?: {
+        readonly interactivity?: {
+          readonly is_enabled?: boolean;
+        };
+      };
     };
     expect(parsed.oauth_config?.scopes?.bot).toContain("users:read");
+    expect(parsed.settings?.interactivity?.is_enabled).toBe(true);
     expect(parsed.features?.app_home).toEqual({
       home_tab_enabled: false,
       messages_tab_enabled: true,
@@ -72,6 +78,7 @@ describe("SlackRouting", () => {
     const decodedYaml = decodeURIComponent(new URL(url).searchParams.get("manifest_yaml") ?? "");
     const decodedParsed = Yaml.parse(decodedYaml) as typeof parsed;
     expect(decodedParsed.oauth_config?.scopes?.bot).toContain("users:read");
+    expect(decodedParsed.settings?.interactivity?.is_enabled).toBe(true);
     expect(decodedParsed.features?.app_home).toEqual({
       home_tab_enabled: false,
       messages_tab_enabled: true,

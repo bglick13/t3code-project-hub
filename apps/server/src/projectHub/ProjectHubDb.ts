@@ -1084,6 +1084,7 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
             outbox_id TEXT,
             outbox_revision INTEGER,
             delivery_state TEXT NOT NULL DEFAULT 'accepted',
+            action_handles_json TEXT,
             created_at TEXT NOT NULL,
             PRIMARY KEY (team_id, channel_id, ts)
           )

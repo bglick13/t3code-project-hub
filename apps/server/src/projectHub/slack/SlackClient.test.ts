@@ -20,6 +20,8 @@ const startLoopbackSlackFixture = () =>
   Effect.acquireRelease(
     Effect.promise(async () => {
       let postAttempts = 0;
+      const postedPayloads: Array<Record<string, unknown>> = [];
+      const updatedPayloads: Array<Record<string, unknown>> = [];
       const postedTexts: Array<string> = [];
       const receivedAcks: Array<string> = [];
       const ackWaiters = new Map<string, () => void>();
@@ -86,7 +88,8 @@ const startLoopbackSlackFixture = () =>
             postAttempts += 1;
             const rawBody = Buffer.concat(chunks).toString("utf8");
             try {
-              const body = JSON.parse(rawBody) as { text?: string };
+              const body = JSON.parse(rawBody) as Record<string, unknown>;
+              postedPayloads.push(body);
               if (typeof body.text === "string") {
                 postedTexts.push(body.text);
               }
@@ -97,6 +100,18 @@ const startLoopbackSlackFixture = () =>
               res.writeHead(429, { "retry-after": "1" });
               res.end("ratelimited");
               return;
+            }
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true, channel: "C01TEST", ts: "1733659200.999999" }));
+            return;
+          }
+          if (parsedUrl.pathname === "/chat.update") {
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            try {
+              const body = JSON.parse(rawBody) as Record<string, unknown>;
+              updatedPayloads.push(body);
+            } catch {
+              // ignore
             }
             res.writeHead(200, { "content-type": "application/json" });
             res.end(JSON.stringify({ ok: true, channel: "C01TEST", ts: "1733659200.999999" }));
@@ -150,6 +165,8 @@ const startLoopbackSlackFixture = () =>
         socketUrl: `ws://127.0.0.1:${port}/socket`,
         getPostAttempts: () => postAttempts,
         postedTexts,
+        postedPayloads,
+        updatedPayloads,
         receivedAcks,
         nextWsConnected,
         waitForAck,
@@ -441,6 +458,141 @@ it.live(
         expect(fixture.receivedAcks).toContain("env-cap-2");
         expect(fixture.receivedAcks).not.toContain("env-cap-3-overflow");
         expect(Queue.sizeUnsafe(bounded)).toBe(2);
+      }),
+    ),
+);
+
+it.live(
+  "scrubs inline secrets across Block Kit text fields on chat.postMessage and chat.update while preserving share URLs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* startLoopbackSlackFixture();
+        const client = yield* SlackClient.makeSlackClient({
+          apiBaseUrl: fixture.apiBaseUrl,
+          allowCustomSocketHost: true,
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+
+        const blocks = [
+          {
+            type: "section" as const,
+            text: {
+              type: "mrkdwn" as const,
+              text: "Secret sk-1234567890abcdef1234567890 in section",
+            },
+          },
+          {
+            type: "actions" as const,
+            elements: [
+              {
+                type: "button" as const,
+                action_id: "b3_outbox_opt:0",
+                text: {
+                  type: "plain_text" as const,
+                  text: "Use xoxb-9999999999-secretbutton",
+                },
+                value: "opaque-handle-1",
+              },
+              {
+                type: "button" as const,
+                action_id: "b3_artifact_link",
+                text: { type: "plain_text" as const, text: "Open artifact" },
+                url: "https://app.b3hub.dev/s/share-token-abc",
+              },
+            ],
+          },
+          {
+            type: "context" as const,
+            elements: [
+              {
+                type: "mrkdwn" as const,
+                text: "Context Bearer topSecretToken999",
+              },
+            ],
+          },
+        ];
+
+        yield* client.chatPostMessage({
+          botToken: "xoxb-test-token",
+          channel: "C01TEST",
+          text: "Fallback ghp_1234567890abcdef1234567890",
+          blocks,
+          unfurlLinks: false,
+          unfurlMedia: false,
+        });
+
+        const postedJson = JSON.stringify(fixture.postedPayloads.at(-1));
+        expect(postedJson).not.toContain("sk-1234567890abcdef1234567890");
+        expect(postedJson).not.toContain("xoxb-9999999999-secretbutton");
+        expect(postedJson).not.toContain("topSecretToken999");
+        expect(postedJson).not.toContain("ghp_1234567890abcdef1234567890");
+        expect(postedJson).toContain("https://app.b3hub.dev/s/share-token-abc");
+        expect(fixture.postedPayloads.at(-1)?.unfurl_links).toBe(false);
+        expect(fixture.postedPayloads.at(-1)?.unfurl_media).toBe(false);
+
+        yield* client.chatUpdate({
+          botToken: "xoxb-test-token",
+          channel: "C01TEST",
+          ts: "1733659200.999999",
+          text: "Updated Bearer anotherSecretToken999",
+          blocks,
+        });
+
+        const updatedJson = JSON.stringify(fixture.updatedPayloads.at(-1));
+        expect(updatedJson).not.toContain("sk-1234567890abcdef1234567890");
+        expect(updatedJson).not.toContain("anotherSecretToken999");
+        expect(updatedJson).toContain("[redacted]");
+      }),
+    ),
+);
+
+it.live(
+  "ACKs Socket Mode interactive envelopes via non-blocking bounded admission and withholds ACK when full",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* startLoopbackSlackFixture();
+        const client = yield* SlackClient.makeSlackClient({
+          apiBaseUrl: fixture.apiBaseUrl,
+          allowCustomSocketHost: true,
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+
+        const bounded = yield* Queue.bounded<{ readonly type?: string | undefined }>(1);
+
+        const sessionFiber = yield* Effect.forkChild(
+          client.runSocketSession({
+            socketUrl: fixture.socketUrl,
+            handlers: {
+              tryEnqueueInteractive: (envelope) => Queue.offerUnsafe(bounded, envelope),
+            },
+          }),
+        );
+
+        const serverWs = yield* Effect.promise(() => fixture.nextWsConnected());
+        serverWs.send(
+          JSON.stringify({
+            envelope_id: "env-int-1",
+            type: "interactive",
+            payload: { type: "block_actions", actions: [{ action_id: "b3_outbox_opt:0" }] },
+          }),
+        );
+        yield* Effect.promise(() => fixture.waitForAck("env-int-1"));
+
+        // Second interactive envelope overflows the 1-slot queue -> ACK withheld.
+        serverWs.send(
+          JSON.stringify({
+            envelope_id: "env-int-2-overflow",
+            type: "interactive",
+            payload: { type: "block_actions", actions: [{ action_id: "b3_outbox_opt:1" }] },
+          }),
+        );
+        serverWs.send(JSON.stringify({ type: "disconnect", reason: "refresh_requested" }));
+
+        const outcome = yield* Fiber.join(sessionFiber);
+        expect(outcome.reason).toBe("refresh_requested");
+        expect(fixture.receivedAcks).toContain("env-int-1");
+        expect(fixture.receivedAcks).not.toContain("env-int-2-overflow");
+        expect(Queue.sizeUnsafe(bounded)).toBe(1);
       }),
     ),
 );

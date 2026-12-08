@@ -24596,5 +24596,9 @@
       "v": "v"
     },
     " tentativas restantes. Gere um novo código para visualizá-lo nesta sessão."
-  ]
+  ],
+  "86655d6b9c31a680": "Apenas respostas",
+  "a9d21f5f286ab5cc": "Respostas + alertas no canal",
+  "e0f611f162e599a8": ["Espelhamento da Outbox para ", ["project"]],
+  "692699ae8d55ee26": "Espelhamento da Outbox"
 }

@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { encodeJson, scrubInlineSecrets } from "../projectHubUtils.ts";
+import { scrubSlackBlocks, type SlackBlock, type SlackInteractiveEnvelope } from "./SlackBlocks.ts";
 import type { SlackEventsApiEnvelope } from "./SlackRouting.ts";
 
 const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
@@ -67,6 +68,7 @@ export interface SlackSocketSessionHandlers {
   readonly onHello?: (info: SlackSocketHelloInfo) => Effect.Effect<void, SlackClientError>;
   readonly onDisconnect?: (reason: string) => Effect.Effect<void>;
   readonly tryEnqueueEventsApi?: (envelope: SlackEventsApiEnvelope) => boolean;
+  readonly tryEnqueueInteractive?: (envelope: SlackInteractiveEnvelope) => boolean;
 }
 
 export interface SlackSocketSessionOutcome {
@@ -89,8 +91,16 @@ export class SlackClient extends Context.Service<
       readonly channel: string;
       readonly threadTs?: string | undefined;
       readonly text: string;
+      readonly blocks?: ReadonlyArray<SlackBlock> | undefined;
       readonly unfurlLinks?: boolean | undefined;
       readonly unfurlMedia?: boolean | undefined;
+    }) => Effect.Effect<SlackPostMessageResult, SlackClientError>;
+    readonly chatUpdate: (input: {
+      readonly botToken: string;
+      readonly channel: string;
+      readonly ts: string;
+      readonly text: string;
+      readonly blocks?: ReadonlyArray<SlackBlock> | undefined;
     }) => Effect.Effect<SlackPostMessageResult, SlackClientError>;
     readonly addReaction: (input: {
       readonly botToken: string;
@@ -319,14 +329,19 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
   const chatPostMessage: SlackClient["Service"]["chatPostMessage"] = Effect.fn(
     "SlackClient.chatPostMessage",
   )(function* (input) {
-    // Always scrub inline secrets at the shared Slack outbound boundary.
+    // Always scrub inline secrets across fallback text and every Block Kit text field.
     const safeText = scrubInlineSecrets(input.text);
+    const safeBlocks =
+      input.blocks !== undefined && input.blocks.length > 0
+        ? scrubSlackBlocks(input.blocks)
+        : undefined;
     const res = yield* callSlackApi<{ readonly channel?: unknown; readonly ts?: unknown }>(
       "chat.postMessage",
       input.botToken,
       {
         channel: input.channel,
         text: safeText,
+        ...(safeBlocks !== undefined ? { blocks: safeBlocks } : {}),
         ...(input.threadTs !== undefined ? { thread_ts: input.threadTs } : {}),
         unfurl_links: input.unfurlLinks ?? false,
         unfurl_media: input.unfurlMedia ?? false,
@@ -340,6 +355,31 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     }
     return { channel: res.channel, ts: res.ts };
   });
+
+  const chatUpdate: SlackClient["Service"]["chatUpdate"] = Effect.fn("SlackClient.chatUpdate")(
+    function* (input) {
+      // Always scrub inline secrets across fallback text and every Block Kit text field.
+      const safeText = scrubInlineSecrets(input.text);
+      const safeBlocks =
+        input.blocks !== undefined && input.blocks.length > 0
+          ? scrubSlackBlocks(input.blocks)
+          : undefined;
+      const res = yield* callSlackApi<{ readonly channel?: unknown; readonly ts?: unknown }>(
+        "chat.update",
+        input.botToken,
+        {
+          channel: input.channel,
+          ts: input.ts,
+          text: safeText,
+          ...(safeBlocks !== undefined ? { blocks: safeBlocks } : {}),
+        },
+      );
+      return {
+        channel: typeof res.channel === "string" ? res.channel : input.channel,
+        ts: typeof res.ts === "string" ? res.ts : input.ts,
+      };
+    },
+  );
 
   const addReaction: SlackClient["Service"]["addReaction"] = Effect.fn("SlackClient.addReaction")(
     function* (input) {
@@ -564,29 +604,36 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
             const frameType = typeof frame.type === "string" ? frame.type : "";
 
             if (
-              frameType === "events_api" &&
+              (frameType === "events_api" || frameType === "interactive") &&
               frame.payload !== null &&
               typeof frame.payload === "object" &&
               !Array.isArray(frame.payload)
             ) {
-              const payload = frame.payload as SlackEventsApiEnvelope;
-              if (input.handlers.tryEnqueueEventsApi !== undefined) {
-                // Gate Socket Mode ACK on non-blocking bounded admission so full queues
-                // never leak suspended fibers or ACK envelopes that cannot be buffered.
-                if (!input.handlers.tryEnqueueEventsApi(payload)) {
-                  withheldAckCount += 1;
-                  const nowMs = clock.currentTimeMillisUnsafe();
-                  if (lastBackpressureWarnMs === 0 || nowMs - lastBackpressureWarnMs >= 5_000) {
-                    const count = withheldAckCount;
-                    withheldAckCount = 0;
-                    lastBackpressureWarnMs = nowMs;
-                    yield* Effect.logWarning(
-                      "Slack Socket Mode inbound queue full; withholding ACK for redelivery",
-                      { envelopeId, withheldAckCount: count },
-                    );
-                  }
-                  continue;
+              const admitted =
+                frameType === "events_api"
+                  ? input.handlers.tryEnqueueEventsApi !== undefined
+                    ? input.handlers.tryEnqueueEventsApi(frame.payload as SlackEventsApiEnvelope)
+                    : true
+                  : input.handlers.tryEnqueueInteractive !== undefined
+                    ? input.handlers.tryEnqueueInteractive(
+                        frame.payload as SlackInteractiveEnvelope,
+                      )
+                    : true;
+              // Gate Socket Mode ACK on non-blocking bounded admission so full queues
+              // never leak suspended fibers or ACK envelopes that cannot be buffered.
+              if (!admitted) {
+                withheldAckCount += 1;
+                const nowMs = clock.currentTimeMillisUnsafe();
+                if (lastBackpressureWarnMs === 0 || nowMs - lastBackpressureWarnMs >= 5_000) {
+                  const count = withheldAckCount;
+                  withheldAckCount = 0;
+                  lastBackpressureWarnMs = nowMs;
+                  yield* Effect.logWarning(
+                    "Slack Socket Mode inbound queue full; withholding ACK for redelivery",
+                    { envelopeId, frameType, withheldAckCount: count },
+                  );
                 }
+                continue;
               }
               yield* sendAck(envelopeId);
               continue;
@@ -677,6 +724,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     botsInfo,
     openSocketConnection,
     chatPostMessage,
+    chatUpdate,
     addReaction,
     removeReaction,
     runSocketSession,

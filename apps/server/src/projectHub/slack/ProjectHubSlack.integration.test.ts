@@ -34,11 +34,12 @@ import * as SlackClient from "./SlackClient.ts";
 import * as SlackOutboundMirror from "./SlackOutboundMirror.ts";
 
 interface RecordedSlackApiCall {
-  readonly kind: "postMessage" | "addReaction" | "removeReaction";
+  readonly kind: "postMessage" | "chatUpdate" | "addReaction" | "removeReaction";
   readonly channel: string;
   readonly threadTs?: string | undefined;
   readonly timestamp?: string | undefined;
   readonly text?: string | undefined;
+  readonly blocks?: ReadonlyArray<unknown> | undefined;
   readonly name?: string | undefined;
   readonly unfurlLinks?: boolean | undefined;
   readonly unfurlMedia?: boolean | undefined;
@@ -49,6 +50,7 @@ interface FakeSlackClientOverrides {
   readonly botsInfo?: SlackClient.SlackClient["Service"]["botsInfo"];
   readonly openSocketConnection?: SlackClient.SlackClient["Service"]["openSocketConnection"];
   readonly chatPostMessage?: SlackClient.SlackClient["Service"]["chatPostMessage"];
+  readonly chatUpdate?: SlackClient.SlackClient["Service"]["chatUpdate"];
   readonly addReaction?: SlackClient.SlackClient["Service"]["addReaction"];
   readonly removeReaction?: SlackClient.SlackClient["Service"]["removeReaction"];
   readonly runSocketSession?: SlackClient.SlackClient["Service"]["runSocketSession"];
@@ -99,10 +101,24 @@ const makeFakeSlackClient = (
               channel: input.channel,
               threadTs: input.threadTs,
               text: input.text,
+              blocks: input.blocks,
               unfurlLinks: input.unfurlLinks,
               unfurlMedia: input.unfurlMedia,
             });
             return { channel: input.channel, ts: `1733659999.000${postCounter}` };
+          })),
+      chatUpdate:
+        overrides?.chatUpdate ??
+        ((input) =>
+          Effect.sync(() => {
+            recordCall({
+              kind: "chatUpdate",
+              channel: input.channel,
+              timestamp: input.ts,
+              text: input.text,
+              blocks: input.blocks,
+            });
+            return { channel: input.channel, ts: input.ts };
           })),
       addReaction:
         overrides?.addReaction ??

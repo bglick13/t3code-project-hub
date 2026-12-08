@@ -1349,7 +1349,7 @@ export const ProjectOutboxStatus = Schema.Literals([
 ]);
 export type ProjectOutboxStatus = typeof ProjectOutboxStatus.Type;
 
-export const ProjectOutboxAnswerChannel = Schema.Literals(["push_button", "in_app"]);
+export const ProjectOutboxAnswerChannel = Schema.Literals(["push_button", "in_app", "slack"]);
 export type ProjectOutboxAnswerChannel = typeof ProjectOutboxAnswerChannel.Type;
 
 export const MIN_PROJECT_OUTBOX_OPTIONS = 2;

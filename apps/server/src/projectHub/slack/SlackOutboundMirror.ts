@@ -1,8 +1,15 @@
-import type { ProjectId, ProjectOutboxMessage, RunId } from "@t3tools/contracts";
+import {
+  evaluateAttentionSuppression,
+  type ProjectId,
+  type ProjectOutboxMessage,
+  type RunId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -12,25 +19,30 @@ import * as Stream from "effect/Stream";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as ProjectOutboxService from "../ProjectOutboxService.ts";
+import { encodeJson, isoFromEpochMs, nowEpochMs, nowIso } from "../projectHubUtils.ts";
 import {
-  isoFromEpochMs,
-  nowEpochMs,
-  nowIso,
-  scrubInlineSecrets,
-  truncateWithMarker,
-} from "../projectHubUtils.ts";
+  appendLinkedTaskId,
+  formatSlackOutboxAnswerActorLabel,
+  isSlackInteractiveOutboxFenced,
+  parseLinkedTaskIds,
+  renderSlackOutboxCard,
+  type SlackArtifactLinkInfo,
+  type SlackOutboxCardState,
+  type StoredSlackActionHandles,
+} from "./SlackBlocks.ts";
 import * as SlackClient from "./SlackClient.ts";
 
 export const SLACK_BOT_TOKEN_SECRET_NAME = "project-hub-slack-bot-token";
-const MAX_SLACK_OUTBOUND_CHARS = 3900;
 const RECONCILE_INTERVAL_MS = 30_000;
 const MESSAGE_RETENTION_DAYS = 90;
 const OUTBOX_RECOVERY_WINDOW_HOURS = 24;
 
 interface WorkspaceRow {
   readonly team_id: string;
+  readonly bot_user_id: string;
   readonly enabled: number;
 }
 
@@ -49,6 +61,7 @@ interface OutboundDestinationRow {
 interface SlackHubMirrorRow {
   readonly hub_enabled: number;
   readonly slack_enabled: number;
+  readonly home_channel_id: string | null;
   readonly mirror_outbox_mode: string;
 }
 
@@ -67,6 +80,21 @@ interface PendingOutboxRecoveryRow {
   readonly source_run_id: string | null;
   readonly reply_to_inbox_event_id: string | null;
   readonly answer_revision: number | null;
+}
+
+interface MirroredOutboxMessageRow {
+  readonly team_id: string;
+  readonly channel_id: string;
+  readonly ts: string;
+  readonly outbox_revision: number | null;
+  readonly delivery_state: string;
+}
+
+export interface SlackBoundThreadNotification {
+  readonly teamId: string;
+  readonly channelId: string;
+  readonly threadTs: string;
+  readonly projectId: ProjectId;
 }
 
 export type SlackOutboundDeliveryOutcome =
@@ -92,26 +120,56 @@ export type SlackOutboundDeliveryOutcome =
         | "no_slack_origin"
         | "multi_destination_refused"
         | "no_correlation"
+        | "quiet_hours_suppressed"
         | "team_mismatch"
         | "send_failed";
     };
 
-function formatSlackOutboundText(title: string, body: string): string {
-  const safeTitle = scrubInlineSecrets(title.trim());
-  const safeBody = scrubInlineSecrets(body.trim());
-  const combined =
-    safeTitle.length > 0 && safeBody.length > 0
-      ? `*${safeTitle}*\n${safeBody}`
-      : safeTitle.length > 0
-        ? `*${safeTitle}*`
-        : safeBody;
-  return truncateWithMarker(combined, MAX_SLACK_OUTBOUND_CHARS).text;
-}
+export type SlackOutboxSyncOutcome =
+  | { readonly updated: true; readonly updatedCount: number }
+  | {
+      readonly updated: false;
+      readonly reason:
+        | "copied_state"
+        | "policy_denied"
+        | "workspace_disabled"
+        | "missing_token"
+        | "not_mirrored"
+        | "not_found"
+        | "still_open"
+        | "already_synced"
+        | "update_failed";
+    };
+
+type ResolvedOutboundDestination =
+  | {
+      readonly kind: "thread";
+      readonly teamId: string;
+      readonly channelId: string;
+      readonly threadTs: string;
+    }
+  | {
+      readonly kind: "home_channel";
+      readonly teamId: string;
+      readonly channelId: string;
+    }
+  | { readonly kind: "deferred"; readonly reason: "quiet_hours_suppressed" }
+  | {
+      readonly kind: "none";
+      readonly reason:
+        | "reply_target_not_found"
+        | "no_slack_origin"
+        | "multi_destination_refused"
+        | "no_correlation";
+    };
 
 export class SlackOutboundMirror extends Context.Service<
   SlackOutboundMirror,
   {
     readonly start: () => Effect.Effect<void>;
+    readonly registerBoundThreadListener: (
+      listener: (binding: SlackBoundThreadNotification) => void,
+    ) => Effect.Effect<() => void>;
     readonly onInboundAccepted: (input: {
       readonly teamId: string;
       readonly channelId: string;
@@ -126,6 +184,11 @@ export class SlackOutboundMirror extends Context.Service<
       readonly projectId: ProjectId;
       readonly inboxEventIds: ReadonlyArray<string>;
     }) => Effect.Effect<void>;
+    readonly recordTaskCreatedDuringRun: (input: {
+      readonly projectId: ProjectId;
+      readonly runId: RunId;
+      readonly taskId: string;
+    }) => Effect.Effect<void>;
     readonly deliverOutboxMessage: (
       message: Pick<
         ProjectOutboxMessage,
@@ -139,22 +202,49 @@ export class SlackOutboundMirror extends Context.Service<
         | "answerRevision"
       >,
     ) => Effect.Effect<SlackOutboundDeliveryOutcome>;
+    readonly syncOutboxMessageState: (input: {
+      readonly projectId: ProjectId;
+      readonly outboxId: string;
+      readonly force?: boolean | undefined;
+    }) => Effect.Effect<SlackOutboxSyncOutcome>;
     readonly reconcileNow: () => Effect.Effect<void>;
   }
 >()("t3/projectHub/slack/SlackOutboundMirror") {}
 
 const make = Effect.gen(function* () {
   const db = yield* ProjectHubDb.ProjectHubDb;
+  const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const outboxService = yield* ProjectOutboxService.ProjectOutboxService;
   const secretStoreOpt = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
   const stateOwnership = yield* StateOwnership.StateOwnership;
   const slackClient = yield* SlackClient.SlackClient;
+  const secureRandom = yield* SecureRandom.SecureRandom;
   const managedPolicyOpt = yield* Effect.serviceOption(ManagedPolicy.ManagedPolicy);
 
   const deliveryMutex = Semaphore.makeUnsafe(1);
   const reactionMutex = Semaphore.makeUnsafe(1);
   const startedRef = yield* Ref.make(false);
   const fibersRef = yield* Ref.make<ReadonlyArray<Fiber.Fiber<void, never>>>([]);
+  const boundThreadListeners = new Set<(binding: SlackBoundThreadNotification) => void>();
+
+  const registerBoundThreadListener: SlackOutboundMirror["Service"]["registerBoundThreadListener"] =
+    (listener) =>
+      Effect.sync(() => {
+        boundThreadListeners.add(listener);
+        return () => {
+          boundThreadListeners.delete(listener);
+        };
+      });
+
+  const notifyBoundThreadListeners = (binding: SlackBoundThreadNotification): void => {
+    for (const listener of boundThreadListeners) {
+      try {
+        listener(binding);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  };
 
   const isPolicyDenied = (): boolean =>
     Option.isSome(managedPolicyOpt) &&
@@ -168,7 +258,7 @@ const make = Effect.gen(function* () {
       return { ok: false as const, reason: "policy_denied" as const };
     }
     const workspaceRows = yield* db.sql<WorkspaceRow>`
-      SELECT team_id, enabled FROM hub_slack_workspace LIMIT 1
+      SELECT team_id, bot_user_id, enabled FROM hub_slack_workspace LIMIT 1
     `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<WorkspaceRow>));
     const workspace = workspaceRows[0];
     if (workspace === undefined || workspace.enabled !== 1) {
@@ -187,7 +277,126 @@ const make = Effect.gen(function* () {
     if (botToken.length === 0) {
       return { ok: false as const, reason: "missing_token" as const };
     }
-    return { ok: true as const, teamId: workspace.team_id, botToken };
+    return {
+      ok: true as const,
+      teamId: workspace.team_id,
+      botUserId: workspace.bot_user_id,
+      botToken,
+    };
+  });
+
+  // Read-only lookup: NEVER auto-publish or broaden share grants from Slack.
+  const resolveArtifactLink = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    artifactId: string | null,
+  ): Effect.fn.Return<SlackArtifactLinkInfo | null> {
+    if (artifactId === null || artifactId.trim().length === 0) return null;
+    const rows = yield* db.sql<{
+      readonly title: string;
+      readonly share_url: string | null;
+      readonly access_mode: string | null;
+    }>`
+      SELECT
+        a.title,
+        s.share_url,
+        s.access_mode
+      FROM hub_artifacts a
+      LEFT JOIN hub_artifact_shares s
+        ON s.artifact_id = a.id
+       AND s.project_id = a.project_id
+      WHERE a.project_id = ${projectId}
+        AND a.id = ${artifactId}
+      LIMIT 1
+    `.pipe(
+      Effect.orElseSucceed(
+        () =>
+          [] as ReadonlyArray<{
+            readonly title: string;
+            readonly share_url: string | null;
+            readonly access_mode: string | null;
+          }>,
+      ),
+    );
+    const row = rows[0];
+    if (row === undefined) return null;
+    const shareUrl = row.share_url?.trim() ?? "";
+    if (
+      shareUrl.length > 0 &&
+      row.access_mode !== null &&
+      row.access_mode !== "revoked" &&
+      /^https?:\/\//i.test(shareUrl)
+    ) {
+      return { kind: "shared", title: row.title, shareUrl };
+    }
+    return { kind: "unshared", title: row.title };
+  });
+
+  const loadAuthoritativeOutboxMessage = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    outboxId: string,
+  ) {
+    const page = yield* outboxService
+      .listPage(projectId, { messageId: outboxId })
+      .pipe(Effect.orElseSucceed(() => null));
+    return page?.messages[0] ?? null;
+  });
+
+  const buildOutboxCardPayload = Effect.fnUntraced(function* (authoritative: ProjectOutboxMessage) {
+    const artifactLink = yield* resolveArtifactLink(
+      authoritative.projectId,
+      authoritative.relatedArtifactId,
+    );
+    const options = authoritative.options ?? [];
+    const revision = authoritative.answerRevision ?? 0;
+
+    let cardState: SlackOutboxCardState;
+    let deliveryState: "sent" | "answered" | "dismissed" = "sent";
+    let storedHandlesJson: string | null = null;
+
+    if (authoritative.status === "dismissed") {
+      cardState = { kind: "dismissed" };
+      deliveryState = "dismissed";
+    } else if (authoritative.answer !== null && authoritative.answer !== undefined) {
+      cardState = {
+        kind: "answered",
+        chosenLabel: authoritative.answer.label,
+        actorLabel: formatSlackOutboxAnswerActorLabel(authoritative.answer.answeredBy),
+      };
+      deliveryState = "answered";
+    } else if (options.length > 0 && isSlackInteractiveOutboxFenced(authoritative)) {
+      cardState = { kind: "fenced_review" };
+      deliveryState = "sent";
+    } else if (options.length >= 2) {
+      const optionHandles = new Map<string, string>();
+      const handlesRecord: Record<string, string> = {};
+      for (const option of options) {
+        const bytes = yield* secureRandom.randomBytes(16);
+        const handle = Hex.encode(bytes);
+        optionHandles.set(option.id, handle);
+        handlesRecord[handle] = option.id;
+      }
+      const stored: StoredSlackActionHandles = { revision, handles: handlesRecord };
+      storedHandlesJson = encodeJson(stored);
+      cardState = { kind: "open_options", options, optionHandles };
+      deliveryState = "sent";
+    } else {
+      cardState = { kind: "plain" };
+      deliveryState = "sent";
+    }
+
+    const rendered = renderSlackOutboxCard({
+      title: authoritative.title,
+      body: authoritative.body,
+      cardState,
+      artifactLink,
+    });
+
+    return {
+      rendered,
+      deliveryState,
+      revision,
+      storedHandlesJson,
+    };
   });
 
   // Serialize cosmetic 👀 and terminal ✅/⚠️ transitions under one mutex so fast turns never
@@ -313,6 +522,53 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const recordTaskCreatedDuringRun: SlackOutboundMirror["Service"]["recordTaskCreatedDuringRun"] =
+    Effect.fn("SlackOutboundMirror.recordTaskCreatedDuringRun")(function* (input) {
+      if (stateOwnership.copiedFrom !== null) return;
+      const destinations = yield* db.sql<OutboundDestinationRow>`
+        SELECT DISTINCT m.team_id, m.channel_id, m.thread_ts
+        FROM hub_slack_messages m
+        INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
+        WHERE m.project_id = ${input.projectId}
+          AND e.coordinator_run_id = ${input.runId}
+          AND e.status IN ('processing', 'completed')
+          AND m.direction = 'inbound'
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
+      // Preserve cross-channel leak barrier: only link when the run came from one Slack thread.
+      if (destinations.length !== 1) return;
+      const target = destinations[0]!;
+      const updatedAt = yield* nowIso;
+      yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* db.sql<{ readonly linked_task_ids_json: string }>`
+              SELECT linked_task_ids_json
+              FROM hub_slack_threads
+              WHERE team_id = ${target.team_id}
+                AND channel_id = ${target.channel_id}
+                AND thread_ts = ${target.thread_ts}
+                AND project_id = ${input.projectId}
+              LIMIT 1
+            `;
+            const existing = rows[0];
+            if (existing === undefined) return;
+            const nextIds = appendLinkedTaskId(
+              parseLinkedTaskIds(existing.linked_task_ids_json),
+              input.taskId,
+            );
+            yield* db.sql`
+              UPDATE hub_slack_threads
+              SET linked_task_ids_json = ${encodeJson(nextIds)}, updated_at = ${updatedAt}
+              WHERE team_id = ${target.team_id}
+                AND channel_id = ${target.channel_id}
+                AND thread_ts = ${target.thread_ts}
+                AND project_id = ${input.projectId}
+            `;
+          }),
+        )
+        .pipe(Effect.ignore);
+    });
+
   const markOutboxDeliveryStatus = Effect.fnUntraced(function* (
     outboxId: string,
     fromStatus: "pending" | "sending",
@@ -334,6 +590,131 @@ const make = Effect.gen(function* () {
           AND slack_delivery_status = ${fromStatus}
       `.pipe(Effect.ignore);
     }
+  });
+
+  const resolveOutboundDestination = Effect.fnUntraced(function* (input: {
+    readonly activeTeamId: string;
+    readonly authoritative: ProjectOutboxMessage;
+    readonly hubRow: SlackHubMirrorRow;
+  }): Effect.fn.Return<ResolvedOutboundDestination> {
+    const { activeTeamId, authoritative, hubRow } = input;
+    const replyToInboxEventId = authoritative.replyToInboxEventId ?? null;
+
+    // Priority 1: Explicit replyToInboxEventId.
+    if (replyToInboxEventId !== null && replyToInboxEventId.trim().length > 0) {
+      const matched = yield* db.sql<OutboundDestinationRow>`
+        SELECT team_id, channel_id, thread_ts
+        FROM hub_slack_messages
+        WHERE inbox_event_id = ${replyToInboxEventId}
+          AND project_id = ${authoritative.projectId}
+          AND direction = 'inbound'
+        LIMIT 1
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
+      if (matched[0] === undefined) {
+        return { kind: "none", reason: "reply_target_not_found" };
+      }
+      return {
+        kind: "thread",
+        teamId: matched[0].team_id,
+        channelId: matched[0].channel_id,
+        threadTs: matched[0].thread_ts,
+      };
+    }
+
+    // Priority 2: Same-run sourceRunId correlation (strictly single-destination).
+    let sawSourceRunWithNoSlackOrigin = false;
+    if (authoritative.sourceRunId !== null) {
+      const destinations = yield* db.sql<OutboundDestinationRow>`
+        SELECT DISTINCT m.team_id, m.channel_id, m.thread_ts
+        FROM hub_slack_messages m
+        INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
+        WHERE m.project_id = ${authoritative.projectId}
+          AND e.coordinator_run_id = ${authoritative.sourceRunId}
+          AND e.status IN ('processing', 'completed')
+          AND m.direction = 'inbound'
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
+      if (destinations.length === 1) {
+        const dest = destinations[0]!;
+        return {
+          kind: "thread",
+          teamId: dest.team_id,
+          channelId: dest.channel_id,
+          threadTs: dest.thread_ts,
+        };
+      }
+      if (destinations.length > 1) {
+        yield* Effect.logWarning(
+          "SlackOutboundMirror refused auto-correlation for multi-destination coalesced run; explicit replyToInboxEventId is required",
+          {
+            projectId: authoritative.projectId,
+            outboxId: authoritative.id,
+            sourceRunId: authoritative.sourceRunId,
+            destinationCount: destinations.length,
+          },
+        );
+        return { kind: "none", reason: "multi_destination_refused" };
+      }
+      sawSourceRunWithNoSlackOrigin = true;
+    }
+
+    // Priority 3: Async relatedTaskId follow-up via hub_slack_threads.linked_task_ids_json.
+    const relatedTaskId = authoritative.relatedTaskId?.trim() ?? "";
+    if (relatedTaskId.length > 0) {
+      const linkedThreads = yield* db.sql<OutboundDestinationRow>`
+        SELECT team_id, channel_id, thread_ts
+        FROM hub_slack_threads
+        WHERE project_id = ${authoritative.projectId}
+          AND team_id = ${activeTeamId}
+          AND EXISTS (
+            SELECT 1 FROM json_each(linked_task_ids_json)
+            WHERE value = ${relatedTaskId}
+          )
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
+      if (linkedThreads.length === 1) {
+        const dest = linkedThreads[0]!;
+        return {
+          kind: "thread",
+          teamId: dest.team_id,
+          channelId: dest.channel_id,
+          threadTs: dest.thread_ts,
+        };
+      }
+      if (linkedThreads.length > 1) {
+        return { kind: "none", reason: "multi_destination_refused" };
+      }
+    }
+
+    // Priority 4: Proactive Hub home channel alert (attention/urgent, respecting Quiet Hours).
+    const homeChannelId = hubRow.home_channel_id?.trim() ?? "";
+    if (
+      hubRow.mirror_outbox_mode === "attention" &&
+      homeChannelId.length > 0 &&
+      (authoritative.level === "attention" || authoritative.level === "urgent") &&
+      authoritative.status !== "suppressed" &&
+      authoritative.status !== "dismissed"
+    ) {
+      if (authoritative.level === "attention") {
+        const hubConfig = yield* configService
+          .get(authoritative.projectId)
+          .pipe(Effect.orElseSucceed(() => null));
+        const policy =
+          hubConfig?.attentionPolicy ?? ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
+        const suppression = evaluateAttentionSuppression(yield* nowEpochMs, policy);
+        if (suppression.suppressed || authoritative.status === "pending") {
+          return { kind: "deferred", reason: "quiet_hours_suppressed" };
+        }
+      }
+      return {
+        kind: "home_channel",
+        teamId: activeTeamId,
+        channelId: homeChannelId,
+      };
+    }
+
+    return {
+      kind: "none",
+      reason: sawSourceRunWithNoSlackOrigin ? "no_slack_origin" : "no_correlation",
+    };
   });
 
   const deliverOutboxMessageInternal = Effect.fn("SlackOutboundMirror.deliverOutboxMessage")(
@@ -385,6 +766,7 @@ const make = Effect.gen(function* () {
         SELECT
           p.enabled AS hub_enabled,
           h.enabled AS slack_enabled,
+          h.home_channel_id,
           h.mirror_outbox_mode
         FROM hub_projects p
         INNER JOIN hub_slack_hubs h ON h.project_id = p.project_id
@@ -415,56 +797,26 @@ const make = Effect.gen(function* () {
         return { delivered: false, reason: "already_sent" };
       }
 
-      let target: OutboundDestinationRow | null = null;
-      const replyToInboxEventId = message.replyToInboxEventId ?? null;
-      if (replyToInboxEventId !== null && replyToInboxEventId.trim().length > 0) {
-        const matched = yield* db.sql<OutboundDestinationRow>`
-          SELECT team_id, channel_id, thread_ts
-          FROM hub_slack_messages
-          WHERE inbox_event_id = ${replyToInboxEventId}
-            AND project_id = ${message.projectId}
-            AND direction = 'inbound'
-          LIMIT 1
-        `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
-        if (matched[0] === undefined) {
-          yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
-          return { delivered: false, reason: "reply_target_not_found" };
-        }
-        target = matched[0];
-      } else if (message.sourceRunId !== null) {
-        const destinations = yield* db.sql<OutboundDestinationRow>`
-          SELECT DISTINCT m.team_id, m.channel_id, m.thread_ts
-          FROM hub_slack_messages m
-          INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
-          WHERE m.project_id = ${message.projectId}
-            AND e.coordinator_run_id = ${message.sourceRunId}
-            AND e.status IN ('processing', 'completed')
-            AND m.direction = 'inbound'
-        `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
-        if (destinations.length === 0) {
-          yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
-          return { delivered: false, reason: "no_slack_origin" };
-        }
-        if (destinations.length > 1) {
-          yield* Effect.logWarning(
-            "SlackOutboundMirror refused auto-correlation for multi-destination coalesced run; explicit replyToInboxEventId is required",
-            {
-              projectId: message.projectId,
-              outboxId: message.id,
-              sourceRunId: message.sourceRunId,
-              destinationCount: destinations.length,
-            },
-          );
-          yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
-          return { delivered: false, reason: "multi_destination_refused" };
-        }
-        target = destinations[0]!;
-      } else {
+      const authoritative = yield* loadAuthoritativeOutboxMessage(message.projectId, message.id);
+      if (authoritative === null) {
         yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
-        return { delivered: false, reason: "no_correlation" };
+        return { delivered: false, reason: "skipped" };
       }
 
-      if (target.team_id !== active.teamId) {
+      const destination = yield* resolveOutboundDestination({
+        activeTeamId: active.teamId,
+        authoritative,
+        hubRow,
+      });
+
+      if (destination.kind === "deferred") {
+        return { delivered: false, reason: destination.reason };
+      }
+      if (destination.kind === "none") {
+        yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
+        return { delivered: false, reason: destination.reason };
+      }
+      if (destination.teamId !== active.teamId) {
         yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
         return { delivered: false, reason: "team_mismatch" };
       }
@@ -483,13 +835,14 @@ const make = Effect.gen(function* () {
         return { delivered: false, reason: "already_sent" };
       }
 
-      const text = formatSlackOutboundText(message.title, message.body);
+      const card = yield* buildOutboxCardPayload(authoritative);
       const posted = yield* slackClient
         .chatPostMessage({
           botToken: active.botToken,
-          channel: target.channel_id,
-          threadTs: target.thread_ts,
-          text,
+          channel: destination.channelId,
+          ...(destination.kind === "thread" ? { threadTs: destination.threadTs } : {}),
+          text: card.rendered.text,
+          blocks: card.rendered.blocks,
           unfurlLinks: false,
           unfurlMedia: false,
         })
@@ -508,7 +861,7 @@ const make = Effect.gen(function* () {
           {
             projectId: message.projectId,
             outboxId: message.id,
-            channelId: target.channel_id,
+            channelId: destination.channelId,
             error: posted.error.message,
           },
         );
@@ -516,7 +869,48 @@ const make = Effect.gen(function* () {
       }
 
       const createdAt = yield* nowIso;
+      const effectiveThreadTs =
+        destination.kind === "thread" ? destination.threadTs : posted.receipt.ts;
+      const replyToInboxEventId = authoritative.replyToInboxEventId ?? null;
+
       yield* markOutboxDeliveryStatus(message.id, "sending", "sent", posted.receipt.ts);
+
+      // For proactive home-channel alerts, bind the posted Slack thread so in-thread replies
+      // route back to this Hub (including tag-free follow-ups).
+      if (destination.kind === "home_channel") {
+        const initialTaskIds =
+          authoritative.relatedTaskId !== null && authoritative.relatedTaskId.trim().length > 0
+            ? [authoritative.relatedTaskId.trim()]
+            : [];
+        yield* db.sql`
+          INSERT INTO hub_slack_threads (
+            team_id,
+            channel_id,
+            thread_ts,
+            project_id,
+            initiator_user_id,
+            linked_task_ids_json,
+            updated_at
+          ) VALUES (
+            ${destination.teamId},
+            ${posted.receipt.channel},
+            ${effectiveThreadTs},
+            ${message.projectId},
+            ${active.botUserId},
+            ${encodeJson(initialTaskIds)},
+            ${createdAt}
+          )
+          ON CONFLICT(team_id, channel_id, thread_ts) DO UPDATE SET
+            updated_at = excluded.updated_at
+        `.pipe(Effect.ignore);
+        notifyBoundThreadListeners({
+          teamId: destination.teamId,
+          channelId: posted.receipt.channel,
+          threadTs: effectiveThreadTs,
+          projectId: message.projectId,
+        });
+      }
+
       yield* db.sql`
         INSERT OR IGNORE INTO hub_slack_messages (
           team_id,
@@ -529,18 +923,20 @@ const make = Effect.gen(function* () {
           outbox_id,
           outbox_revision,
           delivery_state,
+          action_handles_json,
           created_at
         ) VALUES (
-          ${target.team_id},
+          ${destination.teamId},
           ${posted.receipt.channel},
           ${posted.receipt.ts},
-          ${target.thread_ts},
+          ${effectiveThreadTs},
           ${message.projectId},
           'outbound',
           ${replyToInboxEventId},
           ${message.id},
-          ${message.answerRevision ?? 0},
-          'sent',
+          ${card.revision},
+          ${card.deliveryState},
+          ${card.storedHandlesJson},
           ${createdAt}
         )
       `.pipe(Effect.ignore);
@@ -548,7 +944,7 @@ const make = Effect.gen(function* () {
       return {
         delivered: true,
         channelId: posted.receipt.channel,
-        threadTs: target.thread_ts,
+        threadTs: effectiveThreadTs,
         ts: posted.receipt.ts,
       };
     },
@@ -556,6 +952,103 @@ const make = Effect.gen(function* () {
 
   const deliverOutboxMessage: SlackOutboundMirror["Service"]["deliverOutboxMessage"] = (message) =>
     deliveryMutex.withPermits(1)(deliverOutboxMessageInternal(message));
+
+  const syncOutboxMessageStateInternal = Effect.fn("SlackOutboundMirror.syncOutboxMessageState")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly outboxId: string;
+      readonly force?: boolean | undefined;
+    }): Effect.fn.Return<SlackOutboxSyncOutcome> {
+      const active = yield* readActiveWorkspaceAndBotToken();
+      if (!active.ok) {
+        return { updated: false, reason: active.reason };
+      }
+
+      const mirroredRows = yield* db.sql<MirroredOutboxMessageRow>`
+        SELECT team_id, channel_id, ts, outbox_revision, delivery_state
+        FROM hub_slack_messages
+        WHERE project_id = ${input.projectId}
+          AND outbox_id = ${input.outboxId}
+          AND direction = 'outbound'
+          AND team_id = ${active.teamId}
+      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<MirroredOutboxMessageRow>));
+      if (mirroredRows.length === 0) {
+        return { updated: false, reason: "not_mirrored" };
+      }
+
+      const authoritative = yield* loadAuthoritativeOutboxMessage(input.projectId, input.outboxId);
+      if (authoritative === null) {
+        return { updated: false, reason: "not_found" };
+      }
+      if (
+        authoritative.status !== "dismissed" &&
+        (authoritative.answer === null || authoritative.answer === undefined)
+      ) {
+        return { updated: false, reason: "still_open" };
+      }
+
+      const targetDeliveryState = authoritative.status === "dismissed" ? "dismissed" : "answered";
+      const targetRevision = authoritative.answerRevision ?? 0;
+      const rowsNeedingSync = mirroredRows.filter(
+        (row) =>
+          input.force === true ||
+          row.delivery_state !== targetDeliveryState ||
+          (row.outbox_revision ?? 0) !== targetRevision,
+      );
+      if (rowsNeedingSync.length === 0) {
+        return { updated: false, reason: "already_synced" };
+      }
+
+      const card = yield* buildOutboxCardPayload(authoritative);
+      let updatedCount = 0;
+      let failed = false;
+      for (const row of rowsNeedingSync) {
+        const res = yield* slackClient
+          .chatUpdate({
+            botToken: active.botToken,
+            channel: row.channel_id,
+            ts: row.ts,
+            text: card.rendered.text,
+            blocks: card.rendered.blocks,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              Effect.logWarning("SlackOutboundMirror failed to update Slack Outbox message", {
+                projectId: input.projectId,
+                outboxId: input.outboxId,
+                channelId: row.channel_id,
+                error: error.message,
+              }).pipe(Effect.as(false)),
+            ),
+          );
+        if (!res) {
+          failed = true;
+          continue;
+        }
+        updatedCount += 1;
+        yield* db.sql`
+          UPDATE hub_slack_messages
+          SET
+            delivery_state = ${card.deliveryState},
+            outbox_revision = ${card.revision},
+            action_handles_json = NULL
+          WHERE team_id = ${row.team_id}
+            AND channel_id = ${row.channel_id}
+            AND ts = ${row.ts}
+        `.pipe(Effect.ignore);
+      }
+
+      if (updatedCount > 0) {
+        return { updated: true, updatedCount };
+      }
+      return { updated: false, reason: failed ? "update_failed" : "already_synced" };
+    },
+  );
+
+  const syncOutboxMessageState: SlackOutboundMirror["Service"]["syncOutboxMessageState"] = (
+    input,
+  ) => deliveryMutex.withPermits(1)(syncOutboxMessageStateInternal(input));
 
   const pruneOldMessages = Effect.fn("SlackOutboundMirror.pruneOldMessages")(function* () {
     const cutoff = isoFromEpochMs((yield* nowEpochMs) - MESSAGE_RETENTION_DAYS * 86_400_000);
@@ -571,7 +1064,7 @@ const make = Effect.gen(function* () {
     const active = yield* readActiveWorkspaceAndBotToken();
     if (!active.ok) return;
 
-    // Recover eligible Slack-correlated outbox messages for enabled Hubs without starvation.
+    // 1. Recover eligible Slack-correlated, linked-task, and proactive home-channel outbox messages.
     const cutoff = isoFromEpochMs((yield* nowEpochMs) - OUTBOX_RECOVERY_WINDOW_HOURS * 3_600_000);
     const pendingOutbox = yield* db.sql<PendingOutboxRecoveryRow>`
       SELECT
@@ -610,6 +1103,24 @@ const make = Effect.gen(function* () {
               AND e.status IN ('processing', 'completed')
               AND m.direction = 'inbound'
           ))
+          OR
+          (o.reply_to_inbox_event_id IS NULL AND o.related_task_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM hub_slack_threads t
+            WHERE t.project_id = o.project_id
+              AND t.team_id = ${active.teamId}
+              AND EXISTS (
+                SELECT 1 FROM json_each(t.linked_task_ids_json)
+                WHERE value = o.related_task_id
+              )
+          ))
+          OR
+          (
+            o.reply_to_inbox_event_id IS NULL
+            AND h.mirror_outbox_mode = 'attention'
+            AND h.home_channel_id IS NOT NULL
+            AND o.level IN ('attention', 'urgent')
+            AND o.status NOT IN ('suppressed', 'dismissed')
+          )
         )
       ORDER BY o.created_at ASC
       LIMIT 25
@@ -625,6 +1136,40 @@ const make = Effect.gen(function* () {
         sourceRunId: row.source_run_id as RunId | null,
         replyToInboxEventId: row.reply_to_inbox_event_id,
         answerRevision: row.answer_revision ?? 0,
+      });
+    }
+
+    // 2. Reverse-state recovery: sync any mirrored Slack cards whose outbox state changed.
+    const staleCards = yield* db.sql<{ readonly project_id: string; readonly outbox_id: string }>`
+      SELECT DISTINCT m.project_id, m.outbox_id
+      FROM hub_slack_messages m
+      INNER JOIN hub_outbox_messages o
+        ON o.id = m.outbox_id
+       AND o.project_id = m.project_id
+      WHERE m.direction = 'outbound'
+        AND m.team_id = ${active.teamId}
+        AND m.outbox_id IS NOT NULL
+        AND (
+          (o.status = 'dismissed' AND m.delivery_state != 'dismissed')
+          OR (
+            o.answered_at IS NOT NULL
+            AND (
+              m.delivery_state != 'answered'
+              OR COALESCE(m.outbox_revision, 0) != COALESCE(o.answer_revision, 0)
+            )
+          )
+        )
+      LIMIT 25
+    `.pipe(
+      Effect.orElseSucceed(
+        () => [] as ReadonlyArray<{ readonly project_id: string; readonly outbox_id: string }>,
+      ),
+    );
+
+    for (const card of staleCards) {
+      yield* syncOutboxMessageState({
+        projectId: card.project_id as ProjectId,
+        outboxId: card.outbox_id,
       });
     }
 
@@ -644,6 +1189,19 @@ const make = Effect.gen(function* () {
             : Effect.void,
         ).pipe(Effect.ignoreCause),
       );
+      const stateSyncFiber = yield* Effect.forkDetach(
+        Stream.runForEach(outboxService.subscribeStateChanged, (event) => {
+          if (event.kind === "promoted") {
+            return event.slackReplyEligible
+              ? deliverOutboxMessage(event.message).pipe(Effect.asVoid, Effect.ignore)
+              : Effect.void;
+          }
+          return syncOutboxMessageState({
+            projectId: event.message.projectId,
+            outboxId: event.message.id,
+          }).pipe(Effect.asVoid, Effect.ignore);
+        }).pipe(Effect.ignoreCause),
+      );
       const reconcileFiber = yield* Effect.forkDetach(
         Effect.gen(function* () {
           yield* reconcileNow().pipe(Effect.ignore);
@@ -653,7 +1211,7 @@ const make = Effect.gen(function* () {
           }
         }).pipe(Effect.ignoreCause),
       );
-      yield* Ref.set(fibersRef, [outboxFiber, reconcileFiber]);
+      yield* Ref.set(fibersRef, [outboxFiber, stateSyncFiber, reconcileFiber]);
     },
   );
 
@@ -669,10 +1227,13 @@ const make = Effect.gen(function* () {
 
   return SlackOutboundMirror.of({
     start,
+    registerBoundThreadListener,
     onInboundAccepted,
     onCoordinatorRunSettled,
     onInboxEventsFailed,
+    recordTaskCreatedDuringRun,
     deliverOutboxMessage,
+    syncOutboxMessageState,
     reconcileNow,
   });
 });

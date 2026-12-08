@@ -357,6 +357,15 @@ export interface PublishedOutboxEvent {
   readonly slackReplyEligible: boolean;
 }
 
+export type ProjectOutboxStateChangedEvent =
+  | { readonly kind: "answered"; readonly message: ProjectOutboxMessage }
+  | { readonly kind: "dismissed"; readonly message: ProjectOutboxMessage }
+  | {
+      readonly kind: "promoted";
+      readonly message: ProjectOutboxMessage;
+      readonly slackReplyEligible: boolean;
+    };
+
 export class ProjectOutboxService extends Context.Service<
   ProjectOutboxService,
   {
@@ -460,6 +469,7 @@ export class ProjectOutboxService extends Context.Service<
       projectId: ProjectId,
     ) => Effect.Effect<number, ProjectHubStorageError>;
     readonly subscribePublished: Stream.Stream<PublishedOutboxEvent>;
+    readonly subscribeStateChanged: Stream.Stream<ProjectOutboxStateChangedEvent>;
   }
 >()("t3/projectHub/ProjectOutboxService") {}
 
@@ -482,6 +492,7 @@ const make = Effect.gen(function* () {
   const nextUuid = yield* makeUuidGenerator;
   const writeMutex = Semaphore.makeUnsafe(1);
   const publishedPubSub = yield* PubSub.unbounded<PublishedOutboxEvent>();
+  const stateChangedPubSub = yield* PubSub.unbounded<ProjectOutboxStateChangedEvent>();
 
   yield* db.sql`
     CREATE TABLE IF NOT EXISTS project_hub_outbox_answer_actors (
@@ -835,7 +846,7 @@ const make = Effect.gen(function* () {
     "ProjectOutboxService.flushPendingDigests",
   )(function* (overrideNowIso, filterProjectId, options) {
     const ignoreSuppression = options?.ignoreSuppression === true;
-    const { result, changedProjectIds } = yield* writeMutex.withPermits(1)(
+    const { result, changedProjectIds, promotedSlackEligible } = yield* writeMutex.withPermits(1)(
       Effect.gen(function* () {
         const currentIso = overrideNowIso ?? (yield* nowIso);
         const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
@@ -855,6 +866,10 @@ const make = Effect.gen(function* () {
 
         const deliveredMessages: Array<ProjectOutboxMessage> = [];
         const changedProjects: Array<ProjectId> = [];
+        const promotedForSlack: Array<{
+          readonly message: ProjectOutboxMessage;
+          readonly slackReplyEligible: boolean;
+        }> = [];
         let deliveredAttentionCount = 0;
         let deliveredDigestBatches = 0;
         let rolledUpDigestItems = 0;
@@ -897,7 +912,11 @@ const make = Effect.gen(function* () {
                   changed = true;
                   projectAttentionCount += promotedAttention.length;
                   for (const row of promotedAttention) {
-                    projectDelivered.push(decodeRow(row));
+                    const decoded = decodeRow(row);
+                    projectDelivered.push(decoded);
+                    if (row.slack_reply_eligible === 1) {
+                      promotedForSlack.push({ message: decoded, slackReplyEligible: true });
+                    }
                   }
                 }
 
@@ -1065,12 +1084,20 @@ const make = Effect.gen(function* () {
             rolledUpDigestItems,
           } satisfies OutboxFlushResult,
           changedProjectIds: changedProjects,
+          promotedSlackEligible: promotedForSlack,
         };
       }),
     );
 
     for (const projectId of changedProjectIds) {
       yield* configService.notifyChange({ projectId, area: "outbox" });
+    }
+    for (const promoted of promotedSlackEligible) {
+      yield* PubSub.publish(stateChangedPubSub, {
+        kind: "promoted",
+        message: promoted.message,
+        slackReplyEligible: promoted.slackReplyEligible,
+      });
     }
 
     return result;
@@ -1344,8 +1371,10 @@ const make = Effect.gen(function* () {
         return updated;
       }),
     );
+    const decoded = decodeRow(row);
     yield* configService.notifyChange({ projectId, area: "outbox" });
-    return decodeRow(row);
+    yield* PubSub.publish(stateChangedPubSub, { kind: "dismissed", message: decoded });
+    return decoded;
   });
 
   const dismiss: ProjectOutboxService["Service"]["dismiss"] = Effect.fn(
@@ -1370,8 +1399,10 @@ const make = Effect.gen(function* () {
         return updated;
       }),
     );
+    const decoded = decodeRow(row);
     yield* configService.notifyChange({ projectId, area: "outbox" });
-    return decodeRow(row);
+    yield* PubSub.publish(stateChangedPubSub, { kind: "dismissed", message: decoded });
+    return decoded;
   });
 
   const answer: ProjectOutboxService["Service"]["answer"] = Effect.fn(
@@ -1653,6 +1684,7 @@ const make = Effect.gen(function* () {
     const [decoded] = yield* attachAnswerActors(input.projectId, [decodeRow(result.row)]);
     const hydrated = decoded ?? decodeRow(result.row);
     if (result.answered) {
+      yield* PubSub.publish(stateChangedPubSub, { kind: "answered", message: hydrated });
       yield* recordOutboxAnalytics("project_hub.outbox.answered", {
         level: hydrated.level,
         answerChannel: input.answerChannel ?? "in_app",
@@ -1756,6 +1788,7 @@ const make = Effect.gen(function* () {
     unreadAttentionLead,
     urgentUnreadCount,
     subscribePublished: Stream.fromPubSub(publishedPubSub),
+    subscribeStateChanged: Stream.fromPubSub(stateChangedPubSub),
   });
 });
 

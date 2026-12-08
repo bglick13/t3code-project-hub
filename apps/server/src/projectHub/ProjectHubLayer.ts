@@ -163,19 +163,16 @@ const layerFeeders = makeFeedersLayer(ProjectHubDb.layer);
 /** Shared by runtime feeders (PR watch, webhooks), WorkflowRuntime, and ProjectHubLayer via Effect layer memoization. */
 export const layerWorkflowBridge = makeBridgeCoreLayer(layerFeeders);
 
-const layerSlackAndOutbox = (() => {
+const layerSlackMirrorAndOutbox = (() => {
   const outbox = ProjectOutboxService.layer.pipe(Layer.provideMerge(layerWorkflowBridge));
-  const mirror = SlackOutboundMirror.layer.pipe(
+  return SlackOutboundMirror.layer.pipe(
     Layer.provideMerge(SlackClient.layer.pipe(Layer.provide(FetchHttpClient.layer))),
     Layer.provideMerge(outbox),
-  );
-  return ProjectHubSlackService.layer.pipe(
-    Layer.provideMerge(mirror),
     Layer.provide(NodeCrypto.layer),
   );
 })();
 
-export const layer = makeServicesLayer(
+const layerServicesWithSlackMirror = makeServicesLayer(
   layerWorkflowBridge,
   ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
   ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
@@ -192,7 +189,12 @@ export const layer = makeServicesLayer(
   ),
   ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher,
   ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
-).pipe(Layer.provideMerge(layerSlackAndOutbox));
+).pipe(Layer.provideMerge(layerSlackMirrorAndOutbox));
+
+export const layer = ProjectHubSlackService.layer.pipe(
+  Layer.provideMerge(layerServicesWithSlackMirror),
+  Layer.provide(NodeCrypto.layer),
+);
 
 /** Starts every Hub. On copied state none start: their Coordinators belong to the original server. */
 export const startRuntime = Effect.gen(function* () {

@@ -174,6 +174,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
             readonly enabled?: boolean;
             readonly handle?: string | null;
             readonly homeChannelId?: string | null;
+            readonly mirrorOutboxMode?: "off" | "correlated_only" | "attention";
           };
           state.status = {
             ...state.status!,
@@ -185,7 +186,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
                 enabled: patch.enabled ?? false,
                 handle: patch.handle ?? null,
                 homeChannelId: patch.homeChannelId ?? null,
-                mirrorOutboxMode: "correlated_only",
+                mirrorOutboxMode: patch.mirrorOutboxMode ?? "correlated_only",
               },
             ],
           };
@@ -255,6 +256,7 @@ describe("ProjectHubSlackSettings", () => {
       enabled: true,
       handle: "alpha",
       homeChannelId: null,
+      mirrorOutboxMode: "correlated_only",
     });
   });
 

@@ -11,7 +11,7 @@ Connect a bring-your-own Slack app over Socket Mode so you can message enabled P
 ## Setup
 
 1. Open **Settings → Project Hub** on the environment you want to bridge.
-2. Click **Create Slack App** to open Slack with the pre-filled app manifest (or expand **Manifest YAML** to copy it manually). The manifest includes `users:read` so B3 can verify via `bots.info` that your Bot token belongs to the same Slack app as your App-Level token.
+2. Click **Create Slack App** to open Slack with the pre-filled app manifest (or expand **Manifest YAML** to copy it manually). The manifest enables **Socket Mode**, **Interactivity** (for one-tap Outbox option buttons), and `users:read` so B3 can verify via `bots.info` that your Bot token belongs to the same Slack app as your App-Level token. If you created your Slack app with an earlier manifest, turn on **Interactivity & Shortcuts** in Slack's app settings to receive button clicks over Socket Mode.
 3. In Slack's app settings:
    - Under **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope (`xapp-...`).
    - Under **Install App**, install the app to your workspace and copy the **Bot User OAuth Token** (`xoxb-...`).
@@ -20,7 +20,7 @@ Connect a bring-your-own Slack app over Socket Mode so you can message enabled P
    - Click **Generate link code** to mint a 10-minute, single-use code.
    - Send a direct message to your Slack bot: `link <CODE>`.
    - You can also add or remove Slack user IDs (`U...`) manually in Settings.
-6. Under **Slack-enabled Project Hubs**, toggle **Enable Slack** on the Hubs you want to reach, set a short lowercase **Handle** (for example `t3code`), and click **Save**.
+6. Under **Slack-enabled Project Hubs**, toggle **Enable Slack** on the Hubs you want to reach, set a short lowercase **Handle** (for example `t3code`), optionally choose a **Home channel ID** and **Outbox mirroring** mode, and click **Save**.
 
 > **Trust boundary:** Anyone in the Slack operator allowlist can message enabled Project Hub Coordinators, which act with this environment's OS-user privileges. Only authorize people you trust with shell access on this host.
 
@@ -45,3 +45,11 @@ Once a thread is bound to a Project Hub:
 - Non-mention channel messages outside bound threads are discarded immediately in memory without writing to disk or pulling channel history.
 - Accepted messages receive an 👀 reaction once committed, swapping to ✅ when the Coordinator finishes its run or ⚠️ if the run fails.
 - Coordinator replies sent via `notify_user` post back to the originating Slack thread with secrets scrubbed and link unfurls disabled.
+- Board tasks created during a Slack-triggered run stay linked to the originating Slack thread so async completion updates sent with `relatedTaskId` post back to the same thread.
+
+## Outbox buttons, home alerts & artifact links
+
+- **One-tap Outbox buttons:** Ordinary Outbox questions (`options`) render as Slack Block Kit buttons (with the recommended option highlighted). Clicking a button answers the question with optimistic concurrency and locks the Slack message to show who chose what. Answering or dismissing the card in B3 Web or Mobile updates the mirrored Slack message automatically so buttons never go stale.
+- **B3-only review fence:** Maintainer reviews, provider execution approvals, and secret prompts never render approve buttons in Slack and must be completed in B3.
+- **Proactive home channel alerts:** Setting a Hub's **Outbox mirroring** mode to **Replies + home alerts** with a configured **Home channel ID** mirrors `attention` and `urgent` Outbox alerts into that channel (respecting the Hub's Quiet Hours / Do Not Disturb schedule for `attention` alerts) and binds each posted alert thread so replying in-thread routes back to that Hub.
+- **Shareable Artifact links:** When a mirrored Outbox message references a `relatedArtifactId` that already has an active Shareable Artifact link, Slack includes an **Open artifact** link button with unfurls disabled. Private or revoked artifacts are never auto-published from Slack.

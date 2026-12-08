@@ -47,6 +47,7 @@ import {
   resolvePeerMentionTargets,
 } from "../../../projectHub/projectHubPeers.ts";
 import { nowEpochMs } from "../../../projectHub/projectHubUtils.ts";
+import * as SlackOutboundMirror from "../../../projectHub/slack/SlackOutboundMirror.ts";
 import { runtimeModeRank } from "../../delegatedTaskModes.ts";
 import { assertNotLinked, assertSameLink, callerLinkOrigin } from "../../linkOrigin.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -2876,23 +2877,37 @@ const makeHandlers = (
                   : yield* Effect.forEach(input.dependsOn, (depId) =>
                       resolveBoardTaskId(hub, projectId, depId),
                     );
-              return {
-                task: yield* hub.board
-                  .createTask({
-                    projectId,
-                    ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
-                    title,
-                    ...(input.description === undefined ? {} : { description: input.description }),
-                    ...(input.priority === undefined ? {} : { priority: input.priority }),
-                    ...(input.labels === undefined ? {} : { labels: input.labels }),
-                    ...(resolvedDependsOn === undefined ? {} : { dependsOn: resolvedDependsOn }),
-                    ...(input.targetEnvironmentId === undefined
-                      ? {}
-                      : { targetEnvironmentId: input.targetEnvironmentId }),
-                    createdByThreadId: threadId,
-                  })
-                  .pipe(Effect.mapError(mapDomainError)),
-              };
+              const createdTask = yield* hub.board
+                .createTask({
+                  projectId,
+                  ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
+                  title,
+                  ...(input.description === undefined ? {} : { description: input.description }),
+                  ...(input.priority === undefined ? {} : { priority: input.priority }),
+                  ...(input.labels === undefined ? {} : { labels: input.labels }),
+                  ...(resolvedDependsOn === undefined ? {} : { dependsOn: resolvedDependsOn }),
+                  ...(input.targetEnvironmentId === undefined
+                    ? {}
+                    : { targetEnvironmentId: input.targetEnvironmentId }),
+                  createdByThreadId: threadId,
+                })
+                .pipe(Effect.mapError(mapDomainError));
+              const activeRunId = caller.caller?.activeRunId ?? null;
+              if (isCoordinator && activeRunId !== null) {
+                const slackMirrorOpt = yield* Effect.serviceOption(
+                  SlackOutboundMirror.SlackOutboundMirror,
+                );
+                if (Option.isSome(slackMirrorOpt)) {
+                  yield* slackMirrorOpt.value
+                    .recordTaskCreatedDuringRun({
+                      projectId,
+                      runId: activeRunId,
+                      taskId: createdTask.id,
+                    })
+                    .pipe(Effect.ignore);
+                }
+              }
+              return { task: createdTask };
             }
             if (input.action === "claim_task") {
               const resolvedTaskId =

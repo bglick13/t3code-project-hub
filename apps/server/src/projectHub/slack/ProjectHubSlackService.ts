@@ -33,8 +33,17 @@ import {
   ProjectHubStorageError,
   ProjectHubValidationError,
 } from "../ProjectHubErrors.ts";
+import * as ProjectHubService from "../ProjectHubService.ts";
 import * as ProjectInboxService from "../ProjectInboxService.ts";
+import * as ProjectOutboxService from "../ProjectOutboxService.ts";
 import { isoFromEpochMs, nowEpochMs, nowIso } from "../projectHubUtils.ts";
+import {
+  isSlackInteractiveOutboxFenced,
+  parseStoredActionHandles,
+  resolveOpaqueActionHandle,
+  type SlackInteractiveEnvelope,
+  validateInteractiveBlockAction,
+} from "./SlackBlocks.ts";
 import * as SlackClient from "./SlackClient.ts";
 import * as SlackOutboundMirror from "./SlackOutboundMirror.ts";
 import {
@@ -138,6 +147,36 @@ export type SlackInboundHandleResult =
   | { readonly outcome: "deduplicated" }
   | { readonly outcome: "enqueued"; readonly projectId: ProjectId; readonly inboxEventId: string };
 
+export type SlackInteractiveHandleResult =
+  | { readonly outcome: "ignored_disabled" }
+  | { readonly outcome: "ignored_copied_state" }
+  | { readonly outcome: "ignored_policy_denied" }
+  | { readonly outcome: "ignored_invalid"; readonly reason: string }
+  | { readonly outcome: "ignored_link_button" }
+  | { readonly outcome: "ignored_unauthorized" }
+  | { readonly outcome: "ignored_hub_disabled" }
+  | { readonly outcome: "rejected_unknown_message" }
+  | { readonly outcome: "rejected_invalid_handle" }
+  | { readonly outcome: "rejected_fenced_review" }
+  | { readonly outcome: "rejected_validation"; readonly reason: string }
+  | { readonly outcome: "stale_conflict"; readonly projectId: ProjectId; readonly outboxId: string }
+  | {
+      readonly outcome: "already_dismissed";
+      readonly projectId: ProjectId;
+      readonly outboxId: string;
+    }
+  | {
+      readonly outcome: "answered";
+      readonly projectId: ProjectId;
+      readonly outboxId: string;
+      readonly optionId: string;
+      readonly revision: number;
+    };
+
+type SlackInboundEnvelope =
+  | { readonly _tag: "events_api"; readonly envelope: SlackEventsApiEnvelope }
+  | { readonly _tag: "interactive"; readonly envelope: SlackInteractiveEnvelope };
+
 export type ProjectHubSlackServiceError =
   | ProjectHubValidationError
   | ProjectHubConflictError
@@ -176,6 +215,9 @@ export class ProjectHubSlackService extends Context.Service<
     readonly handleEventsApiEnvelope: (
       envelope: SlackEventsApiEnvelope,
     ) => Effect.Effect<SlackInboundHandleResult>;
+    readonly handleInteractiveEnvelope: (
+      envelope: SlackInteractiveEnvelope,
+    ) => Effect.Effect<SlackInteractiveHandleResult>;
   }
 >()("t3/projectHub/slack/ProjectHubSlackService") {}
 
@@ -201,6 +243,8 @@ const make = Effect.gen(function* () {
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
+  const outboxService = yield* ProjectOutboxService.ProjectOutboxService;
+  const hubServiceOpt = yield* Effect.serviceOption(ProjectHubService.ProjectHubService);
   const secretStoreOpt = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
   const stateOwnership = yield* StateOwnership.StateOwnership;
   const slackClient = yield* SlackClient.SlackClient;
@@ -230,7 +274,7 @@ const make = Effect.gen(function* () {
   // Service-owned bounded queues & scope keep ACKed Socket Mode envelopes alive across reconnects
   // while keeping slow Slack HTTP calls (👀 reactions, command replies) off the SQLite commit path.
   const handlerScope = yield* Scope.make();
-  const inboundQueue = yield* Queue.bounded<SlackEventsApiEnvelope, Cause.Done>(
+  const inboundQueue = yield* Queue.bounded<SlackInboundEnvelope, Cause.Done>(
     INBOUND_QUEUE_CAPACITY,
   );
   const reactionQueue = yield* Queue.dropping<
@@ -292,6 +336,14 @@ const make = Effect.gen(function* () {
   });
 
   yield* hydrateBoundThreads();
+  const unregisterBoundThreadListener = yield* outboundMirror.registerBoundThreadListener(
+    (binding) => {
+      boundThreads.set(
+        threadKey(binding.teamId, binding.channelId, binding.threadTs),
+        binding.projectId,
+      );
+    },
+  );
 
   const readSecretString = (name: string) =>
     Option.isNone(secretStoreOpt)
@@ -960,20 +1012,217 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const handleInteractiveEnvelopeInternal = Effect.fn(
+    "ProjectHubSlackService.handleInteractiveEnvelope",
+  )(function* (envelope: SlackInteractiveEnvelope): Effect.fn.Return<SlackInteractiveHandleResult> {
+    if (stateOwnership.copiedFrom !== null) {
+      return { outcome: "ignored_copied_state" };
+    }
+    if (getPolicyDeniedBy() !== null) {
+      return { outcome: "ignored_policy_denied" };
+    }
+    const workspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
+    if (workspace === null || workspace.enabled !== 1) {
+      return { outcome: "ignored_disabled" };
+    }
+
+    const validation = validateInteractiveBlockAction(envelope, {
+      teamId: workspace.team_id,
+      appId: workspace.app_id,
+      botUserId: workspace.bot_user_id,
+    });
+    if (!validation.ok) {
+      return { outcome: "ignored_invalid", reason: validation.reason };
+    }
+    if (validation.action.kind === "artifact_link") {
+      return { outcome: "ignored_link_button" };
+    }
+    const action = validation.action;
+
+    const userRows = yield* db.sql<SlackUserRow>`
+      SELECT team_id, user_id, display_name, added_by, added_at
+      FROM hub_slack_users
+      WHERE team_id = ${action.teamId}
+        AND user_id = ${action.userId}
+      LIMIT 1
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackUserRow>));
+    if (userRows[0] === undefined) {
+      return { outcome: "ignored_unauthorized" };
+    }
+
+    // Resolve server-side mapping strictly from persisted (team_id, channel_id, ts);
+    // never trust client-submitted projectId/outboxId/optionId.
+    const msgRows = yield* db.sql<{
+      readonly project_id: string;
+      readonly outbox_id: string | null;
+      readonly action_handles_json: string | null;
+      readonly delivery_state: string;
+    }>`
+      SELECT project_id, outbox_id, action_handles_json, delivery_state
+      FROM hub_slack_messages
+      WHERE team_id = ${action.teamId}
+        AND channel_id = ${action.channelId}
+        AND ts = ${action.messageTs}
+        AND direction = 'outbound'
+      LIMIT 1
+    `.pipe(
+      Effect.orElseSucceed(
+        () =>
+          [] as ReadonlyArray<{
+            readonly project_id: string;
+            readonly outbox_id: string | null;
+            readonly action_handles_json: string | null;
+            readonly delivery_state: string;
+          }>,
+      ),
+    );
+    const msgRow = msgRows[0];
+    if (msgRow === undefined || msgRow.outbox_id === null) {
+      return { outcome: "rejected_unknown_message" };
+    }
+    const projectId = msgRow.project_id as ProjectId;
+    const outboxId = msgRow.outbox_id;
+
+    // Re-verify hub_projects.enabled = 1 and hub_slack_hubs.enabled = 1.
+    const hubRows = yield* db.sql<{
+      readonly hub_enabled: number;
+      readonly slack_enabled: number;
+    }>`
+      SELECT p.enabled AS hub_enabled, h.enabled AS slack_enabled
+      FROM hub_projects p
+      INNER JOIN hub_slack_hubs h ON h.project_id = p.project_id
+      WHERE p.project_id = ${projectId}
+      LIMIT 1
+    `.pipe(
+      Effect.orElseSucceed(
+        () => [] as ReadonlyArray<{ readonly hub_enabled: number; readonly slack_enabled: number }>,
+      ),
+    );
+    const hubRow = hubRows[0];
+    if (hubRow === undefined || hubRow.hub_enabled !== 1 || hubRow.slack_enabled !== 1) {
+      return { outcome: "ignored_hub_disabled" };
+    }
+
+    // Load authoritative Outbox row and enforce Maintainer-review / sensitive approval fence.
+    const outboxPage = yield* outboxService
+      .listPage(projectId, { messageId: outboxId })
+      .pipe(Effect.orElseSucceed(() => null));
+    const outboxMessage = outboxPage?.messages[0] ?? null;
+    if (outboxMessage === null) {
+      return { outcome: "rejected_unknown_message" };
+    }
+    if (isSlackInteractiveOutboxFenced(outboxMessage)) {
+      return { outcome: "rejected_fenced_review" };
+    }
+
+    const storedHandles = parseStoredActionHandles(msgRow.action_handles_json);
+    if (storedHandles === null) {
+      if (outboxMessage.status === "dismissed") {
+        yield* outboundMirror.syncOutboxMessageState({ projectId, outboxId }).pipe(Effect.ignore);
+        return { outcome: "already_dismissed", projectId, outboxId };
+      }
+      if (outboxMessage.answer !== null && outboxMessage.answer !== undefined) {
+        yield* outboundMirror.syncOutboxMessageState({ projectId, outboxId }).pipe(Effect.ignore);
+        return { outcome: "stale_conflict", projectId, outboxId };
+      }
+      return { outcome: "rejected_invalid_handle" };
+    }
+
+    const resolvedHandle = resolveOpaqueActionHandle(storedHandles, action.opaqueHandle);
+    if (resolvedHandle === null) {
+      return { outcome: "rejected_invalid_handle" };
+    }
+
+    if (outboxMessage.status === "dismissed") {
+      yield* outboundMirror.syncOutboxMessageState({ projectId, outboxId }).pipe(Effect.ignore);
+      return { outcome: "already_dismissed", projectId, outboxId };
+    }
+
+    const answerInput = {
+      projectId,
+      messageId: outboxId,
+      optionId: resolvedHandle.optionId,
+      expectedRevision: resolvedHandle.expectedRevision,
+      answerChannel: "slack" as const,
+      actor: {
+        sessionId: `slack:${action.teamId}:${action.userId}`,
+        subject: `slack:${action.userId}`,
+        method: "slack",
+        role: "operator" as const,
+      },
+    };
+
+    const answerResult = yield* (
+      Option.isSome(hubServiceOpt)
+        ? hubServiceOpt.value.answerOutbox(answerInput)
+        : outboxService.answer(answerInput)
+    ).pipe(
+      Effect.map((answered) => ({ kind: "answered" as const, answered })),
+      Effect.catchTags({
+        ProjectHubConflictError: () => Effect.succeed({ kind: "conflict" as const }),
+        ProjectHubNotFoundError: () => Effect.succeed({ kind: "dismissed" as const }),
+        ProjectHubNotEnabledError: () => Effect.succeed({ kind: "hub_disabled" as const }),
+        ProjectHubValidationError: (error) =>
+          Effect.succeed({ kind: "validation" as const, reason: error.reason }),
+      }),
+      Effect.catch((error) =>
+        Effect.logWarning("ProjectHubSlackService failed to answer Outbox from Slack", {
+          projectId,
+          outboxId,
+          error: error.message,
+        }).pipe(Effect.as({ kind: "validation" as const, reason: "storage_error" })),
+      ),
+    );
+
+    if (answerResult.kind === "hub_disabled") {
+      return { outcome: "ignored_hub_disabled" };
+    }
+
+    if (answerResult.kind === "conflict") {
+      yield* outboundMirror.syncOutboxMessageState({ projectId, outboxId }).pipe(Effect.ignore);
+      return { outcome: "stale_conflict", projectId, outboxId };
+    }
+    if (answerResult.kind === "dismissed") {
+      yield* outboundMirror.syncOutboxMessageState({ projectId, outboxId }).pipe(Effect.ignore);
+      return { outcome: "already_dismissed", projectId, outboxId };
+    }
+    if (answerResult.kind === "validation") {
+      return { outcome: "rejected_validation", reason: answerResult.reason };
+    }
+
+    // Ensure the Slack card reflects the committed answer (idempotent if stateSync already ran).
+    yield* outboundMirror.syncOutboxMessageState({ projectId, outboxId }).pipe(Effect.ignore);
+
+    return {
+      outcome: "answered",
+      projectId,
+      outboxId,
+      optionId: resolvedHandle.optionId,
+      revision: answerResult.answered.answerRevision ?? resolvedHandle.expectedRevision + 1,
+    };
+  });
+
   const handleEventsApiEnvelope: ProjectHubSlackService["Service"]["handleEventsApiEnvelope"] = (
     envelope,
   ) => inboundMutex.withPermits(1)(handleEventsApiEnvelopeInternal(envelope));
 
-  // Long-lived commit-only inbound worker survives WebSocket reconnects and drains cleanly on shutdown.
+  const handleInteractiveEnvelope: ProjectHubSlackService["Service"]["handleInteractiveEnvelope"] =
+    (envelope) => inboundMutex.withPermits(1)(handleInteractiveEnvelopeInternal(envelope));
+
+  // Long-lived inbound worker survives WebSocket reconnects and drains cleanly on shutdown.
   const inboundWorkerFiber = yield* Effect.forkIn(
     Effect.gen(function* () {
       while (true) {
         const next = yield* Queue.take(inboundQueue).pipe(
           Effect.asSome,
-          Effect.orElseSucceed(() => Option.none<SlackEventsApiEnvelope>()),
+          Effect.orElseSucceed(() => Option.none<SlackInboundEnvelope>()),
         );
         if (Option.isNone(next)) return;
-        yield* handleEventsApiEnvelope(next.value).pipe(Effect.asVoid, Effect.ignore);
+        if (next.value._tag === "events_api") {
+          yield* handleEventsApiEnvelope(next.value.envelope).pipe(Effect.asVoid, Effect.ignore);
+        } else {
+          yield* handleInteractiveEnvelope(next.value.envelope).pipe(Effect.asVoid, Effect.ignore);
+        }
       }
     }).pipe(Effect.ignoreCause),
     handlerScope,
@@ -1128,7 +1377,10 @@ const make = Effect.gen(function* () {
                   }));
                   yield* Effect.logInfo("Slack Socket Mode received disconnect", { reason });
                 }),
-                tryEnqueueEventsApi: (envelope) => Queue.offerUnsafe(inboundQueue, envelope),
+                tryEnqueueEventsApi: (envelope) =>
+                  Queue.offerUnsafe(inboundQueue, { _tag: "events_api", envelope }),
+                tryEnqueueInteractive: (envelope) =>
+                  Queue.offerUnsafe(inboundQueue, { _tag: "interactive", envelope }),
               },
             })
             .pipe(
@@ -1677,6 +1929,7 @@ const make = Effect.gen(function* () {
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
+      yield* Effect.sync(() => unregisterBoundThreadListener());
       yield* stopSocketLoop().pipe(Effect.ignore);
       yield* Queue.end(inboundQueue).pipe(Effect.ignore);
       yield* Fiber.await(inboundWorkerFiber).pipe(
@@ -1698,6 +1951,7 @@ const make = Effect.gen(function* () {
     updateUsers,
     updateHub,
     handleEventsApiEnvelope,
+    handleInteractiveEnvelope,
   });
 });
 

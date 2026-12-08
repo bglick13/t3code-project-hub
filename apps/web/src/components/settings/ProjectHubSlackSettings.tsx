@@ -6,6 +6,7 @@ import type {
   ProjectHubSlackConnectionState,
   ProjectHubSlackCreatedLinkCode,
   ProjectHubSlackHubConfig,
+  ProjectHubSlackMirrorOutboxMode,
   ProjectHubSlackStatus,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
@@ -30,6 +31,7 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
@@ -63,6 +65,12 @@ function connectionBadgeVariant(
   }
 }
 
+const MIRROR_OUTBOX_MODE_LABELS: Readonly<Record<ProjectHubSlackMirrorOutboxMode, string | Msg>> = {
+  off: msg("Off"),
+  correlated_only: msg("Replies only"),
+  attention: msg("Replies + home alerts"),
+};
+
 function HubSlackConfigRow({
   hub,
   canEdit,
@@ -77,22 +85,28 @@ function HubSlackConfigRow({
     readonly enabled: boolean;
     readonly handle: string | null;
     readonly homeChannelId: string | null;
+    readonly mirrorOutboxMode: ProjectHubSlackMirrorOutboxMode;
   }) => Promise<void>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [syncedSignature, setSyncedSignature] = useState(
-    `${hub.enabled}:${hub.handle ?? ""}:${hub.homeChannelId ?? ""}`,
+    `${hub.enabled}:${hub.handle ?? ""}:${hub.homeChannelId ?? ""}:${hub.mirrorOutboxMode}`,
   );
   const [enabled, setEnabled] = useState(hub.enabled);
   const [handle, setHandle] = useState(hub.handle ?? "");
   const [homeChannelId, setHomeChannelId] = useState(hub.homeChannelId ?? "");
+  const [mirrorOutboxMode, setMirrorOutboxMode] = useState<ProjectHubSlackMirrorOutboxMode>(
+    hub.mirrorOutboxMode,
+  );
 
-  const incomingSignature = `${hub.enabled}:${hub.handle ?? ""}:${hub.homeChannelId ?? ""}`;
+  const incomingSignature = `${hub.enabled}:${hub.handle ?? ""}:${hub.homeChannelId ?? ""}:${hub.mirrorOutboxMode}`;
   if (syncedSignature !== incomingSignature) {
     setSyncedSignature(incomingSignature);
     setEnabled(hub.enabled);
     setHandle(hub.handle ?? "");
     setHomeChannelId(hub.homeChannelId ?? "");
+    setMirrorOutboxMode(hub.mirrorOutboxMode);
   }
 
   const normalizedHandle = handle.trim().toLowerCase() || null;
@@ -100,7 +114,8 @@ function HubSlackConfigRow({
   const isDirty =
     enabled !== hub.enabled ||
     normalizedHandle !== (hub.handle ?? null) ||
-    normalizedHomeChannelId !== (hub.homeChannelId ?? null);
+    normalizedHomeChannelId !== (hub.homeChannelId ?? null) ||
+    mirrorOutboxMode !== hub.mirrorOutboxMode;
 
   return (
     <div className="flex flex-col gap-3 px-3 py-3 sm:px-4">
@@ -126,7 +141,7 @@ function HubSlackConfigRow({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-muted-foreground">
             <T>Handle</T>
@@ -153,6 +168,34 @@ function HubSlackConfigRow({
             onChange={(event) => setHomeChannelId(event.currentTarget.value)}
           />
         </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-muted-foreground">
+            <T>Outbox mirroring</T>
+          </label>
+          <Select
+            value={mirrorOutboxMode}
+            disabled={!canEdit || saving}
+            onValueChange={(value) => {
+              if (value === "off" || value === "correlated_only" || value === "attention") {
+                setMirrorOutboxMode(value);
+              }
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              aria-label={gt`Outbox mirroring for ${{ project: hub.projectTitle }}`}
+            >
+              <SelectValue>{m(MIRROR_OUTBOX_MODE_LABELS[mirrorOutboxMode])}</SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="off">{m(MIRROR_OUTBOX_MODE_LABELS.off)}</SelectItem>
+              <SelectItem value="correlated_only">
+                {m(MIRROR_OUTBOX_MODE_LABELS.correlated_only)}
+              </SelectItem>
+              <SelectItem value="attention">{m(MIRROR_OUTBOX_MODE_LABELS.attention)}</SelectItem>
+            </SelectPopup>
+          </Select>
+        </div>
         <Button
           size="sm"
           variant={isDirty ? "default" : "outline"}
@@ -163,6 +206,7 @@ function HubSlackConfigRow({
               enabled,
               handle: normalizedHandle,
               homeChannelId: normalizedHomeChannelId,
+              mirrorOutboxMode,
             })
           }
         >
@@ -453,6 +497,7 @@ function ProjectHubSlackEnvironmentPanel({
     readonly enabled: boolean;
     readonly handle: string | null;
     readonly homeChannelId: string | null;
+    readonly mirrorOutboxMode: ProjectHubSlackMirrorOutboxMode;
   }) => {
     setBusyAction(`hub:${input.projectId}`);
     setActionError(null);

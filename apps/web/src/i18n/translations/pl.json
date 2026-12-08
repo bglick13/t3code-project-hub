@@ -26271,5 +26271,9 @@
       "v": "v"
     },
     " Wygeneruj nowy kod, aby wyświetlić go w tej sesji."
-  ]
+  ],
+  "86655d6b9c31a680": "Tylko odpowiedzi",
+  "a9d21f5f286ab5cc": "Odpowiedzi + alerty kanału",
+  "e0f611f162e599a8": ["Odbicie Outbox dla ", ["project"]],
+  "692699ae8d55ee26": "Odbicie Outbox"
 }
