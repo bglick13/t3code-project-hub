@@ -12,6 +12,24 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.13-nightly.20261208.29 — 2026-12-08
+
+Added the Slack → Project Coordinator Bridge and Shareable Artifacts across web, desktop, mobile, and MCP, plus seamless self-updates across the `pangramlabs/t3code-project-hub` transfer and security fixes.
+
+### New
+
+- **Slack → Project Coordinator Bridge**: Connect a Slack workspace via Socket Mode in **Settings → Project Hub → Slack** (with a one-click Slack App manifest) to mention your Coordinator or follow up tag-free in bound channel threads.
+- **Slack Outbox buttons, home alerts & artifact links**: Answer Outbox decisions in one tap with Block Kit buttons synced bidirectionally with Web and Mobile, receive proactive Hub home channel alerts (respecting Quiet Hours) and async task follow-ups, and open shared artifacts directly from Slack.
+- **Shareable Artifacts**: Publish Project Hub artifacts publicly or to an invited email list with `viewer` or `commenter` permissions, render HTML artifacts in an isolated cross-origin sandbox (`sandbox.b3tunnels.dev`), sync external comments back to Project Hub with owner moderation, manage active shares across Web, Desktop, Mobile, and MCP, and share short `b3hub.dev/s/<token>` links.
+
+### Improved
+
+- **Repository transfer & first-party installers**: Seamless self-updates across the `pangramlabs/t3code-project-hub` organization transfer, alongside first-party `b3hub.dev/install.sh` and `b3hub.dev/install.ps1` installers.
+
+### Fixed
+
+- **Secret scrubbing**: Unlabeled PKCS#8 private keys (`BEGIN PRIVATE KEY`) are now redacted during inline secret scrubbing.
+
 ## v0.1.13-nightly.20261206.28 — 2026-12-06
 
 Open public beta launch for hosted B3 Connect and iOS TestFlight, plus `b3hub.dev` launch polish and the in-app GitHub star prompt fix.

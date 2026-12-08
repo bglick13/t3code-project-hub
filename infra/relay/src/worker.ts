@@ -413,103 +413,99 @@ export const layer = Api.make(
       alchemyRuntimeContext,
     );
 
-    const layerRuntime = Layer.mergeAll(ArtifactShares.layer, MobileRegistrations.layer)
-      .pipe(
-        Layer.provideMerge(ArtifactShareSyncNotifier.layer),
-        Layer.provideMerge(AgentActivityPublisher.layer),
-        Layer.provideMerge(AgentActivityPublisher.layer),
-        Layer.provideMerge(EnvironmentConnector.layer),
-        Layer.provideMerge(EnvironmentLinker.layer),
-        Layer.provideMerge(
-          Layer.mergeAll(
-            EnvironmentPublishSignatures.layer,
-            ManagedEndpointReaper.layer,
-            HeldHooks.layer,
-            AccountDeletion.layer.pipe(
-              Layer.provide(
-                accountEmail !== null
-                  ? AccountEmails.layer({
-                      from: accountEmailSender.address,
-                      send: (message) =>
-                        accountEmail
-                          .send(message)
-                          .pipe(
-                            Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-                          ),
-                    })
-                  : Layer.succeed(AccountEmails.AccountEmails, {
-                      sendDeletionNotice: Effect.fn(
-                        "relay.account_emails.send_deletion_notice_noop",
-                      )(function* () {}),
-                    }),
-              ),
-            ),
-          ),
-        ),
-        Layer.provideMerge(
-          ManagedEndpointProvider.layerCloudflareBindings(
-            managedEndpointTunnelBinding,
-            managedEndpointDnsBinding,
-            alchemyRuntimeContext,
-          ),
-        ),
-        Layer.provideMerge(DpopProofs.layer),
-        Layer.provideMerge(ApnsDeliveries.layer),
-        Layer.provideMerge(
-          FcmDeliveries.layer.pipe(
+    const layerRuntime = Layer.mergeAll(ArtifactShares.layer, MobileRegistrations.layer).pipe(
+      Layer.provideMerge(ArtifactShareSyncNotifier.layer),
+      Layer.provideMerge(AgentActivityPublisher.layer),
+      Layer.provideMerge(EnvironmentConnector.layer),
+      Layer.provideMerge(EnvironmentLinker.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          EnvironmentPublishSignatures.layer,
+          ManagedEndpointReaper.layer,
+          HeldHooks.layer,
+          AccountDeletion.layer.pipe(
             Layer.provide(
-              Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
-                send: Effect.fn("FcmDeliveryQueueSender.send")(
-                  function* (body) {
-                    return yield* fcmDeliveryQueueSender.send(body);
-                  },
-                  Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-                ),
-              }),
+              accountEmail !== null
+                ? AccountEmails.layer({
+                    from: accountEmailSender.address,
+                    send: (message) =>
+                      accountEmail
+                        .send(message)
+                        .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
+                  })
+                : Layer.succeed(AccountEmails.AccountEmails, {
+                    sendDeletionNotice: Effect.fn("relay.account_emails.send_deletion_notice_noop")(
+                      function* () {},
+                    ),
+                  }),
             ),
-            Layer.provideMerge(
-              FcmClient.layer.pipe(
-                Layer.provide(FcmAssertionSigner.layer),
-                Layer.provide(
-                  Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
-                ),
+          ),
+        ),
+      ),
+      Layer.provideMerge(
+        ManagedEndpointProvider.layerCloudflareBindings(
+          managedEndpointTunnelBinding,
+          managedEndpointDnsBinding,
+          alchemyRuntimeContext,
+        ),
+      ),
+      Layer.provideMerge(DpopProofs.layer),
+      Layer.provideMerge(ApnsDeliveries.layer),
+      Layer.provideMerge(
+        FcmDeliveries.layer.pipe(
+          Layer.provide(
+            Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
+              send: Effect.fn("FcmDeliveryQueueSender.send")(
+                function* (body) {
+                  return yield* fcmDeliveryQueueSender.send(body);
+                },
+                Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+              ),
+            }),
+          ),
+          Layer.provideMerge(
+            FcmClient.layer.pipe(
+              Layer.provide(FcmAssertionSigner.layer),
+              Layer.provide(
+                Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
               ),
             ),
           ),
         ),
-        Layer.provideMerge(ApnsClient.layer.pipe(Layer.provideMerge(ApnsProviderTokens.layer))),
-        Layer.provideMerge(
-          ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
+      ),
+      Layer.provideMerge(ApnsClient.layer.pipe(Layer.provideMerge(ApnsProviderTokens.layer))),
+      Layer.provideMerge(
+        ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
+      ),
+      Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
+      Layer.provideMerge(EnvironmentCredentials.layer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          CloudflareApiPause.layer,
+          EnvironmentLinks.layer,
+          ManagedEndpointAllocations.layer,
+          ManagedTunnelLimits.layer,
         ),
-        Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
-        Layer.provideMerge(EnvironmentCredentials.layer),
-        Layer.provideMerge(
-          Layer.mergeAll(
-            CloudflareApiPause.layer,
-            EnvironmentLinks.layer,
-            ManagedEndpointAllocations.layer,
-            ManagedTunnelLimits.layer,
-          ),
+      ),
+      Layer.provideMerge(Layer.mergeAll(LiveActivities.layer, T3ChatAccounts.layer)),
+      Layer.provideMerge(DeliveryAttempts.layer),
+      Layer.provideMerge(RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer))),
+      Layer.provideMerge(
+        RelayDb.RelayTransactions.layer.pipe(
+          Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
         ),
-        Layer.provideMerge(Layer.mergeAll(LiveActivities.layer, T3ChatAccounts.layer)),
-        Layer.provideMerge(DeliveryAttempts.layer),
-        Layer.provideMerge(RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer))),
-        Layer.provideMerge(
-          RelayDb.RelayTransactions.layer.pipe(
-            Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
-          ),
+      ),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          UserAdmission.layerWithCache(userAdmissionCache),
+          RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
+          layerSharedArtifactObjects,
+        ).pipe(
+          Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
         ),
-        Layer.provideMerge(
-          Layer.mergeAll(
-            UserAdmission.layerWithCache(userAdmissionCache),
-            RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
-            layerSharedArtifactObjects,
-          ).pipe(
-            Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
-          ),
-        ),
-      )
-      .pipe(Layer.provideMerge(layerWebcrypto));
+      ),
+      Layer.provideMerge(layerWebcrypto),
+    );
 
     // Fails open: a limiter outage must not drop webhooks or app telemetry.
     const allowWith =

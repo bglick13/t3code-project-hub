@@ -46,6 +46,7 @@ export default Alchemy.Stack(
       main: `${import.meta.dirname}/src/sandboxWorker.ts`,
       compatibility: { date: "2026-05-22" },
       domain: artifactSandboxDomain,
+      workersDev: stage !== "prod",
       ...(stage === "prod"
         ? {}
         : {
