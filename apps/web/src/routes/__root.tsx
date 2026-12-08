@@ -272,7 +272,7 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
   const message = errorMessage(error) ?? gt`An unexpected router error occurred.`;
   // Router pathname rather than window.location: desktop uses hash history, where the window path is always "/".
   const pathname = useLocation({ select: (location) => location.pathname });
-  const report = errorReport(error, pathname);
+  const report = formatRootErrorReport(error, pathname);
 
   return (
     <StandalonePage>
@@ -370,10 +370,6 @@ export function formatRootErrorReport(error: unknown, pathname: string): string 
     cause = cause instanceof Error ? cause.cause : undefined;
   }
   return lines.join("\n");
-}
-
-function errorReport(error: unknown, pathname: string): string {
-  return formatRootErrorReport(error, pathname);
 }
 
 function EventRouter({

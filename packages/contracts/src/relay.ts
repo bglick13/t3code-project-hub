@@ -1579,6 +1579,7 @@ export class RelayShareQuotaExceededError extends Schema.TaggedError<RelayShareQ
     code: Schema.Literal("share_quota_exceeded"),
     reason: Schema.Literals([
       "snapshot_too_large",
+      "body_too_large",
       "max_shares_exceeded",
       "storage_quota_exceeded",
       "max_grants_exceeded",

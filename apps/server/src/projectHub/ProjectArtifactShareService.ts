@@ -207,13 +207,15 @@ export function extractRelayErrorMessage(
       const friendly =
         reason === "snapshot_too_large"
           ? "Artifact exceeds the 5 MB shared snapshot limit."
-          : reason === "max_shares_exceeded"
-            ? "You have reached the maximum of 50 active shared artifacts."
-            : reason === "storage_quota_exceeded"
-              ? "You have reached the 100 MB shared artifact storage quota."
-              : reason === "max_comments_exceeded"
-                ? "This shared artifact has reached the maximum of 500 comments."
-                : "Too many access grants on this shared artifact.";
+          : reason === "body_too_large"
+            ? "Request payload exceeds the maximum allowed size."
+            : reason === "max_shares_exceeded"
+              ? "You have reached the maximum of 50 active shared artifacts."
+              : reason === "storage_quota_exceeded"
+                ? "You have reached the 100 MB shared artifact storage quota."
+                : reason === "max_comments_exceeded"
+                  ? "This shared artifact has reached the maximum of 500 comments."
+                  : "Too many access grants on this shared artifact.";
       return { message: friendly, status: 413 };
     }
     if (tag === "RelayShareValidationError" && "reason" in error) {

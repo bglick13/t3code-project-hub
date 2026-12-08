@@ -49,7 +49,7 @@ import {
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
-import { encodeJson, makeUuidGenerator, nowEpochMs, nowIso } from "./projectHubUtils.ts";
+import { encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
 const decodePendingShareReply = Schema.decodeUnknownOption(
   Schema.fromJsonString(RelayServerShareComment),
@@ -59,7 +59,6 @@ const GLOBAL_CURSOR_KEY = "global";
 const MAX_PULL_PAGES_PER_SYNC = 50;
 const ACTIVE_SHARE_POLL_INTERVAL = "60 seconds";
 const MAX_SYNC_HINT_PROOF_AGE = "5 minutes";
-const MAX_SEEN_SYNC_HINT_JTIS = 2_048;
 const DELETED_COMMENT_PLACEHOLDER = "[Deleted comment]";
 
 export type ProjectArtifactShareSyncServiceError =
@@ -185,7 +184,6 @@ const make = Effect.gen(function* () {
   let started = false;
   let hintSyncRunning = false;
   let hintSyncPending = false;
-  const seenSyncHintJtis = new Map<string, number>();
 
   const isCopiedState = (): boolean =>
     Option.isSome(stateOwnershipOpt) && stateOwnershipOpt.value.copiedFrom !== null;
@@ -1253,22 +1251,6 @@ const make = Effect.gen(function* () {
       verified.value.latestSeq !== request.latestSeq
     ) {
       return { accepted: false, reason: "invalid_proof" };
-    }
-
-    const currentMs = yield* nowEpochMs;
-    for (const [seenJti, expiresAtMs] of seenSyncHintJtis) {
-      if (expiresAtMs <= currentMs) {
-        seenSyncHintJtis.delete(seenJti);
-      }
-    }
-    if (seenSyncHintJtis.has(verified.value.jti)) {
-      return { accepted: true, reason: "duplicate_hint" };
-    }
-    seenSyncHintJtis.set(verified.value.jti, verified.value.exp * 1_000);
-    while (seenSyncHintJtis.size > MAX_SEEN_SYNC_HINT_JTIS) {
-      const oldestKey = seenSyncHintJtis.keys().next().value;
-      if (oldestKey === undefined) break;
-      seenSyncHintJtis.delete(oldestKey);
     }
 
     // Coalesce bursty or replayed sync hints into at most one in-flight + one trailing catch-up pass.

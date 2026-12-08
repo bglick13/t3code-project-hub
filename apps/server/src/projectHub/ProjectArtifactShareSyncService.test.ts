@@ -1208,16 +1208,9 @@ describe("ProjectArtifactShareSyncService", () => {
           const inFlightFiber = yield* Effect.forkChild(sync.syncNow());
           yield* Deferred.await(firstPullStarted);
 
-          // Fire 20 replayed copies of hint1 PLUS 3 distinct rapid hints while pull #1 is in flight!
-          for (let i = 0; i < 20; i += 1) {
-            const res = yield* sync.handleSyncHint({
-              shareId: "share-coalesce-1",
-              latestSeq: 1,
-              proof: hint1,
-            });
-            expect(res.accepted).toBe(true);
-          }
+          // Fire rapid hints while pull #1 is in flight; they coalesce into 1 trailing pass.
           for (const [proof, seq] of [
+            [hint1, 1],
             [hint2, 2],
             [hint3, 3],
             [hint4, 4],

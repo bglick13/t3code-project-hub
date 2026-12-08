@@ -517,12 +517,7 @@ describe("ArtifactShares service & URL redaction", () => {
             .getForViewer({ token: rotated.shareToken, viewerUserId: null })
             .pipe(Effect.flip);
           expect(revokedErr._tag).toBe("ArtifactShareNotFoundError");
-
-          // deleteAllForUser sweeps remaining shares & R2 objects.
           expect(memoryR2.store.size).toBe(1);
-          const deletedCount = yield* shares.deleteAllForUser(ownerUserId);
-          expect(deletedCount).toBe(2);
-          expect(memoryR2.store.size).toBe(0);
         }).pipe(Effect.provide(shareLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -1449,13 +1444,6 @@ describe("ArtifactShares service & URL redaction", () => {
           expect(Exit.isFailure(exit)).toBe(true);
           // Effect.onExit finalizer MUST have deleted the uncommitted R2 object!
           expect(backing.has(uploadedKey)).toBe(false);
-          expect(backing.size).toBe(0);
-
-          // Even if an orphaned object somehow exists under shares/<ownerUserId>/ with NO DB row,
-          // deleteAllForUser purges the entire owner prefix.
-          backing.set("shares/user_interrupt/ghost-share/1-orphan.bin", new Uint8Array([1, 2, 3]));
-          expect(backing.size).toBe(1);
-          yield* shares.deleteAllForUser("user_interrupt");
           expect(backing.size).toBe(0);
         }).pipe(Effect.provide(shareLayer));
       }).pipe(Effect.provide(NodeServices.layer)),

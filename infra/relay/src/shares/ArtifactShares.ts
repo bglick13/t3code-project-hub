@@ -95,8 +95,6 @@ export const r2PrefixForOwner = (ownerUserId: string): string =>
 export const r2PrefixForShare = (ownerUserId: string, shareId: string): string =>
   `${r2PrefixForOwner(ownerUserId)}${shareId}/`;
 
-export const r2LegacyPrefixForShare = (shareId: string): string => `${SHARE_PREFIX}${shareId}/`;
-
 export const r2KeyForShareSnapshot = (
   ownerUserId: string,
   shareId: string,
@@ -448,9 +446,6 @@ export class ArtifactShares extends Context.Service<
       | ArtifactShareForbiddenError
       | ArtifactSharePersistenceError
     >;
-    readonly deleteAllForUser: (
-      userId: string,
-    ) => Effect.Effect<number, ArtifactSharePersistenceError>;
   }
 >()("t3code-relay/shares/ArtifactShares") {}
 
@@ -1290,7 +1285,6 @@ const make = Effect.gen(function* () {
             .where(eq(relayArtifactShareComments.shareId, row.shareId));
           return {
             shareId: row.shareId,
-            r2ObjectKey: row.r2ObjectKey,
             needsR2Purge: row.r2ObjectKey.length > 0,
           };
         }),
@@ -1309,23 +1303,13 @@ const make = Effect.gen(function* () {
 
     // Step 2: Purge all R2 objects under the share prefix. Never swallow errors: return a
     // retryable 503 so the local server keeps its binding and retries until R2 purge succeeds.
-    const ownerSharePrefix = r2PrefixForShare(input.ownerUserId, state.shareId);
     yield* objects
-      .deletePrefix(ownerSharePrefix)
+      .deletePrefix(r2PrefixForShare(input.ownerUserId, state.shareId))
       .pipe(
         Effect.mapError(
           (cause) => new ArtifactSharePurgeUnavailableError({ shareId: state.shareId, cause }),
         ),
       );
-    if (!state.r2ObjectKey.startsWith(ownerSharePrefix)) {
-      yield* objects
-        .deletePrefix(r2LegacyPrefixForShare(state.shareId))
-        .pipe(
-          Effect.mapError(
-            (cause) => new ArtifactSharePurgeUnavailableError({ shareId: state.shareId, cause }),
-          ),
-        );
-    }
 
     // Step 3: Record purge completion by clearing r2_object_key so storage quota is released.
     const purgedIso = DateTime.formatIso(yield* DateTime.now);
@@ -1345,107 +1329,151 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapPersistenceError("revoke.markPurged")));
   });
 
-  const loadAuthorizedShareForViewer = Effect.fn("ArtifactShares.loadAuthorizedShareForViewer")(
-    function* (input: { readonly token: string; readonly viewerUserId: string | null }) {
-      const tokenHash = yield* sha256TextHex(input.token);
+  type ShareDomainError =
+    | ArtifactShareNotFoundError
+    | ArtifactShareCommentNotFoundError
+    | ArtifactShareSignInRequiredError
+    | ArtifactShareAccessDeniedError
+    | ArtifactShareIdentityUnavailableError
+    | ArtifactShareValidationError
+    | ArtifactShareQuotaExceededError
+    | ArtifactSharePersistenceError;
 
-      if (input.viewerUserId === null) {
-        const rows = yield* db
-          .select()
-          .from(relayArtifactShares)
-          .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-          .limit(1)
-          .pipe(Effect.mapError(mapPersistenceError("viewer.findByToken")));
-        const share = rows[0];
-        if (!share || share.revokedAt !== null || share.takedownAt !== null) {
-          return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-        }
-        if (share.accessMode === "public") {
-          return { share, effectiveRole: share.defaultRole as ShareEffectiveRole };
-        }
-        return yield* new ArtifactShareSignInRequiredError({});
-      }
+  const isShareDomainError = (error: unknown): error is ShareDomainError =>
+    isArtifactShareNotFoundError(error) ||
+    isArtifactShareCommentNotFoundError(error) ||
+    isArtifactShareSignInRequiredError(error) ||
+    isArtifactShareAccessDeniedError(error) ||
+    isArtifactShareIdentityUnavailableError(error) ||
+    isArtifactShareValidationError(error) ||
+    isArtifactShareQuotaExceededError(error) ||
+    isArtifactSharePersistenceError(error);
 
-      // Quick existence check avoids calling Clerk for unknown/revoked tokens without carrying any
-      // snapshot fields (such as r2ObjectKey) across the Clerk await.
+  const mapTxPersistenceError =
+    <E>(op: string) =>
+    (error: E): Extract<E, ShareDomainError> | ArtifactSharePersistenceError =>
+      isShareDomainError(error)
+        ? (error as Extract<E, ShareDomainError>)
+        : mapPersistenceError(op)(error);
+
+  const precheckActiveShareByToken = Effect.fn("ArtifactShares.precheckActiveShareByToken")(
+    function* (tokenHash: string, op: string) {
       const precheckRows = yield* db
         .select({
+          shareId: relayArtifactShares.shareId,
+          ownerUserId: relayArtifactShares.ownerUserId,
           revokedAt: relayArtifactShares.revokedAt,
           takedownAt: relayArtifactShares.takedownAt,
         })
         .from(relayArtifactShares)
         .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
         .limit(1)
-        .pipe(Effect.mapError(mapPersistenceError("viewer.precheckByToken")));
+        .pipe(Effect.mapError(mapPersistenceError(op)));
       const precheck = precheckRows[0];
       if (!precheck || precheck.revokedAt !== null || precheck.takedownAt !== null) {
         return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
       }
+      return precheck;
+    },
+  );
 
-      const identity = yield* shareIdentity.lookupUser(input.viewerUserId);
+  const resolveViewerRoleInTx = Effect.fn("ArtifactShares.resolveViewerRoleInTx")(function* (
+    share: typeof relayArtifactShares.$inferSelect,
+    identity: RelayShareIdentityAuth.ShareIdentityResult | null,
+  ) {
+    if (identity === null) {
+      if (share.accessMode === "public") {
+        return share.defaultRole as ShareEffectiveRole;
+      }
+      return yield* new ArtifactShareSignInRequiredError({});
+    }
 
-      // Load share + grants together inside one REPEATABLE READ transaction AFTER Clerk resolution
-      // so a concurrent snapshot/policy update can never pair an older r2ObjectKey with newer grants.
-      const snapshot = yield* transactions
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* db.execute(sql`set transaction isolation level repeatable read read only`);
-            const rows = yield* db
-              .select()
-              .from(relayArtifactShares)
-              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-              .limit(1);
-            const share = rows[0];
-            if (!share || share.revokedAt !== null || share.takedownAt !== null) {
-              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-            }
-            const grants =
-              identity.status === "active" && identity.userId !== share.ownerUserId
-                ? yield* db
-                    .select({
-                      grantType: relayArtifactShareGrants.grantType,
-                      principalNormalized: relayArtifactShareGrants.principalNormalized,
-                      role: relayArtifactShareGrants.role,
-                    })
-                    .from(relayArtifactShareGrants)
-                    .where(eq(relayArtifactShareGrants.shareId, share.shareId))
-                : [];
-            return { share, grants };
-          }),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            isArtifactShareNotFoundError(error)
-              ? error
-              : mapPersistenceError("viewer.loadAuthorizedSnapshot")(error),
-          ),
+    let effectiveRole: ShareEffectiveRole | null = null;
+    if (identity.status === "active") {
+      if (identity.userId === share.ownerUserId) {
+        effectiveRole = "owner";
+      } else {
+        const grants = yield* db
+          .select({
+            grantType: relayArtifactShareGrants.grantType,
+            principalNormalized: relayArtifactShareGrants.principalNormalized,
+            role: relayArtifactShareGrants.role,
+          })
+          .from(relayArtifactShareGrants)
+          .where(eq(relayArtifactShareGrants.shareId, share.shareId));
+        effectiveRole = resolveGrantRoleForIdentity(
+          grants,
+          identity.verifiedEmails,
+          identity.verifiedDomains,
         );
-
-      const { share, grants } = snapshot;
-      let effectiveRole: ShareEffectiveRole | null = null;
-      if (identity.status === "active") {
-        if (identity.userId === share.ownerUserId) {
-          effectiveRole = "owner";
-        } else {
-          effectiveRole = resolveGrantRoleForIdentity(
-            grants,
-            identity.verifiedEmails,
-            identity.verifiedDomains,
-          );
-        }
       }
+    }
 
-      if (effectiveRole === null) {
-        if (share.accessMode === "public") {
-          effectiveRole = share.defaultRole;
-        } else if (identity.status === "unavailable") {
-          return yield* new ArtifactShareIdentityUnavailableError({});
-        } else {
-          return yield* new ArtifactShareAccessDeniedError({});
-        }
-      }
+    if (effectiveRole !== null) {
+      return effectiveRole;
+    }
+    if (share.accessMode === "public") {
+      return share.defaultRole;
+    }
+    if (identity.status === "unavailable") {
+      return yield* new ArtifactShareIdentityUnavailableError({});
+    }
+    return yield* new ArtifactShareAccessDeniedError({});
+  });
 
-      return { share, effectiveRole };
+  const authorizeViewerByToken = Effect.fn("ArtifactShares.authorizeViewerByToken")(function* <
+    A = undefined,
+    E = never,
+  >(
+    tokenHash: string,
+    viewerUserId: string | null,
+    options: {
+      readonly operation: string;
+      readonly readInTx?: (ctx: {
+        readonly share: typeof relayArtifactShares.$inferSelect;
+        readonly effectiveRole: ShareEffectiveRole;
+      }) => Effect.Effect<A, E>;
+    },
+  ) {
+    // Quick existence check avoids calling Clerk for unknown/revoked tokens without carrying any
+    // snapshot fields (such as r2ObjectKey) across the Clerk await.
+    if (viewerUserId !== null) {
+      yield* precheckActiveShareByToken(tokenHash, `${options.operation}.precheck`);
+    }
+
+    const identity = viewerUserId !== null ? yield* shareIdentity.lookupUser(viewerUserId) : null;
+
+    // Load share + grants (+ optional comments) together inside one REPEATABLE READ transaction
+    // AFTER Clerk resolution so concurrent updates never pair stale data with newer grants.
+    return yield* transactions
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* db.execute(sql`set transaction isolation level repeatable read read only`);
+          const rows = yield* db
+            .select()
+            .from(relayArtifactShares)
+            .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+            .limit(1);
+          const share = rows[0];
+          if (!share || share.revokedAt !== null || share.takedownAt !== null) {
+            return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+          }
+          const effectiveRole = yield* resolveViewerRoleInTx(share, identity);
+          const extra = options.readInTx
+            ? yield* options.readInTx({ share, effectiveRole })
+            : (undefined as A);
+          return { share, effectiveRole, identity, extra };
+        }),
+      )
+      .pipe(Effect.mapError(mapTxPersistenceError(`${options.operation}.tx`)));
+  });
+
+  const loadAuthorizedShareForViewer = Effect.fn("ArtifactShares.loadAuthorizedShareForViewer")(
+    function* (input: { readonly token: string; readonly viewerUserId: string | null }) {
+      const tokenHash = yield* sha256TextHex(input.token);
+      return yield* authorizeViewerByToken(tokenHash, input.viewerUserId, {
+        operation: "viewer.loadAuthorizedSnapshot",
+      });
     },
   );
 
@@ -1576,142 +1604,43 @@ const make = Effect.gen(function* () {
   const listCommentsForViewer = Effect.fn("ArtifactShares.listCommentsForViewer")(
     function* (input: { readonly token: string; readonly viewerUserId: string | null }) {
       const tokenHash = yield* sha256TextHex(input.token);
+      const snapshot = yield* authorizeViewerByToken(tokenHash, input.viewerUserId, {
+        operation: "comments.list",
+        readInTx: ({ share, effectiveRole }) =>
+          db
+            .select()
+            .from(relayArtifactShareComments)
+            .where(
+              and(
+                eq(relayArtifactShareComments.shareId, share.shareId),
+                isNull(relayArtifactShareComments.deletedAt),
+                ...(effectiveRole === "owner" ? [] : [isNull(relayArtifactShareComments.hiddenAt)]),
+                or(
+                  isNull(relayArtifactShareComments.parentCommentId),
+                  effectiveRole === "owner"
+                    ? sql`EXISTS (
+                        SELECT 1 FROM relay_artifact_share_comments parent
+                        WHERE parent.id = ${relayArtifactShareComments.parentCommentId}
+                          AND parent.share_id = ${relayArtifactShareComments.shareId}
+                          AND parent.deleted_at IS NULL
+                      )`
+                    : sql`EXISTS (
+                        SELECT 1 FROM relay_artifact_share_comments parent
+                        WHERE parent.id = ${relayArtifactShareComments.parentCommentId}
+                          AND parent.share_id = ${relayArtifactShareComments.shareId}
+                          AND parent.deleted_at IS NULL
+                          AND parent.hidden_at IS NULL
+                      )`,
+                ),
+              ),
+            )
+            .orderBy(
+              asc(relayArtifactShareComments.createdAt),
+              asc(relayArtifactShareComments.seq),
+            ),
+      });
 
-      if (input.viewerUserId !== null) {
-        const precheckRows = yield* db
-          .select({
-            revokedAt: relayArtifactShares.revokedAt,
-            takedownAt: relayArtifactShares.takedownAt,
-          })
-          .from(relayArtifactShares)
-          .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-          .limit(1)
-          .pipe(Effect.mapError(mapPersistenceError("comments.list.precheck")));
-        const precheck = precheckRows[0];
-        if (!precheck || precheck.revokedAt !== null || precheck.takedownAt !== null) {
-          return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-        }
-      }
-
-      const identity =
-        input.viewerUserId !== null ? yield* shareIdentity.lookupUser(input.viewerUserId) : null;
-
-      const snapshot = yield* transactions
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* db.execute(sql`set transaction isolation level repeatable read read only`);
-            const rows = yield* db
-              .select()
-              .from(relayArtifactShares)
-              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-              .limit(1);
-            const share = rows[0];
-            if (!share || share.revokedAt !== null || share.takedownAt !== null) {
-              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-            }
-
-            let effectiveRole: ShareEffectiveRole | null = null;
-            if (identity === null) {
-              if (share.accessMode === "public") {
-                effectiveRole = share.defaultRole;
-              } else {
-                return yield* new ArtifactShareSignInRequiredError({});
-              }
-            } else {
-              if (identity.status === "active") {
-                if (identity.userId === share.ownerUserId) {
-                  effectiveRole = "owner";
-                } else {
-                  const grants = yield* db
-                    .select({
-                      grantType: relayArtifactShareGrants.grantType,
-                      principalNormalized: relayArtifactShareGrants.principalNormalized,
-                      role: relayArtifactShareGrants.role,
-                    })
-                    .from(relayArtifactShareGrants)
-                    .where(eq(relayArtifactShareGrants.shareId, share.shareId));
-                  effectiveRole = resolveGrantRoleForIdentity(
-                    grants,
-                    identity.verifiedEmails,
-                    identity.verifiedDomains,
-                  );
-                }
-              }
-              if (effectiveRole === null) {
-                if (share.accessMode === "public") {
-                  effectiveRole = share.defaultRole;
-                } else if (identity.status === "unavailable") {
-                  return yield* new ArtifactShareIdentityUnavailableError({});
-                } else {
-                  return yield* new ArtifactShareAccessDeniedError({});
-                }
-              }
-            }
-
-            const commentRows =
-              effectiveRole === "owner"
-                ? yield* db
-                    .select()
-                    .from(relayArtifactShareComments)
-                    .where(
-                      and(
-                        eq(relayArtifactShareComments.shareId, share.shareId),
-                        isNull(relayArtifactShareComments.deletedAt),
-                        or(
-                          isNull(relayArtifactShareComments.parentCommentId),
-                          sql`EXISTS (
-                            SELECT 1 FROM relay_artifact_share_comments parent
-                            WHERE parent.id = ${relayArtifactShareComments.parentCommentId}
-                              AND parent.share_id = ${relayArtifactShareComments.shareId}
-                              AND parent.deleted_at IS NULL
-                          )`,
-                        ),
-                      ),
-                    )
-                    .orderBy(
-                      asc(relayArtifactShareComments.createdAt),
-                      asc(relayArtifactShareComments.seq),
-                    )
-                : yield* db
-                    .select()
-                    .from(relayArtifactShareComments)
-                    .where(
-                      and(
-                        eq(relayArtifactShareComments.shareId, share.shareId),
-                        isNull(relayArtifactShareComments.deletedAt),
-                        isNull(relayArtifactShareComments.hiddenAt),
-                        or(
-                          isNull(relayArtifactShareComments.parentCommentId),
-                          sql`EXISTS (
-                            SELECT 1 FROM relay_artifact_share_comments parent
-                            WHERE parent.id = ${relayArtifactShareComments.parentCommentId}
-                              AND parent.share_id = ${relayArtifactShareComments.shareId}
-                              AND parent.deleted_at IS NULL
-                              AND parent.hidden_at IS NULL
-                          )`,
-                        ),
-                      ),
-                    )
-                    .orderBy(
-                      asc(relayArtifactShareComments.createdAt),
-                      asc(relayArtifactShareComments.seq),
-                    );
-
-            return { share, effectiveRole, commentRows };
-          }),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            isArtifactShareNotFoundError(error) ||
-            isArtifactShareSignInRequiredError(error) ||
-            isArtifactShareAccessDeniedError(error) ||
-            isArtifactShareIdentityUnavailableError(error)
-              ? error
-              : mapPersistenceError("comments.list.tx")(error),
-          ),
-        );
-
-      const isSignedIn = input.viewerUserId !== null && identity?.status === "active";
+      const isSignedIn = input.viewerUserId !== null && snapshot.identity?.status === "active";
       const canComment =
         isSignedIn &&
         (snapshot.effectiveRole === "owner" || snapshot.effectiveRole === "commenter");
@@ -1723,7 +1652,7 @@ const make = Effect.gen(function* () {
         isSignedIn,
         publishedVersion: snapshot.share.publishedVersion,
         snapshotSeq: snapshot.share.snapshotSeq,
-        comments: snapshot.commentRows.map((row) =>
+        comments: snapshot.extra.map((row) =>
           toPublicShareComment(row, {
             effectiveRole: snapshot.effectiveRole,
             viewerUserId: isSignedIn ? input.viewerUserId : null,
@@ -1734,61 +1663,67 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const requireSignedInCommenterContext = Effect.fn(
-    "ArtifactShares.requireSignedInCommenterContext",
-  )(function* (token: string, viewerUserId: string) {
-    const tokenHash = yield* sha256TextHex(token);
-    const precheckRows = yield* db
-      .select({
-        shareId: relayArtifactShares.shareId,
-        ownerUserId: relayArtifactShares.ownerUserId,
-        revokedAt: relayArtifactShares.revokedAt,
-        takedownAt: relayArtifactShares.takedownAt,
-      })
-      .from(relayArtifactShares)
-      .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-      .limit(1)
-      .pipe(Effect.mapError(mapPersistenceError("comments.mutation.precheck")));
-    const precheck = precheckRows[0];
-    if (!precheck || precheck.revokedAt !== null || precheck.takedownAt !== null) {
-      return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-    }
+  const withAuthorizedCommentMutation = Effect.fn("ArtifactShares.withAuthorizedCommentMutation")(
+    function* <A, E>(
+      input: {
+        readonly token: string;
+        readonly viewerUserId: string;
+        readonly operation: string;
+        readonly requireOwnerOnly?: boolean;
+      },
+      run: (ctx: {
+        readonly share: typeof relayArtifactShares.$inferSelect;
+        readonly effectiveRole: ShareEffectiveRole;
+        readonly identity: Extract<
+          RelayShareIdentityAuth.ShareIdentityResult,
+          { readonly status: "active" }
+        >;
+      }) => Effect.Effect<A, E>,
+    ) {
+      const tokenHash = yield* sha256TextHex(input.token);
+      const precheck = yield* precheckActiveShareByToken(tokenHash, `${input.operation}.precheck`);
+      const identity = yield* shareIdentity.lookupUser(input.viewerUserId);
+      if (identity.status === "unavailable") {
+        return yield* new ArtifactShareIdentityUnavailableError({});
+      }
+      if (identity.status === "blocked") {
+        return yield* new ArtifactShareAccessDeniedError({});
+      }
 
-    const identity = yield* shareIdentity.lookupUser(viewerUserId);
-    if (identity.status === "unavailable") {
-      return yield* new ArtifactShareIdentityUnavailableError({});
-    }
-    if (identity.status === "blocked") {
-      return yield* new ArtifactShareAccessDeniedError({});
-    }
+      return yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, precheck.ownerUserId);
 
-    return { tokenHash, ownerUserId: precheck.ownerUserId, identity };
-  });
+            const shareRows = yield* db
+              .select()
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+              .limit(1);
+            const share = shareRows[0];
+            if (
+              !share ||
+              share.revokedAt !== null ||
+              share.takedownAt !== null ||
+              share.ownerUserId !== precheck.ownerUserId
+            ) {
+              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+            }
 
-  const resolveEffectiveRoleInTx = Effect.fn("ArtifactShares.resolveEffectiveRoleInTx")(function* (
-    share: typeof relayArtifactShares.$inferSelect,
-    identity: Extract<RelayShareIdentityAuth.ShareIdentityResult, { readonly status: "active" }>,
-  ) {
-    if (identity.userId === share.ownerUserId) {
-      return "owner" as ShareEffectiveRole;
-    }
-    const grants = yield* db
-      .select({
-        grantType: relayArtifactShareGrants.grantType,
-        principalNormalized: relayArtifactShareGrants.principalNormalized,
-        role: relayArtifactShareGrants.role,
-      })
-      .from(relayArtifactShareGrants)
-      .where(eq(relayArtifactShareGrants.shareId, share.shareId));
-    const grantRole = resolveGrantRoleForIdentity(
-      grants,
-      identity.verifiedEmails,
-      identity.verifiedDomains,
-    );
-    if (grantRole !== null) return grantRole;
-    if (share.accessMode === "public") return share.defaultRole;
-    return yield* new ArtifactShareAccessDeniedError({});
-  });
+            const effectiveRole = yield* resolveViewerRoleInTx(share, identity);
+            const allowed = input.requireOwnerOnly
+              ? effectiveRole === "owner"
+              : effectiveRole === "owner" || effectiveRole === "commenter";
+            if (!allowed) {
+              return yield* new ArtifactShareAccessDeniedError({});
+            }
+
+            return yield* run({ share, effectiveRole, identity });
+          }),
+        )
+        .pipe(Effect.mapError(mapTxPersistenceError(`${input.operation}.tx`)));
+    },
+  );
 
   const createCommentForViewer = Effect.fn("ArtifactShares.createCommentForViewer")(
     function* (input: {
@@ -1803,38 +1738,13 @@ const make = Effect.gen(function* () {
         });
       }
 
-      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
-        input.token,
-        input.viewerUserId,
-      );
       const nowIso = DateTime.formatIso(yield* DateTime.now);
       const commentId = yield* random.uuidV4();
 
-      const committed = yield* transactions
-        .withTransaction(
+      const committed = yield* withAuthorizedCommentMutation(
+        { token: input.token, viewerUserId: input.viewerUserId, operation: "comments.create" },
+        ({ share, effectiveRole, identity }) =>
           Effect.gen(function* () {
-            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
-
-            const shareRows = yield* db
-              .select()
-              .from(relayArtifactShares)
-              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-              .limit(1);
-            const share = shareRows[0];
-            if (
-              !share ||
-              share.revokedAt !== null ||
-              share.takedownAt !== null ||
-              share.ownerUserId !== ownerUserId
-            ) {
-              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-            }
-
-            const effectiveRole = yield* resolveEffectiveRoleInTx(share, identity);
-            if (effectiveRole !== "owner" && effectiveRole !== "commenter") {
-              return yield* new ArtifactShareAccessDeniedError({});
-            }
-
             const [countRow] = yield* db
               .select({ count: sql<number>`count(*)::int` })
               .from(relayArtifactShareComments)
@@ -1981,19 +1891,7 @@ const make = Effect.gen(function* () {
             }
             return { share, effectiveRole, inserted };
           }),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            isArtifactShareNotFoundError(error) ||
-            isArtifactShareCommentNotFoundError(error) ||
-            isArtifactShareAccessDeniedError(error) ||
-            isArtifactShareValidationError(error) ||
-            isArtifactShareQuotaExceededError(error) ||
-            isArtifactSharePersistenceError(error)
-              ? error
-              : mapPersistenceError("comments.create.tx")(error),
-          ),
-        );
+      );
 
       yield* fireSyncHint({
         ownerUserId: committed.share.ownerUserId,
@@ -2018,37 +1916,11 @@ const make = Effect.gen(function* () {
       readonly commentId: string;
       readonly resolved: boolean;
     }) {
-      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
-        input.token,
-        input.viewerUserId,
-      );
       const nowIso = DateTime.formatIso(yield* DateTime.now);
-
-      const committed = yield* transactions
-        .withTransaction(
+      const committed = yield* withAuthorizedCommentMutation(
+        { token: input.token, viewerUserId: input.viewerUserId, operation: "comments.resolve" },
+        ({ share, effectiveRole, identity }) =>
           Effect.gen(function* () {
-            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
-
-            const shareRows = yield* db
-              .select()
-              .from(relayArtifactShares)
-              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-              .limit(1);
-            const share = shareRows[0];
-            if (
-              !share ||
-              share.revokedAt !== null ||
-              share.takedownAt !== null ||
-              share.ownerUserId !== ownerUserId
-            ) {
-              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-            }
-
-            const effectiveRole = yield* resolveEffectiveRoleInTx(share, identity);
-            if (effectiveRole !== "owner" && effectiveRole !== "commenter") {
-              return yield* new ArtifactShareAccessDeniedError({});
-            }
-
             const existingRows = yield* db
               .select()
               .from(relayArtifactShareComments)
@@ -2096,18 +1968,7 @@ const make = Effect.gen(function* () {
             }
             return { share, effectiveRole, updated };
           }),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            isArtifactShareNotFoundError(error) ||
-            isArtifactShareCommentNotFoundError(error) ||
-            isArtifactShareAccessDeniedError(error) ||
-            isArtifactShareValidationError(error) ||
-            isArtifactSharePersistenceError(error)
-              ? error
-              : mapPersistenceError("comments.resolve.tx")(error),
-          ),
-        );
+      );
 
       yield* fireSyncHint({
         ownerUserId: committed.share.ownerUserId,
@@ -2131,37 +1992,11 @@ const make = Effect.gen(function* () {
       readonly viewerUserId: string;
       readonly commentId: string;
     }) {
-      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
-        input.token,
-        input.viewerUserId,
-      );
       const nowIso = DateTime.formatIso(yield* DateTime.now);
-
-      const committed = yield* transactions
-        .withTransaction(
+      const committed = yield* withAuthorizedCommentMutation(
+        { token: input.token, viewerUserId: input.viewerUserId, operation: "comments.delete" },
+        ({ share, effectiveRole, identity }) =>
           Effect.gen(function* () {
-            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
-
-            const shareRows = yield* db
-              .select()
-              .from(relayArtifactShares)
-              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-              .limit(1);
-            const share = shareRows[0];
-            if (
-              !share ||
-              share.revokedAt !== null ||
-              share.takedownAt !== null ||
-              share.ownerUserId !== ownerUserId
-            ) {
-              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-            }
-
-            const effectiveRole = yield* resolveEffectiveRoleInTx(share, identity);
-            if (effectiveRole !== "owner" && effectiveRole !== "commenter") {
-              return yield* new ArtifactShareAccessDeniedError({});
-            }
-
             const existingRows = yield* db
               .select()
               .from(relayArtifactShareComments)
@@ -2202,17 +2037,7 @@ const make = Effect.gen(function* () {
             }
             return { share, latestSeq: Number(updated.seq) };
           }),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            isArtifactShareNotFoundError(error) ||
-            isArtifactShareCommentNotFoundError(error) ||
-            isArtifactShareAccessDeniedError(error) ||
-            isArtifactSharePersistenceError(error)
-              ? error
-              : mapPersistenceError("comments.delete.tx")(error),
-          ),
-        );
+      );
 
       yield* fireSyncHint({
         ownerUserId: committed.share.ownerUserId,
@@ -2231,36 +2056,16 @@ const make = Effect.gen(function* () {
       readonly commentId: string;
       readonly action: ShareCommentModerationAction;
     }) {
-      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
-        input.token,
-        input.viewerUserId,
-      );
       const nowIso = DateTime.formatIso(yield* DateTime.now);
-
-      const committed = yield* transactions
-        .withTransaction(
+      const committed = yield* withAuthorizedCommentMutation(
+        {
+          token: input.token,
+          viewerUserId: input.viewerUserId,
+          operation: "comments.moderate",
+          requireOwnerOnly: true,
+        },
+        ({ share, identity }) =>
           Effect.gen(function* () {
-            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
-
-            const shareRows = yield* db
-              .select()
-              .from(relayArtifactShares)
-              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
-              .limit(1);
-            const share = shareRows[0];
-            if (
-              !share ||
-              share.revokedAt !== null ||
-              share.takedownAt !== null ||
-              share.ownerUserId !== ownerUserId
-            ) {
-              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
-            }
-
-            if (identity.userId !== share.ownerUserId) {
-              return yield* new ArtifactShareAccessDeniedError({});
-            }
-
             const existingRows = yield* db
               .select()
               .from(relayArtifactShareComments)
@@ -2299,17 +2104,7 @@ const make = Effect.gen(function* () {
             }
             return { share, updated };
           }),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            isArtifactShareNotFoundError(error) ||
-            isArtifactShareCommentNotFoundError(error) ||
-            isArtifactShareAccessDeniedError(error) ||
-            isArtifactSharePersistenceError(error)
-              ? error
-              : mapPersistenceError("comments.moderate.tx")(error),
-          ),
-        );
+      );
 
       yield* fireSyncHint({
         ownerUserId: committed.share.ownerUserId,
@@ -2697,78 +2492,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const deleteAllForUser = Effect.fn("ArtifactShares.deleteAllForUser")(function* (userId: string) {
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const rows = yield* transactions
-      .withTransaction(
-        Effect.gen(function* () {
-          yield* acquireArtifactShareOwnerLock(db, userId);
-          yield* db
-            .update(relayArtifactShares)
-            .set({ revokedAt: nowIso, updatedAt: nowIso })
-            .where(
-              and(
-                eq(relayArtifactShares.ownerUserId, userId),
-                isNull(relayArtifactShares.revokedAt),
-              ),
-            );
-          return yield* db
-            .select({
-              shareId: relayArtifactShares.shareId,
-              r2ObjectKey: relayArtifactShares.r2ObjectKey,
-            })
-            .from(relayArtifactShares)
-            .where(eq(relayArtifactShares.ownerUserId, userId));
-        }),
-      )
-      .pipe(Effect.mapError(mapPersistenceError("deleteAllForUser.list")));
-
-    const ownerPrefix = r2PrefixForOwner(userId);
-    yield* objects
-      .deletePrefix(ownerPrefix)
-      .pipe(Effect.mapError(mapPersistenceError("deleteAllForUser.deleteR2")));
-
-    for (const row of rows) {
-      if (row.r2ObjectKey.length > 0 && !row.r2ObjectKey.startsWith(ownerPrefix)) {
-        yield* objects
-          .deletePrefix(r2LegacyPrefixForShare(row.shareId))
-          .pipe(Effect.mapError(mapPersistenceError("deleteAllForUser.deleteLegacyR2")));
-      }
-    }
-
-    const purgedIds = new Set(rows.map((row) => row.shareId));
-    yield* transactions
-      .withTransaction(
-        Effect.gen(function* () {
-          yield* acquireArtifactShareOwnerLock(db, userId);
-          yield* db
-            .delete(relayArtifactShareComments)
-            .where(eq(relayArtifactShareComments.authorUserId, userId));
-          if (rows.length > 0) {
-            const deleted = yield* db
-              .delete(relayArtifactShares)
-              .where(eq(relayArtifactShares.ownerUserId, userId))
-              .returning({ shareId: relayArtifactShares.shareId });
-            const unpurged = deleted.filter((row) => !purgedIds.has(row.shareId));
-            if (unpurged.length > 0) {
-              return yield* mapPersistenceError("deleteAllForUser.deleteRows")(
-                new Error(`${unpurged.length} share(s) created during purge; retrying`),
-              );
-            }
-          }
-        }),
-      )
-      .pipe(
-        Effect.mapError((error) =>
-          isArtifactSharePersistenceError(error)
-            ? error
-            : mapPersistenceError("deleteAllForUser.deleteRows")(error),
-        ),
-      );
-
-    return rows.length;
-  });
-
   return ArtifactShares.of({
     resolveOwnerUserId,
     publish,
@@ -2789,7 +2512,6 @@ const make = Effect.gen(function* () {
     pushOwnerReplyForServer,
     pushOwnerResolveForServer,
     pushOwnerModerateForServer,
-    deleteAllForUser,
   });
 });
 

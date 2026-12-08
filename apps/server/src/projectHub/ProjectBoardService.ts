@@ -333,6 +333,24 @@ const extractMentions = extractBoardMentions;
 const clampLeaseMs = (leaseMs?: number): number =>
   Math.max(MIN_LEASE_MS, Math.min(leaseMs ?? DEFAULT_LEASE_MS, MAX_LEASE_MS));
 
+const visibleExternalCondition = (sql: ProjectHubDb.ProjectHubDb["Service"]["sql"]) =>
+  sql`(
+    NOT EXISTS (
+      SELECT 1
+      FROM hub_artifact_external_comment_map m
+      WHERE m.local_post_id = hub_posts.id
+        AND (m.hidden_at IS NOT NULL OR m.deleted_at IS NOT NULL)
+    )
+    AND NOT EXISTS (
+      SELECT 1
+      FROM hub_artifact_comment_replies r
+      INNER JOIN hub_artifact_comment_anchors a ON a.id = r.anchor_id
+      INNER JOIN hub_artifact_external_comment_map rm ON rm.local_post_id = a.root_post_id
+      WHERE r.post_id = hub_posts.id
+        AND (rm.hidden_at IS NOT NULL OR rm.deleted_at IS NOT NULL)
+    )
+  )`;
+
 export class ProjectBoardService extends Context.Service<
   ProjectBoardService,
   {
@@ -978,26 +996,8 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    const visibleExternalCondition = () =>
-      db.sql`(
-        NOT EXISTS (
-          SELECT 1
-          FROM hub_artifact_external_comment_map m
-          WHERE m.local_post_id = hub_posts.id
-            AND (m.hidden_at IS NOT NULL OR m.deleted_at IS NOT NULL)
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM hub_artifact_comment_replies r
-          INNER JOIN hub_artifact_comment_anchors a ON a.id = r.anchor_id
-          INNER JOIN hub_artifact_external_comment_map rm ON rm.local_post_id = a.root_post_id
-          WHERE r.post_id = hub_posts.id
-            AND (rm.hidden_at IS NOT NULL OR rm.deleted_at IS NOT NULL)
-        )
-      )`;
-
     const hiddenExternalFilter =
-      options?.excludeHiddenExternal === true ? [visibleExternalCondition()] : [];
+      options?.excludeHiddenExternal === true ? [visibleExternalCondition(db.sql)] : [];
 
     if (options?.postId !== undefined) {
       const postConditions = [
@@ -1167,24 +1167,7 @@ const make = Effect.gen(function* () {
   )(function* (projectId, postId, options) {
     const conditions = [db.sql`project_id = ${projectId}`, db.sql`id = ${postId}`];
     if (options?.excludeHiddenExternal === true) {
-      conditions.push(
-        db.sql`(
-          NOT EXISTS (
-            SELECT 1
-            FROM hub_artifact_external_comment_map m
-            WHERE m.local_post_id = hub_posts.id
-              AND (m.hidden_at IS NOT NULL OR m.deleted_at IS NOT NULL)
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM hub_artifact_comment_replies r
-            INNER JOIN hub_artifact_comment_anchors a ON a.id = r.anchor_id
-            INNER JOIN hub_artifact_external_comment_map rm ON rm.local_post_id = a.root_post_id
-            WHERE r.post_id = hub_posts.id
-              AND (rm.hidden_at IS NOT NULL OR rm.deleted_at IS NOT NULL)
-          )
-        )`,
-      );
+      conditions.push(visibleExternalCondition(db.sql));
     }
     const rows = yield* db.sql<PostRow>`
       SELECT * FROM hub_posts WHERE ${db.sql.and(conditions)} LIMIT 1

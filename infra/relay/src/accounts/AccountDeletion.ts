@@ -37,11 +37,7 @@ import {
   relayManagedTunnelLimits,
   relayMobileDevices,
 } from "../persistence/schema.ts";
-import {
-  acquireArtifactShareOwnerLock,
-  r2LegacyPrefixForShare,
-  r2PrefixForOwner,
-} from "../shares/ArtifactShares.ts";
+import { acquireArtifactShareOwnerLock, r2PrefixForOwner } from "../shares/ArtifactShares.ts";
 import * as SharedArtifactObjects from "../shares/SharedArtifactObjects.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
@@ -215,27 +211,15 @@ const make = Effect.gen(function* () {
             return yield* db
               .select({
                 shareId: relayArtifactShares.shareId,
-                r2ObjectKey: relayArtifactShares.r2ObjectKey,
               })
               .from(relayArtifactShares)
               .where(eq(relayArtifactShares.ownerUserId, userId));
           }),
         )
         .pipe(Effect.mapError(fail("purge-shared-artifacts")));
-      const ownerPrefix = r2PrefixForOwner(userId);
       yield* sharedArtifactObjects.value
-        .deletePrefix(ownerPrefix)
+        .deletePrefix(r2PrefixForOwner(userId))
         .pipe(Effect.mapError(fail("purge-shared-artifacts")));
-      yield* Effect.forEach(
-        shareRows.filter(
-          (row) =>
-            typeof row.r2ObjectKey === "string" &&
-            row.r2ObjectKey.length > 0 &&
-            !row.r2ObjectKey.startsWith(ownerPrefix),
-        ),
-        (row) => sharedArtifactObjects.value.deletePrefix(r2LegacyPrefixForShare(row.shareId)),
-        { discard: true },
-      ).pipe(Effect.mapError(fail("purge-shared-artifacts")));
       for (const row of shareRows) {
         purgedShareIds.add(row.shareId);
       }

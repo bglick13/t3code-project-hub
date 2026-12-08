@@ -70,7 +70,13 @@ import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import * as UpstreamSyncDryRun from "./UpstreamSyncDryRun.ts";
-import { encodeJson, makeSha256Hasher, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
+import {
+  encodeJson,
+  makeSha256Hasher,
+  makeUuidGenerator,
+  nowIso,
+  scrubInlineSecrets,
+} from "./projectHubUtils.ts";
 
 export {
   UpstreamSyncDryRunReport,
@@ -498,23 +504,6 @@ const normalizeRepoRelPath = normalizeProjectHubRepoPath;
 function truncate(value: string, maxChars: number): string {
   if (maxChars <= 3) return value.slice(0, Math.max(0, maxChars));
   return value.length <= maxChars ? value : `${value.slice(0, maxChars - 3)}...`;
-}
-
-function scrubInlineSecrets(value: string): string {
-  return value
-    .replaceAll(
-      /-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+ PRIVATE KEY-----/g,
-      "[redacted-private-key]",
-    )
-    .replaceAll(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [redacted]")
-    .replaceAll(
-      /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
-      "[redacted]",
-    )
-    .replaceAll(
-      /\b(token|secret|password|passwd|api_?key|authorization)=([^\s&"']+)/gi,
-      "$1=[redacted]",
-    );
 }
 
 function sanitizeOptionalText(value: string | null | undefined, maxChars: number): string | null {
