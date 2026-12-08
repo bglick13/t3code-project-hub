@@ -3,12 +3,10 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
 import { encodeJson, scrubInlineSecrets } from "../projectHubUtils.ts";
@@ -69,7 +67,6 @@ export interface SlackSocketSessionHandlers {
   readonly onHello?: (info: SlackSocketHelloInfo) => Effect.Effect<void, SlackClientError>;
   readonly onDisconnect?: (reason: string) => Effect.Effect<void>;
   readonly tryEnqueueEventsApi?: (envelope: SlackEventsApiEnvelope) => boolean;
-  readonly onEventsApi?: (envelope: SlackEventsApiEnvelope) => Effect.Effect<void>;
 }
 
 export interface SlackSocketSessionOutcome {
@@ -112,7 +109,6 @@ export class SlackClient extends Context.Service<
       readonly handlers: SlackSocketSessionHandlers;
       readonly livenessTimeoutMs?: number | undefined;
       readonly pingIntervalMs?: number | undefined;
-      readonly handlerScope?: Scope.Scope | undefined;
     }) => Effect.Effect<SlackSocketSessionOutcome, SlackClientError>;
   }
 >()("t3/projectHub/slack/SlackClient") {}
@@ -393,7 +389,6 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         const eventQueue = yield* Queue.unbounded<RawSocketEvent>();
         let lastActivityMs = clock.currentTimeMillisUnsafe();
         const disconnectReasonRef = yield* Ref.make<string | null>(null);
-        const activeHandlers = new Set<Fiber.Fiber<void, never>>();
 
         const ws = yield* Effect.acquireRelease(
           Effect.callback<NodeWS.WebSocket, SlackClientError>((resume) => {
@@ -500,37 +495,6 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         ws.on("close", onClose);
         ws.on("error", onError);
 
-        // Fork ACKed event handlers outside the per-socket Scope so an unclean socket drop never
-        // cancels in-flight handlers before SQLite commit, and prune each fiber on completion.
-        const spawnHandler = Effect.fnUntraced(function* (effect: Effect.Effect<void>) {
-          const wrapped = effect.pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Slack Socket Mode event handler failed", {
-                cause: String(cause),
-              }),
-            ),
-          );
-          let fiberRef: Fiber.Fiber<void, never> | null = null;
-          const runnable = wrapped.pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (fiberRef !== null) {
-                  activeHandlers.delete(fiberRef);
-                }
-              }),
-            ),
-          );
-          const fiber =
-            input.handlerScope !== undefined
-              ? yield* Effect.forkIn(runnable, input.handlerScope)
-              : yield* Effect.forkDetach(runnable);
-          fiberRef = fiber;
-          activeHandlers.add(fiber);
-          if (fiber.pollUnsafe() !== undefined) {
-            activeHandlers.delete(fiber);
-          }
-        });
-
         // Protocol-level ping/pong liveness keeps healthy idle sockets open while detecting dead links.
         const watchdog = Effect.gen(function* () {
           while (true) {
@@ -609,8 +573,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
               if (input.handlers.tryEnqueueEventsApi !== undefined) {
                 // Gate Socket Mode ACK on non-blocking bounded admission so full queues
                 // never leak suspended fibers or ACK envelopes that cannot be buffered.
-                const admitted = input.handlers.tryEnqueueEventsApi(payload);
-                if (!admitted) {
+                if (!input.handlers.tryEnqueueEventsApi(payload)) {
                   withheldAckCount += 1;
                   const nowMs = clock.currentTimeMillisUnsafe();
                   if (lastBackpressureWarnMs === 0 || nowMs - lastBackpressureWarnMs >= 5_000) {
@@ -624,13 +587,8 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
                   }
                   continue;
                 }
-                yield* sendAck(envelopeId);
-                continue;
               }
               yield* sendAck(envelopeId);
-              if (input.handlers.onEventsApi !== undefined) {
-                yield* spawnHandler(input.handlers.onEventsApi(payload));
-              }
               continue;
             }
 
@@ -662,25 +620,11 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
                   ? debugInfo.approximate_connection_time
                   : null;
               if (input.handlers.onHello !== undefined) {
-                yield* input.handlers
-                  .onHello({
-                    numConnections,
-                    appId,
-                    approximateConnectionTimeSeconds: approxSeconds,
-                  })
-                  .pipe(
-                    Effect.tapError((error) =>
-                      Effect.sync(() => {
-                        if (ws.readyState === NodeWS.WebSocket.OPEN) {
-                          try {
-                            ws.close(1000, error.slackError ?? "hello_rejected");
-                          } catch {
-                            // ignore
-                          }
-                        }
-                      }),
-                    ),
-                  );
+                yield* input.handlers.onHello({
+                  numConnections,
+                  appId,
+                  approximateConnectionTimeSeconds: approxSeconds,
+                });
               }
               continue;
             }
@@ -692,7 +636,13 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
                   : "disconnect";
               yield* Ref.set(disconnectReasonRef, reason);
               if (input.handlers.onDisconnect !== undefined) {
-                yield* spawnHandler(input.handlers.onDisconnect(reason));
+                yield* input.handlers.onDisconnect(reason).pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Slack Socket Mode disconnect handler failed", {
+                      cause: String(cause),
+                    }),
+                  ),
+                );
               }
               yield* Effect.sync(() => {
                 if (ws.readyState === NodeWS.WebSocket.OPEN) {
@@ -717,9 +667,6 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
           }),
         );
 
-        for (const fiber of Array.from(activeHandlers)) {
-          yield* Fiber.await(fiber).pipe(Effect.ignore);
-        }
         const reason = (yield* Ref.get(disconnectReasonRef)) ?? "closed";
         return { reason };
       }),

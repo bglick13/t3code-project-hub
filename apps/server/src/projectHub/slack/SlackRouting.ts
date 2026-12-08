@@ -413,12 +413,19 @@ export function resolveSlackRoute(input: {
           matchedBy: "bound_thread",
         };
       }
-      return {
-        kind: "bound_thread_conflict",
-        boundProjectId: boundHub.projectId,
-        boundHandle: boundHub.handle,
-        requestedHandle: explicitColonHandle,
-      };
+      // Only treat `<word>:` as a conflict in a bound thread if `<word>` matches another enabled Hub;
+      // everyday prefixes like "Also: ...", "FYI: ...", or "Note: ..." route normally to the bound Hub.
+      const conflictingHub = input.enabledHubs.find(
+        (hub) => hub.projectId !== boundHub.projectId && hub.handle === explicitColonHandle,
+      );
+      if (conflictingHub !== undefined) {
+        return {
+          kind: "bound_thread_conflict",
+          boundProjectId: boundHub.projectId,
+          boundHandle: boundHub.handle,
+          requestedHandle: explicitColonHandle,
+        };
+      }
     }
     const body = unwrapSlackMrkdwn(stripped);
     if (body.length === 0) {

@@ -284,8 +284,10 @@ it.live(
               onHello: (info) =>
                 Deferred.succeed(helloSeen, info.numConnections).pipe(Effect.asVoid),
               onDisconnect: (reason) => Ref.set(disconnectReasonRef, reason),
-              onEventsApi: (envelope) =>
-                Deferred.succeed(eventSeen, envelope.event_id ?? "").pipe(Effect.asVoid),
+              tryEnqueueEventsApi: (envelope) => {
+                Deferred.doneUnsafe(eventSeen, Exit.succeed(envelope.event_id ?? ""));
+                return true;
+              },
             },
           }),
         );
@@ -330,71 +332,6 @@ it.live(
 );
 
 it.live(
-  "completes ACKed Socket Mode handlers even when the WebSocket drops abruptly mid-handler",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fixture = yield* startLoopbackSlackFixture();
-        const client = yield* SlackClient.makeSlackClient({
-          apiBaseUrl: fixture.apiBaseUrl,
-          allowCustomSocketHost: true,
-        }).pipe(Effect.provide(FetchHttpClient.layer));
-
-        const handlerStarted = yield* Deferred.make<void>();
-        const allowCommit = yield* Deferred.make<void>();
-        const committed = yield* Deferred.make<string>();
-
-        const sessionFiber = yield* Effect.forkChild(
-          client.runSocketSession({
-            socketUrl: fixture.socketUrl,
-            handlers: {
-              onEventsApi: (envelope) =>
-                Effect.gen(function* () {
-                  yield* Deferred.succeed(handlerStarted, undefined);
-                  yield* Deferred.await(allowCommit);
-                  yield* Deferred.succeed(committed, envelope.event_id ?? "");
-                }),
-            },
-          }),
-        );
-
-        const serverWs = yield* Effect.promise(() => fixture.nextWsConnected());
-        serverWs.send(
-          JSON.stringify({
-            envelope_id: "env-drop-mid",
-            type: "events_api",
-            payload: {
-              team_id: "T01LOOP",
-              api_app_id: "A01APP",
-              event_id: "EvDropMid",
-              event: {
-                type: "app_mention",
-                user: "U01ALICE",
-                channel: "C01TEST",
-                ts: "2.2",
-                text: "persist me",
-              },
-            },
-          }),
-        );
-
-        // Wait for both ACK and handler start, then abruptly reset the TCP/WS socket mid-handler.
-        yield* Effect.promise(() => fixture.waitForAck("env-drop-mid"));
-        yield* Deferred.await(handlerStarted);
-        serverWs.terminate();
-
-        // The socket session fails with an unclean-close error so the caller can reconnect...
-        const sessionExit = yield* Fiber.await(sessionFiber);
-        expect(Exit.isFailure(sessionExit)).toBe(true);
-
-        // ...while the already-ACKed handler fiber continues undisturbed and commits!
-        yield* Deferred.succeed(allowCommit, undefined);
-        expect(yield* Deferred.await(committed)).toBe("EvDropMid");
-      }),
-    ),
-);
-
-it.live(
   "keeps healthy idle sockets alive via WebSocket ping/pong while disconnecting blackholed sockets",
   () =>
     Effect.scoped(
@@ -413,9 +350,7 @@ it.live(
             socketUrl: fixture.socketUrl,
             livenessTimeoutMs: 250,
             pingIntervalMs: 60,
-            handlers: {
-              onEventsApi: () => Effect.void,
-            },
+            handlers: {},
           }),
         );
         const healthyWs = yield* Effect.promise(() => fixture.nextWsConnected());
@@ -438,9 +373,7 @@ it.live(
           socketUrl: blackhole.socketUrl,
           livenessTimeoutMs: 220,
           pingIntervalMs: 55,
-          handlers: {
-            onEventsApi: () => Effect.void,
-          },
+          handlers: {},
         });
         expect(deadOutcome.reason).toBe("liveness_timeout");
       }),

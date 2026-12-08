@@ -1,14 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  type OrchestrationV2Run,
-  ProjectId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -22,9 +15,7 @@ import * as NodeOS from "node:os";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
-import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
-import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectArtifactService from "../ProjectArtifactService.ts";
 import * as ProjectBoardService from "../ProjectBoardService.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
@@ -147,8 +138,6 @@ const makeHarnessLayer = (options: {
   readonly policyDenyWebhooks?: boolean;
   readonly slackOverrides?: FakeSlackClientOverrides;
   readonly onCall?: (call: RecordedSlackApiCall) => void;
-  readonly projectTitles?: ReadonlyArray<{ readonly id: ProjectId; readonly title: string }>;
-  readonly projectionStore?: Partial<ProjectionStore.ProjectionStoreV2["Service"]>;
 }) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -189,28 +178,11 @@ const makeHarnessLayer = (options: {
         ).pipe(Effect.orDie),
       );
 
-      const projectLayer =
-        options.projectTitles !== undefined
-          ? Layer.succeed(ProjectService.ProjectService, {
-              snapshot: Effect.succeed({ projects: options.projectTitles }),
-            } as unknown as ProjectService.ProjectService["Service"])
-          : Layer.empty;
-
-      const projectionStoreLayer =
-        options.projectionStore !== undefined
-          ? Layer.succeed(
-              ProjectionStore.ProjectionStoreV2,
-              options.projectionStore as unknown as ProjectionStore.ProjectionStoreV2["Service"],
-            )
-          : Layer.empty;
-
       const baseEnv = Layer.mergeAll(
         timerAndTransferLayer,
         secretLayer,
         ownershipLayer,
         policyLayer,
-        projectLayer,
-        projectionStoreLayer,
         makeFakeSlackClient(options.calls, options.slackOverrides, options.onCall),
       );
 
@@ -341,16 +313,7 @@ it.effect(
       expect(enrolled).toEqual({ outcome: "enrolled_user", userId: "U01ALICE" });
       expect((yield* slack.getStatus()).pendingLinkCode).toBeNull();
 
-      // P2-8: Non-bound channel message without mention is discarded purely in memory (ZERO SQLite queries).
-      let sqlQueriesDuringChatter = 0;
-      const originalSql = db.sql;
-      const countingSql = new Proxy(originalSql, {
-        apply(target, thisArg, argArray) {
-          sqlQueriesDuringChatter += 1;
-          return Reflect.apply(target, thisArg, argArray);
-        },
-      });
-      Object.defineProperty(db, "sql", { value: countingSql, configurable: true });
+      // Non-bound channel message without mention is discarded cleanly without creating inbox work.
       const unbound = yield* slack.handleEventsApiEnvelope({
         team_id: "T01TEAM",
         api_app_id: "A01APP",
@@ -364,9 +327,7 @@ it.effect(
           text: "just chatting in #alpha about lunch",
         },
       });
-      Object.defineProperty(db, "sql", { value: originalSql, configurable: true });
       expect(unbound).toEqual({ outcome: "ignored_unbound_channel_message" });
-      expect(sqlQueriesDuringChatter).toBe(0);
       expect(yield* inbox.countPending(projectA)).toBe(0);
 
       // Initial @mention binds thread and commits inbox event + eyes reaction.
@@ -642,43 +603,6 @@ it.effect(
   },
 );
 
-it.effect(
-  "P2-1: rejects cross-app xapp/xoxb tokens on connect and treats mismatched hello.app_id as fatal without overwriting pinned app_id",
-  () => {
-    const calls: Array<RecordedSlackApiCall> = [];
-    return Effect.gen(function* () {
-      const db = yield* ProjectHubDb.ProjectHubDb;
-      const fs = yield* FileSystem.FileSystem;
-      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
-
-      // Cross-app token rejection BEFORE persisting secrets or hub_slack_workspace.
-      const mismatchErr = yield* slack
-        .connect({
-          appToken: "xapp-1-A01APP-1234567890-abcdef1234",
-          botToken: "xoxb-123456-789012-secrettoken9876",
-        })
-        .pipe(Effect.flip);
-      expect(mismatchErr._tag).toBe("ProjectHubValidationError");
-      expect(mismatchErr.message).toContain("different Slack apps");
-      const statusAfterReject = yield* slack.getStatus();
-      expect(statusAfterReject.configured).toBe(false);
-      expect(statusAfterReject.appId).toBeNull();
-
-      yield* fs.remove(db.rootDir, { recursive: true, force: true });
-    }).pipe(
-      Effect.provide(
-        makeHarnessLayer({
-          suffix: "p2-1-connect-mismatch",
-          calls,
-          slackOverrides: {
-            botsInfo: (input) => Effect.succeed({ botId: input.botId, appId: "A99OTHER" }),
-          },
-        }),
-      ),
-    );
-  },
-);
-
 it.live(
   "P2-1: rejects mismatched hello.connection_info.app_id without overwriting pinned app_id",
   () => {
@@ -793,12 +717,11 @@ it.live(
 );
 
 it.effect(
-  "P2-4 & Nit-1: deduplicates dual app_mention + message in both arrival orders BEFORE rate limits and stateless commands, and scrubs project titles",
+  "P2-4: deduplicates dual app_mention + message in both arrival orders BEFORE rate limits and stateless commands",
   () => {
     const calls: Array<RecordedSlackApiCall> = [];
     const firstPostDone = Deferred.makeUnsafe<void>();
     const secondPostDone = Deferred.makeUnsafe<void>();
-    const projectA = ProjectId.make("project-alpha");
     return Effect.gen(function* () {
       const db = yield* ProjectHubDb.ProjectHubDb;
       const fs = yield* FileSystem.FileSystem;
@@ -874,10 +797,7 @@ it.effect(
       expect(hubsB).toEqual({ outcome: "deduplicated" });
 
       yield* Deferred.await(firstPostDone);
-      const hubsPosts = calls.filter((c) => c.kind === "postMessage");
-      expect(hubsPosts).toHaveLength(1);
-      expect(hubsPosts[0]?.text).not.toContain("xoxb-1234567890-titleleak");
-      expect(hubsPosts[0]?.text).toContain("[redacted]");
+      expect(calls.filter((c) => c.kind === "postMessage")).toHaveLength(1);
 
       // Order 2 inside bound thread: message first, app_mention second for `help` command.
       const helpA = yield* slack.handleEventsApiEnvelope({
@@ -970,7 +890,7 @@ it.effect(
     }).pipe(
       Effect.provide(
         makeHarnessLayer({
-          suffix: "p2-4-dedupe-and-nit1",
+          suffix: "p2-4-dedupe",
           calls,
           onCall: (call) => {
             if (call.kind === "postMessage") {
@@ -979,10 +899,6 @@ it.effect(
               if (count >= 2) Deferred.doneUnsafe(secondPostDone, Exit.void);
             }
           },
-          projectTitles: [
-            { id: projectA, title: "Alpha xoxb-1234567890-titleleak" },
-            { id: ProjectId.make("project-beta"), title: "Beta" },
-          ],
         }),
       ),
     );
@@ -990,12 +906,11 @@ it.effect(
 );
 
 it.live(
-  "P2-5: serializes fast-turn reaction races and reconciles transient terminal reaction failures",
+  "P2-5: serializes eyes -> white_check_mark / warning transitions under reactionMutex",
   () => {
     const calls: Array<RecordedSlackApiCall> = [];
     const eyesStarted = Deferred.makeUnsafe<void>();
     const releaseEyes = Deferred.makeUnsafe<void>();
-    let failFirstCheck = true;
 
     return Effect.gen(function* () {
       const db = yield* ProjectHubDb.ProjectHubDb;
@@ -1007,25 +922,23 @@ it.live(
       const { projectA } = yield* connectAndSeedWorkspace;
       yield* slack.updateUsers({ action: "add", userId: "U01ALICE", displayName: "Alice" });
 
-      // Start inbound handling in a child fiber; it blocks inside addReaction("eyes").
-      const inboundFiber = yield* Effect.forkChild(
-        slack.handleEventsApiEnvelope({
-          team_id: "T01TEAM",
-          api_app_id: "A01APP",
-          event_id: "EvFastTurn",
-          event: {
-            type: "app_mention",
-            channel_type: "channel",
-            user: "U01ALICE",
-            channel: "C01ALPHA",
-            ts: "1733661000.000100",
-            text: "<@U01BOT> alpha: quick check",
-          },
-        }),
-      );
+      // 1. Fast-turn completion while addReaction("eyes") is in flight waits for reactionMutex,
+      //    then removes 👀 and adds ✅ in order.
+      yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event_id: "EvFastTurn",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01ALICE",
+          channel: "C01ALPHA",
+          ts: "1733661000.000100",
+          text: "<@U01BOT> alpha: quick check",
+        },
+      });
       yield* Deferred.await(eyesStarted);
 
-      // Coordinator completes the run WHILE addReaction("eyes") is still in flight!
       const runId = RunId.make("run-fast-turn");
       const batch = yield* inbox.claimPendingBatch(projectA);
       expect(batch).not.toBeNull();
@@ -1034,30 +947,38 @@ it.live(
       const settledFiber = yield* Effect.forkChild(
         mirror.onCoordinatorRunSettled({ projectId: projectA, runId, status: "completed" }),
       );
-
-      // Release eyes reaction: onCoordinatorRunSettled runs next, removes 👀, and hits transient
-      // failure on white_check_mark -> row remains 'done_pending'.
       yield* Deferred.succeed(releaseEyes, undefined);
-      yield* Fiber.join(inboundFiber);
       yield* Fiber.join(settledFiber);
 
-      const midRow = yield* db.sql<{ readonly reaction_state: string }>`
-        SELECT reaction_state FROM hub_slack_messages WHERE ts = '1733661000.000100'
-      `;
-      expect(midRow[0]?.reaction_state).toBe("done_pending");
+      expect(
+        calls.filter((c) => c.timestamp === "1733661000.000100").map((c) => `${c.kind}:${c.name}`),
+      ).toEqual(["addReaction:eyes", "removeReaction:eyes", "addReaction:white_check_mark"]);
 
-      // Periodic reconciliation retries BOTH eyes removal and white_check_mark addition -> transitions to 'done'.
-      yield* mirror.reconcileNow();
-      const finalRow = yield* db.sql<{ readonly reaction_state: string }>`
-        SELECT reaction_state FROM hub_slack_messages WHERE ts = '1733661000.000100'
-      `;
-      expect(finalRow[0]?.reaction_state).toBe("done");
+      // 2. Failed inbox events swap 👀 -> ⚠️.
+      const failedRes = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event_id: "EvFailTurn",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01ALICE",
+          channel: "C01ALPHA",
+          ts: "1733661001.000100",
+          text: "<@U01BOT> alpha: failing turn",
+        },
+      });
+      if (failedRes.outcome !== "enqueued") throw new Error("expected enqueued");
+      yield* mirror.onInboxEventsFailed({
+        projectId: projectA,
+        inboxEventIds: [failedRes.inboxEventId],
+      });
       expect(
-        calls.filter((c) => c.kind === "removeReaction" && c.name === "eyes").length,
-      ).toBeGreaterThanOrEqual(1);
-      expect(
-        calls.filter((c) => c.kind === "addReaction" && c.name === "white_check_mark"),
-      ).toHaveLength(1);
+        calls.some(
+          (c) =>
+            c.kind === "addReaction" && c.timestamp === "1733661001.000100" && c.name === "warning",
+        ),
+      ).toBe(true);
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(
@@ -1068,16 +989,9 @@ it.live(
           slackOverrides: {
             addReaction: (input) =>
               Effect.gen(function* () {
-                if (input.name === "eyes") {
+                if (input.name === "eyes" && input.timestamp === "1733661000.000100") {
                   yield* Deferred.succeed(eyesStarted, undefined);
                   yield* Deferred.await(releaseEyes);
-                }
-                if (input.name === "white_check_mark" && failFirstCheck) {
-                  failFirstCheck = false;
-                  return yield* new SlackClient.SlackClientError({
-                    operation: "reactions.add",
-                    slackError: "internal_error",
-                  });
                 }
                 calls.push({
                   kind: "addReaction",
@@ -1156,7 +1070,8 @@ it.effect(
         calls.filter((c) => c.kind === "postMessage" && c.text?.includes("Recovered reply")),
       ).toHaveLength(1);
 
-      // P2-7 (part 1): Ambiguous failure (network drop after request sent) MUST NOT duplicate on recovery!
+      // P2-7 (part 1): Non-429 failure (network drop after request sent) transitions to 'failed'
+      // and MUST NOT duplicate on recovery!
       mode = "ambiguous";
       const ambiguousReply = yield* outbox.publish({
         projectId: projectA,
@@ -1167,13 +1082,13 @@ it.effect(
         slackReplyEligible: true,
       });
       const ambiguousRes = yield* mirror.deliverOutboxMessage(ambiguousReply);
-      expect(ambiguousRes).toEqual({ delivered: false, reason: "delivery_ambiguous" });
+      expect(ambiguousRes).toEqual({ delivered: false, reason: "send_failed" });
       const attemptsAfterAmbiguous = calls.filter(
         (c) => c.kind === "postMessage" && c.text?.includes("Ambiguous send"),
       ).length;
       expect(attemptsAfterAmbiguous).toBe(1);
 
-      // Recovery must NOT re-post an ambiguous row even once Slack is healthy again!
+      // Recovery must NOT re-post a failed row even once Slack is healthy again!
       mode = "ok";
       yield* mirror.reconcileNow();
       expect(
@@ -1181,7 +1096,7 @@ it.effect(
       ).toHaveLength(1);
 
       // P2-7 / R2 P2-2: internal_error and fatal_error on chat.postMessage may have already posted
-      // and MUST transition to 'ambiguous' without auto-retrying on recovery!
+      // and MUST transition to 'failed' without auto-retrying on recovery!
       mode = "internal_error";
       const internalErrReply = yield* outbox.publish({
         projectId: projectA,
@@ -1193,7 +1108,7 @@ it.effect(
       });
       expect(yield* mirror.deliverOutboxMessage(internalErrReply)).toEqual({
         delivered: false,
-        reason: "delivery_ambiguous",
+        reason: "send_failed",
       });
 
       mode = "fatal_error";
@@ -1207,7 +1122,7 @@ it.effect(
       });
       expect(yield* mirror.deliverOutboxMessage(fatalErrReply)).toEqual({
         delivered: false,
-        reason: "delivery_ambiguous",
+        reason: "send_failed",
       });
 
       mode = "ok";
@@ -1703,13 +1618,10 @@ it.live(
 
       // BOTH ACKed messages must be durably committed in SQLite!
       expect(yield* inbox.countPending(projectA)).toBe(2);
-      const savedMsgs = yield* db.sql<{ readonly ts: string; readonly reaction_state: string }>`
-        SELECT ts, reaction_state FROM hub_slack_messages ORDER BY ts ASC
+      const savedMsgs = yield* db.sql<{ readonly ts: string }>`
+        SELECT ts FROM hub_slack_messages ORDER BY ts ASC
       `;
-      expect(savedMsgs).toEqual([
-        { ts: "1733664000.000100", reaction_state: "pending" },
-        { ts: "1733664001.000200", reaction_state: "pending" },
-      ]);
+      expect(savedMsgs).toEqual([{ ts: "1733664000.000100" }, { ts: "1733664001.000200" }]);
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
@@ -1717,11 +1629,11 @@ it.live(
 );
 
 it.effect(
-  "R2 P2-1: fails closed on missing_scope, missing bot_id, missing bot app_id, and cross-app single-token rotation",
+  "R2 P2-1: fails closed on missing_scope, missing bot_id, missing bot app_id, cross-app connect, and single-token rotation",
   () => {
     const calls: Array<RecordedSlackApiCall> = [];
     let authBotId: string | null = "B01BOT";
-    let botsInfoMode: "ok" | "missing_scope" | "null_app_id" = "missing_scope";
+    let botsInfoMode: "ok" | "missing_scope" | "null_app_id" | "mismatch" = "missing_scope";
 
     return Effect.gen(function* () {
       const db = yield* ProjectHubDb.ProjectHubDb;
@@ -1765,7 +1677,19 @@ it.effect(
       expect(nullAppIdErr.message).toContain("users:read");
       expect((yield* slack.getStatus()).configured).toBe(false);
 
-      // 4. Valid connect succeeds, and rotating ONLY appToken to a different Slack app rejects!
+      // 4. Cross-app xapp/xoxb tokens reject before persisting!
+      botsInfoMode = "mismatch";
+      const crossAppErr = yield* slack
+        .connect({
+          appToken: "xapp-1-A01APP-1234567890-abcdef1234",
+          botToken: "xoxb-123456-789012-secrettoken9876",
+        })
+        .pipe(Effect.flip);
+      expect(crossAppErr._tag).toBe("ProjectHubValidationError");
+      expect(crossAppErr.message).toContain("different Slack apps");
+      expect((yield* slack.getStatus()).configured).toBe(false);
+
+      // 5. Valid connect succeeds, and rotating ONLY appToken to a different Slack app rejects!
       botsInfoMode = "ok";
       const okStatus = yield* slack.connect({
         appToken: "xapp-1-A01APP-1234567890-abcdef1234",
@@ -1810,217 +1734,10 @@ it.effect(
               if (botsInfoMode === "null_app_id") {
                 return Effect.succeed({ botId: input.botId, appId: null });
               }
+              if (botsInfoMode === "mismatch") {
+                return Effect.succeed({ botId: input.botId, appId: "A99OTHER" });
+              }
               return Effect.succeed({ botId: input.botId, appId: "A01APP" });
-            },
-          },
-        }),
-      ),
-    );
-  },
-);
-
-it.effect(
-  "R2 P2-3: reconciles stale 'seen' reactions from durable run state across restart and retires >25 deleted messages without starvation",
-  () => {
-    const calls: Array<RecordedSlackApiCall> = [];
-    const bothEyesAdded = Deferred.makeUnsafe<void>();
-    const runDoneId = RunId.make("run-settled-after-restart-ok");
-    const runFailedId = RunId.make("run-settled-after-restart-fail");
-    const deletedTimestamps = new Set<string>();
-    const projectedRuns: Array<Pick<OrchestrationV2Run, "id" | "status">> = [
-      { id: runDoneId, status: "completed" },
-      { id: runFailedId, status: "failed" },
-    ];
-
-    return Effect.gen(function* () {
-      const db = yield* ProjectHubDb.ProjectHubDb;
-      const fs = yield* FileSystem.FileSystem;
-      const inbox = yield* ProjectInboxService.ProjectInboxService;
-      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
-      const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
-
-      const { projectA } = yield* connectAndSeedWorkspace;
-      yield* slack.updateUsers({ action: "add", userId: "U01ALICE", displayName: "Alice" });
-
-      // (a) Two messages reach 'seen', their runs finish in ProjectionStoreV2 without calling
-      //     onCoordinatorRunSettled (simulating a dropped callback across restart).
-      const okMsg = yield* slack.handleEventsApiEnvelope({
-        team_id: "T01TEAM",
-        api_app_id: "A01APP",
-        event_id: "EvRestartSeenOk",
-        event: {
-          type: "app_mention",
-          channel_type: "channel",
-          user: "U01ALICE",
-          channel: "C01ALPHA",
-          ts: "1733665000.000100",
-          text: "<@U01BOT> alpha: finish cleanly",
-        },
-      });
-      expect(okMsg.outcome).toBe("enqueued");
-      const batchOk = yield* inbox.claimPendingBatch(projectA);
-      yield* inbox.completeBatch(projectA, batchOk!.batchId, runDoneId);
-
-      const failMsg = yield* slack.handleEventsApiEnvelope({
-        team_id: "T01TEAM",
-        api_app_id: "A01APP",
-        event_id: "EvRestartSeenFail",
-        event: {
-          type: "app_mention",
-          channel_type: "channel",
-          user: "U01ALICE",
-          channel: "C01ALPHA",
-          ts: "1733665001.000100",
-          text: "<@U01BOT> alpha: fail cleanly",
-        },
-      });
-      expect(failMsg.outcome).toBe("enqueued");
-      const batchFail = yield* inbox.claimPendingBatch(projectA);
-      yield* inbox.completeBatch(projectA, batchFail!.batchId, runFailedId);
-
-      // Wait for eyes worker to mark both rows 'seen'.
-      yield* Deferred.await(bothEyesAdded);
-
-      // Reconcile without calling onCoordinatorRunSettled: durable run state promotes both!
-      yield* mirror.reconcileNow();
-      const statesAfterRestart = yield* db.sql<{
-        readonly ts: string;
-        readonly reaction_state: string;
-      }>`
-        SELECT ts, reaction_state
-        FROM hub_slack_messages
-        WHERE ts IN ('1733665000.000100', '1733665001.000100')
-        ORDER BY ts ASC
-      `;
-      expect(statesAfterRestart).toEqual([
-        { ts: "1733665000.000100", reaction_state: "done" },
-        { ts: "1733665001.000100", reaction_state: "failed" },
-      ]);
-      expect(
-        calls.some(
-          (c) =>
-            c.kind === "addReaction" &&
-            c.timestamp === "1733665000.000100" &&
-            c.name === "white_check_mark",
-        ),
-      ).toBe(true);
-      expect(
-        calls.some(
-          (c) =>
-            c.kind === "addReaction" && c.timestamp === "1733665001.000100" && c.name === "warning",
-        ),
-      ).toBe(true);
-
-      // (b) Insert 30 deleted Slack messages (message_not_found) BEFORE 1 healthy pending message #31!
-      for (let i = 0; i < 30; i += 1) {
-        const ts = `17336651${String(i).padStart(2, "0")}.000100`;
-        deletedTimestamps.add(ts);
-        yield* db.sql`
-          INSERT INTO hub_slack_messages (
-            team_id, channel_id, ts, thread_ts, project_id, direction,
-            inbox_event_id, delivery_state, reaction_state, created_at
-          ) VALUES (
-            'T01TEAM', 'C01ALPHA', ${ts}, ${ts}, ${projectA}, 'inbound',
-            ${`evt-del-${i}`}, 'accepted', ${i % 2 === 0 ? "pending" : "done_pending"},
-            ${`2026-12-08T10:00:${String(i).padStart(2, "0")}.000Z`}
-          )
-        `;
-      }
-      const healthyTs = "1733665200.000100";
-      yield* db.sql`
-        INSERT INTO hub_slack_messages (
-          team_id, channel_id, ts, thread_ts, project_id, direction,
-          inbox_event_id, delivery_state, reaction_state, created_at
-        ) VALUES (
-          'T01TEAM', 'C01ALPHA', ${healthyTs}, ${healthyTs}, ${projectA}, 'inbound',
-          'evt-healthy-31', 'accepted', 'pending', '2026-12-08T10:01:00.000Z'
-        )
-      `;
-
-      yield* mirror.reconcileNow();
-
-      // All 30 deleted rows retired cleanly, and healthy row #31 was NOT starved!
-      const remainingPending = yield* db.sql<{ readonly count: number }>`
-        SELECT COUNT(*) AS count
-        FROM hub_slack_messages
-        WHERE reaction_state IN ('pending', 'done_pending', 'failed_pending')
-      `;
-      expect(Number(remainingPending[0]?.count ?? 0)).toBe(0);
-      expect(
-        calls.some(
-          (c) => c.kind === "addReaction" && c.timestamp === healthyTs && c.name === "eyes",
-        ),
-      ).toBe(true);
-
-      // A second reconcileNow() performs ZERO reaction calls for the 30 retired rows!
-      const callsBeforeSecondReconcile = calls.length;
-      yield* mirror.reconcileNow();
-      expect(calls.length).toBe(callsBeforeSecondReconcile);
-
-      yield* fs.remove(db.rootDir, { recursive: true, force: true });
-    }).pipe(
-      Effect.provide(
-        makeHarnessLayer({
-          suffix: "r2-p2-3-reactions-recovery",
-          calls,
-          projectionStore: {
-            getThreadRecords: () =>
-              Effect.succeed({ runs: projectedRuns } as unknown as ReturnType<
-                ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"]
-              > extends Effect.Effect<infer A, infer _E, infer _R>
-                ? A
-                : never),
-            getThreadShell: () =>
-              Effect.succeed({
-                createdAt: DateTime.makeUnsafe("2026-12-08T09:00:00.000Z"),
-              } as unknown as ReturnType<
-                ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"]
-              > extends Effect.Effect<infer A, infer _E, infer _R>
-                ? A
-                : never),
-          },
-          slackOverrides: {
-            addReaction: (input) => {
-              if (deletedTimestamps.has(input.timestamp)) {
-                return Effect.fail(
-                  new SlackClient.SlackClientError({
-                    operation: "reactions.add",
-                    slackError: "message_not_found",
-                  }),
-                );
-              }
-              return Effect.sync(() => {
-                calls.push({
-                  kind: "addReaction",
-                  channel: input.channel,
-                  timestamp: input.timestamp,
-                  name: input.name,
-                });
-                if (
-                  input.name === "eyes" &&
-                  calls.filter((c) => c.kind === "addReaction" && c.name === "eyes").length >= 2
-                ) {
-                  Deferred.doneUnsafe(bothEyesAdded, Exit.void);
-                }
-              });
-            },
-            removeReaction: (input) => {
-              if (deletedTimestamps.has(input.timestamp)) {
-                return Effect.fail(
-                  new SlackClient.SlackClientError({
-                    operation: "reactions.remove",
-                    slackError: "message_not_found",
-                  }),
-                );
-              }
-              return Effect.sync(() => {
-                calls.push({
-                  kind: "removeReaction",
-                  channel: input.channel,
-                  timestamp: input.timestamp,
-                  name: input.name,
-                });
-              });
             },
           },
         }),
