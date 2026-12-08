@@ -12,6 +12,26 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.13-nightly.20261208.30 — 2026-12-08
+
+Major Slack Bridge usability upgrade — tag Project Hubs directly by project name without manual handles, auto-read surrounding channel and thread context on mention, route cross-hub mentions inside bound threads, and render Slack replies in clean `mrkdwn` — plus default reviewer model & shared artifact scrolling fixes.
+
+### New
+
+- **Automatic Slack channel & thread context on mention**: Tagging `@B3 Hub` in a channel now attaches up to 15 preceding channel messages (`conversations.history`), and tagging it for the first time in an existing thread (or cross-mentioning another Hub in a thread) attaches the thread parent plus up to 24 recent replies (`conversations.replies`) as secret-scrubbed, untrusted reference context — using the existing app manifest scopes with no Slack reinstall required.
+- **Direct project-name Slack routing**: Mention any Slack-enabled Project Hub directly by project title or derived slug (for example `@B3 Hub t3code ...`, `@B3 Hub #t3code ...`, or `@B3 Hub Pangram Verify: ...`) without configuring manual handles; custom handles remain optional overrides.
+- **Cross-hub mentions inside bound Slack threads**: Explicitly tagging `@B3 Hub <other-project> ...` inside a thread bound to another Hub now routes that message to the target Hub (including thread context and private-thread task follow-ups) without changing the thread's default binding for tag-free replies.
+
+### Improved
+
+- **Markdown → Slack `mrkdwn` formatting**: Outbound Slack replies and Outbox cards now convert `**bold**`, `[label](url)` links, headings, and `~~strikethrough~~` into native Slack `mrkdwn` while keeping fenced code blocks, inline code spans, and Slack `<@...>` mentions intact.
+- **Default code reviewer model & review prompts**: New Project Hubs now default code review workers to Claude Opus 5.5 (`high`) instead of GPT-6.2 Sol, with stronger built-in guidance on explicit state machines, minimal diffs, and focused tests.
+- **Share UI simplification**: Streamlined artifact share state handling across web and mobile and removed redundant pending-reply buffering.
+
+### Fixed
+
+- **Shared Markdown artifact scrolling**: Fixed vertical scrolling on long shared Markdown artifacts on `app.b3hub.dev/s/<token>`.
+
 ## v0.1.13-nightly.20261208.29 — 2026-12-08
 
 Added the Slack → Project Coordinator Bridge and Shareable Artifacts across web, desktop, mobile, and MCP, plus seamless self-updates across the `pangramlabs/t3code-project-hub` transfer and security fixes.

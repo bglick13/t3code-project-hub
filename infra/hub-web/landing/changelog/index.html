@@ -401,7 +401,7 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.13-nightly.20261208.29">v0.1.13-nightly.20261208.29</a>
+            <a class="release-bar-tag" href="#v0.1.13-nightly.20261208.30">v0.1.13-nightly.20261208.30</a>
             <span class="badge badge-nightly">Nightly</span>
             <time datetime="2026-12-08">Dec 8, 2026</time>
           </div>
@@ -409,6 +409,45 @@
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.13-nightly.20261208.30">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.13-nightly.20261208.30">v0.1.13-nightly.20261208.30</a>
+                  <a class="permalink" href="#v0.1.13-nightly.20261208.30" aria-label="Permalink to v0.1.13-nightly.20261208.30">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-08">Dec 8, 2026</time>
+            </header>
+            <p class="release-summary">Major Slack Bridge usability upgrade — tag Project Hubs directly by project name without manual handles, auto-read surrounding channel and thread context on mention, route cross-hub mentions inside bound threads, and render Slack replies in clean <code>mrkdwn</code> — plus default reviewer model &amp; shared artifact scrolling fixes.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Automatic Slack channel &amp; thread context on mention</strong>: Tagging <code>@B3 Hub</code> in a channel now attaches up to 15 preceding channel messages (<code>conversations.history</code>), and tagging it for the first time in an existing thread (or cross-mentioning another Hub in a thread) attaches the thread parent plus up to 24 recent replies (<code>conversations.replies</code>) as secret-scrubbed, untrusted reference context — using the existing app manifest scopes with no Slack reinstall required.</li>
+                <li><strong>Direct project-name Slack routing</strong>: Mention any Slack-enabled Project Hub directly by project title or derived slug (for example <code>@B3 Hub t3code ...</code>, <code>@B3 Hub #t3code ...</code>, or <code>@B3 Hub Pangram Verify: ...</code>) without configuring manual handles; custom handles remain optional overrides.</li>
+                <li><strong>Cross-hub mentions inside bound Slack threads</strong>: Explicitly tagging <code>@B3 Hub &lt;other-project&gt; ...</code> inside a thread bound to another Hub now routes that message to the target Hub (including thread context and private-thread task follow-ups) without changing the thread&#39;s default binding for tag-free replies.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Markdown → Slack <code>mrkdwn</code> formatting</strong>: Outbound Slack replies and Outbox cards now convert <code>**bold**</code>, <code>[label](url)</code> links, headings, and <code>~~strikethrough~~</code> into native Slack <code>mrkdwn</code> while keeping fenced code blocks, inline code spans, and Slack <code>&lt;@...&gt;</code> mentions intact.</li>
+                <li><strong>Default code reviewer model &amp; review prompts</strong>: New Project Hubs now default code review workers to Claude Opus 5.5 (<code>high</code>) instead of GPT-6.2 Sol, with stronger built-in guidance on explicit state machines, minimal diffs, and focused tests.</li>
+                <li><strong>Share UI simplification</strong>: Streamlined artifact share state handling across web and mobile and removed redundant pending-reply buffering.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>Shared Markdown artifact scrolling</strong>: Fixed vertical scrolling on long shared Markdown artifacts on <code>app.b3hub.dev/s/&lt;token&gt;</code>.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.13-nightly.20261208.30">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.13-nightly.20261208.29">
             <header class="release-header">
               <div class="release-title">
