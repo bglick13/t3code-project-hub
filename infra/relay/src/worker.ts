@@ -511,18 +511,37 @@ export const layer = Api.make(
       allowHook: allowWith(hookRateLimit),
       allowEndpoint: allowWith(hookEndpointRateLimit),
     });
+    const allowShareFailClosed = (
+      bucket: RelayRateLimiter.RelayRateLimiterUnavailableError["bucket"],
+      limiter: typeof shareViewRateLimit,
+      failedClosedAttribute: string,
+    ) =>
+      RelayRateLimiter.makeFailClosedRateLimitCheck(
+        bucket,
+        (key) =>
+          limiter
+            .limit({ key })
+            .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
+        failedClosedAttribute,
+      );
     const layerRelayRateLimiter = Layer.succeed(RelayRateLimiter.RelayRateLimiter, {
       allowAuth: allowWith(relayAuthRateLimit, "relay.auth.rate_limiter_failed_open"),
       allowLink: allowWith(relayLinkRateLimit, "relay.link.rate_limiter_failed_open"),
       allowConnect: allowWith(relayConnectRateLimit, "relay.connect.rate_limiter_failed_open"),
-      allowShareView: allowWith(shareViewRateLimit, "relay.share_view.rate_limiter_failed_open"),
-      allowSharePublish: allowWith(
-        sharePublishRateLimit,
-        "relay.share_publish.rate_limiter_failed_open",
+      allowShareView: allowShareFailClosed(
+        "share_view",
+        shareViewRateLimit,
+        "relay.share_view.rate_limiter_failed_closed",
       ),
-      allowShareReport: allowWith(
+      allowSharePublish: allowShareFailClosed(
+        "share_publish",
+        sharePublishRateLimit,
+        "relay.share_publish.rate_limiter_failed_closed",
+      ),
+      allowShareReport: allowShareFailClosed(
+        "share_report",
         shareReportRateLimit,
-        "relay.share_report.rate_limiter_failed_open",
+        "relay.share_report.rate_limiter_failed_closed",
       ),
     });
 

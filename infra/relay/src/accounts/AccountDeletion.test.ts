@@ -17,6 +17,7 @@ import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvider.ts";
 import * as HookInbox from "../hooks/HookInbox.ts";
 import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
+import * as SharedArtifactObjects from "../shares/SharedArtifactObjects.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import * as AccountDeletion from "./AccountDeletion.ts";
 import * as AccountEmails from "./AccountEmails.ts";
@@ -122,6 +123,9 @@ describe("Clerk webhook", () => {
           allowAuth: () => Effect.succeed(false),
           allowLink: () => Effect.succeed(true),
           allowConnect: () => Effect.succeed(true),
+          allowShareView: () => Effect.succeed(true),
+          allowSharePublish: () => Effect.succeed(true),
+          allowShareReport: () => Effect.succeed(true),
         }),
       );
       expect(rateLimited.status).toBe(429);
@@ -443,6 +447,116 @@ describe("AccountDeletion", () => {
           "failed user_bounce",
         ]);
       }).pipe(Effect.provide(layerAccountDeletionTest(fakeDb, calls)));
+    },
+  );
+
+  it.effect(
+    "coordinates artifact share purge under the per-owner advisory lock and fails closed on R2 errors",
+    () => {
+      const calls: Array<string> = [];
+      let failR2Delete = true;
+      const fakeDb = {
+        execute: (query: SQL) =>
+          Effect.sync(() => {
+            calls.push(`lock ${params(query).join(",")}`);
+          }),
+        select: () => ({
+          from: (table: Table) => ({
+            where: () => {
+              const name = getTableName(table);
+              const rows = Effect.sync(() => {
+                calls.push(`select ${name}`);
+                return name === "relay_artifact_shares" ? [{ shareId: "share-del-1" }] : [];
+              });
+              return Object.assign(rows, { limit: () => Effect.succeed([]) });
+            },
+          }),
+        }),
+        update: (table: Table) => ({
+          set: () => ({
+            where: () =>
+              Effect.sync(() => {
+                calls.push(`update ${getTableName(table)}`);
+              }),
+          }),
+        }),
+        delete: (table: Table) => ({
+          where: () => {
+            const name = getTableName(table);
+            const done = Effect.sync(() => {
+              calls.push(`delete ${name}`);
+            });
+            return Object.assign(done, {
+              returning: () =>
+                Effect.as(
+                  done,
+                  name === "relay_artifact_shares" ? [{ shareId: "share-del-1" }] : [],
+                ),
+            });
+          },
+        }),
+      } as unknown as RelayDb.RelayDb["Service"];
+
+      const r2Layer = Layer.succeed(SharedArtifactObjects.SharedArtifactObjects, {
+        put: () => Effect.void,
+        get: () => Effect.succeed(null),
+        delete: () => Effect.void,
+        deletePrefix: (prefix) =>
+          Effect.suspend(() => {
+            calls.push(`r2-delete-prefix ${prefix}`);
+            if (failR2Delete) {
+              return Effect.fail(
+                new SharedArtifactObjects.SharedArtifactObjectError({
+                  operation: "delete",
+                  key: prefix,
+                  cause: new Error("R2 outage"),
+                }),
+              );
+            }
+            return Effect.void;
+          }),
+      });
+
+      return Effect.gen(function* () {
+        const accounts = yield* AccountDeletion.AccountDeletion;
+
+        // When R2 purge fails, deletion fails in stage "purge-shared-artifacts" and does NOT delete DB rows.
+        const err = yield* Effect.flip(accounts.deleteAccount({ userId: "user_shares" }));
+        expect(err.stage).toBe("purge-shared-artifacts");
+        expect(calls).toContain("lock artifact-share-owner:user_shares");
+        expect(calls).toContain("update relay_artifact_shares");
+        expect(calls).toContain("r2-delete-prefix shares/share-del-1/");
+        expect(calls.some((call) => call.startsWith("delete relay_artifact_shares"))).toBe(false);
+
+        // Once R2 recovers, retrying deletes the share rows under the per-owner advisory lock.
+        calls.length = 0;
+        failR2Delete = false;
+        yield* accounts.deleteAccount({ userId: "user_shares" });
+        expect(
+          calls.filter((call) => call === "lock artifact-share-owner:user_shares"),
+        ).toHaveLength(2);
+        expect(calls).toContain("r2-delete-prefix shares/share-del-1/");
+        expect(calls).toContain("delete relay_artifact_shares");
+      }).pipe(
+        Effect.provide(
+          AccountDeletion.layer.pipe(
+            Layer.provide(r2Layer),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.mock(AccountEmails.AccountEmails, {}),
+                Layer.succeed(RelayDb.RelayDb, fakeDb),
+                Layer.succeed(RelayDb.RelayTransactions, { withTransaction: (effect) => effect }),
+                Layer.succeed(RelayConfiguration.RelayConfiguration, config),
+                Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+                Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+                Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+                Layer.mock(HookInbox.HookInbox, {}),
+                Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+              ),
+            ),
+          ),
+        ),
+      );
     },
   );
 });

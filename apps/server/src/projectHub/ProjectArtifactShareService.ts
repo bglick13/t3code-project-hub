@@ -163,6 +163,12 @@ function extractRelayErrorMessage(
     if (tag === "RelayShareValidationError" && "reason" in error) {
       return { message: String(error.reason), status: 400 };
     }
+    if (tag === "RelayShareUnavailableError") {
+      return {
+        message: "Shared artifact service is temporarily unavailable. Please try again.",
+        status: 503,
+      };
+    }
     if (tag === "RelayRateLimitedError") {
       return {
         message: "Too many share requests. Please wait a moment and try again.",
@@ -427,6 +433,7 @@ function prepareScrubbedSnapshot(input: {
     readonly mimeType: string;
     readonly content: string;
     readonly contentEncoding: RelayShareContentEncoding;
+    readonly bytes: Uint8Array;
     readonly scannableText: string | null;
   },
   ProjectHubValidationError
@@ -508,6 +515,7 @@ function prepareScrubbedSnapshot(input: {
       mimeType,
       content: cleanBase64,
       contentEncoding: "base64",
+      bytes,
       scannableText: null,
     });
   }
@@ -518,8 +526,8 @@ function prepareScrubbedSnapshot(input: {
       ? buildStandaloneArtifactStudioSrcDoc({ html: input.rawContent, payload: null })
       : input.rawContent;
 
-  const byteSize = new TextEncoder().encode(textContent).byteLength;
-  if (byteSize > MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES) {
+  const bytes = new TextEncoder().encode(textContent);
+  if (bytes.byteLength > MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES) {
     return Effect.fail(
       new ProjectHubValidationError({
         field: "content",
@@ -533,6 +541,7 @@ function prepareScrubbedSnapshot(input: {
     mimeType: input.mimeType.trim() || "text/plain",
     content: textContent,
     contentEncoding: "utf8",
+    bytes,
     scannableText: textContent,
   });
 }
@@ -584,6 +593,12 @@ const make = Effect.gen(function* () {
     );
     return bytesToHex(bytes);
   });
+
+  const computeSnapshotSha256 = Effect.fn("ProjectArtifactShareService.computeSnapshotSha256")(
+    function* (bytes: Uint8Array) {
+      return bytesToHex(yield* digest.digest(Digest.sha256, bytes));
+    },
+  );
 
   const loadLocalShareRow = Effect.fn("ProjectArtifactShareService.loadLocalShareRow")(function* (
     projectId: string,
@@ -691,13 +706,17 @@ const make = Effect.gen(function* () {
       rawContent: loaded.content,
     });
 
-    if (prepared.scannableText !== null && input.acknowledgeSecrets !== true) {
+    if (prepared.scannableText !== null) {
       const warnings = scanArtifactContentForSecrets(prepared.scannableText);
       if (warnings.length > 0) {
-        return {
-          status: "secret_warning" as const,
-          warnings: [...warnings],
-        };
+        const snapshotSha256 = yield* computeSnapshotSha256(prepared.bytes);
+        if (input.acknowledgedSnapshotSha256 !== snapshotSha256) {
+          return {
+            status: "secret_warning" as const,
+            snapshotSha256,
+            warnings: [...warnings],
+          };
+        }
       }
     }
 
@@ -719,6 +738,7 @@ const make = Effect.gen(function* () {
         mimeType: prepared.mimeType,
         summary: loaded.artifact.summary.slice(0, 4_000),
         tags: loaded.artifact.tags.slice(0, 32).map((tag) => tag.slice(0, 64)),
+        showOwnerName: input.showOwnerName,
         ownerDisplayName,
         accessMode: input.accessMode,
         defaultRole: input.defaultRole,
@@ -845,6 +865,14 @@ const make = Effect.gen(function* () {
 
     const environmentId = yield* relay.getEnvironmentId();
 
+    const configChanged =
+      input.accessMode !== undefined ||
+      input.defaultRole !== undefined ||
+      input.grants !== undefined ||
+      input.showOwnerName !== undefined ||
+      input.ownerDisplayName !== undefined;
+
+    let finalGrants = nextGrants;
     if (input.republishSnapshot === true) {
       const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
         maxBytes: MAX_SHARE_READ_BYTES,
@@ -854,15 +882,20 @@ const make = Effect.gen(function* () {
         mimeType: loaded.artifact.mimeType,
         rawContent: loaded.content,
       });
-      if (prepared.scannableText !== null && input.acknowledgeSecrets !== true) {
+      if (prepared.scannableText !== null) {
         const warnings = scanArtifactContentForSecrets(prepared.scannableText);
         if (warnings.length > 0) {
-          return {
-            status: "secret_warning" as const,
-            warnings: [...warnings],
-          };
+          const snapshotSha256 = yield* computeSnapshotSha256(prepared.bytes);
+          if (input.acknowledgedSnapshotSha256 !== snapshotSha256) {
+            return {
+              status: "secret_warning" as const,
+              snapshotSha256,
+              warnings: [...warnings],
+            };
+          }
         }
       }
+      // Commit snapshot + any access-policy changes in ONE atomic relay transaction.
       const snapResult = yield* relay
         .updateSnapshot(environmentId, existing.shareId, {
           slug: loaded.artifact.slug.slice(0, 128),
@@ -874,33 +907,34 @@ const make = Effect.gen(function* () {
           publishedVersion: loaded.version.version,
           content: prepared.content,
           contentEncoding: prepared.contentEncoding,
+          ...(configChanged
+            ? {
+                accessMode: nextAccessMode,
+                defaultRole: nextDefaultRole,
+                grants: [...nextGrants],
+                showOwnerName: nextShowOwnerName,
+                ownerDisplayName,
+              }
+            : {}),
         })
         .pipe(Effect.mapError(mapRelayTransportError));
       nextPublishedVersion = snapResult.publishedVersion;
       nextSnapshotSeq = snapResult.snapshotSeq;
+      finalGrants = snapResult.grants;
       updatedAt = snapResult.updatedAt;
-    }
-
-    const configChanged =
-      input.accessMode !== undefined ||
-      input.defaultRole !== undefined ||
-      input.grants !== undefined ||
-      input.showOwnerName !== undefined ||
-      input.ownerDisplayName !== undefined;
-
-    let finalGrants = nextGrants;
-    if (configChanged) {
+    } else if (configChanged) {
       const configResult = yield* relay
         .updateConfig(environmentId, existing.shareId, {
           accessMode: nextAccessMode,
           defaultRole: nextDefaultRole,
           grants: [...nextGrants],
+          showOwnerName: nextShowOwnerName,
           ownerDisplayName,
         })
         .pipe(Effect.mapError(mapRelayTransportError));
       finalGrants = configResult.grants;
       updatedAt = configResult.updatedAt;
-    } else if (input.notifyMode !== undefined && input.republishSnapshot !== true) {
+    } else if (input.notifyMode !== undefined) {
       updatedAt = yield* nowIso;
     }
 

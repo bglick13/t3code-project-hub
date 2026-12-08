@@ -2886,6 +2886,9 @@ describe("environment link cap and relay rate limits", () => {
         allowAuth: () => Effect.succeed(false),
         allowLink: () => Effect.succeed(false),
         allowConnect: () => Effect.succeed(false),
+        allowShareView: () => Effect.succeed(false),
+        allowSharePublish: () => Effect.succeed(false),
+        allowShareReport: () => Effect.succeed(false),
       });
       const tokenHandlers = RelayHttpApi.layerTokenApi.pipe(
         Layer.provide(
@@ -3066,6 +3069,9 @@ describe("environment link cap and relay rate limits", () => {
           }),
         allowLink: () => Effect.succeed(true),
         allowConnect: () => Effect.succeed(true),
+        allowShareView: () => Effect.succeed(true),
+        allowSharePublish: () => Effect.succeed(true),
+        allowShareReport: () => Effect.succeed(true),
       });
 
       const serverRequestServices = Layer.mergeAll(

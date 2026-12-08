@@ -36,7 +36,7 @@ import {
   relayManagedTunnelLimits,
   relayMobileDevices,
 } from "../persistence/schema.ts";
-import { r2PrefixForShare } from "../shares/ArtifactShares.ts";
+import { acquireArtifactShareOwnerLock, r2PrefixForShare } from "../shares/ArtifactShares.ts";
 import * as SharedArtifactObjects from "../shares/SharedArtifactObjects.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
@@ -189,18 +189,39 @@ const make = Effect.gen(function* () {
       );
     }
 
-    // Purge R2 snapshot blobs before deleting relay_artifact_shares rows so a failed R2 sweep retries cleanly.
+    // Lock, revoke, and purge R2 snapshot blobs before deleting relay_artifact_shares rows so
+    // concurrent writers cannot publish into a dying account and failed R2 sweeps retry cleanly.
+    const purgedShareIds = new Set<string>();
     if (sharedArtifactObjects._tag === "Some") {
-      const shareRows = yield* db
-        .select({ shareId: relayArtifactShares.shareId })
-        .from(relayArtifactShares)
-        .where(eq(relayArtifactShares.ownerUserId, userId))
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const shareRows = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, userId);
+            yield* db
+              .update(relayArtifactShares)
+              .set({ revokedAt: nowIso, updatedAt: nowIso })
+              .where(
+                and(
+                  eq(relayArtifactShares.ownerUserId, userId),
+                  isNull(relayArtifactShares.revokedAt),
+                ),
+              );
+            return yield* db
+              .select({ shareId: relayArtifactShares.shareId })
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.ownerUserId, userId));
+          }),
+        )
         .pipe(Effect.mapError(fail("purge-shared-artifacts")));
       yield* Effect.forEach(
         shareRows,
         (row) => sharedArtifactObjects.value.deletePrefix(r2PrefixForShare(row.shareId)),
         { discard: true },
       ).pipe(Effect.mapError(fail("purge-shared-artifacts")));
+      for (const row of shareRows) {
+        purgedShareIds.add(row.shareId);
+      }
     }
 
     yield* transactions
@@ -213,6 +234,9 @@ const make = Effect.gen(function* () {
             yield* db.execute(
               sql`select pg_advisory_xact_lock(hashtext(${identity.environmentId}), hashtext(${identity.environmentPublicKey}))`,
             );
+          }
+          if (sharedArtifactObjects._tag === "Some") {
+            yield* acquireArtifactShareOwnerLock(db, userId);
           }
           const deletedLinks = yield* db
             .delete(relayEnvironmentLinks)
@@ -260,7 +284,22 @@ const make = Effect.gen(function* () {
           yield* db
             .delete(relayManagedTunnelLimits)
             .where(eq(relayManagedTunnelLimits.userId, userId));
-          yield* db.delete(relayArtifactShares).where(eq(relayArtifactShares.ownerUserId, userId));
+          if (sharedArtifactObjects._tag === "Some") {
+            const deletedShares = yield* db
+              .delete(relayArtifactShares)
+              .where(eq(relayArtifactShares.ownerUserId, userId))
+              .returning({ shareId: relayArtifactShares.shareId });
+            const unpurgedShares = deletedShares.filter((row) => !purgedShareIds.has(row.shareId));
+            if (unpurgedShares.length > 0) {
+              return yield* fail("delete-rows")(
+                new Error(`${unpurgedShares.length} share(s) created during deletion; retrying`),
+              );
+            }
+          } else {
+            yield* db
+              .delete(relayArtifactShares)
+              .where(eq(relayArtifactShares.ownerUserId, userId));
+          }
         }),
       )
       .pipe(

@@ -26,4 +26,18 @@ describe("connectionAtomRuntime", () => {
     });
     expect(socket).not.toHaveBeenCalled();
   });
+
+  it("connects to no environment on a shared artifact page", async () => {
+    using _page = visit("/s/some-token");
+    using socket = vi.spyOn(window, "WebSocket");
+    const registry = AtomRegistry.make();
+    using _mounted = { [Symbol.dispose]: registry.mount(connectionAtomRuntime) };
+    await vi.waitFor(() => {
+      const result = registry.get(connectionAtomRuntime);
+      expect(AsyncResult.isFailure(result) && String(Cause.squash(result.cause))).toContain(
+        "Shared artifact pages have no environment connection.",
+      );
+    });
+    expect(socket).not.toHaveBeenCalled();
+  });
 });

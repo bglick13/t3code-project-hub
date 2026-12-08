@@ -125,7 +125,7 @@ export const ProjectHubArtifactSharePublishInput = Schema.Struct({
   showOwnerName: Schema.Boolean,
   ownerDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
   notifyMode: Schema.optional(ShareNotifyMode),
-  acknowledgeSecrets: Schema.optional(Schema.Boolean),
+  acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type ProjectHubArtifactSharePublishInput = typeof ProjectHubArtifactSharePublishInput.Type;
 
@@ -136,6 +136,7 @@ export const ProjectHubArtifactSharePublishResult = Schema.Union([
   }),
   Schema.Struct({
     status: Schema.Literal("secret_warning"),
+    snapshotSha256: TrimmedNonEmptyString,
     warnings: Schema.Array(ArtifactShareSecretWarning),
   }),
 ]);
@@ -153,7 +154,7 @@ export const ProjectHubArtifactShareUpdateInput = Schema.Struct({
   ownerDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
   notifyMode: Schema.optional(ShareNotifyMode),
   republishSnapshot: Schema.optional(Schema.Boolean),
-  acknowledgeSecrets: Schema.optional(Schema.Boolean),
+  acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type ProjectHubArtifactShareUpdateInput = typeof ProjectHubArtifactShareUpdateInput.Type;
 
@@ -164,6 +165,7 @@ export const ProjectHubArtifactShareUpdateResult = Schema.Union([
   }),
   Schema.Struct({
     status: Schema.Literal("secret_warning"),
+    snapshotSha256: TrimmedNonEmptyString,
     warnings: Schema.Array(ArtifactShareSecretWarning),
   }),
 ]);

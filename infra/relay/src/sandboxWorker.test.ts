@@ -37,12 +37,14 @@ describe("Artifact Sandbox Worker", () => {
     const html = await response.text();
     expect(html).toContain(ARTIFACT_FRAME_READY_MESSAGE_TYPE);
     expect(html).toContain(ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE);
-    expect(html).toContain('["https://app.b3hub.dev"]');
-    expect(html).toContain("event.source !== P");
-    expect(html).toContain("ALLOWED.indexOf(event.origin) === -1");
+    expect(html).toContain("new MessageChannel()");
+    expect(html).toContain("channel.port1.onmessage");
+    expect(html).toContain("[channel.port2]");
+    expect(html).toContain("#nonce=");
+    expect(html).toContain('"https://app.b3hub.dev"');
   });
 
-  it("supports configured dev parent origins while rejecting unsafe schemes", () => {
+  it("supports configured dev parent origins while rejecting unsafe schemes", async () => {
     expect(
       parseAllowedParentOrigins(
         "https://app.b3hub.dev, http://localhost:5733, javascript:alert(1), http://evil.example",
@@ -57,6 +59,8 @@ describe("Artifact Sandbox Worker", () => {
     expect(response.headers.get("Content-Security-Policy")).toContain(
       "frame-ancestors https://app.b3hub.dev http://localhost:5733",
     );
+    const html = await response.text();
+    expect(html).toContain(', "*", [channel.port2]');
   });
 
   it("returns 200 on /health, 404 on unknown paths, and 405 on POST", async () => {

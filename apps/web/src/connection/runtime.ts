@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Atom } from "effect/reactivity";
 
-import { isGuestPage } from "../guestPage";
+import { isSharedArtifactRoute, isStandalonePublicRoute } from "../guestPage";
 
 import * as Runtime from "../lib/runtime";
 import * as BackgroundActivityReporter from "../lib/backgroundActivityReporter";
@@ -55,15 +55,30 @@ const layerConnection = BackgroundActivityReporter.layer.pipe(
 );
 
 /**
- * A guest has no session here. Building the connection would open the page origin's environment
- * with whatever cookie this browser holds, plus every environment saved in it, so on the guest
- * page the runtime fails to build and every atom on it keeps its empty value.
+ * Standalone public routes (`/guest`, `/s/...`) have no B3 session here. Building the connection
+ * would open the page origin's environment with whatever cookie this browser holds, plus every
+ * environment saved in it, so on standalone public routes the runtime fails to build and every
+ * atom on it keeps its empty value.
  */
+export function resolveConnectionLayerForPathname<L>(
+  pathname: string,
+  liveLayer: L,
+): Effect.Effect<L> {
+  if (!isStandalonePublicRoute(pathname)) {
+    return Effect.succeed(liveLayer);
+  }
+  return Effect.die(
+    new Error(
+      isSharedArtifactRoute(pathname)
+        ? "Shared artifact pages have no environment connection."
+        : "The guest page has no environment connection.",
+    ),
+  );
+}
+
 const layerForPage = Layer.unwrap(
   Effect.suspend((): Effect.Effect<typeof layerConnection> =>
-    isGuestPage()
-      ? Effect.die(new Error("The guest page has no environment connection."))
-      : Effect.succeed(layerConnection),
+    resolveConnectionLayerForPathname(window.location.pathname, layerConnection),
   ),
 );
 

@@ -51,8 +51,12 @@ interface ArtifactSharePopoverProps {
 }
 
 type PendingSecretAction =
-  | { readonly kind: "publish" }
-  | { readonly kind: "update"; readonly republishSnapshot: boolean };
+  | { readonly kind: "publish"; readonly snapshotSha256: string }
+  | {
+      readonly kind: "update";
+      readonly republishSnapshot: boolean;
+      readonly snapshotSha256: string;
+    };
 
 function grantsEqual(
   a: ReadonlyArray<ArtifactShareGrant>,
@@ -219,7 +223,7 @@ function ArtifactSharePopoverInner({
     );
   };
 
-  const runPublish = async (acknowledgeSecrets: boolean) => {
+  const runPublish = async (acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
     const result = await publishShareCmd({
@@ -231,7 +235,7 @@ function ArtifactSharePopoverInner({
         defaultRole,
         grants: [...grants],
         showOwnerName,
-        acknowledgeSecrets,
+        ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
     setBusy(false);
@@ -241,7 +245,7 @@ function ArtifactSharePopoverInner({
     }
     if (result.value.status === "secret_warning") {
       setSecretWarnings(result.value.warnings);
-      setPendingSecretAction({ kind: "publish" });
+      setPendingSecretAction({ kind: "publish", snapshotSha256: result.value.snapshotSha256 });
       return;
     }
     setSecretWarnings([]);
@@ -253,7 +257,7 @@ function ArtifactSharePopoverInner({
     });
   };
 
-  const runUpdate = async (republishSnapshot: boolean, acknowledgeSecrets: boolean) => {
+  const runUpdate = async (republishSnapshot: boolean, acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
     const result = await updateShareCmd({
@@ -266,7 +270,7 @@ function ArtifactSharePopoverInner({
         grants: [...grants],
         showOwnerName,
         republishSnapshot,
-        acknowledgeSecrets,
+        ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
     setBusy(false);
@@ -276,7 +280,11 @@ function ArtifactSharePopoverInner({
     }
     if (result.value.status === "secret_warning") {
       setSecretWarnings(result.value.warnings);
-      setPendingSecretAction({ kind: "update", republishSnapshot });
+      setPendingSecretAction({
+        kind: "update",
+        republishSnapshot,
+        snapshotSha256: result.value.snapshotSha256,
+      });
       return;
     }
     setSecretWarnings([]);
@@ -333,9 +341,9 @@ function ArtifactSharePopoverInner({
           <Button
             size="xs"
             variant={share ? "secondary" : "outline"}
-            disabled={!shareable}
+            disabled={!shareable && share === null}
             title={
-              !shareable
+              !shareable && share === null
                 ? gt`File reference artifacts cannot be shared`
                 : share
                   ? gt`Manage shared artifact link`
@@ -373,7 +381,7 @@ function ArtifactSharePopoverInner({
             {loadingStatus ? <Spinner size="sm" /> : null}
           </div>
 
-          {!shareable ? (
+          {!shareable && share === null ? (
             <p className="text-xs text-muted-foreground">
               <T>File reference artifacts cannot be published as shared snapshots.</T>
             </p>
@@ -409,7 +417,11 @@ function ArtifactSharePopoverInner({
                       <ExternalLinkIcon />
                     </Button>
                   </div>
-                  {isOutdated ? (
+                  {!shareable ? (
+                    <p className="text-xs text-muted-foreground">
+                      <T>File reference artifacts cannot be published as shared snapshots.</T>
+                    </p>
+                  ) : isOutdated ? (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-background px-2 py-1.5 text-xs">
                       <span className="text-muted-foreground">
                         <T>
@@ -422,7 +434,7 @@ function ArtifactSharePopoverInner({
                           size="xs"
                           variant="default"
                           disabled={busy}
-                          onClick={() => void runUpdate(true, false)}
+                          onClick={() => void runUpdate(true)}
                         >
                           <RefreshCwIcon />
                           <T>Update shared snapshot</T>
@@ -648,9 +660,12 @@ function ArtifactSharePopoverInner({
                       disabled={busy}
                       onClick={() => {
                         if (pendingSecretAction.kind === "publish") {
-                          void runPublish(true);
+                          void runPublish(pendingSecretAction.snapshotSha256);
                         } else {
-                          void runUpdate(pendingSecretAction.republishSnapshot, true);
+                          void runUpdate(
+                            pendingSecretAction.republishSnapshot,
+                            pendingSecretAction.snapshotSha256,
+                          );
                         }
                       }}
                     >
@@ -670,7 +685,7 @@ function ArtifactSharePopoverInner({
                 <>
                   <Separator />
                   {share === null ? (
-                    <Button size="xs" disabled={busy} onClick={() => void runPublish(false)}>
+                    <Button size="xs" disabled={busy} onClick={() => void runPublish()}>
                       <Share2Icon />
                       {busy ? <T>Publishing...</T> : <T>Create share link</T>}
                     </Button>
@@ -697,11 +712,7 @@ function ArtifactSharePopoverInner({
                         </Button>
                       </div>
                       {hasConfigChanges ? (
-                        <Button
-                          size="xs"
-                          disabled={busy}
-                          onClick={() => void runUpdate(false, false)}
-                        >
+                        <Button size="xs" disabled={busy} onClick={() => void runUpdate(false)}>
                           <T>Save changes</T>
                         </Button>
                       ) : null}

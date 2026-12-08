@@ -96,39 +96,54 @@ type ShareFetchState =
   | { readonly status: "not_found" }
   | { readonly status: "unavailable"; readonly message: string };
 
+function generateMountNonce(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 interface SharedHtmlSandboxFrameProps {
   readonly html: string;
   readonly title: string;
-  readonly sandboxOrigin: string;
+  readonly sandboxFrameUrl: string;
 }
 
-function SharedHtmlSandboxFrame({ html, title, sandboxOrigin }: SharedHtmlSandboxFrameProps) {
+function SharedHtmlSandboxFrame({ html, title, sandboxFrameUrl }: SharedHtmlSandboxFrameProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const sandboxFrameUrl = `${sandboxOrigin}${SHARED_ARTIFACT_SANDBOX_PATH}`;
+  const [nonce] = useState(generateMountNonce);
+  const frameSrc = `${sandboxFrameUrl}#nonce=${nonce}`;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the cross-origin sandbox iframe ready message to mount untrusted HTML
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- completes the opaque-origin MessagePort handshake with the sandboxed iframe to mount untrusted HTML
   useEffect(() => {
+    let mounted = false;
     const onMessage = (event: MessageEvent) => {
+      if (mounted) return;
       const targetWindow = iframeRef.current?.contentWindow;
-      if (!targetWindow || event.source !== targetWindow || event.origin !== sandboxOrigin) {
+      if (!targetWindow || event.source !== targetWindow || event.origin !== "null") {
         return;
       }
-      const data = event.data as { readonly type?: unknown } | null;
-      if (data?.type !== ARTIFACT_FRAME_READY_MESSAGE_TYPE) return;
-      targetWindow.postMessage({ type: ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE, html }, sandboxOrigin);
+      const data = event.data as { readonly type?: unknown; readonly nonce?: unknown } | null;
+      if (data?.type !== ARTIFACT_FRAME_READY_MESSAGE_TYPE || data.nonce !== nonce) {
+        return;
+      }
+      const port = event.ports[0];
+      if (!port) return;
+      mounted = true;
+      port.postMessage({ type: ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE, html });
+      port.close();
     };
     window.addEventListener("message", onMessage);
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [html, sandboxOrigin]);
+  }, [html, nonce]);
 
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-card">
       <iframe
         ref={iframeRef}
         title={title}
-        src={sandboxFrameUrl}
+        src={frameSrc}
         // Strict cross-eTLD+1 opaque-origin sandbox: no allow-same-origin, allow-top-navigation, allow-forms, or allow-popups.
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
@@ -368,6 +383,7 @@ export interface SharedArtifactPageContentProps {
   readonly auth: SharedArtifactAuthController;
   readonly relayUrl?: string | null;
   readonly sandboxOrigin?: string;
+  readonly sandboxFrameUrl?: string;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -376,12 +392,14 @@ export function SharedArtifactPageContent({
   auth,
   relayUrl: relayUrlProp,
   sandboxOrigin: sandboxOriginProp,
+  sandboxFrameUrl: sandboxFrameUrlProp,
   fetchImpl = globalThis.fetch.bind(globalThis),
 }: SharedArtifactPageContentProps) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const relayUrl = relayUrlProp !== undefined ? relayUrlProp : resolveCloudPublicConfig().relayUrl;
   const sandboxOrigin = sandboxOriginProp ?? resolveSharedArtifactSandboxOrigin();
+  const sandboxFrameUrl = sandboxFrameUrlProp ?? `${sandboxOrigin}${SHARED_ARTIFACT_SANDBOX_PATH}`;
   const [fetched, setFetched] = useState<{
     readonly requestKey: string;
     readonly state: ShareFetchState;
@@ -636,9 +654,10 @@ export function SharedArtifactPageContent({
                 </div>
               ) : state.share.kind === "html" ? (
                 <SharedHtmlSandboxFrame
+                  key={`${sandboxFrameUrl}:${state.share.shareId}:${state.share.snapshotSeq}`}
                   html={state.share.content ?? ""}
                   title={state.share.title}
-                  sandboxOrigin={sandboxOrigin}
+                  sandboxFrameUrl={sandboxFrameUrl}
                 />
               ) : state.share.kind === "image" ? (
                 <SharedImageViewer

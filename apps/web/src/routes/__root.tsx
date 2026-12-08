@@ -53,7 +53,12 @@ import {
 import { useUiStateStore } from "../uiStateStore";
 import { configureClientTracing } from "../observability/clientTracing";
 import { resolveInitialServerAuthGateState } from "../environments/primary";
-import { GUEST_PAGE_PATH } from "../guestPage";
+import {
+  GUEST_PAGE_PATH,
+  isSharedArtifactRoute,
+  isStandalonePublicRoute,
+  redactShareTokensFromText,
+} from "../guestPage";
 import { hasHostedPairingRequest, isHostedStaticApp } from "../hostedPairing";
 import { useHostedPromptLinkLanding } from "../components/promptLinks/HostedPromptLinkLanding";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
@@ -78,7 +83,7 @@ export const Route = createRootRoute({
     }
 
     // Shared artifact links talk exclusively to the cloud relay and never open a local B3 session.
-    if (location.pathname.startsWith("/s/")) {
+    if (isSharedArtifactRoute(location.pathname)) {
       return {
         authGateState: {
           status: "shared-artifact",
@@ -177,7 +182,7 @@ function RootRouteBranch() {
     authGateState.status === "hosted-static",
   );
 
-  if (pathname === GUEST_PAGE_PATH || pathname.startsWith("/s/")) return <Outlet />;
+  if (isStandalonePublicRoute(pathname)) return <Outlet />;
 
   if (
     pathname === "/pair" ||
@@ -320,11 +325,11 @@ function CopyErrorButton({ report }: { report: string }) {
 
 function errorMessage(error: unknown): string | null {
   if (error instanceof Error && error.message.trim().length > 0) {
-    return error.message;
+    return redactShareTokensFromText(error.message);
   }
 
   if (typeof error === "string" && error.trim().length > 0) {
-    return error;
+    return redactShareTokensFromText(error);
   }
 
   return null;
@@ -332,15 +337,15 @@ function errorMessage(error: unknown): string | null {
 
 function errorDetails(error: unknown): string {
   if (error instanceof Error) {
-    return error.stack ?? error.message;
+    return redactShareTokensFromText(error.stack ?? error.message);
   }
 
   if (typeof error === "string") {
-    return error;
+    return redactShareTokensFromText(error);
   }
 
   try {
-    return JSON.stringify(error, null, 2);
+    return redactShareTokensFromText(JSON.stringify(error, null, 2));
   } catch {
     // oxlint-disable-next-line t3code/no-untranslated-copy -- error report pasted into bug reports
     return "No additional error details are available.";
@@ -349,11 +354,12 @@ function errorDetails(error: unknown): string {
 
 const MAX_ERROR_CAUSE_DEPTH = 5;
 
-// Use only pathname to keep query tokens off the clipboard.
-function errorReport(error: unknown, pathname: string): string {
+// Use only redacted pathname to keep query and `/s/<token>` capability tokens off the clipboard.
+export function formatRootErrorReport(error: unknown, pathname: string): string {
+  const safePath = redactShareTokensFromText(pathname);
   const lines = [
     `${APP_DISPLAY_NAME} ${APP_VERSION}`,
-    `Path: ${pathname}`,
+    `Path: ${safePath}`,
     `Time: ${new Date().toISOString()}`,
     "",
     errorDetails(error),
@@ -364,6 +370,10 @@ function errorReport(error: unknown, pathname: string): string {
     cause = cause instanceof Error ? cause.cause : undefined;
   }
   return lines.join("\n");
+}
+
+function errorReport(error: unknown, pathname: string): string {
+  return formatRootErrorReport(error, pathname);
 }
 
 function EventRouter({

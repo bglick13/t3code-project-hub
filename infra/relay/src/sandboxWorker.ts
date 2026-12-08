@@ -1,7 +1,6 @@
 import {
-  ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE,
-  ARTIFACT_FRAME_READY_MESSAGE_TYPE,
   SHARED_ARTIFACT_SANDBOX_PATH,
+  buildSharedArtifactSandboxFrameHtml,
   buildSharedArtifactSandboxHeaders,
 } from "@t3tools/shared/artifactFrame";
 
@@ -40,45 +39,7 @@ export function parseAllowedParentOrigins(raw: string | undefined): ReadonlyArra
 }
 
 export function buildSandboxFrameHtml(allowedParentOrigins: ReadonlyArray<string>): string {
-  const originsJson = JSON.stringify(allowedParentOrigins);
-  const readyType = JSON.stringify(ARTIFACT_FRAME_READY_MESSAGE_TYPE);
-  const mountType = JSON.stringify(ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE);
-  // Target a single production origin when only one is allowed; fall back to "*" only when
-  // multiple origins (e.g. dev localhost + prod) are configured. Mount validation always checks
-  // event.source === window.parent && allowedOrigins.indexOf(event.origin) !== -1.
-  const readyTargetOrigin =
-    allowedParentOrigins.length === 1 ? JSON.stringify(allowedParentOrigins[0]) : '"*"';
-
-  return `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <meta name="referrer" content="no-referrer" />
-  </head>
-  <body>
-    <script>
-      (function () {
-        var P = window.parent;
-        if (!P || P === window) return;
-        var ALLOWED = ${originsJson};
-        function onMessage(event) {
-          if (event.source !== P) return;
-          if (ALLOWED.indexOf(event.origin) === -1) return;
-          var m = event.data;
-          if (!m || typeof m !== "object") return;
-          if (m.type === ${mountType} && typeof m.html === "string") {
-            window.removeEventListener("message", onMessage);
-            document.open();
-            document.write(m.html);
-            document.close();
-          }
-        }
-        window.addEventListener("message", onMessage);
-        P.postMessage({ type: ${readyType} }, ${readyTargetOrigin});
-      })();
-    </script>
-  </body>
-</html>`;
+  return buildSharedArtifactSandboxFrameHtml(allowedParentOrigins);
 }
 
 export function handleSandboxRequest(request: Request, env?: SandboxWorkerEnv): Response {

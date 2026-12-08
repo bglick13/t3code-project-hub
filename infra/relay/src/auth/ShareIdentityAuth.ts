@@ -110,11 +110,11 @@ function extractVerifiedEmail(
 
 function resolveDisplayName(user: ClerkShareUserResponse): string | null {
   const fullName = [user.first_name?.trim(), user.last_name?.trim()]
-    .filter((part): part is string => Boolean(part && part.length > 0))
+    .filter((part): part is string => Boolean(part && part.length > 0 && !part.includes("@")))
     .join(" ");
   if (fullName.length > 0) return fullName.slice(0, 128);
   const username = user.username?.trim();
-  if (username && username.length > 0) return username.slice(0, 128);
+  if (username && username.length > 0 && !username.includes("@")) return username.slice(0, 128);
   return null;
 }
 

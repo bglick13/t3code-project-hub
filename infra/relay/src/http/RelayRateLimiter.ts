@@ -1,6 +1,8 @@
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 /** Per client IP on unauthenticated auth / token-exchange / webhook entrypoints. */
 export const RELAY_AUTH_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
@@ -15,15 +17,60 @@ export const RELAY_SHARE_PUBLISH_RATE_LIMIT = { limit: 20, periodSeconds: 60 } a
 /** Per client IP on abuse report submissions (namespace 1010). */
 export const RELAY_SHARE_REPORT_RATE_LIMIT = { limit: 5, periodSeconds: 60 } as const;
 
+export class RelayRateLimiterUnavailableError extends Schema.TaggedError<RelayRateLimiterUnavailableError>()(
+  "RelayRateLimiterUnavailableError",
+  {
+    bucket: Schema.Literals(["share_view", "share_publish", "share_report"]),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Share rate limiter (${this.bucket}) is temporarily unavailable`;
+  }
+}
+
+export const makeFailClosedRateLimitCheck =
+  <E>(
+    bucket: RelayRateLimiterUnavailableError["bucket"],
+    check: (key: string) => Effect.Effect<{ readonly success: boolean }, E>,
+    failedClosedAttribute: string,
+  ) =>
+  (key: string): Effect.Effect<boolean, RelayRateLimiterUnavailableError> =>
+    check(key).pipe(
+      Effect.map((result) => result.success),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Share rate limiter unavailable; failing closed", {
+          bucket,
+          cause: Cause.squash(cause),
+        }).pipe(
+          Effect.andThen(Effect.annotateCurrentSpan({ [failedClosedAttribute]: true })),
+          Effect.andThen(
+            Effect.fail(
+              new RelayRateLimiterUnavailableError({
+                bucket,
+                cause: Cause.squash(cause),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
 export class RelayRateLimiter extends Context.Service<
   RelayRateLimiter,
   {
     readonly allowAuth: (key: string) => Effect.Effect<boolean>;
     readonly allowLink: (key: string) => Effect.Effect<boolean>;
     readonly allowConnect: (key: string) => Effect.Effect<boolean>;
-    readonly allowShareView?: (key: string) => Effect.Effect<boolean>;
-    readonly allowSharePublish?: (key: string) => Effect.Effect<boolean>;
-    readonly allowShareReport?: (key: string) => Effect.Effect<boolean>;
+    readonly allowShareView: (
+      key: string,
+    ) => Effect.Effect<boolean, RelayRateLimiterUnavailableError>;
+    readonly allowSharePublish: (
+      key: string,
+    ) => Effect.Effect<boolean, RelayRateLimiterUnavailableError>;
+    readonly allowShareReport: (
+      key: string,
+    ) => Effect.Effect<boolean, RelayRateLimiterUnavailableError>;
   }
 >()("t3code-relay/http/RelayRateLimiter") {}
 

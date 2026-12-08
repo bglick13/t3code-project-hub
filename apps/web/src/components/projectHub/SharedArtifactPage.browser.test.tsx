@@ -1,4 +1,5 @@
 import type { RelayPublicShareViewResponse } from "@t3tools/contracts/relay";
+import { buildSharedArtifactSandboxFrameHtml } from "@t3tools/shared/artifactFrame";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -122,9 +123,97 @@ it("embeds HTML artifacts inside the strict cross-eTLD+1 sandbox iframe", async 
   await expect.element(screen.getByText("Interactive Chart")).toBeVisible();
   const iframe = document.querySelector("iframe");
   expect(iframe).not.toBeNull();
-  expect(iframe?.getAttribute("src")).toBe("https://sandbox.b3tunnels.dev/frame");
+  expect(iframe?.getAttribute("src")).toMatch(
+    /^https:\/\/sandbox\.b3tunnels\.dev\/frame#nonce=[0-9a-f]{32}$/u,
+  );
   expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
   expect(iframe?.getAttribute("referrerpolicy")).toBe("no-referrer");
+});
+
+it("completes the real opaque-origin MessagePort handshake and mounts HTML inside sandbox=allow-scripts", async () => {
+  const sandboxHtml = buildSharedArtifactSandboxFrameHtml([window.location.origin]);
+  const sandboxBlobUrl = URL.createObjectURL(new Blob([sandboxHtml], { type: "text/html" }));
+
+  let mounted: {
+    readonly text: string;
+    readonly frameOrigin: string;
+    readonly eventOrigin: string;
+  } | null = null;
+  const onMounted = (event: MessageEvent) => {
+    const data = event.data as {
+      readonly type?: unknown;
+      readonly text?: unknown;
+      readonly origin?: unknown;
+    } | null;
+    if (data?.type !== "test:artifact-mounted") return;
+    mounted = {
+      text: String(data.text ?? ""),
+      frameOrigin: String(data.origin ?? ""),
+      eventOrigin: event.origin,
+    };
+  };
+  window.addEventListener("message", onMounted);
+
+  const artifactHtml = `<!doctype html>
+<html>
+  <body>
+    <h1 id="mounted-heading">Opaque Sandbox Mounted OK</h1>
+    <script>
+      window.parent.postMessage(
+        {
+          type: "test:artifact-mounted",
+          text: document.getElementById("mounted-heading").textContent,
+          origin: window.origin,
+        },
+        "*"
+      );
+    </script>
+  </body>
+</html>`;
+
+  const fetchImpl = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify(
+          makeShare({
+            kind: "html",
+            mimeType: "text/html",
+            title: "Live Opaque Sandbox Demo",
+            content: artifactHtml,
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  );
+
+  try {
+    await using screen = await render(
+      <SharedArtifactPageContent
+        shareToken="tok-html-live"
+        auth={makeAuth()}
+        relayUrl={RELAY_URL}
+        sandboxFrameUrl={sandboxBlobUrl}
+        fetchImpl={fetchImpl}
+      />,
+    );
+
+    await expect.element(screen.getByText("Live Opaque Sandbox Demo")).toBeVisible();
+    const iframe = document.querySelector("iframe");
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(iframe?.getAttribute("src")).toMatch(/^blob:.*#nonce=[0-9a-f]{32}$/u);
+
+    await vi.waitFor(() => {
+      expect(mounted).toEqual({
+        text: "Opaque Sandbox Mounted OK",
+        frameOrigin: "null",
+        eventOrigin: "null",
+      });
+    });
+  } finally {
+    window.removeEventListener("message", onMounted);
+    URL.revokeObjectURL(sandboxBlobUrl);
+  }
 });
 
 it("renders Clerk sign-in gate on 401 and access denied on 403", async () => {

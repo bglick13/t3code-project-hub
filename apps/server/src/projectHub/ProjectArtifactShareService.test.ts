@@ -38,12 +38,19 @@ interface RecordedRelayCalls {
   readonly configUpdates: Array<RelayServerShareUpdateConfigRequest>;
   readonly rotations: Array<string>;
   readonly revokes: Array<string>;
-  revokeReturns404: boolean;
+  revokeErrorStatus: number | null;
 }
 
 const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
   let tokenSeq = 0;
   let snapshotSeq = 0;
+  let currentAccessMode: "email_list" | "public" = "email_list";
+  let currentDefaultRole: "viewer" | "commenter" = "viewer";
+  let currentGrants: Array<{
+    grantType: "email" | "domain";
+    principal: string;
+    role: "viewer" | "commenter";
+  }> = [];
   return Layer.succeed(ProjectArtifactShareService.ArtifactShareRelayTransport, {
     isConnected: () => Effect.succeed(true),
     getEnvironmentId: () => Effect.succeed(EnvironmentId.make("env-test-1")),
@@ -53,6 +60,9 @@ const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
         recorded.publishes.push(payload);
         tokenSeq += 1;
         snapshotSeq = 1;
+        currentAccessMode = payload.accessMode;
+        currentDefaultRole = payload.defaultRole;
+        currentGrants = [...payload.grants];
         return {
           shareId: `share-${tokenSeq}`,
           shareToken: `tok-${tokenSeq}`,
@@ -71,8 +81,14 @@ const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
       Effect.sync(() => {
         recorded.snapshotUpdates.push(payload);
         snapshotSeq += 1;
+        if (payload.accessMode !== undefined) currentAccessMode = payload.accessMode;
+        if (payload.defaultRole !== undefined) currentDefaultRole = payload.defaultRole;
+        if (payload.grants !== undefined) currentGrants = [...payload.grants];
         return {
           shareId,
+          accessMode: currentAccessMode,
+          defaultRole: currentDefaultRole,
+          grants: [...currentGrants],
           publishedVersion: payload.publishedVersion,
           snapshotSeq,
           contentSha256: "b".repeat(64),
@@ -83,6 +99,9 @@ const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
     updateConfig: (_envId, shareId, payload) =>
       Effect.sync(() => {
         recorded.configUpdates.push(payload);
+        currentAccessMode = payload.accessMode;
+        currentDefaultRole = payload.defaultRole;
+        currentGrants = [...payload.grants];
         return {
           shareId,
           accessMode: payload.accessMode,
@@ -104,12 +123,15 @@ const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
     revoke: (_envId, shareId) =>
       Effect.suspend(() => {
         recorded.revokes.push(shareId);
-        if (recorded.revokeReturns404) {
+        if (recorded.revokeErrorStatus !== null) {
           return Effect.fail(
             new ProjectArtifactShareService.ArtifactShareRelayError({
               operation: "revoke",
-              status: 404,
-              message: "Not found",
+              status: recorded.revokeErrorStatus,
+              message:
+                recorded.revokeErrorStatus === 404
+                  ? "Not found"
+                  : "R2 purge temporarily unavailable",
             }),
           );
         }
@@ -172,7 +194,7 @@ describe("ProjectArtifactShareService", () => {
         configUpdates: [],
         rotations: [],
         revokes: [],
-        revokeReturns404: false,
+        revokeErrorStatus: null,
       };
       const projectId = ProjectId.make("proj-secret-internal-id");
 
@@ -193,7 +215,7 @@ describe("ProjectArtifactShareService", () => {
           content: "# Runbook\nAWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n",
         });
 
-        // Without acknowledgeSecrets, secret-scan returns warnings and never calls relay.
+        // Without acknowledgedSnapshotSha256, secret-scan returns warnings + snapshotSha256 and never calls relay.
         const warningResult = yield* shares.publishShare({
           projectId,
           artifactId: created.artifact.id,
@@ -203,10 +225,26 @@ describe("ProjectArtifactShareService", () => {
           showOwnerName: false,
         });
         expect(warningResult.status).toBe("secret_warning");
+        let v1Sha256 = "";
         if (warningResult.status === "secret_warning") {
           expect(warningResult.warnings.length).toBe(1);
           expect(warningResult.warnings[0]?.ruleId).toBe("aws_access_key");
+          expect(warningResult.snapshotSha256).toMatch(/^[0-9a-f]{64}$/u);
+          v1Sha256 = warningResult.snapshotSha256;
         }
+        expect(recorded.publishes.length).toBe(0);
+
+        // Stale or mismatched acknowledgedSnapshotSha256 must be rejected with fresh warnings.
+        const staleAckResult = yield* shares.publishShare({
+          projectId,
+          artifactId: created.artifact.id,
+          accessMode: "public",
+          defaultRole: "viewer",
+          grants: [],
+          showOwnerName: false,
+          acknowledgedSnapshotSha256: "0".repeat(64),
+        });
+        expect(staleAckResult.status).toBe("secret_warning");
         expect(recorded.publishes.length).toBe(0);
 
         // Consumer webmail domain wildcards are rejected before calling relay.
@@ -218,12 +256,12 @@ describe("ProjectArtifactShareService", () => {
             defaultRole: "viewer",
             grants: [{ grantType: "domain", principal: "gmail.com", role: "viewer" }],
             showOwnerName: false,
-            acknowledgeSecrets: true,
+            acknowledgedSnapshotSha256: v1Sha256,
           })
           .pipe(Effect.flip);
         expect(webmailErr._tag).toBe("ProjectHubValidationError");
 
-        // With acknowledgeSecrets: true, publishes cleanly with scrubbed payload.
+        // With matching acknowledgedSnapshotSha256, publishes cleanly with scrubbed payload & showOwnerName.
         const published = yield* shares.publishShare({
           projectId,
           artifactId: created.artifact.id,
@@ -232,7 +270,7 @@ describe("ProjectArtifactShareService", () => {
           grants: [{ grantType: "email", principal: "Alice@Acme.com", role: "commenter" }],
           showOwnerName: true,
           ownerDisplayName: "Ben",
-          acknowledgeSecrets: true,
+          acknowledgedSnapshotSha256: v1Sha256,
         });
         expect(published.status).toBe("published");
         if (published.status === "published") {
@@ -246,16 +284,38 @@ describe("ProjectArtifactShareService", () => {
         const sentPayload = recorded.publishes[0]!;
         expect("sourcePath" in sentPayload).toBe(false);
         expect("projectId" in sentPayload).toBe(false);
+        expect(sentPayload.showOwnerName).toBe(true);
         expect(sentPayload.sourceProjectHash).toMatch(/^[0-9a-f]{64}$/u);
         expect(sentPayload.sourceProjectHash).not.toContain(projectId);
 
-        // Publish v2 locally and republish snapshot.
+        // Publish v2 with a new secret: acknowledging v1's hash MUST be rejected with v2's new hash!
         yield* artifacts.publish({
           projectId,
           slug: "runbook",
-          title: "Deploy Runbook v2",
+          title: "Deploy Runbook v2 secret",
           kind: "markdown",
-          content: "# Runbook v2\nClean content without secrets.\n",
+          content: "# Runbook v2\nGITHUB_TOKEN=ghp_1234567890abcdefghij1234567890\n",
+        });
+        const staleUpdateAck = yield* shares.updateShare({
+          projectId,
+          artifactId: created.artifact.id,
+          republishSnapshot: true,
+          acknowledgedSnapshotSha256: v1Sha256,
+        });
+        expect(staleUpdateAck.status).toBe("secret_warning");
+        if (staleUpdateAck.status === "secret_warning") {
+          expect(staleUpdateAck.snapshotSha256).not.toBe(v1Sha256);
+          expect(staleUpdateAck.warnings[0]?.ruleId).toBe("github_token");
+        }
+        expect(recorded.snapshotUpdates.length).toBe(0);
+
+        // Publish v3 clean and atomically republish snapshot + change policy in ONE relay request!
+        yield* artifacts.publish({
+          projectId,
+          slug: "runbook",
+          title: "Deploy Runbook v3",
+          kind: "markdown",
+          content: "# Runbook v3\nClean content without secrets.\n",
         });
         const updated = yield* shares.updateShare({
           projectId,
@@ -264,14 +324,22 @@ describe("ProjectArtifactShareService", () => {
           accessMode: "public",
           defaultRole: "commenter",
           grants: [],
+          showOwnerName: false,
         });
         expect(updated.status).toBe("updated");
         if (updated.status === "updated") {
-          expect(updated.share.publishedVersion).toBe(2);
+          expect(updated.share.publishedVersion).toBe(3);
           expect(updated.share.snapshotSeq).toBe(2);
           expect(updated.share.accessMode).toBe("public");
           expect(updated.share.defaultRole).toBe("commenter");
+          expect(updated.share.showOwnerName).toBe(false);
         }
+        // Atomic update: exactly 1 updateSnapshot call carrying policy, ZERO split updateConfig calls!
+        expect(recorded.snapshotUpdates.length).toBe(1);
+        expect(recorded.configUpdates.length).toBe(0);
+        expect(recorded.snapshotUpdates[0]?.accessMode).toBe("public");
+        expect(recorded.snapshotUpdates[0]?.defaultRole).toBe("commenter");
+        expect(recorded.snapshotUpdates[0]?.showOwnerName).toBe(false);
 
         // Rotate link updates local shareUrl.
         const rotated = yield* shares.rotateShare({
@@ -286,8 +354,20 @@ describe("ProjectArtifactShareService", () => {
         expect(listed.shares.length).toBe(1);
         expect(listed.shares[0]?.shareUrl).toBe("https://app.b3hub.dev/s/tok-rotated-2");
 
-        // Revoke cleans local row even if relay returns 404.
-        recorded.revokeReturns404 = true;
+        // Retryable 503 R2 purge failure on revoke MUST keep local binding intact!
+        recorded.revokeErrorStatus = 503;
+        const revokeErr = yield* shares
+          .revokeShare({ projectId, artifactId: created.artifact.id })
+          .pipe(Effect.flip);
+        expect(revokeErr._tag).toBe("ProjectHubStorageError");
+        const stillBound = yield* shares.getShare({
+          projectId,
+          artifactId: created.artifact.id,
+        });
+        expect(stillBound.share).not.toBeNull();
+
+        // Once relay revoke succeeds, local binding is removed.
+        recorded.revokeErrorStatus = null;
         const revoked = yield* shares.revokeShare({
           projectId,
           artifactId: created.artifact.id,
@@ -312,7 +392,7 @@ describe("ProjectArtifactShareService", () => {
         configUpdates: [],
         rotations: [],
         revokes: [],
-        revokeReturns404: false,
+        revokeErrorStatus: null,
       };
       const projectId = ProjectId.make("proj-img-test");
 

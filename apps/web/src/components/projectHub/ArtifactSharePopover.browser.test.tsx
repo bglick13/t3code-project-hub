@@ -37,6 +37,7 @@ const publishCalls: Array<Record<string, unknown>> = [];
 const updateCalls: Array<Record<string, unknown>> = [];
 const rotateCalls: Array<Record<string, unknown>> = [];
 const revokeCalls: Array<Record<string, unknown>> = [];
+const MOCK_WARNING_SHA256 = "e".repeat(64);
 let nextPublishReturnsWarning = false;
 let currentMockShare: ArtifactShareSummary | null = null;
 
@@ -59,11 +60,12 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       }
       if (label.endsWith("artifact-share-publish")) {
         publishCalls.push(input);
-        if (nextPublishReturnsWarning && input.acknowledgeSecrets !== true) {
+        if (nextPublishReturnsWarning && input.acknowledgedSnapshotSha256 !== MOCK_WARNING_SHA256) {
           return {
             _tag: "Success",
             value: {
               status: "secret_warning",
+              snapshotSha256: MOCK_WARNING_SHA256,
               warnings: [
                 {
                   ruleId: "aws_access_key",
@@ -199,7 +201,7 @@ it("blocks consumer webmail wildcards, confirms secret warnings, and publishes g
 
   await userEvent.click(screen.getByRole("button", { name: "Publish anyway" }));
   expect(publishCalls).toHaveLength(2);
-  expect(publishCalls[1]?.acknowledgeSecrets).toBe(true);
+  expect(publishCalls[1]?.acknowledgedSnapshotSha256).toBe(MOCK_WARNING_SHA256);
   expect(onShareChanged).toHaveBeenCalledWith(
     "art-1",
     expect.objectContaining({ shareUrl: "https://app.b3hub.dev/s/tok-initial" }),
@@ -247,6 +249,55 @@ it("shows outdated snapshot indicator, updates snapshot, rotates link, and revok
 
   await userEvent.click(screen.getByRole("button", { name: "Rotate link" }));
   expect(rotateCalls).toHaveLength(1);
+
+  await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  expect(revokeCalls).toHaveLength(1);
+  expect(onShareChanged).toHaveBeenCalledWith("art-1", null);
+});
+
+it("keeps management and revoke controls accessible when an already-shared artifact becomes file_ref", async () => {
+  revokeCalls.length = 0;
+  const existingShare: ArtifactShareSummary = {
+    shareId: "share-file-ref",
+    artifactId: baseArtifact.id,
+    shareUrl: "https://app.b3hub.dev/s/tok-file-ref",
+    accessMode: "public",
+    defaultRole: "viewer",
+    grants: [],
+    publishedVersion: 1,
+    snapshotSeq: 1,
+    notifyMode: "digest",
+    showOwnerName: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  currentMockShare = existingShare;
+  const onShareChanged = vi.fn();
+
+  await using screen = await render(
+    <ArtifactSharePopover
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      artifact={{ ...baseArtifact, kind: "file_ref", currentVersion: 4 }}
+      share={existingShare}
+      relayConnected={true}
+      onShareChanged={onShareChanged}
+    />,
+  );
+
+  // Trigger must remain enabled when an existing share is present, even for file_ref.
+  const trigger = screen.getByRole("button", { name: "Shared" });
+  await expect.element(trigger).toBeEnabled();
+  await userEvent.click(trigger);
+
+  await expect
+    .element(screen.getByLabelText("Share link URL"))
+    .toHaveValue("https://app.b3hub.dev/s/tok-file-ref");
+  // Snapshot updates are gated off for file_ref, while Copy/Rotate/Revoke remain accessible.
+  await expect
+    .element(screen.getByText("File reference artifacts cannot be published as shared snapshots."))
+    .toBeVisible();
+  expect(document.body.textContent).not.toContain("Update shared snapshot");
 
   await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
   expect(revokeCalls).toHaveLength(1);

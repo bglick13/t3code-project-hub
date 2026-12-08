@@ -1558,6 +1558,20 @@ export class RelayShareQuotaExceededError extends Schema.TaggedError<RelayShareQ
   }
 }
 
+export class RelayShareUnavailableError extends Schema.TaggedError<RelayShareUnavailableError>()(
+  "RelayShareUnavailableError",
+  {
+    code: Schema.Literal("share_unavailable"),
+    reason: TrimmedNonEmptyString,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 503 },
+) {
+  override get message(): string {
+    return `Shared artifact service is temporarily unavailable: ${this.reason}`;
+  }
+}
+
 export const RelayShareContentEncoding = Schema.Literals(["utf8", "base64"]);
 export type RelayShareContentEncoding = typeof RelayShareContentEncoding.Type;
 
@@ -1572,6 +1586,7 @@ export const RelayServerSharePublishRequest = Schema.Struct({
   tags: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(
     Schema.isMaxLength(32),
   ),
+  showOwnerName: Schema.optional(Schema.Boolean),
   ownerDisplayName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
   accessMode: ActiveShareAccessMode,
   defaultRole: ShareRole,
@@ -1609,12 +1624,22 @@ export const RelayServerShareUpdateSnapshotRequest = Schema.Struct({
   publishedVersion: PositiveInt,
   content: Schema.String,
   contentEncoding: RelayShareContentEncoding,
+  accessMode: Schema.optional(ActiveShareAccessMode),
+  defaultRole: Schema.optional(ShareRole),
+  grants: Schema.optional(
+    Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+  ),
+  showOwnerName: Schema.optional(Schema.Boolean),
+  ownerDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
 });
 export type RelayServerShareUpdateSnapshotRequest =
   typeof RelayServerShareUpdateSnapshotRequest.Type;
 
 export const RelayServerShareUpdateSnapshotResponse = Schema.Struct({
   shareId: TrimmedNonEmptyString,
+  accessMode: ActiveShareAccessMode,
+  defaultRole: ShareRole,
+  grants: Schema.Array(ArtifactShareGrant),
   publishedVersion: PositiveInt,
   snapshotSeq: PositiveInt,
   contentSha256: TrimmedNonEmptyString,
@@ -1628,6 +1653,7 @@ export const RelayServerShareUpdateConfigRequest = Schema.Struct({
   accessMode: ActiveShareAccessMode,
   defaultRole: ShareRole,
   grants: Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+  showOwnerName: Schema.optional(Schema.Boolean),
   ownerDisplayName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
 });
 export type RelayServerShareUpdateConfigRequest = typeof RelayServerShareUpdateConfigRequest.Type;
@@ -1691,6 +1717,7 @@ const RelayServerShareErrors = [
   RelayShareNotFoundError,
   RelayShareValidationError,
   RelayShareQuotaExceededError,
+  RelayShareUnavailableError,
 ] as const;
 
 const RelayPublicShareErrors = [
@@ -1699,6 +1726,8 @@ const RelayPublicShareErrors = [
   RelayShareAccessDeniedError,
   RelayShareIdentityUnavailableError,
   RelayShareValidationError,
+  RelayShareQuotaExceededError,
+  RelayShareUnavailableError,
   RelayRateLimitedError,
   RelayInternalError,
 ] as const;
@@ -1880,7 +1909,7 @@ const RelayAccountWebhooksGroup = HttpApiGroup.make("accountWebhooks")
   .annotate(OpenApi.Description, "Receive Clerk account lifecycle events.");
 
 const RelayArtifactShareTokenParams = Schema.Struct({
-  token: TrimmedNonEmptyString,
+  token: Schema.RedactedFromValue(TrimmedNonEmptyString),
 });
 
 const RelayArtifactSharesGroup = HttpApiGroup.make("artifactShares")

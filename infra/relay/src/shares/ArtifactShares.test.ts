@@ -1,3 +1,8 @@
+import {
+  MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER,
+  MAX_ARTIFACT_SHARES_PER_USER,
+} from "@t3tools/contracts";
+import { RelayApi } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -8,11 +13,26 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Etag from "effect/http/Etag";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import * as RelayConfiguration from "../Config.ts";
 import * as RelayShareIdentityAuth from "../auth/ShareIdentityAuth.ts";
 import * as RelayDb from "../db.ts";
-import { isRelaySharePath, redactRelayShareUrl } from "../http/Api.ts";
-import { relayEnvironmentLinks } from "../persistence/schema.ts";
+import {
+  MAX_SHARE_REPORT_HTTP_BODY_BYTES,
+  RELAY_HTTP_ROUTER_CONFIG,
+  isRelaySharePath,
+  layerArtifactSharesApi,
+  redactRelayShareUrl,
+} from "../http/Api.ts";
+import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
+import { relayArtifactShares, relayEnvironmentLinks } from "../persistence/schema.ts";
 import * as ArtifactShares from "./ArtifactShares.ts";
 import * as SharedArtifactObjects from "./SharedArtifactObjects.ts";
 
@@ -20,6 +40,11 @@ import * as SharedArtifactObjects from "./SharedArtifactObjects.ts";
 const VALID_PNG_BYTES = new Uint8Array([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
 ]);
+
+class MockRateLimitBindingError extends Schema.TaggedError<MockRateLimitBindingError>()(
+  "MockRateLimitBindingError",
+  { reason: Schema.String },
+) {}
 
 function wrapDrizzleBuilderAsEffect(target: unknown): unknown {
   if (target === null || typeof target !== "object") return target;
@@ -71,24 +96,59 @@ const makePgliteTestDb = Effect.gen(function* () {
   }
   const pgDrizzle = drizzle({ client: pg });
   const effectDb = wrapDrizzleBuilderAsEffect(pgDrizzle) as RelayDb.RelayDb["Service"];
+  // PGlite is single-connection; serialize transactions with a real BEGIN/COMMIT/ROLLBACK queue so
+  // advisory locks (`pg_advisory_xact_lock`) and rollbacks behave like production Postgres.
+  let txChain: Promise<void> = Promise.resolve();
   const dbLayer = Layer.mergeAll(
     Layer.succeed(RelayDb.RelayDb, effectDb),
     Layer.succeed(RelayDb.RelayTransactions, {
-      withTransaction: (effect) => effect,
+      withTransaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.acquireUseRelease(
+            Effect.promise(() => {
+              let unlock!: () => void;
+              const gate = new Promise<void>((resolve) => {
+                unlock = resolve;
+              });
+              const prev = txChain;
+              txChain = prev.then(() => gate);
+              return prev.then(() => unlock);
+            }),
+            () =>
+              Effect.gen(function* () {
+                yield* Effect.promise(() => pg.exec("BEGIN"));
+                const exit = yield* Effect.exit(restore(effect));
+                if (exit._tag === "Success") {
+                  yield* Effect.promise(() => pg.exec("COMMIT"));
+                  return exit.value;
+                }
+                yield* Effect.promise(() => pg.exec("ROLLBACK"));
+                return yield* Effect.failCause(exit.cause);
+              }),
+            (release) => Effect.sync(() => release()),
+          ),
+        ),
     }),
   );
   return { pg, pgDrizzle, dbLayer };
 });
 
 describe("ArtifactShares service & URL redaction", () => {
-  it("redacts share tokens in Axiom trace paths", () => {
+  it("redacts share tokens in Axiom trace paths including duplicate slashes", () => {
     expect(isRelaySharePath("/v1/shares/secret-token-123")).toBe(true);
+    expect(isRelaySharePath("//v1//shares/tok_secret/content")).toBe(true);
     expect(redactRelayShareUrl("/v1/shares/secret-token-123")).toBe("/v1/shares/<redacted>");
     expect(redactRelayShareUrl("/v1/shares/secret-token-123/blob?foo=bar")).toBe(
       "/v1/shares/<redacted>/blob",
     );
     expect(redactRelayShareUrl("/v1/shares/secret-token-123/report")).toBe(
       "/v1/shares/<redacted>/report",
+    );
+    expect(redactRelayShareUrl("//v1//shares/tok_secret/content")).toBe(
+      "/v1/shares/<redacted>/content",
+    );
+    expect(redactRelayShareUrl("https://relay.b3hub.dev//v1//shares//tok_secret/blob?a=1")).toBe(
+      "https://relay.b3hub.dev/v1/shares/<redacted>/blob",
     );
     expect(isRelaySharePath("/v1/environments")).toBe(false);
   });
@@ -431,6 +491,621 @@ describe("ArtifactShares service & URL redaction", () => {
           expect(deletedCount).toBe(2);
           expect(memoryR2.store.size).toBe(0);
         }).pipe(Effect.provide(shareLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "commits public -> email_list snapshot+policy updates atomically and resolves showOwnerName via Clerk",
+    () =>
+      Effect.gen(function* () {
+        const { pgDrizzle, dbLayer } = yield* makePgliteTestDb;
+        const memoryR2 = SharedArtifactObjects.makeMemorySharedArtifactObjects();
+        const identities = new Map<string, RelayShareIdentityAuth.ShareIdentityResult>([
+          [
+            "user_owner",
+            {
+              status: "active",
+              userId: "user_owner",
+              displayName: "Ben Glickenhaus",
+              verifiedEmails: new Set(["ben@b3hub.dev"]),
+              verifiedDomains: new Set(["b3hub.dev"]),
+            },
+          ],
+          [
+            "user_email_only",
+            {
+              status: "active",
+              userId: "user_email_only",
+              displayName: "private@example.com",
+              verifiedEmails: new Set(["private@example.com"]),
+              verifiedDomains: new Set(["example.com"]),
+            },
+          ],
+          [
+            "user_alice",
+            {
+              status: "active",
+              userId: "user_alice",
+              displayName: "Alice",
+              verifiedEmails: new Set(["alice@acme.com"]),
+              verifiedDomains: new Set(["acme.com"]),
+            },
+          ],
+        ]);
+        const identityLayer = Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+          lookupUser: (userId) =>
+            Effect.succeed(identities.get(userId) ?? { status: "blocked" as const }),
+        });
+        const caller = { environmentId: "env-atomic", environmentPublicKey: "pk-atomic" };
+        yield* Effect.promise(() =>
+          pgDrizzle.insert(relayEnvironmentLinks).values({
+            userId: "user_owner",
+            environmentId: caller.environmentId,
+            environmentPublicKey: caller.environmentPublicKey,
+            endpointHttpBaseUrl: "https://env.test",
+            endpointWsBaseUrl: "wss://env.test",
+            endpointProviderKind: "cloudflare_tunnel",
+            createdAt: "2026-12-08T00:00:00.000Z",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+          }),
+        );
+
+        const shareLayer = ArtifactShares.layer.pipe(
+          Layer.provide(dbLayer),
+          Layer.provide(memoryR2.layer),
+          Layer.provide(identityLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const shares = yield* ArtifactShares.ArtifactShares;
+
+          // Publish initially as public with showOwnerName: true and null explicit name -> resolves Clerk displayName.
+          const pub = yield* shares.publish({
+            caller,
+            ownerUserId: "user_owner",
+            payload: {
+              sourceProjectHash: "a".repeat(64),
+              sourceArtifactId: "art-atomic",
+              slug: "roadmap",
+              title: "Roadmap v1",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "Public v1",
+              tags: [],
+              showOwnerName: true,
+              ownerDisplayName: null,
+              accessMode: "public",
+              defaultRole: "viewer",
+              grants: [],
+              publishedVersion: 1,
+              content: "Public v1 content",
+              contentEncoding: "utf8",
+            },
+          });
+          const v1Public = yield* shares.getForViewer({
+            token: pub.shareToken,
+            viewerUserId: null,
+          });
+          expect(v1Public.content).toBe("Public v1 content");
+          expect(v1Public.ownerDisplayName).toBe("Ben Glickenhaus");
+
+          // Atomic update: upload sensitive v2 AND tighten public -> email_list + clear showOwnerName in ONE tx!
+          const updated = yield* shares.updateSnapshot({
+            caller,
+            ownerUserId: "user_owner",
+            shareId: pub.shareId,
+            payload: {
+              slug: "roadmap",
+              title: "Roadmap v2 (Restricted)",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "Internal v2",
+              tags: [],
+              publishedVersion: 2,
+              content: "Confidential v2 content",
+              contentEncoding: "utf8",
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [{ grantType: "email", principal: "alice@acme.com", role: "commenter" }],
+              showOwnerName: false,
+              ownerDisplayName: null,
+            },
+          });
+          expect(updated.accessMode).toBe("email_list");
+          expect(updated.grants).toEqual([
+            { grantType: "email", principal: "alice@acme.com", role: "commenter" },
+          ]);
+
+          // Anonymous visitor immediately gets 401 — never sees v2 publicly!
+          const anonErr = yield* shares
+            .getForViewer({ token: pub.shareToken, viewerUserId: null })
+            .pipe(Effect.flip);
+          expect(anonErr._tag).toBe("ArtifactShareSignInRequiredError");
+
+          // Invited Alice sees v2 with ownerDisplayName cleared to null.
+          const aliceView = yield* shares.getForViewer({
+            token: pub.shareToken,
+            viewerUserId: "user_alice",
+          });
+          expect(aliceView.content).toBe("Confidential v2 content");
+          expect(aliceView.effectiveRole).toBe("commenter");
+          expect(aliceView.ownerDisplayName).toBeNull();
+
+          // Defense-in-depth: an email-shaped displayName is never exposed when showOwnerName: true.
+          const emailOnlyPub = yield* shares.publish({
+            caller,
+            ownerUserId: "user_email_only",
+            payload: {
+              sourceProjectHash: "b".repeat(64),
+              sourceArtifactId: "art-email-owner",
+              slug: "note",
+              title: "Note",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "",
+              tags: [],
+              showOwnerName: true,
+              ownerDisplayName: null,
+              accessMode: "public",
+              defaultRole: "viewer",
+              grants: [],
+              publishedVersion: 1,
+              content: "Hello",
+              contentEncoding: "utf8",
+            },
+          });
+          const emailOnlyView = yield* shares.getForViewer({
+            token: emailOnlyPub.shareToken,
+            viewerUserId: null,
+          });
+          expect(emailOnlyView.ownerDisplayName).toBeNull();
+        }).pipe(Effect.provide(shareLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "serializes concurrent quota admission, rolls back R2 objects on rejection, and supports fail-closed retryable R2 revoke purge",
+    () =>
+      Effect.gen(function* () {
+        const { pgDrizzle, dbLayer } = yield* makePgliteTestDb;
+        const backing = new Map<string, Uint8Array>();
+        let failDeletePrefix = false;
+        const r2Layer = Layer.succeed(SharedArtifactObjects.SharedArtifactObjects, {
+          put: (key, bytes) =>
+            Effect.sync(() => {
+              backing.set(key, new Uint8Array(bytes));
+            }),
+          get: (key) =>
+            Effect.sync(() => {
+              const value = backing.get(key);
+              return value ? new Uint8Array(value) : null;
+            }),
+          delete: (keys) =>
+            Effect.sync(() => {
+              for (const key of keys) backing.delete(key);
+            }),
+          deletePrefix: (prefix) =>
+            Effect.suspend(() => {
+              if (failDeletePrefix) {
+                return Effect.fail(
+                  new SharedArtifactObjects.SharedArtifactObjectError({
+                    operation: "delete",
+                    key: prefix,
+                    cause: new Error("R2 temporary outage"),
+                  }),
+                );
+              }
+              for (const key of backing.keys()) {
+                if (key.startsWith(prefix)) backing.delete(key);
+              }
+              return Effect.void;
+            }),
+        });
+        const identityLayer = Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+          lookupUser: () => Effect.succeed({ status: "blocked" as const }),
+        });
+        const caller = { environmentId: "env-quota", environmentPublicKey: "pk-quota" };
+
+        const shareLayer = ArtifactShares.layer.pipe(
+          Layer.provide(dbLayer),
+          Layer.provide(r2Layer),
+          Layer.provide(identityLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const shares = yield* ArtifactShares.ArtifactShares;
+
+          // Seed 49 existing active shares (leaving room for only 1 more under MAX_ARTIFACT_SHARES_PER_USER=50).
+          const seededRows = Array.from({ length: MAX_ARTIFACT_SHARES_PER_USER - 1 }, (_, idx) => ({
+            shareId: `seed-share-${idx}`,
+            shareTokenHash: `hash-${String(idx).padStart(4, "0")}`.padEnd(64, "a"),
+            ownerUserId: "user_quota",
+            environmentId: caller.environmentId,
+            environmentPublicKey: caller.environmentPublicKey,
+            sourceProjectHash: "a".repeat(64),
+            sourceArtifactId: `seed-art-${idx}`,
+            slug: `slug-${idx}`,
+            title: `Seed ${idx}`,
+            kind: "markdown" as const,
+            mimeType: "text/markdown",
+            summary: "",
+            tagsJson: [],
+            ownerDisplayName: null,
+            accessMode: "public" as const,
+            defaultRole: "viewer" as const,
+            publishedVersion: 1,
+            snapshotSeq: 1,
+            contentSha256: "a".repeat(64),
+            contentByteSize: 10,
+            r2ObjectKey: `shares/seed-share-${idx}/obj`,
+            commentsSyncCursor: 0,
+            revokedAt: null,
+            takedownAt: null,
+            takedownReason: null,
+            createdAt: "2026-12-08T00:00:00.000Z",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+          }));
+          yield* Effect.promise(() => pgDrizzle.insert(relayArtifactShares).values(seededRows));
+
+          // Fire 3 concurrent publishes for distinct artifacts; only 1 may succeed and rejected ones must delete their R2 uploads!
+          const publishOne = (idx: number) =>
+            shares
+              .publish({
+                caller,
+                ownerUserId: "user_quota",
+                payload: {
+                  sourceProjectHash: "a".repeat(64),
+                  sourceArtifactId: `race-art-${idx}`,
+                  slug: `race-${idx}`,
+                  title: `Race ${idx}`,
+                  kind: "markdown",
+                  mimeType: "text/markdown",
+                  summary: "",
+                  tags: [],
+                  ownerDisplayName: null,
+                  accessMode: "public",
+                  defaultRole: "viewer",
+                  grants: [],
+                  publishedVersion: 1,
+                  content: `Race body ${idx}`,
+                  contentEncoding: "utf8",
+                },
+              })
+              .pipe(Effect.result);
+
+          const raceResults = yield* Effect.all([publishOne(1), publishOne(2), publishOne(3)], {
+            concurrency: "unbounded",
+          });
+          const successes = raceResults.filter((r) => r._tag === "Success");
+          const failures = raceResults.filter((r) => r._tag === "Failure");
+          expect(successes).toHaveLength(1);
+          expect(failures).toHaveLength(2);
+          for (const fail of failures) {
+            expect(fail.failure._tag).toBe("ArtifactShareQuotaExceededError");
+          }
+          // Exactly 1 R2 object remains — both rejected publishes rolled back their R2 uploads!
+          expect(backing.size).toBe(1);
+
+          const winner = successes[0]!.success;
+
+          // Fail-closed retryable R2 purge on revoke:
+          // 1. Force R2 deletePrefix to fail -> revoke returns ArtifactSharePurgeUnavailableError,
+          //    viewers IMMEDIATELY get 404, and concurrent updateSnapshot aborts & cleans up its R2 upload.
+          failDeletePrefix = true;
+          const purgeErr = yield* shares
+            .revoke({ caller, ownerUserId: "user_quota", shareId: winner.shareId })
+            .pipe(Effect.flip);
+          expect(purgeErr._tag).toBe("ArtifactSharePurgeUnavailableError");
+
+          // Viewer immediately gets 404 even though R2 purge failed.
+          const viewerAfterFailedPurge = yield* shares
+            .getForViewer({ token: winner.shareToken, viewerUserId: null })
+            .pipe(Effect.flip);
+          expect(viewerAfterFailedPurge._tag).toBe("ArtifactShareNotFoundError");
+
+          // In-flight updateSnapshot on the revoked share MUST abort and delete its newly uploaded R2 object!
+          const r2CountBeforeUpdate = backing.size;
+          const updateRevokedErr = yield* shares
+            .updateSnapshot({
+              caller,
+              ownerUserId: "user_quota",
+              shareId: winner.shareId,
+              payload: {
+                slug: "race-1",
+                title: "Late write",
+                kind: "markdown",
+                mimeType: "text/markdown",
+                summary: "",
+                tags: [],
+                publishedVersion: 2,
+                content: "Should not survive",
+                contentEncoding: "utf8",
+              },
+            })
+            .pipe(Effect.flip);
+          expect(updateRevokedErr._tag).toBe("ArtifactShareNotFoundError");
+          expect(backing.size).toBe(r2CountBeforeUpdate);
+
+          // Unpurged revoked share bytes STILL count toward the 100 MB storage quota until R2 purge succeeds!
+          yield* Effect.promise(() =>
+            pgDrizzle.insert(relayArtifactShares).values({
+              shareId: "unpurged-heavy",
+              shareTokenHash: "heavy".padEnd(64, "1"),
+              ownerUserId: "user_storage",
+              environmentId: caller.environmentId,
+              environmentPublicKey: caller.environmentPublicKey,
+              sourceProjectHash: "a".repeat(64),
+              sourceArtifactId: "art-heavy",
+              slug: "heavy",
+              title: "Heavy",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "",
+              tagsJson: [],
+              ownerDisplayName: null,
+              accessMode: "public",
+              defaultRole: "viewer",
+              publishedVersion: 1,
+              snapshotSeq: 1,
+              contentSha256: "a".repeat(64),
+              contentByteSize: MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER - 5,
+              r2ObjectKey: "shares/unpurged-heavy/u-1-aaa",
+              commentsSyncCursor: 0,
+              revokedAt: "2026-12-08T01:00:00.000Z",
+              takedownAt: null,
+              takedownReason: null,
+              createdAt: "2026-12-08T00:00:00.000Z",
+              updatedAt: "2026-12-08T01:00:00.000Z",
+            }),
+          );
+          const blockedByUnpurged = yield* shares
+            .publish({
+              caller,
+              ownerUserId: "user_storage",
+              payload: {
+                sourceProjectHash: "a".repeat(64),
+                sourceArtifactId: "art-new-small",
+                slug: "small",
+                title: "Small",
+                kind: "markdown",
+                mimeType: "text/markdown",
+                summary: "",
+                tags: [],
+                ownerDisplayName: null,
+                accessMode: "public",
+                defaultRole: "viewer",
+                grants: [],
+                publishedVersion: 1,
+                content: "1234567890",
+                contentEncoding: "utf8",
+              },
+            })
+            .pipe(Effect.flip);
+          expect(blockedByUnpurged._tag).toBe("ArtifactShareQuotaExceededError");
+
+          // 2. Once R2 recovers, retrying revoke on already-revoked rows purges R2 and frees quota!
+          failDeletePrefix = false;
+          yield* shares.revoke({ caller, ownerUserId: "user_quota", shareId: winner.shareId });
+          expect(backing.size).toBe(0);
+
+          yield* shares.revoke({ caller, ownerUserId: "user_storage", shareId: "unpurged-heavy" });
+          const nowAllowed = yield* shares.publish({
+            caller,
+            ownerUserId: "user_storage",
+            payload: {
+              sourceProjectHash: "a".repeat(64),
+              sourceArtifactId: "art-new-small",
+              slug: "small",
+              title: "Small",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "",
+              tags: [],
+              ownerDisplayName: null,
+              accessMode: "public",
+              defaultRole: "viewer",
+              grants: [],
+              publishedVersion: 1,
+              content: "1234567890",
+              contentEncoding: "utf8",
+            },
+          });
+          expect(nowAllowed.snapshotSeq).toBe(1);
+        }).pipe(Effect.provide(shareLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed with HTTP 503 when share rate limiters error and enforces report rate limit & 16 KiB body cap before JSON parsing",
+    () =>
+      Effect.gen(function* () {
+        let reportServiceCalls = 0;
+        const mockShares = Layer.mock(ArtifactShares.ArtifactShares, {
+          getForViewer: () =>
+            Effect.succeed({
+              shareId: "s-1",
+              slug: "spec",
+              title: "Spec",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "",
+              tags: [],
+              ownerDisplayName: null,
+              accessMode: "public",
+              effectiveRole: "viewer",
+              publishedVersion: 1,
+              snapshotSeq: 1,
+              contentByteSize: 5,
+              content: "hello",
+              hasBlob: false,
+              createdAt: "2026-12-08T00:00:00.000Z",
+              updatedAt: "2026-12-08T00:00:00.000Z",
+            }),
+          getBlobForViewer: () =>
+            Effect.succeed({ shareId: "s-1", mimeType: "image/png", bytes: VALID_PNG_BYTES }),
+          reportAbuse: () =>
+            Effect.sync(() => {
+              reportServiceCalls += 1;
+              return { reportId: "rep-1" };
+            }),
+        });
+        const mockConfig = Layer.succeed(RelayConfiguration.RelayConfiguration, {
+          relayIssuer: "https://relay.test",
+          clerkJwtAudience: "t3code-relay",
+        } as unknown as RelayConfiguration.RelayConfiguration["Service"]);
+        const mockHttpPlatform = Layer.succeed(HttpPlatform.HttpPlatform, {
+          platform: "node",
+          compression: {
+            algorithms: new Set<HttpPlatform.CompressionAlgorithm>(),
+            compressResponse: (response) => Effect.succeed(response),
+          },
+          fileResponse: () => Effect.die("unused"),
+          fileWebResponse: () => Effect.die("unused"),
+        });
+
+        const buildHandler = (limiterLayer: Layer.Layer<RelayRateLimiter.RelayRateLimiter>) =>
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.artifactShares)).pipe(
+            Layer.provide(
+              layerArtifactSharesApi.pipe(
+                Layer.provide(Layer.mergeAll(mockConfig, mockShares, limiterLayer)),
+              ),
+            ),
+            Layer.provide([Etag.layerWeak, mockHttpPlatform]),
+            HttpRouter.toHttpEffect,
+            Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG),
+          );
+
+        // 1. Failing share rate limiter binding MUST fail closed with 503 on GET, blob, and report.
+        const failingLimiterLayer = Layer.succeed(RelayRateLimiter.RelayRateLimiter, {
+          allowAuth: () => Effect.succeed(true),
+          allowLink: () => Effect.succeed(true),
+          allowConnect: () => Effect.succeed(true),
+          allowShareView: RelayRateLimiter.makeFailClosedRateLimitCheck(
+            "share_view",
+            () =>
+              Effect.fail(new MockRateLimitBindingError({ reason: "CF rate limit binding error" })),
+            "relay.share_view.rate_limiter_failed_closed",
+          ),
+          allowSharePublish: RelayRateLimiter.makeFailClosedRateLimitCheck(
+            "share_publish",
+            () =>
+              Effect.fail(new MockRateLimitBindingError({ reason: "CF rate limit binding error" })),
+            "relay.share_publish.rate_limiter_failed_closed",
+          ),
+          allowShareReport: RelayRateLimiter.makeFailClosedRateLimitCheck(
+            "share_report",
+            () =>
+              Effect.fail(new MockRateLimitBindingError({ reason: "CF rate limit binding error" })),
+            "relay.share_report.rate_limiter_failed_closed",
+          ),
+        });
+
+        const failingApp = yield* buildHandler(failingLimiterLayer);
+        const get503 = yield* failingApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request("https://relay.test/v1/shares/tok_123")),
+          ),
+        );
+        expect(get503.status).toBe(503);
+
+        const blob503 = yield* failingApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request("https://relay.test/v1/shares/tok_123/blob")),
+          ),
+        );
+        expect(blob503.status).toBe(503);
+
+        const report503 = yield* failingApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/shares/tok_123/report", {
+                method: "POST",
+                body: "not even valid json",
+              }),
+            ),
+          ),
+        );
+        expect(report503.status).toBe(503);
+
+        // 2. Rate-limited abuse report returns 429 BEFORE reading or parsing the body.
+        const denyReportLimiter = Layer.succeed(RelayRateLimiter.RelayRateLimiter, {
+          allowAuth: () => Effect.succeed(true),
+          allowLink: () => Effect.succeed(true),
+          allowConnect: () => Effect.succeed(true),
+          allowShareView: () => Effect.succeed(true),
+          allowSharePublish: () => Effect.succeed(true),
+          allowShareReport: () => Effect.succeed(false),
+        });
+        const denyReportApp = yield* buildHandler(denyReportLimiter);
+        let bodyRead = false;
+        const unreadStream = new ReadableStream<Uint8Array>({
+          pull() {
+            bodyRead = true;
+            throw new Error("Body must not be read when rate limited");
+          },
+        });
+        const report429 = yield* denyReportApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/shares/tok_123/report", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: unreadStream,
+                duplex: "half",
+              } as RequestInit),
+            ),
+          ),
+        );
+        expect(report429.status).toBe(429);
+        expect(bodyRead).toBe(false);
+
+        // 3. Oversized abuse report (> 16 KiB) returns 413 BEFORE JSON parsing.
+        const allowApp = yield* buildHandler(RelayRateLimiter.layerAllowAll);
+        const oversizedBody = "x".repeat(MAX_SHARE_REPORT_HTTP_BODY_BYTES + 100);
+        const report413 = yield* allowApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/shares/tok_123/report", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: oversizedBody,
+              }),
+            ),
+          ),
+        );
+        expect(report413.status).toBe(413);
+        expect(reportServiceCalls).toBe(0);
+
+        // Happy paths: allowed blob & valid small report both return 200.
+        const blob200 = yield* allowApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(new Request("https://relay.test/v1/shares/tok_123/blob")),
+          ),
+        );
+        expect(blob200.status).toBe(200);
+
+        const report200 = yield* allowApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/shares/tok_123/report", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ reason: "spam", details: "Test report" }),
+              }),
+            ),
+          ),
+        );
+        expect(report200.status).toBe(200);
+        expect(reportServiceCalls).toBe(1);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -47,3 +47,56 @@ export function buildSharedArtifactSandboxHeaders(
     "Cache-Control": "public, max-age=300",
   };
 }
+
+/**
+ * HTML shell for the cross-eTLD+1 shared HTML artifact sandbox (`/frame`).
+ * Because `<iframe sandbox="allow-scripts">` runs in an opaque origin (`"null"`), the shell
+ * creates a one-use MessageChannel, transfers `port2` to `window.parent` along with the
+ * hash-fragment nonce, and mounts HTML delivered over `port1` before closing the port.
+ */
+export function buildSharedArtifactSandboxFrameHtml(
+  allowedParentOrigins: ReadonlyArray<string>,
+): string {
+  const readyType = JSON.stringify(ARTIFACT_FRAME_READY_MESSAGE_TYPE);
+  const mountType = JSON.stringify(ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE);
+  // Target a single production origin when only one is allowed; fall back to "*" only when
+  // multiple origins (e.g. dev localhost + prod) are configured. `frame-ancestors` CSP still
+  // restricts which origins may embed `/frame`, and the parent verifies source + opaque origin + nonce.
+  const readyTargetOrigin =
+    allowedParentOrigins.length === 1 ? JSON.stringify(allowedParentOrigins[0]) : '"*"';
+
+  return `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+  </head>
+  <body>
+    <script>
+      (function () {
+        var P = window.parent;
+        if (!P || P === window || typeof MessageChannel !== "function") return;
+        var hash = window.location.hash || "";
+        var match = /^#nonce=([0-9a-f]{16,128})$/i.exec(hash);
+        var nonce = match ? match[1] : null;
+        var channel = new MessageChannel();
+        var mounted = false;
+        channel.port1.onmessage = function (event) {
+          if (mounted) return;
+          var m = event.data;
+          if (!m || typeof m !== "object") return;
+          if (m.type === ${mountType} && typeof m.html === "string") {
+            mounted = true;
+            channel.port1.onmessage = null;
+            channel.port1.close();
+            document.open();
+            document.write(m.html);
+            document.close();
+          }
+        };
+        P.postMessage({ type: ${readyType}, nonce: nonce }, ${readyTargetOrigin}, [channel.port2]);
+      })();
+    </script>
+  </body>
+</html>`;
+}
