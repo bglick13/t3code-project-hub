@@ -24447,5 +24447,13 @@
   "f47a9343b0ef0c59": "Välj vilka Project Hubs som tar emot Slack-meddelanden. Meddelanden dirigeras automatiskt efter projektnamn eller slug (till exempel project-name: eller #project-name), eller så kan du ange ett valfritt anpassat handle eller en hemkanal.",
   "4612307f1501fd59": "Namnkonflikt: ange ett anpassat handle",
   "1828b37cfe4e0e75": "Anpassat handle (valfritt)",
-  "e01d7a2a8190aa91": "Det finns inga Project Hubs i den här miljön ännu. Aktivera Project Hub på ett projekt först för att ansluta det till Slack."
+  "e01d7a2a8190aa91": "Det finns inga Project Hubs i den här miljön ännu. Aktivera Project Hub på ett projekt först för att ansluta det till Slack.",
+  "b7b5f5e8558bd4aa": [
+    "Byt till den senaste versionen (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") för att frysa deklarerade JSON-datamängder."
+  ]
 }

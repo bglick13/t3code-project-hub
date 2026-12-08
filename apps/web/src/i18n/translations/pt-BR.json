@@ -24602,5 +24602,13 @@
   "f47a9343b0ef0c59": "Escolha quais Project Hubs aceitam mensagens do Slack. As mensagens são roteadas automaticamente pelo nome do projeto ou slug (por exemplo, project-name: ou #project-name), ou você pode definir um handle personalizado ou canal padrão opcional.",
   "4612307f1501fd59": "Conflito de nome: defina um handle personalizado",
   "1828b37cfe4e0e75": "Handle personalizado (opcional)",
-  "e01d7a2a8190aa91": "Ainda não há Project Hubs neste ambiente. Ative o Project Hub em um projeto primeiro para conectá-lo ao Slack."
+  "e01d7a2a8190aa91": "Ainda não há Project Hubs neste ambiente. Ative o Project Hub em um projeto primeiro para conectá-lo ao Slack.",
+  "b7b5f5e8558bd4aa": [
+    "Mude para a versão mais recente (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") para congelar conjuntos de dados JSON declarados."
+  ]
 }

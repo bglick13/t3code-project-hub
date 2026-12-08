@@ -114,8 +114,25 @@ const makeMockRelayLayer = (state: MockCloudState, envId: EnvironmentId) =>
           .toSorted((a, b) => a.seq - b.seq);
         const page = matching.slice(0, limit);
         const lastSeq = page.at(-1)?.seq ?? afterSeq;
+        const pageIds = new Set(page.map((comment) => comment.id));
+        const missingParentIds = new Set(
+          page
+            .map((comment) => comment.parentCommentId)
+            .filter((parentId): parentId is string => parentId !== null && !pageIds.has(parentId)),
+        );
+        const hydratedParents =
+          missingParentIds.size > 0
+            ? state.comments
+                .filter(
+                  (comment) =>
+                    missingParentIds.has(comment.id) &&
+                    comment.seq > lastSeq &&
+                    (query.shareId === undefined || comment.shareId === query.shareId),
+                )
+                .toSorted((a, b) => a.seq - b.seq)
+            : [];
         return {
-          comments: page,
+          comments: [...hydratedParents, ...page],
           nextAfterSeq: lastSeq,
           hasMore: matching.length > limit,
         };
@@ -738,7 +755,7 @@ describe("ProjectArtifactShareSyncService", () => {
   );
 
   it.effect(
-    "handles missing local artifact versions without stalling sync cursor, reconciles out-of-order replies across page boundaries, and deduplicates concurrent pull vs owner reply",
+    "handles missing local artifact versions without stalling sync cursor, attaches replies to hydrated out-of-order parents across page boundaries, and deduplicates concurrent pull vs owner reply",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -904,12 +921,6 @@ describe("ProjectArtifactShareSyncService", () => {
           expect(oooThread?.replies[0]?.body).toBe(
             "Reply that arrived on an earlier page than its root!",
           );
-
-          // Pending orphan reply table MUST be drained after parent arrived.
-          const pendingRows = yield* db.sql<{ readonly count: number }>`
-            SELECT COUNT(*) AS count FROM hub_artifact_pending_share_replies
-          `;
-          expect(Number(pendingRows[0]?.count ?? -1)).toBe(0);
 
           // P1 #4: race regression — syncNow() runs AFTER relay commits owner reply and BEFORE
           // publishOwnerReply runs its local SQLite transaction. Must result in EXACTLY 1 reply!

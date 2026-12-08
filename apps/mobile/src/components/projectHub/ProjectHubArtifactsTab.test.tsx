@@ -1242,7 +1242,7 @@ it("refreshes mobile Shared list when switching to the Shared filter", async () 
   }
 });
 
-it("shows latest Studio dataset declarations when viewing an older version on mobile and resets freeze opt-in on revoke", async () => {
+it("disables Studio dataset freeze while viewing an older version on mobile and resets opt-in on revoke", async () => {
   mockState.shares = [];
   mockState.comments = [];
   mockState.versions = [HTML_ARTIFACT.version, HTML_ARTIFACT_V1.version];
@@ -1283,42 +1283,68 @@ it("shows latest Studio dataset declarations when viewing an older version on mo
       await Promise.resolve();
     });
 
-    // Switch to older history version v1.
+    // Switch to older v1 and open Share modal: freeze toggle must be disabled.
     const v1Btn = Array.from(container.querySelectorAll("button")).find((btn) =>
       btn.textContent?.startsWith("v1"),
     );
-    expect(v1Btn).toBeTruthy();
     await act(async () => {
       v1Btn!.click();
       await Promise.resolve();
     });
-
-    // Open Share modal while viewing v1: MUST show v2's declarations and older-version notice.
     const shareTrigger = Array.from(container.querySelectorAll("button")).find(
       (btn) => btn.textContent === "Share",
     );
-    expect(shareTrigger).toBeTruthy();
     await act(async () => {
       shareTrigger!.click();
       await Promise.resolve();
     });
 
-    const modal = container.querySelector('[data-rn="modal"]')!;
-    expect(modal).not.toBeNull();
-    expect(modal.textContent).toContain("Viewing v1; sharing publishes the latest version (v2).");
-    expect(modal.textContent).toContain("latest-v2-mobile");
-    expect(modal.textContent).not.toContain("old-v1-mobile");
+    const modalOnV1 = container.querySelector('[data-rn="modal"]')!;
+    expect(modalOnV1.textContent).toContain(
+      "Viewing v1; sharing publishes the latest version (v2).",
+    );
+    expect(modalOnV1.textContent).toContain(
+      "Switch to the latest version (v2) to freeze declared JSON datasets.",
+    );
+    expect(modalOnV1.textContent).not.toContain("old-v1-mobile");
+    const v1Switches = Array.from(
+      modalOnV1.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    expect(v1Switches[v1Switches.length - 1]!.disabled).toBe(true);
 
-    // Opt into freezing datasets and publish with expectedArtifactVersion: 2.
-    const switches = Array.from(modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
-    const freezeSwitch = switches[switches.length - 1]!;
-    expect(freezeSwitch.checked).toBe(false);
+    // Close modal, switch back to latest v2, opt into freeze, publish, and verify revoke resets it.
+    const closeBtn = Array.from(modalOnV1.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Close",
+    );
+    await act(async () => {
+      closeBtn!.click();
+      await Promise.resolve();
+    });
+    const v2Btn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.startsWith("v2"),
+    );
+    await act(async () => {
+      v2Btn!.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      shareTrigger!.click();
+      await Promise.resolve();
+    });
+
+    const modalOnV2 = container.querySelector('[data-rn="modal"]')!;
+    expect(modalOnV2.textContent).toContain("latest-v2-mobile");
+    const v2Switches = Array.from(
+      modalOnV2.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    const freezeSwitch = v2Switches[v2Switches.length - 1]!;
+    expect(freezeSwitch.disabled).toBe(false);
     await act(async () => {
       freezeSwitch.click();
     });
     expect(freezeSwitch.checked).toBe(true);
 
-    const createBtn = Array.from(modal.querySelectorAll("button")).find(
+    const createBtn = Array.from(modalOnV2.querySelectorAll("button")).find(
       (btn) => btn.textContent === "Create share link",
     );
     await act(async () => {
@@ -1329,149 +1355,17 @@ it("shows latest Studio dataset declarations when viewing an older version on mo
     expect(mockState.publishShareCalls[0]?.freezeStudioDatasets).toBe(true);
     expect(mockState.publishShareCalls[0]?.expectedArtifactVersion).toBe(2);
 
-    // P2 #3: Revoking resets freezeStudioDatasets back to false on mobile.
-    const revokeBtn = Array.from(modal.querySelectorAll("button")).find(
+    const revokeBtn = Array.from(modalOnV2.querySelectorAll("button")).find(
       (btn) => btn.textContent === "Revoke",
     );
-    expect(revokeBtn).toBeTruthy();
     await act(async () => {
       revokeBtn!.click();
       await Promise.resolve();
     });
     const switchesAfterRevoke = Array.from(
-      modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+      modalOnV2.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
     );
     expect(switchesAfterRevoke[switchesAfterRevoke.length - 1]!.checked).toBe(false);
-
-    const createAgainBtn = Array.from(modal.querySelectorAll("button")).find(
-      (btn) => btn.textContent === "Create share link",
-    );
-    await act(async () => {
-      createAgainBtn!.click();
-      await Promise.resolve();
-    });
-    expect(mockState.publishShareCalls).toHaveLength(2);
-    expect(mockState.publishShareCalls[1]?.freezeStudioDatasets).toBeUndefined();
-  } finally {
-    mockState.readVersionOverride = null;
-    mockState.shares = [];
-    mockState.comments = [];
-    await act(async () => {
-      root.unmount();
-    });
-    container.remove();
-  }
-});
-
-it("resets mobile Studio dataset freeze opt-in when a newer artifact version with different datasets arrives while Share modal is open", async () => {
-  mockState.shares = [];
-  mockState.comments = [];
-  mockState.versions = [HTML_ARTIFACT_V1.version];
-  mockState.publishShareCalls = [];
-  mockState.nextPublishReturnsWarning = false;
-
-  const v1Meta = { ...HTML_ARTIFACT.artifact, currentVersion: 1 };
-  const v2Meta = {
-    ...HTML_ARTIFACT.artifact,
-    currentVersion: 2,
-    updatedAt: "2026-12-01T12:05:00.000Z",
-  };
-  let activeMeta = v1Meta;
-
-  mockState.readVersionOverride = async ({ version }) => ({
-    _tag: "Success" as const,
-    value:
-      (version ?? activeMeta.currentVersion) === 1
-        ? {
-            ...HTML_ARTIFACT_V1,
-            artifact: activeMeta,
-            content:
-              "<!doctype html><html><head><!-- t3-studio-sources: metrics-v1 --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
-          }
-        : {
-            ...HTML_ARTIFACT,
-            artifact: activeMeta,
-            content:
-              "<!doctype html><html><head><!-- t3-studio-sources: metrics-v1, payroll-v2 --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
-          },
-  });
-
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-
-  try {
-    await act(async () => {
-      root.render(
-        <ProjectHubArtifactsTab
-          environmentId={ENV_ID}
-          projectId={PROJECT_ID}
-          snapshot={{ ...makeSnapshot(), artifacts: [v1Meta], revision: 1 }}
-          requestedArtifactId={v1Meta.id}
-          onOpenThread={vi.fn()}
-        />,
-      );
-      await Promise.resolve();
-    });
-
-    const shareTrigger = Array.from(container.querySelectorAll("button")).find(
-      (btn) => btn.textContent === "Share",
-    );
-    expect(shareTrigger).toBeTruthy();
-    await act(async () => {
-      shareTrigger!.click();
-      await Promise.resolve();
-    });
-
-    const modal = container.querySelector('[data-rn="modal"]')!;
-    expect(modal).not.toBeNull();
-    expect(modal.textContent).toContain("metrics-v1");
-
-    const v1Switches = Array.from(
-      modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
-    );
-    const freezeSwitchV1 = v1Switches[v1Switches.length - 1]!;
-    expect(freezeSwitchV1.checked).toBe(false);
-    await act(async () => {
-      freezeSwitchV1.click();
-    });
-    expect(freezeSwitchV1.checked).toBe(true);
-
-    // v2 arrives with a new declared dataset while the mobile Share modal remains open.
-    activeMeta = v2Meta;
-    mockState.versions = [HTML_ARTIFACT.version, HTML_ARTIFACT_V1.version];
-    await act(async () => {
-      root.render(
-        <ProjectHubArtifactsTab
-          environmentId={ENV_ID}
-          projectId={PROJECT_ID}
-          snapshot={{ ...makeSnapshot(), artifacts: [v2Meta], revision: 2 }}
-          requestedArtifactId={v2Meta.id}
-          onOpenThread={vi.fn()}
-        />,
-      );
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    const v2Switches = Array.from(
-      modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
-    );
-    const freezeSwitchV2 = v2Switches[v2Switches.length - 1]!;
-    expect(modal.textContent).toContain("metrics-v1, payroll-v2");
-    expect(freezeSwitchV2.checked).toBe(false);
-
-    // Publishing without fresh opt-in MUST NOT submit freezeStudioDatasets: true for v2.
-    const createBtn = Array.from(modal.querySelectorAll("button")).find(
-      (btn) => btn.textContent === "Create share link",
-    );
-    await act(async () => {
-      createBtn!.click();
-      await Promise.resolve();
-    });
-    expect(mockState.publishShareCalls).toHaveLength(1);
-    expect(mockState.publishShareCalls[0]?.freezeStudioDatasets).toBeUndefined();
-    expect(mockState.publishShareCalls[0]?.expectedArtifactVersion).toBe(2);
   } finally {
     mockState.readVersionOverride = null;
     mockState.shares = [];

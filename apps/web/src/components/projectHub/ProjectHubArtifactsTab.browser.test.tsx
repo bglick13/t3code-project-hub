@@ -1970,7 +1970,7 @@ it("refreshes the Shared list when switching into the Shared collection filter",
   }
 });
 
-it("consumes openShareRequestNonce once so switching artifacts never reopens the Share popover, and handles empty artifact lists", async () => {
+it("consumes openShareRequest once without reopening on artifact switch and handles empty lists", async () => {
   mockShares = [];
   const onConsume = vi.fn();
   const baseSnap = makeSnapshot();
@@ -1983,7 +1983,7 @@ it("consumes openShareRequestNonce once so switching artifacts never reopens the
         ...baseSnap,
         artifacts: [makeArtifactContent(2).artifact, makeRunbookContent().artifact],
       }}
-      openShareRequestNonce={1}
+      openShareRequest={true}
       onConsumeOpenShareRequest={onConsume}
     />,
   );
@@ -1993,15 +1993,8 @@ it("consumes openShareRequestNonce once so switching artifacts never reopens the
     expect(onConsume).toHaveBeenCalledTimes(1);
   });
 
-  // Close the popover, then click the second artifact: the popover MUST NOT reopen.
   await userEvent.keyboard("{Escape}");
-  await expect
-    .element(page.getByRole("button", { name: "Create share link" }))
-    .not.toBeInTheDocument();
-
-  const runbookRow = screen.getByRole("button", { name: /^Deploy Runbook/ });
-  await expect.element(runbookRow).toBeVisible();
-  await userEvent.click(runbookRow);
+  await userEvent.click(screen.getByRole("button", { name: /^Deploy Runbook/ }));
   await expect
     .element(screen.getByRole("heading", { name: "Deploy Runbook", level: 2 }))
     .toBeVisible();
@@ -2009,27 +2002,24 @@ it("consumes openShareRequestNonce once so switching artifacts never reopens the
     .element(page.getByRole("button", { name: "Create share link" }))
     .not.toBeInTheDocument();
 
-  // Empty artifact list consumes the request cleanly without throwing.
   const onConsumeEmpty = vi.fn();
-  await using emptyScreen = await render(
+  await using _emptyScreen = await render(
     <ProjectHubArtifactsTab
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
       workspaceRoot="/tmp/workspace"
       snapshot={{ ...makeSnapshot(), artifacts: [] }}
-      openShareRequestNonce={2}
+      openShareRequest={true}
       onConsumeOpenShareRequest={onConsumeEmpty}
     />,
   );
   await vi.waitFor(() => {
     expect(onConsumeEmpty).toHaveBeenCalledTimes(1);
   });
-  expect(emptyScreen.container).toBeTruthy();
 });
 
-it("inspects latest version Studio dataset declarations even when viewing an older history version", async () => {
+it("disables Studio dataset freeze when viewing an older history version", async () => {
   mockShares = [];
-  mockPublishShare.mockClear();
   const baseSnap = makeSnapshot();
   const studioMeta: ProjectArtifactMeta = {
     ...baseSnap.artifacts[0]!,
@@ -2038,19 +2028,12 @@ it("inspects latest version Studio dataset declarations even when viewing an old
     title: "Studio History Test",
     currentVersion: 2,
   };
-  const studioSnapshot: ProjectHubSnapshot = {
-    ...baseSnap,
-    artifacts: [studioMeta],
-  };
   mockPrimaryArtifactVersionOverride = (version) => {
     const resolvedVersion = version === 1 ? 1 : 2;
     return {
       artifact: studioMeta,
       version: VERSIONS.find((v) => v.version === resolvedVersion) ?? VERSIONS[0]!,
-      content:
-        resolvedVersion === 1
-          ? "<!doctype html><html><head><!-- t3-studio-sources: old-v1-data --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>"
-          : "<!doctype html><html><head><!-- t3-studio-sources: latest-v2-data --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+      content: `<!doctype html><html><head><!-- t3-studio-sources: ${resolvedVersion === 1 ? "old-v1-data" : "latest-v2-data"} --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>`,
     };
   };
 
@@ -2060,31 +2043,26 @@ it("inspects latest version Studio dataset declarations even when viewing an old
         environmentId={ENV_ID}
         projectId={PROJECT_ID}
         workspaceRoot="/tmp/workspace"
-        snapshot={studioSnapshot}
+        snapshot={{ ...baseSnap, artifacts: [studioMeta] }}
       />,
     );
 
-    const versionTrigger = screen.getByRole("combobox", { name: "Artifact version" });
-    await expect.element(versionTrigger).toBeVisible();
-    await userEvent.click(versionTrigger);
+    await userEvent.click(screen.getByRole("combobox", { name: "Artifact version" }));
     await userEvent.click(page.getByRole("option", { name: /^v1 / }));
-
     await userEvent.click(screen.getByRole("button", { name: "Share" }));
+
     await expect
       .element(page.getByText(/Viewing v1; sharing publishes the latest version \(v2\)\./i))
       .toBeVisible();
-    await expect.element(page.getByText(/latest-v2-data/)).toBeVisible();
+    await expect
+      .element(
+        page.getByText(/Switch to the latest version \(v2\) to freeze declared JSON datasets\./i),
+      )
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("switch", { name: /Freeze declared JSON datasets/i }))
+      .toBeDisabled();
     expect(document.body.textContent).not.toContain("old-v1-data");
-
-    const freezeSwitch = page.getByRole("switch", { name: /Freeze declared JSON datasets/i });
-    await userEvent.click(freezeSwitch);
-    await userEvent.click(page.getByRole("button", { name: "Create share link" }));
-    expect(mockPublishShare).toHaveBeenCalledWith(
-      expect.objectContaining({
-        freezeStudioDatasets: true,
-        expectedArtifactVersion: 2,
-      }),
-    );
   } finally {
     mockPrimaryArtifactVersionOverride = null;
     mockShares = [];

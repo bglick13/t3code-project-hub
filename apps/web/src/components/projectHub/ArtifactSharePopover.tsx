@@ -25,9 +25,10 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -49,25 +50,41 @@ interface ArtifactSharePopoverProps {
   readonly relayConnected: boolean;
   readonly isStudioHtml?: boolean | undefined;
   readonly studioDeclaredSlugs?: ReadonlyArray<string> | undefined;
-  readonly studioInspectedVersion?: number | null | undefined;
   readonly viewingVersion?: number | undefined;
-  readonly openRequestNonce?: number | undefined;
-  readonly onConsumeOpenRequest?: (() => void) | undefined;
+  readonly autoOpen?: boolean | undefined;
+  readonly onAutoOpenConsumed?: (() => void) | undefined;
   readonly onShareChanged: (artifactId: string, share: ArtifactShareSummary | null) => void;
 }
 
-type PendingSecretAction =
-  | { readonly kind: "publish"; readonly snapshotSha256: string }
-  | {
-      readonly kind: "update";
-      readonly republishSnapshot: boolean;
-      readonly snapshotSha256: string;
-    };
+interface ShareDraftValues {
+  readonly accessMode: ActiveShareAccessMode;
+  readonly defaultRole: ShareRole;
+  readonly grants: ReadonlyArray<ArtifactShareGrant>;
+  readonly showOwnerName: boolean;
+  readonly freezeToggled: { readonly version: number; readonly enabled: boolean } | null;
+}
 
-type StudioFreezeConsent = {
-  readonly version: number;
-  readonly sourceSignature: string;
+type ShareDraftState =
+  | { readonly kind: "clean" }
+  | { readonly kind: "dirty"; readonly values: ShareDraftValues };
+
+type PendingSecretConfirmation = (
+  | { readonly kind: "publish" }
+  | { readonly kind: "update"; readonly republishSnapshot: boolean }
+) & {
+  readonly snapshotSha256: string;
+  readonly warnings: ReadonlyArray<ArtifactShareSecretWarning>;
 };
+
+function draftValuesFromShare(share: ArtifactShareSummary | null): ShareDraftValues {
+  return {
+    accessMode: share?.accessMode ?? "email_list",
+    defaultRole: share?.defaultRole ?? "viewer",
+    grants: share?.grants ?? [],
+    showOwnerName: share?.showOwnerName ?? false,
+    freezeToggled: null,
+  };
+}
 
 function grantsEqual(
   a: ReadonlyArray<ArtifactShareGrant>,
@@ -82,14 +99,6 @@ function grantsEqual(
   );
 }
 
-function shareSummarySignature(share: ArtifactShareSummary | null): string {
-  if (share === null) return "none";
-  const grantKey = share.grants
-    .map((entry) => `${entry.grantType}:${entry.principal}:${entry.role}`)
-    .join(",");
-  return `${share.shareId}:${share.updatedAt}:${share.accessMode}:${share.defaultRole}:${share.showOwnerName ? "1" : "0"}:${grantKey}`;
-}
-
 export function ArtifactSharePopover(props: ArtifactSharePopoverProps) {
   return <ArtifactSharePopoverInner key={props.artifact.id} {...props} />;
 }
@@ -102,10 +111,9 @@ function ArtifactSharePopoverInner({
   relayConnected,
   isStudioHtml = false,
   studioDeclaredSlugs = [],
-  studioInspectedVersion,
   viewingVersion,
-  openRequestNonce = 0,
-  onConsumeOpenRequest,
+  autoOpen = false,
+  onAutoOpenConsumed,
   onShareChanged,
 }: ArtifactSharePopoverProps) {
   const gt = useGT();
@@ -132,65 +140,16 @@ function ArtifactSharePopoverInner({
     reportFailure: false,
   });
 
-  const shareSignature = shareSummarySignature(share);
-  const [open, setOpen] = useState(openRequestNonce > 0);
-  const [syncedOpenRequestNonce, setSyncedOpenRequestNonce] = useState(openRequestNonce);
-  const [loadingStatus, setLoadingStatus] = useState(openRequestNonce > 0 && canReadShare);
-  const [liveRelayConnected, setLiveRelayConnected] = useState(relayConnected);
-  const [syncedRelayConnected, setSyncedRelayConnected] = useState(relayConnected);
-  const [syncedShareSignature, setSyncedShareSignature] = useState(shareSignature);
-  const [isDirty, setIsDirty] = useState(false);
-  const dirtyRef = useRef(false);
-  const openRef = useRef(openRequestNonce > 0);
-  const refreshSeqRef = useRef(0);
-  const handledExternalOpenNonceRef = useRef(0);
-  const [accessMode, setAccessMode] = useState<ActiveShareAccessMode>(
-    share?.accessMode ?? "email_list",
-  );
-  const [defaultRole, setDefaultRole] = useState<ShareRole>(share?.defaultRole ?? "viewer");
-  const [grants, setGrants] = useState<ReadonlyArray<ArtifactShareGrant>>(share?.grants ?? []);
-  const [showOwnerName, setShowOwnerName] = useState<boolean>(share?.showOwnerName ?? false);
-  const [freezeConsent, setFreezeConsent] = useState<StudioFreezeConsent | null>(null);
-  const [freezeToggledKey, setFreezeToggledKey] = useState<string | null>(null);
+  const [open, setOpen] = useState(autoOpen && (canReadShare || canManageShare));
+  const [loadingStatus, setLoadingStatus] = useState(autoOpen && canReadShare);
+  const [liveRelayConnected, setLiveRelayConnected] = useState<boolean | null>(null);
+  const [draft, setDraft] = useState<ShareDraftState>({ kind: "clean" });
   const [grantInput, setGrantInput] = useState("");
   const [grantRole, setGrantRole] = useState<ShareRole>("viewer");
   const [grantError, setGrantError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [secretWarnings, setSecretWarnings] = useState<ReadonlyArray<ArtifactShareSecretWarning>>(
-    [],
-  );
-  const [pendingSecretAction, setPendingSecretAction] = useState<PendingSecretAction | null>(null);
-
-  if (syncedOpenRequestNonce !== openRequestNonce) {
-    setSyncedOpenRequestNonce(openRequestNonce);
-    if (openRequestNonce > 0) {
-      setOpen(true);
-      if (canReadShare) {
-        setLoadingStatus(true);
-        setActionError(null);
-      }
-    }
-  }
-
-  if (syncedRelayConnected !== relayConnected) {
-    setSyncedRelayConnected(relayConnected);
-    setLiveRelayConnected(relayConnected);
-  }
-
-  if (syncedShareSignature !== shareSignature) {
-    setSyncedShareSignature(shareSignature);
-    if (!isDirty) {
-      setAccessMode(share?.accessMode ?? "email_list");
-      setDefaultRole(share?.defaultRole ?? "viewer");
-      setGrants(share?.grants ?? []);
-      setShowOwnerName(share?.showOwnerName ?? false);
-      if (share === null) {
-        setFreezeConsent(null);
-        setFreezeToggledKey(null);
-      }
-    }
-  }
+  const [pendingSecret, setPendingSecret] = useState<PendingSecretConfirmation | null>(null);
 
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: {
@@ -200,66 +159,67 @@ function ArtifactSharePopoverInner({
     },
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consumes one-shot command palette open requests and syncs live share status.
+  const handleAutoOpen = useStableCallback(() => {
+    onAutoOpenConsumed?.();
+    if (!canReadShare && !canManageShare) return;
+    setOpen(true);
+    setDraft({ kind: "clean" });
+    setGrantInput("");
+    setGrantError(null);
+    setActionError(null);
+    if (canReadShare) setLoadingStatus(true);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consumes one-shot command palette open requests.
   useEffect(() => {
-    openRef.current = open;
-    if (
-      !open ||
-      openRequestNonce <= 0 ||
-      openRequestNonce === handledExternalOpenNonceRef.current ||
-      (!canReadShare && !canManageShare)
-    ) {
-      return;
-    }
-    handledExternalOpenNonceRef.current = openRequestNonce;
-    onConsumeOpenRequest?.();
-    if (!canReadShare) {
-      return;
-    }
-    const seq = ++refreshSeqRef.current;
+    if (!autoOpen) return;
+    handleAutoOpen();
+  }, [autoOpen, handleAutoOpen]);
+
+  const fetchShareStatus = useStableCallback(
+    (envId: EnvironmentId, projId: ProjectId, artId: string) =>
+      getShareCmd({
+        environmentId: envId,
+        input: { projectId: projId, artifactId: artId },
+      }),
+  );
+  const handleShareLoaded = useStableCallback(
+    (relayConnectedValue: boolean, nextShare: ArtifactShareSummary | null) => {
+      setLiveRelayConnected(relayConnectedValue);
+      onShareChanged(artifact.id, nextShare);
+    },
+  );
+  const handleShareLoadError = useStableCallback(
+    (cause: Parameters<typeof formatEnvironmentQueryError>[0]) => {
+      setActionError(formatEnvironmentQueryError(cause) || gt`Failed to load share status.`);
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refreshes live share status from the server while the popover is open.
+  useEffect(() => {
+    if (!open || !canReadShare) return;
+    let cancelled = false;
     void (async () => {
-      const result = await getShareCmd({
-        environmentId,
-        input: { projectId, artifactId: artifact.id },
-      });
-      if (seq !== refreshSeqRef.current || !openRef.current) {
-        return;
-      }
+      const result = await fetchShareStatus(environmentId, projectId, artifact.id);
+      if (cancelled) return;
       if (result._tag === "Success") {
-        setLiveRelayConnected(result.value.relayConnected);
-        if (!dirtyRef.current) {
-          dirtyRef.current = false;
-          setIsDirty(false);
-          setAccessMode(result.value.share?.accessMode ?? "email_list");
-          setDefaultRole(result.value.share?.defaultRole ?? "viewer");
-          setGrants(result.value.share?.grants ?? []);
-          setShowOwnerName(result.value.share?.showOwnerName ?? false);
-          setGrantInput("");
-          setGrantError(null);
-          if (result.value.share === null) {
-            setFreezeConsent(null);
-          }
-          setFreezeToggledKey(null);
-        }
-        onShareChanged(artifact.id, result.value.share);
+        handleShareLoaded(result.value.relayConnected, result.value.share);
       } else {
-        setActionError(
-          formatEnvironmentQueryError(result.cause) || gt`Failed to load share status.`,
-        );
+        handleShareLoadError(result.cause);
       }
       setLoadingStatus(false);
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [
     artifact.id,
-    canManageShare,
     canReadShare,
     environmentId,
-    getShareCmd,
-    gt,
-    onConsumeOpenRequest,
-    onShareChanged,
+    fetchShareStatus,
+    handleShareLoaded,
+    handleShareLoadError,
     open,
-    openRequestNonce,
     projectId,
   ]);
 
@@ -267,98 +227,51 @@ function ArtifactSharePopoverInner({
     return null;
   }
 
-  const resolvedStudioInspectedVersion =
-    studioInspectedVersion === undefined
-      ? isStudioHtml
-        ? artifact.currentVersion
-        : null
-      : studioInspectedVersion;
+  const values = draft.kind === "dirty" ? draft.values : draftValuesFromShare(share);
+  const effectiveRelayConnected = liveRelayConnected ?? relayConnected;
   const isViewingOlderVersion =
     viewingVersion !== undefined && viewingVersion !== artifact.currentVersion;
   const canFreezeStudioDatasets =
-    isStudioHtml &&
-    studioDeclaredSlugs.length > 0 &&
-    resolvedStudioInspectedVersion === artifact.currentVersion;
-  const studioFreezeSourceSignature = studioDeclaredSlugs.join(",");
-  const currentFreezeKey =
-    canFreezeStudioDatasets && resolvedStudioInspectedVersion !== null
-      ? `${resolvedStudioInspectedVersion}:${studioFreezeSourceSignature}`
+    isStudioHtml && !isViewingOlderVersion && studioDeclaredSlugs.length > 0;
+  const activeFreeze =
+    canFreezeStudioDatasets && values.freezeToggled?.version === artifact.currentVersion
+      ? values.freezeToggled
       : null;
-  const freezeConsentVersion =
-    canFreezeStudioDatasets &&
-    freezeConsent !== null &&
-    freezeConsent.version === resolvedStudioInspectedVersion &&
-    freezeConsent.version === artifact.currentVersion &&
-    freezeConsent.sourceSignature === studioFreezeSourceSignature
-      ? freezeConsent.version
-      : null;
-  const freezeStudioDatasets = freezeConsentVersion !== null;
-  const freezeStudioToggled = currentFreezeKey !== null && freezeToggledKey === currentFreezeKey;
+  const freezeStudioDatasets = activeFreeze?.enabled ?? false;
+  const freezeStudioToggled = activeFreeze !== null;
   const shareable = isShareableArtifactKind(artifact.kind);
   const isOutdated = share !== null && artifact.currentVersion > share.publishedVersion;
   const hasConfigChanges =
     share !== null &&
-    (accessMode !== share.accessMode ||
-      defaultRole !== share.defaultRole ||
-      showOwnerName !== share.showOwnerName ||
+    (values.accessMode !== share.accessMode ||
+      values.defaultRole !== share.defaultRole ||
+      values.showOwnerName !== share.showOwnerName ||
       freezeStudioToggled ||
-      !grantsEqual(grants, share.grants));
+      !grantsEqual(values.grants, share.grants));
 
-  const markDirty = () => {
-    dirtyRef.current = true;
-    setIsDirty(true);
+  const updateDraft = (updater: (current: ShareDraftValues) => ShareDraftValues) => {
+    setDraft((prev) => ({
+      kind: "dirty",
+      values: updater(prev.kind === "dirty" ? prev.values : draftValuesFromShare(share)),
+    }));
   };
 
-  const syncDraftFromShare = (nextShare: ArtifactShareSummary | null) => {
-    dirtyRef.current = false;
-    setIsDirty(false);
-    setAccessMode(nextShare?.accessMode ?? "email_list");
-    setDefaultRole(nextShare?.defaultRole ?? "viewer");
-    setGrants(nextShare?.grants ?? []);
-    setShowOwnerName(nextShare?.showOwnerName ?? false);
+  const resetDraft = () => {
+    setDraft({ kind: "clean" });
     setGrantInput("");
     setGrantError(null);
-    if (nextShare === null) {
-      setFreezeConsent(null);
-    }
-    setFreezeToggledKey(null);
-  };
-
-  const refreshShareStatus = async () => {
-    if (!canReadShare) return;
-    const seq = ++refreshSeqRef.current;
-    setLoadingStatus(true);
-    setActionError(null);
-    const result = await getShareCmd({
-      environmentId,
-      input: { projectId, artifactId: artifact.id },
-    });
-    if (seq !== refreshSeqRef.current || !openRef.current) {
-      return;
-    }
-    if (result._tag === "Success") {
-      setLiveRelayConnected(result.value.relayConnected);
-      if (!dirtyRef.current) {
-        syncDraftFromShare(result.value.share);
-      }
-      onShareChanged(artifact.id, result.value.share);
-    } else {
-      setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to load share status.`);
-    }
-    setLoadingStatus(false);
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
-    openRef.current = nextOpen;
     setOpen(nextOpen);
     if (nextOpen) {
-      syncDraftFromShare(share);
-      void refreshShareStatus();
+      resetDraft();
+      setActionError(null);
+      if (canReadShare) setLoadingStatus(true);
     } else {
-      refreshSeqRef.current += 1;
       setLoadingStatus(false);
-      setSecretWarnings([]);
-      setPendingSecretAction(null);
+      setLiveRelayConnected(null);
+      setPendingSecret(null);
       setActionError(null);
       setGrantError(null);
     }
@@ -376,59 +289,58 @@ function ArtifactSharePopoverInner({
       return;
     }
     const nextGrant = parsed.grant;
-    markDirty();
-    setGrants((prev) => {
-      const exists = prev.some(
+    updateDraft((current) => {
+      const exists = current.grants.some(
         (item) => item.grantType === nextGrant.grantType && item.principal === nextGrant.principal,
       );
-      if (exists) {
-        return prev.map((item) =>
-          item.grantType === nextGrant.grantType && item.principal === nextGrant.principal
-            ? nextGrant
-            : item,
-        );
-      }
-      return [...prev, nextGrant];
+      return {
+        ...current,
+        grants: exists
+          ? current.grants.map((item) =>
+              item.grantType === nextGrant.grantType && item.principal === nextGrant.principal
+                ? nextGrant
+                : item,
+            )
+          : [...current.grants, nextGrant],
+      };
     });
     setGrantInput("");
   };
 
   const handleRemoveGrant = (target: ArtifactShareGrant) => {
-    markDirty();
-    setGrants((prev) =>
-      prev.filter(
+    updateDraft((current) => ({
+      ...current,
+      grants: current.grants.filter(
         (item) => !(item.grantType === target.grantType && item.principal === target.principal),
       ),
-    );
+    }));
   };
 
   const handleChangeGrantRole = (target: ArtifactShareGrant, role: ShareRole) => {
-    markDirty();
-    setGrants((prev) =>
-      prev.map((item) =>
+    updateDraft((current) => ({
+      ...current,
+      grants: current.grants.map((item) =>
         item.grantType === target.grantType && item.principal === target.principal
           ? { ...item, role }
           : item,
       ),
-    );
+    }));
   };
 
   const runPublish = async (acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
-    const expectedArtifactVersion =
-      freezeConsentVersion ?? resolvedStudioInspectedVersion ?? artifact.currentVersion;
     const result = await publishShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
-        accessMode,
-        defaultRole,
-        grants: [...grants],
-        showOwnerName,
-        expectedArtifactVersion,
-        ...(freezeConsentVersion !== null ? { freezeStudioDatasets: true } : {}),
+        accessMode: values.accessMode,
+        defaultRole: values.defaultRole,
+        grants: [...values.grants],
+        showOwnerName: values.showOwnerName,
+        expectedArtifactVersion: artifact.currentVersion,
+        ...(freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -438,13 +350,15 @@ function ArtifactSharePopoverInner({
       return;
     }
     if (result.value.status === "secret_warning") {
-      setSecretWarnings(result.value.warnings);
-      setPendingSecretAction({ kind: "publish", snapshotSha256: result.value.snapshotSha256 });
+      setPendingSecret({
+        kind: "publish",
+        snapshotSha256: result.value.snapshotSha256,
+        warnings: result.value.warnings,
+      });
       return;
     }
-    setSecretWarnings([]);
-    setPendingSecretAction(null);
-    syncDraftFromShare(result.value.share);
+    setPendingSecret(null);
+    resetDraft();
     onShareChanged(artifact.id, result.value.share);
     toastManager.add({
       type: "success",
@@ -455,22 +369,18 @@ function ArtifactSharePopoverInner({
   const runUpdate = async (republishSnapshot: boolean, acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
-    const expectedArtifactVersion =
-      freezeConsentVersion ?? resolvedStudioInspectedVersion ?? artifact.currentVersion;
     const result = await updateShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
-        accessMode,
-        defaultRole,
-        grants: [...grants],
-        showOwnerName,
+        accessMode: values.accessMode,
+        defaultRole: values.defaultRole,
+        grants: [...values.grants],
+        showOwnerName: values.showOwnerName,
         republishSnapshot,
-        ...(republishSnapshot ? { expectedArtifactVersion } : {}),
-        ...(republishSnapshot && canFreezeStudioDatasets
-          ? { freezeStudioDatasets: freezeConsentVersion !== null }
-          : {}),
+        ...(republishSnapshot ? { expectedArtifactVersion: artifact.currentVersion } : {}),
+        ...(republishSnapshot && canFreezeStudioDatasets ? { freezeStudioDatasets } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -480,17 +390,16 @@ function ArtifactSharePopoverInner({
       return;
     }
     if (result.value.status === "secret_warning") {
-      setSecretWarnings(result.value.warnings);
-      setPendingSecretAction({
+      setPendingSecret({
         kind: "update",
         republishSnapshot,
         snapshotSha256: result.value.snapshotSha256,
+        warnings: result.value.warnings,
       });
       return;
     }
-    setSecretWarnings([]);
-    setPendingSecretAction(null);
-    syncDraftFromShare(result.value.share);
+    setPendingSecret(null);
+    resetDraft();
     onShareChanged(artifact.id, result.value.share);
     toastManager.add({
       type: "success",
@@ -529,7 +438,7 @@ function ArtifactSharePopoverInner({
       setActionError(formatEnvironmentQueryError(result.cause) || gt`Failed to revoke share link.`);
       return;
     }
-    syncDraftFromShare(null);
+    resetDraft();
     onShareChanged(artifact.id, null);
     toastManager.add({
       type: "success",
@@ -588,7 +497,7 @@ function ArtifactSharePopoverInner({
             <p className="text-xs text-muted-foreground">
               <T>File reference artifacts cannot be published as shared snapshots.</T>
             </p>
-          ) : !liveRelayConnected ? (
+          ) : !effectiveRelayConnected ? (
             <div className="rounded-md border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
               <T>Link B3 Connect in Settings → Connections to share artifacts.</T>
             </div>
@@ -668,12 +577,11 @@ function ArtifactSharePopoverInner({
                     <T>Access</T>
                   </span>
                   <Select
-                    value={accessMode}
+                    value={values.accessMode}
                     disabled={!canManageShare || busy}
                     onValueChange={(value) => {
                       if (value === "email_list" || value === "public") {
-                        markDirty();
-                        setAccessMode(value);
+                        updateDraft((current) => ({ ...current, accessMode: value }));
                       }
                     }}
                   >
@@ -692,12 +600,11 @@ function ArtifactSharePopoverInner({
                     <T>Default role</T>
                   </span>
                   <Select
-                    value={defaultRole}
+                    value={values.defaultRole}
                     disabled={!canManageShare || busy}
                     onValueChange={(value) => {
                       if (value === "viewer" || value === "commenter") {
-                        markDirty();
-                        setDefaultRole(value);
+                        updateDraft((current) => ({ ...current, defaultRole: value }));
                       }
                     }}
                   >
@@ -712,7 +619,7 @@ function ArtifactSharePopoverInner({
                 </div>
               </div>
 
-              {accessMode === "email_list" ? (
+              {values.accessMode === "email_list" ? (
                 <div className="flex flex-col gap-2">
                   <span className="text-xs font-medium text-foreground">
                     <T>Invited emails or domains</T>
@@ -771,9 +678,9 @@ function ArtifactSharePopoverInner({
                       {grantError}
                     </p>
                   ) : null}
-                  {grants.length > 0 ? (
+                  {values.grants.length > 0 ? (
                     <ul className="flex max-h-36 flex-col gap-1 overflow-y-auto rounded-md border border-border p-1.5">
-                      {grants.map((entry) => (
+                      {values.grants.map((entry) => (
                         <li
                           key={`${entry.grantType}:${entry.principal}`}
                           className="flex items-center justify-between gap-2 rounded px-1.5 py-1 text-xs"
@@ -830,11 +737,10 @@ function ArtifactSharePopoverInner({
                 </span>
                 <Switch
                   size="sm"
-                  checked={showOwnerName}
+                  checked={values.showOwnerName}
                   disabled={!canManageShare || busy}
                   onCheckedChange={(checked) => {
-                    markDirty();
-                    setShowOwnerName(checked);
+                    updateDraft((current) => ({ ...current, showOwnerName: checked }));
                   }}
                 />
               </label>
@@ -850,21 +756,11 @@ function ArtifactSharePopoverInner({
                       checked={freezeStudioDatasets}
                       disabled={!canManageShare || busy || !canFreezeStudioDatasets}
                       onCheckedChange={(checked) => {
-                        if (!canFreezeStudioDatasets || resolvedStudioInspectedVersion === null) {
-                          return;
-                        }
-                        markDirty();
-                        setFreezeConsent(
-                          checked
-                            ? {
-                                version: resolvedStudioInspectedVersion,
-                                sourceSignature: studioFreezeSourceSignature,
-                              }
-                            : null,
-                        );
-                        setFreezeToggledKey(
-                          `${resolvedStudioInspectedVersion}:${studioFreezeSourceSignature}`,
-                        );
+                        if (!canFreezeStudioDatasets) return;
+                        updateDraft((current) => ({
+                          ...current,
+                          freezeToggled: { version: artifact.currentVersion, enabled: checked },
+                        }));
                       }}
                     />
                   </label>
@@ -874,6 +770,11 @@ function ArtifactSharePopoverInner({
                         Embeds read-only snapshots of declared JSON datasets (
                         <Var>{studioDeclaredSlugs.join(", ")}</Var>). Board tasks and project
                         metadata are never included.
+                      </T>
+                    ) : isViewingOlderVersion ? (
+                      <T>
+                        Switch to the latest version (v<Var>{artifact.currentVersion}</Var>) to
+                        freeze declared JSON datasets.
                       </T>
                     ) : (
                       <T>
@@ -885,7 +786,7 @@ function ArtifactSharePopoverInner({
                 </div>
               ) : null}
 
-              {secretWarnings.length > 0 && pendingSecretAction !== null ? (
+              {pendingSecret !== null && pendingSecret.warnings.length > 0 ? (
                 <div
                   role="alert"
                   className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs"
@@ -895,7 +796,7 @@ function ArtifactSharePopoverInner({
                     <T>Potential secrets detected in artifact</T>
                   </div>
                   <ul className="flex max-h-28 flex-col gap-1 overflow-y-auto text-muted-foreground">
-                    {secretWarnings.map((warning) => (
+                    {pendingSecret.warnings.map((warning) => (
                       <li key={`${warning.ruleId}:${warning.line}`} className="font-mono">
                         <T>
                           Line <Var>{warning.line}</Var>: <Var>{warning.label}</Var> (
@@ -909,10 +810,7 @@ function ArtifactSharePopoverInner({
                       size="xs"
                       variant="outline"
                       disabled={busy}
-                      onClick={() => {
-                        setSecretWarnings([]);
-                        setPendingSecretAction(null);
-                      }}
+                      onClick={() => setPendingSecret(null)}
                     >
                       <T>Cancel</T>
                     </Button>
@@ -921,12 +819,12 @@ function ArtifactSharePopoverInner({
                       variant="destructive"
                       disabled={busy}
                       onClick={() => {
-                        if (pendingSecretAction.kind === "publish") {
-                          void runPublish(pendingSecretAction.snapshotSha256);
+                        if (pendingSecret.kind === "publish") {
+                          void runPublish(pendingSecret.snapshotSha256);
                         } else {
                           void runUpdate(
-                            pendingSecretAction.republishSnapshot,
-                            pendingSecretAction.snapshotSha256,
+                            pendingSecret.republishSnapshot,
+                            pendingSecret.snapshotSha256,
                           );
                         }
                       }}

@@ -13,7 +13,7 @@ import {
   type ShareRole,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Modal, ScrollView, Share, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -39,23 +39,39 @@ export interface ArtifactShareModalProps {
   readonly relayConnected: boolean;
   readonly isStudioHtml?: boolean | undefined;
   readonly studioDeclaredSlugs?: ReadonlyArray<string> | undefined;
-  readonly studioInspectedVersion?: number | null | undefined;
   readonly viewingVersion?: number | undefined;
   readonly onShareChanged: (artifactId: string, share: ArtifactShareSummary | null) => void;
 }
 
-type PendingSecretAction =
-  | { readonly kind: "publish"; readonly snapshotSha256: string }
-  | {
-      readonly kind: "update";
-      readonly republishSnapshot: boolean;
-      readonly snapshotSha256: string;
-    };
+interface ShareDraftValues {
+  readonly accessMode: ActiveShareAccessMode;
+  readonly defaultRole: ShareRole;
+  readonly grants: ReadonlyArray<ArtifactShareGrant>;
+  readonly showOwnerName: boolean;
+  readonly freezeToggled: { readonly version: number; readonly enabled: boolean } | null;
+}
 
-type StudioFreezeConsent = {
-  readonly version: number;
-  readonly sourceSignature: string;
+type ShareDraftState =
+  | { readonly kind: "clean" }
+  | { readonly kind: "dirty"; readonly values: ShareDraftValues };
+
+type PendingSecretConfirmation = (
+  | { readonly kind: "publish" }
+  | { readonly kind: "update"; readonly republishSnapshot: boolean }
+) & {
+  readonly snapshotSha256: string;
+  readonly warnings: ReadonlyArray<ArtifactShareSecretWarning>;
 };
+
+function draftValuesFromShare(share: ArtifactShareSummary | null): ShareDraftValues {
+  return {
+    accessMode: share?.accessMode ?? "email_list",
+    defaultRole: share?.defaultRole ?? "viewer",
+    grants: share?.grants ?? [],
+    showOwnerName: share?.showOwnerName ?? false,
+    freezeToggled: null,
+  };
+}
 
 function grantsEqual(
   a: ReadonlyArray<ArtifactShareGrant>,
@@ -68,14 +84,6 @@ function grantsEqual(
       entry.principal === b[index]?.principal &&
       entry.role === b[index]?.role,
   );
-}
-
-function shareSummarySignature(share: ArtifactShareSummary | null): string {
-  if (share === null) return "none";
-  const grantKey = share.grants
-    .map((entry) => `${entry.grantType}:${entry.principal}:${entry.role}`)
-    .join(",");
-  return `${share.shareId}:${share.updatedAt}:${share.accessMode}:${share.defaultRole}:${share.showOwnerName ? "1" : "0"}:${grantKey}`;
 }
 
 export function ArtifactShareModal(props: ArtifactShareModalProps) {
@@ -92,7 +100,6 @@ function ArtifactShareModalInner({
   relayConnected,
   isStudioHtml = false,
   studioDeclaredSlugs = [],
-  studioInspectedVersion,
   viewingVersion,
   onShareChanged,
 }: ArtifactShareModalProps) {
@@ -121,88 +128,38 @@ function ArtifactShareModalInner({
     reportFailure: false,
   });
 
-  const shareSignature = shareSummarySignature(share);
-  const [loadingStatus, setLoadingStatus] = useState(false);
-  const [liveRelayConnected, setLiveRelayConnected] = useState(relayConnected);
-  const [syncedRelayConnected, setSyncedRelayConnected] = useState(relayConnected);
-  const [syncedShareSignature, setSyncedShareSignature] = useState(shareSignature);
-  const [isDirty, setIsDirty] = useState(false);
   const [syncedVisible, setSyncedVisible] = useState(visible);
-  const dirtyRef = useRef(false);
-  const visibleRef = useRef(visible);
-  const refreshSeqRef = useRef(0);
-
-  const [accessMode, setAccessMode] = useState<ActiveShareAccessMode>(
-    share?.accessMode ?? "email_list",
-  );
-  const [defaultRole, setDefaultRole] = useState<ShareRole>(share?.defaultRole ?? "viewer");
-  const [grants, setGrants] = useState<ReadonlyArray<ArtifactShareGrant>>(share?.grants ?? []);
-  const [showOwnerName, setShowOwnerName] = useState<boolean>(share?.showOwnerName ?? false);
-  const [freezeConsent, setFreezeConsent] = useState<StudioFreezeConsent | null>(null);
-  const [freezeToggledKey, setFreezeToggledKey] = useState<string | null>(null);
+  const [loadingStatus, setLoadingStatus] = useState(visible && canReadShare);
+  const [liveRelayConnected, setLiveRelayConnected] = useState<boolean | null>(null);
+  const [draft, setDraft] = useState<ShareDraftState>({ kind: "clean" });
   const [grantInput, setGrantInput] = useState("");
   const [grantRole, setGrantRole] = useState<ShareRole>("viewer");
   const [grantError, setGrantError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [secretWarnings, setSecretWarnings] = useState<ReadonlyArray<ArtifactShareSecretWarning>>(
-    [],
-  );
-  const [pendingSecretAction, setPendingSecretAction] = useState<PendingSecretAction | null>(null);
-
-  if (syncedRelayConnected !== relayConnected) {
-    setSyncedRelayConnected(relayConnected);
-    setLiveRelayConnected(relayConnected);
-  }
-
-  if (syncedShareSignature !== shareSignature) {
-    setSyncedShareSignature(shareSignature);
-    if (!isDirty) {
-      setAccessMode(share?.accessMode ?? "email_list");
-      setDefaultRole(share?.defaultRole ?? "viewer");
-      setGrants(share?.grants ?? []);
-      setShowOwnerName(share?.showOwnerName ?? false);
-      if (share === null) {
-        setFreezeConsent(null);
-      }
-      setFreezeToggledKey(null);
-    }
-  }
+  const [pendingSecret, setPendingSecret] = useState<PendingSecretConfirmation | null>(null);
 
   if (syncedVisible !== visible) {
     setSyncedVisible(visible);
+    setDraft({ kind: "clean" });
+    setGrantInput("");
+    setGrantError(null);
+    setActionError(null);
+    setPendingSecret(null);
     if (visible) {
-      if (share === null) {
-        setFreezeConsent(null);
-        setFreezeToggledKey(null);
-      }
-      if (canReadShare) {
-        setLoadingStatus(true);
-        setActionError(null);
-      }
+      setLoadingStatus(canReadShare);
     } else {
       setLoadingStatus(false);
+      setLiveRelayConnected(null);
       setCopiedLink(false);
-      setSecretWarnings([]);
-      setPendingSecretAction(null);
-      setActionError(null);
-      setGrantError(null);
-      if (share === null) {
-        setFreezeConsent(null);
-        setFreezeToggledKey(null);
-      }
     }
   }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads fresh share status from the server whenever the modal opens.
   useEffect(() => {
-    visibleRef.current = visible;
-    if (!visible || !canReadShare) {
-      refreshSeqRef.current += 1;
-      return;
-    }
-    const seq = ++refreshSeqRef.current;
+    if (!visible || !canReadShare) return;
+    let cancelled = false;
     void (async () => {
       const result = await runAtomCommand(
         registry,
@@ -213,23 +170,9 @@ function ArtifactShareModalInner({
         },
         { reportFailure: false },
       );
-      if (seq !== refreshSeqRef.current || !visibleRef.current) return;
+      if (cancelled) return;
       if (result._tag === "Success") {
         setLiveRelayConnected(result.value.relayConnected);
-        if (!dirtyRef.current) {
-          dirtyRef.current = false;
-          setIsDirty(false);
-          setAccessMode(result.value.share?.accessMode ?? "email_list");
-          setDefaultRole(result.value.share?.defaultRole ?? "viewer");
-          setGrants(result.value.share?.grants ?? []);
-          setShowOwnerName(result.value.share?.showOwnerName ?? false);
-          setGrantInput("");
-          setGrantError(null);
-          if (result.value.share === null) {
-            setFreezeConsent(null);
-          }
-          setFreezeToggledKey(null);
-        }
         onShareChanged(artifact.id, result.value.share);
       } else {
         setActionError(
@@ -238,67 +181,48 @@ function ArtifactShareModalInner({
       }
       setLoadingStatus(false);
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [artifact.id, canReadShare, environmentId, onShareChanged, projectId, registry, visible]);
 
   if (!canReadShare && !canManageShare) {
     return null;
   }
 
+  const values = draft.kind === "dirty" ? draft.values : draftValuesFromShare(share);
+  const effectiveRelayConnected = liveRelayConnected ?? relayConnected;
   const shareable = isShareableArtifactKind(artifact.kind);
-  const resolvedStudioInspectedVersion =
-    studioInspectedVersion === undefined
-      ? isStudioHtml
-        ? artifact.currentVersion
-        : null
-      : studioInspectedVersion;
   const isViewingOlderVersion =
     viewingVersion !== undefined && viewingVersion !== artifact.currentVersion;
   const canFreezeStudioDatasets =
-    isStudioHtml &&
-    studioDeclaredSlugs.length > 0 &&
-    resolvedStudioInspectedVersion === artifact.currentVersion;
-  const studioFreezeSourceSignature = studioDeclaredSlugs.join(",");
-  const currentFreezeKey =
-    canFreezeStudioDatasets && resolvedStudioInspectedVersion !== null
-      ? `${resolvedStudioInspectedVersion}:${studioFreezeSourceSignature}`
+    isStudioHtml && !isViewingOlderVersion && studioDeclaredSlugs.length > 0;
+  const activeFreeze =
+    canFreezeStudioDatasets && values.freezeToggled?.version === artifact.currentVersion
+      ? values.freezeToggled
       : null;
-  const freezeConsentVersion =
-    canFreezeStudioDatasets &&
-    freezeConsent !== null &&
-    freezeConsent.version === resolvedStudioInspectedVersion &&
-    freezeConsent.version === artifact.currentVersion &&
-    freezeConsent.sourceSignature === studioFreezeSourceSignature
-      ? freezeConsent.version
-      : null;
-  const freezeStudioDatasets = freezeConsentVersion !== null;
-  const freezeStudioToggled = currentFreezeKey !== null && freezeToggledKey === currentFreezeKey;
+  const freezeStudioDatasets = activeFreeze?.enabled ?? false;
+  const freezeStudioToggled = activeFreeze !== null;
   const isOutdated = share !== null && artifact.currentVersion > share.publishedVersion;
   const hasConfigChanges =
     share !== null &&
-    (accessMode !== share.accessMode ||
-      defaultRole !== share.defaultRole ||
-      showOwnerName !== share.showOwnerName ||
+    (values.accessMode !== share.accessMode ||
+      values.defaultRole !== share.defaultRole ||
+      values.showOwnerName !== share.showOwnerName ||
       freezeStudioToggled ||
-      !grantsEqual(grants, share.grants));
+      !grantsEqual(values.grants, share.grants));
 
-  const markDirty = () => {
-    dirtyRef.current = true;
-    setIsDirty(true);
+  const updateDraft = (updater: (current: ShareDraftValues) => ShareDraftValues) => {
+    setDraft((prev) => ({
+      kind: "dirty",
+      values: updater(prev.kind === "dirty" ? prev.values : draftValuesFromShare(share)),
+    }));
   };
 
-  const syncDraftFromShare = (nextShare: ArtifactShareSummary | null) => {
-    dirtyRef.current = false;
-    setIsDirty(false);
-    setAccessMode(nextShare?.accessMode ?? "email_list");
-    setDefaultRole(nextShare?.defaultRole ?? "viewer");
-    setGrants(nextShare?.grants ?? []);
-    setShowOwnerName(nextShare?.showOwnerName ?? false);
+  const resetDraft = () => {
+    setDraft({ kind: "clean" });
     setGrantInput("");
     setGrantError(null);
-    if (nextShare === null) {
-      setFreezeConsent(null);
-    }
-    setFreezeToggledKey(null);
   };
 
   const handleCopyUrl = async (url: string) => {
@@ -334,60 +258,59 @@ function ArtifactShareModalInner({
       return;
     }
     const nextGrant = parsed.grant;
-    markDirty();
-    setGrants((prev) => {
-      const exists = prev.some(
+    updateDraft((current) => {
+      const exists = current.grants.some(
         (item) => item.grantType === nextGrant.grantType && item.principal === nextGrant.principal,
       );
-      if (exists) {
-        return prev.map((item) =>
-          item.grantType === nextGrant.grantType && item.principal === nextGrant.principal
-            ? nextGrant
-            : item,
-        );
-      }
-      return [...prev, nextGrant];
+      return {
+        ...current,
+        grants: exists
+          ? current.grants.map((item) =>
+              item.grantType === nextGrant.grantType && item.principal === nextGrant.principal
+                ? nextGrant
+                : item,
+            )
+          : [...current.grants, nextGrant],
+      };
     });
     setGrantInput("");
   };
 
   const handleRemoveGrant = (target: ArtifactShareGrant) => {
-    markDirty();
-    setGrants((prev) =>
-      prev.filter(
+    updateDraft((current) => ({
+      ...current,
+      grants: current.grants.filter(
         (item) => !(item.grantType === target.grantType && item.principal === target.principal),
       ),
-    );
+    }));
   };
 
   const handleToggleGrantRole = (target: ArtifactShareGrant) => {
-    markDirty();
     const nextRole: ShareRole = target.role === "commenter" ? "viewer" : "commenter";
-    setGrants((prev) =>
-      prev.map((item) =>
+    updateDraft((current) => ({
+      ...current,
+      grants: current.grants.map((item) =>
         item.grantType === target.grantType && item.principal === target.principal
           ? { ...item, role: nextRole }
           : item,
       ),
-    );
+    }));
   };
 
   const runPublish = async (acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
-    const expectedArtifactVersion =
-      freezeConsentVersion ?? resolvedStudioInspectedVersion ?? artifact.currentVersion;
     const result = await publishShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
-        accessMode,
-        defaultRole,
-        grants: [...grants],
-        showOwnerName,
-        expectedArtifactVersion,
-        ...(freezeConsentVersion !== null ? { freezeStudioDatasets: true } : {}),
+        accessMode: values.accessMode,
+        defaultRole: values.defaultRole,
+        grants: [...values.grants],
+        showOwnerName: values.showOwnerName,
+        expectedArtifactVersion: artifact.currentVersion,
+        ...(freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -400,35 +323,33 @@ function ArtifactShareModalInner({
       return;
     }
     if (result.value.status === "secret_warning") {
-      setSecretWarnings(result.value.warnings);
-      setPendingSecretAction({ kind: "publish", snapshotSha256: result.value.snapshotSha256 });
+      setPendingSecret({
+        kind: "publish",
+        snapshotSha256: result.value.snapshotSha256,
+        warnings: result.value.warnings,
+      });
       return;
     }
-    setSecretWarnings([]);
-    setPendingSecretAction(null);
-    syncDraftFromShare(result.value.share);
+    setPendingSecret(null);
+    resetDraft();
     onShareChanged(artifact.id, result.value.share);
   };
 
   const runUpdate = async (republishSnapshot: boolean, acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
-    const expectedArtifactVersion =
-      freezeConsentVersion ?? resolvedStudioInspectedVersion ?? artifact.currentVersion;
     const result = await updateShareCmd({
       environmentId,
       input: {
         projectId,
         artifactId: artifact.id,
-        accessMode,
-        defaultRole,
-        grants: [...grants],
-        showOwnerName,
+        accessMode: values.accessMode,
+        defaultRole: values.defaultRole,
+        grants: [...values.grants],
+        showOwnerName: values.showOwnerName,
         republishSnapshot,
-        ...(republishSnapshot ? { expectedArtifactVersion } : {}),
-        ...(republishSnapshot && canFreezeStudioDatasets
-          ? { freezeStudioDatasets: freezeConsentVersion !== null }
-          : {}),
+        ...(republishSnapshot ? { expectedArtifactVersion: artifact.currentVersion } : {}),
+        ...(republishSnapshot && canFreezeStudioDatasets ? { freezeStudioDatasets } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -440,17 +361,16 @@ function ArtifactShareModalInner({
       return;
     }
     if (result.value.status === "secret_warning") {
-      setSecretWarnings(result.value.warnings);
-      setPendingSecretAction({
+      setPendingSecret({
         kind: "update",
         republishSnapshot,
         snapshotSha256: result.value.snapshotSha256,
+        warnings: result.value.warnings,
       });
       return;
     }
-    setSecretWarnings([]);
-    setPendingSecretAction(null);
-    syncDraftFromShare(result.value.share);
+    setPendingSecret(null);
+    resetDraft();
     onShareChanged(artifact.id, result.value.share);
   };
 
@@ -489,7 +409,7 @@ function ArtifactShareModalInner({
       return;
     }
     setCopiedLink(false);
-    syncDraftFromShare(null);
+    resetDraft();
     onShareChanged(artifact.id, null);
   };
 
@@ -536,7 +456,7 @@ function ArtifactShareModalInner({
                 <T>File reference artifacts cannot be published as shared snapshots.</T>
               </Text>
             </View>
-          ) : !liveRelayConnected ? (
+          ) : !effectiveRelayConnected ? (
             <View className="rounded-2xl border border-border-subtle bg-card p-4">
               <Text textRole="footnote" className="text-foreground-muted">
                 <T>Link B3 Connect in Settings → Connections to share artifacts.</T>
@@ -619,22 +539,20 @@ function ArtifactShareModalInner({
                       label={gt`Invited emails`}
                       icon="envelope.badge"
                       size="small"
-                      selected={accessMode === "email_list"}
+                      selected={values.accessMode === "email_list"}
                       disabled={!canManageShare || busy}
                       onPress={() => {
-                        markDirty();
-                        setAccessMode("email_list");
+                        updateDraft((current) => ({ ...current, accessMode: "email_list" }));
                       }}
                     />
                     <Chip
                       label={gt`Anyone with link`}
                       icon="globe"
                       size="small"
-                      selected={accessMode === "public"}
+                      selected={values.accessMode === "public"}
                       disabled={!canManageShare || busy}
                       onPress={() => {
-                        markDirty();
-                        setAccessMode("public");
+                        updateDraft((current) => ({ ...current, accessMode: "public" }));
                       }}
                     />
                   </View>
@@ -648,27 +566,25 @@ function ArtifactShareModalInner({
                     <Chip
                       label={gt`Viewer`}
                       size="small"
-                      selected={defaultRole === "viewer"}
+                      selected={values.defaultRole === "viewer"}
                       disabled={!canManageShare || busy}
                       onPress={() => {
-                        markDirty();
-                        setDefaultRole("viewer");
+                        updateDraft((current) => ({ ...current, defaultRole: "viewer" }));
                       }}
                     />
                     <Chip
                       label={gt`Commenter`}
                       size="small"
-                      selected={defaultRole === "commenter"}
+                      selected={values.defaultRole === "commenter"}
                       disabled={!canManageShare || busy}
                       onPress={() => {
-                        markDirty();
-                        setDefaultRole("commenter");
+                        updateDraft((current) => ({ ...current, defaultRole: "commenter" }));
                       }}
                     />
                   </View>
                 </View>
 
-                {accessMode === "email_list" ? (
+                {values.accessMode === "email_list" ? (
                   <View className="gap-2 border-t border-border-subtle pt-3">
                     <Text textRole="label" className="font-t3-semibold text-foreground">
                       <T>Invited emails or domains</T>
@@ -724,9 +640,9 @@ function ArtifactShareModalInner({
                       </Text>
                     ) : null}
 
-                    {grants.length > 0 ? (
+                    {values.grants.length > 0 ? (
                       <View className="gap-2">
-                        {grants.map((entry) => (
+                        {values.grants.map((entry) => (
                           <View
                             key={`${entry.grantType}:${entry.principal}`}
                             className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 py-2"
@@ -773,11 +689,10 @@ function ArtifactShareModalInner({
                     <T>Show owner name on shared page</T>
                   </Text>
                   <ThemedSwitch
-                    value={showOwnerName}
+                    value={values.showOwnerName}
                     disabled={!canManageShare || busy}
                     onValueChange={(checked) => {
-                      markDirty();
-                      setShowOwnerName(checked);
+                      updateDraft((current) => ({ ...current, showOwnerName: checked }));
                     }}
                   />
                 </View>
@@ -792,21 +707,11 @@ function ArtifactShareModalInner({
                         value={freezeStudioDatasets}
                         disabled={!canManageShare || busy || !canFreezeStudioDatasets}
                         onValueChange={(checked) => {
-                          if (!canFreezeStudioDatasets || resolvedStudioInspectedVersion === null) {
-                            return;
-                          }
-                          markDirty();
-                          setFreezeConsent(
-                            checked
-                              ? {
-                                  version: resolvedStudioInspectedVersion,
-                                  sourceSignature: studioFreezeSourceSignature,
-                                }
-                              : null,
-                          );
-                          setFreezeToggledKey(
-                            `${resolvedStudioInspectedVersion}:${studioFreezeSourceSignature}`,
-                          );
+                          if (!canFreezeStudioDatasets) return;
+                          updateDraft((current) => ({
+                            ...current,
+                            freezeToggled: { version: artifact.currentVersion, enabled: checked },
+                          }));
                         }}
                       />
                     </View>
@@ -816,6 +721,11 @@ function ArtifactShareModalInner({
                           Embeds read-only snapshots of declared JSON datasets (
                           <Var>{studioDeclaredSlugs.join(", ")}</Var>). Board tasks and project
                           metadata are never included.
+                        </T>
+                      ) : isViewingOlderVersion ? (
+                        <T>
+                          Switch to the latest version (v<Var>{artifact.currentVersion}</Var>) to
+                          freeze declared JSON datasets.
                         </T>
                       ) : (
                         <T>
@@ -828,12 +738,12 @@ function ArtifactShareModalInner({
                 ) : null}
               </View>
 
-              {secretWarnings.length > 0 && pendingSecretAction !== null ? (
+              {pendingSecret !== null && pendingSecret.warnings.length > 0 ? (
                 <View className="gap-2 rounded-2xl border border-danger-border bg-danger/10 p-4">
                   <Text textRole="label" className="font-t3-semibold text-danger-foreground">
                     <T>Potential secrets detected in artifact</T>
                   </Text>
-                  {secretWarnings.map((warning) => (
+                  {pendingSecret.warnings.map((warning) => (
                     <Text
                       key={`${warning.ruleId}:${warning.line}`}
                       textRole="caption"
@@ -851,10 +761,7 @@ function ArtifactShareModalInner({
                       tone="secondary"
                       size="compact"
                       disabled={busy}
-                      onPress={() => {
-                        setSecretWarnings([]);
-                        setPendingSecretAction(null);
-                      }}
+                      onPress={() => setPendingSecret(null)}
                     />
                     <Button
                       label={gt`Publish anyway`}
@@ -862,12 +769,12 @@ function ArtifactShareModalInner({
                       size="compact"
                       disabled={busy}
                       onPress={() => {
-                        if (pendingSecretAction.kind === "publish") {
-                          void runPublish(pendingSecretAction.snapshotSha256);
+                        if (pendingSecret.kind === "publish") {
+                          void runPublish(pendingSecret.snapshotSha256);
                         } else {
                           void runUpdate(
-                            pendingSecretAction.republishSnapshot,
-                            pendingSecretAction.snapshotSha256,
+                            pendingSecret.republishSnapshot,
+                            pendingSecret.snapshotSha256,
                           );
                         }
                       }}

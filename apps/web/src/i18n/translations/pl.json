@@ -26277,5 +26277,13 @@
   "f47a9343b0ef0c59": "Wybierz, które Project Huby przyjmują wiadomości ze Slacka. Wiadomości są automatycznie kierowane według nazwy projektu lub sluga (np. project-name: albo #project-name), albo możesz opcjonalnie ustawić własny alias lub kanał domowy.",
   "4612307f1501fd59": "Konflikt nazw: ustaw własny alias",
   "1828b37cfe4e0e75": "Własny alias (opcjonalnie)",
-  "e01d7a2a8190aa91": "W tym środowisku nie ma jeszcze żadnego Project Huba. Najpierw włącz Project Hub w projekcie, aby połączyć go ze Slackiem."
+  "e01d7a2a8190aa91": "W tym środowisku nie ma jeszcze żadnego Project Huba. Najpierw włącz Project Hub w projekcie, aby połączyć go ze Slackiem.",
+  "b7b5f5e8558bd4aa": [
+    "Przełącz na najnowszą wersję (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "), aby zamrozić zadeklarowane zbiory danych JSON."
+  ]
 }

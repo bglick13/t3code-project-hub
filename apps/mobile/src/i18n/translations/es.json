@@ -14223,5 +14223,13 @@
       "v": "v"
     },
     ")."
+  ],
+  "b7b5f5e8558bd4aa": [
+    "Cambia a la última versión (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") para congelar los conjuntos de datos JSON declarados."
   ]
 }

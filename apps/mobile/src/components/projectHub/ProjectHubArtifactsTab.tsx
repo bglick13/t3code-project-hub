@@ -116,11 +116,6 @@ export function ProjectHubArtifactsTab(props: {
   const [rawView, setRawView] = useState(false);
 
   const [loaded, setLoaded] = useState<ProjectArtifactContent | null>(null);
-  const [latestHtmlForShare, setLatestHtmlForShare] = useState<{
-    readonly artifactId: string;
-    readonly version: number;
-    readonly content: string;
-  } | null>(null);
   const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
   const [resolvedNonce, setResolvedNonce] = useState(-1);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -386,18 +381,6 @@ export function ProjectHubArtifactsTab(props: {
       if (contentResult._tag === "Success") {
         setLoaded(contentResult.value);
         setLoadError(null);
-        if (
-          contentResult.value.artifact.kind === "html" &&
-          contentResult.value.version.version === contentResult.value.artifact.currentVersion
-        ) {
-          setLatestHtmlForShare({
-            artifactId: contentResult.value.artifact.id,
-            version: contentResult.value.version.version,
-            content: contentResult.value.content,
-          });
-        } else if (contentResult.value.artifact.kind !== "html") {
-          setLatestHtmlForShare(null);
-        }
       } else {
         setLoaded(null);
         setLoadError(formatEnvironmentQueryError(contentResult.cause));
@@ -411,88 +394,6 @@ export function ProjectHubArtifactsTab(props: {
       cancelled = true;
     };
   }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion, requestNonce]);
-
-  const targetLatestHtmlArtifact =
-    selectedArtifactId !== null
-      ? loaded !== null &&
-        loaded.artifact.id === selectedArtifactId &&
-        (selectedKnownMeta === null || loaded.artifact.updatedAt >= selectedKnownMeta.updatedAt)
-        ? loaded.artifact
-        : (selectedKnownMeta ??
-          (loaded?.artifact.id === selectedArtifactId ? loaded.artifact : null))
-      : null;
-  const targetLatestHtmlId =
-    targetLatestHtmlArtifact !== null && targetLatestHtmlArtifact.kind === "html"
-      ? targetLatestHtmlArtifact.id
-      : null;
-  const targetLatestHtmlVersion =
-    targetLatestHtmlArtifact !== null && targetLatestHtmlArtifact.kind === "html"
-      ? targetLatestHtmlArtifact.currentVersion
-      : null;
-  const loadedMatchesLatestHtml =
-    targetLatestHtmlId !== null &&
-    loaded !== null &&
-    loaded.artifact.id === targetLatestHtmlId &&
-    loaded.version.version === targetLatestHtmlVersion;
-  const latestHtmlContentForShare = loadedMatchesLatestHtml
-    ? {
-        artifactId: loaded.artifact.id,
-        version: loaded.version.version,
-        content: loaded.content,
-      }
-    : targetLatestHtmlId !== null &&
-        latestHtmlForShare !== null &&
-        latestHtmlForShare.artifactId === targetLatestHtmlId &&
-        latestHtmlForShare.version === targetLatestHtmlVersion
-      ? latestHtmlForShare
-      : null;
-  const needsLatestHtmlFetch =
-    targetLatestHtmlId !== null &&
-    targetLatestHtmlVersion !== null &&
-    latestHtmlContentForShare === null &&
-    effectiveVersion !== null &&
-    effectiveVersion !== targetLatestHtmlVersion;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads latest HTML version when viewing an older history version so share dataset declarations match the version that will be published.
-  useEffect(() => {
-    if (!needsLatestHtmlFetch || targetLatestHtmlId === null || targetLatestHtmlVersion === null) {
-      return;
-    }
-    let cancelled = false;
-    void (async () => {
-      const result = await runAtomCommand(
-        registry,
-        serverEnvironment.projectHubArtifactRead,
-        {
-          environmentId,
-          input: {
-            projectId,
-            artifactIdOrSlug: targetLatestHtmlId,
-            version: targetLatestHtmlVersion,
-          },
-        },
-        { reportFailure: false },
-      );
-      if (cancelled || result._tag !== "Success") return;
-      if (result.value.artifact.kind === "html") {
-        setLatestHtmlForShare({
-          artifactId: result.value.artifact.id,
-          version: result.value.version.version,
-          content: result.value.content,
-        });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    environmentId,
-    needsLatestHtmlFetch,
-    projectId,
-    registry,
-    targetLatestHtmlId,
-    targetLatestHtmlVersion,
-  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and refreshes inline and document artifact comments (including owner-visible hidden external comments) when an artifact is open or hub revision updates.
   useEffect(() => {
@@ -861,15 +762,27 @@ export function ProjectHubArtifactsTab(props: {
       isHtml && isLoadedForSelection && loaded
         ? parseDeclaredStudioJsonSources(loaded.content)
         : [];
+    const loadedShareHtml =
+      isHtml &&
+      loaded !== null &&
+      selectedMeta !== undefined &&
+      loaded.artifact.id === selectedMeta.id
+        ? loaded
+        : null;
     const shareIsStudioHtml =
-      latestHtmlContentForShare !== null && isArtifactStudioHtml(latestHtmlContentForShare.content);
+      loadedShareHtml !== null && isArtifactStudioHtml(loadedShareHtml.content);
     const shareStudioDeclaredSlugs =
-      shareIsStudioHtml && latestHtmlContentForShare !== null
-        ? parseDeclaredStudioJsonSources(latestHtmlContentForShare.content)
+      shareIsStudioHtml &&
+      loadedShareHtml !== null &&
+      loadedShareHtml.version.version === selectedMeta?.currentVersion
+        ? parseDeclaredStudioJsonSources(loadedShareHtml.content)
         : [];
-    const shareStudioInspectedVersion = isHtml
-      ? (latestHtmlContentForShare?.version ?? null)
-      : undefined;
+    const shareViewingVersion =
+      selectedMeta !== undefined
+        ? loaded !== null && loaded.artifact.id === selectedMeta.id
+          ? loaded.version.version
+          : (selectedVersion ?? selectedMeta.currentVersion)
+        : undefined;
     const selectedShare = selectedMeta ? (sharesByArtifactId.get(selectedMeta.id) ?? null) : null;
     const selectedShareOutdated =
       selectedMeta !== undefined &&
@@ -1616,8 +1529,7 @@ export function ProjectHubArtifactsTab(props: {
             relayConnected={shareRelayConnected}
             isStudioHtml={shareIsStudioHtml}
             studioDeclaredSlugs={shareStudioDeclaredSlugs}
-            studioInspectedVersion={shareStudioInspectedVersion}
-            viewingVersion={activeVersion ?? selectedMeta.currentVersion}
+            viewingVersion={shareViewingVersion}
             onShareChanged={handleShareChanged}
           />
         ) : null}

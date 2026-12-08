@@ -9,8 +9,8 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 import {
-  RelayServerShareComment,
   RelayShareSyncHintProofPayload,
+  type RelayServerShareComment,
   type RelayShareSyncHintRequest,
 } from "@t3tools/contracts/relay";
 import {
@@ -24,7 +24,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -50,10 +49,6 @@ import {
 } from "./ProjectHubErrors.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import { encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
-
-const decodePendingShareReply = Schema.decodeUnknownOption(
-  Schema.fromJsonString(RelayServerShareComment),
-);
 
 const GLOBAL_CURSOR_KEY = "global";
 const MAX_PULL_PAGES_PER_SYNC = 50;
@@ -293,10 +288,6 @@ const make = Effect.gen(function* () {
       `;
       const existing = existingRows[0];
       if (existing !== undefined) {
-        yield* db.sql`
-          DELETE FROM hub_artifact_pending_share_replies
-          WHERE cloud_comment_id = ${input.comment.id}
-        `;
         if (isStaleExternalEvent(existing, input.comment)) {
           return {
             status: "stale" as const,
@@ -340,10 +331,6 @@ const make = Effect.gen(function* () {
             ${input.comment.hiddenAt}, ${input.comment.hiddenBy}, ${input.comment.deletedAt},
             ${input.comment.seq}, ${input.comment.createdAt}
           )
-        `;
-        yield* db.sql`
-          DELETE FROM hub_artifact_pending_share_replies
-          WHERE cloud_comment_id = ${input.comment.id}
         `;
         return { status: "skipped" as const };
       }
@@ -395,10 +382,6 @@ const make = Effect.gen(function* () {
           ${input.comment.hiddenAt}, ${input.comment.hiddenBy}, ${input.comment.deletedAt},
           ${input.comment.seq}, ${input.comment.createdAt}
         )
-      `;
-      yield* db.sql`
-        DELETE FROM hub_artifact_pending_share_replies
-        WHERE cloud_comment_id = ${input.comment.id}
       `;
       return {
         status: "inserted" as const,
@@ -458,53 +441,6 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const shareMaxSeq = new Map<string, number>();
 
-            const reconcilePendingRepliesInTx = Effect.fn(
-              "ProjectArtifactShareSyncService.reconcilePendingRepliesInTx",
-            )(function* (
-              share: LocalShareLookupRow,
-              parentCloudCommentId: string,
-              localAnchorId: string,
-              channelId: string,
-            ) {
-              const pendingRows = yield* db.sql<{
-                readonly cloud_comment_id: string;
-                readonly payload_json: string;
-              }>`
-                SELECT cloud_comment_id, payload_json
-                FROM hub_artifact_pending_share_replies
-                WHERE share_id = ${share.share_id}
-                  AND parent_cloud_comment_id = ${parentCloudCommentId}
-                ORDER BY created_at ASC, cloud_comment_id ASC
-              `;
-              for (const pending of pendingRows) {
-                const decodedReplyOpt = decodePendingShareReply(pending.payload_json);
-                if (Option.isNone(decodedReplyOpt)) {
-                  yield* db.sql`
-                    DELETE FROM hub_artifact_pending_share_replies
-                    WHERE cloud_comment_id = ${pending.cloud_comment_id}
-                  `;
-                  continue;
-                }
-                const decodedReply = decodedReplyOpt.value;
-                const outcome = yield* persistReplyInTx({
-                  projectId: share.project_id as ProjectId,
-                  artifactId: share.artifact_id,
-                  shareId: share.share_id,
-                  channelId,
-                  localAnchorId,
-                  comment: decodedReply,
-                });
-                if (outcome.status === "inserted") {
-                  syncedCount += 1;
-                  input.touchedProjects.add(share.project_id as ProjectId);
-                  recordNewExternalSummary(input.newExternalByShare, share, decodedReply);
-                } else if (outcome.status === "updated") {
-                  updatedCount += 1;
-                  input.touchedProjects.add(share.project_id as ProjectId);
-                }
-              }
-            });
-
             for (const comment of orderedComments) {
               const share = shareById.get(comment.shareId);
               if (share === undefined) {
@@ -530,12 +466,6 @@ const make = Effect.gen(function* () {
               const existing = existingRows[0];
 
               if (existing !== undefined) {
-                if (comment.parentCommentId !== null) {
-                  yield* db.sql`
-                    DELETE FROM hub_artifact_pending_share_replies
-                    WHERE cloud_comment_id = ${comment.id}
-                  `;
-                }
                 if (isStaleExternalEvent(existing, comment)) {
                   continue;
                 }
@@ -562,15 +492,6 @@ const make = Effect.gen(function* () {
                         updated_at = ${comment.updatedAt}
                     WHERE id = ${existing.local_anchor_id}
                   `;
-                  const channelId = input.channelCache.get(projectId);
-                  if (channelId !== undefined && comment.deletedAt === null) {
-                    yield* reconcilePendingRepliesInTx(
-                      share,
-                      comment.id,
-                      existing.local_anchor_id,
-                      channelId,
-                    );
-                  }
                 }
                 updatedCount += 1;
                 input.touchedProjects.add(projectId);
@@ -593,18 +514,6 @@ const make = Effect.gen(function* () {
                     ${comment.seq}, ${comment.createdAt}
                   )
                 `;
-                if (comment.parentCommentId === null) {
-                  yield* db.sql`
-                    DELETE FROM hub_artifact_pending_share_replies
-                    WHERE share_id = ${share.share_id}
-                      AND parent_cloud_comment_id = ${comment.id}
-                  `;
-                } else {
-                  yield* db.sql`
-                    DELETE FROM hub_artifact_pending_share_replies
-                    WHERE cloud_comment_id = ${comment.id}
-                  `;
-                }
                 continue;
               }
 
@@ -703,7 +612,6 @@ const make = Effect.gen(function* () {
                 syncedCount += 1;
                 input.touchedProjects.add(projectId);
                 recordNewExternalSummary(input.newExternalByShare, share, comment);
-                yield* reconcilePendingRepliesInTx(share, comment.id, anchorId, channelId);
               } else {
                 const parentRows = yield* db.sql<{
                   readonly local_anchor_id: string | null;
@@ -716,16 +624,14 @@ const make = Effect.gen(function* () {
                 `;
                 const parent = parentRows[0];
                 if (parent === undefined) {
-                  // Parent root has not arrived yet (e.g. its seq was bumped into a later page);
-                  // persist durably so it attaches automatically once the parent root is ingested.
-                  yield* db.sql`
-                    INSERT OR REPLACE INTO hub_artifact_pending_share_replies (
-                      cloud_comment_id, share_id, parent_cloud_comment_id, payload_json, created_at
-                    ) VALUES (
-                      ${comment.id}, ${share.share_id}, ${comment.parentCommentId},
-                      ${encodeJson(comment)}, ${comment.createdAt}
-                    )
-                  `;
+                  yield* Effect.logWarning(
+                    "Skipping shared artifact reply whose parent comment is missing locally",
+                    {
+                      shareId: share.share_id,
+                      cloudCommentId: comment.id,
+                      parentCloudCommentId: comment.parentCommentId,
+                    },
+                  );
                   continue;
                 }
                 if (parent.local_anchor_id === null) {

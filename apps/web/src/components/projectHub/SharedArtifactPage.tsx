@@ -480,6 +480,62 @@ export interface SharedArtifactPageContentProps {
   readonly fetchImpl?: typeof fetch;
 }
 
+async function fetchShareViewState(
+  fetchImpl: typeof fetch,
+  baseUrl: string,
+  shareToken: string,
+  headers: Record<string, string>,
+  gt: ReturnType<typeof useGT>,
+): Promise<ShareFetchState> {
+  const response = await fetchImpl(`${baseUrl}/v1/shares/${encodeURIComponent(shareToken)}`, {
+    method: "GET",
+    headers,
+  });
+  if (response.status === 401) return { status: "sign_in_required" };
+  if (response.status === 403) return { status: "access_denied" };
+  if (response.status === 404) return { status: "not_found" };
+  if (response.status === 429) {
+    return {
+      status: "unavailable",
+      message: gt`Too many requests. Please wait a moment and try again.`,
+    };
+  }
+  if (!response.ok) {
+    return {
+      status: "unavailable",
+      message: gt`Shared artifact service is temporarily unavailable.`,
+    };
+  }
+  const share = (await response.json()) as RelayPublicShareViewResponse;
+  return { status: "ready", share };
+}
+
+async function parseVersionMismatch(
+  response: Response,
+): Promise<{ readonly matched: boolean; readonly publishedVersion?: number | undefined }> {
+  if (response.status !== 400) return { matched: false };
+  try {
+    const payload = (await response.json()) as {
+      readonly reason?: unknown;
+      readonly publishedVersion?: unknown;
+    } | null;
+    if (payload?.reason === "version_mismatch") {
+      return {
+        matched: true,
+        publishedVersion:
+          typeof payload.publishedVersion === "number" ? payload.publishedVersion : undefined,
+      };
+    }
+  } catch {
+    // Ignore non-JSON error responses.
+  }
+  return { matched: false };
+}
+
+function formatSnapshotUpdatedNotice(gt: ReturnType<typeof useGT>, version: number): string {
+  return gt`This artifact was updated to v${{ version }} and refreshed to the latest version. Review your highlight or resubmit.`;
+}
+
 export function SharedArtifactPageContent({
   shareToken,
   auth,
@@ -529,15 +585,13 @@ export function SharedArtifactPageContent({
     readonly message: string;
   } | null>(null);
 
-  const formatSnapshotUpdatedNotice = (version: number): string =>
-    gt`This artifact was updated to v${{ version }} and refreshed to the latest version. Review your highlight or resubmit.`;
-
   const authSessionKey = auth.isSignedIn ? (auth.sessionKey ?? "signed-in") : "anon";
+  const normalizedRelayUrl = relayUrl?.replace(/\/+$/u, "") ?? "";
   const requestKey = `${relayUrl ?? ""}:${shareToken}:${authSessionKey}:${reloadNonce}`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the shared artifact snapshot from the cloud relay whenever the token, auth state, or retry trigger changes
   useEffect(() => {
-    if (!auth.isLoaded || !relayUrl) return;
+    if (!auth.isLoaded || !normalizedRelayUrl) return;
 
     let cancelled = false;
 
@@ -548,47 +602,15 @@ export function SharedArtifactPageContent({
         if (bearer) {
           headers.authorization = `Bearer ${bearer}`;
         }
-        const response = await fetchImpl(
-          `${relayUrl.replace(/\/+$/u, "")}/v1/shares/${encodeURIComponent(shareToken)}`,
-          { method: "GET", headers },
+        const nextState = await fetchShareViewState(
+          fetchImpl,
+          normalizedRelayUrl,
+          shareToken,
+          headers,
+          gt,
         );
-        if (cancelled) return;
-
-        if (response.status === 401) {
-          setFetched({ requestKey, state: { status: "sign_in_required" } });
-          return;
-        }
-        if (response.status === 403) {
-          setFetched({ requestKey, state: { status: "access_denied" } });
-          return;
-        }
-        if (response.status === 404) {
-          setFetched({ requestKey, state: { status: "not_found" } });
-          return;
-        }
-        if (response.status === 429) {
-          setFetched({
-            requestKey,
-            state: {
-              status: "unavailable",
-              message: gt`Too many requests. Please wait a moment and try again.`,
-            },
-          });
-          return;
-        }
-        if (!response.ok) {
-          setFetched({
-            requestKey,
-            state: {
-              status: "unavailable",
-              message: gt`Shared artifact service is temporarily unavailable.`,
-            },
-          });
-          return;
-        }
-        const share = (await response.json()) as RelayPublicShareViewResponse;
         if (!cancelled) {
-          setFetched({ requestKey, state: { status: "ready", share } });
+          setFetched({ requestKey, state: nextState });
         }
       } catch {
         if (!cancelled) {
@@ -606,7 +628,7 @@ export function SharedArtifactPageContent({
     return () => {
       cancelled = true;
     };
-  }, [auth, fetchImpl, gt, relayUrl, requestKey, shareToken]);
+  }, [auth, fetchImpl, gt, normalizedRelayUrl, requestKey, shareToken]);
 
   const state: ShareFetchState = !relayUrl
     ? {
@@ -617,7 +639,6 @@ export function SharedArtifactPageContent({
       ? fetched.state
       : { status: "loading" };
 
-  const normalizedRelayUrl = relayUrl?.replace(/\/+$/u, "") ?? "";
   const readyShare = state.status === "ready" ? state.share : null;
   const commentsCacheScope = readyShare
     ? `${normalizedRelayUrl}:${shareToken}:${readyShare.shareId}:${authSessionKey}:${readyShare.effectiveRole}:`
@@ -663,28 +684,27 @@ export function SharedArtifactPageContent({
               typed.publishedVersion !== readyShare.publishedVersion) ||
             (typeof typed.snapshotSeq === "number" && typed.snapshotSeq !== readyShare.snapshotSeq);
           if (versionUpdated) {
-            const shareResponse = await fetchImpl(
-              `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}`,
-              { method: "GET", headers },
+            const nextState = await fetchShareViewState(
+              fetchImpl,
+              normalizedRelayUrl,
+              shareToken,
+              headers,
+              gt,
             );
-            if (!cancelled && shareResponse.ok) {
-              const freshShare = (await shareResponse.json()) as RelayPublicShareViewResponse;
-              if (!cancelled) {
-                setFetched((prev) =>
-                  prev !== null && prev.requestKey === requestKey
-                    ? { requestKey, state: { status: "ready", share: freshShare } }
-                    : prev,
-                );
-                if (
-                  freshShare.publishedVersion !== readyShare.publishedVersion ||
-                  freshShare.snapshotSeq !== readyShare.snapshotSeq
-                ) {
-                  const version = freshShare.publishedVersion;
-                  setSnapshotUpdateNotice({
-                    requestKey,
-                    message: gt`This artifact was updated to v${{ version }} and refreshed to the latest version. Review your highlight or resubmit.`,
-                  });
-                }
+            if (!cancelled && nextState.status === "ready") {
+              setFetched((prev) =>
+                prev !== null && prev.requestKey === requestKey
+                  ? { requestKey, state: nextState }
+                  : prev,
+              );
+              if (
+                nextState.share.publishedVersion !== readyShare.publishedVersion ||
+                nextState.share.snapshotSeq !== readyShare.snapshotSeq
+              ) {
+                setSnapshotUpdateNotice({
+                  requestKey,
+                  message: formatSnapshotUpdatedNotice(gt, nextState.share.publishedVersion),
+                });
               }
             }
           }
@@ -779,89 +799,37 @@ export function SharedArtifactPageContent({
     return fallback;
   };
 
-  const parseVersionMismatch = async (
-    response: Response,
-  ): Promise<{ readonly matched: boolean; readonly publishedVersion?: number | undefined }> => {
-    if (response.status !== 400) return { matched: false };
+  const refreshShare = async (fallbackVersion?: number): Promise<void> => {
+    if (!normalizedRelayUrl || !readyShare) return;
+    const activeRequestKey = requestKey;
+    let refreshedVersion: number | undefined;
     try {
-      const payload = (await response.json()) as {
-        readonly reason?: unknown;
-        readonly publishedVersion?: unknown;
-      } | null;
-      const reason = typeof payload?.reason === "string" ? payload.reason : "";
-      if (
-        reason === "version_mismatch" ||
-        reason === "snapshot_outdated" ||
-        reason.includes("does not match the share's published version")
-      ) {
-        return {
-          matched: true,
-          publishedVersion:
-            typeof payload?.publishedVersion === "number" ? payload.publishedVersion : undefined,
-        };
+      const nextState = await fetchShareViewState(
+        fetchImpl,
+        normalizedRelayUrl,
+        shareToken,
+        await authHeaders(false),
+        gt,
+      );
+      if (nextState.status !== "unavailable" && nextState.status !== "loading") {
+        setFetched((prev) =>
+          prev !== null && prev.requestKey === activeRequestKey
+            ? { requestKey: activeRequestKey, state: nextState }
+            : prev,
+        );
+        if (nextState.status === "ready") {
+          refreshedVersion = nextState.share.publishedVersion;
+        }
       }
     } catch {
-      // Ignore non-JSON error responses.
+      // Fall back to version from the mismatch response below.
     }
-    return { matched: false };
-  };
-
-  const refreshSnapshotInPlace = async (
-    fallbackVersion?: number,
-  ): Promise<RelayPublicShareViewResponse | null> => {
-    if (!normalizedRelayUrl || !readyShare) return null;
-    const activeRequestKey = requestKey;
-    try {
-      const response = await fetchImpl(
-        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}`,
-        { method: "GET", headers: await authHeaders(false) },
-      );
-      if (response.status === 401) {
-        setFetched((prev) =>
-          prev !== null && prev.requestKey === activeRequestKey
-            ? { requestKey: activeRequestKey, state: { status: "sign_in_required" } }
-            : prev,
-        );
-        return null;
-      }
-      if (response.status === 403) {
-        setFetched((prev) =>
-          prev !== null && prev.requestKey === activeRequestKey
-            ? { requestKey: activeRequestKey, state: { status: "access_denied" } }
-            : prev,
-        );
-        return null;
-      }
-      if (response.status === 404) {
-        setFetched((prev) =>
-          prev !== null && prev.requestKey === activeRequestKey
-            ? { requestKey: activeRequestKey, state: { status: "not_found" } }
-            : prev,
-        );
-        return null;
-      }
-      if (!response.ok) {
-        return null;
-      }
-      const freshShare = (await response.json()) as RelayPublicShareViewResponse;
-      setFetched((prev) =>
-        prev !== null && prev.requestKey === activeRequestKey
-          ? { requestKey: activeRequestKey, state: { status: "ready", share: freshShare } }
-          : prev,
-      );
+    const noticeVersion = refreshedVersion ?? fallbackVersion;
+    if (noticeVersion !== undefined) {
       setSnapshotUpdateNotice({
         requestKey: activeRequestKey,
-        message: formatSnapshotUpdatedNotice(freshShare.publishedVersion),
+        message: formatSnapshotUpdatedNotice(gt, noticeVersion),
       });
-      return freshShare;
-    } catch {
-      if (fallbackVersion !== undefined) {
-        setSnapshotUpdateNotice({
-          requestKey: activeRequestKey,
-          message: formatSnapshotUpdatedNotice(fallbackVersion),
-        });
-      }
-      return null;
     }
   };
 
@@ -870,59 +838,10 @@ export function SharedArtifactPageContent({
       ? snapshotUpdateNotice.message
       : null;
 
-  const handleSubmitDraft = async (body: string): Promise<boolean> => {
-    if (!readyShare || !normalizedRelayUrl || !pendingDraftAnchor) return false;
-    setSubmittingDraft(true);
-    setCommentError(null);
-    let ok = false;
-    try {
-      const response = await fetchImpl(
-        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments`,
-        {
-          method: "POST",
-          headers: await authHeaders(true),
-          body: JSON.stringify({
-            anchorKind: "text_range",
-            artifactVersion: readyShare.publishedVersion,
-            quote: pendingDraftAnchor.quote,
-            prefixContext: pendingDraftAnchor.prefixContext,
-            suffixContext: pendingDraftAnchor.suffixContext,
-            startOffset: pendingDraftAnchor.startOffset,
-            endOffset: pendingDraftAnchor.endOffset,
-            body,
-          }),
-        },
-      );
-      if (!response.ok) {
-        const mismatch = await parseVersionMismatch(response);
-        if (mismatch.matched) {
-          const refreshed = await refreshSnapshotInPlace(mismatch.publishedVersion);
-          if (refreshed === null && mismatch.publishedVersion !== undefined) {
-            setSnapshotUpdateNotice({
-              requestKey,
-              message: formatSnapshotUpdatedNotice(mismatch.publishedVersion),
-            });
-          }
-          setCommentsReloadNonce((prev) => prev + 1);
-        } else {
-          setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
-        }
-      } else {
-        const created = (await response.json()) as RelayPublicShareComment;
-        setPendingDraftAnchor(null);
-        setSnapshotUpdateNotice(null);
-        setActiveThreadId(created.id);
-        setCommentsReloadNonce((prev) => prev + 1);
-        ok = true;
-      }
-    } catch {
-      setCommentError(gt`Network error while posting comment.`);
-    }
-    setSubmittingDraft(false);
-    return ok;
-  };
-
-  const handleSubmitDocumentComment = async (body: string): Promise<boolean> => {
+  const submitTopLevelComment = async (
+    payload: Record<string, unknown>,
+    onCreated?: () => void,
+  ): Promise<boolean> => {
     if (!readyShare || !normalizedRelayUrl) return false;
     setSubmittingDraft(true);
     setCommentError(null);
@@ -933,29 +852,20 @@ export function SharedArtifactPageContent({
         {
           method: "POST",
           headers: await authHeaders(true),
-          body: JSON.stringify({
-            anchorKind: "document",
-            artifactVersion: readyShare.publishedVersion,
-            body,
-          }),
+          body: JSON.stringify(payload),
         },
       );
       if (!response.ok) {
         const mismatch = await parseVersionMismatch(response);
         if (mismatch.matched) {
-          const refreshed = await refreshSnapshotInPlace(mismatch.publishedVersion);
-          if (refreshed === null && mismatch.publishedVersion !== undefined) {
-            setSnapshotUpdateNotice({
-              requestKey,
-              message: formatSnapshotUpdatedNotice(mismatch.publishedVersion),
-            });
-          }
+          await refreshShare(mismatch.publishedVersion);
           setCommentsReloadNonce((prev) => prev + 1);
         } else {
           setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
         }
       } else {
         const created = (await response.json()) as RelayPublicShareComment;
+        onCreated?.();
         setSnapshotUpdateNotice(null);
         setActiveThreadId(created.id);
         setCommentsReloadNonce((prev) => prev + 1);
@@ -966,6 +876,32 @@ export function SharedArtifactPageContent({
     }
     setSubmittingDraft(false);
     return ok;
+  };
+
+  const handleSubmitDraft = async (body: string): Promise<boolean> => {
+    if (!readyShare || !pendingDraftAnchor) return false;
+    return submitTopLevelComment(
+      {
+        anchorKind: "text_range",
+        artifactVersion: readyShare.publishedVersion,
+        quote: pendingDraftAnchor.quote,
+        prefixContext: pendingDraftAnchor.prefixContext,
+        suffixContext: pendingDraftAnchor.suffixContext,
+        startOffset: pendingDraftAnchor.startOffset,
+        endOffset: pendingDraftAnchor.endOffset,
+        body,
+      },
+      () => setPendingDraftAnchor(null),
+    );
+  };
+
+  const handleSubmitDocumentComment = async (body: string): Promise<boolean> => {
+    if (!readyShare) return false;
+    return submitTopLevelComment({
+      anchorKind: "document",
+      artifactVersion: readyShare.publishedVersion,
+      body,
+    });
   };
 
   const handleSubmitReply = async (anchorId: string, body: string): Promise<boolean> => {

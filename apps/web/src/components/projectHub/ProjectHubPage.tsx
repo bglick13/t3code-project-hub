@@ -511,9 +511,7 @@ export function ProjectHubSplitWorkspace({
   const [requestedArtifactCollectionNonce, setRequestedArtifactCollectionNonce] = useState(
     focusRequest?.artifactCollection !== undefined ? 1 : 0,
   );
-  const [openShareRequestNonce, setOpenShareRequestNonce] = useState(
-    focusRequest?.openSharePopover === true ? focusRequest.seq : 0,
-  );
+  const [pendingOpenShare, setPendingOpenShare] = useState(focusRequest?.openSharePopover === true);
   if (syncedTabNavigationKey !== tabNavigationKey) {
     setSyncedTabNavigationKey(tabNavigationKey);
     setActiveTab(resolvedTab);
@@ -534,7 +532,7 @@ export function ProjectHubSplitWorkspace({
       setRequestedArtifactCollectionNonce((prev) => prev + 1);
     }
     if (focusRequest.openSharePopover === true) {
-      setOpenShareRequestNonce(focusRequest.seq);
+      setPendingOpenShare(true);
     }
   }
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
@@ -1034,8 +1032,8 @@ export function ProjectHubSplitWorkspace({
                 requestedArtifactId={requestedArtifactId}
                 requestedCollection={requestedArtifactCollection}
                 requestedCollectionNonce={requestedArtifactCollectionNonce}
-                openShareRequestNonce={openShareRequestNonce}
-                onConsumeOpenShareRequest={() => setOpenShareRequestNonce(0)}
+                openShareRequest={pendingOpenShare}
+                onConsumeOpenShareRequest={() => setPendingOpenShare(false)}
                 expanded={isArtifactExpanded}
                 onExpandedChange={setArtifactExpanded}
                 showCoordinatorInExpanded={showExpandedCoordinator}

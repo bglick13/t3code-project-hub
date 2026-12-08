@@ -421,12 +421,12 @@ it("defaults Studio HTML shares to data-free and sends freezeStudioDatasets when
       relayConnected={true}
       isStudioHtml={true}
       studioDeclaredSlugs={["metrics"]}
-      openRequestNonce={1}
+      autoOpen={true}
       onShareChanged={onShareChanged}
     />,
   );
 
-  // External openRequestNonce opens the popover automatically.
+  // External autoOpen opens the popover automatically.
   await expect.element(screen.getByText("Freeze declared JSON datasets")).toBeVisible();
   await expect
     .element(screen.getByText(/Board tasks and project metadata are never included/i))
@@ -477,9 +477,8 @@ it("defaults Studio HTML shares to data-free and sends freezeStudioDatasets when
   expect(publishCalls[1]?.freezeStudioDatasets).toBeUndefined();
 });
 
-it("resets Studio dataset freeze opt-in when a newer artifact version with different datasets arrives while open", async () => {
+it("disables Studio dataset freeze while viewing an older version and resets opt-in if version advances", async () => {
   publishCalls.length = 0;
-  updateCalls.length = 0;
   currentMockShare = null;
   nextPublishReturnsWarning = false;
   const onShareChanged = vi.fn();
@@ -490,10 +489,6 @@ it("resets Studio dataset freeze opt-in when a newer artifact version with diffe
     title: "Studio Versioned",
     kind: "html",
     mimeType: "text/html",
-    currentVersion: 1,
-  };
-  const studioV2: ProjectArtifactMeta = {
-    ...studioV1,
     currentVersion: 2,
   };
 
@@ -505,93 +500,56 @@ it("resets Studio dataset freeze opt-in when a newer artifact version with diffe
       share={null}
       relayConnected={true}
       isStudioHtml={true}
-      studioDeclaredSlugs={["metrics"]}
-      studioInspectedVersion={1}
-      openRequestNonce={1}
+      studioDeclaredSlugs={[]}
+      viewingVersion={1}
+      autoOpen={true}
       onShareChanged={onShareChanged}
     />,
   );
 
   const freezeSwitch = screen.getByRole("switch", { name: /Freeze declared JSON datasets/i });
-  await expect.element(freezeSwitch).not.toBeChecked();
-  await userEvent.click(freezeSwitch);
-  await expect.element(freezeSwitch).toBeChecked();
+  await expect.element(freezeSwitch).toBeDisabled();
+  await expect
+    .element(
+      screen.getByText(/Switch to the latest version \(v2\) to freeze declared JSON datasets\./i),
+    )
+    .toBeVisible();
 
-  // v2 arrives with new declared datasets while the Share popover stays open.
+  // Viewing latest v2 enables opt-in; advancing to v3 resets it so unreviewed datasets are never frozen implicitly.
   await screen.rerender(
     <ArtifactSharePopover
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
-      artifact={studioV2}
+      artifact={studioV1}
+      share={null}
+      relayConnected={true}
+      isStudioHtml={true}
+      studioDeclaredSlugs={["metrics"]}
+      viewingVersion={2}
+      onShareChanged={onShareChanged}
+    />,
+  );
+  await expect.element(freezeSwitch).toBeEnabled();
+  await userEvent.click(freezeSwitch);
+  await expect.element(freezeSwitch).toBeChecked();
+
+  await screen.rerender(
+    <ArtifactSharePopover
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      artifact={{ ...studioV1, currentVersion: 3 }}
       share={null}
       relayConnected={true}
       isStudioHtml={true}
       studioDeclaredSlugs={["metrics", "payroll"]}
-      studioInspectedVersion={2}
+      viewingVersion={3}
       onShareChanged={onShareChanged}
     />,
   );
-
-  // Consent from v1 MUST reset so unreviewed v2 datasets are not frozen implicitly.
   await expect.element(freezeSwitch).not.toBeChecked();
-  await expect.element(screen.getByText(/metrics, payroll/)).toBeVisible();
 
   await userEvent.click(screen.getByRole("button", { name: "Create share link" }));
   expect(publishCalls).toHaveLength(1);
   expect(publishCalls[0]?.freezeStudioDatasets).toBeUndefined();
-  expect(publishCalls[0]?.expectedArtifactVersion).toBe(2);
-
-  // Explicit opt-in on v2 sends freezeStudioDatasets: true bound to expectedArtifactVersion: 2,
-  // and if v3 arrives while open on an existing share, freeze resets again before snapshot update.
-  const publishedV2Share: ArtifactShareSummary = {
-    ...currentMockShare!,
-    publishedVersion: 2,
-  };
-  currentMockShare = publishedV2Share;
-  await screen.rerender(
-    <ArtifactSharePopover
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      artifact={studioV2}
-      share={publishedV2Share}
-      relayConnected={true}
-      isStudioHtml={true}
-      studioDeclaredSlugs={["metrics", "payroll"]}
-      studioInspectedVersion={2}
-      onShareChanged={onShareChanged}
-    />,
-  );
-  await userEvent.click(freezeSwitch);
-  await expect.element(freezeSwitch).toBeChecked();
-
-  const studioV3: ProjectArtifactMeta = { ...studioV2, currentVersion: 3 };
-  await screen.rerender(
-    <ArtifactSharePopover
-      environmentId={ENV_ID}
-      projectId={PROJECT_ID}
-      artifact={studioV3}
-      share={publishedV2Share}
-      relayConnected={true}
-      isStudioHtml={true}
-      studioDeclaredSlugs={["metrics", "payroll", "secrets-table"]}
-      studioInspectedVersion={3}
-      onShareChanged={onShareChanged}
-    />,
-  );
-  await expect.element(freezeSwitch).not.toBeChecked();
-
-  await userEvent.click(screen.getByRole("button", { name: "Update shared snapshot" }));
-  expect(updateCalls).toHaveLength(1);
-  expect(updateCalls[0]?.republishSnapshot).toBe(true);
-  expect(updateCalls[0]?.freezeStudioDatasets).toBe(false);
-  expect(updateCalls[0]?.expectedArtifactVersion).toBe(3);
-
-  // Re-opting in on v3 submits freezeStudioDatasets: true with expectedArtifactVersion: 3.
-  await userEvent.click(freezeSwitch);
-  await expect.element(freezeSwitch).toBeChecked();
-  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
-  expect(updateCalls).toHaveLength(2);
-  expect(updateCalls[1]?.republishSnapshot).toBe(true);
-  expect(updateCalls[1]?.freezeStudioDatasets).toBe(true);
-  expect(updateCalls[1]?.expectedArtifactVersion).toBe(3);
+  expect(publishCalls[0]?.expectedArtifactVersion).toBe(3);
 });

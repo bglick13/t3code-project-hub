@@ -14001,5 +14001,13 @@
       "v": "v"
     },
     ")."
+  ],
+  "b7b5f5e8558bd4aa": [
+    "Switch to the latest version (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") to freeze declared JSON datasets."
   ]
 }

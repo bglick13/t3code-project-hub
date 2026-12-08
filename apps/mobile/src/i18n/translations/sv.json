@@ -14074,5 +14074,13 @@
       "v": "v"
     },
     ")."
+  ],
+  "b7b5f5e8558bd4aa": [
+    "Byt till den senaste versionen (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") för att frysa deklarerade JSON-datamängder."
   ]
 }

@@ -14267,5 +14267,13 @@
       "v": "v"
     },
     ")."
+  ],
+  "b7b5f5e8558bd4aa": [
+    "Passez à la dernière version (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") pour figer les jeux de données JSON déclarés."
   ]
 }

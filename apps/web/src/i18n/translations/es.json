@@ -24597,5 +24597,13 @@
   "f47a9343b0ef0c59": "Elige qué Project Hubs aceptan mensajes de Slack. Los mensajes se enrutan automáticamente por nombre de proyecto o slug (por ejemplo, project-name: o #project-name), o puedes establecer un alias personalizado o canal principal opcional.",
   "4612307f1501fd59": "Conflicto de nombre: establece un alias personalizado",
   "1828b37cfe4e0e75": "Alias personalizado (opcional)",
-  "e01d7a2a8190aa91": "Todavía no hay Project Hubs en este entorno. Habilita Project Hub en un proyecto primero para conectarlo a Slack."
+  "e01d7a2a8190aa91": "Todavía no hay Project Hubs en este entorno. Habilita Project Hub en un proyecto primero para conectarlo a Slack.",
+  "b7b5f5e8558bd4aa": [
+    "Cambia a la última versión (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") para congelar los conjuntos de datos JSON declarados."
+  ]
 }

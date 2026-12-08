@@ -24701,5 +24701,13 @@
   "f47a9343b0ef0c59": "Choisissez les Project Hubs qui acceptent les messages Slack. Les messages sont routés automatiquement par nom de projet ou slug (par exemple, project-name: ou #project-name), ou vous pouvez définir un identifiant personnalisé ou un canal principal facultatif.",
   "4612307f1501fd59": "Conflit de nom : définissez un identifiant personnalisé",
   "1828b37cfe4e0e75": "Identifiant personnalisé (facultatif)",
-  "e01d7a2a8190aa91": "Aucun Project Hub n'existe encore sur cet environnement. Activez d'abord Project Hub sur un projet pour le connecter à Slack."
+  "e01d7a2a8190aa91": "Aucun Project Hub n'existe encore sur cet environnement. Activez d'abord Project Hub sur un projet pour le connecter à Slack.",
+  "b7b5f5e8558bd4aa": [
+    "Passez à la dernière version (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") pour figer les jeux de données JSON déclarés."
+  ]
 }

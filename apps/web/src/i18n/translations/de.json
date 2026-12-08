@@ -24668,5 +24668,13 @@
   "f47a9343b0ef0c59": "Wählen Sie aus, welche Project Hubs Slack-Nachrichten annehmen. Nachrichten werden automatisch nach Projektname oder Slug weitergeleitet (z. B. project-name: oder #project-name), oder Sie können optional ein eigenes Handle oder einen Standardkanal festlegen.",
   "4612307f1501fd59": "Namenskonflikt: eigenes Handle festlegen",
   "1828b37cfe4e0e75": "Eigenes Handle (optional)",
-  "e01d7a2a8190aa91": "In dieser Umgebung gibt es noch keine Project Hubs. Aktivieren Sie zuerst Project Hub für ein Projekt, um es mit Slack zu verbinden."
+  "e01d7a2a8190aa91": "In dieser Umgebung gibt es noch keine Project Hubs. Aktivieren Sie zuerst Project Hub für ein Projekt, um es mit Slack zu verbinden.",
+  "b7b5f5e8558bd4aa": [
+    "Wechseln Sie zur neuesten Version (v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "), um deklarierte JSON-Datensätze einzufrieren."
+  ]
 }
