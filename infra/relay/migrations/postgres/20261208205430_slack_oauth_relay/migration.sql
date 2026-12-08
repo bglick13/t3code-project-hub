@@ -8,6 +8,8 @@ CREATE TABLE "relay_slack_installations" (
 	"status" varchar(32) NOT NULL,
 	"dm_channel_id" varchar(64),
 	"home_channels_json" jsonb DEFAULT '[]' NOT NULL,
+	"completed_attempt_id" varchar(128),
+	"last_offline_notice_at" varchar(64),
 	"created_at" varchar(64) NOT NULL,
 	"updated_at" varchar(64) NOT NULL
 );
@@ -34,6 +36,7 @@ CREATE TABLE "relay_slack_thread_routes" (
 	"thread_ts" varchar(64),
 	"installation_id" varchar(36) NOT NULL,
 	"environment_id" varchar(191) NOT NULL,
+	"authorized_message_ts_json" jsonb DEFAULT '[]' NOT NULL,
 	"last_inbound_at" varchar(64),
 	"last_offline_notice_at" varchar(64),
 	"expires_at" varchar(64) NOT NULL,

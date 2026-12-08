@@ -1,13 +1,6 @@
-import { RelaySlackEventProofPayload } from "@t3tools/contracts/relay";
-import {
-  normalizeRelayIssuer,
-  RELAY_SLACK_EVENT_HEADER,
-  RELAY_SLACK_EVENT_TYP,
-  verifyRelayJwt,
-} from "@t3tools/shared/relayJwt";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,14 +15,13 @@ import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvide
 import * as HookInbox from "../hooks/HookInbox.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import {
+  relayEnvironmentLinks,
   relaySlackInstallations,
   relaySlackOAuthStates,
   relaySlackThreadRoutes,
   relaySlackWorkspaces,
 } from "../persistence/schema.ts";
-import { sha256Hex } from "./SlackCrypto.ts";
 import { SlackDeliveryQueueSender, type SlackDeliveryJob } from "./SlackDeliveryQueue.ts";
-import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
 import * as SlackOAuth from "./SlackOAuth.ts";
 import {
   layerAllowAllUsers,
@@ -39,24 +31,18 @@ import {
   makeTestRelayConfig,
   seedEnvironmentLink,
   seedSlackWorkspaceAndInstallation,
-  TEST_RELAY_ISSUER,
   TEST_SLACK_APP_ID,
 } from "./slackTestHelpers.ts";
 
 describe("SlackOAuth", () => {
   it.effect(
-    "completes server-initiated OAuth v2 with CSRF binding, 7 minimal scopes, encrypted xoxb-, and signed tunnel delivery",
+    "completes server-initiated OAuth v2 with CSRF binding, 7 minimal scopes, encrypted xoxb-, queued oauth_completed, and completedAttemptId",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           yield* TestClock.setTime(Date.parse("2026-12-08T20:00:00.000Z"));
           const { db, dbLayer } = yield* makeSlackTestDb;
           const config = makeTestRelayConfig();
-          const deliveredTunnels: Array<{
-            readonly url: string;
-            readonly proof: string | undefined;
-            readonly bodyText: string;
-          }> = [];
           const queued: Array<SlackDeliveryJob> = [];
 
           yield* seedEnvironmentLink(db, {
@@ -90,14 +76,6 @@ describe("SlackOAuth", () => {
                 { status: 200, headers: { "content-type": "application/json" } },
               );
             }
-            if (req.url.endsWith("/api/project-hub/slack/relay-event")) {
-              deliveredTunnels.push({
-                url: req.url,
-                proof: req.headers[RELAY_SLACK_EVENT_HEADER],
-                bodyText: req.bodyText,
-              });
-              return new Response(null, { status: 202 });
-            }
             return new Response("unexpected", { status: 500 });
           });
 
@@ -106,7 +84,6 @@ describe("SlackOAuth", () => {
           });
 
           const testLayer = SlackOAuth.layer.pipe(
-            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
             Layer.provideMerge(queueLayer),
             Layer.provideMerge(httpLayer),
             Layer.provideMerge(layerAllowAllUsers),
@@ -122,6 +99,15 @@ describe("SlackOAuth", () => {
             clientAttemptId: "attempt-123",
             returnSurface: "desktop",
           });
+          // Start a second pending attempt to verify it is invalidated when the first completes.
+          const staleStart = yield* oauth.startOAuth({
+            caller: { environmentId: "env-ben", environmentPublicKey: "pub-ben" },
+            userId: "user_ben",
+            clientAttemptId: "attempt-stale",
+            returnSurface: "web",
+          });
+          const staleToken = new URL(staleStart.authorizeUrl).searchParams.get("t") ?? "";
+
           const launchToken = new URL(started.authorizeUrl).searchParams.get("t") ?? "";
           expect(launchToken.length).toBeGreaterThan(20);
 
@@ -150,7 +136,7 @@ describe("SlackOAuth", () => {
           );
           expect(badCsrf._tag).toBe("SlackOAuthValidationError");
 
-          // Valid callback succeeds, encrypts xoxb-, and delivers signed oauth_completed.
+          // Valid callback succeeds, encrypts xoxb-, and queues oauth_completed without blocking on tunnel.
           const result = yield* oauth.callback({
             code: "code-1",
             state,
@@ -173,27 +159,31 @@ describe("SlackOAuth", () => {
           expect(workspace?.botTokenCiphertext).not.toContain("xoxb-");
           expect(workspace?.status).toBe("active");
 
-          // Signed oauth_completed was delivered over tunnel with matching bodySha256.
-          expect(deliveredTunnels).toHaveLength(1);
-          const delivery = deliveredTunnels[0]!;
-          expect(delivery.proof).toBeTruthy();
-          const claims = yield* verifyRelayJwt(RelaySlackEventProofPayload, {
-            publicKey: config.cloudMintPublicKey,
-            token: delivery.proof!,
-            typ: RELAY_SLACK_EVENT_TYP,
-            issuer: normalizeRelayIssuer(TEST_RELAY_ISSUER),
-            audience: "t3-env:env-ben",
-          }).pipe(Effect.provide(testLayer));
-          expect(claims.kind).toBe("oauth_completed");
-          const expectedSha = yield* sha256Hex(delivery.bodyText).pipe(Effect.provide(testLayer));
-          expect(claims.bodySha256).toBe(expectedSha);
-          expect(queued).toHaveLength(0);
+          // oauth_completed was enqueued (not direct-delivered) and status exposes completedAttemptId.
+          expect(queued).toHaveLength(1);
+          expect(queued[0]?.envelope.kind).toBe("oauth_completed");
+          if (queued[0]?.envelope.kind === "oauth_completed") {
+            expect(queued[0].envelope.clientAttemptId).toBe("attempt-123");
+            expect(queued[0].envelope.slackUserDisplayName).toBe("ben");
+          }
+
+          const status = yield* oauth.getStatus({
+            caller: { environmentId: "env-ben", environmentPublicKey: "pub-ben" },
+          });
+          expect(status.connected).toBe(true);
+          expect(status.installation?.completedAttemptId).toBe("attempt-123");
+
+          // Pending OAuth attempt for the same environment was invalidated on completion.
+          const staleInspect = yield* Effect.flip(
+            oauth.inspectLaunchTicket({ launchToken: staleToken }),
+          );
+          expect(staleInspect._tag).toBe("SlackOAuthValidationError");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
-    "supersedes a prior environment for the same (team_id, slack_user_id) and enqueues superseded",
+    "supersedes a prior environment for the same owner, refuses cross-owner hijack with conflict, and invalidates pending states on disconnect",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -212,6 +202,11 @@ describe("SlackOAuth", () => {
             environmentId: "env-new",
             environmentPublicKey: "pub-new",
           });
+          yield* seedEnvironmentLink(db, {
+            userId: "user_attacker",
+            environmentId: "env-attacker",
+            environmentPublicKey: "pub-attacker",
+          });
           yield* seedSlackWorkspaceAndInstallation(db, {
             teamId: "T05PNC06ZAL",
             installationId: "inst-old",
@@ -228,6 +223,7 @@ describe("SlackOAuth", () => {
                   ok: true,
                   app_id: TEST_SLACK_APP_ID,
                   access_token: "xoxb-token-2",
+                  scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
                   bot_user_id: "U_BOT_1",
                   team: { id: "T05PNC06ZAL", name: "Pangram Labs" },
                   authed_user: { id: "U_BEN" },
@@ -236,13 +232,12 @@ describe("SlackOAuth", () => {
               );
             }
             return new Response(JSON.stringify({ ok: true }), {
-              status: 202,
+              status: 200,
               headers: { "content-type": "application/json" },
             });
           });
 
           const testLayer = SlackOAuth.layer.pipe(
-            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
             Layer.provideMerge(
               Layer.succeed(SlackDeliveryQueueSender, {
                 send: (job) => Effect.sync(() => void queued.push(job)),
@@ -255,6 +250,32 @@ describe("SlackOAuth", () => {
           );
 
           const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+
+          // P1-1: Another B3 user cannot hijack user_ben's active (T05PNC06ZAL, U_BEN) installation.
+          const attackerStart = yield* oauth.startOAuth({
+            caller: { environmentId: "env-attacker", environmentPublicKey: "pub-attacker" },
+            userId: "user_attacker",
+            clientAttemptId: "attempt-hijack",
+            returnSurface: "web",
+          });
+          const attackerLaunch = new URL(attackerStart.authorizeUrl).searchParams.get("t") ?? "";
+          const attackerAuth = yield* oauth.authorize({ launchToken: attackerLaunch });
+          const attackerState = new URL(attackerAuth.redirectUrl).searchParams.get("state") ?? "";
+          const hijackErr = yield* Effect.flip(
+            oauth.callback({
+              code: "code-hijack",
+              state: attackerState,
+              csrfNonce: attackerAuth.csrfNonce,
+              error: undefined,
+            }),
+          );
+          expect(hijackErr._tag).toBe("SlackOAuthConflictError");
+          // user_ben's installation remains untouched.
+          const afterHijack = yield* db.select().from(relaySlackInstallations);
+          expect(afterHijack).toHaveLength(1);
+          expect(afterHijack[0]?.environmentId).toBe("env-old");
+
+          // Same owner (user_ben) moving to env-new supersedes env-old cleanly.
           const started = yield* oauth.startOAuth({
             caller: { environmentId: "env-new", environmentPublicKey: "pub-new" },
             userId: "user_ben",
@@ -279,12 +300,127 @@ describe("SlackOAuth", () => {
               (job) => job.envelope.kind === "superseded" && job.environmentId === "env-old",
             ),
           ).toBe(true);
+
+          // P2-1: Disconnect invalidates pending OAuth states for that environment.
+          const pendingBeforeDisconnect = yield* oauth.startOAuth({
+            caller: { environmentId: "env-new", environmentPublicKey: "pub-new" },
+            userId: "user_ben",
+            clientAttemptId: "attempt-pending-disc",
+            returnSurface: "web",
+          });
+          const pendingToken =
+            new URL(pendingBeforeDisconnect.authorizeUrl).searchParams.get("t") ?? "";
+          yield* oauth.disconnect({
+            caller: { environmentId: "env-new", environmentPublicKey: "pub-new" },
+          });
+          const invalidated = yield* Effect.flip(
+            oauth.inspectLaunchTicket({ launchToken: pendingToken }),
+          );
+          expect(invalidated._tag).toBe("SlackOAuthValidationError");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("validates returned xoxb- token and exact 7 bot scopes on oauth.v2.access (P2-2)", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-12-08T20:00:00.000Z"));
+        const { db, dbLayer } = yield* makeSlackTestDb;
+        const config = makeTestRelayConfig();
+        yield* seedEnvironmentLink(db, {
+          userId: "user_ben",
+          environmentId: "env-ben",
+          environmentPublicKey: "pub-ben",
+        });
+
+        const badOAuthResponses: Array<Record<string, unknown>> = [
+          // Non-xoxb token
+          {
+            ok: true,
+            app_id: TEST_SLACK_APP_ID,
+            access_token: "xoxp-user-token-not-bot",
+            scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+            bot_user_id: "U_BOT_1",
+            team: { id: "T1", name: "Team" },
+            authed_user: { id: "U_BEN" },
+          },
+          // Missing scope
+          {
+            ok: true,
+            app_id: TEST_SLACK_APP_ID,
+            access_token: "xoxb-valid-prefix",
+            bot_user_id: "U_BOT_1",
+            team: { id: "T1", name: "Team" },
+            authed_user: { id: "U_BEN" },
+          },
+          // Extra unexpected scope
+          {
+            ok: true,
+            app_id: TEST_SLACK_APP_ID,
+            access_token: "xoxb-valid-prefix",
+            scope: `${SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(",")},usergroups:write`,
+            bot_user_id: "U_BOT_1",
+            team: { id: "T1", name: "Team" },
+            authed_user: { id: "U_BEN" },
+          },
+          // Missing required scope
+          {
+            ok: true,
+            app_id: TEST_SLACK_APP_ID,
+            access_token: "xoxb-valid-prefix",
+            scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.slice(0, 6).join(","),
+            bot_user_id: "U_BOT_1",
+            team: { id: "T1", name: "Team" },
+            authed_user: { id: "U_BEN" },
+          },
+        ];
+
+        for (const [idx, payload] of badOAuthResponses.entries()) {
+          const testLayer = SlackOAuth.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(
+              makeMockHttpClientLayer(
+                () =>
+                  new Response(JSON.stringify(payload), {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  }),
+              ),
+            ),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const started = yield* oauth.startOAuth({
+            caller: { environmentId: "env-ben", environmentPublicKey: "pub-ben" },
+            userId: "user_ben",
+            clientAttemptId: `attempt-bad-${idx}`,
+            returnSurface: "web",
+          });
+          const launchToken = new URL(started.authorizeUrl).searchParams.get("t") ?? "";
+          const auth = yield* oauth.authorize({ launchToken });
+          const state = new URL(auth.redirectUrl).searchParams.get("state") ?? "";
+          const err = yield* Effect.flip(
+            oauth.callback({
+              code: "code-bad",
+              state,
+              csrfNonce: auth.csrfNonce,
+              error: undefined,
+            }),
+          );
+          expect(err._tag).toBe("SlackOAuthUpstreamError");
+        }
+
+        expect(yield* db.select().from(relaySlackInstallations)).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
-    "enforces home-channel caps (max 50, rejects D...) and prunes expired states/routes",
+    "requires Slack route evidence for home channels, enforces active owner links, and prunes expired states/routes",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -292,7 +428,6 @@ describe("SlackOAuth", () => {
           const { db, dbLayer } = yield* makeSlackTestDb;
           const config = makeTestRelayConfig();
           const testLayer = SlackOAuth.layer.pipe(
-            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
             Layer.provideMerge(
               Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
             ),
@@ -334,35 +469,81 @@ describe("SlackOAuth", () => {
           );
           expect(tooMany._tag).toBe("SlackOAuthValidationError");
 
-          // Accepts deduplicated C.../G... IDs.
+          // P1-2: Rejects channels without routed Slack event evidence for this installation.
+          const unverifiedRejected = yield* Effect.flip(
+            oauth.syncHomeChannels({ caller, channelIds: ["C01234567"] }),
+          );
+          expect(unverifiedRejected._tag).toBe("SlackOAuthForbiddenError");
+
+          // Once Slack has routed events from C01234567 and G01234567 to inst-ben, sync succeeds.
+          yield* db.insert(relaySlackThreadRoutes).values([
+            {
+              teamId: "T05PNC06ZAL",
+              channelId: "C01234567",
+              threadTs: "1700000000.000100",
+              installationId: "inst-ben",
+              environmentId: "env-ben",
+              authorizedMessageTsJson: ["1700000000.000100"],
+              lastInboundAt: "2026-12-08T19:00:00.000Z",
+              lastOfflineNoticeAt: null,
+              expiresAt: "2026-12-08T20:01:00.000Z",
+            },
+            {
+              teamId: "T05PNC06ZAL",
+              channelId: "G01234567",
+              threadTs: "1700000000.000101",
+              installationId: "inst-ben",
+              environmentId: "env-ben",
+              authorizedMessageTsJson: ["1700000000.000101"],
+              lastInboundAt: "2026-12-08T19:00:00.000Z",
+              lastOfflineNoticeAt: null,
+              expiresAt: "2027-01-08T20:01:00.000Z",
+            },
+          ]);
           const synced = yield* oauth.syncHomeChannels({
             caller,
             channelIds: ["C01234567", "G01234567", "C01234567"],
           });
           expect(synced.channelIds).toEqual(["C01234567", "G01234567"]);
 
-          // Seed an expired OAuth state and an expired thread route, then prune.
+          // Seed an expired OAuth state, then prune (expires C01234567 route & OAuth state).
           yield* oauth.startOAuth({
             caller,
             userId: "user_ben",
             clientAttemptId: "attempt-exp",
             returnSurface: "web",
           });
-          yield* db.insert(relaySlackThreadRoutes).values({
-            teamId: "T05PNC06ZAL",
-            channelId: "C01234567",
-            threadTs: "1700000000.000100",
-            installationId: "inst-ben",
-            environmentId: "env-ben",
-            lastInboundAt: "2026-12-08T19:00:00.000Z",
-            lastOfflineNoticeAt: null,
-            expiresAt: "2026-12-08T20:01:00.000Z",
-          });
-
           yield* TestClock.adjust(Duration.minutes(5));
           const pruned = yield* oauth.pruneExpired;
           expect(pruned.deletedStates).toBe(1);
           expect(pruned.deletedThreadRoutes).toBe(1);
+
+          // P1-4: Revoking owner's environment_links row (even while another user is linked to the env)
+          // hides installation on getStatus and blocks syncHomeChannels & disconnect.
+          yield* seedEnvironmentLink(db, {
+            userId: "user_other",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          yield* db
+            .update(relayEnvironmentLinks)
+            .set({ revokedAt: "2026-12-08T20:05:00.000Z" })
+            .where(
+              and(
+                eq(relayEnvironmentLinks.userId, "user_ben"),
+                eq(relayEnvironmentLinks.environmentId, "env-ben"),
+              ),
+            );
+          expect(yield* oauth.getStatus({ caller })).toEqual({
+            connected: false,
+            installation: null,
+          });
+          expect(
+            (yield* Effect.flip(oauth.syncHomeChannels({ caller, channelIds: [] })))._tag,
+          ).toBe("SlackOAuthReauthRequiredError");
+          expect((yield* Effect.flip(oauth.disconnect({ caller })))._tag).toBe(
+            "SlackOAuthUnauthorizedError",
+          );
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

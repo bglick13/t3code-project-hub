@@ -66,6 +66,7 @@ describe("Slack HTTP boundary", () => {
                   ok: true,
                   app_id: TEST_SLACK_APP_ID,
                   access_token: "xoxb-http-test",
+                  scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
                   bot_user_id: "U_BOT_1",
                   team: { id: "T_HTTP", name: "Pangram <Labs>" },
                   authed_user: { id: "U_BEN" },
@@ -79,10 +80,15 @@ describe("Slack HTTP boundary", () => {
             });
           });
 
+          const layerSessionStub = Layer.succeed(SlackOAuth.SlackOAuthSessionVerifier, {
+            verifyClerkSession: (req) => Effect.succeed(req.headers["x-test-clerk-user"] ?? null),
+          });
+
           const layerServices = Layer.mergeAll(
             SlackOAuth.layer,
             SlackApiProxy.layer,
             SlackWebhookIngest.layer,
+            layerSessionStub,
           ).pipe(
             Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
             Layer.provideMerge(
@@ -151,9 +157,45 @@ describe("Slack HTTP boundary", () => {
           const startJson = (yield* Effect.promise(() => startRes.json())) as {
             readonly authorizeUrl: string;
           };
+          const launchToken = new URL(startJson.authorizeUrl).searchParams.get("t") ?? "";
 
-          // 2. Authorize sets __Host-b3_slack_oauth cookie and redirects 302 to Slack.
-          const authRes = yield* send(new Request(startJson.authorizeUrl));
+          // 2a. Bare GET without matching Clerk session renders confirmation page (no cookie, no 302).
+          const confirmRes = yield* send(new Request(startJson.authorizeUrl));
+          expect(confirmRes.status).toBe(200);
+          expect(confirmRes.headers.get("set-cookie")).toBeNull();
+          expect(confirmRes.headers.get("x-frame-options")).toBe("DENY");
+          expect(confirmRes.headers.get("content-security-policy")).toContain(
+            "frame-ancestors 'none'",
+          );
+          const confirmHtml = yield* Effect.promise(() => confirmRes.text());
+          expect(confirmHtml).toContain("env-ben");
+          expect(confirmHtml).toContain('method="POST"');
+
+          // 2b. Cross-origin POST confirmation is rejected 403.
+          const crossOriginPost = yield* send(
+            new Request("https://relay.b3hub.dev/v1/slack/oauth/authorize", {
+              method: "POST",
+              headers: {
+                origin: "https://evil.example.com",
+                "content-type": "application/x-www-form-urlencoded",
+              },
+              body: new URLSearchParams({ t: launchToken }).toString(),
+            }),
+          );
+          expect(crossOriginPost.status).toBe(403);
+
+          // 2c. Same-origin POST sets __Host-b3_slack_oauth cookie and redirects 302 to Slack.
+          const authRes = yield* send(
+            new Request("https://relay.b3hub.dev/v1/slack/oauth/authorize", {
+              method: "POST",
+              headers: {
+                origin: "https://relay.b3hub.dev",
+                "sec-fetch-site": "same-origin",
+                "content-type": "application/x-www-form-urlencoded",
+              },
+              body: new URLSearchParams({ t: launchToken }).toString(),
+            }),
+          );
           expect(authRes.status).toBe(302);
           const setCookie = authRes.headers.get("set-cookie") ?? "";
           expect(setCookie).toContain(`${SlackOAuth.SLACK_OAUTH_CSRF_COOKIE}=`);
@@ -163,6 +205,34 @@ describe("Slack HTTP boundary", () => {
           const csrfCookiePair = setCookie.split(";")[0]!;
           const state =
             new URL(authRes.headers.get("location") ?? "").searchParams.get("state") ?? "";
+
+          // 2d. GET with a matching Clerk session auto-mints CSRF cookie and redirects 302 directly.
+          const start2Res = yield* send(
+            new Request("https://relay.b3hub.dev/v1/server/slack/oauth/start", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer t3env_test",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                userId: "user_ben",
+                clientAttemptId: "attempt-http-2",
+                returnSurface: "web",
+              }),
+            }),
+          );
+          const start2Json = (yield* Effect.promise(() => start2Res.json())) as {
+            readonly authorizeUrl: string;
+          };
+          const autoAuthRes = yield* send(
+            new Request(start2Json.authorizeUrl, {
+              headers: { "x-test-clerk-user": "user_ben" },
+            }),
+          );
+          expect(autoAuthRes.status).toBe(302);
+          expect(autoAuthRes.headers.get("set-cookie")).toContain(
+            `${SlackOAuth.SLACK_OAUTH_CSRF_COOKIE}=`,
+          );
 
           // 3. Callback without CSRF cookie fails 400.
           const noCookieRes = yield* send(
@@ -182,9 +252,66 @@ describe("Slack HTTP boundary", () => {
           expect(cbRes.status).toBe(200);
           expect(cbRes.headers.get("set-cookie")).toContain("Max-Age=0");
           expect(cbRes.headers.get("content-security-policy")).toContain("default-src 'none'");
+          expect(cbRes.headers.get("x-frame-options")).toBe("DENY");
           const html = yield* Effect.promise(() => cbRes.text());
           expect(html).toContain("Pangram &lt;Labs&gt;");
           expect(html).toContain("projecthub://app/settings/project-hub");
+
+          // 4b. Unverified channel registration returns 403 slack_forbidden (P1-2).
+          const unverifiedChannelsRes = yield* send(
+            new Request("https://relay.b3hub.dev/v1/server/slack/channels", {
+              method: "PUT",
+              headers: {
+                authorization: "Bearer t3env_test",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ channelIds: ["C0UNVERIFIED"] }),
+            }),
+          );
+          expect(unverifiedChannelsRes.status).toBe(403);
+          const unverifiedJson = (yield* Effect.promise(() => unverifiedChannelsRes.json())) as {
+            readonly code: string;
+          };
+          expect(unverifiedJson.code).toBe("slack_forbidden");
+
+          // 4c. Cross-owner callback conflict returns HTTP 409 (P1-1).
+          yield* seedEnvironmentLink(db, {
+            userId: "user_attacker",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+          const attackerStartRes = yield* send(
+            new Request("https://relay.b3hub.dev/v1/server/slack/oauth/start", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer t3env_test",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({
+                userId: "user_attacker",
+                clientAttemptId: "attempt-hijack-http",
+                returnSurface: "web",
+              }),
+            }),
+          );
+          const attackerStartJson = (yield* Effect.promise(() => attackerStartRes.json())) as {
+            readonly authorizeUrl: string;
+          };
+          const attackerAuthRes = yield* send(
+            new Request(attackerStartJson.authorizeUrl, {
+              headers: { "x-test-clerk-user": "user_attacker" },
+            }),
+          );
+          const attackerCookie = (attackerAuthRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+          const attackerState =
+            new URL(attackerAuthRes.headers.get("location") ?? "").searchParams.get("state") ?? "";
+          const conflictCbRes = yield* send(
+            new Request(
+              `https://relay.b3hub.dev/v1/slack/oauth/callback?code=c2&state=${encodeURIComponent(attackerState)}`,
+              { headers: { cookie: attackerCookie } },
+            ),
+          );
+          expect(conflictCbRes.status).toBe(409);
 
           // 5. Proxy enforces 64 KiB body cap (413) and method allowlist (403).
           const oversizedProxyRes = yield* send(

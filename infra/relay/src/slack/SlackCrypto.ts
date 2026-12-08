@@ -201,7 +201,7 @@ export const verifySlackWebhookSignature = Effect.fn("relay.slack.crypto.verifyW
     readonly signingSecret: Redacted.Redacted<string>;
     readonly timestampHeader: string | undefined;
     readonly signatureHeader: string | undefined;
-    readonly rawBody: string;
+    readonly rawBody: Uint8Array | string;
   }) {
     const rawTs = input.timestampHeader?.trim();
     const rawSig = input.signatureHeader?.trim();
@@ -225,7 +225,12 @@ export const verifySlackWebhookSignature = Effect.fn("relay.slack.crypto.verifyW
       Mac.hmacSha256,
       new TextEncoder().encode(Redacted.value(input.signingSecret)),
     );
-    const basestring = new TextEncoder().encode(`v0:${rawTs}:${input.rawBody}`);
+    const prefixBytes = new TextEncoder().encode(`v0:${rawTs}:`);
+    const bodyBytes =
+      typeof input.rawBody === "string" ? new TextEncoder().encode(input.rawBody) : input.rawBody;
+    const basestring = new Uint8Array(prefixBytes.byteLength + bodyBytes.byteLength);
+    basestring.set(prefixBytes, 0);
+    basestring.set(bodyBytes, prefixBytes.byteLength);
     return yield* mac.verify(key, tagBytes, basestring);
   },
   Effect.orElseSucceed(() => false),

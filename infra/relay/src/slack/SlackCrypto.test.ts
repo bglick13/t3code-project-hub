@@ -89,6 +89,29 @@ describe("SlackCrypto & URL hygiene", () => {
           rawBody,
         }),
       ).toBe(false);
+
+      // Raw Uint8Array with leading UTF-8 BOM verifies over exact wire bytes (not stripped text).
+      const bomBody = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(rawBody)]);
+      const bomSig = yield* signSlackWebhookBody({
+        timestampSeconds: nowSeconds,
+        rawBody: bomBody,
+      });
+      expect(
+        yield* verifySlackWebhookSignature({
+          signingSecret: Redacted.make(TEST_SLACK_SIGNING_SECRET),
+          timestampHeader: String(nowSeconds),
+          signatureHeader: bomSig,
+          rawBody: bomBody,
+        }),
+      ).toBe(true);
+      expect(
+        yield* verifySlackWebhookSignature({
+          signingSecret: Redacted.make(TEST_SLACK_SIGNING_SECRET),
+          timestampHeader: String(nowSeconds),
+          signatureHeader: bomSig,
+          rawBody: new TextDecoder().decode(bomBody),
+        }),
+      ).toBe(false);
     }).pipe(Effect.provide(layerTestCrypto)),
   );
 

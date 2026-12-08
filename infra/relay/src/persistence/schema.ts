@@ -388,6 +388,8 @@ export const relaySlackInstallations = pgTable(
       .notNull()
       .default([])
       .$type<ReadonlyArray<string>>(),
+    completedAttemptId: varchar("completed_attempt_id", { length: 128 }),
+    lastOfflineNoticeAt: varchar("last_offline_notice_at", { length: 64 }),
     createdAt: varchar("created_at", { length: 64 }).notNull(),
     updatedAt: varchar("updated_at", { length: 64 }).notNull(),
   },
@@ -414,6 +416,10 @@ export const relaySlackThreadRoutes = pgTable(
       .notNull()
       .references(() => relaySlackInstallations.installationId, { onDelete: "cascade" }),
     environmentId: varchar("environment_id", { length: 191 }).notNull(),
+    authorizedMessageTsJson: jsonb("authorized_message_ts_json")
+      .notNull()
+      .default([])
+      .$type<ReadonlyArray<string>>(),
     lastInboundAt: varchar("last_inbound_at", { length: 64 }),
     lastOfflineNoticeAt: varchar("last_offline_notice_at", { length: 64 }),
     expiresAt: varchar("expires_at", { length: 64 }).notNull(),

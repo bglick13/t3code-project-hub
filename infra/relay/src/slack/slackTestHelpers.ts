@@ -213,17 +213,20 @@ export function makeMockHttpClientLayer(
 export const signSlackWebhookBody = Effect.fn("test.signSlackWebhookBody")(function* (input: {
   readonly signingSecret?: string;
   readonly timestampSeconds: number;
-  readonly rawBody: string;
+  readonly rawBody: Uint8Array | string;
 }) {
   const mac = yield* Mac.Mac;
   const key = yield* Mac.key(
     Mac.hmacSha256,
     new TextEncoder().encode(input.signingSecret ?? TEST_SLACK_SIGNING_SECRET),
   );
-  const tag = yield* mac.sign(
-    key,
-    new TextEncoder().encode(`v0:${input.timestampSeconds}:${input.rawBody}`),
-  );
+  const prefixBytes = new TextEncoder().encode(`v0:${input.timestampSeconds}:`);
+  const bodyBytes =
+    typeof input.rawBody === "string" ? new TextEncoder().encode(input.rawBody) : input.rawBody;
+  const basestring = new Uint8Array(prefixBytes.byteLength + bodyBytes.byteLength);
+  basestring.set(prefixBytes, 0);
+  basestring.set(bodyBytes, prefixBytes.byteLength);
+  const tag = yield* mac.sign(key, basestring);
   return `v0=${bytesToHex(tag)}`;
 });
 

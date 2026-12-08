@@ -1,3 +1,4 @@
+import { TrimmedNonEmptyString } from "@t3tools/contracts";
 import {
   RELAY_SLACK_ALLOWED_API_METHODS,
   RelayAdmissionUnavailableError,
@@ -6,6 +7,7 @@ import {
   RelayEnvironmentPrincipal,
   RelayInternalError,
   RelayRateLimitedError,
+  RelaySlackForbiddenError,
   RelaySlackNotConfiguredError,
   RelaySlackNotFoundError,
   RelaySlackReauthRequiredError,
@@ -13,7 +15,7 @@ import {
   RelayUserNotAllowedError,
   type RelaySlackAllowedApiMethod,
 } from "@t3tools/contracts/relay";
-import { and, eq, gt, gte } from "drizzle-orm";
+import { and, eq, gt, gte, isNull, or, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -35,6 +37,7 @@ import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as RelayDb from "../db.ts";
 import { withoutRedirects } from "../environments/EnvironmentConnector.ts";
 import {
+  relayEnvironmentLinks,
   relaySlackInstallations,
   relaySlackThreadRoutes,
   relaySlackWorkspaces,
@@ -51,17 +54,129 @@ const SLACK_HISTORY_INBOUND_WINDOW = Duration.minutes(5);
 const SLACK_THREAD_ROUTE_TTL = Duration.days(30);
 
 const ALLOWED_METHODS: ReadonlySet<string> = new Set(RELAY_SLACK_ALLOWED_API_METHODS);
-const GET_STYLE_METHODS: ReadonlySet<RelaySlackAllowedApiMethod> = new Set([
-  "conversations.history",
-  "conversations.replies",
-  "users.info",
-]);
 const REVOCATION_SLACK_ERRORS: ReadonlySet<string> = new Set([
   "token_revoked",
   "invalid_auth",
   "account_inactive",
   "not_authed",
 ]);
+
+const SlackLimitValue = Schema.Union([
+  Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })),
+  Schema.String.check(Schema.isPattern(/^[1-9]\d{0,3}$/)),
+]);
+
+const SlackInclusiveValue = Schema.Union([Schema.Boolean, Schema.Literals(["true", "false"])]);
+
+const ChatPostMessagePayload = Schema.Struct({
+  channel: TrimmedNonEmptyString,
+  text: Schema.optional(Schema.String),
+  blocks: Schema.optional(Schema.Array(Schema.Unknown)),
+  thread_ts: Schema.optional(TrimmedNonEmptyString),
+  reply_broadcast: Schema.optional(Schema.Boolean),
+  unfurl_links: Schema.optional(Schema.Boolean),
+  unfurl_media: Schema.optional(Schema.Boolean),
+  mrkdwn: Schema.optional(Schema.Boolean),
+});
+
+const ChatUpdatePayload = Schema.Struct({
+  channel: TrimmedNonEmptyString,
+  ts: TrimmedNonEmptyString,
+  text: Schema.optional(Schema.String),
+  blocks: Schema.optional(Schema.Array(Schema.Unknown)),
+  attachments: Schema.optional(Schema.Array(Schema.Unknown)),
+});
+
+const ReactionPayload = Schema.Struct({
+  channel: TrimmedNonEmptyString,
+  timestamp: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+});
+
+const ConversationsHistoryPayload = Schema.Struct({
+  channel: TrimmedNonEmptyString,
+  latest: Schema.optional(TrimmedNonEmptyString),
+  oldest: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(SlackLimitValue),
+  inclusive: Schema.optional(SlackInclusiveValue),
+  cursor: Schema.optional(TrimmedNonEmptyString),
+});
+
+const ConversationsRepliesPayload = Schema.Struct({
+  channel: TrimmedNonEmptyString,
+  ts: TrimmedNonEmptyString,
+  latest: Schema.optional(TrimmedNonEmptyString),
+  oldest: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(SlackLimitValue),
+  inclusive: Schema.optional(SlackInclusiveValue),
+  cursor: Schema.optional(TrimmedNonEmptyString),
+});
+
+const UsersInfoPayload = Schema.Struct({
+  user: TrimmedNonEmptyString,
+});
+
+const decodeChatPostMessage = Schema.decodeUnknownEffect(ChatPostMessagePayload);
+const decodeChatUpdate = Schema.decodeUnknownEffect(ChatUpdatePayload);
+const decodeReaction = Schema.decodeUnknownEffect(ReactionPayload);
+const decodeConversationsHistory = Schema.decodeUnknownEffect(ConversationsHistoryPayload);
+const decodeConversationsReplies = Schema.decodeUnknownEffect(ConversationsRepliesPayload);
+const decodeUsersInfo = Schema.decodeUnknownEffect(UsersInfoPayload);
+
+type ValidatedSlackProxyCall =
+  | { readonly method: "chat.postMessage"; readonly payload: typeof ChatPostMessagePayload.Type }
+  | { readonly method: "chat.update"; readonly payload: typeof ChatUpdatePayload.Type }
+  | { readonly method: "reactions.add"; readonly payload: typeof ReactionPayload.Type }
+  | { readonly method: "reactions.remove"; readonly payload: typeof ReactionPayload.Type }
+  | {
+      readonly method: "conversations.history";
+      readonly payload: typeof ConversationsHistoryPayload.Type;
+    }
+  | {
+      readonly method: "conversations.replies";
+      readonly payload: typeof ConversationsRepliesPayload.Type;
+    }
+  | { readonly method: "users.info"; readonly payload: typeof UsersInfoPayload.Type };
+
+const decodeValidatedSlackProxyCall = (
+  method: RelaySlackAllowedApiMethod,
+  body: Readonly<Record<string, unknown>>,
+): Effect.Effect<ValidatedSlackProxyCall, Schema.SchemaError> => {
+  switch (method) {
+    case "chat.postMessage":
+      return decodeChatPostMessage(body).pipe(
+        Effect.map((payload) => ({ method, payload }) as const),
+      );
+    case "chat.update":
+      return decodeChatUpdate(body).pipe(Effect.map((payload) => ({ method, payload }) as const));
+    case "reactions.add":
+      return decodeReaction(body).pipe(Effect.map((payload) => ({ method, payload }) as const));
+    case "reactions.remove":
+      return decodeReaction(body).pipe(Effect.map((payload) => ({ method, payload }) as const));
+    case "conversations.history":
+      return decodeConversationsHistory(body).pipe(
+        Effect.map((payload) => ({ method, payload }) as const),
+      );
+    case "conversations.replies":
+      return decodeConversationsReplies(body).pipe(
+        Effect.map((payload) => ({ method, payload }) as const),
+      );
+    case "users.info":
+      return decodeUsersInfo(body).pipe(Effect.map((payload) => ({ method, payload }) as const));
+  }
+};
+
+function buildValidatedQueryParams(
+  entries: ReadonlyArray<readonly [string, string | number | boolean | undefined]>,
+): string {
+  const params = new URLSearchParams();
+  for (const [key, value] of entries) {
+    if (value !== undefined) {
+      params.set(key, String(value));
+    }
+  }
+  return params.toString();
+}
 
 class ProxyBodyTooLarge extends Schema.TaggedError<ProxyBodyTooLarge>()("ProxyBodyTooLarge", {}) {}
 
@@ -155,6 +270,17 @@ const make = Effect.gen(function* () {
         };
       }
 
+      const validatedResult = yield* decodeValidatedSlackProxyCall(input.method, input.body).pipe(
+        Effect.result,
+      );
+      if (Result.isFailure(validatedResult)) {
+        return {
+          status: 400,
+          body: { code: "slack_invalid", reason: `Invalid payload for ${input.method}.` },
+        };
+      }
+      const validated = validatedResult.success;
+
       const slackConfig = config.slack;
       if (slackConfig === undefined) {
         return {
@@ -167,6 +293,7 @@ const make = Effect.gen(function* () {
         .select({
           installationId: relaySlackInstallations.installationId,
           teamId: relaySlackInstallations.teamId,
+          ownerUserId: relaySlackInstallations.ownerUserId,
           environmentId: relaySlackInstallations.environmentId,
           installationStatus: relaySlackInstallations.status,
           dmChannelId: relaySlackInstallations.dmChannelId,
@@ -175,11 +302,24 @@ const make = Effect.gen(function* () {
           workspaceStatus: relaySlackWorkspaces.status,
           botTokenCiphertext: relaySlackWorkspaces.botTokenCiphertext,
           botTokenIv: relaySlackWorkspaces.botTokenIv,
+          activeLinkEnvironmentId: relayEnvironmentLinks.environmentId,
         })
         .from(relaySlackInstallations)
         .innerJoin(
           relaySlackWorkspaces,
           eq(relaySlackInstallations.teamId, relaySlackWorkspaces.teamId),
+        )
+        .leftJoin(
+          relayEnvironmentLinks,
+          and(
+            eq(relayEnvironmentLinks.userId, relaySlackInstallations.ownerUserId),
+            eq(relayEnvironmentLinks.environmentId, relaySlackInstallations.environmentId),
+            eq(
+              relayEnvironmentLinks.environmentPublicKey,
+              relaySlackInstallations.environmentPublicKey,
+            ),
+            isNull(relayEnvironmentLinks.revokedAt),
+          ),
         )
         .where(
           and(
@@ -197,6 +337,12 @@ const make = Effect.gen(function* () {
       if (!row) {
         return { status: 404, body: { code: "slack_not_found" } };
       }
+      if (row.activeLinkEnvironmentId === null) {
+        return {
+          status: 401,
+          body: { code: "slack_reauth_required", reason: "relay_unlinked" },
+        };
+      }
       if (
         row.installationStatus !== "active" ||
         row.workspaceStatus !== "active" ||
@@ -213,25 +359,8 @@ const make = Effect.gen(function* () {
       const nowIso = DateTime.formatIso(now);
 
       // Enforce per-method ACL before decrypting the workspace bot token.
-      const method = input.method;
-      let targetChannel: string | null = null;
-      if (method === "users.info") {
-        const targetUser = readOptionalNonEmptyString(input.body.user);
-        if (targetUser === null) {
-          return {
-            status: 400,
-            body: { code: "slack_invalid", reason: "users.info requires a user ID." },
-          };
-        }
-      } else {
-        targetChannel = readOptionalNonEmptyString(input.body.channel);
-        if (targetChannel === null) {
-          return {
-            status: 400,
-            body: { code: "slack_invalid", reason: `${method} requires a channel ID.` },
-          };
-        }
-
+      if (validated.method !== "users.info") {
+        const targetChannel = validated.payload.channel;
         if (targetChannel.startsWith("D")) {
           if (row.dmChannelId !== targetChannel) {
             return {
@@ -242,13 +371,14 @@ const make = Effect.gen(function* () {
               },
             };
           }
-        } else if (method === "conversations.history" || method === "conversations.replies") {
+        } else if (
+          validated.method === "conversations.history" ||
+          validated.method === "conversations.replies"
+        ) {
           const minInboundIso = DateTime.formatIso(
             DateTime.subtractDuration(now, SLACK_HISTORY_INBOUND_WINDOW),
           );
-          const targetThreadTs =
-            method === "conversations.replies" ? readOptionalNonEmptyString(input.body.ts) : null;
-          const routes = yield* db
+          const routesResult = yield* db
             .select({ threadTs: relaySlackThreadRoutes.threadTs })
             .from(relaySlackThreadRoutes)
             .where(
@@ -256,16 +386,19 @@ const make = Effect.gen(function* () {
                 eq(relaySlackThreadRoutes.teamId, row.teamId),
                 eq(relaySlackThreadRoutes.channelId, targetChannel),
                 eq(relaySlackThreadRoutes.installationId, row.installationId),
-                ...(targetThreadTs !== null
-                  ? [eq(relaySlackThreadRoutes.threadTs, targetThreadTs)]
+                ...(validated.method === "conversations.replies"
+                  ? [eq(relaySlackThreadRoutes.threadTs, validated.payload.ts)]
                   : []),
                 gt(relaySlackThreadRoutes.expiresAt, nowIso),
                 gte(relaySlackThreadRoutes.lastInboundAt, minInboundIso),
               ),
             )
             .limit(1)
-            .pipe(Effect.orElseSucceed(() => []));
-          if (routes.length === 0) {
+            .pipe(Effect.result);
+          if (Result.isFailure(routesResult)) {
+            return { status: 500, body: { code: "internal_error", reason: "persistence_failed" } };
+          }
+          if (routesResult.success.length === 0) {
             return {
               status: 403,
               body: {
@@ -275,20 +408,11 @@ const make = Effect.gen(function* () {
               },
             };
           }
-        } else if (method === "chat.postMessage") {
-          const isHomeChannel = row.homeChannelsJson.includes(targetChannel);
-          if (!isHomeChannel) {
-            const threadTs = readOptionalNonEmptyString(input.body.thread_ts);
-            if (threadTs === null) {
-              return {
-                status: 403,
-                body: {
-                  code: "slack_forbidden",
-                  reason: "Top-level channel posts require a registered home channel.",
-                },
-              };
-            }
-            const routes = yield* db
+        } else if (validated.method === "chat.postMessage") {
+          const threadTs = validated.payload.thread_ts;
+          if (threadTs !== undefined) {
+            // Threaded replies ALWAYS require an active owned route, even inside a home channel.
+            const routesResult = yield* db
               .select({ threadTs: relaySlackThreadRoutes.threadTs })
               .from(relaySlackThreadRoutes)
               .where(
@@ -301,8 +425,14 @@ const make = Effect.gen(function* () {
                 ),
               )
               .limit(1)
-              .pipe(Effect.orElseSucceed(() => []));
-            if (routes.length === 0) {
+              .pipe(Effect.result);
+            if (Result.isFailure(routesResult)) {
+              return {
+                status: 500,
+                body: { code: "internal_error", reason: "persistence_failed" },
+              };
+            }
+            if (routesResult.success.length === 0) {
               return {
                 status: 403,
                 body: {
@@ -311,33 +441,47 @@ const make = Effect.gen(function* () {
                 },
               };
             }
+          } else if (!row.homeChannelsJson.includes(targetChannel)) {
+            return {
+              status: 403,
+              body: {
+                code: "slack_forbidden",
+                reason: "Top-level channel posts require a registered home channel.",
+              },
+            };
           }
         } else {
-          // chat.update, reactions.add, reactions.remove
-          const isHomeChannel = row.homeChannelsJson.includes(targetChannel);
-          if (!isHomeChannel) {
-            const routes = yield* db
-              .select({ threadTs: relaySlackThreadRoutes.threadTs })
-              .from(relaySlackThreadRoutes)
-              .where(
-                and(
-                  eq(relaySlackThreadRoutes.teamId, row.teamId),
-                  eq(relaySlackThreadRoutes.channelId, targetChannel),
-                  eq(relaySlackThreadRoutes.installationId, row.installationId),
-                  gt(relaySlackThreadRoutes.expiresAt, nowIso),
+          // chat.update, reactions.add, reactions.remove: target message must belong to an owned live thread route.
+          const targetMessageTs =
+            validated.method === "chat.update" ? validated.payload.ts : validated.payload.timestamp;
+          const routesResult = yield* db
+            .select({ threadTs: relaySlackThreadRoutes.threadTs })
+            .from(relaySlackThreadRoutes)
+            .where(
+              and(
+                eq(relaySlackThreadRoutes.teamId, row.teamId),
+                eq(relaySlackThreadRoutes.channelId, targetChannel),
+                eq(relaySlackThreadRoutes.installationId, row.installationId),
+                gt(relaySlackThreadRoutes.expiresAt, nowIso),
+                or(
+                  eq(relaySlackThreadRoutes.threadTs, targetMessageTs),
+                  sql`${relaySlackThreadRoutes.authorizedMessageTsJson} @> jsonb_build_array(${targetMessageTs}::text)`,
                 ),
-              )
-              .limit(1)
-              .pipe(Effect.orElseSucceed(() => []));
-            if (routes.length === 0) {
-              return {
-                status: 403,
-                body: {
-                  code: "slack_forbidden",
-                  reason: "Channel is not in home channels or active thread routes.",
-                },
-              };
-            }
+              ),
+            )
+            .limit(1)
+            .pipe(Effect.result);
+          if (Result.isFailure(routesResult)) {
+            return { status: 500, body: { code: "internal_error", reason: "persistence_failed" } };
+          }
+          if (routesResult.success.length === 0) {
+            return {
+              status: 403,
+              body: {
+                code: "slack_forbidden",
+                reason: "Message is not authorized for this installation.",
+              },
+            };
           }
         }
       }
@@ -361,29 +505,79 @@ const make = Effect.gen(function* () {
         "",
       );
       let upstreamRequest: HttpClientRequest.HttpClientRequest;
-      if (GET_STYLE_METHODS.has(method)) {
-        const params = new URLSearchParams();
-        for (const [key, value] of Object.entries(input.body)) {
-          if (
-            typeof value === "string" ||
-            typeof value === "number" ||
-            typeof value === "boolean"
-          ) {
-            params.set(key, String(value));
-          }
-        }
-        const query = params.toString();
+      if (validated.method === "users.info") {
+        const query = buildValidatedQueryParams([["user", validated.payload.user]]);
+        upstreamRequest = HttpClientRequest.get(`${apiBaseUrl}/users.info?${query}`).pipe(
+          HttpClientRequest.setHeader("authorization", `Bearer ${botTokenResult.success}`),
+          HttpClientRequest.setHeader("accept", "application/json"),
+        );
+      } else if (validated.method === "conversations.history") {
+        const query = buildValidatedQueryParams([
+          ["channel", validated.payload.channel],
+          ["latest", validated.payload.latest],
+          ["oldest", validated.payload.oldest],
+          ["limit", validated.payload.limit],
+          ["inclusive", validated.payload.inclusive],
+          ["cursor", validated.payload.cursor],
+        ]);
         upstreamRequest = HttpClientRequest.get(
-          query.length > 0 ? `${apiBaseUrl}/${method}?${query}` : `${apiBaseUrl}/${method}`,
+          `${apiBaseUrl}/conversations.history?${query}`,
+        ).pipe(
+          HttpClientRequest.setHeader("authorization", `Bearer ${botTokenResult.success}`),
+          HttpClientRequest.setHeader("accept", "application/json"),
+        );
+      } else if (validated.method === "conversations.replies") {
+        const query = buildValidatedQueryParams([
+          ["channel", validated.payload.channel],
+          ["ts", validated.payload.ts],
+          ["latest", validated.payload.latest],
+          ["oldest", validated.payload.oldest],
+          ["limit", validated.payload.limit],
+          ["inclusive", validated.payload.inclusive],
+          ["cursor", validated.payload.cursor],
+        ]);
+        upstreamRequest = HttpClientRequest.get(
+          `${apiBaseUrl}/conversations.replies?${query}`,
         ).pipe(
           HttpClientRequest.setHeader("authorization", `Bearer ${botTokenResult.success}`),
           HttpClientRequest.setHeader("accept", "application/json"),
         );
       } else {
-        const built = yield* HttpClientRequest.post(`${apiBaseUrl}/${method}`).pipe(
+        let forwardedBody: Readonly<Record<string, unknown>>;
+        if (validated.method === "chat.postMessage") {
+          const p = validated.payload;
+          forwardedBody = {
+            channel: p.channel,
+            ...(p.text !== undefined ? { text: p.text } : {}),
+            ...(p.blocks !== undefined ? { blocks: p.blocks } : {}),
+            ...(p.thread_ts !== undefined ? { thread_ts: p.thread_ts } : {}),
+            ...(p.reply_broadcast !== undefined ? { reply_broadcast: p.reply_broadcast } : {}),
+            ...(p.unfurl_links !== undefined ? { unfurl_links: p.unfurl_links } : {}),
+            ...(p.unfurl_media !== undefined ? { unfurl_media: p.unfurl_media } : {}),
+            ...(p.mrkdwn !== undefined ? { mrkdwn: p.mrkdwn } : {}),
+          };
+        } else if (validated.method === "chat.update") {
+          const p = validated.payload;
+          forwardedBody = {
+            channel: p.channel,
+            ts: p.ts,
+            ...(p.text !== undefined ? { text: p.text } : {}),
+            ...(p.blocks !== undefined ? { blocks: p.blocks } : {}),
+            ...(p.attachments !== undefined ? { attachments: p.attachments } : {}),
+          };
+        } else {
+          const p = validated.payload;
+          forwardedBody = {
+            channel: p.channel,
+            timestamp: p.timestamp,
+            name: p.name,
+          };
+        }
+
+        const built = yield* HttpClientRequest.post(`${apiBaseUrl}/${validated.method}`).pipe(
           HttpClientRequest.setHeader("authorization", `Bearer ${botTokenResult.success}`),
           HttpClientRequest.setHeader("accept", "application/json"),
-          HttpClientRequest.bodyJson(input.body),
+          HttpClientRequest.bodyJson(forwardedBody),
           Effect.result,
         );
         if (Result.isFailure(built)) {
@@ -445,11 +639,20 @@ const make = Effect.gen(function* () {
       const slackJson = jsonResult.success as Record<string, unknown>;
       if (slackJson.ok === false && typeof slackJson.error === "string") {
         if (REVOCATION_SLACK_ERRORS.has(slackJson.error)) {
-          yield* deliveryService.revokeWorkspace({
-            teamId: row.teamId,
-            reason: "tokens_revoked",
-            enqueueNotifications: true,
-          });
+          yield* deliveryService
+            .revokeWorkspace({
+              teamId: row.teamId,
+              reason: "tokens_revoked",
+              enqueueNotifications: true,
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to persist Slack workspace revocation from proxy", {
+                  teamId: row.teamId,
+                  cause,
+                }),
+              ),
+            );
           return {
             status: 401,
             body: { code: "slack_reauth_required", reason: slackJson.error },
@@ -457,17 +660,16 @@ const make = Effect.gen(function* () {
         }
       }
 
-      // Record outbound thread route on successful channel chat.postMessage so button clicks and
-      // follow-up replies route back to the originating environment.
+      // Record outbound thread route & authorized message ts on successful channel chat.postMessage
+      // without ever overwriting another tenant's route or touching last_inbound_at.
       if (
-        method === "chat.postMessage" &&
+        validated.method === "chat.postMessage" &&
         slackJson.ok === true &&
-        targetChannel !== null &&
-        !targetChannel.startsWith("D")
+        !validated.payload.channel.startsWith("D")
       ) {
-        const routeThreadTs =
-          readOptionalNonEmptyString(input.body.thread_ts) ??
-          readOptionalNonEmptyString(slackJson.ts);
+        const targetChannel = validated.payload.channel;
+        const postedTs = readOptionalNonEmptyString(slackJson.ts);
+        const routeThreadTs = validated.payload.thread_ts ?? postedTs;
         if (routeThreadTs !== null) {
           const expiresAt = DateTime.formatIso(DateTime.addDuration(now, SLACK_THREAD_ROUTE_TTL));
           yield* db
@@ -478,25 +680,39 @@ const make = Effect.gen(function* () {
               threadTs: routeThreadTs,
               installationId: row.installationId,
               environmentId: row.environmentId,
+              authorizedMessageTsJson: postedTs !== null ? [postedTs] : [],
               lastInboundAt: null,
               lastOfflineNoticeAt: null,
               expiresAt,
             })
-            .onConflictDoUpdate({
+            .onConflictDoNothing({
               target: [
                 relaySlackThreadRoutes.teamId,
                 relaySlackThreadRoutes.channelId,
                 relaySlackThreadRoutes.threadTs,
               ],
-              set: {
-                installationId: row.installationId,
-                environmentId: row.environmentId,
-                expiresAt,
-              },
             })
             .pipe(
+              Effect.andThen(
+                postedTs !== null
+                  ? db
+                      .update(relaySlackThreadRoutes)
+                      .set({
+                        expiresAt,
+                        authorizedMessageTsJson: SlackOAuth.appendAuthorizedMessageTsSql(postedTs),
+                      })
+                      .where(
+                        and(
+                          eq(relaySlackThreadRoutes.teamId, row.teamId),
+                          eq(relaySlackThreadRoutes.channelId, targetChannel),
+                          eq(relaySlackThreadRoutes.threadTs, routeThreadTs),
+                          eq(relaySlackThreadRoutes.installationId, row.installationId),
+                        ),
+                      )
+                  : Effect.void,
+              ),
               Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to upsert Slack outbound thread route", {
+                Effect.logWarning("Failed to record Slack outbound thread route", {
                   teamId: row.teamId,
                   channelId: targetChannel,
                   cause,
@@ -662,6 +878,18 @@ export const layerServerApi = HttpApiBuilder.group(
           const principal = yield* RelayEnvironmentPrincipal;
           return yield* slackOAuth.disconnect({ caller: principal }).pipe(
             Effect.catchTags({
+              SlackOAuthUnauthorizedError: () =>
+                currentTraceId.pipe(
+                  Effect.flatMap((traceId) =>
+                    Effect.fail(
+                      new RelayAuthInvalidError({
+                        code: "auth_invalid",
+                        reason: "not_authorized",
+                        traceId,
+                      }),
+                    ),
+                  ),
+                ),
               SlackOAuthPersistenceError: () =>
                 currentTraceId.pipe(
                   Effect.flatMap((traceId) =>
@@ -695,6 +923,18 @@ export const layerServerApi = HttpApiBuilder.group(
                       Effect.fail(
                         new RelaySlackValidationError({
                           code: "slack_invalid",
+                          reason: error.reason,
+                          traceId,
+                        }),
+                      ),
+                    ),
+                  ),
+                SlackOAuthForbiddenError: (error) =>
+                  currentTraceId.pipe(
+                    Effect.flatMap((traceId) =>
+                      Effect.fail(
+                        new RelaySlackForbiddenError({
+                          code: "slack_forbidden",
                           reason: error.reason,
                           traceId,
                         }),

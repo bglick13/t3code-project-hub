@@ -491,7 +491,6 @@ export const layer = Api.make(
     // across requests so a cancelled Worker request cannot strand another request's Clerk lookup.
     const userAdmissionCache = UserAdmission.makeDecisionCache();
     const shareIdentityCache = RelayShareIdentityAuth.makeShareIdentityCache();
-    const slackOfflineNoticeCache = SlackDeliveryQueueConsumer.makeOfflineNoticeCache();
     const layerSharedArtifactObjects = SharedArtifactObjects.layerCloudflareR2(
       sharedArtifactsBucket,
       alchemyRuntimeContext,
@@ -504,7 +503,7 @@ export const layer = Api.make(
       SlackApiProxy.layer,
     )
       .pipe(
-        Layer.provideMerge(SlackDeliveryQueueConsumer.layerWithCache(slackOfflineNoticeCache)),
+        Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
         Layer.provideMerge(
           SlackDeliveryQueue.layerCloudflareQueues(slackDeliveryQueueSender, alchemyRuntimeContext),
         ),

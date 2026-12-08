@@ -1940,6 +1940,7 @@ export const RelaySlackInstallationSummary = Schema.Struct({
   status: RelaySlackInstallationStatus,
   dmChannelId: Schema.NullOr(TrimmedNonEmptyString),
   homeChannelIds: Schema.Array(TrimmedNonEmptyString),
+  completedAttemptId: Schema.NullOr(TrimmedNonEmptyString),
   updatedAt: IsoDateTime,
 });
 export type RelaySlackInstallationSummary = typeof RelaySlackInstallationSummary.Type;
@@ -2412,7 +2413,11 @@ const RelaySlackPublicGroup = HttpApiGroup.make("slackPublic")
   .add(
     HttpApiEndpoint.get("authorizeSlackOAuth", "/v1/slack/oauth/authorize").annotate(
       OpenApi.Summary,
-      "Redeem a single-use launch ticket and redirect to Slack OAuth v2",
+      "Inspect a single-use launch ticket and render confirmation or redirect to Slack OAuth v2",
+    ),
+    HttpApiEndpoint.post("confirmAuthorizeSlackOAuth", "/v1/slack/oauth/authorize").annotate(
+      OpenApi.Summary,
+      "Confirm and redeem a single-use launch ticket, setting CSRF cookie and redirecting to Slack OAuth v2",
     ),
     HttpApiEndpoint.get("callbackSlackOAuth", "/v1/slack/oauth/callback").annotate(
       OpenApi.Summary,

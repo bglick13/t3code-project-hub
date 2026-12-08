@@ -7,7 +7,11 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as RelayDb from "../db.ts";
-import { relaySlackInstallations, relaySlackWorkspaces } from "../persistence/schema.ts";
+import {
+  relaySlackInstallations,
+  relaySlackThreadRoutes,
+  relaySlackWorkspaces,
+} from "../persistence/schema.ts";
 import { SlackDeliveryQueueSender, type SlackDeliveryJob } from "./SlackDeliveryQueue.ts";
 import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
 import * as SlackRateLimiter from "./SlackRateLimiter.ts";
@@ -147,13 +151,20 @@ describe("SlackWebhookIngest", () => {
           is_ext_shared_channel: true,
           event: { type: "app_mention", user: "U1", channel: "C1", ts: "1.1" },
         },
-        // Enterprise Grid install
+        // Enterprise Grid install (both outer flag and authorizations[].is_enterprise_install, including lifecycle)
         {
           type: "event_callback",
           team_id: "T1",
           api_app_id: TEST_SLACK_APP_ID,
           is_enterprise_install: true,
           event: { type: "app_mention", user: "U1", channel: "C1", ts: "1.2" },
+        },
+        {
+          type: "event_callback",
+          team_id: "T1",
+          api_app_id: TEST_SLACK_APP_ID,
+          authorizations: [{ is_enterprise_install: true }],
+          event: { type: "app_uninstalled" },
         },
         // Bot message
         {
@@ -339,6 +350,188 @@ describe("SlackWebhookIngest", () => {
           expect(queued).toHaveLength(4);
           expect(queued[3]?.environmentId).toBe("env-ben");
           expect(queued[3]?.envelope.kind).toBe("interactive");
+          // P1-5: response_url is stripped from forwarded payload and kept strictly in offlineReply.
+          if (queued[3]?.envelope.kind === "interactive") {
+            const forwarded = queued[3].envelope.payload as Record<string, unknown>;
+            expect("response_url" in forwarded).toBe(false);
+          }
+          expect(queued[3]?.offlineReply?.responseUrl).toBe(
+            "https://hooks.slack.com/actions/T05PNC06ZAL/123/abc",
+          );
+          // P1-2: routed message ts values were appended to authorized_message_ts_json.
+          const [benRoute] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.0100"));
+          expect(benRoute?.authorizedMessageTsJson).toEqual([
+            "1800000000.0100",
+            "1800000000.0200",
+            "1800000000.0150",
+          ]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed with 500 on DB or queue errors and enforces the 110 KiB queue job cap (P1-6)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_SECONDS * 1_000);
+          const config = makeTestRelayConfig();
+
+          // 1. DB lookup failure returns HTTP 500 instead of silently degrading to null/200.
+          const dbFailure = new SlackDeliveryQueueConsumer.SlackDeliveryPersistenceError({
+            cause: "postgres connection lost",
+          });
+          const failingDb = {
+            select: () => ({
+              from: () => ({
+                innerJoin: () => ({
+                  innerJoin: () => ({
+                    where: () => ({
+                      limit: () => Effect.fail(dbFailure),
+                    }),
+                  }),
+                  where: () => ({
+                    limit: () => Effect.fail(dbFailure),
+                  }),
+                }),
+              }),
+            }),
+          } as unknown as RelayDb.RelayDb["Service"];
+          const failingDbLayer = SlackWebhookIngest.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(
+              Layer.mergeAll(
+                Layer.succeed(RelayDb.RelayDb, failingDb),
+                Layer.succeed(RelayDb.RelayTransactions, { withTransaction: (eff) => eff }),
+              ),
+            ),
+          );
+          const failingIngest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(failingDbLayer),
+          );
+          const dbFailReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T05PNC06ZAL",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_ELYAS",
+                channel: "C_ENG",
+                channel_type: "channel",
+                ts: "1800000000.0200",
+                thread_ts: "1800000000.0100",
+                text: "<@U_BOT_1> ping",
+              },
+            }),
+          }).pipe(Effect.provide(failingDbLayer));
+          expect((yield* failingIngest.handleEvents(dbFailReq)).status).toBe(500);
+
+          // 2. Queue send failure returns HTTP 500; oversized jobs trim blocks or fail 413.
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          let failQueue = true;
+          const queued: Array<SlackDeliveryJob> = [];
+          const queueTestLayer = SlackWebhookIngest.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) =>
+                  failQueue
+                    ? Effect.fail(new Error("queue down") as never)
+                    : Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T05PNC06ZAL",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          }).pipe(Effect.provide(queueTestLayer));
+          const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(queueTestLayer),
+          );
+
+          const queueFailReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T05PNC06ZAL",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_BEN",
+                channel: "D_BEN",
+                channel_type: "im",
+                ts: "1800000000.0001",
+                text: "hello",
+              },
+            }),
+          }).pipe(Effect.provide(queueTestLayer));
+          expect((yield* ingest.handleEvents(queueFailReq)).status).toBe(500);
+
+          // Oversized blocks get trimmed so the job fits under 110 KiB.
+          failQueue = false;
+          const trimmableReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T05PNC06ZAL",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_BEN",
+                channel: "D_BEN",
+                channel_type: "im",
+                ts: "1800000000.0002",
+                text: "short message",
+                blocks: [
+                  { type: "section", text: { type: "mrkdwn", text: "b".repeat(120 * 1024) } },
+                ],
+              },
+            }),
+          }).pipe(Effect.provide(queueTestLayer));
+          expect((yield* ingest.handleEvents(trimmableReq)).status).toBe(200);
+          expect(queued).toHaveLength(1);
+          expect(
+            new TextEncoder().encode(JSON.stringify(queued[0])).byteLength,
+          ).toBeLessThanOrEqual(SlackWebhookIngest.SLACK_DELIVERY_QUEUE_MAX_JOB_BYTES);
+
+          // Un-trimmable 130 KiB text payload is rejected 413 before queue send.
+          const oversizedReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T05PNC06ZAL",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "message",
+                user: "U_BEN",
+                channel: "D_BEN",
+                channel_type: "im",
+                ts: "1800000000.0003",
+                text: "t".repeat(130 * 1024),
+              },
+            }),
+          }).pipe(Effect.provide(queueTestLayer));
+          expect((yield* ingest.handleEvents(oversizedReq)).status).toBe(413);
+          expect(queued).toHaveLength(1);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

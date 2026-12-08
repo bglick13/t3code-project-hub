@@ -2705,9 +2705,12 @@ export type ProjectHubSlackCreatedLinkCode = typeof ProjectHubSlackCreatedLinkCo
 export const ProjectHubSlackStatus = Schema.Struct({
   configured: Schema.Boolean,
   enabled: Schema.Boolean,
-  transportMode: ProjectHubSlackTransportMode,
-  relayAvailable: Schema.Boolean,
-  tunnelReachable: Schema.Boolean,
+  // Older servers omit relay transport fields; decode with Socket Mode defaults.
+  transportMode: ProjectHubSlackTransportMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("socket_mode" as const)),
+  ),
+  relayAvailable: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  tunnelReachable: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionState: ProjectHubSlackConnectionState,
   copiedStateBlocked: Schema.Boolean,
   policyDeniedBy: Schema.NullOr(Schema.String),
@@ -2715,8 +2718,12 @@ export const ProjectHubSlackStatus = Schema.Struct({
   teamName: Schema.NullOr(Schema.String),
   appId: Schema.NullOr(TrimmedNonEmptyString),
   botUserId: Schema.NullOr(TrimmedNonEmptyString),
-  installedByUserId: Schema.NullOr(TrimmedNonEmptyString),
-  reauthReason: Schema.NullOr(ProjectHubSlackReauthReason),
+  installedByUserId: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  reauthReason: Schema.NullOr(ProjectHubSlackReauthReason).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   appTokenLast4: Schema.NullOr(Schema.String),
   botTokenLast4: Schema.NullOr(Schema.String),
   numConnections: NonNegativeInt,

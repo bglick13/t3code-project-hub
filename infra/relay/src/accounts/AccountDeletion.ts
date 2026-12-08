@@ -38,10 +38,10 @@ import {
   relayMobileDevices,
   relaySlackInstallations,
   relaySlackOAuthStates,
-  relaySlackWorkspaces,
 } from "../persistence/schema.ts";
 import { acquireArtifactShareOwnerLock, r2PrefixForOwner } from "../shares/ArtifactShares.ts";
 import * as SharedArtifactObjects from "../shares/SharedArtifactObjects.ts";
+import { deleteOrphanSlackWorkspace } from "../slack/SlackOAuth.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
 export class AccountDeletionFailed extends Schema.TaggedError<AccountDeletionFailed>()(
@@ -298,15 +298,10 @@ const make = Effect.gen(function* () {
             .delete(relaySlackInstallations)
             .where(eq(relaySlackInstallations.ownerUserId, userId))
             .returning({ teamId: relaySlackInstallations.teamId });
-          for (const teamId of new Set(deletedSlackInstallations.map((row) => row.teamId))) {
-            const remaining = yield* db
-              .select({ installationId: relaySlackInstallations.installationId })
-              .from(relaySlackInstallations)
-              .where(eq(relaySlackInstallations.teamId, teamId))
-              .limit(1);
-            if (remaining.length === 0) {
-              yield* db.delete(relaySlackWorkspaces).where(eq(relaySlackWorkspaces.teamId, teamId));
-            }
+          for (const teamId of [
+            ...new Set(deletedSlackInstallations.map((row) => row.teamId)),
+          ].toSorted()) {
+            yield* deleteOrphanSlackWorkspace(db, teamId);
           }
           if (sharedArtifactObjects._tag === "Some") {
             const deletedShares = yield* db

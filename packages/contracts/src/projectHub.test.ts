@@ -34,6 +34,7 @@ import {
   ProjectHubMemoryWriteInput,
   ProjectHubOutboxListInput,
   ProjectHubOutboxListResult,
+  ProjectHubSlackStatus,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
   ProjectHubTimerResumeInput,
@@ -1007,5 +1008,55 @@ describe("ProjectHub repo path classification (sensitive fork release gate)", ()
       "apps/server/src/projectHub/ProjectOutboxService.ts",
       "packages/contracts/src/clientRpcPermissions.ts",
     ]);
+  });
+});
+
+describe("ProjectHubSlackStatus wire compatibility", () => {
+  it("decodes a pre-#218 Socket Mode status payload with backwards-compatible defaults", () => {
+    const decodeSlackStatus = Schema.decodeUnknownSync(ProjectHubSlackStatus);
+    const legacyPayload = {
+      configured: true,
+      enabled: true,
+      connectionState: "connected",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PNC06ZAL",
+      teamName: "Pangram Labs",
+      appId: "A0TESTAPP1",
+      botUserId: "U_BOT_1",
+      appTokenLast4: "1234",
+      botTokenLast4: "5678",
+      numConnections: 1,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-08T18:00:00.000Z",
+      users: [],
+      hubs: [],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    const decoded = decodeSlackStatus(legacyPayload);
+    expect(decoded.transportMode).toBe("socket_mode");
+    expect(decoded.relayAvailable).toBe(false);
+    expect(decoded.tunnelReachable).toBe(false);
+    expect(decoded.installedByUserId).toBeNull();
+    expect(decoded.reauthReason).toBeNull();
+
+    const relayDecoded = decodeSlackStatus({
+      ...legacyPayload,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      installedByUserId: "U_BEN",
+      reauthReason: "tokens_revoked",
+      connectionState: "reauth_required",
+    });
+    expect(relayDecoded.transportMode).toBe("relay");
+    expect(relayDecoded.relayAvailable).toBe(true);
+    expect(relayDecoded.tunnelReachable).toBe(true);
+    expect(relayDecoded.installedByUserId).toBe("U_BEN");
+    expect(relayDecoded.reauthReason).toBe("tokens_revoked");
   });
 });

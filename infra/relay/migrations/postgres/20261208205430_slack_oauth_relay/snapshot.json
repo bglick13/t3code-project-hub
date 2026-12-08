@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "9",
   "dialect": "postgres",
-  "id": "e526d331-cec2-417f-bf53-90ff6a4e3f91",
+  "id": "5f373052-c949-45c4-985e-267c0cce1cc8",
   "prevIds": ["4a97a966-f306-402a-bc8f-2d374a53aeb2"],
   "footprints": [
     {
@@ -484,6 +484,38 @@
       "row": {
         "schema": "public",
         "table": "relay_slack_installations",
+        "name": "completed_attempt_id",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "last_offline_notice_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
         "name": "created_at",
         "type": "varchar(64)",
         "typeSchema": null,
@@ -794,6 +826,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "authorized_message_ts_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
         "generated": null,
         "identity": null,
         "entityType": "columns"

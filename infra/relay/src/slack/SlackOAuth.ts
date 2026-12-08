@@ -1,3 +1,4 @@
+import { verifyToken } from "@clerk/backend";
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   MAX_RELAY_SLACK_HOME_CHANNELS,
@@ -7,14 +8,17 @@ import {
   type RelaySlackSyncChannelsResponse,
 } from "@t3tools/contracts/relay";
 import { normalizeRelayIssuer } from "@t3tools/shared/relayJwt";
-import { and, eq, isNotNull, isNull, lte, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpClient from "effect/http/HttpClient";
@@ -37,7 +41,6 @@ import {
 } from "../persistence/schema.ts";
 import { encryptBotToken, generateRandomTokenBase64Url, sha256Hex } from "./SlackCrypto.ts";
 import { SlackDeliveryQueueSender, type SlackDeliveryJob } from "./SlackDeliveryQueue.ts";
-import * as SlackDeliveryQueueConsumer from "./SlackDeliveryQueueConsumer.ts";
 import * as SlackRateLimiter from "./SlackRateLimiter.ts";
 
 /** Exact minimal bot scopes required by B3 Project Hub — zero user scopes, zero usergroups:write. */
@@ -60,6 +63,66 @@ const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
 const DEFAULT_SLACK_OAUTH_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize";
 const SLACK_HOME_CHANNEL_ID_PATTERN = /^[CG][A-Z0-9]{6,24}$/;
 const RELAY_SLACK_OAUTH_PATH_PREFIX = "/v1/slack/oauth/";
+const SLACK_OAUTH_CONFIRM_MAX_BODY_BYTES = 4 * 1024;
+const REQUIRED_SLACK_BOT_SCOPE_SET: ReadonlySet<string> = new Set(RELAY_SLACK_BOT_SCOPES);
+
+function hasExactRequiredBotScopes(rawScopes: string | null): boolean {
+  if (rawScopes === null) return false;
+  const parts = rawScopes.split(",").map((scope) => scope.trim());
+  if (parts.length !== REQUIRED_SLACK_BOT_SCOPE_SET.size) return false;
+  const seen = new Set<string>();
+  for (const scope of parts) {
+    if (!REQUIRED_SLACK_BOT_SCOPE_SET.has(scope) || seen.has(scope)) {
+      return false;
+    }
+    seen.add(scope);
+  }
+  return seen.size === REQUIRED_SLACK_BOT_SCOPE_SET.size;
+}
+
+export const MAX_AUTHORIZED_MESSAGE_TS = 50;
+
+/** Atomically appends a message ts to `authorized_message_ts_json`, deduplicated and capped at 50. */
+export function appendAuthorizedMessageTsSql(messageTs: string) {
+  return sql<ReadonlyArray<string>>`(
+    SELECT COALESCE(jsonb_agg(elem ORDER BY ord), '[]'::jsonb)
+    FROM (
+      SELECT elem, ord
+      FROM (
+        SELECT elem, ord
+        FROM jsonb_array_elements_text(
+          CASE
+            WHEN jsonb_typeof(${relaySlackThreadRoutes.authorizedMessageTsJson}) = 'array'
+            THEN ${relaySlackThreadRoutes.authorizedMessageTsJson}
+            ELSE '[]'::jsonb
+          END
+        ) WITH ORDINALITY AS t(elem, ord)
+        WHERE elem <> ${messageTs}
+        UNION ALL
+        SELECT ${messageTs}::text AS elem, 999999999::bigint AS ord
+      ) combined
+      ORDER BY ord DESC
+      LIMIT ${MAX_AUTHORIZED_MESSAGE_TS}
+    ) capped
+  )`;
+}
+
+/** Acquires a row lock on the workspace before checking for remaining installations and deleting. */
+export const deleteOrphanSlackWorkspace = Effect.fn("relay.slack.oauth.deleteOrphanWorkspace")(
+  function* (db: RelayDb.RelayDb["Service"], teamId: string) {
+    yield* db.execute(
+      sql`SELECT team_id FROM relay_slack_workspaces WHERE team_id = ${teamId} FOR UPDATE`,
+    );
+    const remaining = yield* db
+      .select({ installationId: relaySlackInstallations.installationId })
+      .from(relaySlackInstallations)
+      .where(eq(relaySlackInstallations.teamId, teamId))
+      .limit(1);
+    if (remaining.length === 0) {
+      yield* db.delete(relaySlackWorkspaces).where(eq(relaySlackWorkspaces.teamId, teamId));
+    }
+  },
+);
 
 function normalizeUrlForSlackRedaction(url: string): {
   readonly origin: string;
@@ -118,6 +181,16 @@ export class SlackOAuthValidationError extends Schema.TaggedError<SlackOAuthVali
   { reason: Schema.String },
 ) {}
 
+export class SlackOAuthConflictError extends Schema.TaggedError<SlackOAuthConflictError>()(
+  "SlackOAuthConflictError",
+  { reason: Schema.String },
+) {}
+
+export class SlackOAuthForbiddenError extends Schema.TaggedError<SlackOAuthForbiddenError>()(
+  "SlackOAuthForbiddenError",
+  { reason: Schema.String },
+) {}
+
 export class SlackOAuthNotFoundError extends Schema.TaggedError<SlackOAuthNotFoundError>()(
   "SlackOAuthNotFoundError",
   {},
@@ -134,11 +207,23 @@ export class SlackOAuthUpstreamError extends Schema.TaggedError<SlackOAuthUpstre
 ) {}
 
 const isSlackOAuthUpstreamError = Schema.is(SlackOAuthUpstreamError);
+const isSlackOAuthConflictError = Schema.is(SlackOAuthConflictError);
+const isSlackOAuthUnauthorizedError = Schema.is(SlackOAuthUnauthorizedError);
 
 export class SlackOAuthPersistenceError extends Schema.TaggedError<SlackOAuthPersistenceError>()(
   "SlackOAuthPersistenceError",
   { cause: Schema.Defect() },
 ) {}
+
+/** Optional verifier override for Clerk browser sessions on GET /v1/slack/oauth/authorize. */
+export class SlackOAuthSessionVerifier extends Context.Service<
+  SlackOAuthSessionVerifier,
+  {
+    readonly verifyClerkSession: (
+      request: HttpServerRequest.HttpServerRequest,
+    ) => Effect.Effect<string | null>;
+  }
+>()("t3code-relay/slack/SlackOAuth/SlackOAuthSessionVerifier") {}
 
 export interface SlackEnvironmentCaller {
   readonly environmentId: string;
@@ -173,6 +258,12 @@ export class SlackOAuth extends Context.Service<
       | SlackOAuthAdmissionUnavailableError
       | SlackOAuthPersistenceError
     >;
+    readonly inspectLaunchTicket: (input: {
+      readonly launchToken: string;
+    }) => Effect.Effect<
+      { readonly ownerUserId: string; readonly environmentId: string },
+      SlackOAuthNotConfiguredError | SlackOAuthValidationError | SlackOAuthPersistenceError
+    >;
     readonly authorize: (input: {
       readonly launchToken: string;
     }) => Effect.Effect<
@@ -188,6 +279,7 @@ export class SlackOAuth extends Context.Service<
       SlackOAuthCallbackResult,
       | SlackOAuthNotConfiguredError
       | SlackOAuthValidationError
+      | SlackOAuthConflictError
       | SlackOAuthUnauthorizedError
       | SlackOAuthUserNotAllowedError
       | SlackOAuthAdmissionUnavailableError
@@ -199,13 +291,17 @@ export class SlackOAuth extends Context.Service<
     }) => Effect.Effect<RelaySlackStatusResponse, SlackOAuthPersistenceError>;
     readonly disconnect: (input: {
       readonly caller: SlackEnvironmentCaller;
-    }) => Effect.Effect<{ readonly ok: boolean }, SlackOAuthPersistenceError>;
+    }) => Effect.Effect<
+      { readonly ok: boolean },
+      SlackOAuthUnauthorizedError | SlackOAuthPersistenceError
+    >;
     readonly syncHomeChannels: (input: {
       readonly caller: SlackEnvironmentCaller;
       readonly channelIds: ReadonlyArray<string>;
     }) => Effect.Effect<
       RelaySlackSyncChannelsResponse,
       | SlackOAuthValidationError
+      | SlackOAuthForbiddenError
       | SlackOAuthNotFoundError
       | SlackOAuthReauthRequiredError
       | SlackOAuthPersistenceError
@@ -271,8 +367,38 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const webCrypto = yield* WebCrypto.WebCrypto;
   const httpClient = yield* HttpClient.HttpClient;
-  const deliveryService = yield* SlackDeliveryQueueConsumer.SlackDeliveryService;
   const queueSender = yield* SlackDeliveryQueueSender;
+
+  const hasActiveOwnerLink = (input: {
+    readonly ownerUserId: string;
+    readonly environmentId: string;
+    readonly environmentPublicKey: string;
+  }) =>
+    db
+      .select({ environmentId: relayEnvironmentLinks.environmentId })
+      .from(relayEnvironmentLinks)
+      .where(
+        and(
+          eq(relayEnvironmentLinks.userId, input.ownerUserId),
+          eq(relayEnvironmentLinks.environmentId, input.environmentId),
+          eq(relayEnvironmentLinks.environmentPublicKey, input.environmentPublicKey),
+          isNull(relayEnvironmentLinks.revokedAt),
+        ),
+      )
+      .limit(1)
+      .pipe(Effect.map((rows) => rows.length > 0));
+
+  const consumePendingOAuthStatesForEnv = (caller: SlackEnvironmentCaller, nowIso: string) =>
+    db
+      .update(relaySlackOAuthStates)
+      .set({ consumedAt: nowIso })
+      .where(
+        and(
+          eq(relaySlackOAuthStates.environmentId, caller.environmentId),
+          eq(relaySlackOAuthStates.environmentPublicKey, caller.environmentPublicKey),
+          isNull(relaySlackOAuthStates.consumedAt),
+        ),
+      );
 
   const requireSlackConfig = () =>
     config.slack !== undefined
@@ -367,6 +493,48 @@ const make = Effect.gen(function* () {
       return { authorizeUrl, expiresAt };
     },
   );
+
+  const inspectLaunchTicket: SlackOAuth["Service"]["inspectLaunchTicket"] = Effect.fn(
+    "relay.slack.oauth.inspectLaunchTicket",
+  )(function* (input) {
+    yield* requireSlackConfig();
+    const launchToken = input.launchToken.trim();
+    if (launchToken.length === 0) {
+      return yield* new SlackOAuthValidationError({ reason: "Missing launch ticket." });
+    }
+    const launchTokenHash = yield* sha256Hex(launchToken).pipe(
+      Effect.provideService(Digest.Digest, digest),
+      Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })),
+    );
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const rows = yield* db
+      .select({
+        ownerUserId: relaySlackOAuthStates.ownerUserId,
+        environmentId: relaySlackOAuthStates.environmentId,
+        expiresAt: relaySlackOAuthStates.expiresAt,
+        launchConsumedAt: relaySlackOAuthStates.launchConsumedAt,
+        consumedAt: relaySlackOAuthStates.consumedAt,
+      })
+      .from(relaySlackOAuthStates)
+      .where(eq(relaySlackOAuthStates.launchTokenHash, launchTokenHash))
+      .limit(1)
+      .pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+    const row = rows[0];
+    if (
+      !row ||
+      row.launchConsumedAt !== null ||
+      row.consumedAt !== null ||
+      row.expiresAt <= nowIso
+    ) {
+      return yield* new SlackOAuthValidationError({
+        reason: "Slack connect link expired or was already used. Start again from B3 Settings.",
+      });
+    }
+    return {
+      ownerUserId: row.ownerUserId,
+      environmentId: row.environmentId,
+    };
+  });
 
   const authorize: SlackOAuth["Service"]["authorize"] = Effect.fn("relay.slack.oauth.authorize")(
     function* (input) {
@@ -632,12 +800,23 @@ const make = Effect.gen(function* () {
       const teamName = readNonEmptyString(parsed.team?.name) ?? teamId ?? "Slack Workspace";
       const botUserId = readNonEmptyString(parsed.bot_user_id);
       const slackUserId = readNonEmptyString(parsed.authed_user?.id);
-      const scopes = readNonEmptyString(parsed.scope) ?? RELAY_SLACK_BOT_SCOPES.join(",");
+      const rawScopes = readNonEmptyString(parsed.scope);
       if (!botToken || !teamId || !botUserId || !slackUserId) {
         return yield* new SlackOAuthUpstreamError({
           reason: "incomplete_oauth_identity",
         });
       }
+      if (!botToken.startsWith("xoxb-")) {
+        return yield* new SlackOAuthUpstreamError({
+          reason: "invalid_bot_token",
+        });
+      }
+      if (!hasExactRequiredBotScopes(rawScopes)) {
+        return yield* new SlackOAuthUpstreamError({
+          reason: "invalid_oauth_scopes",
+        });
+      }
+      const scopes = RELAY_SLACK_BOT_SCOPES.join(",");
 
       const encrypted = yield* encryptBotToken({
         key: slackConfig.tokenEncryptionKey,
@@ -654,6 +833,57 @@ const make = Effect.gen(function* () {
       const persisted = yield* transactions
         .withTransaction(
           Effect.gen(function* () {
+            // Check existing active installation for (team_id, slack_user_id) before mutating state.
+            const existingForUser = yield* db
+              .select({
+                installationId: relaySlackInstallations.installationId,
+                ownerUserId: relaySlackInstallations.ownerUserId,
+                environmentId: relaySlackInstallations.environmentId,
+                environmentPublicKey: relaySlackInstallations.environmentPublicKey,
+              })
+              .from(relaySlackInstallations)
+              .where(
+                and(
+                  eq(relaySlackInstallations.teamId, teamId),
+                  eq(relaySlackInstallations.slackUserId, slackUserId),
+                  eq(relaySlackInstallations.status, "active"),
+                ),
+              );
+
+            if (existingForUser.some((prior) => prior.ownerUserId !== stateRow.ownerUserId)) {
+              return yield* new SlackOAuthConflictError({
+                reason:
+                  "This Slack account is already connected to another B3 account. Disconnect it there first.",
+              });
+            }
+
+            // Lock existing environment row's old workspace (in sorted teamId order) before upserting
+            // so concurrent workspace-switches or orphan cleanups cannot deadlock or cascade-delete.
+            const existingForEnv = yield* db
+              .select({
+                installationId: relaySlackInstallations.installationId,
+                teamId: relaySlackInstallations.teamId,
+                slackUserId: relaySlackInstallations.slackUserId,
+              })
+              .from(relaySlackInstallations)
+              .where(
+                and(
+                  eq(relaySlackInstallations.environmentId, stateRow.environmentId),
+                  eq(relaySlackInstallations.environmentPublicKey, stateRow.environmentPublicKey),
+                ),
+              )
+              .limit(1);
+            const currentEnvRow = existingForEnv[0];
+            const teamsToLock =
+              currentEnvRow && currentEnvRow.teamId !== teamId
+                ? [currentEnvRow.teamId, teamId].toSorted()
+                : [teamId];
+            for (const lockTeamId of teamsToLock) {
+              yield* db.execute(
+                sql`SELECT team_id FROM relay_slack_workspaces WHERE team_id = ${lockTeamId} FOR UPDATE`,
+              );
+            }
+
             yield* db
               .insert(relaySlackWorkspaces)
               .values({
@@ -686,8 +916,8 @@ const make = Effect.gen(function* () {
                 },
               });
 
-            // Supersede any prior active installation on a different environment for the same (team_id, slack_user_id).
-            const existingForUser = yield* db
+            // Re-check after workspace lock in case a teammate committed concurrently for the same Slack user.
+            const lockedExistingForUser = yield* db
               .select({
                 installationId: relaySlackInstallations.installationId,
                 ownerUserId: relaySlackInstallations.ownerUserId,
@@ -702,6 +932,12 @@ const make = Effect.gen(function* () {
                   eq(relaySlackInstallations.status, "active"),
                 ),
               );
+            if (lockedExistingForUser.some((prior) => prior.ownerUserId !== stateRow.ownerUserId)) {
+              return yield* new SlackOAuthConflictError({
+                reason:
+                  "This Slack account is already connected to another B3 account. Disconnect it there first.",
+              });
+            }
 
             const superseded: Array<{
               readonly installationId: string;
@@ -709,7 +945,7 @@ const make = Effect.gen(function* () {
               readonly environmentId: string;
               readonly environmentPublicKey: string;
             }> = [];
-            for (const prior of existingForUser) {
+            for (const prior of lockedExistingForUser) {
               if (
                 prior.environmentId === stateRow.environmentId &&
                 prior.environmentPublicKey === stateRow.environmentPublicKey
@@ -719,26 +955,16 @@ const make = Effect.gen(function* () {
               yield* db
                 .delete(relaySlackInstallations)
                 .where(eq(relaySlackInstallations.installationId, prior.installationId));
+              yield* consumePendingOAuthStatesForEnv(
+                {
+                  environmentId: prior.environmentId,
+                  environmentPublicKey: prior.environmentPublicKey,
+                },
+                nowIso,
+              );
               superseded.push(prior);
             }
 
-            // Upsert this environment's installation row.
-            const existingForEnv = yield* db
-              .select({
-                installationId: relaySlackInstallations.installationId,
-                teamId: relaySlackInstallations.teamId,
-                slackUserId: relaySlackInstallations.slackUserId,
-              })
-              .from(relaySlackInstallations)
-              .where(
-                and(
-                  eq(relaySlackInstallations.environmentId, stateRow.environmentId),
-                  eq(relaySlackInstallations.environmentPublicKey, stateRow.environmentPublicKey),
-                ),
-              )
-              .limit(1);
-
-            const currentEnvRow = existingForEnv[0];
             let installationId: string;
             if (currentEnvRow) {
               installationId = currentEnvRow.installationId;
@@ -756,22 +982,16 @@ const make = Effect.gen(function* () {
                   slackUserId,
                   ownerUserId: stateRow.ownerUserId,
                   status: "active",
-                  ...(identityChanged ? { dmChannelId: null, homeChannelsJson: [] } : {}),
+                  completedAttemptId: stateRow.clientAttemptId,
+                  ...(identityChanged
+                    ? { dmChannelId: null, homeChannelsJson: [], lastOfflineNoticeAt: null }
+                    : {}),
                   updatedAt: nowIso,
                 })
                 .where(eq(relaySlackInstallations.installationId, installationId));
               // Clean up old workspace if this env switched workspaces and left it orphaned.
               if (currentEnvRow.teamId !== teamId) {
-                const remainingOld = yield* db
-                  .select({ installationId: relaySlackInstallations.installationId })
-                  .from(relaySlackInstallations)
-                  .where(eq(relaySlackInstallations.teamId, currentEnvRow.teamId))
-                  .limit(1);
-                if (remainingOld.length === 0) {
-                  yield* db
-                    .delete(relaySlackWorkspaces)
-                    .where(eq(relaySlackWorkspaces.teamId, currentEnvRow.teamId));
-                }
+                yield* deleteOrphanSlackWorkspace(db, currentEnvRow.teamId);
               }
             } else {
               installationId = newInstallationId;
@@ -785,19 +1005,34 @@ const make = Effect.gen(function* () {
                 status: "active",
                 dmChannelId: null,
                 homeChannelsJson: [],
+                completedAttemptId: stateRow.clientAttemptId,
+                lastOfflineNoticeAt: null,
                 createdAt: nowIso,
                 updatedAt: nowIso,
               });
             }
 
+            // Invalidate any other pending OAuth attempts for this environment.
+            yield* consumePendingOAuthStatesForEnv(
+              {
+                environmentId: stateRow.environmentId,
+                environmentPublicKey: stateRow.environmentPublicKey,
+              },
+              nowIso,
+            );
+
             return { installationId, superseded };
           }),
         )
-        .pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+        .pipe(
+          Effect.mapError((cause) =>
+            isSlackOAuthConflictError(cause) ? cause : new SlackOAuthPersistenceError({ cause }),
+          ),
+        );
 
       const displayName = yield* lookupSlackDisplayName(apiBaseUrl, botToken, slackUserId);
 
-      // Deliver signed oauth_completed immediately over the tunnel, falling back to the queue if unreachable.
+      // Enqueue signed oauth_completed asynchronously so the HTTP callback never blocks on a slow tunnel.
       const completedDeliveryId = yield* random.uuidV4();
       const completedJob: SlackDeliveryJob = {
         deliveryId: completedDeliveryId,
@@ -818,17 +1053,14 @@ const make = Effect.gen(function* () {
           installedAt: nowIso,
         },
       };
-      const directResult = yield* deliveryService.deliverToTunnel(completedJob);
-      if (directResult.outcome !== "delivered") {
-        yield* queueSender.send(completedJob).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to enqueue fallback Slack oauth_completed event", {
-              installationId: persisted.installationId,
-              cause,
-            }),
-          ),
-        );
-      }
+      yield* queueSender.send(completedJob).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to enqueue Slack oauth_completed event", {
+            installationId: persisted.installationId,
+            cause,
+          }),
+        ),
+      );
 
       // Notify any superseded environment (best-effort via queue).
       for (const prior of persisted.superseded) {
@@ -873,9 +1105,11 @@ const make = Effect.gen(function* () {
           installationId: relaySlackInstallations.installationId,
           teamId: relaySlackInstallations.teamId,
           slackUserId: relaySlackInstallations.slackUserId,
+          ownerUserId: relaySlackInstallations.ownerUserId,
           status: relaySlackInstallations.status,
           dmChannelId: relaySlackInstallations.dmChannelId,
           homeChannelsJson: relaySlackInstallations.homeChannelsJson,
+          completedAttemptId: relaySlackInstallations.completedAttemptId,
           updatedAt: relaySlackInstallations.updatedAt,
           teamName: relaySlackWorkspaces.teamName,
           appId: relaySlackWorkspaces.appId,
@@ -893,11 +1127,18 @@ const make = Effect.gen(function* () {
             eq(relaySlackInstallations.environmentPublicKey, caller.environmentPublicKey),
           ),
         )
-        .limit(1)
-        .pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+        .limit(1);
 
       const row = rows[0];
       if (!row) {
+        return { connected: false, installation: null };
+      }
+      const ownerLinked = yield* hasActiveOwnerLink({
+        ownerUserId: row.ownerUserId,
+        environmentId: caller.environmentId,
+        environmentPublicKey: caller.environmentPublicKey,
+      });
+      if (!ownerLinked) {
         return { connected: false, installation: null };
       }
       const effectiveStatus =
@@ -916,41 +1157,63 @@ const make = Effect.gen(function* () {
           status: effectiveStatus,
           dmChannelId: row.dmChannelId,
           homeChannelIds: row.homeChannelsJson,
+          completedAttemptId: row.completedAttemptId,
           updatedAt: row.updatedAt,
         },
       };
     },
+    Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })),
   );
 
   const disconnect: SlackOAuth["Service"]["disconnect"] = Effect.fn("relay.slack.oauth.disconnect")(
     function* ({ caller }) {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
       yield* transactions
         .withTransaction(
           Effect.gen(function* () {
-            const deleted = yield* db
-              .delete(relaySlackInstallations)
+            const existing = yield* db
+              .select({
+                installationId: relaySlackInstallations.installationId,
+                ownerUserId: relaySlackInstallations.ownerUserId,
+                teamId: relaySlackInstallations.teamId,
+              })
+              .from(relaySlackInstallations)
               .where(
                 and(
                   eq(relaySlackInstallations.environmentId, caller.environmentId),
                   eq(relaySlackInstallations.environmentPublicKey, caller.environmentPublicKey),
                 ),
               )
-              .returning({ teamId: relaySlackInstallations.teamId });
-            for (const row of deleted) {
-              const remaining = yield* db
-                .select({ installationId: relaySlackInstallations.installationId })
-                .from(relaySlackInstallations)
-                .where(eq(relaySlackInstallations.teamId, row.teamId))
-                .limit(1);
-              if (remaining.length === 0) {
-                yield* db
-                  .delete(relaySlackWorkspaces)
-                  .where(eq(relaySlackWorkspaces.teamId, row.teamId));
+              .limit(1);
+
+            const row = existing[0];
+            if (row) {
+              const ownerLinked = yield* hasActiveOwnerLink({
+                ownerUserId: row.ownerUserId,
+                environmentId: caller.environmentId,
+                environmentPublicKey: caller.environmentPublicKey,
+              });
+              if (!ownerLinked) {
+                return yield* new SlackOAuthUnauthorizedError({
+                  reason: "Environment does not have an active link for the Slack owner.",
+                });
               }
+              yield* db
+                .delete(relaySlackInstallations)
+                .where(eq(relaySlackInstallations.installationId, row.installationId));
+              yield* deleteOrphanSlackWorkspace(db, row.teamId);
             }
+
+            yield* consumePendingOAuthStatesForEnv(caller, nowIso);
           }),
         )
-        .pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+        .pipe(
+          Effect.mapError((cause) =>
+            isSlackOAuthUnauthorizedError(cause)
+              ? cause
+              : new SlackOAuthPersistenceError({ cause }),
+          ),
+        );
       return { ok: true };
     },
   );
@@ -986,6 +1249,8 @@ const make = Effect.gen(function* () {
     const rows = yield* db
       .select({
         installationId: relaySlackInstallations.installationId,
+        teamId: relaySlackInstallations.teamId,
+        ownerUserId: relaySlackInstallations.ownerUserId,
         status: relaySlackInstallations.status,
       })
       .from(relaySlackInstallations)
@@ -1002,8 +1267,38 @@ const make = Effect.gen(function* () {
     if (!installation) {
       return yield* new SlackOAuthNotFoundError({});
     }
+    const ownerLinked = yield* hasActiveOwnerLink({
+      ownerUserId: installation.ownerUserId,
+      environmentId: caller.environmentId,
+      environmentPublicKey: caller.environmentPublicKey,
+    }).pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+    if (!ownerLinked) {
+      return yield* new SlackOAuthReauthRequiredError({ reason: "relay_unlinked" });
+    }
     if (installation.status !== "active") {
       return yield* new SlackOAuthReauthRequiredError({ reason: "installation_reauth_required" });
+    }
+
+    if (deduped.length > 0) {
+      const observedRows = yield* db
+        .select({ channelId: relaySlackThreadRoutes.channelId })
+        .from(relaySlackThreadRoutes)
+        .where(
+          and(
+            eq(relaySlackThreadRoutes.installationId, installation.installationId),
+            eq(relaySlackThreadRoutes.teamId, installation.teamId),
+            inArray(relaySlackThreadRoutes.channelId, deduped),
+          ),
+        )
+        .pipe(Effect.mapError((cause) => new SlackOAuthPersistenceError({ cause })));
+      const observedSet = new Set(observedRows.map((row) => row.channelId));
+      const unverified = deduped.filter((channelId) => !observedSet.has(channelId));
+      if (unverified.length > 0) {
+        return yield* new SlackOAuthForbiddenError({
+          reason:
+            "Home channels must first receive a routed Slack event for this installation before registration.",
+        });
+      }
     }
 
     const nowIso = DateTime.formatIso(yield* DateTime.now);
@@ -1051,6 +1346,7 @@ const make = Effect.gen(function* () {
 
   return SlackOAuth.of({
     startOAuth,
+    inspectLaunchTicket,
     authorize,
     callback,
     getStatus,
@@ -1108,7 +1404,8 @@ function renderOAuthHtmlPage(input: {
 const SANDBOXED_HTML_HEADERS = {
   "content-type": "text/html; charset=utf-8",
   "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
   "x-content-type-options": "nosniff",
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
@@ -1120,12 +1417,170 @@ function buildSetCsrfCookieHeader(csrfNonce: string): string {
   return `${SLACK_OAUTH_CSRF_COOKIE}=${csrfNonce}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=600`;
 }
 
+function renderOAuthConfirmationPage(input: {
+  readonly environmentId: string;
+  readonly launchToken: string;
+}): string {
+  return renderOAuthHtmlPage({
+    title: "Confirm Slack connection",
+    heading: "Connect Slack to B3 Project Hub",
+    bodyHtml: `You are about to connect your Slack account to B3 environment <code>${escapeHtml(input.environmentId)}</code>. Only continue if you started this connection from your own B3 Settings.<form method="POST" action="/v1/slack/oauth/authorize" style="margin-top:20px"><input type="hidden" name="t" value="${escapeHtml(input.launchToken)}" /><button type="submit" style="padding:10px 16px;border-radius:8px;border:0;background:#111;color:#fff;font-size:15px;font-weight:500;cursor:pointer">Continue to Slack</button></form>`,
+  });
+}
+
+function isSameOriginPost(
+  request: HttpServerRequest.HttpServerRequest,
+  expectedOrigin: string,
+): boolean {
+  const origin = request.headers.origin?.trim();
+  const secFetchSite = request.headers["sec-fetch-site"]?.trim().toLowerCase();
+  if (origin !== undefined && origin !== expectedOrigin) return false;
+  if (secFetchSite !== undefined && secFetchSite !== "same-origin") return false;
+  return origin === expectedOrigin || secFetchSite === "same-origin";
+}
+
+const hasNoRequestBody = (request: HttpServerRequest.HttpServerRequest) =>
+  request.source instanceof Request && request.source.body === null;
+
+const readCappedConfirmBody = (request: HttpServerRequest.HttpServerRequest) =>
+  Effect.suspend(() => {
+    const declaredLength = Number(request.headers["content-length"] ?? "0");
+    if (Number.isFinite(declaredLength) && declaredLength > SLACK_OAUTH_CONFIRM_MAX_BODY_BYTES) {
+      return Effect.fail("too_large" as const);
+    }
+    if (hasNoRequestBody(request)) {
+      return Effect.succeed(new Uint8Array(0));
+    }
+    const chunks: Array<Uint8Array> = [];
+    let total = 0;
+    return request.stream.pipe(
+      Stream.runForEach((chunk) => {
+        total += chunk.length;
+        if (total > SLACK_OAUTH_CONFIRM_MAX_BODY_BYTES) {
+          return Effect.fail("too_large" as const);
+        }
+        chunks.push(chunk);
+        return Effect.void;
+      }),
+      Effect.mapError((err) =>
+        err === "too_large" ? ("too_large" as const) : ("read_error" as const),
+      ),
+      Effect.map(() => {
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          out.set(chunk, offset);
+          offset += chunk.length;
+        }
+        return out;
+      }),
+    );
+  });
+
+const verifyClerkBrowserSession = Effect.fn("relay.slack.oauth.verifyClerkBrowserSession")(
+  function* (
+    request: HttpServerRequest.HttpServerRequest,
+    config: RelayConfiguration.RelayConfiguration["Service"],
+  ) {
+    const authHeader = request.headers.authorization?.trim();
+    const bearerToken =
+      authHeader !== undefined && /^bearer\s+/i.test(authHeader)
+        ? authHeader.replace(/^bearer\s+/i, "").trim()
+        : undefined;
+    const sessionToken =
+      bearerToken && bearerToken.length > 0
+        ? bearerToken
+        : parseCookieHeader(request.headers.cookie, "__session");
+    if (!sessionToken || sessionToken.length === 0) {
+      return null;
+    }
+    return yield* Effect.tryPromise({
+      try: () =>
+        verifyToken(sessionToken, {
+          secretKey: Redacted.value(config.clerkSecretKey),
+        }),
+      catch: () => null,
+    }).pipe(
+      Effect.map((verified) =>
+        typeof verified.sub === "string" && verified.sub.length > 0 ? verified.sub : null,
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+  },
+);
+
 export const layerPublicApi = HttpApiBuilder.group(
   RelayApi,
   "slackPublic",
   Effect.fnUntraced(function* (handlers) {
     const slackOAuth = yield* SlackOAuth;
+    const config = yield* RelayConfiguration.RelayConfiguration;
     const rateLimiter = yield* SlackRateLimiter.SlackRateLimiter;
+    const customSessionVerifier = yield* Effect.serviceOption(SlackOAuthSessionVerifier);
+    const expectedOrigin = new URL(normalizeRelayIssuer(config.relayIssuer)).origin;
+
+    const mapAuthorizeErrors = <A>(
+      effect: Effect.Effect<
+        A,
+        SlackOAuthNotConfiguredError | SlackOAuthValidationError | SlackOAuthPersistenceError
+      >,
+      onSuccess: (value: A) => HttpServerResponse.HttpServerResponse,
+    ) =>
+      effect.pipe(
+        Effect.map(onSuccess),
+        Effect.catchTags({
+          SlackOAuthNotConfiguredError: () =>
+            Effect.succeed(
+              HttpServerResponse.text(
+                renderOAuthHtmlPage({
+                  title: "Slack not configured",
+                  heading: "Slack integration unavailable",
+                  bodyHtml: "Slack OAuth is not configured on this relay.",
+                }),
+                { status: 503, headers: SANDBOXED_HTML_HEADERS },
+              ),
+            ),
+          SlackOAuthValidationError: (error) =>
+            Effect.succeed(
+              HttpServerResponse.text(
+                renderOAuthHtmlPage({
+                  title: "Link expired",
+                  heading: "Could not start Slack connection",
+                  bodyHtml: escapeHtml(error.reason),
+                }),
+                { status: 400, headers: SANDBOXED_HTML_HEADERS },
+              ),
+            ),
+          SlackOAuthPersistenceError: () =>
+            Effect.succeed(
+              HttpServerResponse.text(
+                renderOAuthHtmlPage({
+                  title: "Error",
+                  heading: "Something went wrong",
+                  bodyHtml: "Please try again from B3 Settings.",
+                }),
+                { status: 500, headers: SANDBOXED_HTML_HEADERS },
+              ),
+            ),
+        }),
+      );
+
+    const redirectToSlack = ({
+      redirectUrl,
+      csrfNonce,
+    }: {
+      readonly redirectUrl: string;
+      readonly csrfNonce: string;
+    }) =>
+      HttpServerResponse.empty({
+        status: 302,
+        headers: {
+          location: redirectUrl,
+          "set-cookie": buildSetCsrfCookieHeader(csrfNonce),
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+      });
 
     return handlers
       .handleRaw(
@@ -1144,54 +1599,76 @@ export const layerPublicApi = HttpApiBuilder.group(
           const urlOpt = HttpServerRequest.toURL(request);
           const launchToken =
             urlOpt._tag === "Some" ? (urlOpt.value.searchParams.get("t") ?? "") : "";
-          return yield* slackOAuth.authorize({ launchToken }).pipe(
-            Effect.map(({ redirectUrl, csrfNonce }) =>
-              HttpServerResponse.empty({
-                status: 302,
-                headers: {
-                  location: redirectUrl,
-                  "set-cookie": buildSetCsrfCookieHeader(csrfNonce),
-                  "cache-control": "no-store",
-                  "referrer-policy": "no-referrer",
-                },
-              }),
-            ),
-            Effect.catchTags({
-              SlackOAuthNotConfiguredError: () =>
-                Effect.succeed(
-                  HttpServerResponse.text(
-                    renderOAuthHtmlPage({
-                      title: "Slack not configured",
-                      heading: "Slack integration unavailable",
-                      bodyHtml: "Slack OAuth is not configured on this relay.",
-                    }),
-                    { status: 503, headers: SANDBOXED_HTML_HEADERS },
-                  ),
-                ),
-              SlackOAuthValidationError: (error) =>
-                Effect.succeed(
-                  HttpServerResponse.text(
-                    renderOAuthHtmlPage({
-                      title: "Link expired",
-                      heading: "Could not start Slack connection",
-                      bodyHtml: escapeHtml(error.reason),
-                    }),
-                    { status: 400, headers: SANDBOXED_HTML_HEADERS },
-                  ),
-                ),
-              SlackOAuthPersistenceError: () =>
-                Effect.succeed(
-                  HttpServerResponse.text(
-                    renderOAuthHtmlPage({
-                      title: "Error",
-                      heading: "Something went wrong",
-                      bodyHtml: "Please try again from B3 Settings.",
-                    }),
-                    { status: 500, headers: SANDBOXED_HTML_HEADERS },
-                  ),
-                ),
+
+          return yield* mapAuthorizeErrors(
+            Effect.gen(function* () {
+              const ticket = yield* slackOAuth.inspectLaunchTicket({ launchToken });
+              const authenticatedUserId = Option.isSome(customSessionVerifier)
+                ? yield* customSessionVerifier.value.verifyClerkSession(request)
+                : yield* verifyClerkBrowserSession(request, config);
+              if (authenticatedUserId === ticket.ownerUserId) {
+                const redeemed = yield* slackOAuth.authorize({ launchToken });
+                return { kind: "redirect" as const, ...redeemed };
+              }
+              return {
+                kind: "confirm" as const,
+                environmentId: ticket.environmentId,
+                launchToken: launchToken.trim(),
+              };
             }),
+            (outcome) =>
+              outcome.kind === "redirect"
+                ? redirectToSlack(outcome)
+                : HttpServerResponse.text(
+                    renderOAuthConfirmationPage({
+                      environmentId: outcome.environmentId,
+                      launchToken: outcome.launchToken,
+                    }),
+                    { status: 200, headers: SANDBOXED_HTML_HEADERS },
+                  ),
           );
+        }),
+      )
+      .handleRaw(
+        "confirmAuthorizeSlackOAuth",
+        Effect.fn("relay.api.slack.confirmAuthorize")(function* ({ request }) {
+          const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+          if (!(yield* rateLimiter.allowOAuth(`slack-oauth-ip:${clientIp}`))) {
+            return HttpServerResponse.text("Too many requests", {
+              status: 429,
+              headers: {
+                "retry-after": String(SlackRateLimiter.SLACK_OAUTH_RATE_LIMIT.periodSeconds),
+                "cache-control": "no-store",
+              },
+            });
+          }
+          if (!isSameOriginPost(request, expectedOrigin)) {
+            return HttpServerResponse.text(
+              renderOAuthHtmlPage({
+                title: "Forbidden",
+                heading: "Invalid confirmation origin",
+                bodyHtml: "Please confirm the Slack connection directly on this page.",
+              }),
+              { status: 403, headers: SANDBOXED_HTML_HEADERS },
+            );
+          }
+          const rawBody = yield* readCappedConfirmBody(request).pipe(Effect.result);
+          if (Result.isFailure(rawBody)) {
+            return HttpServerResponse.text(
+              renderOAuthHtmlPage({
+                title: "Invalid request",
+                heading: "Could not start Slack connection",
+                bodyHtml: "Malformed confirmation request.",
+              }),
+              {
+                status: rawBody.failure === "too_large" ? 413 : 400,
+                headers: SANDBOXED_HTML_HEADERS,
+              },
+            );
+          }
+          const bodyText = new TextDecoder().decode(rawBody.success);
+          const launchToken = new URLSearchParams(bodyText).get("t") ?? "";
+          return yield* mapAuthorizeErrors(slackOAuth.authorize({ launchToken }), redirectToSlack);
         }),
       )
       .handleRaw(
@@ -1257,6 +1734,14 @@ export const layerPublicApi = HttpApiBuilder.group(
                   htmlResponse(400, {
                     title: "Connection failed",
                     heading: "Could not complete Slack connection",
+                    bodyHtml: escapeHtml(error.reason),
+                  }),
+                ),
+              SlackOAuthConflictError: (error) =>
+                Effect.succeed(
+                  htmlResponse(409, {
+                    title: "Already connected",
+                    heading: "Slack account already connected",
                     bodyHtml: escapeHtml(error.reason),
                   }),
                 ),
