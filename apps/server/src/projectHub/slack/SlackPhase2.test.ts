@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   PROJECT_HUB_MAINTAINER_REVIEW_APPROVE_OPTION_ID,
   PROJECT_HUB_MAINTAINER_REVIEW_REJECT_OPTION_ID,
+  PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProjectId,
   RunId,
   ThreadId,
@@ -58,6 +59,7 @@ const makeTestLayer = (options: {
   readonly calls: Array<RecordedCall>;
   readonly copiedFrom?: EnvironmentId | null;
   readonly onCall?: (call: RecordedCall) => void;
+  readonly chatUpdateError?: (ts: string) => SlackClient.SlackClientError | null;
 }) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -118,7 +120,7 @@ const makeTestLayer = (options: {
               return { channel: input.channel, ts };
             }),
           chatUpdate: (input) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               record({
                 kind: "chatUpdate",
                 channel: input.channel,
@@ -126,7 +128,10 @@ const makeTestLayer = (options: {
                 text: input.text,
                 blocks: input.blocks,
               });
-              return { channel: input.channel, ts: input.ts };
+              const err = options.chatUpdateError?.(input.ts);
+              return err
+                ? Effect.fail(err)
+                : Effect.succeed({ channel: input.channel, ts: input.ts });
             }),
           addReaction: (input) =>
             Effect.sync(() => {
@@ -230,6 +235,30 @@ const makeBlockActionEnvelope = (input: {
   actions: [{ type: "button", action_id: input.actionId, value: input.value }],
 });
 
+const deliverOutbox = (
+  projectId: ProjectId,
+  title: string,
+  extra?: Partial<Parameters<ProjectOutboxService.ProjectOutboxService["Service"]["publish"]>[0]>,
+) =>
+  Effect.gen(function* () {
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+    const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+    const m = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title,
+      body: title,
+      slackReplyEligible: true,
+      ...extra,
+    });
+    return { m, res: yield* mirror.deliverOutboxMessage(m) };
+  });
+
+const acceptDm = (ts: string, text = "alpha: dm") =>
+  acceptInboundSlackMessage({ channel: "D01ALICE", ts, text, isDm: true });
+const acceptPub = (ts: string, text = "<@U01BOT> alpha: pub") =>
+  acceptInboundSlackMessage({ channel: "C01ALPHA", ts, text });
+
 describe("Slack Bridge Phase 2", () => {
   it.effect(
     "renders Block Kit option buttons with opaque handles, answers with slack actor, and locks card via chat.update",
@@ -332,26 +361,17 @@ describe("Slack Bridge Phase 2", () => {
         const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
         const { projectA } = yield* seedConnectedHub;
 
-        const inbound = yield* acceptInboundSlackMessage({
-          channel: "C01ALPHA",
-          ts: "1733660200.000100",
-          text: "<@U01BOT> alpha: check deploy",
-        });
+        const inbound = yield* acceptPub("1733660200.000100", "<@U01BOT> alpha: check deploy");
 
         // 1. Concurrent B3 answer wins -> reverse-state sync updates Slack; stale Slack click gets stale_conflict.
-        const q1 = yield* outbox.publish({
-          projectId: projectA,
-          level: "attention",
-          title: "Pick target",
+        const { m: q1, res: d1 } = yield* deliverOutbox(projectA, "Pick target", {
           body: "Staging or Prod?",
           replyToInboxEventId: inbound.inboxEventId,
-          slackReplyEligible: true,
           options: [
             { id: "staging", label: "Staging", recommended: true },
             { id: "prod", label: "Production" },
           ],
         });
-        const d1 = yield* mirror.deliverOutboxMessage(q1);
         expect(d1.delivered).toBe(true);
         if (!d1.delivered) return;
         q1Ts = d1.ts;
@@ -360,19 +380,14 @@ describe("Slack Bridge Phase 2", () => {
         const prodBtn = q1Buttons!.elements[1]!;
 
         // 2. Publish q2 before starting background mirror so we can deterministically await reverse-sync updates.
-        const q2 = yield* outbox.publish({
-          projectId: projectA,
-          level: "attention",
-          title: "Run cleanup?",
+        const { m: q2, res: d2 } = yield* deliverOutbox(projectA, "Run cleanup?", {
           body: "Optional task.",
           replyToInboxEventId: inbound.inboxEventId,
-          slackReplyEligible: true,
           options: [
             { id: "yes", label: "Yes" },
             { id: "no", label: "No" },
           ],
         });
-        const d2 = yield* mirror.deliverOutboxMessage(q2);
         expect(d2.delivered).toBe(true);
         if (!d2.delivered) return;
         q2Ts = d2.ts;
@@ -423,6 +438,30 @@ describe("Slack Bridge Phase 2", () => {
         const dismissUpdate = calls.find((c) => c.kind === "chatUpdate" && c.ts === d2.ts);
         expect(dismissUpdate?.text).toContain("Dismissed in B3");
         expect(dismissUpdate?.blocks?.some((b) => b.type === "actions")).toBe(false);
+
+        // P1-3: Disabling Slack, mirror_outbox_mode='off', or Hub blocks live & recovery chat.update.
+        const beforeDisable = calls.filter((c) => c.kind === "chatUpdate").length;
+        yield* slack.updateHub({ projectId: projectA, enabled: false });
+        yield* outbox.answer({
+          projectId: projectA,
+          messageId: q1.id,
+          optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+          customText: "secret-answer",
+        });
+        const checkDisabled = () =>
+          mirror.syncOutboxMessageState({ projectId: projectA, outboxId: q1.id }).pipe(
+            Effect.tap((r) =>
+              Effect.sync(() => expect(r).toEqual({ updated: false, reason: "hub_disabled" })),
+            ),
+            Effect.andThen(mirror.reconcileNow()),
+          );
+        yield* checkDisabled();
+        yield* slack.updateHub({ projectId: projectA, enabled: true, mirrorOutboxMode: "off" });
+        yield* checkDisabled();
+        yield* slack.updateHub({ projectId: projectA, mirrorOutboxMode: "correlated_only" });
+        yield* db.sql`UPDATE hub_projects SET enabled = 0 WHERE project_id = ${projectA}`;
+        yield* checkDisabled();
+        expect(calls.filter((c) => c.kind === "chatUpdate")).toHaveLength(beforeDisable);
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(
@@ -680,14 +719,7 @@ describe("Slack Bridge Phase 2", () => {
         const { projectA } = yield* seedConnectedHub;
 
         // With default mirrorOutboxMode: "correlated_only", uncorrelated alerts do NOT post to home channel.
-        const ignoredAlert = yield* outbox.publish({
-          projectId: projectA,
-          level: "attention",
-          title: "Quiet when correlated_only",
-          body: "Should not post.",
-          slackReplyEligible: true,
-        });
-        expect(yield* mirror.deliverOutboxMessage(ignoredAlert)).toEqual({
+        expect((yield* deliverOutbox(projectA, "Quiet when correlated_only")).res).toEqual({
           delivered: false,
           reason: "no_correlation",
         });
@@ -711,20 +743,22 @@ describe("Slack Bridge Phase 2", () => {
         });
 
         // Attention alert is suppressed during Quiet Hours / DND (stays pending for later delivery).
-        const deferredAttention = yield* outbox.publish({
-          projectId: projectA,
-          level: "attention",
-          title: "Nightly summary",
-          body: "Deferred until Quiet Hours ends.",
-          slackReplyEligible: true,
-        });
-        expect(yield* mirror.deliverOutboxMessage(deferredAttention)).toEqual({
+        expect((yield* deliverOutbox(projectA, "Nightly summary")).res).toEqual({
           delivered: false,
           reason: "quiet_hours_suppressed",
         });
         expect(calls.filter((c) => c.kind === "postMessage")).toHaveLength(0);
 
-        // Urgent alert breaks through to home channel immediately as a top-level thread.
+        // P2-3: 25+ Quiet-Hours-deferred attention rows must not starve an urgent alert in reconcileNow().
+        for (let i = 0; i < 25; i += 1) {
+          yield* outbox.publish({
+            projectId: projectA,
+            level: "attention",
+            title: `Q${i}`,
+            body: "D",
+            slackReplyEligible: true,
+          });
+        }
         const urgentAlert = yield* outbox.publish({
           projectId: projectA,
           level: "urgent",
@@ -732,13 +766,15 @@ describe("Slack Bridge Phase 2", () => {
           body: "CI failed on commit abc123.",
           slackReplyEligible: true,
         });
-        const urgentDelivered = yield* mirror.deliverOutboxMessage(urgentAlert);
-        expect(urgentDelivered.delivered).toBe(true);
-        if (!urgentDelivered.delivered) return;
-        expect(urgentDelivered.channelId).toBe("C01ALPHA");
-        expect(urgentDelivered.threadTs).toBe(urgentDelivered.ts);
-        const urgentPost = calls.find((c) => c.ts === urgentDelivered.ts);
+        yield* mirror.reconcileNow();
+        const urgentPost = calls.find(
+          (c) => c.kind === "postMessage" && c.text?.includes(urgentAlert.title),
+        );
+        expect(urgentPost).toBeDefined();
+        expect(calls.filter((c) => c.kind === "postMessage")).toHaveLength(1);
+        expect(urgentPost?.channel).toBe("C01ALPHA");
         expect(urgentPost?.threadTs).toBeUndefined();
+        const urgentDelivered = { ts: urgentPost!.ts! };
 
         // Replying in-thread WITHOUT @mention routes straight back to projectA!
         const replyInHomeThread = yield* slack.handleEventsApiEnvelope({
@@ -791,7 +827,7 @@ describe("Slack Bridge Phase 2", () => {
         const db = yield* ProjectHubDb.ProjectHubDb;
         const fs = yield* FileSystem.FileSystem;
         const board = yield* ProjectBoardService.ProjectBoardService;
-        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
         const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
         const { projectA } = yield* seedConnectedHub;
 
@@ -824,40 +860,26 @@ describe("Slack Bridge Phase 2", () => {
         });
 
         // Later async run (new sourceRunId with ZERO Slack inbound events) notifies with relatedTaskId.
-        const asyncUpdate = yield* outbox.publish({
-          projectId: projectA,
-          level: "attention",
-          title: "Feature X complete",
-          body: "PR ready.",
+        const { res: delivered } = yield* deliverOutbox(projectA, "Feature X complete", {
           sourceRunId: RunId.make("run-async-worker-done"),
           relatedTaskId: task1.id,
-          slackReplyEligible: true,
         });
-        const delivered = yield* mirror.deliverOutboxMessage(asyncUpdate);
         expect(delivered).toMatchObject({
           delivered: true,
           channelId: "C01ALPHA",
           threadTs: "1733660600.000100",
         });
 
-        // 2. Coalesced multi-destination run (DM + channel) must NOT link tasks to either thread.
-        const dmMsg = yield* acceptInboundSlackMessage({
-          channel: "D01ALICE",
-          ts: "1733660601.000100",
-          text: "alpha: secret dm task",
-          isDm: true,
+        // 2. Coalesced multi-destination run (DM + channel) must NOT link tasks OR leak to home_channel_id.
+        yield* slack.updateHub({
+          projectId: projectA,
+          mirrorOutboxMode: "attention",
+          homeChannelId: "C01ALPHA",
         });
-        const chanMsg2 = yield* acceptInboundSlackMessage({
-          channel: "C01ALPHA",
-          ts: "1733660602.000100",
-          text: "<@U01BOT> alpha: public ping",
-        });
+        const dmMsg = yield* acceptDm("1733660601.000100", "alpha: secret dm");
+        const chanMsg2 = yield* acceptPub("1733660602.000100", "<@U01BOT> alpha: ping");
         const coalescedRun = RunId.make("run-coalesced-multi");
-        yield* db.sql`
-          UPDATE hub_inbox_events
-          SET status = 'completed', coordinator_run_id = ${coalescedRun}
-          WHERE id IN (${dmMsg.inboxEventId}, ${chanMsg2.inboxEventId})
-        `;
+        yield* db.sql`UPDATE hub_inbox_events SET status = 'completed', coordinator_run_id = ${coalescedRun} WHERE id IN (${dmMsg.inboxEventId}, ${chanMsg2.inboxEventId})`;
         const leakedTask = yield* board.createTask({
           projectId: projectA,
           title: "DM Secret Task",
@@ -867,19 +889,73 @@ describe("Slack Bridge Phase 2", () => {
           runId: coalescedRun,
           taskId: leakedTask.id,
         });
-        const asyncLeakCheck = yield* outbox.publish({
-          projectId: projectA,
-          level: "attention",
-          title: "DM Secret Task done",
-          body: "Should never leak.",
+        const refused = { delivered: false, reason: "multi_destination_refused" };
+        const leakOut = yield* deliverOutbox(projectA, "Leak", {
           sourceRunId: RunId.make("run-async-2"),
           relatedTaskId: leakedTask.id,
-          slackReplyEligible: true,
         });
-        expect(yield* mirror.deliverOutboxMessage(asyncLeakCheck)).toEqual({
-          delivered: false,
-          reason: "no_slack_origin",
+        expect(leakOut.res).toEqual(refused);
+        const expOut = yield* deliverOutbox(projectA, "Explicit", {
+          replyToInboxEventId: dmMsg.inboxEventId,
+          relatedTaskId: leakedTask.id,
         });
+        expect(expOut.res).toMatchObject({ delivered: true, channelId: "D01ALICE" });
+        // Conflicting sourceRunId (public) vs relatedTaskId (DM) refuses instead of picking one.
+        const dmOnly = yield* acceptDm("1733660603.000100");
+        const dmRun = RunId.make("run-dm-only");
+        yield* db.sql`UPDATE hub_inbox_events SET status = 'completed', coordinator_run_id = ${dmRun} WHERE id = ${dmOnly.inboxEventId}`;
+        const dmTask = yield* board.createTask({ projectId: projectA, title: "DM Private Task" });
+        yield* mirror.recordTaskCreatedDuringRun({
+          projectId: projectA,
+          runId: dmRun,
+          taskId: dmTask.id,
+        });
+        const confOut = yield* deliverOutbox(projectA, "Conflict", {
+          sourceRunId: run1,
+          relatedTaskId: dmTask.id,
+        });
+        expect(confOut.res).toEqual(refused);
+
+        // 3. P1-1: DM button answer alone routes back to DM; coalesced with public mention refuses.
+        const dmCard = yield* deliverOutbox(projectA, "Approve?", {
+          replyToInboxEventId: dmOnly.inboxEventId,
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+        });
+        const dmTs = dmCard.res.delivered ? dmCard.res.ts : "";
+        const btn = calls
+          .find((c) => c.ts === dmTs)
+          ?.blocks?.find((b): b is SlackActionsBlock => b.type === "actions")?.elements[0];
+        if (btn === undefined || btn.value === undefined) throw new Error("missing button");
+        expect(
+          (yield* slack.handleInteractiveEnvelope(
+            makeBlockActionEnvelope({
+              channelId: "D01ALICE",
+              messageTs: dmTs,
+              actionId: btn.action_id,
+              value: btn.value,
+            }),
+          )).outcome,
+        ).toBe("answered");
+        const [ansEvt] = yield* db.sql<{
+          readonly id: string;
+        }>`SELECT id FROM hub_inbox_events WHERE project_id = ${projectA} AND source_id = ${dmCard.m.id} LIMIT 1`;
+        const dmDest = { delivered: true, channelId: "D01ALICE", threadTs: "1733660603.000100" };
+        const runBtn = RunId.make("run-dm-btn");
+        yield* db.sql`UPDATE hub_inbox_events SET status = 'completed', coordinator_run_id = ${runBtn} WHERE id = ${ansEvt!.id}`;
+        expect((yield* deliverOutbox(projectA, "Solo", { sourceRunId: runBtn })).res).toMatchObject(
+          dmDest,
+        );
+        const runMix = RunId.make("run-dm-mix");
+        yield* db.sql`UPDATE hub_inbox_events SET status = 'completed', coordinator_run_id = ${runMix} WHERE id IN (${ansEvt!.id}, ${chanMsg2.inboxEventId})`;
+        expect((yield* deliverOutbox(projectA, "Mixed", { sourceRunId: runMix })).res).toEqual(
+          refused,
+        );
+        expect(
+          (yield* deliverOutbox(projectA, "Explicit", { replyToInboxEventId: ansEvt!.id })).res,
+        ).toMatchObject(dmDest);
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(makeTestLayer({ suffix: "linked-tasks", calls })));
@@ -996,6 +1072,73 @@ describe("Slack Bridge Phase 2", () => {
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(makeTestLayer({ suffix: "artifact-shares", calls })));
+    },
+  );
+
+  it.effect(
+    "recovery skips synced answered-then-dismissed cards, retires deleted cards, and retries transient errors",
+    () => {
+      const calls: Array<RecordedCall> = [];
+      let transientFails = 1;
+      let deletedTs = "";
+      let transientTs = "";
+      const errFor = (ts: string) =>
+        ts === deletedTs
+          ? new SlackClient.SlackClientError({
+              operation: "chat.update",
+              slackError: "message_not_found",
+            })
+          : ts === transientTs && transientFails-- > 0
+            ? new SlackClient.SlackClientError({ operation: "chat.update", status: 500 })
+            : null;
+      return Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+        const { projectA } = yield* seedConnectedHub;
+        const pubIn = yield* acceptPub("1733660801.000100");
+        const opts = [
+          { id: "a", label: "A" },
+          { id: "b", label: "B" },
+        ] as const;
+        const postCard = (title: string) =>
+          deliverOutbox(projectA, title, {
+            replyToInboxEventId: pubIn.inboxEventId,
+            options: opts,
+          }).pipe(Effect.map(({ m, res }) => ({ m, ts: res.delivered ? res.ts : "" })));
+
+        for (let i = 0; i < 25; i += 1) {
+          const { m } = yield* postCard(`D${i}`);
+          yield* outbox.answer({ projectId: projectA, messageId: m.id, optionId: "a" });
+          yield* outbox.dismiss(projectA, m.id);
+          yield* mirror.syncOutboxMessageState({ projectId: projectA, outboxId: m.id });
+        }
+        const [c26, cDel, cTmp] = [
+          yield* postCard("C26"),
+          yield* postCard("Del"),
+          yield* postCard("Tmp"),
+        ];
+        deletedTs = cDel.ts;
+        transientTs = cTmp.ts;
+        for (const id of [c26.m.id, cDel.m.id, cTmp.m.id]) {
+          yield* outbox.answer({ projectId: projectA, messageId: id, optionId: "b" });
+        }
+        const updateTs = () =>
+          calls
+            .filter((c) => c.kind === "chatUpdate")
+            .map((c) => c.ts)
+            .sort();
+        calls.length = 0;
+        yield* mirror.reconcileNow();
+        expect(updateTs()).toEqual([c26.ts, deletedTs, transientTs].sort());
+        calls.length = 0;
+        yield* mirror.reconcileNow();
+        expect(updateTs()).toEqual([transientTs]);
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(
+        Effect.provide(makeTestLayer({ suffix: "r1-recovery", calls, chatUpdateError: errFor })),
+      );
     },
   );
 });

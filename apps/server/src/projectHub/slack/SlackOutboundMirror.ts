@@ -39,6 +39,12 @@ export const SLACK_BOT_TOKEN_SECRET_NAME = "project-hub-slack-bot-token";
 const RECONCILE_INTERVAL_MS = 30_000;
 const MESSAGE_RETENTION_DAYS = 90;
 const OUTBOX_RECOVERY_WINDOW_HOURS = 24;
+const DEFINITIVE_CHAT_UPDATE_ERRORS = new Set([
+  "message_not_found",
+  "channel_not_found",
+  "not_in_channel",
+  "is_archived",
+]);
 
 interface WorkspaceRow {
   readonly team_id: string;
@@ -134,6 +140,7 @@ export type SlackOutboxSyncOutcome =
         | "policy_denied"
         | "workspace_disabled"
         | "missing_token"
+        | "hub_disabled"
         | "not_mirrored"
         | "not_found"
         | "still_open"
@@ -522,19 +529,70 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const isHubMirrorEnabled = (hubRow: SlackHubMirrorRow): boolean =>
+    hubRow.hub_enabled === 1 && hubRow.slack_enabled === 1 && hubRow.mirror_outbox_mode !== "off";
+
+  const readSlackHubMirrorRow = Effect.fnUntraced(function* (projectId: ProjectId) {
+    const rows = yield* db.sql<SlackHubMirrorRow>`
+      SELECT p.enabled AS hub_enabled, h.enabled AS slack_enabled, h.home_channel_id, h.mirror_outbox_mode
+      FROM hub_projects p
+      INNER JOIN hub_slack_hubs h ON h.project_id = p.project_id
+      WHERE p.project_id = ${projectId}
+      LIMIT 1
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackHubMirrorRow>));
+    return rows[0];
+  });
+
+  const slackOriginJoinSql = db.sql`
+    (
+      (m.direction = 'inbound' AND m.inbox_event_id = e.id)
+      OR (
+        m.direction = 'outbound'
+        AND e.source_id = m.outbox_id
+        AND e.kind = 'user_message'
+        AND json_extract(e.payload_json, '$.outboxAnswer.messageId') = m.outbox_id
+        AND (
+          json_extract(e.payload_json, '$.outboxAnswer.answerChannel') = 'slack'
+          OR json_extract(e.payload_json, '$.outboxAnswer.answeredBy.method') = 'slack'
+        )
+      )
+    )
+  `;
+
+  const listSlackDestinations = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    scope: { readonly inboxEventId: string } | { readonly runId: RunId },
+  ): Effect.fn.Return<ReadonlyArray<OutboundDestinationRow>> {
+    const scopeSql =
+      "inboxEventId" in scope
+        ? db.sql`e.id = ${scope.inboxEventId}`
+        : db.sql`e.coordinator_run_id = ${scope.runId} AND e.status IN ('processing', 'completed')`;
+    return yield* db.sql<OutboundDestinationRow>`
+      SELECT DISTINCT m.team_id, m.channel_id, m.thread_ts
+      FROM hub_slack_messages m
+      INNER JOIN hub_inbox_events e
+        ON e.project_id = m.project_id
+       AND ${slackOriginJoinSql}
+      WHERE m.project_id = ${projectId}
+        AND ${scopeSql}
+    `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
+  });
+
   const recordTaskCreatedDuringRun: SlackOutboundMirror["Service"]["recordTaskCreatedDuringRun"] =
     Effect.fn("SlackOutboundMirror.recordTaskCreatedDuringRun")(function* (input) {
       if (stateOwnership.copiedFrom !== null) return;
-      const destinations = yield* db.sql<OutboundDestinationRow>`
-        SELECT DISTINCT m.team_id, m.channel_id, m.thread_ts
-        FROM hub_slack_messages m
-        INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
-        WHERE m.project_id = ${input.projectId}
-          AND e.coordinator_run_id = ${input.runId}
-          AND e.status IN ('processing', 'completed')
-          AND m.direction = 'inbound'
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
-      // Preserve cross-channel leak barrier: only link when the run came from one Slack thread.
+      const destinations = yield* listSlackDestinations(input.projectId, { runId: input.runId });
+      // Preserve cross-channel leak barrier: refuse linking on multi-destination runs and mark the
+      // task ambiguous so later attention alerts never fall through to the public home channel.
+      if (destinations.length > 1) {
+        yield* db.sql`
+          UPDATE hub_tasks
+          SET slack_routing_ambiguous = 1
+          WHERE project_id = ${input.projectId}
+            AND id = ${input.taskId}
+        `.pipe(Effect.ignore);
+        return;
+      }
       if (destinations.length !== 1) return;
       const target = destinations[0]!;
       const updatedAt = yield* nowIso;
@@ -602,46 +660,31 @@ const make = Effect.gen(function* () {
 
     // Priority 1: Explicit replyToInboxEventId.
     if (replyToInboxEventId !== null && replyToInboxEventId.trim().length > 0) {
-      const matched = yield* db.sql<OutboundDestinationRow>`
-        SELECT team_id, channel_id, thread_ts
-        FROM hub_slack_messages
-        WHERE inbox_event_id = ${replyToInboxEventId}
-          AND project_id = ${authoritative.projectId}
-          AND direction = 'inbound'
-        LIMIT 1
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
-      if (matched[0] === undefined) {
+      const matched = yield* listSlackDestinations(authoritative.projectId, {
+        inboxEventId: replyToInboxEventId,
+      });
+      if (matched.length === 0) {
         return { kind: "none", reason: "reply_target_not_found" };
       }
+      if (matched.length > 1) {
+        return { kind: "none", reason: "multi_destination_refused" };
+      }
+      const dest = matched[0]!;
       return {
         kind: "thread",
-        teamId: matched[0].team_id,
-        channelId: matched[0].channel_id,
-        threadTs: matched[0].thread_ts,
+        teamId: dest.team_id,
+        channelId: dest.channel_id,
+        threadTs: dest.thread_ts,
       };
     }
 
     // Priority 2: Same-run sourceRunId correlation (strictly single-destination).
     let sawSourceRunWithNoSlackOrigin = false;
+    let runDest: OutboundDestinationRow | null = null;
     if (authoritative.sourceRunId !== null) {
-      const destinations = yield* db.sql<OutboundDestinationRow>`
-        SELECT DISTINCT m.team_id, m.channel_id, m.thread_ts
-        FROM hub_slack_messages m
-        INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
-        WHERE m.project_id = ${authoritative.projectId}
-          AND e.coordinator_run_id = ${authoritative.sourceRunId}
-          AND e.status IN ('processing', 'completed')
-          AND m.direction = 'inbound'
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
-      if (destinations.length === 1) {
-        const dest = destinations[0]!;
-        return {
-          kind: "thread",
-          teamId: dest.team_id,
-          channelId: dest.channel_id,
-          threadTs: dest.thread_ts,
-        };
-      }
+      const destinations = yield* listSlackDestinations(authoritative.projectId, {
+        runId: authoritative.sourceRunId,
+      });
       if (destinations.length > 1) {
         yield* Effect.logWarning(
           "SlackOutboundMirror refused auto-correlation for multi-destination coalesced run; explicit replyToInboxEventId is required",
@@ -654,12 +697,29 @@ const make = Effect.gen(function* () {
         );
         return { kind: "none", reason: "multi_destination_refused" };
       }
-      sawSourceRunWithNoSlackOrigin = true;
+      if (destinations.length === 1) {
+        runDest = destinations[0]!;
+      } else {
+        sawSourceRunWithNoSlackOrigin = true;
+      }
     }
 
     // Priority 3: Async relatedTaskId follow-up via hub_slack_threads.linked_task_ids_json.
+    let taskDest: OutboundDestinationRow | null = null;
     const relatedTaskId = authoritative.relatedTaskId?.trim() ?? "";
     if (relatedTaskId.length > 0) {
+      const taskAmbiguityRows = yield* db.sql<{ readonly slack_routing_ambiguous: number }>`
+        SELECT slack_routing_ambiguous FROM hub_tasks
+        WHERE project_id = ${authoritative.projectId} AND id = ${relatedTaskId}
+        LIMIT 1
+      `.pipe(
+        Effect.orElseSucceed(
+          () => [] as ReadonlyArray<{ readonly slack_routing_ambiguous: number }>,
+        ),
+      );
+      if (taskAmbiguityRows[0]?.slack_routing_ambiguous === 1) {
+        return { kind: "none", reason: "multi_destination_refused" };
+      }
       const linkedThreads = yield* db.sql<OutboundDestinationRow>`
         SELECT team_id, channel_id, thread_ts
         FROM hub_slack_threads
@@ -670,18 +730,35 @@ const make = Effect.gen(function* () {
             WHERE value = ${relatedTaskId}
           )
       `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
-      if (linkedThreads.length === 1) {
-        const dest = linkedThreads[0]!;
-        return {
-          kind: "thread",
-          teamId: dest.team_id,
-          channelId: dest.channel_id,
-          threadTs: dest.thread_ts,
-        };
-      }
       if (linkedThreads.length > 1) {
         return { kind: "none", reason: "multi_destination_refused" };
       }
+      taskDest = linkedThreads[0] ?? null;
+      if (
+        runDest !== null &&
+        taskDest !== null &&
+        (runDest.team_id !== taskDest.team_id ||
+          runDest.channel_id !== taskDest.channel_id ||
+          runDest.thread_ts !== taskDest.thread_ts)
+      ) {
+        yield* Effect.logWarning(
+          "SlackOutboundMirror refused conflicting sourceRunId and relatedTaskId destinations",
+          {
+            projectId: authoritative.projectId,
+            outboxId: authoritative.id,
+          },
+        );
+        return { kind: "none", reason: "multi_destination_refused" };
+      }
+    }
+    const threadDest = runDest ?? taskDest;
+    if (threadDest !== null) {
+      return {
+        kind: "thread",
+        teamId: threadDest.team_id,
+        channelId: threadDest.channel_id,
+        threadTs: threadDest.thread_ts,
+      };
     }
 
     // Priority 4: Proactive Hub home channel alert (attention/urgent, respecting Quiet Hours).
@@ -762,24 +839,8 @@ const make = Effect.gen(function* () {
         return { delivered: false, reason: "skipped" };
       }
 
-      const hubRows = yield* db.sql<SlackHubMirrorRow>`
-        SELECT
-          p.enabled AS hub_enabled,
-          h.enabled AS slack_enabled,
-          h.home_channel_id,
-          h.mirror_outbox_mode
-        FROM hub_projects p
-        INNER JOIN hub_slack_hubs h ON h.project_id = p.project_id
-        WHERE p.project_id = ${message.projectId}
-        LIMIT 1
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<SlackHubMirrorRow>));
-      const hubRow = hubRows[0];
-      if (
-        hubRow === undefined ||
-        hubRow.hub_enabled !== 1 ||
-        hubRow.slack_enabled !== 1 ||
-        hubRow.mirror_outbox_mode === "off"
-      ) {
+      const hubRow = yield* readSlackHubMirrorRow(message.projectId);
+      if (hubRow === undefined || !isHubMirrorEnabled(hubRow)) {
         if (hubRow !== undefined && hubRow.hub_enabled !== 1) {
           yield* markOutboxDeliveryStatus(message.id, "pending", "skipped");
         }
@@ -964,6 +1025,11 @@ const make = Effect.gen(function* () {
         return { updated: false, reason: active.reason };
       }
 
+      const hubRow = yield* readSlackHubMirrorRow(input.projectId);
+      if (hubRow === undefined || !isHubMirrorEnabled(hubRow)) {
+        return { updated: false, reason: "hub_disabled" };
+      }
+
       const mirroredRows = yield* db.sql<MirroredOutboxMessageRow>`
         SELECT team_id, channel_id, ts, outbox_revision, delivery_state
         FROM hub_slack_messages
@@ -991,9 +1057,10 @@ const make = Effect.gen(function* () {
       const targetRevision = authoritative.answerRevision ?? 0;
       const rowsNeedingSync = mirroredRows.filter(
         (row) =>
-          input.force === true ||
-          row.delivery_state !== targetDeliveryState ||
-          (row.outbox_revision ?? 0) !== targetRevision,
+          row.delivery_state !== "update_retired" &&
+          (input.force === true ||
+            row.delivery_state !== targetDeliveryState ||
+            (row.outbox_revision ?? 0) !== targetRevision),
       );
       if (rowsNeedingSync.length === 0) {
         return { updated: false, reason: "already_synced" };
@@ -1012,25 +1079,34 @@ const make = Effect.gen(function* () {
             blocks: card.rendered.blocks,
           })
           .pipe(
-            Effect.as(true),
+            Effect.as({ ok: true as const }),
             Effect.catch((error) =>
               Effect.logWarning("SlackOutboundMirror failed to update Slack Outbox message", {
                 projectId: input.projectId,
                 outboxId: input.outboxId,
                 channelId: row.channel_id,
                 error: error.message,
-              }).pipe(Effect.as(false)),
+              }).pipe(
+                Effect.as({
+                  ok: false as const,
+                  definitive:
+                    error.slackError !== undefined &&
+                    DEFINITIVE_CHAT_UPDATE_ERRORS.has(error.slackError),
+                }),
+              ),
             ),
           );
-        if (!res) {
+        if (!res.ok) {
           failed = true;
-          continue;
+          if (!res.definitive) continue;
+        } else {
+          updatedCount += 1;
         }
-        updatedCount += 1;
+        const nextDeliveryState = res.ok ? card.deliveryState : "update_retired";
         yield* db.sql`
           UPDATE hub_slack_messages
           SET
-            delivery_state = ${card.deliveryState},
+            delivery_state = ${nextDeliveryState},
             outbox_revision = ${card.revision},
             action_handles_json = NULL
           WHERE team_id = ${row.team_id}
@@ -1087,22 +1163,23 @@ const make = Effect.gen(function* () {
         AND o.slack_delivery_status = 'pending'
         AND o.created_at >= ${cutoff}
         AND (
-          (o.reply_to_inbox_event_id IS NOT NULL AND EXISTS (
-            SELECT 1 FROM hub_slack_messages m
-            WHERE m.inbox_event_id = o.reply_to_inbox_event_id
-              AND m.project_id = o.project_id
-              AND m.direction = 'inbound'
-          ))
-          OR
-          (o.reply_to_inbox_event_id IS NULL AND o.source_run_id IS NOT NULL AND EXISTS (
+          EXISTS (
             SELECT 1
             FROM hub_slack_messages m
-            INNER JOIN hub_inbox_events e ON e.id = m.inbox_event_id
+            INNER JOIN hub_inbox_events e
+              ON e.project_id = m.project_id
+             AND ${slackOriginJoinSql}
             WHERE m.project_id = o.project_id
-              AND e.coordinator_run_id = o.source_run_id
-              AND e.status IN ('processing', 'completed')
-              AND m.direction = 'inbound'
-          ))
+              AND (
+                (o.reply_to_inbox_event_id IS NOT NULL AND e.id = o.reply_to_inbox_event_id)
+                OR (
+                  o.reply_to_inbox_event_id IS NULL
+                  AND o.source_run_id IS NOT NULL
+                  AND e.coordinator_run_id = o.source_run_id
+                  AND e.status IN ('processing', 'completed')
+                )
+              )
+          )
           OR
           (o.reply_to_inbox_event_id IS NULL AND o.related_task_id IS NOT NULL AND EXISTS (
             SELECT 1 FROM hub_slack_threads t
@@ -1118,7 +1195,10 @@ const make = Effect.gen(function* () {
             o.reply_to_inbox_event_id IS NULL
             AND h.mirror_outbox_mode = 'attention'
             AND h.home_channel_id IS NOT NULL
-            AND o.level IN ('attention', 'urgent')
+            AND (
+              o.level = 'urgent'
+              OR (o.level = 'attention' AND o.status != 'pending')
+            )
             AND o.status NOT IN ('suppressed', 'dismissed')
           )
         )
@@ -1146,13 +1226,20 @@ const make = Effect.gen(function* () {
       INNER JOIN hub_outbox_messages o
         ON o.id = m.outbox_id
        AND o.project_id = m.project_id
-      WHERE m.direction = 'outbound'
+      INNER JOIN hub_projects p ON p.project_id = m.project_id
+      INNER JOIN hub_slack_hubs h ON h.project_id = m.project_id
+      WHERE p.enabled = 1
+        AND h.enabled = 1
+        AND h.mirror_outbox_mode != 'off'
+        AND m.direction = 'outbound'
         AND m.team_id = ${active.teamId}
         AND m.outbox_id IS NOT NULL
+        AND m.delivery_state != 'update_retired'
         AND (
           (o.status = 'dismissed' AND m.delivery_state != 'dismissed')
           OR (
-            o.answered_at IS NOT NULL
+            o.status != 'dismissed'
+            AND o.answered_at IS NOT NULL
             AND (
               m.delivery_state != 'answered'
               OR COALESCE(m.outbox_revision, 0) != COALESCE(o.answer_revision, 0)

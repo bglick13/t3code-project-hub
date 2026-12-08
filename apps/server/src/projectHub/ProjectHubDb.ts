@@ -1147,6 +1147,18 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
               WHERE slack_reply_eligible = 1
           `;
         }
+        const taskColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_tasks)
+        `;
+        if (
+          taskColumns.length > 0 &&
+          !taskColumns.some((column) => column.name === "slack_routing_ambiguous")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_tasks
+            ADD COLUMN slack_routing_ambiguous INTEGER NOT NULL DEFAULT 0
+          `;
+        }
         const appliedAt = yield* nowIso;
         yield* sql`
           INSERT INTO hub_schema_migrations (version, name, applied_at)

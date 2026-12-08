@@ -209,6 +209,7 @@ const OutboxAnswerPayload = Schema.Struct({
   optionId: Schema.String,
   label: Schema.String,
   isCustom: Schema.optional(Schema.Boolean),
+  answerChannel: Schema.optional(Schema.String),
   answeredBy: Schema.optional(ProjectOutboxAnswerActor),
   previousOptionId: Schema.optional(Schema.String),
   previousLabel: Schema.optional(Schema.String),
@@ -1578,6 +1579,7 @@ const make = Effect.gen(function* () {
           optionId: chosen.id,
           label: chosen.label,
           isCustom: chosen.isCustom,
+          ...(input.answerChannel === "slack" ? { answerChannel: "slack" as const } : {}),
           ...(input.actor === undefined ? {} : { answeredBy: input.actor }),
           ...(previous === undefined
             ? {}
