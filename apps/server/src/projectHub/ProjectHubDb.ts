@@ -979,6 +979,50 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(22)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const extMapColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_artifact_external_comment_map)
+        `;
+        if (extMapColumns.length > 0) {
+          if (!extMapColumns.some((column) => column.name === "hidden_at")) {
+            yield* sql`
+              ALTER TABLE hub_artifact_external_comment_map
+              ADD COLUMN hidden_at TEXT
+            `;
+          }
+          if (!extMapColumns.some((column) => column.name === "hidden_by")) {
+            yield* sql`
+              ALTER TABLE hub_artifact_external_comment_map
+              ADD COLUMN hidden_by TEXT
+            `;
+          }
+        }
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_external_comment_map_anchor
+            ON hub_artifact_external_comment_map(local_anchor_id)
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_external_comment_map_post
+            ON hub_artifact_external_comment_map(local_post_id)
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_artifact_share_sync_cursors (
+            scope_key TEXT PRIMARY KEY,
+            last_seq INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL
+          )
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (22, '022_ArtifactShareComments', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

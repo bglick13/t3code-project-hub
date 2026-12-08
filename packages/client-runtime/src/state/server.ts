@@ -2368,6 +2368,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:artifact-share-revoke",
       tag: WS_METHODS.projectHubArtifactShareRevoke,
     }),
+    projectHubArtifactShareSyncComments: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-sync-comments",
+      tag: WS_METHODS.projectHubArtifactShareSyncComments,
+    }),
+    projectHubArtifactShareModerateComment: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-moderate-comment",
+      tag: WS_METHODS.projectHubArtifactShareModerateComment,
+    }),
     projectHubBoardCreateChannel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:board-create-channel",
       tag: WS_METHODS.projectHubBoardCreateChannel,

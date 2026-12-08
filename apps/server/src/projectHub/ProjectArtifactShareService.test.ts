@@ -139,6 +139,28 @@ const makeMockRelayLayer = (recorded: RecordedRelayCalls) => {
         }
         return Effect.succeed({ ok: true });
       }),
+    pullComments: () => Effect.succeed({ comments: [], nextAfterSeq: 0, hasMore: false }),
+    pushOwnerReply: () =>
+      Effect.fail(
+        new ProjectArtifactShareService.ArtifactShareRelayError({
+          operation: "pushOwnerReply",
+          message: "unused in unit test",
+        }),
+      ),
+    pushOwnerResolve: () =>
+      Effect.fail(
+        new ProjectArtifactShareService.ArtifactShareRelayError({
+          operation: "pushOwnerResolve",
+          message: "unused in unit test",
+        }),
+      ),
+    pushOwnerModerate: () =>
+      Effect.fail(
+        new ProjectArtifactShareService.ArtifactShareRelayError({
+          operation: "pushOwnerModerate",
+          message: "unused in unit test",
+        }),
+      ),
   });
 };
 
@@ -180,6 +202,8 @@ describe("ProjectArtifactShareService", () => {
       WS_METHODS.projectHubArtifactShareUpdate,
       WS_METHODS.projectHubArtifactShareRotate,
       WS_METHODS.projectHubArtifactShareRevoke,
+      WS_METHODS.projectHubArtifactShareSyncComments,
+      WS_METHODS.projectHubArtifactShareModerateComment,
     ] as const) {
       expect(RPC_REQUIRED_SCOPES[method]).toBe(AuthOrchestrationOperateScope);
       expect(CLIENT_GUARDED_RPC_SCOPES[method]).toBe(AuthOrchestrationOperateScope);

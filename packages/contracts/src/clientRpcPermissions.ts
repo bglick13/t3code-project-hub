@@ -144,6 +144,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubArtifactShareUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactShareRotate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactShareRevoke]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactShareSyncComments]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactShareModerateComment]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubBoardCreateChannel]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubBoardPost]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubBoardCreateTask]: AuthOrchestrationOperateScope,

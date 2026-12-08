@@ -58,10 +58,17 @@ import {
   RelayInternalError,
   RelayAdmissionUnavailableError,
   RelayUserNotAllowedError,
+  RelayPublicShareCommentCreateRequest,
+  RelayPublicShareCommentModerateRequest,
+  RelayPublicShareCommentResolveRequest,
+  RelayServerShareCommentModerateRequest,
+  RelayServerShareCommentReplyRequest,
+  RelayServerShareCommentResolveRequest,
   RelayServerSharePublishRequest,
   RelayServerShareUpdateConfigRequest,
   RelayServerShareUpdateSnapshotRequest,
   RelayShareAccessDeniedError,
+  RelayShareCommentNotFoundError,
   RelayShareForbiddenError,
   RelayShareIdentityUnavailableError,
   RelayShareNotFoundError,
@@ -301,9 +308,10 @@ export function redactRelayShareUrl(url: string): string {
   return `${origin}${RELAY_SHARE_PATH_PREFIX}<redacted>${suffix}`;
 }
 
-// 16 KiB cap for abuse reports; 64 KiB for share config updates; 12 MiB raw wire cap for 5 MiB
-// decoded snapshots (JSON escaping of quotes/newlines/control chars can expand 5 MiB text past 7 MiB).
+// 16 KiB cap for abuse reports; 32 KiB cap for share comment payloads; 64 KiB for share config
+// updates; 12 MiB raw wire cap for 5 MiB decoded snapshots (JSON escaping can expand 5 MiB text).
 export const MAX_SHARE_REPORT_HTTP_BODY_BYTES = 16 * 1024;
+export const MAX_SHARE_COMMENT_HTTP_BODY_BYTES = 32 * 1024;
 export const MAX_SHARE_CONFIG_HTTP_BODY_BYTES = 64 * 1024;
 export const MAX_SHARE_SNAPSHOT_HTTP_BODY_BYTES = 12 * 1024 * 1024;
 
@@ -329,6 +337,24 @@ const decodeShareUpdateConfigBody = Schema.decodeUnknownEffect(
 );
 const decodeShareReportBody = Schema.decodeUnknownEffect(
   Schema.fromJsonString(RelayShareReportRequest),
+);
+const decodePublicShareCommentCreateBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayPublicShareCommentCreateRequest),
+);
+const decodePublicShareCommentResolveBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayPublicShareCommentResolveRequest),
+);
+const decodePublicShareCommentModerateBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayPublicShareCommentModerateRequest),
+);
+const decodeServerShareCommentReplyBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayServerShareCommentReplyRequest),
+);
+const decodeServerShareCommentResolveBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayServerShareCommentResolveRequest),
+);
+const decodeServerShareCommentModerateBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayServerShareCommentModerateRequest),
 );
 
 const readCappedShareBodyBytes = (
@@ -2090,6 +2116,253 @@ export const layerServerApi = HttpApiBuilder.group(
           }),
           mapRelayCommonApiErrors("not_authorized"),
         ),
+      )
+      .handle(
+        "pullArtifactShareComments",
+        Effect.fn("relay.api.server.pullArtifactShareComments")(
+          function* ({ query }) {
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            const afterSeq =
+              query.afterSeq !== undefined && query.afterSeq.trim().length > 0
+                ? Number.parseInt(query.afterSeq, 10)
+                : 0;
+            const limit =
+              query.limit !== undefined && query.limit.trim().length > 0
+                ? Number.parseInt(query.limit, 10)
+                : undefined;
+            if (!Number.isFinite(afterSeq) || afterSeq < 0) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareValidationError({
+                code: "share_invalid",
+                reason: "afterSeq must be a non-negative integer.",
+                traceId,
+              });
+            }
+            if (limit !== undefined && (!Number.isFinite(limit) || limit < 1)) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareValidationError({
+                code: "share_invalid",
+                reason: "limit must be a positive integer.",
+                traceId,
+              });
+            }
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* sharesOpt.value.pullCommentsForServer({
+              caller: principal,
+              ownerUserId,
+              afterSeq,
+              ...(limit !== undefined ? { limit } : {}),
+              ...(query.shareId !== undefined ? { shareId: query.shareId } : {}),
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handleRaw(
+        "pushArtifactShareOwnerReply",
+        Effect.fn("relay.api.server.pushArtifactShareOwnerReply")(
+          function* ({ params, request }) {
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* enforceShareRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_COMMENT_HTTP_BODY_BYTES,
+              decodeServerShareCommentReplyBody,
+            );
+            return yield* sharesOpt.value.pushOwnerReplyForServer({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              payload,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ShareBodyTooLargeError: (_error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: "snapshot_too_large",
+                traceId,
+              }),
+            ShareBodyInvalidError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareCommentNotFoundError: (_error, traceId) =>
+              new RelayShareCommentNotFoundError({ code: "comment_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareValidationError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareQuotaExceededError: (error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handleRaw(
+        "pushArtifactShareOwnerResolve",
+        Effect.fn("relay.api.server.pushArtifactShareOwnerResolve")(
+          function* ({ params, request }) {
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* enforceShareRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_COMMENT_HTTP_BODY_BYTES,
+              decodeServerShareCommentResolveBody,
+            );
+            return yield* sharesOpt.value.pushOwnerResolveForServer({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              commentId: params.commentId,
+              resolved: payload.resolved,
+              resolvedBy: payload.resolvedBy,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ShareBodyTooLargeError: (_error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: "snapshot_too_large",
+                traceId,
+              }),
+            ShareBodyInvalidError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareCommentNotFoundError: (_error, traceId) =>
+              new RelayShareCommentNotFoundError({ code: "comment_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareValidationError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handleRaw(
+        "pushArtifactShareOwnerModerate",
+        Effect.fn("relay.api.server.pushArtifactShareOwnerModerate")(
+          function* ({ params, request }) {
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* enforceShareRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_COMMENT_HTTP_BODY_BYTES,
+              decodeServerShareCommentModerateBody,
+            );
+            return yield* sharesOpt.value.pushOwnerModerateForServer({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              commentId: params.commentId,
+              action: payload.action,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ShareBodyTooLargeError: (_error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: "snapshot_too_large",
+                traceId,
+              }),
+            ShareBodyInvalidError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareCommentNotFoundError: (_error, traceId) =>
+              new RelayShareCommentNotFoundError({ code: "comment_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
       );
   }),
 );
@@ -2280,6 +2553,335 @@ export const layerArtifactSharesApi = HttpApiBuilder.group(
               }),
             ArtifactShareNotFoundError: (_error, traceId) =>
               new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+        ),
+      )
+      .handle(
+        "listSharedArtifactComments",
+        Effect.fn("relay.api.shares.listComments")(
+          function* ({ params }) {
+            const clientIp = yield* clientIpKey;
+            yield* enforceShareRateLimit(rateLimiter, "share_view", `share-view:${clientIp}`);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const viewerUserId = yield* extractOptionalShareViewerUserId(
+              config,
+              request.headers.authorization,
+            );
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* shares.listCommentsForViewer({
+              token: Redacted.value(params.token),
+              viewerUserId,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareSignInRequiredError: (_error, traceId) =>
+              new RelayShareSignInRequiredError({ error: "sign_in_required", traceId }),
+            ArtifactShareAccessDeniedError: (_error, traceId) =>
+              new RelayShareAccessDeniedError({ error: "access_denied", traceId }),
+            ArtifactShareIdentityUnavailableError: (_error, traceId) =>
+              new RelayShareIdentityUnavailableError({ error: "identity_unavailable", traceId }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+        ),
+      )
+      .handleRaw(
+        "createSharedArtifactComment",
+        Effect.fn("relay.api.shares.createComment")(
+          function* ({ params, request }) {
+            const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+            const viewerUserId = yield* extractOptionalShareViewerUserId(
+              config,
+              request.headers.authorization,
+            );
+            // Rate limit BEFORE reading or parsing any bytes of the request body.
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment",
+              viewerUserId ? `share-comment:${viewerUserId}` : `share-comment-ip:${clientIp}`,
+            );
+            if (viewerUserId === null) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareSignInRequiredError({
+                error: "sign_in_required",
+                traceId,
+              });
+            }
+            const token = Redacted.value(params.token);
+            const shareId = yield* shares.resolveActiveShareIdByToken(token);
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment_share",
+              `share-comment-share:${shareId}`,
+            );
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_COMMENT_HTTP_BODY_BYTES,
+              decodePublicShareCommentCreateBody,
+            );
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* shares.createCommentForViewer({
+              token,
+              viewerUserId,
+              payload,
+            });
+          },
+          mapErrorTags({
+            ShareBodyTooLargeError: (_error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: "snapshot_too_large",
+                traceId,
+              }),
+            ShareBodyInvalidError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareCommentNotFoundError: (_error, traceId) =>
+              new RelayShareCommentNotFoundError({ code: "comment_not_found", traceId }),
+            ArtifactShareSignInRequiredError: (_error, traceId) =>
+              new RelayShareSignInRequiredError({ error: "sign_in_required", traceId }),
+            ArtifactShareAccessDeniedError: (_error, traceId) =>
+              new RelayShareAccessDeniedError({ error: "access_denied", traceId }),
+            ArtifactShareIdentityUnavailableError: (_error, traceId) =>
+              new RelayShareIdentityUnavailableError({ error: "identity_unavailable", traceId }),
+            ArtifactShareValidationError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareQuotaExceededError: (error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+        ),
+      )
+      .handleRaw(
+        "resolveSharedArtifactComment",
+        Effect.fn("relay.api.shares.resolveComment")(
+          function* ({ params, request }) {
+            const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+            const viewerUserId = yield* extractOptionalShareViewerUserId(
+              config,
+              request.headers.authorization,
+            );
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment",
+              viewerUserId ? `share-comment:${viewerUserId}` : `share-comment-ip:${clientIp}`,
+            );
+            if (viewerUserId === null) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareSignInRequiredError({
+                error: "sign_in_required",
+                traceId,
+              });
+            }
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_COMMENT_HTTP_BODY_BYTES,
+              decodePublicShareCommentResolveBody,
+            );
+            const token = Redacted.value(params.token);
+            const shareId = yield* shares.resolveActiveShareIdByToken(token);
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment_share",
+              `share-comment-share:${shareId}`,
+            );
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* shares.resolveCommentForViewer({
+              token,
+              viewerUserId,
+              commentId: params.commentId,
+              resolved: payload.resolved,
+            });
+          },
+          mapErrorTags({
+            ShareBodyTooLargeError: (_error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: "snapshot_too_large",
+                traceId,
+              }),
+            ShareBodyInvalidError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareCommentNotFoundError: (_error, traceId) =>
+              new RelayShareCommentNotFoundError({ code: "comment_not_found", traceId }),
+            ArtifactShareSignInRequiredError: (_error, traceId) =>
+              new RelayShareSignInRequiredError({ error: "sign_in_required", traceId }),
+            ArtifactShareAccessDeniedError: (_error, traceId) =>
+              new RelayShareAccessDeniedError({ error: "access_denied", traceId }),
+            ArtifactShareIdentityUnavailableError: (_error, traceId) =>
+              new RelayShareIdentityUnavailableError({ error: "identity_unavailable", traceId }),
+            ArtifactShareValidationError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+        ),
+      )
+      .handleRaw(
+        "moderateSharedArtifactComment",
+        Effect.fn("relay.api.shares.moderateComment")(
+          function* ({ params, request }) {
+            const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+            const viewerUserId = yield* extractOptionalShareViewerUserId(
+              config,
+              request.headers.authorization,
+            );
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment",
+              viewerUserId ? `share-comment:${viewerUserId}` : `share-comment-ip:${clientIp}`,
+            );
+            if (viewerUserId === null) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareSignInRequiredError({
+                error: "sign_in_required",
+                traceId,
+              });
+            }
+            const payload = yield* decodeCappedShareJson(
+              request,
+              MAX_SHARE_COMMENT_HTTP_BODY_BYTES,
+              decodePublicShareCommentModerateBody,
+            );
+            const token = Redacted.value(params.token);
+            const shareId = yield* shares.resolveActiveShareIdByToken(token);
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment_share",
+              `share-comment-share:${shareId}`,
+            );
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* shares.moderateCommentForViewer({
+              token,
+              viewerUserId,
+              commentId: params.commentId,
+              action: payload.action,
+            });
+          },
+          mapErrorTags({
+            ShareBodyTooLargeError: (_error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: "snapshot_too_large",
+                traceId,
+              }),
+            ShareBodyInvalidError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareCommentNotFoundError: (_error, traceId) =>
+              new RelayShareCommentNotFoundError({ code: "comment_not_found", traceId }),
+            ArtifactShareSignInRequiredError: (_error, traceId) =>
+              new RelayShareSignInRequiredError({ error: "sign_in_required", traceId }),
+            ArtifactShareAccessDeniedError: (_error, traceId) =>
+              new RelayShareAccessDeniedError({ error: "access_denied", traceId }),
+            ArtifactShareIdentityUnavailableError: (_error, traceId) =>
+              new RelayShareIdentityUnavailableError({ error: "identity_unavailable", traceId }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+        ),
+      )
+      .handle(
+        "deleteSharedArtifactComment",
+        Effect.fn("relay.api.shares.deleteComment")(
+          function* ({ params }) {
+            const clientIp = yield* clientIpKey;
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const viewerUserId = yield* extractOptionalShareViewerUserId(
+              config,
+              request.headers.authorization,
+            );
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment",
+              viewerUserId ? `share-comment:${viewerUserId}` : `share-comment-ip:${clientIp}`,
+            );
+            if (viewerUserId === null) {
+              const traceId = yield* currentTraceId;
+              return yield* new RelayShareSignInRequiredError({
+                error: "sign_in_required",
+                traceId,
+              });
+            }
+            const token = Redacted.value(params.token);
+            const shareId = yield* shares.resolveActiveShareIdByToken(token);
+            yield* enforceShareRateLimit(
+              rateLimiter,
+              "share_comment_share",
+              `share-comment-share:${shareId}`,
+            );
+            yield* appendRelayCredentialResponseHeaders;
+            yield* shares.deleteCommentForViewer({
+              token,
+              viewerUserId,
+              commentId: params.commentId,
+            });
+            return { ok: true };
+          },
+          mapErrorTags({
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareCommentNotFoundError: (_error, traceId) =>
+              new RelayShareCommentNotFoundError({ code: "comment_not_found", traceId }),
+            ArtifactShareSignInRequiredError: (_error, traceId) =>
+              new RelayShareSignInRequiredError({ error: "sign_in_required", traceId }),
+            ArtifactShareAccessDeniedError: (_error, traceId) =>
+              new RelayShareAccessDeniedError({ error: "access_denied", traceId }),
+            ArtifactShareIdentityUnavailableError: (_error, traceId) =>
+              new RelayShareIdentityUnavailableError({ error: "identity_unavailable", traceId }),
             ArtifactSharePersistenceError: (_error, traceId) =>
               new RelayInternalError({
                 code: "internal_error",
@@ -2694,7 +3296,7 @@ const enforceRateLimit = Effect.fnUntraced(function* (
 
 const enforceShareRateLimit = Effect.fnUntraced(function* (
   rateLimiter: RelayRateLimiter.RelayRateLimiter["Service"],
-  bucket: "share_view" | "share_publish" | "share_report",
+  bucket: RelayRateLimiter.RelayRateLimiterUnavailableError["bucket"],
   key: string,
 ) {
   const check =
@@ -2702,7 +3304,11 @@ const enforceShareRateLimit = Effect.fnUntraced(function* (
       ? rateLimiter.allowShareView(key)
       : bucket === "share_publish"
         ? rateLimiter.allowSharePublish(key)
-        : rateLimiter.allowShareReport(key);
+        : bucket === "share_comment"
+          ? rateLimiter.allowShareComment(key)
+          : bucket === "share_comment_share"
+            ? rateLimiter.allowShareCommentShare(key)
+            : rateLimiter.allowShareReport(key);
   const allowed = yield* check.pipe(
     Effect.catchTags({
       RelayRateLimiterUnavailableError: Effect.fn("relay.api.share_rate_limiter_unavailable")(
@@ -2729,7 +3335,11 @@ const enforceShareRateLimit = Effect.fnUntraced(function* (
       ? RelayRateLimiter.RELAY_SHARE_VIEW_RATE_LIMIT.periodSeconds
       : bucket === "share_publish"
         ? RelayRateLimiter.RELAY_SHARE_PUBLISH_RATE_LIMIT.periodSeconds
-        : RelayRateLimiter.RELAY_SHARE_REPORT_RATE_LIMIT.periodSeconds;
+        : bucket === "share_comment"
+          ? RelayRateLimiter.RELAY_SHARE_COMMENT_RATE_LIMIT.periodSeconds
+          : bucket === "share_comment_share"
+            ? RelayRateLimiter.RELAY_SHARE_COMMENT_SHARE_RATE_LIMIT.periodSeconds
+            : RelayRateLimiter.RELAY_SHARE_REPORT_RATE_LIMIT.periodSeconds;
   yield* appendRetryAfterSeconds(periodSeconds);
   const traceId = yield* currentTraceId;
   yield* Effect.annotateCurrentSpan({

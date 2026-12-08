@@ -152,6 +152,7 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as ProjectArtifactShareService from "./projectHub/ProjectArtifactShareService.ts";
+import * as ProjectArtifactShareSyncService from "./projectHub/ProjectArtifactShareSyncService.ts";
 import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
 import { createArtifactBrowserPreviewUrl } from "./projectHub/ProjectArtifactBrowserPreview.ts";
 import { type ProjectHubDomainError } from "./projectHub/ProjectHubErrors.ts";
@@ -1643,6 +1644,9 @@ export const layerWsRpc = (
       const projectArtifactSharesOpt = yield* Effect.serviceOption(
         ProjectArtifactShareService.ProjectArtifactShareService,
       );
+      const projectArtifactShareSyncOpt = yield* Effect.serviceOption(
+        ProjectArtifactShareSyncService.ProjectArtifactShareSyncService,
+      );
       const requireProjectArtifactShares = () =>
         Effect.fromOption(projectArtifactSharesOpt).pipe(
           Effect.mapError(
@@ -1650,6 +1654,16 @@ export const layerWsRpc = (
               new ProjectHubRequestError({
                 code: "internal",
                 message: "Project artifact sharing service is unavailable.",
+              }),
+          ),
+        );
+      const requireProjectArtifactShareSync = () =>
+        Effect.fromOption(projectArtifactShareSyncOpt).pipe(
+          Effect.mapError(
+            () =>
+              new ProjectHubRequestError({
+                code: "internal",
+                message: "Project artifact share sync service is unavailable.",
               }),
           ),
         );
@@ -2822,13 +2836,12 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.projectHubArtifactListComments]: (input) =>
           projectHub
-            .listArtifactComments(
-              input.projectId,
-              input.artifactId,
-              input.includeResolved === undefined
-                ? undefined
-                : { includeResolved: input.includeResolved },
-            )
+            .listArtifactComments(input.projectId, input.artifactId, {
+              ...(input.includeResolved === undefined
+                ? {}
+                : { includeResolved: input.includeResolved }),
+              ...(input.includeHidden === undefined ? {} : { includeHidden: input.includeHidden }),
+            })
             .pipe(
               Effect.map((comments) => ({ comments })),
               Effect.mapError(toProjectHubRequestError),
@@ -2842,20 +2855,40 @@ export const layerWsRpc = (
             })
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactReplyComment]: (input) =>
-          projectHub
-            .replyArtifactComment({
-              ...input,
-              authorKind: "user",
-              authorLabel: "You",
-            })
-            .pipe(Effect.mapError(toProjectHubRequestError)),
+          input.publishToShare === true
+            ? requireProjectArtifactShareSync().pipe(
+                Effect.flatMap((svc) =>
+                  svc
+                    .publishOwnerReply({
+                      projectId: input.projectId,
+                      anchorId: input.anchorId,
+                      body: input.body,
+                      authorLabel: "You",
+                    })
+                    .pipe(Effect.mapError(toProjectHubRequestError)),
+                ),
+              )
+            : projectHub
+                .replyArtifactComment({
+                  ...input,
+                  authorKind: "user",
+                  authorLabel: "You",
+                })
+                .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactResolveComment]: (input) =>
-          projectHub
-            .resolveArtifactComment({
-              ...input,
-              resolvedBy: input.resolved ? "You" : null,
-            })
-            .pipe(Effect.mapError(toProjectHubRequestError)),
+          Option.isSome(projectArtifactShareSyncOpt)
+            ? projectArtifactShareSyncOpt.value
+                .syncOwnerResolve({
+                  ...input,
+                  resolvedBy: input.resolved ? "You" : null,
+                })
+                .pipe(Effect.mapError(toProjectHubRequestError))
+            : projectHub
+                .resolveArtifactComment({
+                  ...input,
+                  resolvedBy: input.resolved ? "You" : null,
+                })
+                .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactShareGet]: (input) =>
           requireProjectArtifactShares().pipe(
             Effect.flatMap((svc) =>
@@ -2890,6 +2923,18 @@ export const layerWsRpc = (
           requireProjectArtifactShares().pipe(
             Effect.flatMap((svc) =>
               svc.revokeShare(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubArtifactShareSyncComments]: (input) =>
+          requireProjectArtifactShareSync().pipe(
+            Effect.flatMap((svc) =>
+              svc.syncNow(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubArtifactShareModerateComment]: (input) =>
+          requireProjectArtifactShareSync().pipe(
+            Effect.flatMap((svc) =>
+              svc.moderateComment(input).pipe(Effect.mapError(toProjectHubRequestError)),
             ),
           ),
         [WS_METHODS.projectHubBoardCreateChannel]: (input) =>

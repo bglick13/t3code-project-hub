@@ -14,13 +14,23 @@ export const RELAY_CONNECT_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as con
 export const RELAY_SHARE_VIEW_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
 /** Per owner userId on share publish/update/rotate/revoke mutations (namespace 1008). */
 export const RELAY_SHARE_PUBLISH_RATE_LIMIT = { limit: 20, periodSeconds: 60 } as const;
+/** Per authenticated commenter userId on share comment mutations (namespace 1009). */
+export const RELAY_SHARE_COMMENT_RATE_LIMIT = { limit: 20, periodSeconds: 60 } as const;
 /** Per client IP on abuse report submissions (namespace 1010). */
 export const RELAY_SHARE_REPORT_RATE_LIMIT = { limit: 5, periodSeconds: 60 } as const;
+/** Per shareId on share comment mutations (namespace 1011). */
+export const RELAY_SHARE_COMMENT_SHARE_RATE_LIMIT = { limit: 60, periodSeconds: 60 } as const;
 
 export class RelayRateLimiterUnavailableError extends Schema.TaggedError<RelayRateLimiterUnavailableError>()(
   "RelayRateLimiterUnavailableError",
   {
-    bucket: Schema.Literals(["share_view", "share_publish", "share_report"]),
+    bucket: Schema.Literals([
+      "share_view",
+      "share_publish",
+      "share_comment",
+      "share_comment_share",
+      "share_report",
+    ]),
     cause: Schema.Defect(),
   },
 ) {
@@ -68,6 +78,12 @@ export class RelayRateLimiter extends Context.Service<
     readonly allowSharePublish: (
       key: string,
     ) => Effect.Effect<boolean, RelayRateLimiterUnavailableError>;
+    readonly allowShareComment: (
+      key: string,
+    ) => Effect.Effect<boolean, RelayRateLimiterUnavailableError>;
+    readonly allowShareCommentShare: (
+      key: string,
+    ) => Effect.Effect<boolean, RelayRateLimiterUnavailableError>;
     readonly allowShareReport: (
       key: string,
     ) => Effect.Effect<boolean, RelayRateLimiterUnavailableError>;
@@ -80,5 +96,9 @@ export const layerAllowAll = Layer.succeed(RelayRateLimiter, {
   allowConnect: Effect.fn("RelayRateLimiter.allowConnect")(() => Effect.succeed(true)),
   allowShareView: Effect.fn("RelayRateLimiter.allowShareView")(() => Effect.succeed(true)),
   allowSharePublish: Effect.fn("RelayRateLimiter.allowSharePublish")(() => Effect.succeed(true)),
+  allowShareComment: Effect.fn("RelayRateLimiter.allowShareComment")(() => Effect.succeed(true)),
+  allowShareCommentShare: Effect.fn("RelayRateLimiter.allowShareCommentShare")(() =>
+    Effect.succeed(true),
+  ),
   allowShareReport: Effect.fn("RelayRateLimiter.allowShareReport")(() => Effect.succeed(true)),
 });

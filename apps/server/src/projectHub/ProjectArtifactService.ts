@@ -1,15 +1,19 @@
 import {
   type ProjectArtifactCommentAnchor,
+  type ProjectArtifactCommentAnchorKind,
   type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
+  type ProjectArtifactExternalCommentInfo,
   type ProjectArtifactKind,
   type ProjectArtifactMeta,
+  type ProjectArtifactSharedThreadMeta,
   type ProjectArtifactVersion,
   type ProjectBoardAuthorKind,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectId,
   type RunId,
+  type ShareCommentOrigin,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -96,6 +100,7 @@ interface ArtifactCommentAnchorRow {
   readonly artifact_id: string;
   readonly artifact_version: number;
   readonly root_post_id: string;
+  readonly anchor_kind?: string | undefined;
   readonly quote: string;
   readonly prefix_context: string;
   readonly suffix_context: string;
@@ -105,6 +110,19 @@ interface ArtifactCommentAnchorRow {
   readonly resolved_by: string | null;
   readonly created_at: string;
   readonly updated_at: string;
+}
+
+interface ExternalCommentMapRow {
+  readonly cloud_comment_id: string;
+  readonly share_id: string;
+  readonly local_anchor_id: string;
+  readonly local_post_id: string;
+  readonly origin: string;
+  readonly external_author_user_id: string | null;
+  readonly external_author_email: string | null;
+  readonly hidden_at: string | null;
+  readonly hidden_by: string | null;
+  readonly deleted_at: string | null;
 }
 
 interface ArtifactCommentReplyPostRow {
@@ -153,6 +171,7 @@ const decodeArtifactCommentAnchor = (
   artifactId: row.artifact_id,
   artifactVersion: Number(row.artifact_version),
   rootPostId: row.root_post_id,
+  anchorKind: row.anchor_kind === "document" ? "document" : "text_range",
   quote: row.quote,
   prefixContext: row.prefix_context,
   suffixContext: row.suffix_context,
@@ -301,7 +320,10 @@ export class ProjectArtifactService extends Context.Service<
     readonly listComments: (
       projectId: ProjectId,
       artifactIdOrSlug: string,
-      options?: { readonly includeResolved?: boolean | undefined },
+      options?: {
+        readonly includeResolved?: boolean | undefined;
+        readonly includeHidden?: boolean | undefined;
+      },
     ) => Effect.Effect<
       ReadonlyArray<ProjectArtifactCommentThread>,
       ProjectHubNotFoundError | ProjectHubStorageError
@@ -309,6 +331,7 @@ export class ProjectArtifactService extends Context.Service<
     readonly getCommentThread: (
       projectId: ProjectId,
       anchorId: string,
+      options?: { readonly includeHidden?: boolean | undefined },
     ) => Effect.Effect<
       ProjectArtifactCommentThread,
       ProjectHubNotFoundError | ProjectHubStorageError
@@ -322,6 +345,7 @@ export class ProjectArtifactService extends Context.Service<
       readonly artifactId: string;
       readonly artifactVersion: number;
       readonly rootPostId: string;
+      readonly anchorKind?: ProjectArtifactCommentAnchorKind | undefined;
       readonly quote: string;
       readonly prefixContext: string;
       readonly suffixContext: string;
@@ -934,10 +958,15 @@ const make = Effect.gen(function* () {
     );
 
   const hydrateCommentThreads = Effect.fn("ProjectArtifactService.hydrateCommentThreads")(
-    function* (projectId: ProjectId, anchorRows: ReadonlyArray<ArtifactCommentAnchorRow>) {
+    function* (
+      projectId: ProjectId,
+      anchorRows: ReadonlyArray<ArtifactCommentAnchorRow>,
+      options?: { readonly includeHidden?: boolean | undefined },
+    ) {
       if (anchorRows.length === 0) {
         return [] as ReadonlyArray<ProjectArtifactCommentThread>;
       }
+      const includeHidden = options?.includeHidden === true;
       const anchorIds = anchorRows.map((row) => row.id);
       const rootPostIds = anchorRows.map((row) => row.root_post_id);
 
@@ -976,8 +1005,69 @@ const make = Effect.gen(function* () {
           ),
         );
 
+      const externalMapRows = yield* db.sql
+        .unsafe<ExternalCommentMapRow>(
+          `SELECT cloud_comment_id, share_id, local_anchor_id, local_post_id,
+                  origin, external_author_user_id, external_author_email,
+                  hidden_at, hidden_by, deleted_at
+           FROM hub_artifact_external_comment_map
+           WHERE project_id = ? AND local_anchor_id IN (${anchorPlaceholders})`,
+          [projectId, ...anchorIds],
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.comments.externalMap", cause }),
+          ),
+        );
+
+      const mapByPostId = new Map<string, ExternalCommentMapRow>();
+      const shareIds = new Set<string>();
+      for (const mapRow of externalMapRows) {
+        mapByPostId.set(mapRow.local_post_id, mapRow);
+        shareIds.add(mapRow.share_id);
+      }
+
+      const activeShareIds = new Set<string>();
+      if (shareIds.size > 0) {
+        const shareIdList = Array.from(shareIds);
+        const sharePlaceholders = shareIdList.map(() => "?").join(", ");
+        const activeShares = yield* db.sql
+          .unsafe<{ readonly share_id: string }>(
+            `SELECT share_id FROM hub_artifact_shares WHERE project_id = ? AND share_id IN (${sharePlaceholders})`,
+            [projectId, ...shareIdList],
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({ operation: "artifact.comments.activeShares", cause }),
+            ),
+          );
+        for (const share of activeShares) {
+          activeShareIds.add(share.share_id);
+        }
+      }
+
+      const toExternalInfo = (row: ExternalCommentMapRow): ProjectArtifactExternalCommentInfo => ({
+        cloudCommentId: row.cloud_comment_id,
+        shareId: row.share_id,
+        origin: (row.origin === "hub" ? "hub" : "external") satisfies ShareCommentOrigin,
+        authorUserId: row.external_author_user_id,
+        authorEmail: row.external_author_email,
+        hiddenAt: row.hidden_at,
+        hiddenBy: row.hidden_by,
+        deletedAt: row.deleted_at,
+      });
+
       const repliesByAnchor = new Map<string, Array<ProjectBoardPost>>();
       for (const row of replyRows) {
+        const mapRow = mapByPostId.get(row.id);
+        if (mapRow?.deleted_at !== undefined && mapRow.deleted_at !== null) {
+          continue;
+        }
+        if (!includeHidden && mapRow?.hidden_at !== undefined && mapRow.hidden_at !== null) {
+          continue;
+        }
         const list = repliesByAnchor.get(row.anchor_id);
         const post = decodeBoardPost(row);
         if (list === undefined) {
@@ -991,10 +1081,41 @@ const make = Effect.gen(function* () {
       for (const row of anchorRows) {
         const rootPost = rootPostById.get(row.root_post_id);
         if (rootPost === undefined) continue;
+        const rootMap = mapByPostId.get(rootPost.id);
+        if (rootMap?.deleted_at !== undefined && rootMap.deleted_at !== null) {
+          continue;
+        }
+        if (!includeHidden && rootMap?.hidden_at !== undefined && rootMap.hidden_at !== null) {
+          continue;
+        }
+        const replies = repliesByAnchor.get(row.id) ?? [];
+        const commentsByPostId: Record<string, ProjectArtifactExternalCommentInfo> = {};
+        if (rootMap !== undefined) {
+          commentsByPostId[rootPost.id] = toExternalInfo(rootMap);
+        }
+        for (const reply of replies) {
+          const replyMap = mapByPostId.get(reply.id);
+          if (replyMap !== undefined) {
+            commentsByPostId[reply.id] = toExternalInfo(replyMap);
+          }
+        }
+        const sharedThread: ProjectArtifactSharedThreadMeta | undefined =
+          rootMap !== undefined
+            ? {
+                shareId: rootMap.share_id,
+                shareActive: activeShareIds.has(rootMap.share_id),
+                rootCloudCommentId: rootMap.cloud_comment_id,
+                hiddenAt: rootMap.hidden_at,
+                hiddenBy: rootMap.hidden_by,
+                deletedAt: rootMap.deleted_at,
+                commentsByPostId,
+              }
+            : undefined;
         threads.push({
           anchor: decodeArtifactCommentAnchor(row),
           rootPost,
-          replies: repliesByAnchor.get(row.id) ?? [],
+          replies,
+          ...(sharedThread === undefined ? {} : { sharedThread }),
         });
       }
       return threads;
@@ -1042,12 +1163,14 @@ const make = Effect.gen(function* () {
             (cause) => new ProjectHubStorageError({ operation: "artifact.comments.list", cause }),
           ),
         );
-    return yield* hydrateCommentThreads(projectId, anchorRows);
+    return yield* hydrateCommentThreads(projectId, anchorRows, {
+      includeHidden: options?.includeHidden === true,
+    });
   });
 
   const getCommentThread: ProjectArtifactService["Service"]["getCommentThread"] = Effect.fn(
     "ProjectArtifactService.getCommentThread",
-  )(function* (projectId, anchorId) {
+  )(function* (projectId, anchorId, options) {
     const rows = yield* db.sql<ArtifactCommentAnchorRow>`
       SELECT * FROM hub_artifact_comment_anchors
       WHERE project_id = ${projectId} AND id = ${anchorId}
@@ -1064,7 +1187,9 @@ const make = Effect.gen(function* () {
         id: anchorId,
       });
     }
-    const threads = yield* hydrateCommentThreads(projectId, [row]);
+    const threads = yield* hydrateCommentThreads(projectId, [row], {
+      includeHidden: options?.includeHidden === true,
+    });
     const thread = threads[0];
     if (thread === undefined) {
       return yield* new ProjectHubNotFoundError({
@@ -1146,6 +1271,7 @@ const make = Effect.gen(function* () {
   const insertCommentAnchorInTx: ProjectArtifactService["Service"]["insertCommentAnchorInTx"] =
     Effect.fn("ProjectArtifactService.insertCommentAnchorInTx")(function* (input) {
       const id = yield* nextUuid();
+      const anchorKind: ProjectArtifactCommentAnchorKind = input.anchorKind ?? "text_range";
       yield* db.sql`
         INSERT INTO hub_artifact_comment_anchors (
           id,
@@ -1153,6 +1279,7 @@ const make = Effect.gen(function* () {
           artifact_id,
           artifact_version,
           root_post_id,
+          anchor_kind,
           quote,
           prefix_context,
           suffix_context,
@@ -1168,6 +1295,7 @@ const make = Effect.gen(function* () {
           ${input.artifactId},
           ${input.artifactVersion},
           ${input.rootPostId},
+          ${anchorKind},
           ${input.quote},
           ${input.prefixContext},
           ${input.suffixContext},
@@ -1189,6 +1317,7 @@ const make = Effect.gen(function* () {
         artifactId: input.artifactId,
         artifactVersion: input.artifactVersion,
         rootPostId: input.rootPostId,
+        anchorKind,
         quote: input.quote,
         prefixContext: input.prefixContext,
         suffixContext: input.suffixContext,
@@ -1251,7 +1380,9 @@ const make = Effect.gen(function* () {
         (cause) => new ProjectHubStorageError({ operation: "artifact.comment.resolve", cause }),
       ),
     );
-    const updated = yield* getCommentThread(input.projectId, input.anchorId);
+    const updated = yield* getCommentThread(input.projectId, input.anchorId, {
+      includeHidden: true,
+    });
     yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
     return updated;
   });

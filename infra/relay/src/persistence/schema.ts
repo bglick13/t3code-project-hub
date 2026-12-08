@@ -11,6 +11,7 @@ import {
   index,
   integer,
   jsonb,
+  pgSequence,
   pgTable,
   primaryKey,
   text,
@@ -312,4 +313,45 @@ export const relayArtifactShareReports = pgTable(
     createdAt: varchar("created_at", { length: 64 }).notNull(),
   },
   (table) => [index("idx_relay_artifact_share_reports_share").on(table.shareId, table.createdAt)],
+);
+
+export const relayArtifactShareCommentsSeq = pgSequence("relay_artifact_share_comments_seq");
+
+export const relayArtifactShareComments = pgTable(
+  "relay_artifact_share_comments",
+  {
+    id: varchar("id", { length: 36 }).primaryKey(),
+    shareId: varchar("share_id", { length: 36 })
+      .notNull()
+      .references(() => relayArtifactShares.shareId, { onDelete: "cascade" }),
+    seq: bigint("seq", { mode: "number" }).notNull(),
+    parentCommentId: varchar("parent_comment_id", { length: 36 }),
+    origin: varchar("origin", { length: 16 }).notNull().$type<"external" | "hub">(),
+    artifactVersion: integer("artifact_version").notNull(),
+    anchorKind: varchar("anchor_kind", { length: 16 }).notNull().$type<"text_range" | "document">(),
+    anchorQuote: text("anchor_quote").notNull().default(""),
+    anchorPrefixContext: text("anchor_prefix_context").notNull().default(""),
+    anchorSuffixContext: text("anchor_suffix_context").notNull().default(""),
+    anchorStartOffset: integer("anchor_start_offset").notNull().default(0),
+    anchorEndOffset: integer("anchor_end_offset").notNull().default(0),
+    authorUserId: varchar("author_user_id", { length: 191 }).notNull(),
+    authorDisplayName: varchar("author_display_name", { length: 128 }).notNull(),
+    authorEmail: varchar("author_email", { length: 320 }),
+    body: text("body").notNull(),
+    resolvedAt: varchar("resolved_at", { length: 64 }),
+    resolvedBy: varchar("resolved_by", { length: 128 }),
+    hiddenAt: varchar("hidden_at", { length: 64 }),
+    hiddenBy: varchar("hidden_by", { length: 191 }),
+    deletedAt: varchar("deleted_at", { length: 64 }),
+    deletedBy: varchar("deleted_by", { length: 191 }),
+    hubSyncedAt: varchar("hub_synced_at", { length: 64 }),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+    updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    index("idx_relay_artifact_share_comments_share_seq").on(table.shareId, table.seq),
+    index("idx_relay_artifact_share_comments_share_created").on(table.shareId, table.createdAt),
+    index("idx_relay_artifact_share_comments_seq").on(table.seq),
+    index("idx_relay_artifact_share_comments_author").on(table.authorUserId),
+  ],
 );

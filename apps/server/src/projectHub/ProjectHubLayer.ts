@@ -12,6 +12,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as CoordinatorAwarenessPublisher from "./CoordinatorAwarenessPublisher.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "./ProjectArtifactShareService.ts";
+import * as ProjectArtifactShareSyncService from "./ProjectArtifactShareSyncService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
@@ -104,16 +105,21 @@ const makeServicesLayer = <
   devOpsStageDispatcherLayer: Layer.Layer<ProjectHubDevOpsLoops.DevOpsStageDispatcher, SE, SR>,
   candidateFixVerifierLayer: Layer.Layer<ProjectHubDevOpsLoops.CandidateFixVerifier, VE, VR>,
 ) => {
+  const shareTransportLayer = ProjectArtifactShareService.layerDefaultRelayTransport;
+  const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(bridgeLayer));
   const core = Layer.mergeAll(
     ProjectCircuitBreakerService.layer,
     ProjectTimerService.layer,
-    ProjectOutboxService.layer,
     ProjectHubTransferService.layer,
     ProjectArtifactShareService.layer.pipe(
-      Layer.provide(ProjectArtifactShareService.layerDefaultRelayTransport),
+      Layer.provide(shareTransportLayer),
       Layer.provide(NodeCrypto.layer),
     ),
-  ).pipe(Layer.provideMerge(bridgeLayer));
+    ProjectArtifactShareSyncService.layer.pipe(
+      Layer.provide(shareTransportLayer),
+      Layer.provide(NodeCrypto.layer),
+    ),
+  ).pipe(Layer.provideMerge(outboxLayer));
 
   const devOpsDeps = Layer.mergeAll(devOpsStageDispatcherLayer, candidateFixVerifierLayer).pipe(
     Layer.provideMerge(core),
@@ -193,6 +199,12 @@ export const startRuntime = Effect.gen(function* () {
   if ((yield* StateOwnership.StateOwnership).copiedFrom !== null) return;
   yield* (yield* ProjectHubRuntime.ProjectHubRuntime).start();
   yield* (yield* CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher).start();
+  const shareSyncOpt = yield* Effect.serviceOption(
+    ProjectArtifactShareSyncService.ProjectArtifactShareSyncService,
+  );
+  if (Option.isSome(shareSyncOpt)) {
+    yield* shareSyncOpt.value.start();
+  }
 });
 
 export const layerTest = (

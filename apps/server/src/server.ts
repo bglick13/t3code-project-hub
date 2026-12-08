@@ -959,6 +959,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     ServerHttp.layerProjectHubArtifactPreviewRoute,
+    ServerHttp.layerProjectHubArtifactShareSyncHintRoute,
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,

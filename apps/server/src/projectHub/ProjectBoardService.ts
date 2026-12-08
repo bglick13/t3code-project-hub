@@ -815,7 +815,9 @@ const make = Effect.gen(function* () {
       const now = yield* nowIso;
       const kind = input.kind ?? "note";
       const artifactIds = Array.from(new Set(input.artifactIds ?? []));
-      const mentions = extractMentions(input.body, input.mentions);
+      // External shared-link comments are untrusted input and must never trigger @mentions or wakes.
+      const mentions =
+        input.authorKind === "external" ? [] : extractMentions(input.body, input.mentions);
       const taskId = input.taskId ?? null;
       const authorThreadId = input.authorThreadId ?? null;
 
@@ -827,6 +829,7 @@ const make = Effect.gen(function* () {
       const mentionsCoordinator = mentions.some((m) => m.toLowerCase() === "coordinator");
       const shouldPersistPeerFanoutIntent =
         input.authorKind !== "system" &&
+        input.authorKind !== "external" &&
         (input.persistFanoutIntent === true ||
           mentionsPeer ||
           (!isUserTaskComment && input.authorKind !== "coordinator" && mentionsCoordinator));

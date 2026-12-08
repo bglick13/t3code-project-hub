@@ -534,17 +534,21 @@ export class ProjectHubService extends Context.Service<
     readonly listArtifactComments: (
       projectId: ProjectId,
       artifactIdOrSlug: string,
-      options?: { readonly includeResolved?: boolean | undefined },
+      options?: {
+        readonly includeResolved?: boolean | undefined;
+        readonly includeHidden?: boolean | undefined;
+      },
     ) => Effect.Effect<ReadonlyArray<ProjectArtifactCommentThread>, ProjectHubDomainError>;
     readonly createArtifactComment: (input: {
       readonly projectId: ProjectId;
       readonly artifactId: string;
       readonly artifactVersion: number;
-      readonly quote: string;
+      readonly anchorKind?: "text_range" | "document" | undefined;
+      readonly quote?: string | undefined;
       readonly prefixContext?: string | undefined;
       readonly suffixContext?: string | undefined;
-      readonly startOffset: number;
-      readonly endOffset: number;
+      readonly startOffset?: number | undefined;
+      readonly endOffset?: number | undefined;
       readonly body: string;
       readonly channelName?: string | undefined;
       readonly mentions?: ReadonlyArray<string> | undefined;
@@ -3815,18 +3819,23 @@ const make = Effect.gen(function* () {
     artifactHistory: artifacts.history,
     listArtifactComments: artifacts.listComments,
     createArtifactComment: Effect.fn("ProjectHubService.createArtifactComment")(function* (input) {
-      const quote = input.quote;
-      if (quote.trim().length === 0) {
-        return yield* new ProjectHubValidationError({
-          field: "quote",
-          reason: "must not be empty",
-        });
-      }
-      if (input.endOffset <= input.startOffset || input.startOffset < 0) {
-        return yield* new ProjectHubValidationError({
-          field: "endOffset",
-          reason: "must be greater than startOffset",
-        });
+      const anchorKind = input.anchorKind ?? "text_range";
+      const quote = anchorKind === "document" ? "" : (input.quote ?? "");
+      const startOffset = anchorKind === "document" ? 0 : (input.startOffset ?? 0);
+      const endOffset = anchorKind === "document" ? 0 : (input.endOffset ?? 0);
+      if (anchorKind === "text_range") {
+        if (quote.trim().length === 0) {
+          return yield* new ProjectHubValidationError({
+            field: "quote",
+            reason: "must not be empty",
+          });
+        }
+        if (endOffset <= startOffset || startOffset < 0) {
+          return yield* new ProjectHubValidationError({
+            field: "endOffset",
+            reason: "must be greater than startOffset",
+          });
+        }
       }
       const body = input.body.trim();
       if (body.length === 0) {
@@ -3873,11 +3882,12 @@ const make = Effect.gen(function* () {
               artifactId: artifact.id,
               artifactVersion: version.version,
               rootPostId: post.id,
+              anchorKind,
               quote,
-              prefixContext: input.prefixContext ?? "",
-              suffixContext: input.suffixContext ?? "",
-              startOffset: input.startOffset,
-              endOffset: input.endOffset,
+              prefixContext: anchorKind === "document" ? "" : (input.prefixContext ?? ""),
+              suffixContext: anchorKind === "document" ? "" : (input.suffixContext ?? ""),
+              startOffset,
+              endOffset,
               createdAt: post.createdAt,
             })
             .pipe(

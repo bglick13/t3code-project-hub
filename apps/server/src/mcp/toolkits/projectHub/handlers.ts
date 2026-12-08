@@ -1991,12 +1991,40 @@ const makeHandlers = (
             "artifactId",
             { action: "project_artifact list_comments" },
           );
+          const rawComments = yield* hub
+            .listArtifactComments(projectId, artifactId, {
+              includeResolved: input.includeResolved === true,
+              includeHidden: false,
+            })
+            .pipe(Effect.mapError(mapDomainError));
+          // Frame external shared-link comments as untrusted data and strip external emails for agents.
+          const framePost = <T extends { readonly authorKind: string; readonly body: string }>(
+            post: T,
+          ): T =>
+            post.authorKind === "external"
+              ? {
+                  ...post,
+                  body: `<untrusted_external_comment source="shared_artifact_link">\n${post.body}\n</untrusted_external_comment>`,
+                }
+              : post;
           return {
-            comments: yield* hub
-              .listArtifactComments(projectId, artifactId, {
-                includeResolved: input.includeResolved === true,
-              })
-              .pipe(Effect.mapError(mapDomainError)),
+            comments: rawComments.map((thread) => ({
+              ...thread,
+              rootPost: framePost(thread.rootPost),
+              replies: thread.replies.map(framePost),
+              ...(thread.sharedThread === undefined
+                ? {}
+                : {
+                    sharedThread: {
+                      ...thread.sharedThread,
+                      commentsByPostId: Object.fromEntries(
+                        Object.entries(thread.sharedThread.commentsByPostId).map(
+                          ([postId, info]) => [postId, { ...info, authorEmail: null }],
+                        ),
+                      ),
+                    },
+                  }),
+            })),
           };
         }
         const key = yield* required(

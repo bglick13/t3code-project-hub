@@ -13,6 +13,7 @@ import type {
   ProjectHubSnapshot,
   ProjectId,
   ResolvedArtifactCommentAnchor,
+  ShareCommentModerationAction,
   ThreadId,
 } from "@t3tools/contracts";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
@@ -31,6 +32,7 @@ import {
   PanelRightIcon,
   PinIcon,
   PlusIcon,
+  RefreshCwIcon,
   RotateCcwIcon,
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -256,6 +258,9 @@ export function ProjectHubArtifactsTab({
   const [submittingDraft, setSubmittingDraft] = useState(false);
   const [submittingReplyAnchorId, setSubmittingReplyAnchorId] = useState<string | null>(null);
   const [resolvingAnchorId, setResolvingAnchorId] = useState<string | null>(null);
+  const [moderatingCommentId, setModeratingCommentId] = useState<string | null>(null);
+  const [syncingShareComments, setSyncingShareComments] = useState(false);
+  const [commentsRefreshNonce, setCommentsRefreshNonce] = useState(0);
   const [sharesByArtifactId, setSharesByArtifactId] = useState<
     ReadonlyMap<string, ArtifactShareSummary>
   >(() => new Map());
@@ -269,6 +274,12 @@ export function ProjectHubArtifactsTab({
   );
   const canResolveComment = useAtomValue(
     serverEnvironment.projectHubArtifactResolveComment.permissionAtom(environmentId),
+  );
+  const canSyncShareComments = useAtomValue(
+    serverEnvironment.projectHubArtifactShareSyncComments.permissionAtom(environmentId),
+  );
+  const canModerateShareComment = useAtomValue(
+    serverEnvironment.projectHubArtifactShareModerateComment.permissionAtom(environmentId),
   );
 
   const canPublish = useAtomValue(
@@ -309,6 +320,18 @@ export function ProjectHubArtifactsTab({
   });
   const resolveArtifactComment = useAtomCommand(
     serverEnvironment.projectHubArtifactResolveComment,
+    {
+      reportFailure: false,
+    },
+  );
+  const syncShareCommentsCommand = useAtomCommand(
+    serverEnvironment.projectHubArtifactShareSyncComments,
+    {
+      reportFailure: false,
+    },
+  );
+  const moderateShareCommentCommand = useAtomCommand(
+    serverEnvironment.projectHubArtifactShareModerateComment,
     {
       reportFailure: false,
     },
@@ -417,7 +440,6 @@ export function ProjectHubArtifactsTab({
         activeArtifacts.find((a) => a.id === selectedArtifactId) ??
         effectiveArchivedArtifacts.find((a) => a.id === selectedArtifactId) ??
         null);
-  const selectedIsMarkdown = (selectedMeta?.kind ?? loaded?.artifact.kind) === "markdown";
   const commentThreads = comments.threads;
   const activeCommentId = comments.activeAnchorId;
   const setActiveCommentId = (anchorId: string | null) => {
@@ -494,9 +516,9 @@ export function ProjectHubArtifactsTab({
     };
   }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and live-refreshes inline artifact comment threads for Markdown artifacts when selection or hub revision updates.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and live-refreshes inline and document artifact comment threads (including owner-visible hidden external comments) when selection or hub revision updates.
   useEffect(() => {
-    if (selectedArtifactId === null || !selectedIsMarkdown || snapshot.revision < 0) return;
+    if (selectedArtifactId === null || snapshot.revision < 0 || commentsRefreshNonce < 0) return;
     let cancelled = false;
     void (async () => {
       const result = await runAtomCommand(
@@ -508,6 +530,7 @@ export function ProjectHubArtifactsTab({
             projectId,
             artifactId: selectedArtifactId,
             includeResolved: true,
+            includeHidden: true,
           },
         },
         { reportFailure: false },
@@ -531,8 +554,8 @@ export function ProjectHubArtifactsTab({
     environmentId,
     projectId,
     selectedArtifactId,
-    selectedIsMarkdown,
     snapshot.revision,
+    commentsRefreshNonce,
   ]);
 
   const handleSelectArtifact = (artifactId: string) => {
@@ -647,8 +670,42 @@ export function ProjectHubArtifactsTab({
     return false;
   };
 
+  const handleSubmitDocumentComment = async (body: string): Promise<boolean> => {
+    if (loaded === null) {
+      return false;
+    }
+    const targetArtifactId = loaded.artifact.id;
+    setSubmittingDraft(true);
+    const result = await createArtifactComment({
+      environmentId,
+      input: {
+        projectId,
+        artifactId: targetArtifactId,
+        artifactVersion: loaded.version.version,
+        anchorKind: "document",
+        quote: "",
+        startOffset: 0,
+        endOffset: 0,
+        body,
+      },
+    });
+    setSubmittingDraft(false);
+    if (result._tag === "Success") {
+      mergeCommentThread(targetArtifactId, result.value, { activate: true });
+      return true;
+    }
+    toastManager.add({
+      type: "error",
+      title: gt`Failed to add comment`,
+      description: formatEnvironmentQueryError(result.cause, resolveMessage),
+    });
+    return false;
+  };
+
   const handleSubmitReply = async (anchorId: string, body: string): Promise<boolean> => {
     const scopeArtifactId = selectedArtifactId;
+    const targetThread = commentThreads.find((t) => t.anchor.id === anchorId);
+    const publishToShare = targetThread?.sharedThread?.shareActive === true;
     setSubmittingReplyAnchorId(anchorId);
     const result = await replyArtifactComment({
       environmentId,
@@ -656,6 +713,7 @@ export function ProjectHubArtifactsTab({
         projectId,
         anchorId,
         body,
+        ...(publishToShare ? { publishToShare: true } : {}),
       },
     });
     setSubmittingReplyAnchorId(null);
@@ -669,6 +727,61 @@ export function ProjectHubArtifactsTab({
       description: formatEnvironmentQueryError(result.cause, resolveMessage),
     });
     return false;
+  };
+
+  const handleSyncShareComments = async (): Promise<void> => {
+    if (selectedArtifactId === null || syncingShareComments) return;
+    setSyncingShareComments(true);
+    const result = await syncShareCommentsCommand({
+      environmentId,
+      input: {
+        projectId,
+        artifactId: selectedArtifactId,
+      },
+    });
+    setSyncingShareComments(false);
+    if (result._tag === "Success") {
+      setCommentsRefreshNonce((prev) => prev + 1);
+      if (result.value.syncedCount > 0) {
+        toastManager.add({
+          type: "success",
+          title: gt`Synced ${{ count: result.value.syncedCount }} external comments`,
+        });
+      }
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to sync shared comments`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleModerateShareComment = async (
+    cloudCommentId: string,
+    action: ShareCommentModerationAction,
+  ): Promise<void> => {
+    if (selectedArtifactId === null || moderatingCommentId !== null) return;
+    setModeratingCommentId(cloudCommentId);
+    const result = await moderateShareCommentCommand({
+      environmentId,
+      input: {
+        projectId,
+        artifactId: selectedArtifactId,
+        cloudCommentId,
+        action,
+      },
+    });
+    setModeratingCommentId(null);
+    if (result._tag === "Success") {
+      setCommentsRefreshNonce((prev) => prev + 1);
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to moderate shared comment`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
   };
 
   const handleToggleResolve = async (anchorId: string, resolved: boolean): Promise<void> => {
@@ -1576,7 +1689,9 @@ export function ProjectHubArtifactsTab({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {displayArtifact.kind === "markdown" && !rawView ? (
+                    {(!rawView && displayArtifact.kind === "markdown") ||
+                    commentThreads.length > 0 ||
+                    sharesByArtifactId.has(displayArtifact.id) ? (
                       <Button
                         size="xs"
                         variant={showCommentsPane ? "secondary" : "outline"}
@@ -1886,6 +2001,26 @@ export function ProjectHubArtifactsTab({
                             canResolveComment={canResolveComment}
                             onSubmitReply={handleSubmitReply}
                             onToggleResolve={handleToggleResolve}
+                            moderatingCommentId={moderatingCommentId}
+                            onModerateComment={
+                              canModerateShareComment ? handleModerateShareComment : undefined
+                            }
+                            headerActions={
+                              canSyncShareComments && sharesByArtifactId.has(loaded.artifact.id) ? (
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  disabled={syncingShareComments}
+                                  aria-label={gt`Sync shared comments`}
+                                  title={gt`Sync shared comments`}
+                                  onClick={() => void handleSyncShareComments()}
+                                >
+                                  <RefreshCwIcon
+                                    className={syncingShareComments ? "animate-spin" : undefined}
+                                  />
+                                </Button>
+                              ) : null
+                            }
                           />
                         </div>
                       </ResizablePane>
@@ -1909,137 +2044,200 @@ export function ProjectHubArtifactsTab({
                     )}
                   </div>
                 </div>
-              ) : isHtmlPreview ? (
-                <div
-                  className={cn(
-                    "flex min-h-0 flex-1 flex-col",
-                    isExpanded ? "p-0" : "gap-2 overflow-y-auto p-4",
-                  )}
-                >
-                  {loadingContent ? (
-                    <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
-                      <Spinner size="sm" />
-                      <T>Loading artifact...</T>
-                    </div>
-                  ) : loadError ? (
-                    <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
-                      {loadError}
-                    </div>
-                  ) : (
-                    <>
-                      {!isExpanded ? (
-                        <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                          <span>
-                            <T>
-                              Version v<Var>{loaded.version.version}</Var>
-                            </T>
-                          </span>
-                          <span>{formatByteSize(loaded.version.byteSize)}</span>
-                          <span>
-                            {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
-                          </span>
-                          {loaded.version.changeNote ? (
-                            <span>
-                              <T>
-                                Note: <Var>{loaded.version.changeNote}</Var>
-                              </T>
-                            </span>
-                          ) : null}
-                          {loaded.artifact.sourcePath ? (
-                            <span className="font-mono">{loaded.artifact.sourcePath}</span>
-                          ) : null}
-                        </div>
-                      ) : null}
-                      <ArtifactStudioFrame
-                        environmentId={environmentId}
-                        projectId={projectId}
-                        snapshot={snapshot}
-                        loaded={loaded}
-                        expanded={isExpanded}
-                        onRequestCollapse={isExpanded ? exitExpanded : undefined}
-                        onOpenThread={onOpenThread}
-                      />
-                    </>
-                  )}
-                </div>
               ) : (
-                <ScrollArea className="min-h-0 flex-1">
-                  <div className={cn("flex flex-col gap-3", isExpanded ? "min-h-full p-4" : "p-4")}>
-                    {loadingContent ? (
-                      <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
-                        <Spinner size="sm" />
-                        <T>Loading artifact...</T>
-                      </div>
-                    ) : loadError ? (
-                      <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
-                        {loadError}
-                      </div>
-                    ) : loaded ? (
-                      <>
-                        {!isExpanded ? (
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                            <span>
-                              <T>
-                                Version v<Var>{loaded.version.version}</Var>
-                              </T>
-                            </span>
-                            <span>{formatByteSize(loaded.version.byteSize)}</span>
-                            <span>
-                              {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
-                            </span>
-                            {loaded.version.changeNote ? (
+                <div className="flex min-h-0 flex-1">
+                  {isHtmlPreview ? (
+                    <div
+                      className={cn(
+                        "flex min-h-0 flex-1 flex-col",
+                        isExpanded ? "p-0" : "gap-2 overflow-y-auto p-4",
+                      )}
+                    >
+                      {loadingContent ? (
+                        <div className="flex items-center gap-2 p-4 text-xs text-muted-foreground">
+                          <Spinner size="sm" />
+                          <T>Loading artifact...</T>
+                        </div>
+                      ) : loadError ? (
+                        <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                          {loadError}
+                        </div>
+                      ) : (
+                        <>
+                          {!isExpanded ? (
+                            <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
                               <span>
                                 <T>
-                                  Note: <Var>{loaded.version.changeNote}</Var>
+                                  Version v<Var>{loaded.version.version}</Var>
                                 </T>
                               </span>
-                            ) : null}
-                            {loaded.artifact.sourcePath ? (
-                              <span className="font-mono">{loaded.artifact.sourcePath}</span>
-                            ) : null}
+                              <span>{formatByteSize(loaded.version.byteSize)}</span>
+                              <span>
+                                {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
+                              </span>
+                              {loaded.version.changeNote ? (
+                                <span>
+                                  <T>
+                                    Note: <Var>{loaded.version.changeNote}</Var>
+                                  </T>
+                                </span>
+                              ) : null}
+                              {loaded.artifact.sourcePath ? (
+                                <span className="font-mono">{loaded.artifact.sourcePath}</span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                          <ArtifactStudioFrame
+                            environmentId={environmentId}
+                            projectId={projectId}
+                            snapshot={snapshot}
+                            loaded={loaded}
+                            expanded={isExpanded}
+                            onRequestCollapse={isExpanded ? exitExpanded : undefined}
+                            onOpenThread={onOpenThread}
+                          />
+                        </>
+                      )}
+                    </div>
+                  ) : (
+                    <ScrollArea className="min-h-0 flex-1">
+                      <div
+                        className={cn("flex flex-col gap-3", isExpanded ? "min-h-full p-4" : "p-4")}
+                      >
+                        {loadingContent ? (
+                          <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
+                            <Spinner size="sm" />
+                            <T>Loading artifact...</T>
                           </div>
-                        ) : null}
+                        ) : loadError ? (
+                          <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                            {loadError}
+                          </div>
+                        ) : loaded ? (
+                          <>
+                            {!isExpanded ? (
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                                <span>
+                                  <T>
+                                    Version v<Var>{loaded.version.version}</Var>
+                                  </T>
+                                </span>
+                                <span>{formatByteSize(loaded.version.byteSize)}</span>
+                                <span>
+                                  {formatHubTimestamp(loaded.version.createdAt, resolveMessage)}
+                                </span>
+                                {loaded.version.changeNote ? (
+                                  <span>
+                                    <T>
+                                      Note: <Var>{loaded.version.changeNote}</Var>
+                                    </T>
+                                  </span>
+                                ) : null}
+                                {loaded.artifact.sourcePath ? (
+                                  <span className="font-mono">{loaded.artifact.sourcePath}</span>
+                                ) : null}
+                              </div>
+                            ) : null}
 
-                        {loaded.artifact.kind === "image" &&
-                        !rawView &&
-                        (loaded.content.startsWith("data:image/") ||
-                          loaded.content.startsWith("https://") ||
-                          loaded.content.startsWith("http://")) ? (
-                          <div
-                            className={cn(
-                              "flex justify-center",
-                              isExpanded
-                                ? "flex-1 items-center p-2"
-                                : "rounded-md border border-border bg-card p-4",
+                            {loaded.artifact.kind === "image" &&
+                            !rawView &&
+                            (loaded.content.startsWith("data:image/") ||
+                              loaded.content.startsWith("https://") ||
+                              loaded.content.startsWith("http://")) ? (
+                              <div
+                                className={cn(
+                                  "flex justify-center",
+                                  isExpanded
+                                    ? "flex-1 items-center p-2"
+                                    : "rounded-md border border-border bg-card p-4",
+                                )}
+                              >
+                                <img
+                                  src={loaded.content}
+                                  alt={loaded.artifact.title}
+                                  className={cn(
+                                    "max-w-full rounded object-contain",
+                                    isExpanded ? "max-h-[calc(100dvh-6rem)]" : "max-h-[520px]",
+                                  )}
+                                />
+                              </div>
+                            ) : (
+                              <pre
+                                className={cn(
+                                  "overflow-x-auto whitespace-pre-wrap font-mono text-xs text-foreground",
+                                  isExpanded
+                                    ? "p-2"
+                                    : "rounded-md border border-border bg-card p-4",
+                                )}
+                              >
+                                <code>
+                                  {loaded.artifact.kind === "json"
+                                    ? formatJsonContent(loaded.content)
+                                    : loaded.content}
+                                </code>
+                              </pre>
                             )}
-                          >
-                            <img
-                              src={loaded.content}
-                              alt={loaded.artifact.title}
-                              className={cn(
-                                "max-w-full rounded object-contain",
-                                isExpanded ? "max-h-[calc(100dvh-6rem)]" : "max-h-[520px]",
-                              )}
-                            />
-                          </div>
-                        ) : (
-                          <pre
-                            className={cn(
-                              "overflow-x-auto whitespace-pre-wrap font-mono text-xs text-foreground",
-                              isExpanded ? "p-2" : "rounded-md border border-border bg-card p-4",
-                            )}
-                          >
-                            <code>
-                              {loaded.artifact.kind === "json"
-                                ? formatJsonContent(loaded.content)
-                                : loaded.content}
-                            </code>
-                          </pre>
-                        )}
-                      </>
-                    ) : null}
-                  </div>
-                </ScrollArea>
+                          </>
+                        ) : null}
+                      </div>
+                    </ScrollArea>
+                  )}
+
+                  {loaded &&
+                  showCommentsPane &&
+                  (commentThreads.length > 0 || sharesByArtifactId.has(loaded.artifact.id)) ? (
+                    <aside
+                      aria-label={gt`Artifact comments`}
+                      className="flex w-80 shrink-0 flex-col border-l border-border"
+                    >
+                      <ArtifactCommentRail
+                        environmentId={environmentId}
+                        workspaceRoot={workspaceRoot}
+                        viewingVersion={loaded.version.version}
+                        threads={commentThreads}
+                        resolvedAnchors={resolvedAnchors}
+                        loading={loadingComments}
+                        showResolved={showResolvedComments}
+                        onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
+                        activeThreadId={activeCommentId}
+                        onFocusThread={handleFocusThreadCard}
+                        pendingDraftAnchor={null}
+                        submittingDraft={submittingDraft}
+                        onCancelDraft={() => setPendingDraft(null)}
+                        onSubmitDraft={handleSubmitDraft}
+                        supportsDocumentComments={true}
+                        onSubmitDocumentComment={handleSubmitDocumentComment}
+                        submittingReplyAnchorId={submittingReplyAnchorId}
+                        resolvingAnchorId={resolvingAnchorId}
+                        canCreateComment={canCreateComment}
+                        canReplyComment={canReplyComment}
+                        canResolveComment={canResolveComment}
+                        onSubmitReply={handleSubmitReply}
+                        onToggleResolve={handleToggleResolve}
+                        moderatingCommentId={moderatingCommentId}
+                        onModerateComment={
+                          canModerateShareComment ? handleModerateShareComment : undefined
+                        }
+                        headerActions={
+                          canSyncShareComments && sharesByArtifactId.has(loaded.artifact.id) ? (
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              disabled={syncingShareComments}
+                              aria-label={gt`Sync shared comments`}
+                              title={gt`Sync shared comments`}
+                              onClick={() => void handleSyncShareComments()}
+                            >
+                              <RefreshCwIcon
+                                className={syncingShareComments ? "animate-spin" : undefined}
+                              />
+                            </Button>
+                          ) : null
+                        }
+                      />
+                    </aside>
+                  ) : null}
+                </div>
               )}
             </div>
           )}

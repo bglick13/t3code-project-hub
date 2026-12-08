@@ -4790,7 +4790,7 @@ const make = Effect.gen(function* () {
         break;
       }
       case "post_created": {
-        if (event.post.authorKind === "system") {
+        if (event.post.authorKind === "system" || event.post.authorKind === "external") {
           break;
         }
         const commentKey = taskCommentKey(event.projectId, event.post.id);

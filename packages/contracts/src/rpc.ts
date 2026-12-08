@@ -568,12 +568,16 @@ import {
   ProjectHubArtifactShareGetResult,
   ProjectHubArtifactShareListInput,
   ProjectHubArtifactShareListResult,
+  ProjectHubArtifactShareModerateCommentInput,
+  ProjectHubArtifactShareModerateCommentResult,
   ProjectHubArtifactSharePublishInput,
   ProjectHubArtifactSharePublishResult,
   ProjectHubArtifactShareRevokeInput,
   ProjectHubArtifactShareRevokeResult,
   ProjectHubArtifactShareRotateInput,
   ProjectHubArtifactShareRotateResult,
+  ProjectHubArtifactShareSyncCommentsInput,
+  ProjectHubArtifactShareSyncCommentsResult,
   ProjectHubArtifactShareUpdateInput,
   ProjectHubArtifactShareUpdateResult,
 } from "./artifactShares.ts";
@@ -813,6 +817,8 @@ export const WS_METHODS = {
   projectHubArtifactShareUpdate: "projectHub.artifactShareUpdate",
   projectHubArtifactShareRotate: "projectHub.artifactShareRotate",
   projectHubArtifactShareRevoke: "projectHub.artifactShareRevoke",
+  projectHubArtifactShareSyncComments: "projectHub.artifactShareSyncComments",
+  projectHubArtifactShareModerateComment: "projectHub.artifactShareModerateComment",
   projectHubBoardCreateChannel: "projectHub.boardCreateChannel",
   projectHubBoardPost: "projectHub.boardPost",
   projectHubBoardListPosts: "projectHub.boardListPosts",
@@ -2895,6 +2901,24 @@ const WsProjectHubArtifactShareRevokeRpc = Rpc.make(WS_METHODS.projectHubArtifac
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubArtifactShareSyncCommentsRpc = Rpc.make(
+  WS_METHODS.projectHubArtifactShareSyncComments,
+  {
+    payload: ProjectHubArtifactShareSyncCommentsInput,
+    success: ProjectHubArtifactShareSyncCommentsResult,
+    error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsProjectHubArtifactShareModerateCommentRpc = Rpc.make(
+  WS_METHODS.projectHubArtifactShareModerateComment,
+  {
+    payload: ProjectHubArtifactShareModerateCommentInput,
+    success: ProjectHubArtifactShareModerateCommentResult,
+    error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsProjectHubBoardCreateChannelRpc = Rpc.make(WS_METHODS.projectHubBoardCreateChannel, {
   payload: ProjectHubBoardCreateChannelInput,
   success: ProjectBoardChannel,
@@ -3440,6 +3464,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubArtifactShareUpdateRpc,
   WsProjectHubArtifactShareRotateRpc,
   WsProjectHubArtifactShareRevokeRpc,
+  WsProjectHubArtifactShareSyncCommentsRpc,
+  WsProjectHubArtifactShareModerateCommentRpc,
   WsProjectHubBoardCreateChannelRpc,
   WsProjectHubBoardPostRpc,
   WsProjectHubBoardListPostsRpc,

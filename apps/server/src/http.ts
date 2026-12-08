@@ -4,6 +4,7 @@ import {
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
+import { RelayShareSyncHintRequest } from "@t3tools/contracts/relay";
 import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
@@ -58,6 +59,7 @@ import {
   handleProjectHubArtifactPreviewRequest,
   PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX,
 } from "./projectHub/ProjectArtifactBrowserPreview.ts";
+import * as ProjectArtifactShareSyncService from "./projectHub/ProjectArtifactShareSyncService.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
@@ -625,6 +627,54 @@ export const layerProjectHubArtifactPreviewRoute = HttpRouter.add(
   "GET",
   `${PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX}/*`,
   handleProjectHubArtifactPreviewRequest(),
+  SIGNED_URL_ROUTE_OPTIONS,
+);
+
+const PROJECT_HUB_ARTIFACT_SHARE_SYNC_HINT_PATH = "/api/project-hub/shares/sync-hint";
+const MAX_SHARE_SYNC_HINT_BODY_BYTES = 16 * 1024;
+const decodeShareSyncHintBody = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayShareSyncHintRequest),
+);
+
+export const layerProjectHubArtifactShareSyncHintRoute = HttpRouter.add(
+  "POST",
+  PROJECT_HUB_ARTIFACT_SHARE_SYNC_HINT_PATH,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const syncServiceOpt = yield* Effect.serviceOption(
+      ProjectArtifactShareSyncService.ProjectArtifactShareSyncService,
+    );
+    if (Option.isNone(syncServiceOpt)) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "unavailable" }, { status: 503 });
+    }
+    const contentLength = Number(request.headers["content-length"] ?? "0");
+    if (!Number.isFinite(contentLength) || contentLength > MAX_SHARE_SYNC_HINT_BODY_BYTES) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "body_too_large" }, { status: 413 });
+    }
+    const rawBody = yield* request.text.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        ByteSize.bytes(MAX_SHARE_SYNC_HINT_BODY_BYTES),
+      ),
+      Effect.option,
+    );
+    if (Option.isNone(rawBody)) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "body_too_large" }, { status: 413 });
+    }
+    const parsed = yield* decodeShareSyncHintBody(rawBody.value).pipe(Effect.option);
+    if (Option.isNone(parsed)) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "invalid_body" }, { status: 400 });
+    }
+    const result = yield* syncServiceOpt.value.handleSyncHint(parsed.value);
+    if (!result.accepted) {
+      const status = result.reason === "copied_state" ? 503 : 401;
+      return HttpServerResponse.jsonUnsafe(
+        { ok: false, error: result.reason ?? "unauthorized" },
+        { status },
+      );
+    }
+    return HttpServerResponse.jsonUnsafe({ ok: true }, { status: 202 });
+  }),
   SIGNED_URL_ROUTE_OPTIONS,
 );
 

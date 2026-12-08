@@ -28,6 +28,11 @@ import {
 } from "@t3tools/contracts";
 import type {
   RelayOkResponse,
+  RelayServerShareComment,
+  RelayServerShareCommentModerateRequest,
+  RelayServerShareCommentReplyRequest,
+  RelayServerShareCommentResolveRequest,
+  RelayServerShareCommentsPullResponse,
   RelayServerSharePublishRequest,
   RelayServerSharePublishResponse,
   RelayServerShareRotateResponse,
@@ -129,6 +134,31 @@ export interface ArtifactShareRelayTransportService {
     environmentId: EnvironmentId,
     shareId: string,
   ) => Effect.Effect<RelayOkResponse, ArtifactShareRelayError>;
+  readonly pullComments: (
+    environmentId: EnvironmentId,
+    query: {
+      readonly afterSeq?: number | undefined;
+      readonly limit?: number | undefined;
+      readonly shareId?: string | undefined;
+    },
+  ) => Effect.Effect<RelayServerShareCommentsPullResponse, ArtifactShareRelayError>;
+  readonly pushOwnerReply: (
+    environmentId: EnvironmentId,
+    shareId: string,
+    payload: RelayServerShareCommentReplyRequest,
+  ) => Effect.Effect<RelayServerShareComment, ArtifactShareRelayError>;
+  readonly pushOwnerResolve: (
+    environmentId: EnvironmentId,
+    shareId: string,
+    commentId: string,
+    payload: RelayServerShareCommentResolveRequest,
+  ) => Effect.Effect<RelayServerShareComment, ArtifactShareRelayError>;
+  readonly pushOwnerModerate: (
+    environmentId: EnvironmentId,
+    shareId: string,
+    commentId: string,
+    payload: RelayServerShareCommentModerateRequest,
+  ) => Effect.Effect<RelayServerShareComment, ArtifactShareRelayError>;
 }
 
 export class ArtifactShareRelayTransport extends Context.Service<
@@ -148,6 +178,9 @@ export function extractRelayErrorMessage(
     if (tag === "RelayShareNotFoundError") {
       return { message: "Shared artifact was not found on the relay.", status: 404 };
     }
+    if (tag === "RelayShareCommentNotFoundError") {
+      return { message: "Shared artifact comment was not found on the relay.", status: 404 };
+    }
     if (tag === "RelayShareForbiddenError") {
       return {
         message:
@@ -164,7 +197,9 @@ export function extractRelayErrorMessage(
             ? "You have reached the maximum of 50 active shared artifacts."
             : reason === "storage_quota_exceeded"
               ? "You have reached the 100 MB shared artifact storage quota."
-              : "Too many access grants on this shared artifact.";
+              : reason === "max_comments_exceeded"
+                ? "This shared artifact has reached the maximum of 500 comments."
+                : "Too many access grants on this shared artifact.";
       return { message: friendly, status: 413 };
     }
     if (tag === "RelayShareValidationError" && "reason" in error) {
@@ -332,6 +367,82 @@ export const layerDefaultRelayTransport = Layer.effect(
             ),
           );
       }),
+      pullComments: Effect.fn("ArtifactShareRelayTransport.pullComments")(
+        function* (_environmentId, query) {
+          const client = yield* requireClient("pullComments");
+          return yield* client.server
+            .pullArtifactShareComments({
+              query: {
+                ...(query.afterSeq === undefined ? {} : { afterSeq: String(query.afterSeq) }),
+                ...(query.limit === undefined ? {} : { limit: String(query.limit) }),
+                ...(query.shareId === undefined ? {} : { shareId: query.shareId }),
+              },
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ArtifactShareRelayError({
+                    operation: "pullComments",
+                    ...extractRelayErrorMessage(error, "Failed to pull shared artifact comments."),
+                  }),
+              ),
+            );
+        },
+      ),
+      pushOwnerReply: Effect.fn("ArtifactShareRelayTransport.pushOwnerReply")(
+        function* (_environmentId, shareId, payload) {
+          const client = yield* requireClient("pushOwnerReply");
+          return yield* client.server
+            .pushArtifactShareOwnerReply({ params: { shareId }, payload })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ArtifactShareRelayError({
+                    operation: "pushOwnerReply",
+                    ...extractRelayErrorMessage(error, "Failed to publish reply to shared link."),
+                  }),
+              ),
+            );
+        },
+      ),
+      pushOwnerResolve: Effect.fn("ArtifactShareRelayTransport.pushOwnerResolve")(
+        function* (_environmentId, shareId, commentId, payload) {
+          const client = yield* requireClient("pushOwnerResolve");
+          return yield* client.server
+            .pushArtifactShareOwnerResolve({ params: { shareId, commentId }, payload })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ArtifactShareRelayError({
+                    operation: "pushOwnerResolve",
+                    ...extractRelayErrorMessage(
+                      error,
+                      "Failed to sync comment resolution to shared link.",
+                    ),
+                  }),
+              ),
+            );
+        },
+      ),
+      pushOwnerModerate: Effect.fn("ArtifactShareRelayTransport.pushOwnerModerate")(
+        function* (_environmentId, shareId, commentId, payload) {
+          const client = yield* requireClient("pushOwnerModerate");
+          return yield* client.server
+            .pushArtifactShareOwnerModerate({ params: { shareId, commentId }, payload })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ArtifactShareRelayError({
+                    operation: "pushOwnerModerate",
+                    ...extractRelayErrorMessage(
+                      error,
+                      "Failed to moderate shared artifact comment.",
+                    ),
+                  }),
+              ),
+            );
+        },
+      ),
     });
   }),
 );

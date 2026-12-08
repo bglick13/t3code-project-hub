@@ -7,6 +7,7 @@ import {
   ProjectId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ProjectArtifactCommentAnchorKind, ProjectArtifactCommentThread } from "./projectHub.ts";
 
 const SHAREABLE_ARTIFACT_KINDS = ["markdown", "html", "json", "code_ref", "image"] as const;
 
@@ -17,6 +18,11 @@ export const MAX_ARTIFACT_SHARES_PER_USER = 50;
 export const MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER = 100 * 1024 * 1024;
 export const MAX_ARTIFACT_SHARE_GRANTS = 100;
 export const MAX_ARTIFACT_SHARE_REPORT_DETAILS_LENGTH = 2_000;
+export const MAX_ARTIFACT_SHARE_COMMENTS_PER_SHARE = 500;
+export const MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH = 4_000;
+export const MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH = 2_000;
+export const MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH = 256;
+export const MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT = 100;
 const MAX_ARTIFACT_SHARE_SECRET_WARNINGS = 20;
 
 const CONSUMER_WEBMAIL_DOMAINS: ReadonlySet<string> = new Set([
@@ -61,6 +67,15 @@ export const ShareReportReason = Schema.Literals([
   "other",
 ]);
 export type ShareReportReason = typeof ShareReportReason.Type;
+
+export const ShareCommentOrigin = Schema.Literals(["external", "hub"]);
+export type ShareCommentOrigin = typeof ShareCommentOrigin.Type;
+
+export const ShareCommentAnchorKind = ProjectArtifactCommentAnchorKind;
+export type ShareCommentAnchorKind = typeof ShareCommentAnchorKind.Type;
+
+export const ShareCommentModerationAction = Schema.Literals(["hide", "unhide", "delete"]);
+export type ShareCommentModerationAction = typeof ShareCommentModerationAction.Type;
 
 export const ArtifactShareGrant = Schema.Struct({
   grantType: ShareGrantType,
@@ -192,6 +207,37 @@ export const ProjectHubArtifactShareRevokeResult = Schema.Struct({
   revoked: Schema.Boolean,
 });
 export type ProjectHubArtifactShareRevokeResult = typeof ProjectHubArtifactShareRevokeResult.Type;
+
+export const ProjectHubArtifactShareSyncCommentsInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: Schema.optional(TrimmedNonEmptyString),
+});
+export type ProjectHubArtifactShareSyncCommentsInput =
+  typeof ProjectHubArtifactShareSyncCommentsInput.Type;
+
+export const ProjectHubArtifactShareSyncCommentsResult = Schema.Struct({
+  syncedCount: NonNegativeInt,
+  updatedCount: NonNegativeInt,
+  latestSeq: NonNegativeInt,
+});
+export type ProjectHubArtifactShareSyncCommentsResult =
+  typeof ProjectHubArtifactShareSyncCommentsResult.Type;
+
+export const ProjectHubArtifactShareModerateCommentInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  cloudCommentId: TrimmedNonEmptyString,
+  action: ShareCommentModerationAction,
+});
+export type ProjectHubArtifactShareModerateCommentInput =
+  typeof ProjectHubArtifactShareModerateCommentInput.Type;
+
+export const ProjectHubArtifactShareModerateCommentResult = Schema.Struct({
+  ok: Schema.Boolean,
+  thread: Schema.NullOr(ProjectArtifactCommentThread),
+});
+export type ProjectHubArtifactShareModerateCommentResult =
+  typeof ProjectHubArtifactShareModerateCommentResult.Type;
 
 export const ShareContentByteSize = NonNegativeInt.check(
   Schema.isLessThanOrEqualTo(MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES),

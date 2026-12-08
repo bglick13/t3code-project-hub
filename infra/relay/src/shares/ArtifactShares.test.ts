@@ -1,4 +1,5 @@
 import {
+  MAX_ARTIFACT_SHARE_COMMENTS_PER_SHARE,
   MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER,
   MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES,
   MAX_ARTIFACT_SHARES_PER_USER,
@@ -42,6 +43,7 @@ import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvide
 import * as ManagedTunnelLimits from "../environments/ManagedTunnelLimits.ts";
 import * as HeldHooks from "../hooks/HeldHooks.ts";
 import {
+  MAX_SHARE_COMMENT_HTTP_BODY_BYTES,
   MAX_SHARE_CONFIG_HTTP_BODY_BYTES,
   MAX_SHARE_REPORT_HTTP_BODY_BYTES,
   MAX_SHARE_SNAPSHOT_HTTP_BODY_BYTES,
@@ -52,7 +54,12 @@ import {
   redactRelayShareUrl,
 } from "../http/Api.ts";
 import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
-import { relayArtifactShares, relayEnvironmentLinks } from "../persistence/schema.ts";
+import {
+  relayArtifactShareComments,
+  relayArtifactShares,
+  relayEnvironmentLinks,
+} from "../persistence/schema.ts";
+import * as ArtifactShareSyncNotifier from "./ArtifactShareSyncNotifier.ts";
 import * as ArtifactShares from "./ArtifactShares.ts";
 import * as SharedArtifactObjects from "./SharedArtifactObjects.ts";
 
@@ -1024,6 +1031,18 @@ describe("ArtifactShares service & URL redaction", () => {
               Effect.fail(new MockRateLimitBindingError({ reason: "CF rate limit binding error" })),
             "relay.share_report.rate_limiter_failed_closed",
           ),
+          allowShareComment: RelayRateLimiter.makeFailClosedRateLimitCheck(
+            "share_comment",
+            () =>
+              Effect.fail(new MockRateLimitBindingError({ reason: "CF rate limit binding error" })),
+            "relay.share_comment.rate_limiter_failed_closed",
+          ),
+          allowShareCommentShare: RelayRateLimiter.makeFailClosedRateLimitCheck(
+            "share_comment_share",
+            () =>
+              Effect.fail(new MockRateLimitBindingError({ reason: "CF rate limit binding error" })),
+            "relay.share_comment_share.rate_limiter_failed_closed",
+          ),
         });
 
         const failingApp = yield* buildHandler(failingLimiterLayer);
@@ -1064,6 +1083,8 @@ describe("ArtifactShares service & URL redaction", () => {
           allowShareView: () => Effect.succeed(true),
           allowSharePublish: () => Effect.succeed(true),
           allowShareReport: () => Effect.succeed(false),
+          allowShareComment: () => Effect.succeed(true),
+          allowShareCommentShare: () => Effect.succeed(true),
         });
         const denyReportApp = yield* buildHandler(denyReportLimiter);
         let bodyRead = false;
@@ -1700,6 +1721,8 @@ describe("ArtifactShares service & URL redaction", () => {
           allowShareView: () => Effect.succeed(true),
           allowSharePublish: () => Effect.succeed(false),
           allowShareReport: () => Effect.succeed(true),
+          allowShareComment: () => Effect.succeed(true),
+          allowShareCommentShare: () => Effect.succeed(true),
         });
         const rateLimitedServerApp = yield* buildServerApp(denyPublishLimiter, spySharesLayer);
         let configBodyRead = false;
@@ -1887,6 +1910,633 @@ describe("ArtifactShares service & URL redaction", () => {
           ),
         );
         expect(decoded413.status).toBe(413);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "handles Phase 2 hosted comments, privacy, role enforcement, moderation, server sync, quota, and sync-hint nudges",
+    () =>
+      Effect.gen(function* () {
+        expect(redactRelayShareUrl("https://relay.t3.codes/v1/shares/secret-tok/comments")).toBe(
+          "https://relay.t3.codes/v1/shares/<redacted>/comments",
+        );
+        expect(
+          redactRelayShareUrl("https://relay.t3.codes/v1/shares/secret-tok/comments/c-1/resolve"),
+        ).toBe("https://relay.t3.codes/v1/shares/<redacted>/comments/c-1/resolve");
+        expect(
+          redactRelayShareUrl("https://relay.t3.codes/v1/shares/secret-tok/comments/c-1/moderate"),
+        ).toBe("https://relay.t3.codes/v1/shares/<redacted>/comments/c-1/moderate");
+
+        const { pg, pgDrizzle, dbLayer } = yield* makePgliteTestDb;
+        const memoryR2 = SharedArtifactObjects.makeMemorySharedArtifactObjects();
+        const syncHints: Array<ArtifactShareSyncNotifier.ArtifactShareSyncHintTarget> = [];
+        const spyNotifierLayer = Layer.succeed(
+          ArtifactShareSyncNotifier.ArtifactShareSyncNotifier,
+          {
+            notify: (target) =>
+              Effect.sync(() => {
+                syncHints.push(target);
+              }),
+          },
+        );
+
+        const identities = new Map<string, RelayShareIdentityAuth.ShareIdentityResult>([
+          [
+            "user_owner",
+            {
+              status: "active",
+              userId: "user_owner",
+              displayName: "Owner Name",
+              verifiedEmails: new Set(["owner@example.com"]),
+              verifiedDomains: new Set(["example.com"]),
+            },
+          ],
+          [
+            "user_alice",
+            {
+              status: "active",
+              userId: "user_alice",
+              displayName: "Alice Reviewer",
+              verifiedEmails: new Set(["alice@example.com"]),
+              verifiedDomains: new Set(["example.com"]),
+            },
+          ],
+          [
+            "user_bob",
+            {
+              status: "active",
+              userId: "user_bob",
+              displayName: "Bob Viewer",
+              verifiedEmails: new Set(["bob@example.com"]),
+              verifiedDomains: new Set(["example.com"]),
+            },
+          ],
+        ]);
+        const identityLayer = Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+          lookupUser: (userId) =>
+            Effect.succeed(identities.get(userId) ?? { status: "blocked" as const }),
+        });
+
+        const shareLayer = ArtifactShares.layer.pipe(
+          Layer.provide(dbLayer),
+          Layer.provide(memoryR2.layer),
+          Layer.provide(identityLayer),
+          Layer.provide(spyNotifierLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        const ownerCaller: ArtifactShares.EnvironmentShareCaller = {
+          environmentId: "env-comments-owner",
+          environmentPublicKey: "pub-comments-owner",
+        };
+        const otherCaller: ArtifactShares.EnvironmentShareCaller = {
+          environmentId: "env-comments-other",
+          environmentPublicKey: "pub-comments-other",
+        };
+
+        yield* Effect.promise(() =>
+          pgDrizzle.insert(relayEnvironmentLinks).values([
+            {
+              userId: "user_owner",
+              environmentId: ownerCaller.environmentId,
+              environmentPublicKey: ownerCaller.environmentPublicKey,
+              endpointHttpBaseUrl: "https://owner.t3.codes",
+              endpointWsBaseUrl: "wss://owner.t3.codes/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              createdAt: "2026-12-08T00:00:00.000Z",
+              updatedAt: "2026-12-08T00:00:00.000Z",
+            },
+            {
+              userId: "user_other",
+              environmentId: otherCaller.environmentId,
+              environmentPublicKey: otherCaller.environmentPublicKey,
+              endpointHttpBaseUrl: "https://other.t3.codes",
+              endpointWsBaseUrl: "wss://other.t3.codes/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              createdAt: "2026-12-08T00:00:00.000Z",
+              updatedAt: "2026-12-08T00:00:00.000Z",
+            },
+          ]),
+        );
+
+        const program = Effect.gen(function* () {
+          const shares = yield* ArtifactShares.ArtifactShares;
+
+          const mdPublished = yield* shares.publish({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            payload: {
+              sourceProjectHash: "a".repeat(64),
+              sourceArtifactId: "art-md-comments",
+              slug: "md-comments",
+              title: "Design Doc",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "",
+              tags: [],
+              ownerDisplayName: "Owner Name",
+              accessMode: "public",
+              defaultRole: "commenter",
+              grants: [{ grantType: "email", principal: "bob@example.com", role: "viewer" }],
+              publishedVersion: 1,
+              content: "# Heading\n\nParagraph text for anchoring.\n",
+              contentEncoding: "utf8",
+            },
+          });
+
+          const jsonPublished = yield* shares.publish({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            payload: {
+              sourceProjectHash: "a".repeat(64),
+              sourceArtifactId: "art-json-comments",
+              slug: "json-comments",
+              title: "Config JSON",
+              kind: "json",
+              mimeType: "application/json",
+              summary: "",
+              tags: [],
+              ownerDisplayName: "Owner Name",
+              accessMode: "public",
+              defaultRole: "commenter",
+              grants: [],
+              publishedVersion: 1,
+              content: JSON.stringify({ hello: "world" }),
+              contentEncoding: "utf8",
+            },
+          });
+
+          // 1. Anonymous user on public commenter link: CAN list, cannot comment directly (must sign in).
+          const anonInitial = yield* shares.listCommentsForViewer({
+            token: mdPublished.shareToken,
+            viewerUserId: null,
+          });
+          expect(anonInitial.comments).toEqual([]);
+          expect(anonInitial.canComment).toBe(false);
+          expect(anonInitial.isSignedIn).toBe(false);
+          expect(anonInitial.effectiveRole).toBe("commenter");
+
+          // 2. Explicit viewer grant (Bob) cannot comment (403 access_denied).
+          const bobCreate = yield* Effect.exit(
+            shares.createCommentForViewer({
+              token: mdPublished.shareToken,
+              viewerUserId: "user_bob",
+              payload: {
+                body: "Bob should not comment",
+                anchorKind: "text_range",
+                quote: "Paragraph text",
+                startOffset: 11,
+                endOffset: 25,
+              },
+            }),
+          );
+          expect(Exit.isFailure(bobCreate)).toBe(true);
+          if (Exit.isFailure(bobCreate)) {
+            expect(String(bobCreate.cause)).toContain("ArtifactShareAccessDeniedError");
+          }
+
+          // 3. Alice (signed-in commenter via public commenter link) creates #47 text_range comment.
+          const aliceRoot = yield* shares.createCommentForViewer({
+            token: mdPublished.shareToken,
+            viewerUserId: "user_alice",
+            payload: {
+              body: "Can we clarify this section?",
+              anchorKind: "text_range",
+              quote: "Paragraph text",
+              prefixContext: "\n\n",
+              suffixContext: " for anchoring.",
+              startOffset: 11,
+              endOffset: 25,
+            },
+          });
+          expect(aliceRoot.origin).toBe("external");
+          expect(aliceRoot.authorDisplayName).toBe("Alice Reviewer");
+          expect(aliceRoot.authorEmail).toBeNull();
+          expect(aliceRoot.anchorKind).toBe("text_range");
+          expect(aliceRoot.seq).toBeGreaterThan(0);
+          expect(syncHints.length).toBe(1);
+          expect(syncHints[0]?.shareId).toBe(mdPublished.shareId);
+
+          // 4. Flat 1-level threading: reply to root succeeds, reply to reply fails validation.
+          const aliceReply = yield* shares.createCommentForViewer({
+            token: mdPublished.shareToken,
+            viewerUserId: "user_alice",
+            payload: {
+              parentCommentId: aliceRoot.id,
+              body: "Adding a follow-up detail.",
+            },
+          });
+          expect(aliceReply.parentCommentId).toBe(aliceRoot.id);
+
+          const nestedReply = yield* Effect.exit(
+            shares.createCommentForViewer({
+              token: mdPublished.shareToken,
+              viewerUserId: "user_alice",
+              payload: {
+                parentCommentId: aliceReply.id,
+                body: "Nested reply should be rejected",
+              },
+            }),
+          );
+          expect(Exit.isFailure(nestedReply)).toBe(true);
+          if (Exit.isFailure(nestedReply)) {
+            expect(String(nestedReply.cause)).toContain("ArtifactShareValidationError");
+          }
+
+          // 5. Privacy: anonymous & Bob never see authorEmail; owner sees Alice's email.
+          const anonList = yield* shares.listCommentsForViewer({
+            token: mdPublished.shareToken,
+            viewerUserId: null,
+          });
+          expect(anonList.comments.length).toBe(2);
+          expect(anonList.comments.every((c) => c.authorEmail === null)).toBe(true);
+
+          const ownerList = yield* shares.listCommentsForViewer({
+            token: mdPublished.shareToken,
+            viewerUserId: "user_owner",
+          });
+          expect(ownerList.effectiveRole).toBe("owner");
+          expect(ownerList.comments[0]?.authorEmail).toBe("alice@example.com");
+
+          // 6. Non-Markdown JSON artifact: rejects text_range, accepts anchorKind: "document".
+          const badJsonRange = yield* Effect.exit(
+            shares.createCommentForViewer({
+              token: jsonPublished.shareToken,
+              viewerUserId: "user_alice",
+              payload: {
+                body: "Should reject text_range on JSON",
+                anchorKind: "text_range",
+                quote: "hello",
+                startOffset: 2,
+                endOffset: 7,
+              },
+            }),
+          );
+          expect(Exit.isFailure(badJsonRange)).toBe(true);
+
+          const docComment = yield* shares.createCommentForViewer({
+            token: jsonPublished.shareToken,
+            viewerUserId: "user_alice",
+            payload: {
+              body: "Overall JSON looks good.",
+              anchorKind: "document",
+            },
+          });
+          expect(docComment.anchorKind).toBe("document");
+          expect(docComment.quote).toBe("");
+          expect(docComment.startOffset).toBe(0);
+          expect(docComment.endOffset).toBe(0);
+
+          // 7. Authorization: Bob cannot resolve/delete Alice's comment; Alice cannot moderate.
+          const bobResolve = yield* Effect.exit(
+            shares.resolveCommentForViewer({
+              token: mdPublished.shareToken,
+              commentId: aliceRoot.id,
+              viewerUserId: "user_bob",
+              resolved: true,
+            }),
+          );
+          expect(Exit.isFailure(bobResolve)).toBe(true);
+
+          const aliceModerate = yield* Effect.exit(
+            shares.moderateCommentForViewer({
+              token: mdPublished.shareToken,
+              commentId: aliceRoot.id,
+              viewerUserId: "user_alice",
+              action: "hide",
+            }),
+          );
+          expect(Exit.isFailure(aliceModerate)).toBe(true);
+
+          // Alice CAN resolve her own root comment.
+          const aliceResolved = yield* shares.resolveCommentForViewer({
+            token: mdPublished.shareToken,
+            commentId: aliceRoot.id,
+            viewerUserId: "user_alice",
+            resolved: true,
+          });
+          expect(aliceResolved.resolvedAt).not.toBeNull();
+          expect(aliceResolved.resolvedBy).toBe("Alice Reviewer");
+
+          // 8. Owner server cursor pull + outbound reply/resolve/moderate + owner_mismatch guard.
+          const pulled = yield* shares.pullCommentsForServer({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            afterSeq: 0,
+            limit: 50,
+          });
+          expect(pulled.comments.length).toBe(3);
+          expect(pulled.comments[0]?.authorEmail).toBe("alice@example.com");
+          expect(pulled.hasMore).toBe(false);
+
+          const wrongAccountPull = yield* shares.pullCommentsForServer({
+            caller: otherCaller,
+            ownerUserId: "user_other",
+            afterSeq: 0,
+            limit: 50,
+          });
+          expect(wrongAccountPull.comments).toEqual([]);
+
+          const wrongAccountReply = yield* Effect.exit(
+            shares.pushOwnerReplyForServer({
+              caller: otherCaller,
+              ownerUserId: "user_other",
+              shareId: mdPublished.shareId,
+              payload: {
+                parentCommentId: aliceRoot.id,
+                body: "Unauthorized owner reply",
+              },
+            }),
+          );
+          expect(Exit.isFailure(wrongAccountReply)).toBe(true);
+          if (Exit.isFailure(wrongAccountReply)) {
+            expect(String(wrongAccountReply.cause)).toContain("ArtifactShareForbiddenError");
+          }
+
+          const hubReply = yield* shares.pushOwnerReplyForServer({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            shareId: mdPublished.shareId,
+            payload: {
+              parentCommentId: aliceRoot.id,
+              body: "Clarified in v2!",
+              authorDisplayName: "Owner Name",
+            },
+          });
+          expect(hubReply.origin).toBe("hub");
+          expect(hubReply.parentCommentId).toBe(aliceRoot.id);
+
+          // Owner hides Alice's reply from Hub -> hidden from non-owners, visible to owner.
+          const hidden = yield* shares.pushOwnerModerateForServer({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            shareId: mdPublished.shareId,
+            commentId: aliceReply.id,
+            action: "hide",
+          });
+          expect(hidden.hiddenAt).not.toBeNull();
+
+          const anonAfterHide = yield* shares.listCommentsForViewer({
+            token: mdPublished.shareToken,
+            viewerUserId: null,
+          });
+          expect(anonAfterHide.comments.map((c) => c.id)).not.toContain(aliceReply.id);
+          const ownerAfterHide = yield* shares.listCommentsForViewer({
+            token: mdPublished.shareToken,
+            viewerUserId: "user_owner",
+          });
+          expect(
+            ownerAfterHide.comments.find((c) => c.id === aliceReply.id)?.hiddenAt,
+          ).not.toBeNull();
+
+          // Cursor pull after previous latestSeq sees the hub reply + hidden update.
+          const pulledDelta = yield* shares.pullCommentsForServer({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            afterSeq: pulled.nextAfterSeq,
+            limit: 50,
+          });
+          expect(pulledDelta.comments.map((c) => c.id)).toContain(hubReply.id);
+          expect(pulledDelta.comments.map((c) => c.id)).toContain(aliceReply.id);
+
+          // 9. Quota: 500 comments/share enforced atomically.
+          yield* Effect.promise(() =>
+            pgDrizzle.insert(relayArtifactShareComments).values(
+              Array.from({ length: MAX_ARTIFACT_SHARE_COMMENTS_PER_SHARE - 1 }, (_, i) => ({
+                id: `bulk-${i}`,
+                shareId: jsonPublished.shareId,
+                seq: 10_000 + i,
+                origin: "external" as const,
+                artifactVersion: 1,
+                anchorKind: "document" as const,
+                quote: "",
+                prefixContext: "",
+                suffixContext: "",
+                startOffset: 0,
+                endOffset: 0,
+                body: `Bulk comment ${i}`,
+                authorUserId: "user_alice",
+                authorDisplayName: "Alice",
+                authorEmail: "alice@example.com",
+                createdAt: "2026-12-08T00:00:00.000Z",
+                updatedAt: "2026-12-08T00:00:00.000Z",
+              })),
+            ),
+          );
+
+          const quotaError = yield* Effect.flip(
+            shares.createCommentForViewer({
+              token: jsonPublished.shareToken,
+              viewerUserId: "user_alice",
+              payload: {
+                body: "501st comment must fail quota",
+                anchorKind: "document",
+              },
+            }),
+          );
+          expect(quotaError._tag).toBe("ArtifactShareQuotaExceededError");
+          if (quotaError._tag === "ArtifactShareQuotaExceededError") {
+            expect(quotaError.reason).toBe("max_comments_exceeded");
+          }
+
+          // 10. Revoke purges comments for the revoked share.
+          yield* shares.revoke({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            shareId: mdPublished.shareId,
+          });
+          const remainingForMd = yield* Effect.promise(() =>
+            pg.query<{ count: string }>(
+              `SELECT count(*)::text AS count FROM relay_artifact_share_comments WHERE share_id = $1`,
+              [mdPublished.shareId],
+            ),
+          );
+          expect(Number(remainingForMd.rows[0]?.count ?? "1")).toBe(0);
+        }).pipe(Effect.provide(shareLayer));
+
+        yield* program;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces fail-closed 503, pre-parse 429, and anonymous 401 before body read on hosted comment routes",
+    () =>
+      Effect.gen(function* () {
+        const mockHttpPlatform = Layer.succeed(HttpPlatform.HttpPlatform, {
+          platform: "node",
+          compression: {
+            algorithms: new Set<HttpPlatform.CompressionAlgorithm>(),
+            compressResponse: (response) => Effect.succeed(response),
+          },
+          fileResponse: () => Effect.die("unused"),
+          fileWebResponse: () => Effect.die("unused"),
+        });
+        const mockConfig = Layer.succeed(RelayConfiguration.RelayConfiguration, {
+          relayIssuer: "https://relay.test",
+          environmentLinkSecret: "secret",
+          managedEndpointBaseDomain: "t3.codes",
+          legacyManagedEndpointBaseDomains: [],
+          clerkIssuer: "https://clerk.test",
+          clerkJwksUrl: "https://clerk.test/.well-known/jwks.json",
+          clerkSecretKey: "sk_test",
+          turnstileSecretKey: undefined,
+          t3ChatOAuthClientId: undefined,
+          t3ChatOAuthClientSecret: undefined,
+          t3ChatBaseUrl: undefined,
+          cloudflareAccountId: undefined,
+          cloudflareApiToken: undefined,
+          cloudflareZoneId: undefined,
+          apnsKeyId: undefined,
+          apnsTeamId: undefined,
+          apnsPrivateKey: undefined,
+          apnsBundleId: undefined,
+          apnsUseSandbox: false,
+          axiomDataset: undefined,
+          axiomToken: undefined,
+          resendApiKey: undefined,
+          resendFromEmail: undefined,
+          allowedUserIds: [],
+          mobileSourceMapsUploadToken: undefined,
+          cloudMintPublicKey: undefined,
+          cloudMintPrivateKey: undefined,
+        } as unknown as RelayConfiguration.RelayConfiguration["Service"]);
+
+        let createCalls = 0;
+        const mockShares = Layer.mock(ArtifactShares.ArtifactShares, {
+          resolveActiveShareIdByToken: () => Effect.succeed("share-123"),
+          createCommentForViewer: () =>
+            Effect.sync(() => {
+              createCalls += 1;
+              return {
+                id: "c-1",
+                shareId: "share-123",
+                seq: 1,
+                parentCommentId: null,
+                origin: "external" as const,
+                artifactVersion: 1,
+                anchorKind: "document" as const,
+                quote: "",
+                prefixContext: "",
+                suffixContext: "",
+                startOffset: 0,
+                endOffset: 0,
+                body: "ok",
+                authorDisplayName: "Alice",
+                authorEmail: null,
+                isOwnComment: true,
+                isOwnerAuthor: false,
+                resolvedAt: null,
+                resolvedBy: null,
+                hiddenAt: null,
+                hiddenBy: null,
+                createdAt: "2026-12-08T00:00:00.000Z",
+                updatedAt: "2026-12-08T00:00:00.000Z",
+              };
+            }),
+        });
+
+        const buildApp = (limiterLayer: Layer.Layer<RelayRateLimiter.RelayRateLimiter>) =>
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.artifactShares)).pipe(
+            Layer.provide(
+              layerArtifactSharesApi.pipe(
+                Layer.provide(Layer.mergeAll(mockConfig, mockShares, limiterLayer)),
+              ),
+            ),
+            Layer.provide([Etag.layerWeak, mockHttpPlatform]),
+            HttpRouter.toHttpEffect,
+            Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG),
+          );
+
+        // 1. Failing comment rate limiter fails closed with 503 BEFORE reading body.
+        const failingLimiter = Layer.succeed(RelayRateLimiter.RelayRateLimiter, {
+          allowAuth: () => Effect.succeed(true),
+          allowLink: () => Effect.succeed(true),
+          allowConnect: () => Effect.succeed(true),
+          allowShareView: () => Effect.succeed(true),
+          allowSharePublish: () => Effect.succeed(true),
+          allowShareReport: () => Effect.succeed(true),
+          allowShareComment: RelayRateLimiter.makeFailClosedRateLimitCheck(
+            "share_comment",
+            () => Effect.fail(new MockRateLimitBindingError({ reason: "CF limiter down" })),
+            "relay.share_comment.rate_limiter_failed_closed",
+          ),
+          allowShareCommentShare: () => Effect.succeed(true),
+        });
+        const app503 = yield* buildApp(failingLimiter);
+        const res503 = yield* app503.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/shares/tok_123/comments", {
+                method: "POST",
+                body: "invalid",
+              }),
+            ),
+          ),
+        );
+        expect(res503.status).toBe(503);
+
+        // 2. Denied comment rate limiter returns 429 BEFORE reading the stream.
+        const denyLimiter = Layer.succeed(RelayRateLimiter.RelayRateLimiter, {
+          allowAuth: () => Effect.succeed(true),
+          allowLink: () => Effect.succeed(true),
+          allowConnect: () => Effect.succeed(true),
+          allowShareView: () => Effect.succeed(true),
+          allowSharePublish: () => Effect.succeed(true),
+          allowShareReport: () => Effect.succeed(true),
+          allowShareComment: () => Effect.succeed(false),
+          allowShareCommentShare: () => Effect.succeed(true),
+        });
+        const app429 = yield* buildApp(denyLimiter);
+        let bodyRead429 = false;
+        const unreadBody429 = new ReadableStream<Uint8Array>({
+          pull() {
+            bodyRead429 = true;
+            throw new Error("Body must not be read when rate limited");
+          },
+        });
+        const res429 = yield* app429.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/shares/tok_123/comments", {
+                method: "POST",
+                body: unreadBody429,
+                // @ts-expect-error duplex is required by undici for stream bodies
+                duplex: "half",
+              }),
+            ),
+          ),
+        );
+        expect(res429.status).toBe(429);
+        expect(bodyRead429).toBe(false);
+
+        // 3. Anonymous POST fails fast with 401 sign_in_required BEFORE reading body.
+        const allowApp = yield* buildApp(RelayRateLimiter.layerAllowAll);
+        let bodyRead401 = false;
+        const unreadBody401 = new ReadableStream<Uint8Array>({
+          pull() {
+            bodyRead401 = true;
+            throw new Error("Body must not be read for anonymous comment");
+          },
+        });
+        const res401 = yield* allowApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/shares/tok_123/comments", {
+                method: "POST",
+                body: unreadBody401,
+                // @ts-expect-error duplex is required by undici for stream bodies
+                duplex: "half",
+              }),
+            ),
+          ),
+        );
+        expect(res401.status).toBe(401);
+        expect(bodyRead401).toBe(false);
+        expect(MAX_SHARE_COMMENT_HTTP_BODY_BYTES).toBe(32 * 1024);
+        expect(createCalls).toBe(0);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

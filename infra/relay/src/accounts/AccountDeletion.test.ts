@@ -126,6 +126,8 @@ describe("Clerk webhook", () => {
           allowShareView: () => Effect.succeed(true),
           allowSharePublish: () => Effect.succeed(true),
           allowShareReport: () => Effect.succeed(true),
+          allowShareComment: () => Effect.succeed(true),
+          allowShareCommentShare: () => Effect.succeed(true),
         }),
       );
       expect(rateLimited.status).toBe(429);
@@ -312,6 +314,7 @@ describe("AccountDeletion", () => {
           "delete relay_mobile_devices user_1",
           "delete relay_delivery_attempts user_1",
           "delete relay_managed_tunnel_limits user_1",
+          "delete relay_artifact_share_comments user_1",
           "delete relay_artifact_shares user_1",
           "unlink-t3chat user_1",
         ]);

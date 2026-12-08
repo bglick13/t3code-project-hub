@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +7,7 @@ import {
   parseShareGrantInput,
   scanArtifactContentForSecrets,
 } from "./artifactShares.ts";
+import { ProjectArtifactCommentAnchor } from "./projectHub.ts";
 
 describe("artifactShares helpers", () => {
   it("blocks consumer webmail domains as domain wildcards while allowing exact emails", () => {
@@ -89,5 +91,47 @@ describe("artifactShares helpers", () => {
     expect(warnings[0]?.snippet).not.toContain("AKIAIOSFODNN7EXAMPLE");
     expect(warnings[1]?.snippet).not.toContain("ghp_1234567890abcdefghij1234567890");
     expect(warnings[2]?.snippet).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz123456");
+  });
+
+  it("validates text_range and document comment anchors cleanly", () => {
+    const decodeAnchor = Schema.decodeUnknownSync(ProjectArtifactCommentAnchor);
+    const docAnchor = decodeAnchor({
+      id: "anchor-doc-1",
+      projectId: "proj-1",
+      artifactId: "art-1",
+      artifactVersion: 1,
+      rootPostId: "post-1",
+      anchorKind: "document",
+      quote: "",
+      prefixContext: "",
+      suffixContext: "",
+      startOffset: 0,
+      endOffset: 0,
+      resolvedAt: null,
+      resolvedBy: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    });
+    expect(docAnchor.anchorKind).toBe("document");
+
+    expect(() =>
+      decodeAnchor({
+        id: "anchor-bad-range",
+        projectId: "proj-1",
+        artifactId: "art-1",
+        artifactVersion: 1,
+        rootPostId: "post-1",
+        anchorKind: "text_range",
+        quote: "",
+        prefixContext: "",
+        suffixContext: "",
+        startOffset: 0,
+        endOffset: 0,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: "2026-12-08T00:00:00.000Z",
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      }),
+    ).toThrow();
   });
 });

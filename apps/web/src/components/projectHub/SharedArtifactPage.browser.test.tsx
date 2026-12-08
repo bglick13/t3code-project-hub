@@ -1,10 +1,15 @@
-import type { RelayPublicShareViewResponse } from "@t3tools/contracts/relay";
+import type {
+  RelayPublicShareComment,
+  RelayPublicShareCommentsListResponse,
+  RelayPublicShareViewResponse,
+} from "@t3tools/contracts/relay";
 import { buildSharedArtifactSandboxFrameHtml } from "@t3tools/shared/artifactFrame";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import "../../index.css";
+import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { SharedArtifactPageContent, type SharedArtifactAuthController } from "./SharedArtifactPage";
 
 const RELAY_URL = "https://relay.example.test";
@@ -54,6 +59,19 @@ it("renders markdown artifact with persistent UGC banner and submits abuse repor
         headers: { "content-type": "application/json" },
       });
     }
+    if (url.endsWith("/v1/shares/tok-md/comments") && (!init?.method || init.method === "GET")) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-1",
+        effectiveRole: "commenter",
+        canComment: false,
+        isSignedIn: false,
+        comments: [],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (url.endsWith("/v1/shares/tok-md/report") && init?.method === "POST") {
       reportBodies.push(JSON.parse(String(init.body ?? "{}")));
       return new Response(JSON.stringify({ ok: true, reportId: "rep-1" }), {
@@ -81,7 +99,8 @@ it("renders markdown artifact with persistent UGC banner and submits abuse repor
   await expect
     .element(screen.getByText("Cloud snapshots stay online when the devbox sleeps."))
     .toBeVisible();
-  await expect.element(screen.getByText("Commenter · Comments coming soon")).toBeVisible();
+  await expect.element(screen.getByText("Commenter", { exact: true })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Sign in to comment" })).toBeVisible();
 
   await userEvent.click(screen.getByRole("button", { name: "Report abuse" }));
   await expect
@@ -266,6 +285,19 @@ it("renders pretty-printed JSON and authenticated image blobs", async () => {
     if (url.endsWith("/blob")) {
       return new Response(pngBytes, { status: 200, headers: { "content-type": "image/png" } });
     }
+    if (url.endsWith("/comments")) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-1",
+        effectiveRole: "viewer",
+        canComment: false,
+        isSignedIn: true,
+        comments: [],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     return new Response(
       JSON.stringify(
         makeShare({
@@ -292,5 +324,284 @@ it("renders pretty-printed JSON and authenticated image blobs", async () => {
   );
 
   await expect.element(screen.getByAltText("Launch Screenshot")).toBeVisible();
-  expect(authHeaders).toEqual(["Bearer clerk-jwt-xyz", "Bearer clerk-jwt-xyz"]);
+  expect(authHeaders.length).toBeGreaterThanOrEqual(2);
+  expect(authHeaders.every((header) => header === "Bearer clerk-jwt-xyz")).toBe(true);
+});
+
+it("supports Phase 2 hosted Markdown comments, document comments on JSON, and owner moderation", async () => {
+  const createdBodies: Array<unknown> = [];
+  const moderatedCalls: Array<unknown> = [];
+  const comments: Array<RelayPublicShareComment> = [
+    {
+      id: "cloud-1",
+      shareId: "share-1",
+      seq: 1,
+      parentCommentId: null,
+      origin: "external",
+      anchorKind: "text_range",
+      artifactVersion: 2,
+      quote: "Cloud snapshots stay online",
+      prefixContext: "# Architecture\n\n",
+      suffixContext: " when the devbox sleeps.",
+      startOffset: 16,
+      endOffset: 43,
+      authorDisplayName: "Alice Reviewer",
+      authorEmail: "alice@example.com",
+      isOwnComment: false,
+      isOwnerAuthor: false,
+      body: "Can we document retry cadence here?",
+      resolvedAt: null,
+      resolvedBy: null,
+      hiddenAt: null,
+      hiddenBy: null,
+      createdAt: "2026-12-08T01:35:00.000Z",
+      updatedAt: "2026-12-08T01:35:00.000Z",
+    },
+  ];
+
+  const fetchOwnerMd = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/v1/shares/tok-owner") && (!init?.method || init.method === "GET")) {
+      return new Response(JSON.stringify(makeShare({ effectiveRole: "owner" })), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/shares/tok-owner/comments") && (!init?.method || init.method === "GET")) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-1",
+        effectiveRole: "owner",
+        canComment: true,
+        isSignedIn: true,
+        comments,
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/shares/tok-owner/comments/cloud-1/moderate") && init?.method === "POST") {
+      moderatedCalls.push(JSON.parse(String(init.body ?? "{}")));
+      comments[0] = {
+        ...comments[0]!,
+        hiddenAt: "2026-12-08T01:40:00.000Z",
+        hiddenBy: "owner",
+      };
+      return new Response(JSON.stringify(comments[0]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  {
+    await using screen = await render(
+      <SharedArtifactPageContent
+        shareToken="tok-owner"
+        auth={makeAuth({ isSignedIn: true, getToken: async () => "owner-jwt" })}
+        relayUrl={RELAY_URL}
+        sandboxOrigin={SANDBOX_ORIGIN}
+        fetchImpl={fetchOwnerMd}
+      />,
+    );
+
+    await expect.element(screen.getByText("Can we document retry cadence here?")).toBeVisible();
+    await expect.element(screen.getByText("alice@example.com")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Hide" }));
+    expect(moderatedCalls).toEqual([{ action: "hide" }]);
+    await expect.element(screen.getByText("Hidden from shared link")).toBeVisible();
+  }
+
+  // Non-Markdown JSON artifact: commenter posts a document-anchored comment.
+  const jsonComments: Array<RelayPublicShareComment> = [];
+  const fetchJson = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/v1/shares/tok-json") && (!init?.method || init.method === "GET")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            kind: "json",
+            mimeType: "application/json",
+            title: "Metrics Payload",
+            content: JSON.stringify({ latencyMs: 42 }),
+            effectiveRole: "commenter",
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/v1/shares/tok-json/comments") && (!init?.method || init.method === "GET")) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-1",
+        effectiveRole: "commenter",
+        canComment: true,
+        isSignedIn: true,
+        comments: jsonComments,
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/shares/tok-json/comments") && init?.method === "POST") {
+      const parsed = JSON.parse(String(init.body ?? "{}")) as { body: string };
+      createdBodies.push(parsed);
+      const created: RelayPublicShareComment = {
+        id: "cloud-doc-1",
+        shareId: "share-1",
+        seq: 1,
+        parentCommentId: null,
+        origin: "external",
+        anchorKind: "document",
+        artifactVersion: 2,
+        quote: "",
+        prefixContext: "",
+        suffixContext: "",
+        startOffset: 0,
+        endOffset: 0,
+        authorDisplayName: "Alice Reviewer",
+        authorEmail: null,
+        isOwnComment: true,
+        isOwnerAuthor: false,
+        body: parsed.body,
+        resolvedAt: null,
+        resolvedBy: null,
+        hiddenAt: null,
+        hiddenBy: null,
+        createdAt: "2026-12-08T01:45:00.000Z",
+        updatedAt: "2026-12-08T01:45:00.000Z",
+      };
+      jsonComments.push(created);
+      return new Response(JSON.stringify(created), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  {
+    await using screen = await render(
+      <SharedArtifactPageContent
+        shareToken="tok-json"
+        auth={makeAuth({ isSignedIn: true, getToken: async () => "alice-jwt" })}
+        relayUrl={RELAY_URL}
+        sandboxOrigin={SANDBOX_ORIGIN}
+        fetchImpl={fetchJson}
+      />,
+    );
+
+    await expect.element(screen.getByText("Metrics Payload")).toBeVisible();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Document comment text" }),
+      "Looks great!",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+    expect(createdBodies).toEqual([
+      { anchorKind: "document", artifactVersion: 2, body: "Looks great!" },
+    ]);
+    await expect.element(screen.getByText("Looks great!")).toBeVisible();
+    await expect.element(screen.getByText("Document comment")).toBeVisible();
+  }
+});
+
+it("renders Hub external badges, explicit 'Reply to shared thread' label, and moderation buttons in ArtifactCommentRail", async () => {
+  const onModerateComment = vi.fn(async () => undefined);
+  const onSubmitReply = vi.fn(async () => true);
+
+  await using screen = await render(
+    <div className="h-[600px] w-96">
+      <ArtifactCommentRail
+        mode="hub"
+        workspaceRoot={undefined}
+        viewingVersion={1}
+        threads={[
+          {
+            anchor: {
+              id: "anchor-ext-1",
+              projectId: "proj-1" as never,
+              artifactId: "art-1",
+              artifactVersion: 1,
+              rootPostId: "post-ext-1",
+              anchorKind: "text_range",
+              quote: "sync cursor monotonic",
+              prefixContext: "",
+              suffixContext: "",
+              startOffset: 0,
+              endOffset: 21,
+              resolvedAt: null,
+              resolvedBy: null,
+              createdAt: "2026-12-08T01:00:00.000Z",
+              updatedAt: "2026-12-08T01:00:00.000Z",
+            },
+            rootPost: {
+              id: "post-ext-1",
+              projectId: "proj-1" as never,
+              channelId: "ch-1",
+              taskId: null,
+              authorKind: "external",
+              authorThreadId: null,
+              authorLabel: "Alice Reviewer (Shared)",
+              kind: "review",
+              body: "Please clarify the cursor behavior.",
+              artifactIds: ["art-1"],
+              mentions: [],
+              createdAt: "2026-12-08T01:00:00.000Z",
+            },
+            replies: [],
+            sharedThread: {
+              shareId: "share-1",
+              shareActive: true,
+              rootCloudCommentId: "cloud-1",
+              hiddenAt: null,
+              hiddenBy: null,
+              deletedAt: null,
+              commentsByPostId: {
+                "post-ext-1": {
+                  cloudCommentId: "cloud-1",
+                  shareId: "share-1",
+                  origin: "external",
+                  authorUserId: "user_alice",
+                  authorEmail: "alice@example.com",
+                  hiddenAt: null,
+                  hiddenBy: null,
+                  deletedAt: null,
+                },
+              },
+            },
+          },
+        ]}
+        resolvedAnchors={new Map()}
+        loading={false}
+        showResolved={true}
+        onToggleShowResolved={vi.fn()}
+        activeThreadId="anchor-ext-1"
+        onFocusThread={vi.fn()}
+        pendingDraftAnchor={null}
+        submittingDraft={false}
+        onCancelDraft={vi.fn()}
+        onSubmitDraft={vi.fn(async () => true)}
+        submittingReplyAnchorId={null}
+        resolvingAnchorId={null}
+        canCreateComment={true}
+        canReplyComment={true}
+        canResolveComment={true}
+        onSubmitReply={onSubmitReply}
+        onToggleResolve={vi.fn(async () => undefined)}
+        onModerateComment={onModerateComment}
+      />
+    </div>,
+  );
+
+  await expect.element(screen.getByText("External · Shared link")).toBeVisible();
+  await expect.element(screen.getByText("alice@example.com")).toBeVisible();
+  await expect
+    .element(screen.getByText("Your reply will be visible on the shared link."))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Reply to shared thread" }))
+    .toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Hide" }));
+  expect(onModerateComment).toHaveBeenCalledWith("cloud-1", "hide");
 });

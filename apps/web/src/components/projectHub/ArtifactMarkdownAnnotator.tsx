@@ -85,6 +85,9 @@ function resolveAnnotatorAnchors(
   const highlightInputs: Array<ArtifactHighlightInput> = [];
 
   for (const thread of params.commentThreads) {
+    if (thread.anchor.anchorKind === "document") {
+      continue;
+    }
     const resolved = reanchorArtifactCommentInDom(canonical, thread.anchor, {
       onRecordedVersion: thread.anchor.artifactVersion === params.artifactVersion,
       getLegacyProjection,
@@ -140,7 +143,7 @@ const MemoizedMarkdownBody = memo(function MemoizedMarkdownBody({
 }: {
   readonly text: string;
   readonly cwd: string | undefined;
-  readonly environmentId: EnvironmentId;
+  readonly environmentId: EnvironmentId | undefined;
 }) {
   return (
     <MarkdownAnnotationContext value={true}>
@@ -169,7 +172,7 @@ export function ArtifactMarkdownAnnotator({
   readonly artifactVersion: number;
   readonly markdown: string;
   readonly cwd: string | undefined;
-  readonly environmentId: EnvironmentId;
+  readonly environmentId?: EnvironmentId | undefined;
   readonly threads: ReadonlyArray<ProjectArtifactCommentThread>;
   readonly showResolved: boolean;
   readonly activeThreadId: string | null;

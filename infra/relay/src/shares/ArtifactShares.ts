@@ -1,4 +1,9 @@
 import {
+  MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH,
+  MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH,
+  MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT,
+  MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH,
+  MAX_ARTIFACT_SHARE_COMMENTS_PER_SHARE,
   MAX_ARTIFACT_SHARE_GRANTS,
   MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER,
   MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES,
@@ -7,13 +12,21 @@ import {
   normalizeShareGrant,
   type ActiveShareAccessMode,
   type ArtifactShareGrant,
+  type ShareCommentAnchorKind,
+  type ShareCommentModerationAction,
   type ShareEffectiveRole,
   type ShareReportReason,
   type ShareRole,
   type ShareableArtifactKind,
 } from "@t3tools/contracts";
 import type {
+  RelayPublicShareComment,
+  RelayPublicShareCommentCreateRequest,
+  RelayPublicShareCommentsListResponse,
   RelayPublicShareViewResponse,
+  RelayServerShareComment,
+  RelayServerShareCommentReplyRequest,
+  RelayServerShareCommentsPullResponse,
   RelayServerSharePublishRequest,
   RelayServerSharePublishResponse,
   RelayServerShareRotateResponse,
@@ -23,7 +36,7 @@ import type {
   RelayServerShareUpdateSnapshotResponse,
   RelayShareContentEncoding,
 } from "@t3tools/contracts/relay";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -31,6 +44,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Base64 from "effect/encoding/Base64";
@@ -39,11 +53,13 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as RelayShareIdentityAuth from "../auth/ShareIdentityAuth.ts";
 import * as RelayDb from "../db.ts";
 import {
+  relayArtifactShareComments,
   relayArtifactShareGrants,
   relayArtifactShareReports,
   relayArtifactShares,
   relayEnvironmentLinks,
 } from "../persistence/schema.ts";
+import * as ArtifactShareSyncNotifier from "./ArtifactShareSyncNotifier.ts";
 import * as SharedArtifactObjects from "./SharedArtifactObjects.ts";
 
 const SHARE_TOKEN_BYTES = 16; // 128-bit unguessable token
@@ -104,6 +120,11 @@ export class ArtifactShareNotFoundError extends Schema.TaggedError<ArtifactShare
   { reason: Schema.String },
 ) {}
 
+export class ArtifactShareCommentNotFoundError extends Schema.TaggedError<ArtifactShareCommentNotFoundError>()(
+  "ArtifactShareCommentNotFoundError",
+  { reason: Schema.String },
+) {}
+
 export class ArtifactShareForbiddenError extends Schema.TaggedError<ArtifactShareForbiddenError>()(
   "ArtifactShareForbiddenError",
   { reason: Schema.Literals(["owner_mismatch"]) },
@@ -142,6 +163,7 @@ export class ArtifactShareQuotaExceededError extends Schema.TaggedError<Artifact
       "max_shares_exceeded",
       "storage_quota_exceeded",
       "max_grants_exceeded",
+      "max_comments_exceeded",
     ]),
   },
 ) {}
@@ -164,6 +186,7 @@ export class ArtifactSharePurgeUnavailableError extends Schema.TaggedError<Artif
 
 export type ArtifactShareError =
   | ArtifactShareNotFoundError
+  | ArtifactShareCommentNotFoundError
   | ArtifactShareForbiddenError
   | ArtifactShareUnauthorizedError
   | ArtifactShareSignInRequiredError
@@ -175,7 +198,11 @@ export type ArtifactShareError =
   | ArtifactSharePersistenceError;
 
 const isArtifactShareNotFoundError = Schema.is(ArtifactShareNotFoundError);
+const isArtifactShareCommentNotFoundError = Schema.is(ArtifactShareCommentNotFoundError);
 const isArtifactShareForbiddenError = Schema.is(ArtifactShareForbiddenError);
+const isArtifactShareAccessDeniedError = Schema.is(ArtifactShareAccessDeniedError);
+const isArtifactShareSignInRequiredError = Schema.is(ArtifactShareSignInRequiredError);
+const isArtifactShareIdentityUnavailableError = Schema.is(ArtifactShareIdentityUnavailableError);
 const isArtifactShareQuotaExceededError = Schema.is(ArtifactShareQuotaExceededError);
 const isArtifactShareValidationError = Schema.is(ArtifactShareValidationError);
 const isArtifactSharePersistenceError = Schema.is(ArtifactSharePersistenceError);
@@ -293,6 +320,126 @@ export class ArtifactShares extends Context.Service<
     }) => Effect.Effect<
       { readonly reportId: string },
       ArtifactShareNotFoundError | ArtifactSharePersistenceError
+    >;
+    readonly resolveActiveShareIdByToken: (
+      token: string,
+    ) => Effect.Effect<string, ArtifactShareNotFoundError | ArtifactSharePersistenceError>;
+    readonly listCommentsForViewer: (input: {
+      readonly token: string;
+      readonly viewerUserId: string | null;
+    }) => Effect.Effect<
+      RelayPublicShareCommentsListResponse,
+      | ArtifactShareNotFoundError
+      | ArtifactShareSignInRequiredError
+      | ArtifactShareAccessDeniedError
+      | ArtifactShareIdentityUnavailableError
+      | ArtifactSharePersistenceError
+    >;
+    readonly createCommentForViewer: (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly payload: RelayPublicShareCommentCreateRequest;
+    }) => Effect.Effect<
+      RelayPublicShareComment,
+      | ArtifactShareNotFoundError
+      | ArtifactShareCommentNotFoundError
+      | ArtifactShareSignInRequiredError
+      | ArtifactShareAccessDeniedError
+      | ArtifactShareIdentityUnavailableError
+      | ArtifactShareValidationError
+      | ArtifactShareQuotaExceededError
+      | ArtifactSharePersistenceError
+    >;
+    readonly resolveCommentForViewer: (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly commentId: string;
+      readonly resolved: boolean;
+    }) => Effect.Effect<
+      RelayPublicShareComment,
+      | ArtifactShareNotFoundError
+      | ArtifactShareCommentNotFoundError
+      | ArtifactShareSignInRequiredError
+      | ArtifactShareAccessDeniedError
+      | ArtifactShareIdentityUnavailableError
+      | ArtifactShareValidationError
+      | ArtifactSharePersistenceError
+    >;
+    readonly deleteCommentForViewer: (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly commentId: string;
+    }) => Effect.Effect<
+      void,
+      | ArtifactShareNotFoundError
+      | ArtifactShareCommentNotFoundError
+      | ArtifactShareSignInRequiredError
+      | ArtifactShareAccessDeniedError
+      | ArtifactShareIdentityUnavailableError
+      | ArtifactSharePersistenceError
+    >;
+    readonly moderateCommentForViewer: (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly commentId: string;
+      readonly action: ShareCommentModerationAction;
+    }) => Effect.Effect<
+      RelayPublicShareComment,
+      | ArtifactShareNotFoundError
+      | ArtifactShareCommentNotFoundError
+      | ArtifactShareSignInRequiredError
+      | ArtifactShareAccessDeniedError
+      | ArtifactShareIdentityUnavailableError
+      | ArtifactSharePersistenceError
+    >;
+    readonly pullCommentsForServer: (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly afterSeq: number;
+      readonly limit?: number | undefined;
+      readonly shareId?: string | undefined;
+    }) => Effect.Effect<RelayServerShareCommentsPullResponse, ArtifactSharePersistenceError>;
+    readonly pushOwnerReplyForServer: (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly shareId: string;
+      readonly payload: RelayServerShareCommentReplyRequest;
+    }) => Effect.Effect<
+      RelayServerShareComment,
+      | ArtifactShareNotFoundError
+      | ArtifactShareCommentNotFoundError
+      | ArtifactShareForbiddenError
+      | ArtifactShareValidationError
+      | ArtifactShareQuotaExceededError
+      | ArtifactSharePersistenceError
+    >;
+    readonly pushOwnerResolveForServer: (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly shareId: string;
+      readonly commentId: string;
+      readonly resolved: boolean;
+      readonly resolvedBy?: string | null | undefined;
+    }) => Effect.Effect<
+      RelayServerShareComment,
+      | ArtifactShareNotFoundError
+      | ArtifactShareCommentNotFoundError
+      | ArtifactShareForbiddenError
+      | ArtifactShareValidationError
+      | ArtifactSharePersistenceError
+    >;
+    readonly pushOwnerModerateForServer: (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly shareId: string;
+      readonly commentId: string;
+      readonly action: ShareCommentModerationAction;
+    }) => Effect.Effect<
+      RelayServerShareComment,
+      | ArtifactShareNotFoundError
+      | ArtifactShareCommentNotFoundError
+      | ArtifactShareForbiddenError
+      | ArtifactSharePersistenceError
     >;
     readonly deleteAllForUser: (
       userId: string,
@@ -430,8 +577,98 @@ const make = Effect.gen(function* () {
   const transactions = yield* RelayDb.RelayTransactions;
   const objects = yield* SharedArtifactObjects.SharedArtifactObjects;
   const shareIdentity = yield* RelayShareIdentityAuth.RelayShareIdentityAuth;
+  const syncNotifierOpt = yield* Effect.serviceOption(
+    ArtifactShareSyncNotifier.ArtifactShareSyncNotifier,
+  );
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
+
+  const fireSyncHint = (target: ArtifactShareSyncNotifier.ArtifactShareSyncHintTarget) =>
+    Option.isSome(syncNotifierOpt) ? syncNotifierOpt.value.notify(target) : Effect.void;
+
+  const nextCommentSeqSql = () => sql<number>`nextval('relay_artifact_share_comments_seq')`;
+
+  const resolveCommentAuthorDisplayName = (
+    identity: Extract<RelayShareIdentityAuth.ShareIdentityResult, { readonly status: "active" }>,
+    isOwner: boolean,
+  ): string => {
+    const candidate = identity.displayName?.trim();
+    if (candidate && candidate.length > 0 && !candidate.includes("@")) {
+      return candidate.slice(0, 128);
+    }
+    return isOwner ? "Owner" : "Shared reviewer";
+  };
+
+  const resolvePrimaryVerifiedEmail = (
+    identity: Extract<RelayShareIdentityAuth.ShareIdentityResult, { readonly status: "active" }>,
+  ): string | null => {
+    const sorted = [...identity.verifiedEmails].toSorted();
+    return sorted[0] ?? null;
+  };
+
+  const toPublicShareComment = (
+    row: typeof relayArtifactShareComments.$inferSelect,
+    viewer: {
+      readonly effectiveRole: ShareEffectiveRole;
+      readonly viewerUserId: string | null;
+      readonly ownerUserId: string;
+    },
+  ): RelayPublicShareComment => ({
+    id: row.id,
+    shareId: row.shareId,
+    seq: Number(row.seq),
+    parentCommentId: row.parentCommentId,
+    origin: row.origin,
+    anchorKind: row.anchorKind,
+    artifactVersion: Number(row.artifactVersion),
+    quote: row.anchorQuote,
+    prefixContext: row.anchorPrefixContext,
+    suffixContext: row.anchorSuffixContext,
+    startOffset: Number(row.anchorStartOffset),
+    endOffset: Number(row.anchorEndOffset),
+    authorDisplayName: row.authorDisplayName,
+    authorEmail: viewer.effectiveRole === "owner" ? row.authorEmail : null,
+    isOwnComment: viewer.viewerUserId !== null && row.authorUserId === viewer.viewerUserId,
+    isOwnerAuthor: row.authorUserId === viewer.ownerUserId,
+    body: row.body,
+    resolvedAt: row.resolvedAt,
+    resolvedBy: row.resolvedBy,
+    hiddenAt: viewer.effectiveRole === "owner" ? row.hiddenAt : null,
+    hiddenBy: viewer.effectiveRole === "owner" ? row.hiddenBy : null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
+
+  const toServerShareComment = (
+    row: typeof relayArtifactShareComments.$inferSelect,
+    sourceArtifactId: string,
+  ): RelayServerShareComment => ({
+    id: row.id,
+    shareId: row.shareId,
+    sourceArtifactId,
+    seq: Number(row.seq),
+    parentCommentId: row.parentCommentId,
+    origin: row.origin,
+    anchorKind: row.anchorKind,
+    artifactVersion: Number(row.artifactVersion),
+    quote: row.anchorQuote,
+    prefixContext: row.anchorPrefixContext,
+    suffixContext: row.anchorSuffixContext,
+    startOffset: Number(row.anchorStartOffset),
+    endOffset: Number(row.anchorEndOffset),
+    authorUserId: row.authorUserId,
+    authorDisplayName: row.authorDisplayName,
+    authorEmail: row.authorEmail,
+    body: row.body,
+    resolvedAt: row.resolvedAt,
+    resolvedBy: row.resolvedBy,
+    hiddenAt: row.hiddenAt,
+    hiddenBy: row.hiddenBy,
+    deletedAt: row.deletedAt,
+    deletedBy: row.deletedBy,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
 
   const sha256Hex = (data: Uint8Array) =>
     digest.digest(Digest.sha256, data).pipe(Effect.map(bytesToHex));
@@ -1040,6 +1277,9 @@ const make = Effect.gen(function* () {
               })
               .where(eq(relayArtifactShares.shareId, row.shareId));
           }
+          yield* db
+            .delete(relayArtifactShareComments)
+            .where(eq(relayArtifactShareComments.shareId, row.shareId));
           return {
             shareId: row.shareId,
             r2ObjectKey: row.r2ObjectKey,
@@ -1304,6 +1544,1067 @@ const make = Effect.gen(function* () {
     return { reportId };
   });
 
+  const resolveActiveShareIdByToken = Effect.fn("ArtifactShares.resolveActiveShareIdByToken")(
+    function* (token: string) {
+      const tokenHash = yield* sha256TextHex(token);
+      const rows = yield* db
+        .select({
+          shareId: relayArtifactShares.shareId,
+          revokedAt: relayArtifactShares.revokedAt,
+          takedownAt: relayArtifactShares.takedownAt,
+        })
+        .from(relayArtifactShares)
+        .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+        .limit(1)
+        .pipe(Effect.mapError(mapPersistenceError("comments.resolveShareId")));
+      const share = rows[0];
+      if (!share || share.revokedAt !== null || share.takedownAt !== null) {
+        return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+      }
+      return share.shareId;
+    },
+  );
+
+  const listCommentsForViewer = Effect.fn("ArtifactShares.listCommentsForViewer")(
+    function* (input: { readonly token: string; readonly viewerUserId: string | null }) {
+      const tokenHash = yield* sha256TextHex(input.token);
+
+      if (input.viewerUserId !== null) {
+        const precheckRows = yield* db
+          .select({
+            revokedAt: relayArtifactShares.revokedAt,
+            takedownAt: relayArtifactShares.takedownAt,
+          })
+          .from(relayArtifactShares)
+          .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+          .limit(1)
+          .pipe(Effect.mapError(mapPersistenceError("comments.list.precheck")));
+        const precheck = precheckRows[0];
+        if (!precheck || precheck.revokedAt !== null || precheck.takedownAt !== null) {
+          return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+        }
+      }
+
+      const identity =
+        input.viewerUserId !== null ? yield* shareIdentity.lookupUser(input.viewerUserId) : null;
+
+      const snapshot = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* db.execute(sql`set transaction isolation level repeatable read read only`);
+            const rows = yield* db
+              .select()
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+              .limit(1);
+            const share = rows[0];
+            if (!share || share.revokedAt !== null || share.takedownAt !== null) {
+              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+            }
+
+            let effectiveRole: ShareEffectiveRole | null = null;
+            if (identity === null) {
+              if (share.accessMode === "public") {
+                effectiveRole = share.defaultRole;
+              } else {
+                return yield* new ArtifactShareSignInRequiredError({});
+              }
+            } else {
+              if (identity.status === "active") {
+                if (identity.userId === share.ownerUserId) {
+                  effectiveRole = "owner";
+                } else {
+                  const grants = yield* db
+                    .select({
+                      grantType: relayArtifactShareGrants.grantType,
+                      principalNormalized: relayArtifactShareGrants.principalNormalized,
+                      role: relayArtifactShareGrants.role,
+                    })
+                    .from(relayArtifactShareGrants)
+                    .where(eq(relayArtifactShareGrants.shareId, share.shareId));
+                  effectiveRole = resolveGrantRoleForIdentity(
+                    grants,
+                    identity.verifiedEmails,
+                    identity.verifiedDomains,
+                  );
+                }
+              }
+              if (effectiveRole === null) {
+                if (share.accessMode === "public") {
+                  effectiveRole = share.defaultRole;
+                } else if (identity.status === "unavailable") {
+                  return yield* new ArtifactShareIdentityUnavailableError({});
+                } else {
+                  return yield* new ArtifactShareAccessDeniedError({});
+                }
+              }
+            }
+
+            const commentRows =
+              effectiveRole === "owner"
+                ? yield* db
+                    .select()
+                    .from(relayArtifactShareComments)
+                    .where(
+                      and(
+                        eq(relayArtifactShareComments.shareId, share.shareId),
+                        isNull(relayArtifactShareComments.deletedAt),
+                      ),
+                    )
+                    .orderBy(
+                      asc(relayArtifactShareComments.createdAt),
+                      asc(relayArtifactShareComments.seq),
+                    )
+                : yield* db
+                    .select()
+                    .from(relayArtifactShareComments)
+                    .where(
+                      and(
+                        eq(relayArtifactShareComments.shareId, share.shareId),
+                        isNull(relayArtifactShareComments.deletedAt),
+                        isNull(relayArtifactShareComments.hiddenAt),
+                      ),
+                    )
+                    .orderBy(
+                      asc(relayArtifactShareComments.createdAt),
+                      asc(relayArtifactShareComments.seq),
+                    );
+
+            return { share, effectiveRole, commentRows };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareSignInRequiredError(error) ||
+            isArtifactShareAccessDeniedError(error) ||
+            isArtifactShareIdentityUnavailableError(error)
+              ? error
+              : mapPersistenceError("comments.list.tx")(error),
+          ),
+        );
+
+      const isSignedIn = input.viewerUserId !== null && identity?.status === "active";
+      const canComment =
+        isSignedIn &&
+        (snapshot.effectiveRole === "owner" || snapshot.effectiveRole === "commenter");
+
+      return {
+        shareId: snapshot.share.shareId,
+        effectiveRole: snapshot.effectiveRole,
+        canComment,
+        isSignedIn,
+        comments: snapshot.commentRows.map((row) =>
+          toPublicShareComment(row, {
+            effectiveRole: snapshot.effectiveRole,
+            viewerUserId: isSignedIn ? input.viewerUserId : null,
+            ownerUserId: snapshot.share.ownerUserId,
+          }),
+        ),
+      } satisfies RelayPublicShareCommentsListResponse;
+    },
+  );
+
+  const requireSignedInCommenterContext = Effect.fn(
+    "ArtifactShares.requireSignedInCommenterContext",
+  )(function* (token: string, viewerUserId: string) {
+    const tokenHash = yield* sha256TextHex(token);
+    const precheckRows = yield* db
+      .select({
+        shareId: relayArtifactShares.shareId,
+        ownerUserId: relayArtifactShares.ownerUserId,
+        revokedAt: relayArtifactShares.revokedAt,
+        takedownAt: relayArtifactShares.takedownAt,
+      })
+      .from(relayArtifactShares)
+      .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+      .limit(1)
+      .pipe(Effect.mapError(mapPersistenceError("comments.mutation.precheck")));
+    const precheck = precheckRows[0];
+    if (!precheck || precheck.revokedAt !== null || precheck.takedownAt !== null) {
+      return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+    }
+
+    const identity = yield* shareIdentity.lookupUser(viewerUserId);
+    if (identity.status === "unavailable") {
+      return yield* new ArtifactShareIdentityUnavailableError({});
+    }
+    if (identity.status === "blocked") {
+      return yield* new ArtifactShareAccessDeniedError({});
+    }
+
+    return { tokenHash, ownerUserId: precheck.ownerUserId, identity };
+  });
+
+  const resolveEffectiveRoleInTx = Effect.fn("ArtifactShares.resolveEffectiveRoleInTx")(function* (
+    share: typeof relayArtifactShares.$inferSelect,
+    identity: Extract<RelayShareIdentityAuth.ShareIdentityResult, { readonly status: "active" }>,
+  ) {
+    if (identity.userId === share.ownerUserId) {
+      return "owner" as ShareEffectiveRole;
+    }
+    const grants = yield* db
+      .select({
+        grantType: relayArtifactShareGrants.grantType,
+        principalNormalized: relayArtifactShareGrants.principalNormalized,
+        role: relayArtifactShareGrants.role,
+      })
+      .from(relayArtifactShareGrants)
+      .where(eq(relayArtifactShareGrants.shareId, share.shareId));
+    const grantRole = resolveGrantRoleForIdentity(
+      grants,
+      identity.verifiedEmails,
+      identity.verifiedDomains,
+    );
+    if (grantRole !== null) return grantRole;
+    if (share.accessMode === "public") return share.defaultRole;
+    return yield* new ArtifactShareAccessDeniedError({});
+  });
+
+  const createCommentForViewer = Effect.fn("ArtifactShares.createCommentForViewer")(
+    function* (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly payload: RelayPublicShareCommentCreateRequest;
+    }) {
+      const body = input.payload.body.trim();
+      if (body.length === 0 || body.length > MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH) {
+        return yield* new ArtifactShareValidationError({
+          reason: `Comment body must be between 1 and ${MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH} characters.`,
+        });
+      }
+
+      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
+        input.token,
+        input.viewerUserId,
+      );
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const commentId = yield* random.uuidV4();
+
+      const committed = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
+
+            const shareRows = yield* db
+              .select()
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+              .limit(1);
+            const share = shareRows[0];
+            if (
+              !share ||
+              share.revokedAt !== null ||
+              share.takedownAt !== null ||
+              share.ownerUserId !== ownerUserId
+            ) {
+              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+            }
+
+            const effectiveRole = yield* resolveEffectiveRoleInTx(share, identity);
+            if (effectiveRole !== "owner" && effectiveRole !== "commenter") {
+              return yield* new ArtifactShareAccessDeniedError({});
+            }
+
+            const [countRow] = yield* db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(relayArtifactShareComments)
+              .where(eq(relayArtifactShareComments.shareId, share.shareId));
+            if (Number(countRow?.count ?? 0) >= MAX_ARTIFACT_SHARE_COMMENTS_PER_SHARE) {
+              return yield* new ArtifactShareQuotaExceededError({
+                reason: "max_comments_exceeded",
+              });
+            }
+
+            const parentCommentId = input.payload.parentCommentId?.trim() || null;
+            let anchorKind: ShareCommentAnchorKind;
+            let artifactVersion = input.payload.artifactVersion ?? share.publishedVersion;
+            let anchorQuote = "";
+            let anchorPrefixContext = "";
+            let anchorSuffixContext = "";
+            let anchorStartOffset = 0;
+            let anchorEndOffset = 0;
+
+            if (parentCommentId !== null) {
+              const parentRows = yield* db
+                .select()
+                .from(relayArtifactShareComments)
+                .where(
+                  and(
+                    eq(relayArtifactShareComments.id, parentCommentId),
+                    eq(relayArtifactShareComments.shareId, share.shareId),
+                  ),
+                )
+                .limit(1);
+              const parent = parentRows[0];
+              if (
+                !parent ||
+                parent.deletedAt !== null ||
+                (effectiveRole !== "owner" && parent.hiddenAt !== null)
+              ) {
+                return yield* new ArtifactShareCommentNotFoundError({ reason: "parent_not_found" });
+              }
+              if (parent.parentCommentId !== null) {
+                return yield* new ArtifactShareValidationError({
+                  reason: "Replies can only target top-level comment threads.",
+                });
+              }
+              anchorKind = parent.anchorKind;
+              artifactVersion = parent.artifactVersion;
+              anchorQuote = parent.anchorQuote;
+              anchorPrefixContext = parent.anchorPrefixContext;
+              anchorSuffixContext = parent.anchorSuffixContext;
+              anchorStartOffset = parent.anchorStartOffset;
+              anchorEndOffset = parent.anchorEndOffset;
+            } else {
+              const requestedAnchorKind: ShareCommentAnchorKind =
+                input.payload.anchorKind ??
+                (share.kind === "markdown" && (input.payload.quote?.trim().length ?? 0) > 0
+                  ? "text_range"
+                  : "document");
+              if (share.kind !== "markdown" && requestedAnchorKind !== "document") {
+                return yield* new ArtifactShareValidationError({
+                  reason: "Inline text anchors are only supported on Markdown artifacts.",
+                });
+              }
+              anchorKind = requestedAnchorKind;
+              if (anchorKind === "text_range") {
+                const quote = input.payload.quote ?? "";
+                const startOffset = input.payload.startOffset ?? 0;
+                const endOffset = input.payload.endOffset ?? 0;
+                if (
+                  quote.trim().length === 0 ||
+                  quote.length > MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH
+                ) {
+                  return yield* new ArtifactShareValidationError({
+                    reason: "Inline comments require a non-empty text quote.",
+                  });
+                }
+                if (startOffset < 0 || endOffset <= startOffset) {
+                  return yield* new ArtifactShareValidationError({
+                    reason: "Inline comment offsets must satisfy endOffset > startOffset >= 0.",
+                  });
+                }
+                anchorQuote = quote;
+                anchorPrefixContext = (input.payload.prefixContext ?? "").slice(
+                  0,
+                  MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH,
+                );
+                anchorSuffixContext = (input.payload.suffixContext ?? "").slice(
+                  0,
+                  MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH,
+                );
+                anchorStartOffset = startOffset;
+                anchorEndOffset = endOffset;
+              }
+            }
+
+            const authorDisplayName = resolveCommentAuthorDisplayName(
+              identity,
+              effectiveRole === "owner",
+            );
+            const authorEmail = resolvePrimaryVerifiedEmail(identity);
+
+            const [inserted] = yield* db
+              .insert(relayArtifactShareComments)
+              .values({
+                id: commentId,
+                shareId: share.shareId,
+                seq: nextCommentSeqSql(),
+                parentCommentId,
+                origin: "external",
+                artifactVersion,
+                anchorKind,
+                anchorQuote,
+                anchorPrefixContext,
+                anchorSuffixContext,
+                anchorStartOffset,
+                anchorEndOffset,
+                authorUserId: identity.userId,
+                authorDisplayName,
+                authorEmail,
+                body,
+                resolvedAt: null,
+                resolvedBy: null,
+                hiddenAt: null,
+                hiddenBy: null,
+                deletedAt: null,
+                deletedBy: null,
+                hubSyncedAt: null,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              })
+              .returning();
+            if (!inserted) {
+              return yield* mapPersistenceError("comments.create.returning")(
+                new Error("Inserted comment row was not returned"),
+              );
+            }
+            return { share, effectiveRole, inserted };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareCommentNotFoundError(error) ||
+            isArtifactShareAccessDeniedError(error) ||
+            isArtifactShareValidationError(error) ||
+            isArtifactShareQuotaExceededError(error) ||
+            isArtifactSharePersistenceError(error)
+              ? error
+              : mapPersistenceError("comments.create.tx")(error),
+          ),
+        );
+
+      yield* fireSyncHint({
+        ownerUserId: committed.share.ownerUserId,
+        environmentId: committed.share.environmentId,
+        environmentPublicKey: committed.share.environmentPublicKey,
+        shareId: committed.share.shareId,
+        latestSeq: Number(committed.inserted.seq),
+      });
+
+      return toPublicShareComment(committed.inserted, {
+        effectiveRole: committed.effectiveRole,
+        viewerUserId: input.viewerUserId,
+        ownerUserId: committed.share.ownerUserId,
+      });
+    },
+  );
+
+  const resolveCommentForViewer = Effect.fn("ArtifactShares.resolveCommentForViewer")(
+    function* (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly commentId: string;
+      readonly resolved: boolean;
+    }) {
+      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
+        input.token,
+        input.viewerUserId,
+      );
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+      const committed = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
+
+            const shareRows = yield* db
+              .select()
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+              .limit(1);
+            const share = shareRows[0];
+            if (
+              !share ||
+              share.revokedAt !== null ||
+              share.takedownAt !== null ||
+              share.ownerUserId !== ownerUserId
+            ) {
+              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+            }
+
+            const effectiveRole = yield* resolveEffectiveRoleInTx(share, identity);
+            if (effectiveRole !== "owner" && effectiveRole !== "commenter") {
+              return yield* new ArtifactShareAccessDeniedError({});
+            }
+
+            const existingRows = yield* db
+              .select()
+              .from(relayArtifactShareComments)
+              .where(
+                and(
+                  eq(relayArtifactShareComments.id, input.commentId),
+                  eq(relayArtifactShareComments.shareId, share.shareId),
+                ),
+              )
+              .limit(1);
+            const existing = existingRows[0];
+            if (
+              !existing ||
+              existing.deletedAt !== null ||
+              (effectiveRole !== "owner" && existing.hiddenAt !== null)
+            ) {
+              return yield* new ArtifactShareCommentNotFoundError({ reason: "comment_not_found" });
+            }
+            if (existing.parentCommentId !== null) {
+              return yield* new ArtifactShareValidationError({
+                reason: "Only top-level comment threads can be resolved or reopened.",
+              });
+            }
+            if (effectiveRole !== "owner" && existing.authorUserId !== identity.userId) {
+              return yield* new ArtifactShareAccessDeniedError({});
+            }
+
+            const resolvedBy = input.resolved
+              ? resolveCommentAuthorDisplayName(identity, effectiveRole === "owner")
+              : null;
+            const [updated] = yield* db
+              .update(relayArtifactShareComments)
+              .set({
+                resolvedAt: input.resolved ? nowIso : null,
+                resolvedBy,
+                seq: nextCommentSeqSql(),
+                updatedAt: nowIso,
+              })
+              .where(eq(relayArtifactShareComments.id, existing.id))
+              .returning();
+            if (!updated) {
+              return yield* mapPersistenceError("comments.resolve.returning")(
+                new Error("Updated comment row was not returned"),
+              );
+            }
+            return { share, effectiveRole, updated };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareCommentNotFoundError(error) ||
+            isArtifactShareAccessDeniedError(error) ||
+            isArtifactShareValidationError(error) ||
+            isArtifactSharePersistenceError(error)
+              ? error
+              : mapPersistenceError("comments.resolve.tx")(error),
+          ),
+        );
+
+      yield* fireSyncHint({
+        ownerUserId: committed.share.ownerUserId,
+        environmentId: committed.share.environmentId,
+        environmentPublicKey: committed.share.environmentPublicKey,
+        shareId: committed.share.shareId,
+        latestSeq: Number(committed.updated.seq),
+      });
+
+      return toPublicShareComment(committed.updated, {
+        effectiveRole: committed.effectiveRole,
+        viewerUserId: input.viewerUserId,
+        ownerUserId: committed.share.ownerUserId,
+      });
+    },
+  );
+
+  const deleteCommentForViewer = Effect.fn("ArtifactShares.deleteCommentForViewer")(
+    function* (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly commentId: string;
+    }) {
+      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
+        input.token,
+        input.viewerUserId,
+      );
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+      const committed = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
+
+            const shareRows = yield* db
+              .select()
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+              .limit(1);
+            const share = shareRows[0];
+            if (
+              !share ||
+              share.revokedAt !== null ||
+              share.takedownAt !== null ||
+              share.ownerUserId !== ownerUserId
+            ) {
+              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+            }
+
+            const effectiveRole = yield* resolveEffectiveRoleInTx(share, identity);
+            if (effectiveRole !== "owner" && effectiveRole !== "commenter") {
+              return yield* new ArtifactShareAccessDeniedError({});
+            }
+
+            const existingRows = yield* db
+              .select()
+              .from(relayArtifactShareComments)
+              .where(
+                and(
+                  eq(relayArtifactShareComments.id, input.commentId),
+                  eq(relayArtifactShareComments.shareId, share.shareId),
+                ),
+              )
+              .limit(1);
+            const existing = existingRows[0];
+            if (
+              !existing ||
+              existing.deletedAt !== null ||
+              (effectiveRole !== "owner" && existing.hiddenAt !== null)
+            ) {
+              return yield* new ArtifactShareCommentNotFoundError({ reason: "comment_not_found" });
+            }
+            if (effectiveRole !== "owner" && existing.authorUserId !== identity.userId) {
+              return yield* new ArtifactShareAccessDeniedError({});
+            }
+
+            const [updated] = yield* db
+              .update(relayArtifactShareComments)
+              .set({
+                body: "",
+                deletedAt: nowIso,
+                deletedBy: identity.userId,
+                seq: nextCommentSeqSql(),
+                updatedAt: nowIso,
+              })
+              .where(eq(relayArtifactShareComments.id, existing.id))
+              .returning();
+            if (!updated) {
+              return yield* mapPersistenceError("comments.delete.returning")(
+                new Error("Deleted comment row was not returned"),
+              );
+            }
+            return { share, latestSeq: Number(updated.seq) };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareCommentNotFoundError(error) ||
+            isArtifactShareAccessDeniedError(error) ||
+            isArtifactSharePersistenceError(error)
+              ? error
+              : mapPersistenceError("comments.delete.tx")(error),
+          ),
+        );
+
+      yield* fireSyncHint({
+        ownerUserId: committed.share.ownerUserId,
+        environmentId: committed.share.environmentId,
+        environmentPublicKey: committed.share.environmentPublicKey,
+        shareId: committed.share.shareId,
+        latestSeq: committed.latestSeq,
+      });
+    },
+  );
+
+  const moderateCommentForViewer = Effect.fn("ArtifactShares.moderateCommentForViewer")(
+    function* (input: {
+      readonly token: string;
+      readonly viewerUserId: string;
+      readonly commentId: string;
+      readonly action: ShareCommentModerationAction;
+    }) {
+      const { tokenHash, ownerUserId, identity } = yield* requireSignedInCommenterContext(
+        input.token,
+        input.viewerUserId,
+      );
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+      const committed = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, ownerUserId);
+
+            const shareRows = yield* db
+              .select()
+              .from(relayArtifactShares)
+              .where(eq(relayArtifactShares.shareTokenHash, tokenHash))
+              .limit(1);
+            const share = shareRows[0];
+            if (
+              !share ||
+              share.revokedAt !== null ||
+              share.takedownAt !== null ||
+              share.ownerUserId !== ownerUserId
+            ) {
+              return yield* new ArtifactShareNotFoundError({ reason: "not_found_or_revoked" });
+            }
+
+            if (identity.userId !== share.ownerUserId) {
+              return yield* new ArtifactShareAccessDeniedError({});
+            }
+
+            const existingRows = yield* db
+              .select()
+              .from(relayArtifactShareComments)
+              .where(
+                and(
+                  eq(relayArtifactShareComments.id, input.commentId),
+                  eq(relayArtifactShareComments.shareId, share.shareId),
+                ),
+              )
+              .limit(1);
+            const existing = existingRows[0];
+            if (!existing || existing.deletedAt !== null) {
+              return yield* new ArtifactShareCommentNotFoundError({ reason: "comment_not_found" });
+            }
+
+            const patch =
+              input.action === "hide"
+                ? { hiddenAt: nowIso, hiddenBy: identity.userId }
+                : input.action === "unhide"
+                  ? { hiddenAt: null, hiddenBy: null }
+                  : { body: "", deletedAt: nowIso, deletedBy: identity.userId };
+
+            const [updated] = yield* db
+              .update(relayArtifactShareComments)
+              .set({
+                ...patch,
+                seq: nextCommentSeqSql(),
+                updatedAt: nowIso,
+              })
+              .where(eq(relayArtifactShareComments.id, existing.id))
+              .returning();
+            if (!updated) {
+              return yield* mapPersistenceError("comments.moderate.returning")(
+                new Error("Moderated comment row was not returned"),
+              );
+            }
+            return { share, updated };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareCommentNotFoundError(error) ||
+            isArtifactShareAccessDeniedError(error) ||
+            isArtifactSharePersistenceError(error)
+              ? error
+              : mapPersistenceError("comments.moderate.tx")(error),
+          ),
+        );
+
+      yield* fireSyncHint({
+        ownerUserId: committed.share.ownerUserId,
+        environmentId: committed.share.environmentId,
+        environmentPublicKey: committed.share.environmentPublicKey,
+        shareId: committed.share.shareId,
+        latestSeq: Number(committed.updated.seq),
+      });
+
+      return toPublicShareComment(committed.updated, {
+        effectiveRole: "owner",
+        viewerUserId: input.viewerUserId,
+        ownerUserId: committed.share.ownerUserId,
+      });
+    },
+  );
+
+  const pullCommentsForServer = Effect.fn("ArtifactShares.pullCommentsForServer")(
+    function* (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly afterSeq: number;
+      readonly limit?: number | undefined;
+      readonly shareId?: string | undefined;
+    }) {
+      const safeAfterSeq = Number.isFinite(input.afterSeq)
+        ? Math.max(0, Math.trunc(input.afterSeq))
+        : 0;
+      const clampedLimit = Math.min(
+        MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT,
+        Math.max(1, Math.trunc(input.limit ?? MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT)),
+      );
+
+      const conditions = [
+        eq(relayArtifactShares.ownerUserId, input.ownerUserId),
+        eq(relayArtifactShares.environmentId, input.caller.environmentId),
+        eq(relayArtifactShares.environmentPublicKey, input.caller.environmentPublicKey),
+        isNull(relayArtifactShares.revokedAt),
+        gt(relayArtifactShareComments.seq, safeAfterSeq),
+      ];
+      if (input.shareId) {
+        conditions.push(eq(relayArtifactShareComments.shareId, input.shareId));
+      }
+
+      const rows = yield* db
+        .select({
+          comment: relayArtifactShareComments,
+          sourceArtifactId: relayArtifactShares.sourceArtifactId,
+        })
+        .from(relayArtifactShareComments)
+        .innerJoin(
+          relayArtifactShares,
+          eq(relayArtifactShares.shareId, relayArtifactShareComments.shareId),
+        )
+        .where(and(...conditions))
+        .orderBy(asc(relayArtifactShareComments.seq))
+        .limit(clampedLimit + 1)
+        .pipe(Effect.mapError(mapPersistenceError("server.pullComments")));
+
+      const hasMore = rows.length > clampedLimit;
+      const page = hasMore ? rows.slice(0, clampedLimit) : rows;
+      const comments = page.map((entry) =>
+        toServerShareComment(entry.comment, entry.sourceArtifactId),
+      );
+      const lastComment = comments[comments.length - 1];
+      return {
+        comments,
+        nextAfterSeq: lastComment ? lastComment.seq : safeAfterSeq,
+        hasMore,
+      } satisfies RelayServerShareCommentsPullResponse;
+    },
+  );
+
+  const pushOwnerReplyForServer = Effect.fn("ArtifactShares.pushOwnerReplyForServer")(
+    function* (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly shareId: string;
+      readonly payload: RelayServerShareCommentReplyRequest;
+    }) {
+      const body = input.payload.body.trim();
+      if (body.length === 0 || body.length > MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH) {
+        return yield* new ArtifactShareValidationError({
+          reason: `Reply body must be between 1 and ${MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH} characters.`,
+        });
+      }
+      const explicitDisplayName = input.payload.authorDisplayName?.trim();
+      const resolvedDisplayName =
+        explicitDisplayName && explicitDisplayName.length > 0 && !explicitDisplayName.includes("@")
+          ? explicitDisplayName.slice(0, 128)
+          : null;
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const commentId = yield* random.uuidV4();
+
+      const committed = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, input.ownerUserId);
+            const share = yield* loadOwnedActiveShare(input);
+
+            const [countRow] = yield* db
+              .select({ count: sql<number>`count(*)::int` })
+              .from(relayArtifactShareComments)
+              .where(eq(relayArtifactShareComments.shareId, share.shareId));
+            if (Number(countRow?.count ?? 0) >= MAX_ARTIFACT_SHARE_COMMENTS_PER_SHARE) {
+              return yield* new ArtifactShareQuotaExceededError({
+                reason: "max_comments_exceeded",
+              });
+            }
+
+            const parentRows = yield* db
+              .select()
+              .from(relayArtifactShareComments)
+              .where(
+                and(
+                  eq(relayArtifactShareComments.id, input.payload.parentCommentId),
+                  eq(relayArtifactShareComments.shareId, share.shareId),
+                ),
+              )
+              .limit(1);
+            const parent = parentRows[0];
+            if (!parent || parent.deletedAt !== null) {
+              return yield* new ArtifactShareCommentNotFoundError({ reason: "parent_not_found" });
+            }
+            if (parent.parentCommentId !== null) {
+              return yield* new ArtifactShareValidationError({
+                reason: "Owner replies must target a top-level shared thread.",
+              });
+            }
+
+            const displayName = resolvedDisplayName ?? share.ownerDisplayName ?? "Owner";
+            const [inserted] = yield* db
+              .insert(relayArtifactShareComments)
+              .values({
+                id: commentId,
+                shareId: share.shareId,
+                seq: nextCommentSeqSql(),
+                parentCommentId: parent.id,
+                origin: "hub",
+                artifactVersion: parent.artifactVersion,
+                anchorKind: parent.anchorKind,
+                anchorQuote: parent.anchorQuote,
+                anchorPrefixContext: parent.anchorPrefixContext,
+                anchorSuffixContext: parent.anchorSuffixContext,
+                anchorStartOffset: parent.anchorStartOffset,
+                anchorEndOffset: parent.anchorEndOffset,
+                authorUserId: input.ownerUserId,
+                authorDisplayName: displayName,
+                authorEmail: null,
+                body,
+                resolvedAt: null,
+                resolvedBy: null,
+                hiddenAt: null,
+                hiddenBy: null,
+                deletedAt: null,
+                deletedBy: null,
+                hubSyncedAt: nowIso,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              })
+              .returning();
+            if (!inserted) {
+              return yield* mapPersistenceError("server.ownerReply.returning")(
+                new Error("Inserted owner reply row was not returned"),
+              );
+            }
+            return { share, inserted };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareCommentNotFoundError(error) ||
+            isArtifactShareForbiddenError(error) ||
+            isArtifactShareValidationError(error) ||
+            isArtifactShareQuotaExceededError(error) ||
+            isArtifactSharePersistenceError(error)
+              ? error
+              : mapPersistenceError("server.ownerReply.tx")(error),
+          ),
+        );
+
+      return toServerShareComment(committed.inserted, committed.share.sourceArtifactId);
+    },
+  );
+
+  const pushOwnerResolveForServer = Effect.fn("ArtifactShares.pushOwnerResolveForServer")(
+    function* (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly shareId: string;
+      readonly commentId: string;
+      readonly resolved: boolean;
+      readonly resolvedBy?: string | null | undefined;
+    }) {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const committed = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, input.ownerUserId);
+            const share = yield* loadOwnedActiveShare(input);
+
+            const existingRows = yield* db
+              .select()
+              .from(relayArtifactShareComments)
+              .where(
+                and(
+                  eq(relayArtifactShareComments.id, input.commentId),
+                  eq(relayArtifactShareComments.shareId, share.shareId),
+                ),
+              )
+              .limit(1);
+            const existing = existingRows[0];
+            if (!existing || existing.deletedAt !== null) {
+              return yield* new ArtifactShareCommentNotFoundError({ reason: "comment_not_found" });
+            }
+            if (existing.parentCommentId !== null) {
+              return yield* new ArtifactShareValidationError({
+                reason: "Only top-level shared threads can be resolved or reopened.",
+              });
+            }
+
+            const explicitResolvedBy = input.resolvedBy?.trim();
+            const safeResolvedBy = input.resolved
+              ? explicitResolvedBy &&
+                explicitResolvedBy.length > 0 &&
+                !explicitResolvedBy.includes("@")
+                ? explicitResolvedBy.slice(0, 128)
+                : (share.ownerDisplayName ?? "Owner")
+              : null;
+
+            const [updated] = yield* db
+              .update(relayArtifactShareComments)
+              .set({
+                resolvedAt: input.resolved ? nowIso : null,
+                resolvedBy: safeResolvedBy,
+                seq: nextCommentSeqSql(),
+                updatedAt: nowIso,
+              })
+              .where(eq(relayArtifactShareComments.id, existing.id))
+              .returning();
+            if (!updated) {
+              return yield* mapPersistenceError("server.ownerResolve.returning")(
+                new Error("Updated comment row was not returned"),
+              );
+            }
+            return { share, updated };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareCommentNotFoundError(error) ||
+            isArtifactShareForbiddenError(error) ||
+            isArtifactShareValidationError(error) ||
+            isArtifactSharePersistenceError(error)
+              ? error
+              : mapPersistenceError("server.ownerResolve.tx")(error),
+          ),
+        );
+
+      return toServerShareComment(committed.updated, committed.share.sourceArtifactId);
+    },
+  );
+
+  const pushOwnerModerateForServer = Effect.fn("ArtifactShares.pushOwnerModerateForServer")(
+    function* (input: {
+      readonly caller: EnvironmentShareCaller;
+      readonly ownerUserId: string;
+      readonly shareId: string;
+      readonly commentId: string;
+      readonly action: ShareCommentModerationAction;
+    }) {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const committed = yield* transactions
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* acquireArtifactShareOwnerLock(db, input.ownerUserId);
+            const share = yield* loadOwnedActiveShare(input);
+
+            const existingRows = yield* db
+              .select()
+              .from(relayArtifactShareComments)
+              .where(
+                and(
+                  eq(relayArtifactShareComments.id, input.commentId),
+                  eq(relayArtifactShareComments.shareId, share.shareId),
+                ),
+              )
+              .limit(1);
+            const existing = existingRows[0];
+            if (!existing || existing.deletedAt !== null) {
+              return yield* new ArtifactShareCommentNotFoundError({ reason: "comment_not_found" });
+            }
+
+            const patch =
+              input.action === "hide"
+                ? { hiddenAt: nowIso, hiddenBy: input.ownerUserId }
+                : input.action === "unhide"
+                  ? { hiddenAt: null, hiddenBy: null }
+                  : { body: "", deletedAt: nowIso, deletedBy: input.ownerUserId };
+
+            const [updated] = yield* db
+              .update(relayArtifactShareComments)
+              .set({
+                ...patch,
+                seq: nextCommentSeqSql(),
+                updatedAt: nowIso,
+              })
+              .where(eq(relayArtifactShareComments.id, existing.id))
+              .returning();
+            if (!updated) {
+              return yield* mapPersistenceError("server.ownerModerate.returning")(
+                new Error("Moderated comment row was not returned"),
+              );
+            }
+            return { share, updated };
+          }),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            isArtifactShareNotFoundError(error) ||
+            isArtifactShareCommentNotFoundError(error) ||
+            isArtifactShareForbiddenError(error) ||
+            isArtifactSharePersistenceError(error)
+              ? error
+              : mapPersistenceError("server.ownerModerate.tx")(error),
+          ),
+        );
+
+      return toServerShareComment(committed.updated, committed.share.sourceArtifactId);
+    },
+  );
+
   const deleteAllForUser = Effect.fn("ArtifactShares.deleteAllForUser")(function* (userId: string) {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const rows = yield* transactions
@@ -1344,11 +2645,14 @@ const make = Effect.gen(function* () {
     }
 
     const purgedIds = new Set(rows.map((row) => row.shareId));
-    if (rows.length > 0) {
-      yield* transactions
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* acquireArtifactShareOwnerLock(db, userId);
+    yield* transactions
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* acquireArtifactShareOwnerLock(db, userId);
+          yield* db
+            .delete(relayArtifactShareComments)
+            .where(eq(relayArtifactShareComments.authorUserId, userId));
+          if (rows.length > 0) {
             const deleted = yield* db
               .delete(relayArtifactShares)
               .where(eq(relayArtifactShares.ownerUserId, userId))
@@ -1359,16 +2663,16 @@ const make = Effect.gen(function* () {
                 new Error(`${unpurged.length} share(s) created during purge; retrying`),
               );
             }
-          }),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            isArtifactSharePersistenceError(error)
-              ? error
-              : mapPersistenceError("deleteAllForUser.deleteRows")(error),
-          ),
-        );
-    }
+          }
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          isArtifactSharePersistenceError(error)
+            ? error
+            : mapPersistenceError("deleteAllForUser.deleteRows")(error),
+        ),
+      );
 
     return rows.length;
   });
@@ -1383,6 +2687,16 @@ const make = Effect.gen(function* () {
     getForViewer,
     getBlobForViewer,
     reportAbuse,
+    resolveActiveShareIdByToken,
+    listCommentsForViewer,
+    createCommentForViewer,
+    resolveCommentForViewer,
+    deleteCommentForViewer,
+    moderateCommentForViewer,
+    pullCommentsForServer,
+    pushOwnerReplyForServer,
+    pushOwnerResolveForServer,
+    pushOwnerModerateForServer,
     deleteAllForUser,
   });
 });

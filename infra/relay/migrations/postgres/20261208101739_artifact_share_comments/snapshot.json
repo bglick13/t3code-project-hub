@@ -1,0 +1,696 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "4a97a966-f306-402a-bc8f-2d374a53aeb2",
+  "prevIds": ["e3d64673-8fbf-4a1e-81a8-b6456534b8a1"],
+  "footprints": [
+    {
+      "statementType": "create_sequence",
+      "statementTarget": ["sequence", "public", "relay_artifact_share_comments_seq"],
+      "writes": [
+        "s|seq|public.relay_artifact_share_comments_seq",
+        "n|seq|public.relay_artifact_share_comments_seq",
+        "e|seq|public.relay_artifact_share_comments_seq",
+        "n|rel|public.relay_artifact_share_comments_seq"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "public", "relay_artifact_share_comments"],
+      "writes": [
+        "s|tbl|public.relay_artifact_share_comments",
+        "n|tbl|public.relay_artifact_share_comments",
+        "e|tbl|public.relay_artifact_share_comments",
+        "n|rel|public.relay_artifact_share_comments",
+        "n|type|public.relay_artifact_share_comments",
+        "n|rel|public.relay_artifact_share_comments_pkey"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_artifact_share_comments",
+        "idx_relay_artifact_share_comments_share_seq"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_artifact_share_comments_share_seq",
+        "n|idx|public.idx_relay_artifact_share_comments_share_seq",
+        "e|idx|public.idx_relay_artifact_share_comments_share_seq",
+        "n|rel|public.idx_relay_artifact_share_comments_share_seq"
+      ],
+      "reads": [
+        "n|tbl|public.relay_artifact_share_comments",
+        "n|sch|public",
+        "n|col|public.relay_artifact_share_comments.share_id",
+        "n|col|public.relay_artifact_share_comments.seq"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_artifact_share_comments",
+        "idx_relay_artifact_share_comments_share_created"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_artifact_share_comments_share_created",
+        "n|idx|public.idx_relay_artifact_share_comments_share_created",
+        "e|idx|public.idx_relay_artifact_share_comments_share_created",
+        "n|rel|public.idx_relay_artifact_share_comments_share_created"
+      ],
+      "reads": [
+        "n|tbl|public.relay_artifact_share_comments",
+        "n|sch|public",
+        "n|col|public.relay_artifact_share_comments.share_id",
+        "n|col|public.relay_artifact_share_comments.created_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_artifact_share_comments",
+        "idx_relay_artifact_share_comments_seq"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_artifact_share_comments_seq",
+        "n|idx|public.idx_relay_artifact_share_comments_seq",
+        "e|idx|public.idx_relay_artifact_share_comments_seq",
+        "n|rel|public.idx_relay_artifact_share_comments_seq"
+      ],
+      "reads": [
+        "n|tbl|public.relay_artifact_share_comments",
+        "n|sch|public",
+        "n|col|public.relay_artifact_share_comments.seq"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_artifact_share_comments",
+        "idx_relay_artifact_share_comments_author"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_artifact_share_comments_author",
+        "n|idx|public.idx_relay_artifact_share_comments_author",
+        "e|idx|public.idx_relay_artifact_share_comments_author",
+        "n|rel|public.idx_relay_artifact_share_comments_author"
+      ],
+      "reads": [
+        "n|tbl|public.relay_artifact_share_comments",
+        "n|sch|public",
+        "n|col|public.relay_artifact_share_comments.author_user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": ["table", "public", "relay_artifact_share_comments"],
+      "writes": [
+        "s|fk|public.relay_artifact_share_comments.relay_artifact_share_comments_PC7dW5O9bdEV_fkey",
+        "n|fk|public.relay_artifact_share_comments.relay_artifact_share_comments_PC7dW5O9bdEV_fkey",
+        "e|fk|public.relay_artifact_share_comments.relay_artifact_share_comments_PC7dW5O9bdEV_fkey",
+        "n|con|public.relay_artifact_share_comments.relay_artifact_share_comments_PC7dW5O9bdEV_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relay_artifact_share_comments",
+        "n|sch|public",
+        "n|tbl|public.relay_artifact_shares",
+        "n|sch|public",
+        "n|col|public.relay_artifact_share_comments.share_id",
+        "n|col|public.relay_artifact_shares.share_id",
+        "e|uniqueness|public.relay_artifact_shares.share_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_artifact_share_comments",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "id",
+        "type": "varchar(36)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "share_id",
+        "type": "varchar(36)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "seq",
+        "type": "bigint",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "parent_comment_id",
+        "type": "varchar(36)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "origin",
+        "type": "varchar(16)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "artifact_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "anchor_kind",
+        "type": "varchar(16)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "anchor_quote",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "anchor_prefix_context",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "anchor_suffix_context",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "''",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "anchor_start_offset",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "anchor_end_offset",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "0",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "author_user_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "author_display_name",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "author_email",
+        "type": "varchar(320)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "body",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "resolved_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "resolved_by",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "hidden_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "hidden_by",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "deleted_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "deleted_by",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "hub_synced_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "created_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "updated_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "idx_relay_artifact_share_comments_share_seq",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "share_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "seq",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "idx_relay_artifact_share_comments_share_created",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "share_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "created_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "idx_relay_artifact_share_comments_seq",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "seq",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "idx_relay_artifact_share_comments_author",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "author_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "relay_artifact_share_comments_PC7dW5O9bdEV_fkey",
+        "nameExplicit": false,
+        "columns": ["share_id"],
+        "schemaTo": "public",
+        "tableTo": "relay_artifact_shares",
+        "columnsTo": ["share_id"],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_artifact_share_comments",
+        "name": "relay_artifact_share_comments_pkey",
+        "columns": ["id"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_artifact_share_comments_seq",
+        "incrementBy": "1",
+        "minValue": "1",
+        "maxValue": "9223372036854775807",
+        "startWith": "1",
+        "cacheSize": 1,
+        "cycle": false,
+        "entityType": "sequences"
+      }
+    }
+  ]
+}

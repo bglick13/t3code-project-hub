@@ -27,6 +27,7 @@ import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
 import {
   relayAccountDeletions,
   relayAgentActivityRows,
+  relayArtifactShareComments,
   relayArtifactShares,
   relayDeliveryAttempts,
   relayEnvironmentCredentials,
@@ -300,6 +301,9 @@ const make = Effect.gen(function* () {
           yield* db
             .delete(relayManagedTunnelLimits)
             .where(eq(relayManagedTunnelLimits.userId, userId));
+          yield* db
+            .delete(relayArtifactShareComments)
+            .where(eq(relayArtifactShareComments.authorUserId, userId));
           if (sharedArtifactObjects._tag === "Some") {
             const deletedShares = yield* db
               .delete(relayArtifactShares)

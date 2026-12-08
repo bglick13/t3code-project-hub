@@ -86,6 +86,7 @@ import * as HookInbox from "./hooks/HookInbox.ts";
 import * as HookInboxObject from "./hooks/HookInboxObject.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 import * as ArtifactShares from "./shares/ArtifactShares.ts";
+import * as ArtifactShareSyncNotifier from "./shares/ArtifactShareSyncNotifier.ts";
 import * as SharedArtifactObjects from "./shares/SharedArtifactObjects.ts";
 
 const layerWebcrypto = Layer.mergeAll(
@@ -282,7 +283,13 @@ export const layer = Api.make(
         period: RelayRateLimiter.RELAY_SHARE_PUBLISH_RATE_LIMIT.periodSeconds,
       },
     });
-    // Namespace 1009 is reserved for Phase 2 SHARE_COMMENT_RATE_LIMIT.
+    const shareCommentRateLimit = yield* Cloudflare.RateLimit("SHARE_COMMENT_RATE_LIMIT", {
+      namespaceId: 1009,
+      simple: {
+        limit: RelayRateLimiter.RELAY_SHARE_COMMENT_RATE_LIMIT.limit,
+        period: RelayRateLimiter.RELAY_SHARE_COMMENT_RATE_LIMIT.periodSeconds,
+      },
+    });
     const shareReportRateLimit = yield* Cloudflare.RateLimit("SHARE_REPORT_RATE_LIMIT", {
       namespaceId: 1010,
       simple: {
@@ -290,6 +297,16 @@ export const layer = Api.make(
         period: RelayRateLimiter.RELAY_SHARE_REPORT_RATE_LIMIT.periodSeconds,
       },
     });
+    const shareCommentShareRateLimit = yield* Cloudflare.RateLimit(
+      "SHARE_COMMENT_SHARE_RATE_LIMIT",
+      {
+        namespaceId: 1011,
+        simple: {
+          limit: RelayRateLimiter.RELAY_SHARE_COMMENT_SHARE_RATE_LIMIT.limit,
+          period: RelayRateLimiter.RELAY_SHARE_COMMENT_SHARE_RATE_LIMIT.periodSeconds,
+        },
+      },
+    );
     const sharedArtifactsBucketResource = yield* SharedArtifactObjects.SharedArtifactsBucket;
     const sharedArtifactsBucket = yield* Cloudflare.R2.ReadWriteBucket(
       sharedArtifactsBucketResource,
@@ -396,99 +413,103 @@ export const layer = Api.make(
       alchemyRuntimeContext,
     );
 
-    const layerRuntime = Layer.mergeAll(ArtifactShares.layer, MobileRegistrations.layer).pipe(
-      Layer.provideMerge(AgentActivityPublisher.layer),
-      Layer.provideMerge(AgentActivityPublisher.layer),
-      Layer.provideMerge(EnvironmentConnector.layer),
-      Layer.provideMerge(EnvironmentLinker.layer),
-      Layer.provideMerge(
-        Layer.mergeAll(
-          EnvironmentPublishSignatures.layer,
-          ManagedEndpointReaper.layer,
-          HeldHooks.layer,
-          AccountDeletion.layer.pipe(
-            Layer.provide(
-              accountEmail !== null
-                ? AccountEmails.layer({
-                    from: accountEmailSender.address,
-                    send: (message) =>
-                      accountEmail
-                        .send(message)
-                        .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
-                  })
-                : Layer.succeed(AccountEmails.AccountEmails, {
-                    sendDeletionNotice: Effect.fn("relay.account_emails.send_deletion_notice_noop")(
-                      function* () {},
-                    ),
-                  }),
-            ),
-          ),
-        ),
-      ),
-      Layer.provideMerge(
-        ManagedEndpointProvider.layerCloudflareBindings(
-          managedEndpointTunnelBinding,
-          managedEndpointDnsBinding,
-          alchemyRuntimeContext,
-        ),
-      ),
-      Layer.provideMerge(DpopProofs.layer),
-      Layer.provideMerge(ApnsDeliveries.layer),
-      Layer.provideMerge(
-        FcmDeliveries.layer.pipe(
-          Layer.provide(
-            Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
-              send: Effect.fn("FcmDeliveryQueueSender.send")(
-                function* (body) {
-                  return yield* fcmDeliveryQueueSender.send(body);
-                },
-                Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-              ),
-            }),
-          ),
-          Layer.provideMerge(
-            FcmClient.layer.pipe(
-              Layer.provide(FcmAssertionSigner.layer),
+    const layerRuntime = Layer.mergeAll(ArtifactShares.layer, MobileRegistrations.layer)
+      .pipe(
+        Layer.provideMerge(ArtifactShareSyncNotifier.layer),
+        Layer.provideMerge(AgentActivityPublisher.layer),
+        Layer.provideMerge(AgentActivityPublisher.layer),
+        Layer.provideMerge(EnvironmentConnector.layer),
+        Layer.provideMerge(EnvironmentLinker.layer),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            EnvironmentPublishSignatures.layer,
+            ManagedEndpointReaper.layer,
+            HeldHooks.layer,
+            AccountDeletion.layer.pipe(
               Layer.provide(
-                Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
+                accountEmail !== null
+                  ? AccountEmails.layer({
+                      from: accountEmailSender.address,
+                      send: (message) =>
+                        accountEmail
+                          .send(message)
+                          .pipe(
+                            Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                          ),
+                    })
+                  : Layer.succeed(AccountEmails.AccountEmails, {
+                      sendDeletionNotice: Effect.fn(
+                        "relay.account_emails.send_deletion_notice_noop",
+                      )(function* () {}),
+                    }),
               ),
             ),
           ),
         ),
-      ),
-      Layer.provideMerge(ApnsClient.layer.pipe(Layer.provideMerge(ApnsProviderTokens.layer))),
-      Layer.provideMerge(
-        ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
-      ),
-      Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
-      Layer.provideMerge(EnvironmentCredentials.layer),
-      Layer.provideMerge(
-        Layer.mergeAll(
-          CloudflareApiPause.layer,
-          EnvironmentLinks.layer,
-          ManagedEndpointAllocations.layer,
-          ManagedTunnelLimits.layer,
+        Layer.provideMerge(
+          ManagedEndpointProvider.layerCloudflareBindings(
+            managedEndpointTunnelBinding,
+            managedEndpointDnsBinding,
+            alchemyRuntimeContext,
+          ),
         ),
-      ),
-      Layer.provideMerge(Layer.mergeAll(LiveActivities.layer, T3ChatAccounts.layer)),
-      Layer.provideMerge(DeliveryAttempts.layer),
-      Layer.provideMerge(RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer))),
-      Layer.provideMerge(
-        RelayDb.RelayTransactions.layer.pipe(
-          Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
+        Layer.provideMerge(DpopProofs.layer),
+        Layer.provideMerge(ApnsDeliveries.layer),
+        Layer.provideMerge(
+          FcmDeliveries.layer.pipe(
+            Layer.provide(
+              Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
+                send: Effect.fn("FcmDeliveryQueueSender.send")(
+                  function* (body) {
+                    return yield* fcmDeliveryQueueSender.send(body);
+                  },
+                  Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                ),
+              }),
+            ),
+            Layer.provideMerge(
+              FcmClient.layer.pipe(
+                Layer.provide(FcmAssertionSigner.layer),
+                Layer.provide(
+                  Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
-      Layer.provideMerge(
-        Layer.mergeAll(
-          UserAdmission.layerWithCache(userAdmissionCache),
-          RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
-          layerSharedArtifactObjects,
-        ).pipe(
-          Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
+        Layer.provideMerge(ApnsClient.layer.pipe(Layer.provideMerge(ApnsProviderTokens.layer))),
+        Layer.provideMerge(
+          ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
         ),
-      ),
-      Layer.provideMerge(layerWebcrypto),
-    );
+        Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
+        Layer.provideMerge(EnvironmentCredentials.layer),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            CloudflareApiPause.layer,
+            EnvironmentLinks.layer,
+            ManagedEndpointAllocations.layer,
+            ManagedTunnelLimits.layer,
+          ),
+        ),
+        Layer.provideMerge(Layer.mergeAll(LiveActivities.layer, T3ChatAccounts.layer)),
+        Layer.provideMerge(DeliveryAttempts.layer),
+        Layer.provideMerge(RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer))),
+        Layer.provideMerge(
+          RelayDb.RelayTransactions.layer.pipe(
+            Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
+          ),
+        ),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            UserAdmission.layerWithCache(userAdmissionCache),
+            RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
+            layerSharedArtifactObjects,
+          ).pipe(
+            Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
+          ),
+        ),
+      )
+      .pipe(Layer.provideMerge(layerWebcrypto));
 
     // Fails open: a limiter outage must not drop webhooks or app telemetry.
     const allowWith =
@@ -537,6 +558,16 @@ export const layer = Api.make(
         "share_publish",
         sharePublishRateLimit,
         "relay.share_publish.rate_limiter_failed_closed",
+      ),
+      allowShareComment: allowShareFailClosed(
+        "share_comment",
+        shareCommentRateLimit,
+        "relay.share_comment.rate_limiter_failed_closed",
+      ),
+      allowShareCommentShare: allowShareFailClosed(
+        "share_comment_share",
+        shareCommentShareRateLimit,
+        "relay.share_comment_share.rate_limiter_failed_closed",
       ),
       allowShareReport: allowShareFailClosed(
         "share_report",

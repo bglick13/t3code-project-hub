@@ -921,22 +921,56 @@ export const ProjectArtifactCommentAnchor = Schema.Struct({
   artifactVersion: PositiveInt,
   rootPostId: TrimmedNonEmptyString,
   anchorKind: Schema.optional(ProjectArtifactCommentAnchorKind),
-  quote: TrimmedNonEmptyString,
+  quote: Schema.String,
   prefixContext: Schema.String,
   suffixContext: Schema.String,
   startOffset: NonNegativeInt,
-  endOffset: PositiveInt,
+  endOffset: NonNegativeInt,
   resolvedAt: Schema.NullOr(IsoDateTime),
   resolvedBy: Schema.NullOr(Schema.String),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
-});
+}).check(
+  Schema.makeFilter(
+    (anchor) =>
+      anchor.anchorKind === "document"
+        ? anchor.startOffset === 0 && anchor.endOffset === 0
+        : anchor.quote.trim().length > 0 && anchor.endOffset > anchor.startOffset,
+    {
+      expected: "a valid text_range or document comment anchor",
+    },
+  ),
+);
 export type ProjectArtifactCommentAnchor = typeof ProjectArtifactCommentAnchor.Type;
+
+export const ProjectArtifactExternalCommentInfo = Schema.Struct({
+  cloudCommentId: TrimmedNonEmptyString,
+  shareId: TrimmedNonEmptyString,
+  origin: Schema.Literals(["external", "hub"]),
+  authorUserId: Schema.NullOr(Schema.String),
+  authorEmail: Schema.NullOr(Schema.String),
+  hiddenAt: Schema.NullOr(IsoDateTime),
+  hiddenBy: Schema.NullOr(Schema.String),
+  deletedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectArtifactExternalCommentInfo = typeof ProjectArtifactExternalCommentInfo.Type;
+
+export const ProjectArtifactSharedThreadMeta = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  shareActive: Schema.Boolean,
+  rootCloudCommentId: TrimmedNonEmptyString,
+  hiddenAt: Schema.NullOr(IsoDateTime),
+  hiddenBy: Schema.NullOr(Schema.String),
+  deletedAt: Schema.NullOr(IsoDateTime),
+  commentsByPostId: Schema.Record(Schema.String, ProjectArtifactExternalCommentInfo),
+});
+export type ProjectArtifactSharedThreadMeta = typeof ProjectArtifactSharedThreadMeta.Type;
 
 export const ProjectArtifactCommentThread = Schema.Struct({
   anchor: ProjectArtifactCommentAnchor,
   rootPost: ProjectBoardPost,
   replies: Schema.Array(ProjectBoardPost),
+  sharedThread: Schema.optional(ProjectArtifactSharedThreadMeta),
 });
 export type ProjectArtifactCommentThread = typeof ProjectArtifactCommentThread.Type;
 
@@ -1961,6 +1995,7 @@ export const ProjectHubArtifactListCommentsInput = Schema.Struct({
   projectId: ProjectId,
   artifactId: TrimmedNonEmptyString,
   includeResolved: Schema.optional(Schema.Boolean),
+  includeHidden: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubArtifactListCommentsInput = typeof ProjectHubArtifactListCommentsInput.Type;
 
@@ -1973,15 +2008,26 @@ export const ProjectHubArtifactCreateCommentInput = Schema.Struct({
   projectId: ProjectId,
   artifactId: TrimmedNonEmptyString,
   artifactVersion: PositiveInt,
-  quote: TrimmedNonEmptyString,
+  anchorKind: Schema.optional(ProjectArtifactCommentAnchorKind),
+  quote: Schema.String,
   prefixContext: Schema.optional(Schema.String),
   suffixContext: Schema.optional(Schema.String),
   startOffset: NonNegativeInt,
-  endOffset: PositiveInt,
+  endOffset: NonNegativeInt,
   body: TrimmedNonEmptyString,
   channelName: Schema.optional(TrimmedNonEmptyString),
   mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-});
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      input.anchorKind === "document"
+        ? input.startOffset === 0 && input.endOffset === 0
+        : input.quote.trim().length > 0 && input.endOffset > input.startOffset,
+    {
+      expected: "a valid text_range or document comment anchor",
+    },
+  ),
+);
 export type ProjectHubArtifactCreateCommentInput = typeof ProjectHubArtifactCreateCommentInput.Type;
 
 export const ProjectHubArtifactReplyCommentInput = Schema.Struct({
@@ -1989,6 +2035,8 @@ export const ProjectHubArtifactReplyCommentInput = Schema.Struct({
   anchorId: TrimmedNonEmptyString,
   body: TrimmedNonEmptyString,
   mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /** Only set true when explicitly replying to a synced shared thread; internal replies never upload. */
+  publishToShare: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubArtifactReplyCommentInput = typeof ProjectHubArtifactReplyCommentInput.Type;
 

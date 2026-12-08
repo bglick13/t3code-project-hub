@@ -21,8 +21,14 @@ import {
 import {
   ActiveShareAccessMode,
   ArtifactShareGrant,
+  MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH,
+  MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH,
+  MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH,
   MAX_ARTIFACT_SHARE_GRANTS,
   MAX_ARTIFACT_SHARE_REPORT_DETAILS_LENGTH,
+  ShareCommentAnchorKind,
+  ShareCommentModerationAction,
+  ShareCommentOrigin,
   ShareableArtifactKind,
   ShareEffectiveRole,
   ShareReportReason,
@@ -1486,6 +1492,19 @@ export class RelayShareNotFoundError extends Schema.TaggedError<RelayShareNotFou
   }
 }
 
+export class RelayShareCommentNotFoundError extends Schema.TaggedError<RelayShareCommentNotFoundError>()(
+  "RelayShareCommentNotFoundError",
+  {
+    code: Schema.Literal("comment_not_found"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return "Shared artifact comment was not found";
+  }
+}
+
 export class RelayShareForbiddenError extends Schema.TaggedError<RelayShareForbiddenError>()(
   "RelayShareForbiddenError",
   {
@@ -1562,6 +1581,7 @@ export class RelayShareQuotaExceededError extends Schema.TaggedError<RelayShareQ
       "max_shares_exceeded",
       "storage_quota_exceeded",
       "max_grants_exceeded",
+      "max_comments_exceeded",
     ]),
     traceId: TrimmedNonEmptyString,
   },
@@ -1724,11 +1744,151 @@ export const RelayShareReportResponse = Schema.Struct({
 });
 export type RelayShareReportResponse = typeof RelayShareReportResponse.Type;
 
+export const RelayPublicShareComment = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  shareId: TrimmedNonEmptyString,
+  seq: NonNegativeInt,
+  parentCommentId: Schema.NullOr(TrimmedNonEmptyString),
+  origin: ShareCommentOrigin,
+  anchorKind: ShareCommentAnchorKind,
+  artifactVersion: PositiveInt,
+  quote: Schema.String,
+  prefixContext: Schema.String,
+  suffixContext: Schema.String,
+  startOffset: NonNegativeInt,
+  endOffset: NonNegativeInt,
+  authorDisplayName: TrimmedNonEmptyString,
+  /** Populated ONLY when the caller is the share owner; always null for viewers/commenters. */
+  authorEmail: Schema.NullOr(Schema.String),
+  isOwnComment: Schema.Boolean,
+  isOwnerAuthor: Schema.Boolean,
+  body: Schema.String,
+  resolvedAt: Schema.NullOr(IsoDateTime),
+  resolvedBy: Schema.NullOr(Schema.String),
+  hiddenAt: Schema.NullOr(IsoDateTime),
+  hiddenBy: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type RelayPublicShareComment = typeof RelayPublicShareComment.Type;
+
+export const RelayPublicShareCommentsListResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  effectiveRole: ShareEffectiveRole,
+  canComment: Schema.Boolean,
+  isSignedIn: Schema.Boolean,
+  comments: Schema.Array(RelayPublicShareComment),
+});
+export type RelayPublicShareCommentsListResponse = typeof RelayPublicShareCommentsListResponse.Type;
+
+export const RelayPublicShareCommentCreateRequest = Schema.Struct({
+  parentCommentId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  anchorKind: Schema.optional(ShareCommentAnchorKind),
+  artifactVersion: Schema.optional(PositiveInt),
+  quote: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH)),
+  ),
+  prefixContext: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH)),
+  ),
+  suffixContext: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH)),
+  ),
+  startOffset: Schema.optional(NonNegativeInt),
+  endOffset: Schema.optional(NonNegativeInt),
+  body: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH)),
+});
+export type RelayPublicShareCommentCreateRequest = typeof RelayPublicShareCommentCreateRequest.Type;
+
+export const RelayPublicShareCommentResolveRequest = Schema.Struct({
+  resolved: Schema.Boolean,
+});
+export type RelayPublicShareCommentResolveRequest =
+  typeof RelayPublicShareCommentResolveRequest.Type;
+
+export const RelayPublicShareCommentModerateRequest = Schema.Struct({
+  action: ShareCommentModerationAction,
+});
+export type RelayPublicShareCommentModerateRequest =
+  typeof RelayPublicShareCommentModerateRequest.Type;
+
+export const RelayServerShareComment = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  shareId: TrimmedNonEmptyString,
+  sourceArtifactId: TrimmedNonEmptyString,
+  seq: NonNegativeInt,
+  parentCommentId: Schema.NullOr(TrimmedNonEmptyString),
+  origin: ShareCommentOrigin,
+  anchorKind: ShareCommentAnchorKind,
+  artifactVersion: PositiveInt,
+  quote: Schema.String,
+  prefixContext: Schema.String,
+  suffixContext: Schema.String,
+  startOffset: NonNegativeInt,
+  endOffset: NonNegativeInt,
+  authorUserId: TrimmedNonEmptyString,
+  authorDisplayName: TrimmedNonEmptyString,
+  authorEmail: Schema.NullOr(Schema.String),
+  body: Schema.String,
+  resolvedAt: Schema.NullOr(IsoDateTime),
+  resolvedBy: Schema.NullOr(Schema.String),
+  hiddenAt: Schema.NullOr(IsoDateTime),
+  hiddenBy: Schema.NullOr(Schema.String),
+  deletedAt: Schema.NullOr(IsoDateTime),
+  deletedBy: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type RelayServerShareComment = typeof RelayServerShareComment.Type;
+
+export const RelayServerShareCommentsPullResponse = Schema.Struct({
+  comments: Schema.Array(RelayServerShareComment),
+  nextAfterSeq: NonNegativeInt,
+  hasMore: Schema.Boolean,
+});
+export type RelayServerShareCommentsPullResponse = typeof RelayServerShareCommentsPullResponse.Type;
+
+export const RelayServerShareCommentReplyRequest = Schema.Struct({
+  parentCommentId: TrimmedNonEmptyString,
+  body: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH)),
+  authorDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
+});
+export type RelayServerShareCommentReplyRequest = typeof RelayServerShareCommentReplyRequest.Type;
+
+export const RelayServerShareCommentResolveRequest = Schema.Struct({
+  resolved: Schema.Boolean,
+  resolvedBy: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
+});
+export type RelayServerShareCommentResolveRequest =
+  typeof RelayServerShareCommentResolveRequest.Type;
+
+export const RelayServerShareCommentModerateRequest = Schema.Struct({
+  action: ShareCommentModerationAction,
+});
+export type RelayServerShareCommentModerateRequest =
+  typeof RelayServerShareCommentModerateRequest.Type;
+
+export const RelayShareSyncHintProofPayload = Schema.Struct({
+  ...RelaySignedJwtRegisteredClaims,
+  environmentId: EnvironmentId,
+  shareId: TrimmedNonEmptyString,
+  latestSeq: NonNegativeInt,
+});
+export type RelayShareSyncHintProofPayload = typeof RelayShareSyncHintProofPayload.Type;
+
+export const RelayShareSyncHintRequest = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  latestSeq: NonNegativeInt,
+  proof: TrimmedNonEmptyString,
+});
+export type RelayShareSyncHintRequest = typeof RelayShareSyncHintRequest.Type;
+
 const RelayServerShareErrors = [
   ...RelayAuthAndInternalErrors,
   RelayUserNotAllowedError,
   RelayAdmissionUnavailableError,
   RelayShareNotFoundError,
+  RelayShareCommentNotFoundError,
   RelayShareForbiddenError,
   RelayShareValidationError,
   RelayShareQuotaExceededError,
@@ -1737,6 +1897,7 @@ const RelayServerShareErrors = [
 
 const RelayPublicShareErrors = [
   RelayShareNotFoundError,
+  RelayShareCommentNotFoundError,
   RelayShareSignInRequiredError,
   RelayShareAccessDeniedError,
   RelayShareIdentityUnavailableError,
@@ -1880,6 +2041,56 @@ const RelayServerGroup = HttpApiGroup.make("server")
         error: RelayServerShareErrors,
       },
     ).annotate(OpenApi.Summary, "Revoke a shared artifact and purge its cloud snapshot"),
+    HttpApiEndpoint.get("pullArtifactShareComments", "/v1/server/shares/comments", {
+      query: Schema.Struct({
+        afterSeq: Schema.optional(Schema.String),
+        limit: Schema.optional(Schema.String),
+        shareId: Schema.optional(TrimmedNonEmptyString),
+      }),
+      success: RelayServerShareCommentsPullResponse,
+      error: RelayServerShareErrors,
+    }).annotate(
+      OpenApi.Summary,
+      "Pull hosted share comments and state changes after a monotonic cursor",
+    ),
+    HttpApiEndpoint.post(
+      "pushArtifactShareOwnerReply",
+      "/v1/server/shares/:shareId/comments/reply",
+      {
+        params: Schema.Struct({
+          shareId: TrimmedNonEmptyString,
+        }),
+        payload: RelayServerShareCommentReplyRequest,
+        success: RelayServerShareComment,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Publish an owner reply from Project Hub onto a shared thread"),
+    HttpApiEndpoint.post(
+      "pushArtifactShareOwnerResolve",
+      "/v1/server/shares/:shareId/comments/:commentId/resolve",
+      {
+        params: Schema.Struct({
+          shareId: TrimmedNonEmptyString,
+          commentId: TrimmedNonEmptyString,
+        }),
+        payload: RelayServerShareCommentResolveRequest,
+        success: RelayServerShareComment,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Resolve or reopen a shared comment thread from Project Hub"),
+    HttpApiEndpoint.post(
+      "pushArtifactShareOwnerModerate",
+      "/v1/server/shares/:shareId/comments/:commentId/moderate",
+      {
+        params: Schema.Struct({
+          shareId: TrimmedNonEmptyString,
+          commentId: TrimmedNonEmptyString,
+        }),
+        payload: RelayServerShareCommentModerateRequest,
+        success: RelayServerShareComment,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Hide, unhide, or delete a shared artifact comment from Hub"),
   )
   .annotate(OpenApi.Description, "Environment-authenticated activity publication.")
   .middleware(RelayEnvironmentAuth);
@@ -1927,6 +2138,11 @@ const RelayArtifactShareTokenParams = Schema.Struct({
   token: Schema.RedactedFromValue(TrimmedNonEmptyString),
 });
 
+const RelayArtifactShareCommentParams = Schema.Struct({
+  token: Schema.RedactedFromValue(TrimmedNonEmptyString),
+  commentId: TrimmedNonEmptyString,
+});
+
 const RelayArtifactSharesGroup = HttpApiGroup.make("artifactShares")
   .add(
     HttpApiEndpoint.get("getSharedArtifact", "/v1/shares/:token", {
@@ -1943,6 +2159,42 @@ const RelayArtifactSharesGroup = HttpApiGroup.make("artifactShares")
       success: RelayShareReportResponse,
       error: RelayPublicShareErrors,
     }).annotate(OpenApi.Summary, "Submit an abuse report for a shared artifact"),
+    HttpApiEndpoint.get("listSharedArtifactComments", "/v1/shares/:token/comments", {
+      params: RelayArtifactShareTokenParams,
+      success: RelayPublicShareCommentsListResponse,
+      error: RelayPublicShareErrors,
+    }).annotate(OpenApi.Summary, "List visible comments on a shared artifact"),
+    HttpApiEndpoint.post("createSharedArtifactComment", "/v1/shares/:token/comments", {
+      params: RelayArtifactShareTokenParams,
+      payload: RelayPublicShareCommentCreateRequest,
+      success: RelayPublicShareComment,
+      error: RelayPublicShareErrors,
+    }).annotate(OpenApi.Summary, "Create a comment or reply on a shared artifact"),
+    HttpApiEndpoint.post(
+      "resolveSharedArtifactComment",
+      "/v1/shares/:token/comments/:commentId/resolve",
+      {
+        params: RelayArtifactShareCommentParams,
+        payload: RelayPublicShareCommentResolveRequest,
+        success: RelayPublicShareComment,
+        error: RelayPublicShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Resolve or reopen a shared artifact comment thread"),
+    HttpApiEndpoint.post(
+      "moderateSharedArtifactComment",
+      "/v1/shares/:token/comments/:commentId/moderate",
+      {
+        params: RelayArtifactShareCommentParams,
+        payload: RelayPublicShareCommentModerateRequest,
+        success: RelayPublicShareComment,
+        error: RelayPublicShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Hide, unhide, or delete a shared artifact comment as the owner"),
+    HttpApiEndpoint.delete("deleteSharedArtifactComment", "/v1/shares/:token/comments/:commentId", {
+      params: RelayArtifactShareCommentParams,
+      success: RelayOkResponse,
+      error: RelayPublicShareErrors,
+    }).annotate(OpenApi.Summary, "Delete your own comment or moderate a comment as the owner"),
   )
   .annotate(OpenApi.Description, "Public and email-allowlisted shared artifact viewer endpoints.");
 

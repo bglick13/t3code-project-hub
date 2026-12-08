@@ -1,6 +1,17 @@
 import { useAuth, useClerk } from "@clerk/react";
-import type { ShareReportReason } from "@t3tools/contracts";
-import type { RelayPublicShareViewResponse } from "@t3tools/contracts/relay";
+import {
+  type ArtifactCommentAnchorSelector,
+  type ProjectArtifactCommentThread,
+  ProjectId,
+  type ResolvedArtifactCommentAnchor,
+  type ShareCommentModerationAction,
+  type ShareReportReason,
+} from "@t3tools/contracts";
+import type {
+  RelayPublicShareComment,
+  RelayPublicShareCommentsListResponse,
+  RelayPublicShareViewResponse,
+} from "@t3tools/contracts/relay";
 import {
   ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE,
   ARTIFACT_FRAME_READY_MESSAGE_TYPE,
@@ -15,6 +26,7 @@ import {
   LockIcon,
   LogInIcon,
   LogOutIcon,
+  MessageSquareIcon,
   RefreshCwIcon,
   ShieldAlertIcon,
 } from "lucide-react";
@@ -25,7 +37,6 @@ import {
   resolveCloudPublicConfig,
   resolveRelayClerkTokenOptions,
 } from "../../cloud/publicConfig";
-import ChatMarkdown from "../ChatMarkdown";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
@@ -41,6 +52,8 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import { ArtifactCommentRail, type SharedCommentCapability } from "./ArtifactCommentRail";
+import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
 import {
   artifactKindLabel,
   formatByteSize,
@@ -55,6 +68,8 @@ export interface SharedArtifactAuthController {
   readonly signIn: () => void;
   readonly signOut: () => Promise<void>;
 }
+
+const SHARED_PLACEHOLDER_PROJECT_ID = ProjectId.make("shared-artifact");
 
 const REPORT_REASONS: ReadonlyArray<{
   readonly value: ShareReportReason;
@@ -95,6 +110,83 @@ type ShareFetchState =
   | { readonly status: "access_denied" }
   | { readonly status: "not_found" }
   | { readonly status: "unavailable"; readonly message: string };
+
+function buildSharedCommentThreads(commentsResponse: RelayPublicShareCommentsListResponse | null): {
+  readonly threads: ReadonlyArray<ProjectArtifactCommentThread>;
+  readonly capabilitiesByPostId: Readonly<Record<string, SharedCommentCapability>>;
+} {
+  if (!commentsResponse) {
+    return { threads: [], capabilitiesByPostId: {} };
+  }
+  const isOwner = commentsResponse.effectiveRole === "owner";
+  const canComment = commentsResponse.canComment;
+  const capabilitiesByPostId: Record<string, SharedCommentCapability> = {};
+  const roots: Array<RelayPublicShareComment> = [];
+  const repliesByParent = new Map<string, Array<RelayPublicShareComment>>();
+
+  for (const comment of commentsResponse.comments) {
+    capabilitiesByPostId[comment.id] = {
+      cloudCommentId: comment.id,
+      canResolve:
+        comment.parentCommentId === null && (isOwner || (canComment && comment.isOwnComment)),
+      canDelete: isOwner || (canComment && comment.isOwnComment),
+      canModerate: isOwner,
+      hiddenAt: comment.hiddenAt,
+      authorEmail: comment.authorEmail,
+    };
+    if (comment.parentCommentId === null) {
+      roots.push(comment);
+    } else {
+      const list = repliesByParent.get(comment.parentCommentId);
+      if (list) list.push(comment);
+      else repliesByParent.set(comment.parentCommentId, [comment]);
+    }
+  }
+
+  const toPost = (comment: RelayPublicShareComment) => ({
+    id: comment.id,
+    projectId: SHARED_PLACEHOLDER_PROJECT_ID,
+    channelId: "shared",
+    taskId: null,
+    authorKind: comment.isOwnerAuthor ? ("user" as const) : ("external" as const),
+    authorThreadId: null,
+    authorLabel: comment.authorDisplayName,
+    kind: "review" as const,
+    body: comment.body,
+    artifactIds: [comment.shareId],
+    mentions: [],
+    createdAt: comment.createdAt,
+  });
+
+  const threads: Array<ProjectArtifactCommentThread> = roots.map((root) => {
+    const replies = (repliesByParent.get(root.id) ?? []).toSorted(
+      (a, b) => a.createdAt.localeCompare(b.createdAt) || a.seq - b.seq,
+    );
+    return {
+      anchor: {
+        id: root.id,
+        projectId: SHARED_PLACEHOLDER_PROJECT_ID,
+        artifactId: root.shareId,
+        artifactVersion: root.artifactVersion,
+        rootPostId: root.id,
+        anchorKind: root.anchorKind,
+        quote: root.quote,
+        prefixContext: root.prefixContext,
+        suffixContext: root.suffixContext,
+        startOffset: root.startOffset,
+        endOffset: root.endOffset,
+        resolvedAt: root.resolvedAt,
+        resolvedBy: root.resolvedBy,
+        createdAt: root.createdAt,
+        updatedAt: root.updatedAt,
+      },
+      rootPost: toPost(root),
+      replies: replies.map(toPost),
+    };
+  });
+
+  return { threads, capabilitiesByPostId };
+}
 
 function generateMountNonce(): string {
   const bytes = new Uint8Array(16);
@@ -407,6 +499,31 @@ export function SharedArtifactPageContent({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [reportOpen, setReportOpen] = useState(false);
 
+  const [commentsState, setCommentsState] = useState<{
+    readonly key: string;
+    readonly sharePrefix: string;
+    readonly data: RelayPublicShareCommentsListResponse | null;
+  }>({ key: "", sharePrefix: "", data: null });
+  const [commentsReloadNonce, setCommentsReloadNonce] = useState(0);
+  const [commentsPanelOpen, setCommentsPanelOpen] = useState(true);
+  const [showResolvedComments, setShowResolvedComments] = useState(false);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [scrollTarget, setScrollTarget] = useState<{
+    readonly threadId: string;
+    readonly nonce: number;
+  } | null>(null);
+  const [pendingDraftAnchor, setPendingDraftAnchor] =
+    useState<ArtifactCommentAnchorSelector | null>(null);
+  const [resolvedAnchors, setResolvedAnchors] = useState<
+    ReadonlyMap<string, ResolvedArtifactCommentAnchor>
+  >(() => new Map());
+  const [submittingDraft, setSubmittingDraft] = useState(false);
+  const [submittingReplyAnchorId, setSubmittingReplyAnchorId] = useState<string | null>(null);
+  const [resolvingAnchorId, setResolvingAnchorId] = useState<string | null>(null);
+  const [moderatingCommentId, setModeratingCommentId] = useState<string | null>(null);
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
+  const [commentError, setCommentError] = useState<string | null>(null);
+
   const requestKey = `${relayUrl ?? ""}:${shareToken}:${auth.isSignedIn ? "1" : "0"}:${reloadNonce}`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the shared artifact snapshot from the cloud relay whenever the token, auth state, or retry trigger changes
@@ -492,6 +609,311 @@ export function SharedArtifactPageContent({
       : { status: "loading" };
 
   const normalizedRelayUrl = relayUrl?.replace(/\/+$/u, "") ?? "";
+  const readyShare = state.status === "ready" ? state.share : null;
+  const commentsSharePrefix = readyShare
+    ? `${normalizedRelayUrl}:${shareToken}:${readyShare.shareId}:`
+    : "";
+  const commentsFetchKey = readyShare
+    ? `${commentsSharePrefix}${auth.isSignedIn ? "1" : "0"}:${commentsReloadNonce}`
+    : "";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads hosted comments from the cloud relay whenever the share or auth session changes
+  useEffect(() => {
+    if (!readyShare || !normalizedRelayUrl) return;
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        const bearer = auth.isSignedIn ? await auth.getToken().catch(() => null) : null;
+        const headers: Record<string, string> = { accept: "application/json" };
+        if (bearer) headers.authorization = `Bearer ${bearer}`;
+        const response = await fetchImpl(
+          `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments`,
+          { method: "GET", headers },
+        );
+        if (cancelled) return;
+        if (!response.ok) {
+          setCommentsState((prev) => ({
+            key: commentsFetchKey,
+            sharePrefix: commentsSharePrefix,
+            data: prev.sharePrefix === commentsSharePrefix ? prev.data : null,
+          }));
+          return;
+        }
+        const data =
+          (await response.json()) as Partial<RelayPublicShareCommentsListResponse> | null;
+        if (!cancelled && data && Array.isArray(data.comments)) {
+          setCommentsState({
+            key: commentsFetchKey,
+            sharePrefix: commentsSharePrefix,
+            data: data as RelayPublicShareCommentsListResponse,
+          });
+        } else if (!cancelled) {
+          setCommentsState((prev) => ({
+            key: commentsFetchKey,
+            sharePrefix: commentsSharePrefix,
+            data: prev.sharePrefix === commentsSharePrefix ? prev.data : null,
+          }));
+        }
+      } catch {
+        if (!cancelled) {
+          setCommentsState((prev) => ({
+            key: commentsFetchKey,
+            sharePrefix: commentsSharePrefix,
+            data: prev.sharePrefix === commentsSharePrefix ? prev.data : null,
+          }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    auth,
+    commentsFetchKey,
+    commentsSharePrefix,
+    fetchImpl,
+    normalizedRelayUrl,
+    readyShare,
+    shareToken,
+  ]);
+
+  const loadingComments = Boolean(readyShare && commentsState.key !== commentsFetchKey);
+  const activeCommentsData =
+    readyShare && commentsState.sharePrefix === commentsSharePrefix ? commentsState.data : null;
+  const { threads: commentThreads, capabilitiesByPostId } =
+    buildSharedCommentThreads(activeCommentsData);
+  const handleAnchorsResolved = (next: ReadonlyMap<string, ResolvedArtifactCommentAnchor>) => {
+    setResolvedAnchors((prev) => {
+      if (prev.size === next.size) {
+        let same = true;
+        for (const [id, entry] of next) {
+          const prevEntry = prev.get(id);
+          if (
+            !prevEntry ||
+            prevEntry.status !== entry.status ||
+            prevEntry.startOffset !== entry.startOffset ||
+            prevEntry.endOffset !== entry.endOffset
+          ) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return prev;
+      }
+      return next;
+    });
+  };
+  const openCommentCount = commentThreads.filter((t) => t.anchor.resolvedAt === null).length;
+
+  const canCommentNow = Boolean(activeCommentsData?.canComment);
+  const requiresSignInToComment = Boolean(
+    readyShare &&
+    (readyShare.effectiveRole === "commenter" ||
+      activeCommentsData?.effectiveRole === "commenter") &&
+    !auth.isSignedIn,
+  );
+  const showCommentsSection = Boolean(
+    readyShare &&
+    (readyShare.effectiveRole === "commenter" ||
+      readyShare.effectiveRole === "owner" ||
+      commentThreads.length > 0),
+  );
+
+  const authHeaders = async (withJson: boolean): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (withJson) headers["content-type"] = "application/json";
+    const bearer = auth.isSignedIn ? await auth.getToken().catch(() => null) : null;
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+    return headers;
+  };
+
+  const mapCommentHttpError = (status: number, fallback: string): string => {
+    if (status === 401) return gt`Please sign in to comment on this shared artifact.`;
+    if (status === 403) return gt`You do not have permission for this comment action.`;
+    if (status === 413) return gt`This shared artifact has reached its comment limit.`;
+    if (status === 429) return gt`Too many comment actions. Please wait a moment and try again.`;
+    return fallback;
+  };
+
+  const handleSubmitDraft = async (body: string): Promise<boolean> => {
+    if (!readyShare || !normalizedRelayUrl || !pendingDraftAnchor) return false;
+    setSubmittingDraft(true);
+    setCommentError(null);
+    let ok = false;
+    try {
+      const response = await fetchImpl(
+        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments`,
+        {
+          method: "POST",
+          headers: await authHeaders(true),
+          body: JSON.stringify({
+            anchorKind: "text_range",
+            artifactVersion: readyShare.publishedVersion,
+            quote: pendingDraftAnchor.quote,
+            prefixContext: pendingDraftAnchor.prefixContext,
+            suffixContext: pendingDraftAnchor.suffixContext,
+            startOffset: pendingDraftAnchor.startOffset,
+            endOffset: pendingDraftAnchor.endOffset,
+            body,
+          }),
+        },
+      );
+      if (!response.ok) {
+        setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
+      } else {
+        const created = (await response.json()) as RelayPublicShareComment;
+        setPendingDraftAnchor(null);
+        setActiveThreadId(created.id);
+        setCommentsReloadNonce((prev) => prev + 1);
+        ok = true;
+      }
+    } catch {
+      setCommentError(gt`Network error while posting comment.`);
+    }
+    setSubmittingDraft(false);
+    return ok;
+  };
+
+  const handleSubmitDocumentComment = async (body: string): Promise<boolean> => {
+    if (!readyShare || !normalizedRelayUrl) return false;
+    setSubmittingDraft(true);
+    setCommentError(null);
+    let ok = false;
+    try {
+      const response = await fetchImpl(
+        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments`,
+        {
+          method: "POST",
+          headers: await authHeaders(true),
+          body: JSON.stringify({
+            anchorKind: "document",
+            artifactVersion: readyShare.publishedVersion,
+            body,
+          }),
+        },
+      );
+      if (!response.ok) {
+        setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
+      } else {
+        const created = (await response.json()) as RelayPublicShareComment;
+        setActiveThreadId(created.id);
+        setCommentsReloadNonce((prev) => prev + 1);
+        ok = true;
+      }
+    } catch {
+      setCommentError(gt`Network error while posting comment.`);
+    }
+    setSubmittingDraft(false);
+    return ok;
+  };
+
+  const handleSubmitReply = async (anchorId: string, body: string): Promise<boolean> => {
+    if (!readyShare || !normalizedRelayUrl) return false;
+    setSubmittingReplyAnchorId(anchorId);
+    setCommentError(null);
+    let ok = false;
+    try {
+      const response = await fetchImpl(
+        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments`,
+        {
+          method: "POST",
+          headers: await authHeaders(true),
+          body: JSON.stringify({
+            parentCommentId: anchorId,
+            body,
+          }),
+        },
+      );
+      if (!response.ok) {
+        setCommentError(mapCommentHttpError(response.status, gt`Failed to post reply.`));
+      } else {
+        setCommentsReloadNonce((prev) => prev + 1);
+        ok = true;
+      }
+    } catch {
+      setCommentError(gt`Network error while posting reply.`);
+    }
+    setSubmittingReplyAnchorId(null);
+    return ok;
+  };
+
+  const handleToggleResolve = async (anchorId: string, resolved: boolean): Promise<void> => {
+    if (!normalizedRelayUrl) return;
+    setResolvingAnchorId(anchorId);
+    setCommentError(null);
+    try {
+      const response = await fetchImpl(
+        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments/${encodeURIComponent(anchorId)}/resolve`,
+        {
+          method: "POST",
+          headers: await authHeaders(true),
+          body: JSON.stringify({ resolved }),
+        },
+      );
+      if (!response.ok) {
+        setCommentError(
+          mapCommentHttpError(response.status, gt`Failed to update comment resolution.`),
+        );
+      } else {
+        setCommentsReloadNonce((prev) => prev + 1);
+      }
+    } catch {
+      setCommentError(gt`Network error while updating comment.`);
+    }
+    setResolvingAnchorId(null);
+  };
+
+  const handleDeleteOwnComment = async (cloudCommentId: string): Promise<void> => {
+    if (!normalizedRelayUrl) return;
+    setDeletingCommentId(cloudCommentId);
+    setCommentError(null);
+    try {
+      const response = await fetchImpl(
+        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments/${encodeURIComponent(cloudCommentId)}`,
+        {
+          method: "DELETE",
+          headers: await authHeaders(false),
+        },
+      );
+      if (!response.ok) {
+        setCommentError(mapCommentHttpError(response.status, gt`Failed to delete comment.`));
+      } else {
+        setCommentsReloadNonce((prev) => prev + 1);
+      }
+    } catch {
+      setCommentError(gt`Network error while deleting comment.`);
+    }
+    setDeletingCommentId(null);
+  };
+
+  const handleModerateComment = async (
+    cloudCommentId: string,
+    action: ShareCommentModerationAction,
+  ): Promise<void> => {
+    if (!normalizedRelayUrl) return;
+    setModeratingCommentId(cloudCommentId);
+    setCommentError(null);
+    try {
+      const response = await fetchImpl(
+        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/comments/${encodeURIComponent(cloudCommentId)}/moderate`,
+        {
+          method: "POST",
+          headers: await authHeaders(true),
+          body: JSON.stringify({ action }),
+        },
+      );
+      if (!response.ok) {
+        setCommentError(mapCommentHttpError(response.status, gt`Failed to moderate comment.`));
+      } else {
+        setCommentsReloadNonce((prev) => prev + 1);
+      }
+    } catch {
+      setCommentError(gt`Network error while moderating comment.`);
+    }
+    setModeratingCommentId(null);
+  };
 
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
@@ -510,7 +932,19 @@ export function SharedArtifactPageContent({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          {state.status === "ready" && normalizedRelayUrl ? (
+          {showCommentsSection ? (
+            <Button
+              size="xs"
+              variant={commentsPanelOpen ? "secondary" : "outline"}
+              onClick={() => setCommentsPanelOpen((prev) => !prev)}
+            >
+              <MessageSquareIcon />
+              <T>
+                Comments (<Var>{openCommentCount}</Var>)
+              </T>
+            </Button>
+          ) : null}
+          {readyShare && normalizedRelayUrl ? (
             <Button size="xs" variant="outline" onClick={() => setReportOpen(true)}>
               <FlagIcon />
               <T>Report abuse</T>
@@ -599,85 +1033,168 @@ export function SharedArtifactPageContent({
             </div>
           </div>
         ) : (
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-6 sm:px-6">
-              <div className="flex flex-col gap-2 border-b border-border pb-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-lg font-semibold text-foreground">{state.share.title}</h1>
-                  <Badge variant="secondary" size="sm">
-                    {artifactKindLabel(state.share.kind, resolveMessage)}
-                  </Badge>
-                  <Badge variant="outline" size="sm">
-                    {state.share.accessMode === "public" ? (
-                      <>
-                        <GlobeIcon className="size-3" />
-                        <T>Public link</T>
-                      </>
-                    ) : (
-                      <>
-                        <LockIcon className="size-3" />
-                        <T>Invited only</T>
-                      </>
-                    )}
-                  </Badge>
-                  {state.share.effectiveRole === "commenter" ? (
-                    <Badge variant="outline" size="sm">
-                      <T>Commenter · Comments coming soon</T>
+          <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-6 sm:px-6">
+                <div className="flex flex-col gap-2 border-b border-border pb-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-lg font-semibold text-foreground">{state.share.title}</h1>
+                    <Badge variant="secondary" size="sm">
+                      {artifactKindLabel(state.share.kind, resolveMessage)}
                     </Badge>
+                    <Badge variant="outline" size="sm">
+                      {state.share.accessMode === "public" ? (
+                        <>
+                          <GlobeIcon className="size-3" />
+                          <T>Public link</T>
+                        </>
+                      ) : (
+                        <>
+                          <LockIcon className="size-3" />
+                          <T>Invited only</T>
+                        </>
+                      )}
+                    </Badge>
+                    {state.share.effectiveRole === "commenter" ? (
+                      <Badge variant="outline" size="sm">
+                        <T>Commenter</T>
+                      </Badge>
+                    ) : state.share.effectiveRole === "owner" ? (
+                      <Badge variant="outline" size="sm">
+                        <T>Owner</T>
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {state.share.summary ? (
+                    <p className="text-sm text-muted-foreground">{state.share.summary}</p>
                   ) : null}
-                </div>
-                {state.share.summary ? (
-                  <p className="text-sm text-muted-foreground">{state.share.summary}</p>
-                ) : null}
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <span className="font-mono">{state.share.slug}</span>
-                  <span>
-                    <T>
-                      Version v<Var>{state.share.publishedVersion}</Var>
-                    </T>
-                  </span>
-                  <span>{formatByteSize(state.share.contentByteSize)}</span>
-                  <span>{formatHubTimestamp(state.share.updatedAt, resolveMessage)}</span>
-                  {state.share.ownerDisplayName ? (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <span className="font-mono">{state.share.slug}</span>
                     <span>
                       <T>
-                        Shared by <Var>{state.share.ownerDisplayName}</Var>
+                        Version v<Var>{state.share.publishedVersion}</Var>
                       </T>
                     </span>
-                  ) : null}
+                    <span>{formatByteSize(state.share.contentByteSize)}</span>
+                    <span>{formatHubTimestamp(state.share.updatedAt, resolveMessage)}</span>
+                    {state.share.ownerDisplayName ? (
+                      <span>
+                        <T>
+                          Shared by <Var>{state.share.ownerDisplayName}</Var>
+                        </T>
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
 
-              {state.share.kind === "markdown" ? (
-                <div className="rounded-lg border border-border bg-card p-6">
-                  <ChatMarkdown text={state.share.content ?? ""} cwd={undefined} />
-                </div>
-              ) : state.share.kind === "html" ? (
-                <SharedHtmlSandboxFrame
-                  key={`${sandboxFrameUrl}:${state.share.shareId}:${state.share.snapshotSeq}`}
-                  html={state.share.content ?? ""}
-                  title={state.share.title}
-                  sandboxFrameUrl={sandboxFrameUrl}
+                {state.share.kind === "markdown" ? (
+                  <div className="rounded-lg border border-border bg-card p-6">
+                    <ArtifactMarkdownAnnotator
+                      artifactKey={`${state.share.shareId}:${state.share.snapshotSeq}`}
+                      artifactVersion={state.share.publishedVersion}
+                      markdown={state.share.content ?? ""}
+                      cwd={undefined}
+                      threads={commentThreads}
+                      showResolved={showResolvedComments}
+                      activeThreadId={activeThreadId}
+                      scrollTarget={scrollTarget}
+                      pendingDraftAnchor={pendingDraftAnchor}
+                      canComment={canCommentNow}
+                      onStartComment={(selector) => {
+                        setPendingDraftAnchor(selector);
+                        setCommentsPanelOpen(true);
+                      }}
+                      onSelectThread={(anchorId) => {
+                        setActiveThreadId(anchorId);
+                        setCommentsPanelOpen(true);
+                      }}
+                      onAnchorsResolved={handleAnchorsResolved}
+                    />
+                  </div>
+                ) : state.share.kind === "html" ? (
+                  <SharedHtmlSandboxFrame
+                    key={`${sandboxFrameUrl}:${state.share.shareId}:${state.share.snapshotSeq}`}
+                    html={state.share.content ?? ""}
+                    title={state.share.title}
+                    sandboxFrameUrl={sandboxFrameUrl}
+                  />
+                ) : state.share.kind === "image" ? (
+                  <SharedImageViewer
+                    key={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob:${state.share.snapshotSeq}`}
+                    blobUrl={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob`}
+                    title={state.share.title}
+                    auth={auth}
+                    fetchImpl={fetchImpl}
+                  />
+                ) : (
+                  <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-border bg-card p-4 font-mono text-xs text-foreground">
+                    <code>
+                      {state.share.kind === "json"
+                        ? formatJsonContent(state.share.content ?? "")
+                        : (state.share.content ?? "")}
+                    </code>
+                  </pre>
+                )}
+              </div>
+            </ScrollArea>
+
+            {showCommentsSection && commentsPanelOpen ? (
+              <aside
+                aria-label={gt`Shared artifact comments`}
+                className="flex min-h-[320px] w-full shrink-0 flex-col border-t border-border lg:min-h-0 lg:w-96 lg:border-t-0 lg:border-l"
+              >
+                <ArtifactCommentRail
+                  mode="shared"
+                  workspaceRoot={undefined}
+                  viewingVersion={state.share.publishedVersion}
+                  threads={commentThreads}
+                  resolvedAnchors={resolvedAnchors}
+                  loading={loadingComments}
+                  showResolved={showResolvedComments}
+                  onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
+                  activeThreadId={activeThreadId}
+                  onFocusThread={(anchorId) => {
+                    setActiveThreadId(anchorId);
+                    setScrollTarget((prev) => ({
+                      threadId: anchorId,
+                      nonce: (prev?.nonce ?? 0) + 1,
+                    }));
+                  }}
+                  pendingDraftAnchor={pendingDraftAnchor}
+                  submittingDraft={submittingDraft}
+                  onCancelDraft={() => setPendingDraftAnchor(null)}
+                  onSubmitDraft={handleSubmitDraft}
+                  supportsDocumentComments={state.share.kind !== "markdown"}
+                  onSubmitDocumentComment={handleSubmitDocumentComment}
+                  requiresSignInToComment={requiresSignInToComment}
+                  onSignInToComment={auth.signIn}
+                  submittingReplyAnchorId={submittingReplyAnchorId}
+                  resolvingAnchorId={resolvingAnchorId}
+                  canCreateComment={canCommentNow}
+                  canReplyComment={canCommentNow}
+                  canResolveComment={canCommentNow || state.share.effectiveRole === "owner"}
+                  onSubmitReply={handleSubmitReply}
+                  onToggleResolve={handleToggleResolve}
+                  commentCapabilitiesByPostId={capabilitiesByPostId}
+                  moderatingCommentId={moderatingCommentId}
+                  onModerateComment={handleModerateComment}
+                  deletingCommentId={deletingCommentId}
+                  onDeleteOwnComment={handleDeleteOwnComment}
+                  errorBanner={commentError}
+                  headerActions={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={gt`Refresh comments`}
+                      onClick={() => setCommentsReloadNonce((prev) => prev + 1)}
+                    >
+                      <RefreshCwIcon />
+                    </Button>
+                  }
                 />
-              ) : state.share.kind === "image" ? (
-                <SharedImageViewer
-                  key={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob:${state.share.snapshotSeq}`}
-                  blobUrl={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob`}
-                  title={state.share.title}
-                  auth={auth}
-                  fetchImpl={fetchImpl}
-                />
-              ) : (
-                <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-border bg-card p-4 font-mono text-xs text-foreground">
-                  <code>
-                    {state.share.kind === "json"
-                      ? formatJsonContent(state.share.content ?? "")
-                      : (state.share.content ?? "")}
-                  </code>
-                </pre>
-              )}
-            </div>
-          </ScrollArea>
+              </aside>
+            ) : null}
+          </div>
         )}
       </main>
 

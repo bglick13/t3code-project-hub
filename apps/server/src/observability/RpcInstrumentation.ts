@@ -317,6 +317,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubArtifactShareUpdate]: "projectHub",
   [WS_METHODS.projectHubArtifactShareRotate]: "projectHub",
   [WS_METHODS.projectHubArtifactShareRevoke]: "projectHub",
+  [WS_METHODS.projectHubArtifactShareSyncComments]: "projectHub",
+  [WS_METHODS.projectHubArtifactShareModerateComment]: "projectHub",
   [WS_METHODS.projectHubBoardCreateChannel]: "projectHub",
   [WS_METHODS.projectHubBoardPost]: "projectHub",
   [WS_METHODS.projectHubBoardListPosts]: "projectHub",
