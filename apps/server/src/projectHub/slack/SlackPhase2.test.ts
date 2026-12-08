@@ -1141,4 +1141,51 @@ describe("Slack Bridge Phase 2", () => {
       );
     },
   );
+
+  it.effect(
+    "refuses cross-workspace relatedTaskId leaks after reconnecting to a different Slack workspace",
+    () => {
+      const calls: Array<RecordedCall> = [];
+      return Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const { projectA } = yield* seedConnectedHub;
+
+        // Task linked to a private DM in old workspace T_OLD_WS (preserved across workspace switch).
+        const oldTask = yield* board.createTask({
+          projectId: projectA,
+          title: "Private task from old workspace",
+        });
+        yield* db.sql`
+          INSERT INTO hub_slack_threads (
+            team_id, channel_id, thread_ts, project_id, initiator_user_id, linked_task_ids_json, updated_at
+          ) VALUES (
+            'T_OLD_WS', 'D_OLD_DM', '1733660900.000100', ${projectA}, 'U01OLD', ${JSON.stringify([oldTask.id])},
+            '2026-12-08T15:00:00.000Z'
+          )
+        `;
+
+        // Active workspace (T01TEST) public channel mention run referencing oldTask -> conflict refused.
+        const pubIn = yield* acceptPub("1733660901.000100");
+        const runB = RunId.make("run-cross-ws-pub");
+        yield* db.sql`UPDATE hub_inbox_events SET status = 'completed', coordinator_run_id = ${runB} WHERE id = ${pubIn.inboxEventId}`;
+        expect(
+          (yield* deliverOutbox(projectA, "Cross-ws conflict", {
+            sourceRunId: runB,
+            relatedTaskId: oldTask.id,
+          })).res,
+        ).toEqual({ delivered: false, reason: "multi_destination_refused" });
+
+        // Async update for oldTask alone with active workspace home_channel configured -> team_mismatch, never falls through to home channel.
+        yield* db.sql`UPDATE hub_slack_hubs SET home_channel_id = 'C01HOME', mirror_outbox_mode = 'attention' WHERE project_id = ${projectA}`;
+        expect(
+          (yield* deliverOutbox(projectA, "Old ws task done", { relatedTaskId: oldTask.id })).res,
+        ).toEqual({ delivered: false, reason: "team_mismatch" });
+        expect(calls.filter((c) => c.kind === "postMessage")).toHaveLength(0);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestLayer({ suffix: "cross-ws-task", calls })));
+    },
+  );
 });

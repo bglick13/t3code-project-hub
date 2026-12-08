@@ -724,7 +724,6 @@ const make = Effect.gen(function* () {
         SELECT team_id, channel_id, thread_ts
         FROM hub_slack_threads
         WHERE project_id = ${authoritative.projectId}
-          AND team_id = ${activeTeamId}
           AND EXISTS (
             SELECT 1 FROM json_each(linked_task_ids_json)
             WHERE value = ${relatedTaskId}
