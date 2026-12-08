@@ -726,26 +726,17 @@ const make = Effect.gen(function* () {
       if (taskAmbiguityRows[0]?.slack_routing_ambiguous === 1) {
         return { kind: "none", reason: "multi_destination_refused" };
       }
-      const linkedThreads = yield* db.sql<OutboundDestinationRow>`
-        SELECT t.team_id, t.channel_id, t.thread_ts
-        FROM hub_slack_threads t
-        WHERE (
-            t.project_id = ${authoritative.projectId}
-            OR EXISTS (
-              SELECT 1
-              FROM hub_slack_messages m
-              WHERE m.team_id = t.team_id
-                AND m.channel_id = t.channel_id
-                AND m.thread_ts = t.thread_ts
-                AND m.project_id = ${authoritative.projectId}
-                AND m.direction = 'inbound'
-            )
-          )
-          AND EXISTS (
-            SELECT 1 FROM json_each(t.linked_task_ids_json)
-            WHERE value = ${relatedTaskId}
-          )
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
+      const linkedThreads =
+        taskAmbiguityRows.length === 0
+          ? []
+          : yield* db.sql<OutboundDestinationRow>`
+              SELECT t.team_id, t.channel_id, t.thread_ts
+              FROM hub_slack_threads t
+              WHERE EXISTS (
+                SELECT 1 FROM json_each(t.linked_task_ids_json)
+                WHERE value = ${relatedTaskId}
+              )
+            `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));
       if (linkedThreads.length > 1) {
         return { kind: "none", reason: "multi_destination_refused" };
       }
@@ -1197,15 +1188,21 @@ const make = Effect.gen(function* () {
               )
           )
           OR
-          (o.reply_to_inbox_event_id IS NULL AND o.related_task_id IS NOT NULL AND EXISTS (
-            SELECT 1 FROM hub_slack_threads t
-            WHERE t.project_id = o.project_id
-              AND t.team_id = ${active.teamId}
-              AND EXISTS (
-                SELECT 1 FROM json_each(t.linked_task_ids_json)
-                WHERE value = o.related_task_id
-              )
-          ))
+          (o.reply_to_inbox_event_id IS NULL
+            AND o.related_task_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM hub_tasks tk
+              WHERE tk.project_id = o.project_id
+                AND tk.id = o.related_task_id
+            )
+            AND EXISTS (
+              SELECT 1 FROM hub_slack_threads t
+              WHERE t.team_id = ${active.teamId}
+                AND EXISTS (
+                  SELECT 1 FROM json_each(t.linked_task_ids_json)
+                  WHERE value = o.related_task_id
+                )
+            ))
           OR
           (
             o.reply_to_inbox_event_id IS NULL

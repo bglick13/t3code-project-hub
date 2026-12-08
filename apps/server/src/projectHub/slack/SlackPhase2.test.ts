@@ -1257,9 +1257,10 @@ describe("Slack Bridge Phase 2", () => {
         const fs = yield* FileSystem.FileSystem;
         const config = yield* ProjectHubConfigService.ProjectHubConfigService;
         const board = yield* ProjectBoardService.ProjectBoardService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
         const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
         const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
-        yield* seedConnectedHub;
+        const { projectA } = yield* seedConnectedHub;
 
         const projectB = ProjectId.make("project-beta");
         yield* config.upsert({
@@ -1317,6 +1318,44 @@ describe("Slack Bridge Phase 2", () => {
         });
         expect(calls.some((c) => c.channel === "C01BETAPUB")).toBe(false);
 
+        // Pending cross-hub linked-task update recovers via reconcileNow() even in correlated_only mode.
+        yield* slack.updateHub({
+          projectId: projectB,
+          enabled: true,
+          handle: "beta",
+          homeChannelId: null,
+          mirrorOutboxMode: "correlated_only",
+        });
+        const pendingMsg = yield* outbox.publish({
+          projectId: projectB,
+          title: "Recovered cross-hub update",
+          body: "Recovered after rate limit",
+          level: "attention",
+          relatedTaskId: taskB.id,
+          sourceRunId: RunId.make("run-async-beta-retry"),
+          slackReplyEligible: true,
+        });
+        const beforeReconcile = calls.length;
+        yield* mirror.reconcileNow();
+        expect(calls.slice(beforeReconcile)).toContainEqual(
+          expect.objectContaining({
+            kind: "postMessage",
+            channel: "G01PRIVATE",
+            threadTs: privateThreadTs,
+          }),
+        );
+        const statusRows = yield* db.sql<{ readonly slack_delivery_status: string }>`
+          SELECT slack_delivery_status FROM hub_outbox_messages WHERE id = ${pendingMsg.id}
+        `;
+        expect(statusRows[0]?.slack_delivery_status).toBe("sent");
+        yield* slack.updateHub({
+          projectId: projectB,
+          enabled: true,
+          handle: "beta",
+          homeChannelId: "C01BETAPUB",
+          mirrorOutboxMode: "attention",
+        });
+
         // Fail-closed: if thread row is missing when linking a task, mark ambiguous instead of falling through to home channel.
         yield* db.sql`
           DELETE FROM hub_slack_threads
@@ -1335,6 +1374,27 @@ describe("Slack Bridge Phase 2", () => {
         expect(orphanDelivered).toEqual({
           delivered: false,
           reason: "multi_destination_refused",
+        });
+        expect(calls.some((c) => c.channel === "C01BETAPUB")).toBe(false);
+
+        // Survives 90-day hub_slack_messages retention pruning without falling through to C01BETAPUB.
+        yield* db.sql`
+          INSERT INTO hub_slack_threads (
+            team_id, channel_id, thread_ts, project_id, initiator_user_id, linked_task_ids_json, updated_at
+          ) VALUES (
+            'T01TEAM', 'G01PRIVATE', ${privateThreadTs}, ${projectA}, 'U01ALICE', ${JSON.stringify([taskB.id])}, '2026-12-08T00:00:00.000Z'
+          )
+        `;
+        yield* db.sql`DELETE FROM hub_slack_messages`;
+        const { res: afterPrune } = yield* deliverOutbox(projectB, "Post-retention urgent update", {
+          sourceRunId: RunId.make("run-async-beta-post-prune"),
+          relatedTaskId: taskB.id,
+          level: "urgent",
+        });
+        expect(afterPrune).toMatchObject({
+          delivered: true,
+          channelId: "G01PRIVATE",
+          threadTs: privateThreadTs,
         });
         expect(calls.some((c) => c.channel === "C01BETAPUB")).toBe(false);
 
