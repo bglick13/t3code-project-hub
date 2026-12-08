@@ -91,6 +91,19 @@ export function relayPublicDomainForStage(stage: string, zoneName: string): stri
   return `${relayLabel}.${normalizeZoneName(zoneName)}`;
 }
 
+export function sandboxPublicDomainForStage(stage: string, zoneName: string): string {
+  const stageSlug = relayStageSlug(stage);
+  const sandboxLabel = stage === "prod" ? "sandbox" : `sandbox-${stageSlug}`;
+  if (sandboxLabel.length > DNS_LABEL_MAX_LENGTH) {
+    throw new RelayPublicDomainLabelTooLongError({
+      stage,
+      label: sandboxLabel,
+      maxLength: DNS_LABEL_MAX_LENGTH,
+    });
+  }
+  return `${sandboxLabel}.${normalizeZoneName(zoneName)}`;
+}
+
 export function managedEndpointDigestInput(
   stage: string,
   userId: string,

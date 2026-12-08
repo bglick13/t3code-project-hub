@@ -3,6 +3,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { resolveArtifactBrowserPreviewUrl } from "@t3tools/shared/artifactStudio";
 import type {
   ArtifactCommentAnchorSelector,
+  ArtifactShareSummary,
   EnvironmentId,
   ProjectArtifactCommentThread,
   ProjectArtifactContent,
@@ -54,6 +55,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
+import { ArtifactSharePopover } from "./ArtifactSharePopover";
 import { ArtifactStudioFrame } from "./ArtifactStudioFrame";
 import { ArtifactStudioTemplatePicker } from "./ArtifactStudioTemplatePicker";
 import {
@@ -254,6 +256,10 @@ export function ProjectHubArtifactsTab({
   const [submittingDraft, setSubmittingDraft] = useState(false);
   const [submittingReplyAnchorId, setSubmittingReplyAnchorId] = useState<string | null>(null);
   const [resolvingAnchorId, setResolvingAnchorId] = useState<string | null>(null);
+  const [sharesByArtifactId, setSharesByArtifactId] = useState<
+    ReadonlyMap<string, ArtifactShareSummary>
+  >(() => new Map());
+  const [shareRelayConnected, setShareRelayConnected] = useState(false);
 
   const canCreateComment = useAtomValue(
     serverEnvironment.projectHubArtifactCreateComment.permissionAtom(environmentId),
@@ -276,6 +282,9 @@ export function ProjectHubArtifactsTab({
   );
   const canOpenInBrowser = useAtomValue(
     serverEnvironment.projectHubArtifactBrowserPreviewUrl.permissionAtom(environmentId),
+  );
+  const canListShares = useAtomValue(
+    serverEnvironment.projectHubArtifactShareList.permissionAtom(environmentId),
   );
   const publishArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPublish, {
     reportFailure: false,
@@ -345,6 +354,45 @@ export function ProjectHubArtifactsTab({
     snapshot.revision,
     archivedRefreshNonce,
   ]);
+
+  const handleShareChanged = useStableCallback(
+    (artifactId: string, nextShare: ArtifactShareSummary | null) => {
+      setSharesByArtifactId((prev) => {
+        const next = new Map(prev);
+        if (nextShare === null) {
+          next.delete(artifactId);
+        } else {
+          next.set(artifactId, nextShare);
+        }
+        return next;
+      });
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches active artifact shares for the current project so share badges and popovers stay in sync
+  useEffect(() => {
+    if (!canListShares) return;
+    let cancelled = false;
+    void (async () => {
+      const result = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactShareList,
+        {
+          environmentId,
+          input: { projectId },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled || result._tag !== "Success") return;
+      setShareRelayConnected(result.value.relayConnected);
+      setSharesByArtifactId(
+        new Map(result.value.shares.map((share) => [share.artifactId, share] as const)),
+      );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [canListShares, environmentId, projectId, registry]);
 
   const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
   const collectionArtifacts =
@@ -1268,6 +1316,11 @@ export function ProjectHubArtifactsTab({
                             <Badge variant="outline" size="sm">
                               {`v${artifact.currentVersion}`}
                             </Badge>
+                            {sharesByArtifactId.has(artifact.id) ? (
+                              <Badge variant="secondary" size="sm">
+                                <T>Shared</T>
+                              </Badge>
+                            ) : null}
                             {artifact.tags.slice(0, 3).map((tag) => (
                               <Badge key={tag} variant="outline" size="sm">
                                 {tag}
@@ -1457,6 +1510,15 @@ export function ProjectHubArtifactsTab({
                       </Button>
                     ) : null}
 
+                    <ArtifactSharePopover
+                      environmentId={environmentId}
+                      projectId={projectId}
+                      artifact={displayArtifact}
+                      share={sharesByArtifactId.get(displayArtifact.id) ?? null}
+                      relayConnected={shareRelayConnected}
+                      onShareChanged={handleShareChanged}
+                    />
+
                     {canPin ? (
                       <Button
                         size="xs"
@@ -1549,6 +1611,15 @@ export function ProjectHubArtifactsTab({
                         {openingInBrowser ? <T>Opening...</T> : <T>Open in browser</T>}
                       </Button>
                     ) : null}
+
+                    <ArtifactSharePopover
+                      environmentId={environmentId}
+                      projectId={projectId}
+                      artifact={displayArtifact}
+                      share={sharesByArtifactId.get(displayArtifact.id) ?? null}
+                      relayConnected={shareRelayConnected}
+                      onShareChanged={handleShareChanged}
+                    />
 
                     {versions.length > 0 ? (
                       <div className="w-36">

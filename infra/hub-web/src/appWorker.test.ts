@@ -1,7 +1,11 @@
 import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { describe, expect, it } from "vite-plus/test";
 
-import appWorker, { APP_ASSETS_CONFIG, APP_FRAME_HEADERS } from "./appWorker.ts";
+import appWorker, {
+  APP_ASSETS_CONFIG,
+  APP_FRAME_HEADERS,
+  SHARED_ARTIFACT_PAGE_HEADERS,
+} from "./appWorker.ts";
 
 const serve = (path: string, contentType: string, status = 200) =>
   appWorker.fetch(new Request(`https://app.b3hub.dev${path}`), {
@@ -28,6 +32,14 @@ describe("hosted app Worker", () => {
         expect(response.headers.get(name)).toBe(value);
       }
     }
+  });
+
+  it("blocks framing and search indexing on /s/* shared artifact routes", async () => {
+    const response = await serve("/s/abc123token", "text/html; charset=utf-8");
+    for (const [name, value] of Object.entries(SHARED_ARTIFACT_PAGE_HEADERS)) {
+      expect(response.headers.get(name)).toBe(value);
+    }
+    expect(response.headers.get("X-Robots-Tag")).toBe("noindex, nofollow, noarchive");
   });
 
   it("caches hashed bundle files forever and leaves other files alone", async () => {

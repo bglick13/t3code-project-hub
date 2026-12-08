@@ -43,6 +43,7 @@ import * as AgentActivityRows from "./agentActivity/AgentActivityRows.ts";
 import * as Devices from "./agentActivity/Devices.ts";
 import * as DpopProofs from "./auth/DpopProofs.ts";
 import * as RelayTokens from "./auth/RelayTokens.ts";
+import * as RelayShareIdentityAuth from "./auth/ShareIdentityAuth.ts";
 import * as UserAdmission from "./auth/UserAdmission.ts";
 import * as EnvironmentCredentials from "./environments/EnvironmentCredentials.ts";
 import * as EnvironmentLinks from "./environments/EnvironmentLinks.ts";
@@ -84,6 +85,8 @@ import * as HeldHooks from "./hooks/HeldHooks.ts";
 import * as HookInbox from "./hooks/HookInbox.ts";
 import * as HookInboxObject from "./hooks/HookInboxObject.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
+import * as ArtifactShares from "./shares/ArtifactShares.ts";
+import * as SharedArtifactObjects from "./shares/SharedArtifactObjects.ts";
 
 const layerWebcrypto = Layer.mergeAll(
   Digest.layerWebCrypto,
@@ -113,6 +116,7 @@ const layerRelayApi = Layer.mergeAll(
   RelayHttpApi.layerTokenApi,
   RelayHttpApi.layerDpopClientApi,
   RelayHttpApi.layerServerApi,
+  RelayHttpApi.layerArtifactSharesApi,
 );
 
 const CloudMintKeyPair = Alchemy.KeyPair("CloudMintKeyPair");
@@ -264,6 +268,32 @@ export const layer = Api.make(
         period: RelayRateLimiter.RELAY_CONNECT_RATE_LIMIT.periodSeconds,
       },
     });
+    const shareViewRateLimit = yield* Cloudflare.RateLimit("SHARE_VIEW_RATE_LIMIT", {
+      namespaceId: 1007,
+      simple: {
+        limit: RelayRateLimiter.RELAY_SHARE_VIEW_RATE_LIMIT.limit,
+        period: RelayRateLimiter.RELAY_SHARE_VIEW_RATE_LIMIT.periodSeconds,
+      },
+    });
+    const sharePublishRateLimit = yield* Cloudflare.RateLimit("SHARE_PUBLISH_RATE_LIMIT", {
+      namespaceId: 1008,
+      simple: {
+        limit: RelayRateLimiter.RELAY_SHARE_PUBLISH_RATE_LIMIT.limit,
+        period: RelayRateLimiter.RELAY_SHARE_PUBLISH_RATE_LIMIT.periodSeconds,
+      },
+    });
+    // Namespace 1009 is reserved for Phase 2 SHARE_COMMENT_RATE_LIMIT.
+    const shareReportRateLimit = yield* Cloudflare.RateLimit("SHARE_REPORT_RATE_LIMIT", {
+      namespaceId: 1010,
+      simple: {
+        limit: RelayRateLimiter.RELAY_SHARE_REPORT_RATE_LIMIT.limit,
+        period: RelayRateLimiter.RELAY_SHARE_REPORT_RATE_LIMIT.periodSeconds,
+      },
+    });
+    const sharedArtifactsBucketResource = yield* SharedArtifactObjects.SharedArtifactsBucket;
+    const sharedArtifactsBucket = yield* Cloudflare.R2.ReadWriteBucket(
+      sharedArtifactsBucketResource,
+    );
     const mobileSourceMaps = yield* Cloudflare.R2.ReadBucket(observability.mobileSourceMaps);
     const mobileTelemetryToken = yield* observability.mobileTelemetryIngestToken.token;
     const mobileTracesUrl = yield* observability.traces.otelTracesEndpoint;
@@ -360,9 +390,14 @@ export const layer = Api.make(
     // `fetch` rebuilds its layers per request; share only completed decisions + expiry timestamps
     // across requests so a cancelled Worker request cannot strand another request's Clerk lookup.
     const userAdmissionCache = UserAdmission.makeDecisionCache();
+    const shareIdentityCache = RelayShareIdentityAuth.makeShareIdentityCache();
+    const layerSharedArtifactObjects = SharedArtifactObjects.layerCloudflareR2(
+      sharedArtifactsBucket,
+      alchemyRuntimeContext,
+    );
 
-    const layerRuntime = Layer.empty.pipe(
-      Layer.provideMerge(MobileRegistrations.layer),
+    const layerRuntime = Layer.mergeAll(ArtifactShares.layer, MobileRegistrations.layer).pipe(
+      Layer.provideMerge(AgentActivityPublisher.layer),
       Layer.provideMerge(AgentActivityPublisher.layer),
       Layer.provideMerge(EnvironmentConnector.layer),
       Layer.provideMerge(EnvironmentLinker.layer),
@@ -444,7 +479,11 @@ export const layer = Api.make(
         ),
       ),
       Layer.provideMerge(
-        UserAdmission.layerWithCache(userAdmissionCache).pipe(
+        Layer.mergeAll(
+          UserAdmission.layerWithCache(userAdmissionCache),
+          RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
+          layerSharedArtifactObjects,
+        ).pipe(
           Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
         ),
       ),
@@ -476,6 +515,15 @@ export const layer = Api.make(
       allowAuth: allowWith(relayAuthRateLimit, "relay.auth.rate_limiter_failed_open"),
       allowLink: allowWith(relayLinkRateLimit, "relay.link.rate_limiter_failed_open"),
       allowConnect: allowWith(relayConnectRateLimit, "relay.connect.rate_limiter_failed_open"),
+      allowShareView: allowWith(shareViewRateLimit, "relay.share_view.rate_limiter_failed_open"),
+      allowSharePublish: allowWith(
+        sharePublishRateLimit,
+        "relay.share_publish.rate_limiter_failed_open",
+      ),
+      allowShareReport: allowWith(
+        shareReportRateLimit,
+        "relay.share_report.rate_limiter_failed_open",
+      ),
     });
 
     // `fetch` rebuilds its layers per request; the source map cache must outlive one.
@@ -679,6 +727,7 @@ export const layer = Api.make(
         Layer.provideMerge(Cloudflare.DNS.ReadWriteDnsHttp),
         Layer.provideMerge(Cloudflare.Workers.RateLimitBinding),
         Layer.provideMerge(Cloudflare.R2.ReadBucketBinding),
+        Layer.provideMerge(Cloudflare.R2.ReadWriteBucketBinding),
         Layer.provideMerge(Cloudflare.Email.SendBinding),
         Layer.provideMerge(HookInboxObject.layer),
         // Disable the duplicate runtime span; ours applies route/header/token redaction and rejects sender traceparent.

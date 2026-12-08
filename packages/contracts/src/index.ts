@@ -71,6 +71,7 @@ export * from "./scheduledTask.ts";
 export * from "./milestones.ts";
 export * from "./workflow.ts";
 export * from "./artifactCommentAnchors.ts";
+export * from "./artifactShares.ts";
 export * from "./projectHub.ts";
 export * from "./worktreeMcp.ts";
 export * from "./resourceTelemetry.ts";

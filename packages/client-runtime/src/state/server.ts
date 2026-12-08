@@ -2344,6 +2344,30 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:artifact-resolve-comment",
       tag: WS_METHODS.projectHubArtifactResolveComment,
     }),
+    projectHubArtifactShareGet: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-get",
+      tag: WS_METHODS.projectHubArtifactShareGet,
+    }),
+    projectHubArtifactShareList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-list",
+      tag: WS_METHODS.projectHubArtifactShareList,
+    }),
+    projectHubArtifactSharePublish: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-publish",
+      tag: WS_METHODS.projectHubArtifactSharePublish,
+    }),
+    projectHubArtifactShareUpdate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-update",
+      tag: WS_METHODS.projectHubArtifactShareUpdate,
+    }),
+    projectHubArtifactShareRotate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-rotate",
+      tag: WS_METHODS.projectHubArtifactShareRotate,
+    }),
+    projectHubArtifactShareRevoke: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-share-revoke",
+      tag: WS_METHODS.projectHubArtifactShareRevoke,
+    }),
     projectHubBoardCreateChannel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:board-create-channel",
       tag: WS_METHODS.projectHubBoardCreateChannel,

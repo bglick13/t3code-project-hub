@@ -563,6 +563,20 @@ import {
   ScheduledTaskMutationResult,
 } from "./scheduledTask.ts";
 import { SecretRequestAnswerInput, SecretRequestError } from "./secretRequest.ts";
+import {
+  ProjectHubArtifactShareGetInput,
+  ProjectHubArtifactShareGetResult,
+  ProjectHubArtifactShareListInput,
+  ProjectHubArtifactShareListResult,
+  ProjectHubArtifactSharePublishInput,
+  ProjectHubArtifactSharePublishResult,
+  ProjectHubArtifactShareRevokeInput,
+  ProjectHubArtifactShareRevokeResult,
+  ProjectHubArtifactShareRotateInput,
+  ProjectHubArtifactShareRotateResult,
+  ProjectHubArtifactShareUpdateInput,
+  ProjectHubArtifactShareUpdateResult,
+} from "./artifactShares.ts";
 import { AgentFeedbackAnswerInput, AgentFeedbackRequestError } from "./agentFeedback.ts";
 import {
   ProjectCloneActionInput,
@@ -793,6 +807,12 @@ export const WS_METHODS = {
   projectHubArtifactCreateComment: "projectHub.artifactCreateComment",
   projectHubArtifactReplyComment: "projectHub.artifactReplyComment",
   projectHubArtifactResolveComment: "projectHub.artifactResolveComment",
+  projectHubArtifactShareGet: "projectHub.artifactShareGet",
+  projectHubArtifactShareList: "projectHub.artifactShareList",
+  projectHubArtifactSharePublish: "projectHub.artifactSharePublish",
+  projectHubArtifactShareUpdate: "projectHub.artifactShareUpdate",
+  projectHubArtifactShareRotate: "projectHub.artifactShareRotate",
+  projectHubArtifactShareRevoke: "projectHub.artifactShareRevoke",
   projectHubBoardCreateChannel: "projectHub.boardCreateChannel",
   projectHubBoardPost: "projectHub.boardPost",
   projectHubBoardListPosts: "projectHub.boardListPosts",
@@ -2839,6 +2859,42 @@ const WsProjectHubArtifactResolveCommentRpc = Rpc.make(
   },
 );
 
+const WsProjectHubArtifactShareGetRpc = Rpc.make(WS_METHODS.projectHubArtifactShareGet, {
+  payload: ProjectHubArtifactShareGetInput,
+  success: ProjectHubArtifactShareGetResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactShareListRpc = Rpc.make(WS_METHODS.projectHubArtifactShareList, {
+  payload: ProjectHubArtifactShareListInput,
+  success: ProjectHubArtifactShareListResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactSharePublishRpc = Rpc.make(WS_METHODS.projectHubArtifactSharePublish, {
+  payload: ProjectHubArtifactSharePublishInput,
+  success: ProjectHubArtifactSharePublishResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactShareUpdateRpc = Rpc.make(WS_METHODS.projectHubArtifactShareUpdate, {
+  payload: ProjectHubArtifactShareUpdateInput,
+  success: ProjectHubArtifactShareUpdateResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactShareRotateRpc = Rpc.make(WS_METHODS.projectHubArtifactShareRotate, {
+  payload: ProjectHubArtifactShareRotateInput,
+  success: ProjectHubArtifactShareRotateResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactShareRevokeRpc = Rpc.make(WS_METHODS.projectHubArtifactShareRevoke, {
+  payload: ProjectHubArtifactShareRevokeInput,
+  success: ProjectHubArtifactShareRevokeResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubBoardCreateChannelRpc = Rpc.make(WS_METHODS.projectHubBoardCreateChannel, {
   payload: ProjectHubBoardCreateChannelInput,
   success: ProjectBoardChannel,
@@ -3378,6 +3434,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubArtifactCreateCommentRpc,
   WsProjectHubArtifactReplyCommentRpc,
   WsProjectHubArtifactResolveCommentRpc,
+  WsProjectHubArtifactShareGetRpc,
+  WsProjectHubArtifactShareListRpc,
+  WsProjectHubArtifactSharePublishRpc,
+  WsProjectHubArtifactShareUpdateRpc,
+  WsProjectHubArtifactShareRotateRpc,
+  WsProjectHubArtifactShareRevokeRpc,
   WsProjectHubBoardCreateChannelRpc,
   WsProjectHubBoardPostRpc,
   WsProjectHubBoardListPostsRpc,

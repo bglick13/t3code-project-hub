@@ -7,6 +7,11 @@ export const APP_FRAME_HEADERS = {
   "X-Frame-Options": "DENY",
 } as const;
 
+export const SHARED_ARTIFACT_PAGE_HEADERS = {
+  ...APP_FRAME_HEADERS,
+  "X-Robots-Tag": "noindex, nofollow, noarchive",
+} as const;
+
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 
 export const APP_ASSETS_CONFIG = {
@@ -35,7 +40,11 @@ export default {
       headers.set("Cache-Control", IMMUTABLE_CACHE_CONTROL);
     } else {
       const frameHeaders =
-        pathname === ARTIFACT_FRAME_PATH ? ARTIFACT_FRAME_HEADERS : APP_FRAME_HEADERS;
+        pathname === ARTIFACT_FRAME_PATH
+          ? ARTIFACT_FRAME_HEADERS
+          : pathname.startsWith("/s/")
+            ? SHARED_ARTIFACT_PAGE_HEADERS
+            : APP_FRAME_HEADERS;
       for (const [name, value] of Object.entries(frameHeaders)) headers.set(name, value);
     }
     return new Response(response.body, {

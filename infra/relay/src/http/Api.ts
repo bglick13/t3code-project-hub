@@ -57,6 +57,12 @@ import {
   RelayInternalError,
   RelayAdmissionUnavailableError,
   RelayUserNotAllowedError,
+  RelayShareAccessDeniedError,
+  RelayShareIdentityUnavailableError,
+  RelayShareNotFoundError,
+  RelayShareQuotaExceededError,
+  RelayShareSignInRequiredError,
+  RelayShareValidationError,
 } from "@t3tools/contracts/relay";
 import {
   normalizeRelayIssuer,
@@ -85,6 +91,7 @@ import * as ManagedEndpointAllocations from "../environments/ManagedEndpointAllo
 import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublishSignatures.ts";
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
+import * as ArtifactShares from "../shares/ArtifactShares.ts";
 import { withSpanAttributes } from "../observability.ts";
 import { isRelayHookPath, redactRelayHookUrl } from "../hooks/HookForwarder.ts";
 import * as RelayDb from "../db.ts";
@@ -246,6 +253,24 @@ const annotateRelayEdgeLocation = Effect.gen(function* () {
   yield* Effect.annotateCurrentSpan(attributes);
 });
 
+// Redacts the share token segment in `/v1/shares/<token>...` so capability URLs never land in Axiom spans.
+const RELAY_SHARE_PATH_PREFIX = "/v1/shares/";
+
+export function isRelaySharePath(url: string): boolean {
+  const path = url.split(/[?#]/, 1)[0] ?? "";
+  return path.startsWith(RELAY_SHARE_PATH_PREFIX) && path.length > RELAY_SHARE_PATH_PREFIX.length;
+}
+
+export function redactRelayShareUrl(url: string): string {
+  const queryIndex = url.search(/[?#]/);
+  const path = queryIndex === -1 ? url : url.slice(0, queryIndex);
+  if (!path.startsWith(RELAY_SHARE_PATH_PREFIX)) return url;
+  const rest = path.slice(RELAY_SHARE_PATH_PREFIX.length);
+  const nextSlash = rest.indexOf("/");
+  const suffix = nextSlash === -1 ? "" : rest.slice(nextSlash);
+  return `${RELAY_SHARE_PATH_PREFIX}<redacted>${suffix}`;
+}
+
 // The method-named server span is created below; this wrapper must not add another span.
 const traceRelayHttpRequest = Effect.fnUntraced(function* <E, R>(
   httpEffect: Effect.Effect<
@@ -256,10 +281,11 @@ const traceRelayHttpRequest = Effect.fnUntraced(function* <E, R>(
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const isHook = isRelayHookPath(request.url);
+  const isShare = isRelaySharePath(request.url);
   // The span sees a copy of the request without the caller's address or user agent: the edge
-  // location above is enough to tell where users are. Hook URLs carry a secret token, so their
-  // copy is redacted too, and a webhook sender's trace context is dropped so it cannot pick the
-  // trace our relay and environment spans land in. The route still receives the original.
+  // location above is enough to tell where users are. Hook and share URLs carry secret tokens, so
+  // their copies are redacted too, and a webhook sender's trace context is dropped so it cannot
+  // pick the trace our relay and environment spans land in. The route still receives the original.
   const spanRequest = request.modify({
     remoteAddress: Option.none(),
     headers: Headers.removeMany(
@@ -268,7 +294,11 @@ const traceRelayHttpRequest = Effect.fnUntraced(function* <E, R>(
         (name) => name.toLowerCase() === "user-agent" || (isHook && SENDER_TRACE_HEADER.test(name)),
       ),
     ),
-    ...(isHook ? { url: redactRelayHookUrl(request.url) } : {}),
+    ...(isHook
+      ? { url: redactRelayHookUrl(request.url) }
+      : isShare
+        ? { url: redactRelayShareUrl(request.url) }
+        : {}),
   });
   return yield* HttpMiddleware.tracer(
     annotateRelayEdgeLocation.pipe(
@@ -1656,6 +1686,381 @@ export const layerServerApi = HttpApiBuilder.group(
           });
           return { pending };
         }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handle(
+        "publishArtifactShare",
+        Effect.fn("relay.api.server.publishArtifactShare")(
+          function* ({ params, payload }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* requireAllowedRelayUser(userAdmission, ownerUserId).pipe(
+              Effect.tapError(appendAdmissionUnavailableRetryAfter),
+            );
+            yield* enforceRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* sharesOpt.value.publish({
+              caller: principal,
+              ownerUserId,
+              payload,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ArtifactShareValidationError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareQuotaExceededError: (error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
+        "updateArtifactShareSnapshot",
+        Effect.fn("relay.api.server.updateArtifactShareSnapshot")(
+          function* ({ params, payload }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* requireAllowedRelayUser(userAdmission, ownerUserId).pipe(
+              Effect.tapError(appendAdmissionUnavailableRetryAfter),
+            );
+            yield* enforceRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            return yield* sharesOpt.value.updateSnapshot({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              payload,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareValidationError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareQuotaExceededError: (error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
+        "updateArtifactShareConfig",
+        Effect.fn("relay.api.server.updateArtifactShareConfig")(
+          function* ({ params, payload }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* requireAllowedRelayUser(userAdmission, ownerUserId).pipe(
+              Effect.tapError(appendAdmissionUnavailableRetryAfter),
+            );
+            yield* enforceRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            return yield* sharesOpt.value.updateConfig({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+              payload,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareValidationError: (error, traceId) =>
+              new RelayShareValidationError({
+                code: "share_invalid",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactShareQuotaExceededError: (error, traceId) =>
+              new RelayShareQuotaExceededError({
+                code: "share_quota_exceeded",
+                reason: error.reason,
+                traceId,
+              }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
+        "rotateArtifactShareToken",
+        Effect.fn("relay.api.server.rotateArtifactShareToken")(
+          function* ({ params }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* requireAllowedRelayUser(userAdmission, ownerUserId).pipe(
+              Effect.tapError(appendAdmissionUnavailableRetryAfter),
+            );
+            yield* enforceRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* sharesOpt.value.rotateToken({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+            });
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
+        "revokeArtifactShare",
+        Effect.fn("relay.api.server.revokeArtifactShare")(
+          function* ({ params }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const sharesOpt = yield* Effect.serviceOption(ArtifactShares.ArtifactShares);
+            if (sharesOpt._tag === "None") {
+              return yield* relayInternalErrorResponse("internal_error");
+            }
+            const principal = yield* RelayEnvironmentPrincipal;
+            const ownerUserId = yield* sharesOpt.value.resolveOwnerUserId(principal);
+            yield* enforceRateLimit(rateLimiter, "share_publish", `share-pub:${ownerUserId}`);
+            yield* sharesOpt.value.revoke({
+              caller: principal,
+              ownerUserId,
+              shareId: params.shareId,
+            });
+            return { ok: true };
+          },
+          mapErrorTags({
+            ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      );
+  }),
+);
+
+const extractOptionalShareViewerUserId = (
+  config: RelayConfiguration.RelayConfiguration["Service"],
+  authorizationHeader: string | undefined,
+): Effect.Effect<string | null> => {
+  if (!authorizationHeader) return Effect.succeed(null);
+  const match = /^Bearer +(.+)$/iu.exec(authorizationHeader.trim());
+  if (!match?.[1]) return Effect.succeed(null);
+  return verifyRelayClientBearerToken(config, match[1].trim()).pipe(
+    Effect.map((verified) => (verified.sub ? verified.sub : null)),
+    Effect.orElseSucceed(() => null),
+  );
+};
+
+export const layerArtifactSharesApi = HttpApiBuilder.group(
+  RelayApi,
+  "artifactShares",
+  Effect.fnUntraced(function* (handlers) {
+    const config = yield* RelayConfiguration.RelayConfiguration;
+    const rateLimiter = yield* RelayRateLimiter.RelayRateLimiter;
+    const shares = yield* ArtifactShares.ArtifactShares;
+
+    return handlers
+      .handle(
+        "getSharedArtifact",
+        Effect.fn("relay.api.shares.get")(
+          function* ({ params }) {
+            const clientIp = yield* clientIpKey;
+            yield* enforceRateLimit(rateLimiter, "share_view", `share-view:${clientIp}`);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const viewerUserId = yield* extractOptionalShareViewerUserId(
+              config,
+              request.headers.authorization,
+            );
+            yield* appendRelayCredentialResponseHeaders;
+            return yield* shares.getForViewer({ token: params.token, viewerUserId });
+          },
+          mapErrorTags({
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareSignInRequiredError: (_error, traceId) =>
+              new RelayShareSignInRequiredError({ error: "sign_in_required", traceId }),
+            ArtifactShareAccessDeniedError: (_error, traceId) =>
+              new RelayShareAccessDeniedError({ error: "access_denied", traceId }),
+            ArtifactShareIdentityUnavailableError: (_error, traceId) =>
+              new RelayShareIdentityUnavailableError({ error: "identity_unavailable", traceId }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+        ),
+      )
+      .handleRaw(
+        "getSharedArtifactBlob",
+        Effect.fn("relay.api.shares.getBlob")(function* ({ params, request }) {
+          const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
+          const allowed = rateLimiter.allowShareView
+            ? yield* rateLimiter.allowShareView(`share-view:${clientIp}`)
+            : true;
+          if (!allowed) {
+            return HttpServerResponse.jsonUnsafe(
+              { code: "rate_limited" },
+              {
+                status: 429,
+                headers: {
+                  "retry-after": String(RelayRateLimiter.RELAY_SHARE_VIEW_RATE_LIMIT.periodSeconds),
+                  "cache-control": "no-store",
+                },
+              },
+            );
+          }
+          const viewerUserId = yield* extractOptionalShareViewerUserId(
+            config,
+            request.headers.authorization,
+          );
+          return yield* shares.getBlobForViewer({ token: params.token, viewerUserId }).pipe(
+            Effect.map((blob) =>
+              HttpServerResponse.uint8Array(blob.bytes, {
+                status: 200,
+                headers: {
+                  "content-type": blob.mimeType,
+                  "x-content-type-options": "nosniff",
+                  "cache-control": "private, no-store",
+                  "referrer-policy": "no-referrer",
+                },
+              }),
+            ),
+            Effect.catchTags({
+              ArtifactShareNotFoundError: () =>
+                Effect.succeed(
+                  HttpServerResponse.jsonUnsafe(
+                    { code: "share_not_found" },
+                    { status: 404, headers: { "cache-control": "no-store" } },
+                  ),
+                ),
+              ArtifactShareSignInRequiredError: () =>
+                Effect.succeed(
+                  HttpServerResponse.jsonUnsafe(
+                    { error: "sign_in_required" },
+                    { status: 401, headers: { "cache-control": "no-store" } },
+                  ),
+                ),
+              ArtifactShareAccessDeniedError: () =>
+                Effect.succeed(
+                  HttpServerResponse.jsonUnsafe(
+                    { error: "access_denied" },
+                    { status: 403, headers: { "cache-control": "no-store" } },
+                  ),
+                ),
+              ArtifactShareIdentityUnavailableError: () =>
+                Effect.succeed(
+                  HttpServerResponse.jsonUnsafe(
+                    { error: "identity_unavailable" },
+                    { status: 503, headers: { "cache-control": "no-store" } },
+                  ),
+                ),
+              ArtifactSharePersistenceError: () =>
+                Effect.succeed(
+                  HttpServerResponse.jsonUnsafe(
+                    { code: "internal_error" },
+                    { status: 500, headers: { "cache-control": "no-store" } },
+                  ),
+                ),
+            }),
+          );
+        }),
+      )
+      .handle(
+        "reportSharedArtifact",
+        Effect.fn("relay.api.shares.report")(
+          function* ({ params, payload }) {
+            const clientIp = yield* clientIpKey;
+            yield* enforceRateLimit(rateLimiter, "share_report", `share-report:${clientIp}`);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const reporterUserId = yield* extractOptionalShareViewerUserId(
+              config,
+              request.headers.authorization,
+            );
+            const { reportId } = yield* shares.reportAbuse({
+              token: params.token,
+              reporterUserId,
+              reporterIp: clientIp,
+              reason: payload.reason,
+              details: payload.details ?? "",
+            });
+            return { ok: true, reportId };
+          },
+          mapErrorTags({
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactSharePersistenceError: (_error, traceId) =>
+              new RelayInternalError({
+                code: "internal_error",
+                reason: "persistence_failed",
+                traceId,
+              }),
+          }),
+        ),
       );
   }),
 );
@@ -2034,7 +2439,7 @@ const clientIpKey = Effect.map(
 
 const enforceRateLimit = Effect.fnUntraced(function* (
   rateLimiter: RelayRateLimiter.RelayRateLimiter["Service"],
-  bucket: "auth" | "link" | "connect",
+  bucket: "auth" | "link" | "connect" | "share_view" | "share_publish" | "share_report",
   key: string,
 ) {
   const allowed =
@@ -2042,14 +2447,32 @@ const enforceRateLimit = Effect.fnUntraced(function* (
       ? yield* rateLimiter.allowAuth(key)
       : bucket === "link"
         ? yield* rateLimiter.allowLink(key)
-        : yield* rateLimiter.allowConnect(key);
+        : bucket === "connect"
+          ? yield* rateLimiter.allowConnect(key)
+          : bucket === "share_view"
+            ? rateLimiter.allowShareView
+              ? yield* rateLimiter.allowShareView(key)
+              : true
+            : bucket === "share_publish"
+              ? rateLimiter.allowSharePublish
+                ? yield* rateLimiter.allowSharePublish(key)
+                : true
+              : rateLimiter.allowShareReport
+                ? yield* rateLimiter.allowShareReport(key)
+                : true;
   if (allowed) return;
   const periodSeconds =
     bucket === "auth"
       ? RelayRateLimiter.RELAY_AUTH_RATE_LIMIT.periodSeconds
       : bucket === "link"
         ? RelayRateLimiter.RELAY_LINK_RATE_LIMIT.periodSeconds
-        : RelayRateLimiter.RELAY_CONNECT_RATE_LIMIT.periodSeconds;
+        : bucket === "connect"
+          ? RelayRateLimiter.RELAY_CONNECT_RATE_LIMIT.periodSeconds
+          : bucket === "share_view"
+            ? RelayRateLimiter.RELAY_SHARE_VIEW_RATE_LIMIT.periodSeconds
+            : bucket === "share_publish"
+              ? RelayRateLimiter.RELAY_SHARE_PUBLISH_RATE_LIMIT.periodSeconds
+              : RelayRateLimiter.RELAY_SHARE_REPORT_RATE_LIMIT.periodSeconds;
   yield* appendRetryAfterSeconds(periodSeconds);
   const traceId = yield* currentTraceId;
   yield* Effect.annotateCurrentSpan({

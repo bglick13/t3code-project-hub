@@ -11,6 +11,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as CoordinatorAwarenessPublisher from "./CoordinatorAwarenessPublisher.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
+import * as ProjectArtifactShareService from "./ProjectArtifactShareService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
@@ -108,6 +109,10 @@ const makeServicesLayer = <
     ProjectTimerService.layer,
     ProjectOutboxService.layer,
     ProjectHubTransferService.layer,
+    ProjectArtifactShareService.layer.pipe(
+      Layer.provide(ProjectArtifactShareService.layerDefaultRelayTransport),
+      Layer.provide(NodeCrypto.layer),
+    ),
   ).pipe(Layer.provideMerge(bridgeLayer));
 
   const devOpsDeps = Layer.mergeAll(devOpsStageDispatcherLayer, candidateFixVerifierLayer).pipe(

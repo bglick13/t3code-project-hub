@@ -11,11 +11,23 @@ import * as OpenApi from "effect/http-api/OpenApi";
 import {
   DpopFailureReason,
   EnvironmentId,
+  IsoDateTime,
   NonNegativeInt,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import {
+  ActiveShareAccessMode,
+  ArtifactShareGrant,
+  MAX_ARTIFACT_SHARE_GRANTS,
+  MAX_ARTIFACT_SHARE_REPORT_DETAILS_LENGTH,
+  ShareableArtifactKind,
+  ShareEffectiveRole,
+  ShareReportReason,
+  ShareRole,
+} from "./artifactShares.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 
 export const RelayAgentAwarenessPlatform = Schema.Literals(["ios", "android"]);
@@ -1461,6 +1473,236 @@ export const RelayWakeHeldHooksResponse = Schema.Struct({
 });
 export type RelayWakeHeldHooksResponse = typeof RelayWakeHeldHooksResponse.Type;
 
+export class RelayShareNotFoundError extends Schema.TaggedError<RelayShareNotFoundError>()(
+  "RelayShareNotFoundError",
+  {
+    code: Schema.Literal("share_not_found"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return "Shared artifact was not found or has been revoked";
+  }
+}
+
+export class RelayShareSignInRequiredError extends Schema.TaggedError<RelayShareSignInRequiredError>()(
+  "RelayShareSignInRequiredError",
+  {
+    error: Schema.Literal("sign_in_required"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 401 },
+) {
+  override get message(): string {
+    return "Sign in is required to view this shared artifact";
+  }
+}
+
+export class RelayShareAccessDeniedError extends Schema.TaggedError<RelayShareAccessDeniedError>()(
+  "RelayShareAccessDeniedError",
+  {
+    error: Schema.Literal("access_denied"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 403 },
+) {
+  override get message(): string {
+    return "Your account does not have access to this shared artifact";
+  }
+}
+
+export class RelayShareIdentityUnavailableError extends Schema.TaggedError<RelayShareIdentityUnavailableError>()(
+  "RelayShareIdentityUnavailableError",
+  {
+    error: Schema.Literal("identity_unavailable"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 503 },
+) {
+  override get message(): string {
+    return "Identity verification is temporarily unavailable";
+  }
+}
+
+export class RelayShareValidationError extends Schema.TaggedError<RelayShareValidationError>()(
+  "RelayShareValidationError",
+  {
+    code: Schema.Literal("share_invalid"),
+    reason: TrimmedNonEmptyString,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 400 },
+) {
+  override get message(): string {
+    return `Invalid artifact share request: ${this.reason}`;
+  }
+}
+
+export class RelayShareQuotaExceededError extends Schema.TaggedError<RelayShareQuotaExceededError>()(
+  "RelayShareQuotaExceededError",
+  {
+    code: Schema.Literal("share_quota_exceeded"),
+    reason: Schema.Literals([
+      "snapshot_too_large",
+      "max_shares_exceeded",
+      "storage_quota_exceeded",
+      "max_grants_exceeded",
+    ]),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 413 },
+) {
+  override get message(): string {
+    return `Artifact share quota exceeded: ${this.reason}`;
+  }
+}
+
+export const RelayShareContentEncoding = Schema.Literals(["utf8", "base64"]);
+export type RelayShareContentEncoding = typeof RelayShareContentEncoding.Type;
+
+export const RelayServerSharePublishRequest = Schema.Struct({
+  sourceProjectHash: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  sourceArtifactId: TrimmedNonEmptyString.check(Schema.isMaxLength(191)),
+  slug: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  kind: ShareableArtifactKind,
+  mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  summary: Schema.String.check(Schema.isMaxLength(4_000)),
+  tags: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(
+    Schema.isMaxLength(32),
+  ),
+  ownerDisplayName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
+  accessMode: ActiveShareAccessMode,
+  defaultRole: ShareRole,
+  grants: Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+  publishedVersion: PositiveInt,
+  content: Schema.String,
+  contentEncoding: RelayShareContentEncoding,
+});
+export type RelayServerSharePublishRequest = typeof RelayServerSharePublishRequest.Type;
+
+export const RelayServerSharePublishResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  shareToken: TrimmedNonEmptyString,
+  accessMode: ActiveShareAccessMode,
+  defaultRole: ShareRole,
+  grants: Schema.Array(ArtifactShareGrant),
+  publishedVersion: PositiveInt,
+  snapshotSeq: PositiveInt,
+  contentSha256: TrimmedNonEmptyString,
+  contentByteSize: NonNegativeInt,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type RelayServerSharePublishResponse = typeof RelayServerSharePublishResponse.Type;
+
+export const RelayServerShareUpdateSnapshotRequest = Schema.Struct({
+  slug: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+  kind: ShareableArtifactKind,
+  mimeType: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  summary: Schema.String.check(Schema.isMaxLength(4_000)),
+  tags: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(64))).check(
+    Schema.isMaxLength(32),
+  ),
+  publishedVersion: PositiveInt,
+  content: Schema.String,
+  contentEncoding: RelayShareContentEncoding,
+});
+export type RelayServerShareUpdateSnapshotRequest =
+  typeof RelayServerShareUpdateSnapshotRequest.Type;
+
+export const RelayServerShareUpdateSnapshotResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  publishedVersion: PositiveInt,
+  snapshotSeq: PositiveInt,
+  contentSha256: TrimmedNonEmptyString,
+  contentByteSize: NonNegativeInt,
+  updatedAt: IsoDateTime,
+});
+export type RelayServerShareUpdateSnapshotResponse =
+  typeof RelayServerShareUpdateSnapshotResponse.Type;
+
+export const RelayServerShareUpdateConfigRequest = Schema.Struct({
+  accessMode: ActiveShareAccessMode,
+  defaultRole: ShareRole,
+  grants: Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+  ownerDisplayName: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
+});
+export type RelayServerShareUpdateConfigRequest = typeof RelayServerShareUpdateConfigRequest.Type;
+
+export const RelayServerShareUpdateConfigResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  accessMode: ActiveShareAccessMode,
+  defaultRole: ShareRole,
+  grants: Schema.Array(ArtifactShareGrant),
+  updatedAt: IsoDateTime,
+});
+export type RelayServerShareUpdateConfigResponse = typeof RelayServerShareUpdateConfigResponse.Type;
+
+export const RelayServerShareRotateResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  shareToken: TrimmedNonEmptyString,
+  updatedAt: IsoDateTime,
+});
+export type RelayServerShareRotateResponse = typeof RelayServerShareRotateResponse.Type;
+
+export const RelayPublicShareViewResponse = Schema.Struct({
+  shareId: TrimmedNonEmptyString,
+  slug: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  kind: ShareableArtifactKind,
+  mimeType: TrimmedNonEmptyString,
+  summary: Schema.String,
+  tags: Schema.Array(TrimmedNonEmptyString),
+  ownerDisplayName: Schema.NullOr(Schema.String),
+  accessMode: ActiveShareAccessMode,
+  effectiveRole: ShareEffectiveRole,
+  publishedVersion: PositiveInt,
+  snapshotSeq: PositiveInt,
+  contentByteSize: NonNegativeInt,
+  /** Present for text artifacts (`markdown`, `html`, `json`, `code_ref`); null for `image` (fetched via `/blob`). */
+  content: Schema.NullOr(Schema.String),
+  hasBlob: Schema.Boolean,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type RelayPublicShareViewResponse = typeof RelayPublicShareViewResponse.Type;
+
+export const RelayShareReportRequest = Schema.Struct({
+  reason: ShareReportReason,
+  details: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_REPORT_DETAILS_LENGTH)),
+  ),
+});
+export type RelayShareReportRequest = typeof RelayShareReportRequest.Type;
+
+export const RelayShareReportResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  reportId: TrimmedNonEmptyString,
+});
+export type RelayShareReportResponse = typeof RelayShareReportResponse.Type;
+
+const RelayServerShareErrors = [
+  ...RelayAuthAndInternalErrors,
+  RelayUserNotAllowedError,
+  RelayAdmissionUnavailableError,
+  RelayShareNotFoundError,
+  RelayShareValidationError,
+  RelayShareQuotaExceededError,
+] as const;
+
+const RelayPublicShareErrors = [
+  RelayShareNotFoundError,
+  RelayShareSignInRequiredError,
+  RelayShareAccessDeniedError,
+  RelayShareIdentityUnavailableError,
+  RelayShareValidationError,
+  RelayRateLimitedError,
+  RelayInternalError,
+] as const;
+
 const RelayServerGroup = HttpApiGroup.make("server")
   .add(
     HttpApiEndpoint.post(
@@ -1535,6 +1777,65 @@ const RelayServerGroup = HttpApiGroup.make("server")
       OpenApi.Summary,
       "Deliver webhook requests held while the environment was offline now",
     ),
+    HttpApiEndpoint.post("publishArtifactShare", "/v1/environments/:environmentId/shares/publish", {
+      params: Schema.Struct({ environmentId: EnvironmentId }),
+      payload: RelayServerSharePublishRequest,
+      success: RelayServerSharePublishResponse,
+      error: RelayServerShareErrors,
+    }).annotate(OpenApi.Summary, "Publish a scrubbed Project Hub artifact snapshot for sharing"),
+    HttpApiEndpoint.post(
+      "updateArtifactShareSnapshot",
+      "/v1/environments/:environmentId/shares/:shareId/snapshot",
+      {
+        params: Schema.Struct({
+          environmentId: EnvironmentId,
+          shareId: TrimmedNonEmptyString,
+        }),
+        payload: RelayServerShareUpdateSnapshotRequest,
+        success: RelayServerShareUpdateSnapshotResponse,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Update the published snapshot of an existing shared artifact"),
+    HttpApiEndpoint.post(
+      "updateArtifactShareConfig",
+      "/v1/environments/:environmentId/shares/:shareId/config",
+      {
+        params: Schema.Struct({
+          environmentId: EnvironmentId,
+          shareId: TrimmedNonEmptyString,
+        }),
+        payload: RelayServerShareUpdateConfigRequest,
+        success: RelayServerShareUpdateConfigResponse,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(
+      OpenApi.Summary,
+      "Update access mode, default role, and grants of a shared artifact",
+    ),
+    HttpApiEndpoint.post(
+      "rotateArtifactShareToken",
+      "/v1/environments/:environmentId/shares/:shareId/rotate",
+      {
+        params: Schema.Struct({
+          environmentId: EnvironmentId,
+          shareId: TrimmedNonEmptyString,
+        }),
+        success: RelayServerShareRotateResponse,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Rotate the share link token while preserving share settings"),
+    HttpApiEndpoint.delete(
+      "revokeArtifactShare",
+      "/v1/environments/:environmentId/shares/:shareId",
+      {
+        params: Schema.Struct({
+          environmentId: EnvironmentId,
+          shareId: TrimmedNonEmptyString,
+        }),
+        success: RelayOkResponse,
+        error: RelayServerShareErrors,
+      },
+    ).annotate(OpenApi.Summary, "Revoke a shared artifact and purge its cloud snapshot"),
   )
   .annotate(OpenApi.Description, "Environment-authenticated activity publication.")
   .middleware(RelayEnvironmentAuth);
@@ -1578,6 +1879,29 @@ const RelayAccountWebhooksGroup = HttpApiGroup.make("accountWebhooks")
   .add(HttpApiEndpoint.post("clerk", "/v1/webhooks/clerk"))
   .annotate(OpenApi.Description, "Receive Clerk account lifecycle events.");
 
+const RelayArtifactShareTokenParams = Schema.Struct({
+  token: TrimmedNonEmptyString,
+});
+
+const RelayArtifactSharesGroup = HttpApiGroup.make("artifactShares")
+  .add(
+    HttpApiEndpoint.get("getSharedArtifact", "/v1/shares/:token", {
+      params: RelayArtifactShareTokenParams,
+      success: RelayPublicShareViewResponse,
+      error: RelayPublicShareErrors,
+    }).annotate(OpenApi.Summary, "Fetch a shared artifact's metadata and text snapshot"),
+    HttpApiEndpoint.get("getSharedArtifactBlob", "/v1/shares/:token/blob", {
+      params: RelayArtifactShareTokenParams,
+    }).annotate(OpenApi.Summary, "Stream a shared raster image artifact blob from R2"),
+    HttpApiEndpoint.post("reportSharedArtifact", "/v1/shares/:token/report", {
+      params: RelayArtifactShareTokenParams,
+      payload: RelayShareReportRequest,
+      success: RelayShareReportResponse,
+      error: RelayPublicShareErrors,
+    }).annotate(OpenApi.Summary, "Submit an abuse report for a shared artifact"),
+  )
+  .annotate(OpenApi.Description, "Public and email-allowlisted shared artifact viewer endpoints.");
+
 export const RelayApi = HttpApi.make("RelayApi")
   .add(
     RelayHealthGroup,
@@ -1587,6 +1911,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayTokenGroup,
     RelayDpopClientGroup,
     RelayServerGroup,
+    RelayArtifactSharesGroup,
     RelayHooksGroup,
     RelayMobileTelemetryGroup,
     RelayAccountWebhooksGroup,

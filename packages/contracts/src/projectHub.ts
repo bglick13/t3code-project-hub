@@ -886,8 +886,17 @@ export const ProjectBoardPostKind = Schema.Literals([
 ]);
 export type ProjectBoardPostKind = typeof ProjectBoardPostKind.Type;
 
-export const ProjectBoardAuthorKind = Schema.Literals(["user", "coordinator", "worker", "system"]);
+export const ProjectBoardAuthorKind = Schema.Literals([
+  "user",
+  "coordinator",
+  "worker",
+  "system",
+  "external",
+]);
 export type ProjectBoardAuthorKind = typeof ProjectBoardAuthorKind.Type;
+
+export const ProjectArtifactCommentAnchorKind = Schema.Literals(["text_range", "document"]);
+export type ProjectArtifactCommentAnchorKind = typeof ProjectArtifactCommentAnchorKind.Type;
 
 export const ProjectBoardPost = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -911,6 +920,7 @@ export const ProjectArtifactCommentAnchor = Schema.Struct({
   artifactId: TrimmedNonEmptyString,
   artifactVersion: PositiveInt,
   rootPostId: TrimmedNonEmptyString,
+  anchorKind: Schema.optional(ProjectArtifactCommentAnchorKind),
   quote: TrimmedNonEmptyString,
   prefixContext: Schema.String,
   suffixContext: Schema.String,

@@ -280,7 +280,7 @@ it.effect(
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -368,7 +368,9 @@ it.effect(
             "resolved_by",
             "created_at",
             "updated_at",
+            "anchor_kind",
           ]);
+          expect(migrations[20]?.name).toBe("021_ArtifactShares");
           const anchorForeignKeys = yield* db.sql<{
             readonly table: string;
             readonly from: string;
@@ -687,7 +689,7 @@ it.effect(
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");

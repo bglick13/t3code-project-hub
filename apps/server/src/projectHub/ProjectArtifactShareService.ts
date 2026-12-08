@@ -1,0 +1,1039 @@
+import {
+  ArtifactShareGrant,
+  MAX_ARTIFACT_SHARE_GRANTS,
+  MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES,
+  isShareableArtifactKind,
+  isShareableImageMimeType,
+  normalizeShareGrant,
+  scanArtifactContentForSecrets,
+  type ActiveShareAccessMode,
+  type ArtifactShareSummary,
+  type EnvironmentId,
+  type ProjectHubArtifactShareGetInput,
+  type ProjectHubArtifactShareGetResult,
+  type ProjectHubArtifactShareListInput,
+  type ProjectHubArtifactShareListResult,
+  type ProjectHubArtifactSharePublishInput,
+  type ProjectHubArtifactSharePublishResult,
+  type ProjectHubArtifactShareRevokeInput,
+  type ProjectHubArtifactShareRevokeResult,
+  type ProjectHubArtifactShareRotateInput,
+  type ProjectHubArtifactShareRotateResult,
+  type ProjectHubArtifactShareUpdateInput,
+  type ProjectHubArtifactShareUpdateResult,
+  type ProjectHubConfig,
+  type ShareNotifyMode,
+  type ShareRole,
+  type ShareableArtifactKind,
+} from "@t3tools/contracts";
+import type {
+  RelayOkResponse,
+  RelayServerSharePublishRequest,
+  RelayServerSharePublishResponse,
+  RelayServerShareRotateResponse,
+  RelayServerShareUpdateConfigRequest,
+  RelayServerShareUpdateConfigResponse,
+  RelayServerShareUpdateSnapshotRequest,
+  RelayServerShareUpdateSnapshotResponse,
+  RelayShareContentEncoding,
+} from "@t3tools/contracts/relay";
+import {
+  buildStandaloneArtifactStudioSrcDoc,
+  isArtifactStudioHtml,
+} from "@t3tools/shared/artifactStudio";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as Base64 from "effect/encoding/Base64";
+
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { readRelayConnection } from "../cloud/config.ts";
+import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { matchesImageSignature } from "../guest/guestAttachments.ts";
+import { makeRelayEnvironmentClient } from "../relay/relayEnvironmentClient.ts";
+import * as ProjectArtifactService from "./ProjectArtifactService.ts";
+import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
+import {
+  ProjectHubNotEnabledError,
+  ProjectHubNotFoundError,
+  ProjectHubStorageError,
+  ProjectHubValidationError,
+} from "./ProjectHubErrors.ts";
+import { nowIso } from "./projectHubUtils.ts";
+
+// Base64 encoding expands raw bytes by ~4/3 plus the data URI prefix.
+const MAX_SHARE_READ_BYTES = Math.ceil((MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES * 4) / 3) + 4_096;
+const DATA_IMAGE_URI_PATTERN = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/u;
+
+const GrantsJsonSchema = Schema.fromJsonString(Schema.Array(ArtifactShareGrant));
+const decodeGrantsJson = Schema.decodeUnknownOption(GrantsJsonSchema);
+const encodeGrantsJson = Schema.encodeSync(GrantsJsonSchema);
+
+interface ShareRow {
+  readonly artifact_id: string;
+  readonly project_id: string;
+  readonly share_id: string;
+  readonly share_url: string;
+  readonly access_mode: string;
+  readonly default_role: string;
+  readonly grants_json: string;
+  readonly published_version: number;
+  readonly snapshot_seq: number;
+  readonly last_comment_sync_seq: number;
+  readonly last_synced_at: string | null;
+  readonly notify_mode: string;
+  readonly show_owner_name: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+export class ArtifactShareRelayError extends Schema.TaggedError<ArtifactShareRelayError>()(
+  "ArtifactShareRelayError",
+  {
+    operation: Schema.String,
+    status: Schema.optional(Schema.Number),
+    message: Schema.String,
+  },
+) {}
+
+export interface ArtifactShareRelayTransportService {
+  readonly isConnected: () => Effect.Effect<boolean>;
+  readonly getEnvironmentId: () => Effect.Effect<EnvironmentId, ProjectHubValidationError>;
+  readonly getHostedAppOrigin: () => Effect.Effect<string>;
+  readonly publish: (
+    environmentId: EnvironmentId,
+    payload: RelayServerSharePublishRequest,
+  ) => Effect.Effect<RelayServerSharePublishResponse, ArtifactShareRelayError>;
+  readonly updateSnapshot: (
+    environmentId: EnvironmentId,
+    shareId: string,
+    payload: RelayServerShareUpdateSnapshotRequest,
+  ) => Effect.Effect<RelayServerShareUpdateSnapshotResponse, ArtifactShareRelayError>;
+  readonly updateConfig: (
+    environmentId: EnvironmentId,
+    shareId: string,
+    payload: RelayServerShareUpdateConfigRequest,
+  ) => Effect.Effect<RelayServerShareUpdateConfigResponse, ArtifactShareRelayError>;
+  readonly rotateToken: (
+    environmentId: EnvironmentId,
+    shareId: string,
+  ) => Effect.Effect<RelayServerShareRotateResponse, ArtifactShareRelayError>;
+  readonly revoke: (
+    environmentId: EnvironmentId,
+    shareId: string,
+  ) => Effect.Effect<RelayOkResponse, ArtifactShareRelayError>;
+}
+
+export class ArtifactShareRelayTransport extends Context.Service<
+  ArtifactShareRelayTransport,
+  ArtifactShareRelayTransportService
+>()("t3/projectHub/ProjectArtifactShareService/ArtifactShareRelayTransport") {}
+
+function extractRelayErrorMessage(
+  error: unknown,
+  fallback: string,
+): {
+  readonly message: string;
+  readonly status?: number;
+} {
+  if (typeof error === "object" && error !== null) {
+    const tag = "_tag" in error && typeof error._tag === "string" ? error._tag : undefined;
+    if (tag === "RelayShareNotFoundError") {
+      return { message: "Shared artifact was not found on the relay.", status: 404 };
+    }
+    if (tag === "RelayShareQuotaExceededError" && "reason" in error) {
+      const reason = String(error.reason);
+      const friendly =
+        reason === "snapshot_too_large"
+          ? "Artifact exceeds the 5 MB shared snapshot limit."
+          : reason === "max_shares_exceeded"
+            ? "You have reached the maximum of 50 active shared artifacts."
+            : reason === "storage_quota_exceeded"
+              ? "You have reached the 100 MB shared artifact storage quota."
+              : "Too many access grants on this shared artifact.";
+      return { message: friendly, status: 413 };
+    }
+    if (tag === "RelayShareValidationError" && "reason" in error) {
+      return { message: String(error.reason), status: 400 };
+    }
+    if (tag === "RelayRateLimitedError") {
+      return {
+        message: "Too many share requests. Please wait a moment and try again.",
+        status: 429,
+      };
+    }
+    if (tag === "RelayUserNotAllowedError") {
+      return {
+        message: "Your B3 Connect account is not permitted to publish shares.",
+        status: 403,
+      };
+    }
+    if (error instanceof Error && error.message.trim().length > 0) {
+      return { message: error.message };
+    }
+  }
+  return { message: fallback };
+}
+
+export const layerDefaultRelayTransport = Layer.effect(
+  ArtifactShareRelayTransport,
+  Effect.gen(function* () {
+    const serverEnvOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+    const secretStoreOpt = yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore);
+
+    const loadConnection = Effect.fn("ArtifactShareRelayTransport.loadConnection")(function* () {
+      if (Option.isNone(secretStoreOpt)) {
+        return null;
+      }
+      return yield* readRelayConnection.pipe(
+        Effect.provideService(ServerSecretStore.ServerSecretStore, secretStoreOpt.value),
+      );
+    });
+
+    const requireClient = Effect.fn("ArtifactShareRelayTransport.requireClient")(function* (
+      operation: string,
+    ) {
+      const connection = yield* loadConnection();
+      if (connection === null) {
+        return yield* new ArtifactShareRelayError({
+          operation,
+          status: 400,
+          message: "B3 Connect must be linked before sharing artifacts.",
+        });
+      }
+      return yield* makeRelayEnvironmentClient(connection).pipe(
+        Effect.mapError(
+          (error) =>
+            new ArtifactShareRelayError({
+              operation,
+              ...extractRelayErrorMessage(error, "Could not connect to B3 Connect relay."),
+            }),
+        ),
+      );
+    });
+
+    const getHostedAppOrigin = Effect.fn("ArtifactShareRelayTransport.getHostedAppOrigin")(
+      function* () {
+        const origin = yield* hostedAppUrlConfig.pipe(
+          Effect.orElseSucceed(() => DEFAULT_HOSTED_APP_URL),
+        );
+        return origin.replace(/\/+$/u, "");
+      },
+    );
+
+    return ArtifactShareRelayTransport.of({
+      isConnected: Effect.fn("ArtifactShareRelayTransport.isConnected")(function* () {
+        const connection = yield* loadConnection();
+        return connection !== null;
+      }),
+      getEnvironmentId: Effect.fn("ArtifactShareRelayTransport.getEnvironmentId")(function* () {
+        if (Option.isNone(serverEnvOpt)) {
+          return yield* new ProjectHubValidationError({
+            field: "environmentId",
+            reason: "Server environment identity is unavailable.",
+          });
+        }
+        return yield* serverEnvOpt.value.getEnvironmentId;
+      }),
+      getHostedAppOrigin,
+      publish: Effect.fn("ArtifactShareRelayTransport.publish")(function* (environmentId, payload) {
+        const client = yield* requireClient("publish");
+        return yield* client.server
+          .publishArtifactShare({ params: { environmentId }, payload })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new ArtifactShareRelayError({
+                  operation: "publish",
+                  ...extractRelayErrorMessage(error, "Failed to publish shared artifact."),
+                }),
+            ),
+          );
+      }),
+      updateSnapshot: Effect.fn("ArtifactShareRelayTransport.updateSnapshot")(
+        function* (environmentId, shareId, payload) {
+          const client = yield* requireClient("updateSnapshot");
+          return yield* client.server
+            .updateArtifactShareSnapshot({ params: { environmentId, shareId }, payload })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ArtifactShareRelayError({
+                    operation: "updateSnapshot",
+                    ...extractRelayErrorMessage(error, "Failed to update shared snapshot."),
+                  }),
+              ),
+            );
+        },
+      ),
+      updateConfig: Effect.fn("ArtifactShareRelayTransport.updateConfig")(
+        function* (environmentId, shareId, payload) {
+          const client = yield* requireClient("updateConfig");
+          return yield* client.server
+            .updateArtifactShareConfig({ params: { environmentId, shareId }, payload })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ArtifactShareRelayError({
+                    operation: "updateConfig",
+                    ...extractRelayErrorMessage(error, "Failed to update share settings."),
+                  }),
+              ),
+            );
+        },
+      ),
+      rotateToken: Effect.fn("ArtifactShareRelayTransport.rotateToken")(
+        function* (environmentId, shareId) {
+          const client = yield* requireClient("rotateToken");
+          return yield* client.server
+            .rotateArtifactShareToken({ params: { environmentId, shareId } })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new ArtifactShareRelayError({
+                    operation: "rotateToken",
+                    ...extractRelayErrorMessage(error, "Failed to rotate share link."),
+                  }),
+              ),
+            );
+        },
+      ),
+      revoke: Effect.fn("ArtifactShareRelayTransport.revoke")(function* (environmentId, shareId) {
+        const client = yield* requireClient("revoke");
+        return yield* client.server
+          .revokeArtifactShare({ params: { environmentId, shareId } })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new ArtifactShareRelayError({
+                  operation: "revoke",
+                  ...extractRelayErrorMessage(error, "Failed to revoke share link."),
+                }),
+            ),
+          );
+      }),
+    });
+  }),
+);
+
+export type ProjectArtifactShareServiceError =
+  | ProjectHubNotEnabledError
+  | ProjectHubNotFoundError
+  | ProjectHubValidationError
+  | ProjectHubStorageError;
+
+export class ProjectArtifactShareService extends Context.Service<
+  ProjectArtifactShareService,
+  {
+    readonly getShare: (
+      input: ProjectHubArtifactShareGetInput,
+    ) => Effect.Effect<ProjectHubArtifactShareGetResult, ProjectArtifactShareServiceError>;
+    readonly listShares: (
+      input: ProjectHubArtifactShareListInput,
+    ) => Effect.Effect<ProjectHubArtifactShareListResult, ProjectArtifactShareServiceError>;
+    readonly publishShare: (
+      input: ProjectHubArtifactSharePublishInput,
+    ) => Effect.Effect<ProjectHubArtifactSharePublishResult, ProjectArtifactShareServiceError>;
+    readonly updateShare: (
+      input: ProjectHubArtifactShareUpdateInput,
+    ) => Effect.Effect<ProjectHubArtifactShareUpdateResult, ProjectArtifactShareServiceError>;
+    readonly rotateShare: (
+      input: ProjectHubArtifactShareRotateInput,
+    ) => Effect.Effect<ProjectHubArtifactShareRotateResult, ProjectArtifactShareServiceError>;
+    readonly revokeShare: (
+      input: ProjectHubArtifactShareRevokeInput,
+    ) => Effect.Effect<ProjectHubArtifactShareRevokeResult, ProjectArtifactShareServiceError>;
+  }
+>()("t3/projectHub/ProjectArtifactShareService") {}
+
+function isHubActive(config: ProjectHubConfig | null): boolean {
+  return config !== null && config.enabled === true && (config.handoffTombstone ?? null) === null;
+}
+
+const bytesToHex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+function decodeShareRow(row: ShareRow): ArtifactShareSummary {
+  const grantsOpt = decodeGrantsJson(row.grants_json);
+  const accessMode: ActiveShareAccessMode = row.access_mode === "public" ? "public" : "email_list";
+  const defaultRole: ShareRole = row.default_role === "commenter" ? "commenter" : "viewer";
+  const notifyMode: ShareNotifyMode =
+    row.notify_mode === "silent" || row.notify_mode === "attention" ? row.notify_mode : "digest";
+
+  return {
+    shareId: row.share_id,
+    artifactId: row.artifact_id,
+    shareUrl: row.share_url,
+    accessMode,
+    defaultRole,
+    grants: Option.isSome(grantsOpt) ? [...grantsOpt.value] : [],
+    publishedVersion: row.published_version,
+    snapshotSeq: row.snapshot_seq,
+    notifyMode,
+    showOwnerName: row.show_owner_name !== 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function validateAndNormalizeGrants(
+  grants: ReadonlyArray<ArtifactShareGrant>,
+): Effect.Effect<ReadonlyArray<ArtifactShareGrant>, ProjectHubValidationError> {
+  if (grants.length > MAX_ARTIFACT_SHARE_GRANTS) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "grants",
+        reason: `A share can have at most ${MAX_ARTIFACT_SHARE_GRANTS} access grants.`,
+      }),
+    );
+  }
+  const byKey = new Map<string, ArtifactShareGrant>();
+  for (const grant of grants) {
+    const normalized = normalizeShareGrant(grant);
+    if (!normalized.ok) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "grants",
+          reason:
+            normalized.reason === "consumer_webmail_domain"
+              ? `Consumer webmail domains like @${grant.principal.replace(/^@/u, "")} cannot be shared as wildcards. Invite exact email addresses instead.`
+              : `Invalid email or domain grant: '${grant.principal}'.`,
+        }),
+      );
+    }
+    const key = `${normalized.grant.grantType}:${normalized.grant.principal}`;
+    const existing = byKey.get(key);
+    if (!existing || (existing.role === "viewer" && normalized.grant.role === "commenter")) {
+      byKey.set(key, normalized.grant);
+    }
+  }
+  return Effect.succeed([...byKey.values()]);
+}
+
+function prepareScrubbedSnapshot(input: {
+  readonly kind: string;
+  readonly mimeType: string;
+  readonly rawContent: string;
+}): Effect.Effect<
+  {
+    readonly kind: ShareableArtifactKind;
+    readonly mimeType: string;
+    readonly content: string;
+    readonly contentEncoding: RelayShareContentEncoding;
+    readonly scannableText: string | null;
+  },
+  ProjectHubValidationError
+> {
+  if (!isShareableArtifactKind(input.kind)) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "artifactId",
+        reason: `Artifact kind '${input.kind}' cannot be shared.`,
+      }),
+    );
+  }
+
+  if (input.kind === "image") {
+    const trimmed = input.rawContent.trim();
+    if (/^https?:\/\//iu.test(trimmed)) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "content",
+          reason: "Remote image URLs cannot be shared. Publish a local raster image instead.",
+        }),
+      );
+    }
+    const match = DATA_IMAGE_URI_PATTERN.exec(trimmed);
+    if (!match?.[1] || !match[2]) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "content",
+          reason: "Image artifact must be a base64 data URI (PNG, JPEG, GIF, or WebP).",
+        }),
+      );
+    }
+    const mimeType = match[1].trim().toLowerCase();
+    if (!isShareableImageMimeType(mimeType)) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "mimeType",
+          reason: `Unsupported image type '${mimeType}'. Only PNG, JPEG, GIF, and WebP images can be shared (SVG is blocked).`,
+        }),
+      );
+    }
+    const cleanBase64 = match[2].replace(/\s+/gu, "");
+    const decoded = Base64.decode(cleanBase64);
+    if (Result.isFailure(decoded)) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "content",
+          reason: "Image artifact contains invalid base64 data.",
+        }),
+      );
+    }
+    const bytes = decoded.success;
+    if (bytes.byteLength === 0) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "content",
+          reason: "Image artifact is empty.",
+        }),
+      );
+    }
+    if (bytes.byteLength > MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "content",
+          reason: "Image exceeds the 5 MB shared artifact limit.",
+        }),
+      );
+    }
+    if (!matchesImageSignature(mimeType, bytes)) {
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "content",
+          reason: "Image file header does not match its declared raster image format.",
+        }),
+      );
+    }
+    return Effect.succeed({
+      kind: "image",
+      mimeType,
+      content: cleanBase64,
+      contentEncoding: "base64",
+      scannableText: null,
+    });
+  }
+
+  // Publish Artifact Studio HTML strictly data-free (zero Board tasks or project metadata).
+  const textContent =
+    input.kind === "html" && isArtifactStudioHtml(input.rawContent)
+      ? buildStandaloneArtifactStudioSrcDoc({ html: input.rawContent, payload: null })
+      : input.rawContent;
+
+  const byteSize = new TextEncoder().encode(textContent).byteLength;
+  if (byteSize > MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES) {
+    return Effect.fail(
+      new ProjectHubValidationError({
+        field: "content",
+        reason: "Artifact exceeds the 5 MB shared snapshot limit.",
+      }),
+    );
+  }
+
+  return Effect.succeed({
+    kind: input.kind,
+    mimeType: input.mimeType.trim() || "text/plain",
+    content: textContent,
+    contentEncoding: "utf8",
+    scannableText: textContent,
+  });
+}
+
+function mapRelayTransportError(
+  error: ArtifactShareRelayError,
+): ProjectHubValidationError | ProjectHubStorageError {
+  if (
+    error.status === 400 ||
+    error.status === 403 ||
+    error.status === 404 ||
+    error.status === 413 ||
+    error.status === 429
+  ) {
+    return new ProjectHubValidationError({
+      field: "share",
+      reason: error.message,
+    });
+  }
+  return new ProjectHubStorageError({
+    operation: `artifactShare.${error.operation}`,
+    cause: error,
+  });
+}
+
+const make = Effect.gen(function* () {
+  const db = yield* ProjectHubDb.ProjectHubDb;
+  const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+  const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const relay = yield* ArtifactShareRelayTransport;
+  const digest = yield* Digest.Digest;
+
+  const requireActiveHub = Effect.fn("ProjectArtifactShareService.requireActiveHub")(function* (
+    projectId: ProjectHubArtifactShareGetInput["projectId"],
+  ) {
+    const config = yield* configService.get(projectId);
+    if (!isHubActive(config)) {
+      return yield* new ProjectHubNotEnabledError({ projectId });
+    }
+    return config;
+  });
+
+  const computeSourceProjectHash = Effect.fn(
+    "ProjectArtifactShareService.computeSourceProjectHash",
+  )(function* (environmentId: string, projectId: string) {
+    const bytes = yield* digest.digest(
+      Digest.sha256,
+      new TextEncoder().encode(`${environmentId}:${projectId}`),
+    );
+    return bytesToHex(bytes);
+  });
+
+  const loadLocalShareRow = Effect.fn("ProjectArtifactShareService.loadLocalShareRow")(function* (
+    projectId: string,
+    artifactId: string,
+  ) {
+    const rows = yield* db.sql<ShareRow>`
+      SELECT
+        artifact_id,
+        project_id,
+        share_id,
+        share_url,
+        access_mode,
+        default_role,
+        grants_json,
+        published_version,
+        snapshot_seq,
+        last_comment_sync_seq,
+        last_synced_at,
+        notify_mode,
+        show_owner_name,
+        created_at,
+        updated_at
+      FROM hub_artifact_shares
+      WHERE project_id = ${projectId} AND artifact_id = ${artifactId}
+      LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "artifactShare.getRow",
+            cause,
+          }),
+      ),
+    );
+    return rows[0] ?? null;
+  });
+
+  const getShare = Effect.fn("ProjectArtifactShareService.getShare")(function* (
+    input: ProjectHubArtifactShareGetInput,
+  ) {
+    yield* requireActiveHub(input.projectId);
+    const [row, relayConnected] = yield* Effect.all([
+      loadLocalShareRow(input.projectId, input.artifactId),
+      relay.isConnected(),
+    ]);
+    return {
+      share: row ? decodeShareRow(row) : null,
+      relayConnected,
+    } satisfies ProjectHubArtifactShareGetResult;
+  });
+
+  const listShares = Effect.fn("ProjectArtifactShareService.listShares")(function* (
+    input: ProjectHubArtifactShareListInput,
+  ) {
+    yield* requireActiveHub(input.projectId);
+    const [rows, relayConnected] = yield* Effect.all([
+      db.sql<ShareRow>`
+        SELECT
+          artifact_id,
+          project_id,
+          share_id,
+          share_url,
+          access_mode,
+          default_role,
+          grants_json,
+          published_version,
+          snapshot_seq,
+          last_comment_sync_seq,
+          last_synced_at,
+          notify_mode,
+          show_owner_name,
+          created_at,
+          updated_at
+        FROM hub_artifact_shares
+        WHERE project_id = ${input.projectId}
+        ORDER BY updated_at DESC
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "artifactShare.listRows",
+              cause,
+            }),
+        ),
+      ),
+      relay.isConnected(),
+    ]);
+    return {
+      shares: rows.map(decodeShareRow),
+      relayConnected,
+    } satisfies ProjectHubArtifactShareListResult;
+  });
+
+  const publishShare = Effect.fn("ProjectArtifactShareService.publishShare")(function* (
+    input: ProjectHubArtifactSharePublishInput,
+  ): Effect.fn.Return<ProjectHubArtifactSharePublishResult, ProjectArtifactShareServiceError> {
+    yield* requireActiveHub(input.projectId);
+    const grants = yield* validateAndNormalizeGrants(input.grants);
+    const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
+      maxBytes: MAX_SHARE_READ_BYTES,
+    });
+    const prepared = yield* prepareScrubbedSnapshot({
+      kind: loaded.artifact.kind,
+      mimeType: loaded.artifact.mimeType,
+      rawContent: loaded.content,
+    });
+
+    if (prepared.scannableText !== null && input.acknowledgeSecrets !== true) {
+      const warnings = scanArtifactContentForSecrets(prepared.scannableText);
+      if (warnings.length > 0) {
+        return {
+          status: "secret_warning" as const,
+          warnings: [...warnings],
+        };
+      }
+    }
+
+    const environmentId = yield* relay.getEnvironmentId();
+    const sourceProjectHash = yield* computeSourceProjectHash(environmentId, input.projectId);
+    const ownerDisplayName =
+      input.showOwnerName && input.ownerDisplayName?.trim()
+        ? input.ownerDisplayName.trim().slice(0, 128)
+        : null;
+
+    // Allowlist-only upload payload: never sends sourcePath, projectId, or thread/run IDs.
+    const published = yield* relay
+      .publish(environmentId, {
+        sourceProjectHash,
+        sourceArtifactId: loaded.artifact.id,
+        slug: loaded.artifact.slug.slice(0, 128),
+        title: loaded.artifact.title.slice(0, 256),
+        kind: prepared.kind,
+        mimeType: prepared.mimeType,
+        summary: loaded.artifact.summary.slice(0, 4_000),
+        tags: loaded.artifact.tags.slice(0, 32).map((tag) => tag.slice(0, 64)),
+        ownerDisplayName,
+        accessMode: input.accessMode,
+        defaultRole: input.defaultRole,
+        grants: [...grants],
+        publishedVersion: loaded.version.version,
+        content: prepared.content,
+        contentEncoding: prepared.contentEncoding,
+      })
+      .pipe(Effect.mapError(mapRelayTransportError));
+
+    const hostedAppOrigin = yield* relay.getHostedAppOrigin();
+    const shareUrl = `${hostedAppOrigin}/s/${published.shareToken}`;
+    const notifyMode: ShareNotifyMode = input.notifyMode ?? "digest";
+    const showOwnerNameInt = input.showOwnerName ? 1 : 0;
+    const grantsJson = encodeGrantsJson([...published.grants]);
+    const now = yield* nowIso;
+
+    yield* db.sql`
+      INSERT INTO hub_artifact_shares (
+        artifact_id,
+        project_id,
+        share_id,
+        share_url,
+        access_mode,
+        default_role,
+        grants_json,
+        published_version,
+        snapshot_seq,
+        last_comment_sync_seq,
+        last_synced_at,
+        notify_mode,
+        show_owner_name,
+        created_at,
+        updated_at
+      ) VALUES (
+        ${loaded.artifact.id},
+        ${input.projectId},
+        ${published.shareId},
+        ${shareUrl},
+        ${published.accessMode},
+        ${published.defaultRole},
+        ${grantsJson},
+        ${published.publishedVersion},
+        ${published.snapshotSeq},
+        0,
+        ${now},
+        ${notifyMode},
+        ${showOwnerNameInt},
+        ${published.createdAt},
+        ${published.updatedAt}
+      )
+      ON CONFLICT(artifact_id) DO UPDATE SET
+        share_id = excluded.share_id,
+        share_url = excluded.share_url,
+        access_mode = excluded.access_mode,
+        default_role = excluded.default_role,
+        grants_json = excluded.grants_json,
+        published_version = excluded.published_version,
+        snapshot_seq = excluded.snapshot_seq,
+        last_synced_at = excluded.last_synced_at,
+        notify_mode = excluded.notify_mode,
+        show_owner_name = excluded.show_owner_name,
+        updated_at = excluded.updated_at
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "artifactShare.upsert",
+            cause,
+          }),
+      ),
+    );
+
+    const summary: ArtifactShareSummary = {
+      shareId: published.shareId,
+      artifactId: loaded.artifact.id,
+      shareUrl,
+      accessMode: published.accessMode,
+      defaultRole: published.defaultRole,
+      grants: [...published.grants],
+      publishedVersion: published.publishedVersion,
+      snapshotSeq: published.snapshotSeq,
+      notifyMode,
+      showOwnerName: input.showOwnerName,
+      createdAt: published.createdAt,
+      updatedAt: published.updatedAt,
+    };
+
+    return {
+      status: "published" as const,
+      share: summary,
+    };
+  });
+
+  const updateShare = Effect.fn("ProjectArtifactShareService.updateShare")(function* (
+    input: ProjectHubArtifactShareUpdateInput,
+  ): Effect.fn.Return<ProjectHubArtifactShareUpdateResult, ProjectArtifactShareServiceError> {
+    yield* requireActiveHub(input.projectId);
+    const existingRow = yield* loadLocalShareRow(input.projectId, input.artifactId);
+    if (!existingRow) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "artifactShare",
+        id: input.artifactId,
+      });
+    }
+    const existing = decodeShareRow(existingRow);
+
+    const nextAccessMode = input.accessMode ?? existing.accessMode;
+    const nextDefaultRole = input.defaultRole ?? existing.defaultRole;
+    const nextGrants =
+      input.grants !== undefined
+        ? yield* validateAndNormalizeGrants(input.grants)
+        : existing.grants;
+    const nextShowOwnerName = input.showOwnerName ?? existing.showOwnerName;
+    const nextNotifyMode = input.notifyMode ?? existing.notifyMode;
+    const ownerDisplayName =
+      nextShowOwnerName && input.ownerDisplayName?.trim()
+        ? input.ownerDisplayName.trim().slice(0, 128)
+        : null;
+
+    let nextPublishedVersion = existing.publishedVersion;
+    let nextSnapshotSeq = existing.snapshotSeq;
+    let updatedAt = existing.updatedAt;
+
+    const environmentId = yield* relay.getEnvironmentId();
+
+    if (input.republishSnapshot === true) {
+      const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
+        maxBytes: MAX_SHARE_READ_BYTES,
+      });
+      const prepared = yield* prepareScrubbedSnapshot({
+        kind: loaded.artifact.kind,
+        mimeType: loaded.artifact.mimeType,
+        rawContent: loaded.content,
+      });
+      if (prepared.scannableText !== null && input.acknowledgeSecrets !== true) {
+        const warnings = scanArtifactContentForSecrets(prepared.scannableText);
+        if (warnings.length > 0) {
+          return {
+            status: "secret_warning" as const,
+            warnings: [...warnings],
+          };
+        }
+      }
+      const snapResult = yield* relay
+        .updateSnapshot(environmentId, existing.shareId, {
+          slug: loaded.artifact.slug.slice(0, 128),
+          title: loaded.artifact.title.slice(0, 256),
+          kind: prepared.kind,
+          mimeType: prepared.mimeType,
+          summary: loaded.artifact.summary.slice(0, 4_000),
+          tags: loaded.artifact.tags.slice(0, 32).map((tag) => tag.slice(0, 64)),
+          publishedVersion: loaded.version.version,
+          content: prepared.content,
+          contentEncoding: prepared.contentEncoding,
+        })
+        .pipe(Effect.mapError(mapRelayTransportError));
+      nextPublishedVersion = snapResult.publishedVersion;
+      nextSnapshotSeq = snapResult.snapshotSeq;
+      updatedAt = snapResult.updatedAt;
+    }
+
+    const configChanged =
+      input.accessMode !== undefined ||
+      input.defaultRole !== undefined ||
+      input.grants !== undefined ||
+      input.showOwnerName !== undefined ||
+      input.ownerDisplayName !== undefined;
+
+    let finalGrants = nextGrants;
+    if (configChanged) {
+      const configResult = yield* relay
+        .updateConfig(environmentId, existing.shareId, {
+          accessMode: nextAccessMode,
+          defaultRole: nextDefaultRole,
+          grants: [...nextGrants],
+          ownerDisplayName,
+        })
+        .pipe(Effect.mapError(mapRelayTransportError));
+      finalGrants = configResult.grants;
+      updatedAt = configResult.updatedAt;
+    } else if (input.notifyMode !== undefined && input.republishSnapshot !== true) {
+      updatedAt = yield* nowIso;
+    }
+
+    const now = yield* nowIso;
+    const grantsJson = encodeGrantsJson([...finalGrants]);
+    yield* db.sql`
+      UPDATE hub_artifact_shares
+      SET
+        access_mode = ${nextAccessMode},
+        default_role = ${nextDefaultRole},
+        grants_json = ${grantsJson},
+        published_version = ${nextPublishedVersion},
+        snapshot_seq = ${nextSnapshotSeq},
+        notify_mode = ${nextNotifyMode},
+        show_owner_name = ${nextShowOwnerName ? 1 : 0},
+        last_synced_at = ${now},
+        updated_at = ${updatedAt}
+      WHERE project_id = ${input.projectId} AND artifact_id = ${input.artifactId}
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "artifactShare.update",
+            cause,
+          }),
+      ),
+    );
+
+    return {
+      status: "updated" as const,
+      share: {
+        ...existing,
+        accessMode: nextAccessMode,
+        defaultRole: nextDefaultRole,
+        grants: [...finalGrants],
+        publishedVersion: nextPublishedVersion,
+        snapshotSeq: nextSnapshotSeq,
+        notifyMode: nextNotifyMode,
+        showOwnerName: nextShowOwnerName,
+        updatedAt,
+      },
+    };
+  });
+
+  const rotateShare = Effect.fn("ProjectArtifactShareService.rotateShare")(function* (
+    input: ProjectHubArtifactShareRotateInput,
+  ) {
+    yield* requireActiveHub(input.projectId);
+    const existingRow = yield* loadLocalShareRow(input.projectId, input.artifactId);
+    if (!existingRow) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "artifactShare",
+        id: input.artifactId,
+      });
+    }
+    const existing = decodeShareRow(existingRow);
+    const environmentId = yield* relay.getEnvironmentId();
+    const rotated = yield* relay
+      .rotateToken(environmentId, existing.shareId)
+      .pipe(Effect.mapError(mapRelayTransportError));
+    const hostedAppOrigin = yield* relay.getHostedAppOrigin();
+    const shareUrl = `${hostedAppOrigin}/s/${rotated.shareToken}`;
+    const now = yield* nowIso;
+
+    yield* db.sql`
+      UPDATE hub_artifact_shares
+      SET
+        share_url = ${shareUrl},
+        last_synced_at = ${now},
+        updated_at = ${rotated.updatedAt}
+      WHERE project_id = ${input.projectId} AND artifact_id = ${input.artifactId}
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "artifactShare.rotate",
+            cause,
+          }),
+      ),
+    );
+
+    return {
+      share: {
+        ...existing,
+        shareUrl,
+        updatedAt: rotated.updatedAt,
+      },
+    } satisfies ProjectHubArtifactShareRotateResult;
+  });
+
+  const revokeShare = Effect.fn("ProjectArtifactShareService.revokeShare")(function* (
+    input: ProjectHubArtifactShareRevokeInput,
+  ) {
+    yield* requireActiveHub(input.projectId);
+    const existingRow = yield* loadLocalShareRow(input.projectId, input.artifactId);
+    if (!existingRow) {
+      return { revoked: false } satisfies ProjectHubArtifactShareRevokeResult;
+    }
+
+    const environmentId = yield* relay.getEnvironmentId();
+    yield* relay.revoke(environmentId, existingRow.share_id).pipe(
+      // Treat already-revoked/not-found on relay as idempotent cleanup so local state never jams.
+      Effect.catch((error) =>
+        error.status === 404
+          ? Effect.succeed({ ok: true })
+          : Effect.fail(mapRelayTransportError(error)),
+      ),
+    );
+
+    yield* db.sql`
+      DELETE FROM hub_artifact_shares
+      WHERE project_id = ${input.projectId} AND artifact_id = ${input.artifactId}
+    `.pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "artifactShare.revoke",
+            cause,
+          }),
+      ),
+    );
+
+    return { revoked: true } satisfies ProjectHubArtifactShareRevokeResult;
+  });
+
+  return ProjectArtifactShareService.of({
+    getShare,
+    listShares,
+    publishShare,
+    updateShare,
+    rotateShare,
+    revokeShare,
+  });
+});
+
+export const layer = Layer.effect(ProjectArtifactShareService, make);

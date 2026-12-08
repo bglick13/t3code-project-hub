@@ -77,6 +77,15 @@ export const Route = createRootRoute({
       };
     }
 
+    // Shared artifact links talk exclusively to the cloud relay and never open a local B3 session.
+    if (location.pathname.startsWith("/s/")) {
+      return {
+        authGateState: {
+          status: "shared-artifact",
+        } as const,
+      };
+    }
+
     if (location.pathname === "/pair" && hasHostedPairingRequest(new URL(window.location.href))) {
       return {
         authGateState: {
@@ -168,7 +177,7 @@ function RootRouteBranch() {
     authGateState.status === "hosted-static",
   );
 
-  if (pathname === GUEST_PAGE_PATH) return <Outlet />;
+  if (pathname === GUEST_PAGE_PATH || pathname.startsWith("/s/")) return <Outlet />;
 
   if (
     pathname === "/pair" ||

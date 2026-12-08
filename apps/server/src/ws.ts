@@ -151,6 +151,7 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import * as ProjectArtifactShareService from "./projectHub/ProjectArtifactShareService.ts";
 import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
 import { createArtifactBrowserPreviewUrl } from "./projectHub/ProjectArtifactBrowserPreview.ts";
 import { type ProjectHubDomainError } from "./projectHub/ProjectHubErrors.ts";
@@ -1639,6 +1640,19 @@ export const layerWsRpc = (
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       const projectHub = yield* ProjectHubService.ProjectHubService;
+      const projectArtifactSharesOpt = yield* Effect.serviceOption(
+        ProjectArtifactShareService.ProjectArtifactShareService,
+      );
+      const requireProjectArtifactShares = () =>
+        Effect.fromOption(projectArtifactSharesOpt).pipe(
+          Effect.mapError(
+            () =>
+              new ProjectHubRequestError({
+                code: "internal",
+                message: "Project artifact sharing service is unavailable.",
+              }),
+          ),
+        );
       const syncCoordinatorModelFromClientCommand = (
         command: OrchestrationV2Command,
         result: {
@@ -2842,6 +2856,42 @@ export const layerWsRpc = (
               resolvedBy: input.resolved ? "You" : null,
             })
             .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactShareGet]: (input) =>
+          requireProjectArtifactShares().pipe(
+            Effect.flatMap((svc) =>
+              svc.getShare(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubArtifactShareList]: (input) =>
+          requireProjectArtifactShares().pipe(
+            Effect.flatMap((svc) =>
+              svc.listShares(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubArtifactSharePublish]: (input) =>
+          requireProjectArtifactShares().pipe(
+            Effect.flatMap((svc) =>
+              svc.publishShare(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubArtifactShareUpdate]: (input) =>
+          requireProjectArtifactShares().pipe(
+            Effect.flatMap((svc) =>
+              svc.updateShare(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubArtifactShareRotate]: (input) =>
+          requireProjectArtifactShares().pipe(
+            Effect.flatMap((svc) =>
+              svc.rotateShare(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubArtifactShareRevoke]: (input) =>
+          requireProjectArtifactShares().pipe(
+            Effect.flatMap((svc) =>
+              svc.revokeShare(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
         [WS_METHODS.projectHubBoardCreateChannel]: (input) =>
           projectHub.createChannel(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubBoardPost]: (input) =>

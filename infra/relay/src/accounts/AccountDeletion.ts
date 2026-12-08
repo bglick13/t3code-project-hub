@@ -27,6 +27,7 @@ import * as RelayRateLimiter from "../http/RelayRateLimiter.ts";
 import {
   relayAccountDeletions,
   relayAgentActivityRows,
+  relayArtifactShares,
   relayDeliveryAttempts,
   relayEnvironmentCredentials,
   relayEnvironmentLinks,
@@ -35,6 +36,8 @@ import {
   relayManagedTunnelLimits,
   relayMobileDevices,
 } from "../persistence/schema.ts";
+import { r2PrefixForShare } from "../shares/ArtifactShares.ts";
+import * as SharedArtifactObjects from "../shares/SharedArtifactObjects.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 
 export class AccountDeletionFailed extends Schema.TaggedError<AccountDeletionFailed>()(
@@ -45,6 +48,7 @@ export class AccountDeletionFailed extends Schema.TaggedError<AccountDeletionFai
       "record-request",
       "list-environments",
       "clear-held-webhooks",
+      "purge-shared-artifacts",
       "deprovision",
       "delete-rows",
       "unlink-t3chat",
@@ -106,6 +110,9 @@ const make = Effect.gen(function* () {
   const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
   const inbox = yield* HookInbox.HookInbox;
   const emails = yield* AccountEmails.AccountEmails;
+  const sharedArtifactObjects = yield* Effect.serviceOption(
+    SharedArtifactObjects.SharedArtifactObjects,
+  );
   // unlinkEnvironmentRecord reads these from context; capture them once for the service.
   const unlinkContext =
     yield* Effect.context<Effect.Services<ReturnType<typeof unlinkEnvironmentRecord>>>();
@@ -182,6 +189,20 @@ const make = Effect.gen(function* () {
       );
     }
 
+    // Purge R2 snapshot blobs before deleting relay_artifact_shares rows so a failed R2 sweep retries cleanly.
+    if (sharedArtifactObjects._tag === "Some") {
+      const shareRows = yield* db
+        .select({ shareId: relayArtifactShares.shareId })
+        .from(relayArtifactShares)
+        .where(eq(relayArtifactShares.ownerUserId, userId))
+        .pipe(Effect.mapError(fail("purge-shared-artifacts")));
+      yield* Effect.forEach(
+        shareRows,
+        (row) => sharedArtifactObjects.value.deletePrefix(r2PrefixForShare(row.shareId)),
+        { discard: true },
+      ).pipe(Effect.mapError(fail("purge-shared-artifacts")));
+    }
+
     yield* transactions
       .withTransaction(
         Effect.gen(function* () {
@@ -239,6 +260,7 @@ const make = Effect.gen(function* () {
           yield* db
             .delete(relayManagedTunnelLimits)
             .where(eq(relayManagedTunnelLimits.userId, userId));
+          yield* db.delete(relayArtifactShares).where(eq(relayArtifactShares.ownerUserId, userId));
         }),
       )
       .pipe(

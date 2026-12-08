@@ -18,7 +18,8 @@ export const Route = createFileRoute("/pair")({
     if (
       authGateState.status === "authenticated" ||
       authGateState.status === "hosted-static" ||
-      authGateState.status === "guest"
+      authGateState.status === "guest" ||
+      authGateState.status === "shared-artifact"
     ) {
       throw redirect({ to: "/", replace: true });
     }

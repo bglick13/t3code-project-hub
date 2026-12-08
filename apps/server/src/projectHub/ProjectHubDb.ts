@@ -913,6 +913,72 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(21)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_artifact_shares (
+            artifact_id TEXT PRIMARY KEY REFERENCES hub_artifacts(id) ON DELETE CASCADE,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            share_id TEXT NOT NULL UNIQUE,
+            share_url TEXT NOT NULL,
+            access_mode TEXT NOT NULL,
+            default_role TEXT NOT NULL,
+            grants_json TEXT NOT NULL,
+            published_version INTEGER NOT NULL,
+            snapshot_seq INTEGER NOT NULL,
+            last_comment_sync_seq INTEGER NOT NULL DEFAULT 0,
+            last_synced_at TEXT,
+            notify_mode TEXT NOT NULL DEFAULT 'digest',
+            show_owner_name INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_shares_project
+            ON hub_artifact_shares(project_id, updated_at DESC)
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_artifact_external_comment_map (
+            cloud_comment_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            artifact_id TEXT NOT NULL REFERENCES hub_artifacts(id) ON DELETE CASCADE,
+            share_id TEXT NOT NULL,
+            local_anchor_id TEXT NOT NULL REFERENCES hub_artifact_comment_anchors(id) ON DELETE CASCADE,
+            local_post_id TEXT NOT NULL REFERENCES hub_posts(id) ON DELETE CASCADE,
+            origin TEXT NOT NULL,
+            external_author_user_id TEXT,
+            external_author_email TEXT,
+            deleted_at TEXT,
+            created_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_external_comment_map_share
+            ON hub_artifact_external_comment_map(share_id)
+        `;
+        const anchorColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_artifact_comment_anchors)
+        `;
+        if (
+          anchorColumns.length > 0 &&
+          !anchorColumns.some((column) => column.name === "anchor_kind")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_artifact_comment_anchors
+            ADD COLUMN anchor_kind TEXT NOT NULL DEFAULT 'text_range'
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (21, '021_ArtifactShares', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

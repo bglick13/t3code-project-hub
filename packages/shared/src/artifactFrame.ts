@@ -25,3 +25,25 @@ export const ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE = "t3:artifact-frame-mount" as co
 export const ARTIFACT_FRAME_PROBE_MESSAGE_TYPE = "t3:artifact-frame-probe" as const;
 export const ARTIFACT_FRAME_PROBE_RESULT_MESSAGE_TYPE = "t3:artifact-frame-probe-result" as const;
 export const ARTIFACT_FRAME_ESCAPE_MESSAGE_TYPE = "t3:artifact-frame-escape" as const;
+
+export const SHARED_ARTIFACT_SANDBOX_PATH = "/frame";
+export const DEFAULT_SHARED_ARTIFACT_SANDBOX_ORIGIN = "https://sandbox.b3tunnels.dev";
+
+/**
+ * Headers for the cross-eTLD+1 shared HTML artifact sandbox (`sandbox.b3tunnels.dev/frame`).
+ * `sandbox allow-scripts` keeps the frame opaque-origin even if navigated directly, and
+ * `Connection-Allowlist: ()` + strict CSP block all network egress.
+ */
+export function buildSharedArtifactSandboxHeaders(
+  allowedFrameAncestors: ReadonlyArray<string>,
+): Readonly<Record<string, string>> {
+  const ancestors = allowedFrameAncestors.length > 0 ? allowedFrameAncestors.join(" ") : "'none'";
+  return {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts; frame-ancestors ${ancestors}`,
+    "Connection-Allowlist": "()",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "public, max-age=300",
+  };
+}

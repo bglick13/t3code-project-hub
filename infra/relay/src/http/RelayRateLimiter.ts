@@ -8,6 +8,12 @@ export const RELAY_AUTH_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
 export const RELAY_LINK_RATE_LIMIT = { limit: 60, periodSeconds: 60 } as const;
 /** Per authenticated user on environment connect and status checks. */
 export const RELAY_CONNECT_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
+/** Per client IP on public/shared artifact view & blob requests (namespace 1007). */
+export const RELAY_SHARE_VIEW_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
+/** Per owner userId on share publish/update/rotate/revoke mutations (namespace 1008). */
+export const RELAY_SHARE_PUBLISH_RATE_LIMIT = { limit: 20, periodSeconds: 60 } as const;
+/** Per client IP on abuse report submissions (namespace 1010). */
+export const RELAY_SHARE_REPORT_RATE_LIMIT = { limit: 5, periodSeconds: 60 } as const;
 
 export class RelayRateLimiter extends Context.Service<
   RelayRateLimiter,
@@ -15,6 +21,9 @@ export class RelayRateLimiter extends Context.Service<
     readonly allowAuth: (key: string) => Effect.Effect<boolean>;
     readonly allowLink: (key: string) => Effect.Effect<boolean>;
     readonly allowConnect: (key: string) => Effect.Effect<boolean>;
+    readonly allowShareView?: (key: string) => Effect.Effect<boolean>;
+    readonly allowSharePublish?: (key: string) => Effect.Effect<boolean>;
+    readonly allowShareReport?: (key: string) => Effect.Effect<boolean>;
   }
 >()("t3code-relay/http/RelayRateLimiter") {}
 
@@ -22,4 +31,7 @@ export const layerAllowAll = Layer.succeed(RelayRateLimiter, {
   allowAuth: Effect.fn("RelayRateLimiter.allowAuth")(() => Effect.succeed(true)),
   allowLink: Effect.fn("RelayRateLimiter.allowLink")(() => Effect.succeed(true)),
   allowConnect: Effect.fn("RelayRateLimiter.allowConnect")(() => Effect.succeed(true)),
+  allowShareView: Effect.fn("RelayRateLimiter.allowShareView")(() => Effect.succeed(true)),
+  allowSharePublish: Effect.fn("RelayRateLimiter.allowSharePublish")(() => Effect.succeed(true)),
+  allowShareReport: Effect.fn("RelayRateLimiter.allowShareReport")(() => Effect.succeed(true)),
 });

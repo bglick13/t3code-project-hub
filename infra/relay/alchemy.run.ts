@@ -13,6 +13,8 @@ import * as RelayDb from "./src/db.ts";
 import { MobileSourceMapsUploadCredentials, RelayObservability } from "./src/observability.ts";
 import { isPreviewStage } from "./src/previewStages.ts";
 import { PreviewTunnelSweep, PreviewTunnelSweepProvider } from "./src/previewTunnelSweep.ts";
+import { sandboxPublicDomainForStage } from "./src/deploymentConfig.ts";
+import { SharedArtifactsBucket } from "./src/shares/SharedArtifactObjects.ts";
 import { ManagedEndpointZone, RelayApiZone, RelayDeploymentConfig } from "./src/zone.ts";
 import * as RelayWorker from "./src/worker.ts";
 
@@ -35,10 +37,25 @@ export default Alchemy.Stack(
     const managedEndpointZone = yield* ManagedEndpointZone.pipe(Effect.orDie);
     const relayApiZone = yield* RelayApiZone.pipe(Effect.orDie);
     const observability = yield* RelayObservability;
+    const sharedArtifactsBucket = yield* SharedArtifactsBucket;
     const mobileSourceMapsUploadCredentials = yield* MobileSourceMapsUploadCredentials;
     const api = yield* RelayWorker.Api;
+    const { managedEndpointZoneName } = yield* RelayDeploymentConfig;
+    const artifactSandboxDomain = sandboxPublicDomainForStage(stage, managedEndpointZoneName);
+    const artifactSandbox = yield* Cloudflare.Worker("ArtifactSandbox", {
+      main: `${import.meta.dirname}/src/sandboxWorker.ts`,
+      compatibility: { date: "2026-05-22" },
+      domain: artifactSandboxDomain,
+      ...(stage === "prod"
+        ? {}
+        : {
+            env: {
+              SANDBOX_ALLOWED_PARENT_ORIGINS:
+                "https://app.b3hub.dev,http://localhost:5733,http://127.0.0.1:5733",
+            },
+          }),
+    }).pipe(Effect.orDie);
     if (isPreviewStage(stage)) {
-      const { managedEndpointZoneName } = yield* RelayDeploymentConfig;
       yield* PreviewTunnelSweep("PreviewTunnelSweep", {
         stage,
         tunnelZoneName: managedEndpointZoneName,
@@ -76,6 +93,8 @@ export default Alchemy.Stack(
       mobileLogsDataset: observability.mobileLogs.name,
       mobileMetricsDataset: observability.mobileMetrics.name,
       mobileSourceMapsBucket: observability.mobileSourceMaps.bucketName,
+      sharedArtifactsBucket: sharedArtifactsBucket.bucketName,
+      artifactSandboxUrl: artifactSandbox.url,
       // The MOBILE_SOURCEMAPS_R2 secret for GitHub Actions and EAS Build.
       mobileSourceMapsUploadCredentials,
     };

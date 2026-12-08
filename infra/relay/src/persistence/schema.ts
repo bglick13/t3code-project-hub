@@ -223,3 +223,93 @@ export const relayAccountDeletions = pgTable(
       .where(sql`${table.completedAt} is null`),
   ],
 );
+
+export const relayArtifactShares = pgTable(
+  "relay_artifact_shares",
+  {
+    shareId: varchar("share_id", { length: 36 }).primaryKey(),
+    shareTokenHash: varchar("share_token_hash", { length: 64 }).notNull(),
+    ownerUserId: varchar("owner_user_id", { length: 191 }).notNull(),
+    environmentId: varchar("environment_id", { length: 191 }).notNull(),
+    environmentPublicKey: text("environment_public_key").notNull(),
+    sourceProjectHash: varchar("source_project_hash", { length: 64 }).notNull(),
+    sourceArtifactId: varchar("source_artifact_id", { length: 191 }).notNull(),
+    slug: varchar("slug", { length: 128 }).notNull(),
+    title: varchar("title", { length: 256 }).notNull(),
+    kind: varchar("kind", { length: 32 })
+      .notNull()
+      .$type<"markdown" | "html" | "json" | "code_ref" | "image">(),
+    mimeType: varchar("mime_type", { length: 128 }).notNull(),
+    summary: text("summary").notNull(),
+    tagsJson: jsonb("tags_json").notNull().$type<ReadonlyArray<string>>(),
+    ownerDisplayName: varchar("owner_display_name", { length: 128 }),
+    accessMode: varchar("access_mode", { length: 16 }).notNull().$type<"email_list" | "public">(),
+    defaultRole: varchar("default_role", { length: 16 }).notNull().$type<"viewer" | "commenter">(),
+    publishedVersion: integer("published_version").notNull(),
+    snapshotSeq: integer("snapshot_seq").notNull(),
+    contentSha256: varchar("content_sha256", { length: 64 }).notNull(),
+    contentByteSize: integer("content_byte_size").notNull(),
+    r2ObjectKey: text("r2_object_key").notNull(),
+    commentsSyncCursor: bigint("comments_sync_cursor", { mode: "number" }).notNull().default(0),
+    revokedAt: varchar("revoked_at", { length: 64 }),
+    takedownAt: varchar("takedown_at", { length: 64 }),
+    takedownReason: text("takedown_reason"),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+    updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_relay_artifact_shares_token_hash").on(table.shareTokenHash),
+    uniqueIndex("idx_relay_artifact_shares_active_source")
+      .on(
+        table.ownerUserId,
+        table.environmentId,
+        table.environmentPublicKey,
+        table.sourceArtifactId,
+      )
+      .where(sql`${table.revokedAt} is null`),
+    index("idx_relay_artifact_shares_owner").on(table.ownerUserId, table.revokedAt),
+    index("idx_relay_artifact_shares_env").on(
+      table.environmentId,
+      table.environmentPublicKey,
+      table.revokedAt,
+    ),
+  ],
+);
+
+export const relayArtifactShareGrants = pgTable(
+  "relay_artifact_share_grants",
+  {
+    id: varchar("id", { length: 36 }).primaryKey(),
+    shareId: varchar("share_id", { length: 36 })
+      .notNull()
+      .references(() => relayArtifactShares.shareId, { onDelete: "cascade" }),
+    grantType: varchar("grant_type", { length: 16 }).notNull().$type<"email" | "domain">(),
+    principalNormalized: varchar("principal_normalized", { length: 320 }).notNull(),
+    role: varchar("role", { length: 16 }).notNull().$type<"viewer" | "commenter">(),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_relay_artifact_share_grants_unique").on(
+      table.shareId,
+      table.grantType,
+      table.principalNormalized,
+    ),
+    index("idx_relay_artifact_share_grants_share").on(table.shareId),
+  ],
+);
+
+export const relayArtifactShareReports = pgTable(
+  "relay_artifact_share_reports",
+  {
+    id: varchar("id", { length: 36 }).primaryKey(),
+    shareId: varchar("share_id", { length: 36 })
+      .notNull()
+      .references(() => relayArtifactShares.shareId, { onDelete: "cascade" }),
+    reporterUserId: varchar("reporter_user_id", { length: 191 }),
+    reporterIpHash: varchar("reporter_ip_hash", { length: 64 }).notNull(),
+    reason: varchar("reason", { length: 32 }).notNull(),
+    details: text("details").notNull(),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+  },
+  (table) => [index("idx_relay_artifact_share_reports_share").on(table.shareId, table.createdAt)],
+);
