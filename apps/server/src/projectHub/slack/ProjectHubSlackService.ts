@@ -2837,33 +2837,38 @@ const make = Effect.gen(function* () {
           ) {
             return { accepted: true as const, kind: envelope.kind };
           }
-          if (relayConfig !== null) {
-            const remoteStatusOpt = yield* fetchRelayStatus(relayConfig);
-            if (Option.isNone(remoteStatusOpt)) {
-              return {
-                accepted: false as const,
-                status: 503 as const,
-                reason: "relay_status_unavailable",
-              };
-            }
-            const remote = remoteStatusOpt.value;
-            const inst = remote.installation;
-            if (
-              remote.connected &&
-              inst !== null &&
-              inst.status === "active" &&
-              inst.teamId === currentWorkspace.team_id
-            ) {
-              return { accepted: true as const, kind: envelope.kind };
-            }
-            if (
-              envelope.kind === "superseded" &&
-              inst !== null &&
-              inst.teamId === currentWorkspace.team_id &&
-              inst.installationId !== envelope.installationId
-            ) {
-              return { accepted: true as const, kind: envelope.kind };
-            }
+          if (relayConfig === null) {
+            return {
+              accepted: false as const,
+              status: 503 as const,
+              reason: "relay_status_unavailable",
+            };
+          }
+          const remoteStatusOpt = yield* fetchRelayStatus(relayConfig);
+          if (Option.isNone(remoteStatusOpt)) {
+            return {
+              accepted: false as const,
+              status: 503 as const,
+              reason: "relay_status_unavailable",
+            };
+          }
+          const remote = remoteStatusOpt.value;
+          const inst = remote.installation;
+          if (
+            remote.connected &&
+            inst !== null &&
+            inst.status === "active" &&
+            inst.teamId === currentWorkspace.team_id
+          ) {
+            return { accepted: true as const, kind: envelope.kind };
+          }
+          if (
+            envelope.kind === "superseded" &&
+            inst !== null &&
+            inst.teamId === currentWorkspace.team_id &&
+            inst.installationId !== envelope.installationId
+          ) {
+            return { accepted: true as const, kind: envelope.kind };
           }
           if (envelope.kind === "revoked") {
             yield* markWorkspaceReauthRequired(currentWorkspace.team_id, envelope.reason);
@@ -3280,193 +3285,203 @@ const make = Effect.gen(function* () {
       });
     }
 
-    const existingRows = yield* db.sql<{
-      readonly enabled: number;
-      readonly handle: string | null;
-      readonly home_channel_id: string | null;
-      readonly mirror_outbox_mode: string;
-    }>`
-      SELECT enabled, handle, home_channel_id, mirror_outbox_mode
-      FROM hub_slack_hubs
-      WHERE project_id = ${input.projectId}
-      LIMIT 1
-    `.pipe(
-      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "slack.getHub", cause })),
-    );
-    const existing = existingRows[0];
-
-    const nextEnabled = input.enabled ?? existing?.enabled === 1;
-    let nextHandle = existing?.handle ?? null;
-    if (input.handle !== undefined) {
-      const trimmed = input.handle === null ? "" : input.handle.trim();
-      if (trimmed.length === 0) {
-        nextHandle = null;
-      } else {
-        const normalized = normalizeSlackHandle(trimmed);
-        if (normalized === null) {
-          return yield* new ProjectHubValidationError({
-            field: "handle",
-            reason:
-              "Handle must be 1-32 lowercase letters, digits, hyphens, or underscores, and cannot be a reserved command (help, hubs, home, link).",
-          });
-        }
-        const collision = yield* db.sql<{ readonly project_id: string }>`
-          SELECT project_id FROM hub_slack_hubs
-          WHERE handle = ${normalized}
-            AND project_id != ${input.projectId}
+    // Serialize hub read, relay channel-ACL PUT, and local commit across concurrent writers.
+    yield* socketControlMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const existingRows = yield* db.sql<{
+          readonly enabled: number;
+          readonly handle: string | null;
+          readonly home_channel_id: string | null;
+          readonly mirror_outbox_mode: string;
+        }>`
+          SELECT enabled, handle, home_channel_id, mirror_outbox_mode
+          FROM hub_slack_hubs
+          WHERE project_id = ${input.projectId}
           LIMIT 1
         `.pipe(
           Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "slack.checkHandle", cause }),
+            (cause) => new ProjectHubStorageError({ operation: "slack.getHub", cause }),
           ),
         );
-        if (collision[0] !== undefined) {
-          return yield* new ProjectHubConflictError({
-            entity: "SlackHubHandle",
-            id: normalized,
-            reason: `Handle '${normalized}' is already assigned to another Project Hub.`,
-          });
-        }
-        nextHandle = normalized;
-      }
-    }
+        const existing = existingRows[0];
 
-    let nextHomeChannelId = existing?.home_channel_id ?? null;
-    if (input.homeChannelId !== undefined) {
-      const trimmed = input.homeChannelId === null ? "" : input.homeChannelId.trim().toUpperCase();
-      if (trimmed.length === 0) {
-        nextHomeChannelId = null;
-      } else if (!isValidSlackChannelId(trimmed)) {
-        return yield* new ProjectHubValidationError({
-          field: "homeChannelId",
-          reason: "Home channel ID must look like 'C0123456789' or 'G0123456789'.",
-        });
-      } else {
-        nextHomeChannelId = trimmed;
-      }
-    }
-
-    const nextMirrorMode =
-      input.mirrorOutboxMode ?? normalizeMirrorMode(existing?.mirror_outbox_mode);
-
-    // In active Relay mode, validate & sync allowed home channels with relay before committing.
-    const workspace = yield* readWorkspaceRow();
-    if (
-      canMutateRemoteRelay() &&
-      workspace !== null &&
-      workspace.enabled === 1 &&
-      workspace.transport_mode === "relay" &&
-      workspace.reauth_reason === null
-    ) {
-      const allHubs = yield* loadHubConfigs();
-      const prevIds = new Set<string>();
-      const nextIds = new Set<string>();
-      for (const hub of allHubs) {
-        if (hub.hubEnabled && hub.enabled && hub.homeChannelId !== null) {
-          prevIds.add(hub.homeChannelId);
-        }
-        if (hub.projectId === input.projectId) {
-          if (hub.hubEnabled && nextEnabled && nextHomeChannelId !== null) {
-            nextIds.add(nextHomeChannelId);
-          }
-        } else if (
-          hub.hubEnabled &&
-          hub.enabled &&
-          hub.homeChannelId !== null &&
-          hub.homeChannelId !== nextHomeChannelId
-        ) {
-          nextIds.add(hub.homeChannelId);
-        }
-      }
-      const shouldSyncChannels =
-        prevIds.size > 0 || nextIds.size > 0 || input.homeChannelId !== undefined;
-      if (shouldSyncChannels) {
-        const relayConfig = yield* readRelayConfigSnapshot();
-        if (relayConfig === null) {
-          return yield* new ProjectHubValidationError({
-            field: "homeChannelId",
-            reason: "Slack authorization expired. Reconnect Slack before updating home channels.",
-          });
-        }
-        const channelIds = Array.from(nextIds);
-        const syncResult = yield* makeRelayEnvironmentClient({
-          url: relayConfig.relayUrl,
-          environmentCredential: relayConfig.environmentCredential,
-        }).pipe(
-          Effect.flatMap((client) =>
-            client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
-          ),
-          Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
-          Effect.as({ ok: true as const }),
-          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-        );
-        if (!syncResult.ok) {
-          const tagged = readTaggedRelayError(syncResult.error);
-          if (tagged.tag === "RelaySlackForbiddenError") {
-            return yield* new ProjectHubValidationError({
-              field: "homeChannelId",
-              reason:
-                "Mention @B3 Hub once in that Slack channel before setting it as a home channel.",
-            });
-          }
-          if (tagged.tag === "RelaySlackReauthRequiredError") {
-            yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
-            return yield* new ProjectHubValidationError({
-              field: "homeChannelId",
-              reason: "Slack authorization expired. Reconnect Slack before updating home channels.",
-            });
-          }
-          return yield* new ProjectHubValidationError({
-            field: "homeChannelId",
-            reason: "Could not sync home channel with B3 Relay. Please try again.",
-          });
-        }
-      }
-    }
-
-    const updatedAt = yield* nowIso;
-
-    yield* db.sql
-      .withTransaction(
-        Effect.gen(function* () {
-          if (nextHomeChannelId !== null) {
-            yield* db.sql`
-              UPDATE hub_slack_hubs
-              SET home_channel_id = NULL, updated_at = ${updatedAt}
-              WHERE home_channel_id = ${nextHomeChannelId}
+        const nextEnabled = input.enabled ?? existing?.enabled === 1;
+        let nextHandle = existing?.handle ?? null;
+        if (input.handle !== undefined) {
+          const trimmed = input.handle === null ? "" : input.handle.trim();
+          if (trimmed.length === 0) {
+            nextHandle = null;
+          } else {
+            const normalized = normalizeSlackHandle(trimmed);
+            if (normalized === null) {
+              return yield* new ProjectHubValidationError({
+                field: "handle",
+                reason:
+                  "Handle must be 1-32 lowercase letters, digits, hyphens, or underscores, and cannot be a reserved command (help, hubs, home, link).",
+              });
+            }
+            const collision = yield* db.sql<{ readonly project_id: string }>`
+              SELECT project_id FROM hub_slack_hubs
+              WHERE handle = ${normalized}
                 AND project_id != ${input.projectId}
-            `;
+              LIMIT 1
+            `.pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "slack.checkHandle", cause }),
+              ),
+            );
+            if (collision[0] !== undefined) {
+              return yield* new ProjectHubConflictError({
+                entity: "SlackHubHandle",
+                id: normalized,
+                reason: `Handle '${normalized}' is already assigned to another Project Hub.`,
+              });
+            }
+            nextHandle = normalized;
           }
-          yield* db.sql`
-            INSERT INTO hub_slack_hubs (
-              project_id,
-              enabled,
-              handle,
-              home_channel_id,
-              mirror_outbox_mode,
-              updated_at
-            ) VALUES (
-              ${input.projectId},
-              ${nextEnabled ? 1 : 0},
-              ${nextHandle},
-              ${nextHomeChannelId},
-              ${nextMirrorMode},
-              ${updatedAt}
-            )
-            ON CONFLICT(project_id) DO UPDATE SET
-              enabled = excluded.enabled,
-              handle = excluded.handle,
-              home_channel_id = excluded.home_channel_id,
-              mirror_outbox_mode = excluded.mirror_outbox_mode,
-              updated_at = excluded.updated_at
-          `;
-        }),
-      )
-      .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "slack.updateHub", cause }),
-        ),
-      );
+        }
+
+        let nextHomeChannelId = existing?.home_channel_id ?? null;
+        if (input.homeChannelId !== undefined) {
+          const trimmed =
+            input.homeChannelId === null ? "" : input.homeChannelId.trim().toUpperCase();
+          if (trimmed.length === 0) {
+            nextHomeChannelId = null;
+          } else if (!isValidSlackChannelId(trimmed)) {
+            return yield* new ProjectHubValidationError({
+              field: "homeChannelId",
+              reason: "Home channel ID must look like 'C0123456789' or 'G0123456789'.",
+            });
+          } else {
+            nextHomeChannelId = trimmed;
+          }
+        }
+
+        const nextMirrorMode =
+          input.mirrorOutboxMode ?? normalizeMirrorMode(existing?.mirror_outbox_mode);
+
+        // In active Relay mode, validate & sync allowed home channels with relay before committing.
+        const workspace = yield* readWorkspaceRow();
+        if (
+          canMutateRemoteRelay() &&
+          workspace !== null &&
+          workspace.enabled === 1 &&
+          workspace.transport_mode === "relay" &&
+          workspace.reauth_reason === null
+        ) {
+          const allHubs = yield* loadHubConfigs();
+          const prevIds = new Set<string>();
+          const nextIds = new Set<string>();
+          for (const hub of allHubs) {
+            if (hub.hubEnabled && hub.enabled && hub.homeChannelId !== null) {
+              prevIds.add(hub.homeChannelId);
+            }
+            if (hub.projectId === input.projectId) {
+              if (hub.hubEnabled && nextEnabled && nextHomeChannelId !== null) {
+                nextIds.add(nextHomeChannelId);
+              }
+            } else if (
+              hub.hubEnabled &&
+              hub.enabled &&
+              hub.homeChannelId !== null &&
+              hub.homeChannelId !== nextHomeChannelId
+            ) {
+              nextIds.add(hub.homeChannelId);
+            }
+          }
+          const shouldSyncChannels =
+            prevIds.size > 0 || nextIds.size > 0 || input.homeChannelId !== undefined;
+          if (shouldSyncChannels) {
+            const relayConfig = yield* readRelayConfigSnapshot();
+            if (relayConfig === null) {
+              return yield* new ProjectHubValidationError({
+                field: "homeChannelId",
+                reason:
+                  "Slack authorization expired. Reconnect Slack before updating home channels.",
+              });
+            }
+            const channelIds = Array.from(nextIds);
+            const syncResult = yield* makeRelayEnvironmentClient({
+              url: relayConfig.relayUrl,
+              environmentCredential: relayConfig.environmentCredential,
+            }).pipe(
+              Effect.flatMap((client) =>
+                client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
+              ),
+              Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
+              Effect.as({ ok: true as const }),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+            if (!syncResult.ok) {
+              const tagged = readTaggedRelayError(syncResult.error);
+              if (tagged.tag === "RelaySlackForbiddenError") {
+                return yield* new ProjectHubValidationError({
+                  field: "homeChannelId",
+                  reason:
+                    "Mention @B3 Hub once in that Slack channel before setting it as a home channel.",
+                });
+              }
+              if (tagged.tag === "RelaySlackReauthRequiredError") {
+                yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
+                return yield* new ProjectHubValidationError({
+                  field: "homeChannelId",
+                  reason:
+                    "Slack authorization expired. Reconnect Slack before updating home channels.",
+                });
+              }
+              return yield* new ProjectHubValidationError({
+                field: "homeChannelId",
+                reason: "Could not sync home channel with B3 Relay. Please try again.",
+              });
+            }
+          }
+        }
+
+        const updatedAt = yield* nowIso;
+
+        yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if (nextHomeChannelId !== null) {
+                yield* db.sql`
+                  UPDATE hub_slack_hubs
+                  SET home_channel_id = NULL, updated_at = ${updatedAt}
+                  WHERE home_channel_id = ${nextHomeChannelId}
+                    AND project_id != ${input.projectId}
+                `;
+              }
+              yield* db.sql`
+                INSERT INTO hub_slack_hubs (
+                  project_id,
+                  enabled,
+                  handle,
+                  home_channel_id,
+                  mirror_outbox_mode,
+                  updated_at
+                ) VALUES (
+                  ${input.projectId},
+                  ${nextEnabled ? 1 : 0},
+                  ${nextHandle},
+                  ${nextHomeChannelId},
+                  ${nextMirrorMode},
+                  ${updatedAt}
+                )
+                ON CONFLICT(project_id) DO UPDATE SET
+                  enabled = excluded.enabled,
+                  handle = excluded.handle,
+                  home_channel_id = excluded.home_channel_id,
+                  mirror_outbox_mode = excluded.mirror_outbox_mode,
+                  updated_at = excluded.updated_at
+              `;
+            }),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.updateHub", cause }),
+            ),
+          );
+      }),
+    );
 
     return yield* getStatusInternal({ reconcileRelay: false });
   });
