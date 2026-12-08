@@ -571,7 +571,7 @@ export function resolveSlackRoute(input: {
   readonly boundProjectId: ProjectId | null;
   readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
 }): SlackRouteDecision {
-  const { stripped } = stripLeadingBotMention(input.rawText, input.botUserId);
+  const { stripped, mentionedBot } = stripLeadingBotMention(input.rawText, input.botUserId);
 
   if (/^help$/i.test(stripped)) {
     return { kind: "command", command: "help" };
@@ -601,12 +601,68 @@ export function resolveSlackRoute(input: {
     return { kind: "command", command: "link", code: linkMatch[1].toUpperCase() };
   }
 
-  // Precedence (1): Bound thread -> pinned project_id.
+  // Precedence (1): Bound thread -> pinned project_id (with explicit @bot <other-hub> override).
   if (input.boundProjectId !== null) {
     const boundHub = input.enabledHubs.find((hub) => hub.projectId === input.boundProjectId);
     if (boundHub === undefined) {
       return { kind: "bound_hub_disabled", boundProjectId: input.boundProjectId };
     }
+    if (mentionedBot) {
+      const matches = findBestPrefixMatches(stripped, input.enabledHubs, {
+        explicitOnly: false,
+      });
+      if (matches.length === 1) {
+        const matched = matches[0]!;
+        const body = unwrapSlackMrkdwn(matched.body);
+        if (body.length === 0) {
+          return {
+            kind: "empty_message",
+            projectId: matched.hub.projectId,
+            handle: matched.hub.handle,
+          };
+        }
+        if (matched.hub.projectId !== boundHub.projectId) {
+          return {
+            kind: "route",
+            projectId: matched.hub.projectId,
+            handle: matched.hub.handle,
+            body,
+            matchedBy:
+              matched.delimiter === "colon"
+                ? "explicit_colon"
+                : matched.delimiter === "bare"
+                  ? "explicit_handle"
+                  : "explicit_tag",
+          };
+        }
+        return {
+          kind: "route",
+          projectId: boundHub.projectId,
+          handle: boundHub.handle,
+          body,
+          matchedBy: "bound_thread",
+        };
+      }
+      if (matches.length > 1) {
+        return {
+          kind: "ambiguous_tag",
+          requestedTag: matches[0]!.rawTag,
+          matchingHubs: matches.map((candidate) => candidate.hub),
+        };
+      }
+      const body = unwrapSlackMrkdwn(stripped);
+      if (body.length === 0) {
+        return { kind: "empty_message", projectId: boundHub.projectId, handle: boundHub.handle };
+      }
+      return {
+        kind: "route",
+        projectId: boundHub.projectId,
+        handle: boundHub.handle,
+        body,
+        matchedBy: "bound_thread",
+      };
+    }
+
     const explicitMatches = findBestPrefixMatches(stripped, input.enabledHubs, {
       explicitOnly: true,
     });

@@ -36,7 +36,13 @@ import {
 import * as ProjectHubService from "../ProjectHubService.ts";
 import * as ProjectInboxService from "../ProjectInboxService.ts";
 import * as ProjectOutboxService from "../ProjectOutboxService.ts";
-import { isoFromEpochMs, nowEpochMs, nowIso } from "../projectHubUtils.ts";
+import {
+  isoFromEpochMs,
+  nowEpochMs,
+  nowIso,
+  scrubInlineSecrets,
+  truncateWithMarker,
+} from "../projectHubUtils.ts";
 import {
   isSlackInteractiveOutboxFenced,
   parseStoredActionHandles,
@@ -61,6 +67,7 @@ import {
   SLACK_APP_MANIFEST_YAML,
   type SlackEventsApiEnvelope,
   type SlackRoutableHub,
+  unwrapSlackMrkdwn,
   validateInboundSlackEvent,
 } from "./SlackRouting.ts";
 
@@ -85,6 +92,23 @@ const INBOUND_DEDUPE_TTL_MS = 10 * 60 * 1000;
 const INBOUND_DEDUPE_MAX_ENTRIES = 2_000;
 const INBOUND_QUEUE_CAPACITY = 256;
 const SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000;
+const USER_NAME_CACHE_TTL_MS = 60 * 60 * 1000;
+const USER_NAME_CACHE_MAX_ENTRIES = 500;
+const CONTEXT_FETCH_TIMEOUT_MS = 3_000;
+const CHANNEL_CONTEXT_LIMIT = 15;
+const THREAD_CONTEXT_LIMIT = 25;
+const MAX_RECENT_CONTEXT_CHARS = 6_000;
+
+type SlackRecentContextMessage = {
+  readonly author: string;
+  readonly ts: string;
+  readonly text: string;
+};
+
+type SlackRecentContext = {
+  readonly source: "channel" | "thread";
+  readonly messages: ReadonlyArray<SlackRecentContextMessage>;
+};
 
 interface WorkspaceRow {
   readonly team_id: string;
@@ -241,6 +265,63 @@ const constantTimeCodeEquals = (expected: string, actual: string): boolean => {
 const pruneWindow = (timestamps: ReadonlyArray<number>, cutoffMs: number): Array<number> =>
   timestamps.filter((ts) => ts >= cutoffMs);
 
+const parseSlackTsParts = (ts: string): readonly [number, number] | null => {
+  const dot = ts.indexOf(".");
+  const secStr = dot === -1 ? ts : ts.slice(0, dot);
+  const fracStr =
+    dot === -1
+      ? "0"
+      : ts
+          .slice(dot + 1)
+          .padEnd(6, "0")
+          .slice(0, 6);
+  const sec = Number.parseInt(secStr, 10);
+  const frac = Number.parseInt(fracStr, 10);
+  return Number.isFinite(sec) && Number.isFinite(frac) ? [sec, frac] : null;
+};
+
+const compareSlackTs = (a: string, b: string): number => {
+  const pa = parseSlackTsParts(a);
+  const pb = parseSlackTsParts(b);
+  if (pa !== null && pb !== null) {
+    if (pa[0] !== pb[0]) return pa[0] - pb[0];
+    if (pa[1] !== pb[1]) return pa[1] - pb[1];
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+
+const extractHistoryMessageText = (message: SlackClient.SlackHistoryMessage): string => {
+  const parts: Array<string> = [];
+  const mainText = message.text.trim();
+  if (mainText.length > 0) {
+    parts.push(mainText);
+  }
+  for (const attachment of message.attachments) {
+    const attParts: Array<string> = [];
+    if (attachment.pretext !== undefined && attachment.pretext.trim().length > 0) {
+      attParts.push(attachment.pretext.trim());
+    }
+    if (attachment.title !== undefined && attachment.title.trim().length > 0) {
+      attParts.push(attachment.title.trim());
+    }
+    if (attachment.text !== undefined && attachment.text.trim().length > 0) {
+      attParts.push(attachment.text.trim());
+    }
+    if (
+      attParts.length === 0 &&
+      attachment.fallback !== undefined &&
+      attachment.fallback.trim().length > 0
+    ) {
+      attParts.push(attachment.fallback.trim());
+    }
+    if (attParts.length > 0) {
+      parts.push(attParts.join("\n"));
+    }
+  }
+  if (parts.length === 0) return "";
+  return scrubInlineSecrets(unwrapSlackMrkdwn(parts.join("\n"))).trim();
+};
+
 const make = Effect.gen(function* () {
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
@@ -260,6 +341,10 @@ const make = Effect.gen(function* () {
 
   const boundThreads = new Map<string, ProjectId>();
   const recentInboundEvents = new Map<string, number>();
+  const userNameCache = new Map<
+    string,
+    { readonly displayName: string; readonly expiresAtMs: number }
+  >();
   const operatorRateWindows = new Map<string, Array<number>>();
   const linkRateWindows = new Map<string, Array<number>>();
 
@@ -515,6 +600,170 @@ const make = Effect.gen(function* () {
     Queue.offerUnsafe(reactionQueue, input);
   };
 
+  const resolveSlackUserName = Effect.fn("ProjectHubSlackService.resolveSlackUserName")(function* (
+    teamId: string,
+    botToken: string,
+    userId: string,
+  ) {
+    const cacheKey = `${teamId}:${userId}`;
+    const currentMs = yield* nowEpochMs;
+    const cached = userNameCache.get(cacheKey);
+    if (cached !== undefined && cached.expiresAtMs > currentMs) {
+      userNameCache.delete(cacheKey);
+      userNameCache.set(cacheKey, cached);
+      return cached.displayName;
+    }
+    if (cached !== undefined) {
+      userNameCache.delete(cacheKey);
+    }
+    const fetched = yield* slackClient.usersInfo({ botToken, user: userId }).pipe(
+      Effect.map((info) => info.displayName.trim()),
+      Effect.catch((error) =>
+        Effect.logWarning("ProjectHubSlackService failed to fetch Slack user info", {
+          userId,
+          error: error.message,
+        }).pipe(Effect.as("")),
+      ),
+    );
+    if (fetched.length === 0) {
+      return `<@${userId}>`;
+    }
+    const safeName = scrubInlineSecrets(fetched);
+    if (userNameCache.size >= USER_NAME_CACHE_MAX_ENTRIES) {
+      const oldestKey = userNameCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        userNameCache.delete(oldestKey);
+      }
+    }
+    userNameCache.set(cacheKey, {
+      displayName: safeName,
+      expiresAtMs: currentMs + USER_NAME_CACHE_TTL_MS,
+    });
+    return safeName;
+  });
+
+  const fetchRecentSlackContext = Effect.fn("ProjectHubSlackService.fetchRecentSlackContext")(
+    function* (input: {
+      readonly botToken: string;
+      readonly teamId: string;
+      readonly channelId: string;
+      readonly ts: string;
+      readonly threadTs: string;
+      readonly source: "channel" | "thread";
+    }): Effect.fn.Return<SlackRecentContext | null> {
+      const fetchEffect = Effect.gen(function* () {
+        const rawResult =
+          input.source === "channel"
+            ? yield* slackClient.conversationsHistory({
+                botToken: input.botToken,
+                channel: input.channelId,
+                latest: input.ts,
+                limit: CHANNEL_CONTEXT_LIMIT,
+              })
+            : yield* slackClient.conversationsReplies({
+                botToken: input.botToken,
+                channel: input.channelId,
+                ts: input.threadTs,
+                latest: input.ts,
+                limit: THREAD_CONTEXT_LIMIT,
+              });
+
+        const filtered = rawResult.messages
+          .filter((msg) => {
+            if (msg.ts === input.ts || compareSlackTs(msg.ts, input.ts) >= 0) return false;
+            if (msg.team !== null && msg.team !== input.teamId) return false;
+            if (msg.userTeam !== null && msg.userTeam !== input.teamId) return false;
+            if (msg.sourceTeam !== null && msg.sourceTeam !== input.teamId) return false;
+            return true;
+          })
+          .toSorted((a, b) => compareSlackTs(a.ts, b.ts));
+
+        const extracted = filtered
+          .map((msg) => ({ msg, text: extractHistoryMessageText(msg) }))
+          .filter((entry) => entry.text.length > 0);
+        if (extracted.length === 0) return null;
+
+        const uniqueUserIds = Array.from(
+          new Set(
+            extracted
+              .map((entry) => entry.msg.user)
+              .filter((userId): userId is string => userId !== null),
+          ),
+        );
+        const resolvedUsers = new Map<string, string>();
+        yield* Effect.forEach(
+          uniqueUserIds,
+          (userId) =>
+            resolveSlackUserName(input.teamId, input.botToken, userId).pipe(
+              Effect.tap((displayName) =>
+                Effect.sync(() => {
+                  resolvedUsers.set(userId, displayName);
+                }),
+              ),
+            ),
+          { concurrency: 5, discard: true },
+        );
+
+        const prepared: Array<SlackRecentContextMessage> = extracted.map(({ msg, text }) => {
+          const author =
+            msg.user !== null
+              ? (resolvedUsers.get(msg.user) ?? `<@${msg.user}>`)
+              : msg.username !== null
+                ? scrubInlineSecrets(msg.username.trim())
+                : msg.botId !== null
+                  ? `bot:${msg.botId}`
+                  : "unknown";
+          return { author, ts: msg.ts, text };
+        });
+
+        const keptReversed: Array<SlackRecentContextMessage> = [];
+        let usedChars = 0;
+        for (let i = prepared.length - 1; i >= 0; i -= 1) {
+          const msg = prepared[i]!;
+          const overhead = msg.author.length + msg.ts.length + 10;
+          const lineCost = overhead + msg.text.length;
+          if (usedChars + lineCost <= MAX_RECENT_CONTEXT_CHARS) {
+            keptReversed.push(msg);
+            usedChars += lineCost;
+            continue;
+          }
+          if (keptReversed.length === 0) {
+            const remainingTextBudget = Math.max(32, MAX_RECENT_CONTEXT_CHARS - overhead);
+            keptReversed.push({
+              ...msg,
+              text: truncateWithMarker(msg.text, remainingTextBudget).text,
+            });
+          }
+          break;
+        }
+
+        const messages = keptReversed.reverse();
+        return messages.length > 0 ? { source: input.source, messages } : null;
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectHubSlackService failed to fetch recent Slack context", {
+            channelId: input.channelId,
+            source: input.source,
+            error: error.message,
+          }).pipe(Effect.as(null)),
+        ),
+      );
+
+      const timed = yield* fetchEffect.pipe(
+        Effect.timeoutOption(Duration.millis(CONTEXT_FETCH_TIMEOUT_MS)),
+      );
+      if (Option.isNone(timed)) {
+        yield* Effect.logWarning("ProjectHubSlackService timed out fetching recent Slack context", {
+          channelId: input.channelId,
+          source: input.source,
+          timeoutMs: CONTEXT_FETCH_TIMEOUT_MS,
+        });
+        return null;
+      }
+      return timed.value;
+    },
+  );
+
   const formatHubLabel = (hub: SlackRoutableHub): string => {
     const tag = getEffectiveSlackHubTag(hub);
     if (tag === null) {
@@ -750,7 +999,7 @@ const make = Effect.gen(function* () {
             "• `<project>: <message>`, `#<project> <message>`, or `<Project Name>: <message>`: route a message to a specific Hub",
             "• `home <project>`: set this channel's default Hub",
             "• `home off`: clear this channel's default Hub",
-            "• Follow-up replies in a bound thread route automatically without tagging the bot (start with `<@teammate>` to talk to a teammate undisturbed).",
+            "• Follow-up replies in a bound thread route automatically without tagging the bot (start with `<@teammate>` to talk to a teammate undisturbed, or mention the bot with `<other-project>` for a one-off cross-hub message).",
           ].join("\n"),
         );
         return { outcome: "command_replied", command: "help" };
@@ -880,7 +1129,7 @@ const make = Effect.gen(function* () {
           botToken,
           event.channelId,
           event.threadTs,
-          `This thread is already bound to ${boundLabel}. Start a new thread to message \`${decision.requestedHandle}\`.`,
+          `This thread is already bound to ${boundLabel}. Mention the bot with \`${decision.requestedHandle}\` or start a new thread to message \`${decision.requestedHandle}\`.`,
         );
       }
       return { outcome: "hint_replied", reason: "bound_thread_conflict" };
@@ -946,9 +1195,30 @@ const make = Effect.gen(function* () {
       return { outcome: "hint_replied", reason: "ambiguous" };
     }
 
-    // Routed to a concrete Project Hub: atomically deduplicate on (team_id, channel_id, ts)
-    // inside ProjectInboxService.enqueueIfUnseen so dual app_mention + message.channels events
-    // commit exactly once.
+    // Routed to a concrete Project Hub: optionally fetch bounded surrounding Slack context
+    // on top-level channel mentions, first mentions in an existing thread, or cross-hub mentions.
+    const contextSource: "channel" | "thread" | null =
+      event.isDm || botToken === null
+        ? null
+        : event.threadTs === event.ts
+          ? "channel"
+          : boundProjectId === null || decision.projectId !== boundProjectId
+            ? "thread"
+            : null;
+    const recentContext =
+      contextSource !== null && botToken !== null
+        ? yield* fetchRecentSlackContext({
+            botToken,
+            teamId: workspace.team_id,
+            channelId: event.channelId,
+            ts: event.ts,
+            threadTs: event.threadTs,
+            source: contextSource,
+          })
+        : null;
+
+    // Atomically deduplicate on (team_id, channel_id, ts) inside ProjectInboxService.enqueueIfUnseen
+    // so dual app_mention + message.channels events commit exactly once.
     const dedupeKey = `slack:${event.teamId}:${event.channelId}:${event.ts}`;
     const sourceId = `slack:${event.channelId}:${event.ts}`;
     const committedAt = yield* nowIso;
@@ -967,6 +1237,7 @@ const make = Effect.gen(function* () {
         channelType: event.channelType,
         isDm: event.isDm,
         ...(decision.handle !== null ? { handle: decision.handle } : {}),
+        ...(recentContext !== null ? { recentContext } : {}),
       },
     };
 
@@ -1047,7 +1318,10 @@ const make = Effect.gen(function* () {
       return { outcome: "deduplicated" };
     }
 
-    boundThreads.set(tKey, decision.projectId);
+    // Preserve an existing thread binding on one-off cross-hub mentions (SQL ON CONFLICT also keeps project_id).
+    if (boundProjectId === null) {
+      boundThreads.set(tKey, decision.projectId);
+    }
     // Dispatch eyes reaction asynchronously strictly AFTER durable SQLite inbox commit so slow
     // Slack HTTP / Retry-After sleeps never block committing subsequent ACKed envelopes.
     enqueueReactionEyes({
@@ -1702,6 +1976,9 @@ const make = Effect.gen(function* () {
           );
 
         yield* hydrateBoundThreads();
+        if (existingWorkspace !== null && existingWorkspace.team_id !== authResult.teamId) {
+          userNameCache.clear();
+        }
         yield* enabled ? startSocketLoopIfReady() : stopSocketLoop();
 
         return yield* getStatus();
@@ -1726,6 +2003,7 @@ const make = Effect.gen(function* () {
             ),
           );
           recentInboundEvents.clear();
+          userNameCache.clear();
         } else {
           yield* db.sql`
             UPDATE hub_slack_workspace

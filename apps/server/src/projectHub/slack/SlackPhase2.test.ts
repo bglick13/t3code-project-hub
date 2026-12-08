@@ -34,11 +34,14 @@ import * as ProjectTimerService from "../ProjectTimerService.ts";
 import * as ProjectHubSlackService from "./ProjectHubSlackService.ts";
 import {
   appendLinkedTaskId,
+  markdownToSlackMrkdwn,
   MAX_LINKED_TASK_IDS,
+  renderSlackOutboxCard,
   SLACK_ARTIFACT_LINK_ACTION_ID,
   type SlackActionsBlock,
   type SlackBlock,
   type SlackInteractiveEnvelope,
+  type SlackSectionBlock,
 } from "./SlackBlocks.ts";
 import * as SlackClient from "./SlackClient.ts";
 import * as SlackOutboundMirror from "./SlackOutboundMirror.ts";
@@ -101,6 +104,9 @@ const makeTestLayer = (options: {
               botId: "B01BOT",
             }),
           botsInfo: (input) => Effect.succeed({ botId: input.botId, appId: "A01APP" }),
+          conversationsHistory: () => Effect.succeed({ messages: [] }),
+          conversationsReplies: () => Effect.succeed({ messages: [] }),
+          usersInfo: (input) => Effect.succeed({ id: input.user, displayName: input.user }),
           openSocketConnection: () =>
             Effect.succeed({ url: "wss://wss-primary.slack.com/link/?ticket=fake" }),
           chatPostMessage: (input) =>
@@ -1188,4 +1194,45 @@ describe("Slack Bridge Phase 2", () => {
       }).pipe(Effect.provide(makeTestLayer({ suffix: "cross-ws-task", calls })));
     },
   );
+
+  it("converts Markdown links, headings, bold, and strike to Slack mrkdwn while preserving code and Slack tokens", () => {
+    const input = [
+      "## Summary",
+      "### **Phase 1**: Check [PR #42](https://example.com/pr/42) and [[RFC] Plan](https://example.com/a__b__c)",
+      "Brackets [a] and [b](https://example.com/b) with **bold**, __also bold__, ~~old~~, and foo__bar__baz.",
+      "Preserve `<@U01>` `**raw**` <@U01ALICE> <#C01ENG|eng> <https://slack.example.com|Slack> <mailto:a@b.com>.",
+      "```ts",
+      "const x = '**not bold** [link](https://example.com)';",
+      "# not a heading",
+      "```",
+    ].join("\n");
+
+    expect(markdownToSlackMrkdwn(input)).toBe(
+      [
+        "*Summary*",
+        "*Phase 1: Check <https://example.com/pr/42|PR #42> and <https://example.com/a__b__c|[RFC] Plan>*",
+        "Brackets [a] and <https://example.com/b|b> with *bold*, *also bold*, ~old~, and foo__bar__baz.",
+        "Preserve `<@U01>` `**raw**` <@U01ALICE> <#C01ENG|eng> <https://slack.example.com|Slack> <mailto:a@b.com>.",
+        "```ts",
+        "const x = '**not bold** [link](https://example.com)';",
+        "# not a heading",
+        "```",
+      ].join("\n"),
+    );
+  });
+
+  it("renders Outbox cards with Markdown→mrkdwn while keeping secret scrubbing authoritative", () => {
+    const rendered = renderSlackOutboxCard({
+      title: "Release **v2**",
+      body: "## Notes\nSee [PR #9](https://example.com/9) — **done** ~~wip~~ `xoxb-1234567890-secretval`",
+      cardState: { kind: "plain" },
+    });
+    const section = rendered.blocks[0] as SlackSectionBlock;
+    expect(section.text.text).toContain("*Release v2*");
+    expect(section.text.text).toContain("*Notes*");
+    expect(section.text.text).toContain("<https://example.com/9|PR #9>");
+    expect(section.text.text).toContain("*done* ~wip~");
+    expect(section.text.text).not.toContain("xoxb-1234567890-secretval");
+    expect(section.text.text).toContain("[redacted]");
+  });
 });

@@ -23,6 +23,8 @@ const startLoopbackSlackFixture = () =>
       const postedPayloads: Array<Record<string, unknown>> = [];
       const updatedPayloads: Array<Record<string, unknown>> = [];
       const postedTexts: Array<string> = [];
+      const readRequests: Array<{ readonly path: string; readonly query: Record<string, string> }> =
+        [];
       const receivedAcks: Array<string> = [];
       const ackWaiters = new Map<string, () => void>();
       const connectedSockets: Array<NodeWS.WebSocket> = [];
@@ -70,6 +72,86 @@ const startLoopbackSlackFixture = () =>
                 bot: { id: botId, app_id: "A01APP" },
               }),
             );
+            return;
+          }
+          if (parsedUrl.pathname === "/conversations.history") {
+            readRequests.push({
+              path: parsedUrl.pathname,
+              query: Object.fromEntries(parsedUrl.searchParams.entries()),
+            });
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                messages: [
+                  {
+                    ts: "1733659100.000200",
+                    user: "U02BOB",
+                    text: "deploy failed",
+                    team: "T01LOOP",
+                    attachments: [{ title: "Alert", text: "500 on /api" }],
+                  },
+                  {
+                    ts: "1733659100.000100",
+                    bot_id: "B02CI",
+                    bot_profile: { name: "CI Bot" },
+                    text: "",
+                    attachments: [{ fallback: "Build #42 failed" }],
+                  },
+                ],
+              }),
+            );
+            return;
+          }
+          if (parsedUrl.pathname === "/conversations.replies") {
+            readRequests.push({
+              path: parsedUrl.pathname,
+              query: Object.fromEntries(parsedUrl.searchParams.entries()),
+            });
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                messages: [
+                  { ts: "1733659000.000100", user: "U01ALICE", text: "root thread message" },
+                  {
+                    ts: "1733659005.000100",
+                    user: "U03EXT",
+                    user_team: "T99EXT",
+                    text: "foreign team reply",
+                  },
+                ],
+              }),
+            );
+            return;
+          }
+          if (parsedUrl.pathname === "/users.info") {
+            const user = parsedUrl.searchParams.get("user") ?? "";
+            readRequests.push({
+              path: parsedUrl.pathname,
+              query: Object.fromEntries(parsedUrl.searchParams.entries()),
+            });
+            const users: Record<string, unknown> = {
+              U01DISPLAY: {
+                id: "U01DISPLAY",
+                name: "login",
+                real_name: "Real Name",
+                profile: { display_name: "Display Name", real_name: "Profile Real" },
+              },
+              U02REAL: {
+                id: "U02REAL",
+                name: "login2",
+                real_name: "Fallback Real",
+                profile: { display_name: "  ", real_name: "Profile Real" },
+              },
+              U03USER: {
+                id: "U03USER",
+                name: "handle_only",
+                profile: {},
+              },
+            };
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: true, user: users[user] ?? { id: user } }));
             return;
           }
           if (parsedUrl.pathname === "/apps.connections.open") {
@@ -167,6 +249,7 @@ const startLoopbackSlackFixture = () =>
         postedTexts,
         postedPayloads,
         updatedPayloads,
+        readRequests,
         receivedAcks,
         nextWsConnected,
         waitForAck,
@@ -593,6 +676,81 @@ it.live(
         expect(fixture.receivedAcks).toContain("env-int-1");
         expect(fixture.receivedAcks).not.toContain("env-int-2-overflow");
         expect(Queue.sizeUnsafe(bounded)).toBe(1);
+      }),
+    ),
+);
+
+it.live(
+  "reads conversations.history, conversations.replies (inclusive=false), and users.info display-name fallbacks",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* startLoopbackSlackFixture();
+        const client = yield* SlackClient.makeSlackClient({
+          apiBaseUrl: fixture.apiBaseUrl,
+          allowCustomSocketHost: true,
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+
+        const history = yield* client.conversationsHistory({
+          botToken: "xoxb-test-token",
+          channel: "C01TEST",
+          latest: "1733659200.000100",
+          limit: 15,
+        });
+        expect(history.messages).toHaveLength(2);
+        expect(history.messages[0]).toMatchObject({
+          ts: "1733659100.000200",
+          user: "U02BOB",
+          team: "T01LOOP",
+          attachments: [{ title: "Alert", text: "500 on /api" }],
+        });
+        expect(history.messages[1]).toMatchObject({
+          botId: "B02CI",
+          username: "CI Bot",
+          attachments: [{ fallback: "Build #42 failed" }],
+        });
+
+        const replies = yield* client.conversationsReplies({
+          botToken: "xoxb-test-token",
+          channel: "C01TEST",
+          ts: "1733659000.000100",
+          latest: "1733659200.000100",
+          limit: 25,
+        });
+        expect(replies.messages).toHaveLength(2);
+        expect(replies.messages[1]?.userTeam).toBe("T99EXT");
+
+        expect(
+          yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U01DISPLAY" }),
+        ).toEqual({ id: "U01DISPLAY", displayName: "Display Name" });
+        expect(yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U02REAL" })).toEqual({
+          id: "U02REAL",
+          displayName: "Profile Real",
+        });
+        expect(yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U03USER" })).toEqual({
+          id: "U03USER",
+          displayName: "handle_only",
+        });
+
+        expect(fixture.readRequests[0]).toEqual({
+          path: "/conversations.history",
+          query: {
+            channel: "C01TEST",
+            latest: "1733659200.000100",
+            limit: "15",
+            inclusive: "false",
+          },
+        });
+        expect(fixture.readRequests[1]).toEqual({
+          path: "/conversations.replies",
+          query: {
+            channel: "C01TEST",
+            ts: "1733659000.000100",
+            latest: "1733659200.000100",
+            limit: "25",
+            inclusive: "false",
+          },
+        });
       }),
     ),
 );

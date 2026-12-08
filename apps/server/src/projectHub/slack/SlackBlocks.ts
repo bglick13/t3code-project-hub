@@ -15,6 +15,56 @@ const MAX_SLACK_FALLBACK_CHARS = 3_900;
 const MAX_SLACK_SECTION_MRKDWN_CHARS = 2_900;
 const MAX_SLACK_BUTTON_TEXT_CHARS = 75;
 
+const FENCED_CODE_BLOCK_PATTERN = /```[^\n]*\n[\s\S]*?```|```[\s\S]*?```/g;
+const INLINE_CODE_SPAN_PATTERN = /``[^\n]+?``|`[^`\n]+`/g;
+const SLACK_TOKEN_PATTERN =
+  /<(?:@[UW][A-Z0-9]+|#[CDG][A-Z0-9]+|![^>\n]+|https?:\/\/[^>\s]+|mailto:[^>\s]+)(?:\|[^>\n]+)?>/gi;
+const MARKDOWN_LINK_PATTERN =
+  /\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\((https?:\/\/[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g;
+const ATX_HEADING_PATTERN = /^#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/gm;
+const BOLD_ASTERISK_PATTERN = /(?<!\*)\*\*(?=\S)([^\n]*?\S)\*\*(?!\*)/g;
+const BOLD_UNDERSCORE_PATTERN = /(^|[^\w])__(?=\S)([^\n]*?\S)__(?!\w)/g;
+const STRIKETHROUGH_PATTERN = /(?<!~)~~(?=\S)([^\n]*?\S)~~(?!~)/g;
+
+const formatInlineMarkdownToMrkdwn = (segment: string): string =>
+  segment
+    .replace(BOLD_ASTERISK_PATTERN, "*$1*")
+    .replace(BOLD_UNDERSCORE_PATTERN, "$1*$2*")
+    .replace(STRIKETHROUGH_PATTERN, "~$1~");
+
+/** Converts common Markdown constructs to Slack mrkdwn while preserving code spans and Slack tokens. */
+export function markdownToSlackMrkdwn(text: string): string {
+  if (text.length === 0) return text;
+
+  let sentinel = "\uE000";
+  while (text.includes(sentinel)) {
+    sentinel += "\uE000";
+  }
+  const placeholders: Array<string> = [];
+  const stash = (raw: string): string => {
+    const id = placeholders.length;
+    placeholders.push(raw);
+    return `${sentinel}${id}${sentinel}`;
+  };
+
+  let out = text.replace(FENCED_CODE_BLOCK_PATTERN, (match) => stash(match));
+  out = out.replace(INLINE_CODE_SPAN_PATTERN, (match) => stash(match));
+  out = out.replace(SLACK_TOKEN_PATTERN, (match) => stash(match));
+  out = out.replace(MARKDOWN_LINK_PATTERN, (_match, label: string, url: string) =>
+    stash(`<${url}|${formatInlineMarkdownToMrkdwn(label)}>`),
+  );
+  out = formatInlineMarkdownToMrkdwn(out);
+  out = out.replace(ATX_HEADING_PATTERN, (_match, heading: string) => {
+    const flattened = heading.replace(/\*([^*\n]+)\*/g, "$1").trim();
+    return flattened.length > 0 ? `*${flattened}*` : "";
+  });
+
+  for (let i = placeholders.length - 1; i >= 0; i -= 1) {
+    out = out.replaceAll(`${sentinel}${i}${sentinel}`, () => placeholders[i]!);
+  }
+  return out;
+}
+
 const SENSITIVE_OUTBOX_KEY_PATTERN =
   /(?:^|[:_-])(maintainer-review|provider-approval|execution-approval|request_secret|request-secret)(?:$|[:_-])/i;
 
@@ -362,13 +412,17 @@ export function renderSlackOutboxCard(input: {
   readonly cardState: SlackOutboxCardState;
   readonly artifactLink?: SlackArtifactLinkInfo | null | undefined;
 }): RenderedSlackOutboxMessage {
-  const safeTitle = scrubInlineSecrets(input.title.trim());
-  const safeBody = scrubInlineSecrets(input.body.trim());
+  const safeTitle = scrubInlineSecrets(
+    markdownToSlackMrkdwn(scrubInlineSecrets(input.title.trim())),
+  );
+  const flattenedTitle = safeTitle.replace(/\*([^*\n]+)\*/g, "$1").trim();
+  const formattedTitle = flattenedTitle.length > 0 ? `*${flattenedTitle}*` : "";
+  const safeBody = scrubInlineSecrets(markdownToSlackMrkdwn(scrubInlineSecrets(input.body.trim())));
   const combinedBody =
-    safeTitle.length > 0 && safeBody.length > 0
-      ? `*${safeTitle}*\n${safeBody}`
-      : safeTitle.length > 0
-        ? `*${safeTitle}*`
+    formattedTitle.length > 0 && safeBody.length > 0
+      ? `${formattedTitle}\n${safeBody}`
+      : formattedTitle.length > 0
+        ? formattedTitle
         : safeBody;
 
   const sectionText = truncateWithMarker(combinedBody, MAX_SLACK_SECTION_MRKDWN_CHARS).text;

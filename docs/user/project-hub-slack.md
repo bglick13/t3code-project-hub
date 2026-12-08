@@ -36,15 +36,17 @@ In any channel where the bot is invited, mention the bot (for example `@b3`). In
 
 In a DM, if only one Project Hub is enabled for Slack, messages route to it automatically without a handle prefix.
 
-## Tag-free thread follow-ups & reactions
+## Tag-free thread follow-ups, context & reactions
 
 Once a thread is bound to a Project Hub:
 
 - Follow-up replies in that thread from authorized operators route automatically to the bound Hub **without tagging the bot**.
+- Tagging the bot with another Hub's name or handle inside a bound thread (for example `@b3 t3code <message>`) routes that single message—along with earlier messages in the thread—to the other Hub without rebinding the thread; its reply still posts back in the same thread.
 - Replies that start with another teammate's mention (for example `@alex what do you think?`) and do not tag the bot are ignored so humans can talk undisturbed in the thread.
+- On a top-level channel mention, B3 fetches up to 15 preceding channel messages; on a first mention in an existing thread (or a cross-hub mention in a bound thread), B3 fetches up to 25 earlier thread messages. Surrounding messages are passed as untrusted reference context only (not instructions), scrubbed for secrets, and skipped for DMs and routine follow-ups in the same Hub's bound thread.
 - Non-mention channel messages outside bound threads are discarded immediately in memory without writing to disk or pulling channel history.
 - Accepted messages receive an 👀 reaction once committed, swapping to ✅ when the Coordinator finishes its run or ⚠️ if the run fails.
-- Coordinator replies sent via `notify_user` post back to the originating Slack thread with secrets scrubbed and link unfurls disabled.
+- Coordinator replies sent via `notify_user` post back to the originating Slack thread with Markdown formatted for Slack, secrets scrubbed, and link unfurls disabled.
 - Board tasks created during a Slack-triggered run stay linked to the originating Slack thread so async completion updates sent with `relatedTaskId` post back to the same thread.
 
 ## Outbox buttons, home alerts & artifact links

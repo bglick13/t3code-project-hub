@@ -49,6 +49,35 @@ export interface SlackBotInfoResult {
   readonly appId: string | null;
 }
 
+export interface SlackHistoryAttachment {
+  readonly pretext?: string | undefined;
+  readonly title?: string | undefined;
+  readonly text?: string | undefined;
+  readonly fallback?: string | undefined;
+}
+
+export interface SlackHistoryMessage {
+  readonly ts: string;
+  readonly user: string | null;
+  readonly botId: string | null;
+  readonly username: string | null;
+  readonly text: string;
+  readonly team: string | null;
+  readonly userTeam: string | null;
+  readonly sourceTeam: string | null;
+  readonly subtype: string | null;
+  readonly attachments: ReadonlyArray<SlackHistoryAttachment>;
+}
+
+export interface SlackConversationsHistoryResult {
+  readonly messages: ReadonlyArray<SlackHistoryMessage>;
+}
+
+export interface SlackUserInfoResult {
+  readonly id: string;
+  readonly displayName: string;
+}
+
 export interface SlackOpenConnectionResult {
   readonly url: string;
 }
@@ -83,6 +112,23 @@ export class SlackClient extends Context.Service<
       readonly botToken: string;
       readonly botId: string;
     }) => Effect.Effect<SlackBotInfoResult, SlackClientError>;
+    readonly conversationsHistory: (input: {
+      readonly botToken: string;
+      readonly channel: string;
+      readonly latest: string;
+      readonly limit: number;
+    }) => Effect.Effect<SlackConversationsHistoryResult, SlackClientError>;
+    readonly conversationsReplies: (input: {
+      readonly botToken: string;
+      readonly channel: string;
+      readonly ts: string;
+      readonly latest: string;
+      readonly limit: number;
+    }) => Effect.Effect<SlackConversationsHistoryResult, SlackClientError>;
+    readonly usersInfo: (input: {
+      readonly botToken: string;
+      readonly user: string;
+    }) => Effect.Effect<SlackUserInfoResult, SlackClientError>;
     readonly openSocketConnection: (
       appToken: string,
     ) => Effect.Effect<SlackOpenConnectionResult, SlackClientError>;
@@ -157,6 +203,62 @@ const decodeSocketFrame = (raw: string): Record<string, unknown> | null => {
   } catch {
     return null;
   }
+};
+
+const readOptionalNonEmptyString = (value: unknown): string | null =>
+  typeof value === "string" && value.trim().length > 0 ? value : null;
+
+const parseHistoryAttachments = (raw: unknown): ReadonlyArray<SlackHistoryAttachment> => {
+  if (!Array.isArray(raw)) return [];
+  const attachments: Array<SlackHistoryAttachment> = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const pretext = readOptionalNonEmptyString(rec.pretext) ?? undefined;
+    const title = readOptionalNonEmptyString(rec.title) ?? undefined;
+    const text = readOptionalNonEmptyString(rec.text) ?? undefined;
+    const fallback = readOptionalNonEmptyString(rec.fallback) ?? undefined;
+    if (
+      pretext !== undefined ||
+      title !== undefined ||
+      text !== undefined ||
+      fallback !== undefined
+    ) {
+      attachments.push({ pretext, title, text, fallback });
+    }
+  }
+  return attachments;
+};
+
+const parseHistoryMessages = (raw: unknown): ReadonlyArray<SlackHistoryMessage> => {
+  if (!Array.isArray(raw)) return [];
+  const messages: Array<SlackHistoryMessage> = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const ts = readOptionalNonEmptyString(rec.ts);
+    if (ts === null) continue;
+    const botProfile =
+      rec.bot_profile !== null &&
+      typeof rec.bot_profile === "object" &&
+      !Array.isArray(rec.bot_profile)
+        ? (rec.bot_profile as Record<string, unknown>)
+        : null;
+    messages.push({
+      ts,
+      user: readOptionalNonEmptyString(rec.user),
+      botId: readOptionalNonEmptyString(rec.bot_id),
+      username:
+        readOptionalNonEmptyString(rec.username) ?? readOptionalNonEmptyString(botProfile?.name),
+      text: typeof rec.text === "string" ? rec.text : "",
+      team: readOptionalNonEmptyString(rec.team),
+      userTeam: readOptionalNonEmptyString(rec.user_team),
+      sourceTeam: readOptionalNonEmptyString(rec.source_team),
+      subtype: readOptionalNonEmptyString(rec.subtype),
+      attachments: parseHistoryAttachments(rec.attachments),
+    });
+  }
+  return messages;
 };
 
 type RawSocketEvent =
@@ -296,6 +398,83 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
       return {
         botId: typeof bot?.id === "string" && bot.id.length > 0 ? bot.id : input.botId,
         appId: typeof bot?.app_id === "string" && bot.app_id.length > 0 ? bot.app_id : null,
+      };
+    },
+  );
+
+  const conversationsHistory: SlackClient["Service"]["conversationsHistory"] = Effect.fn(
+    "SlackClient.conversationsHistory",
+  )(function* (input) {
+    const res = yield* callSlackApi<{ readonly messages?: unknown }>(
+      "conversations.history",
+      input.botToken,
+      undefined,
+      {
+        httpMethod: "GET",
+        query: {
+          channel: input.channel,
+          latest: input.latest,
+          limit: String(input.limit),
+          inclusive: "false",
+        },
+      },
+    );
+    return { messages: parseHistoryMessages(res.messages) };
+  });
+
+  const conversationsReplies: SlackClient["Service"]["conversationsReplies"] = Effect.fn(
+    "SlackClient.conversationsReplies",
+  )(function* (input) {
+    const res = yield* callSlackApi<{ readonly messages?: unknown }>(
+      "conversations.replies",
+      input.botToken,
+      undefined,
+      {
+        httpMethod: "GET",
+        query: {
+          channel: input.channel,
+          ts: input.ts,
+          latest: input.latest,
+          limit: String(input.limit),
+          inclusive: "false",
+        },
+      },
+    );
+    return { messages: parseHistoryMessages(res.messages) };
+  });
+
+  const usersInfo: SlackClient["Service"]["usersInfo"] = Effect.fn("SlackClient.usersInfo")(
+    function* (input) {
+      const res = yield* callSlackApi<{
+        readonly user?:
+          | {
+              readonly id?: unknown;
+              readonly name?: unknown;
+              readonly real_name?: unknown;
+              readonly profile?:
+                | {
+                    readonly display_name?: unknown;
+                    readonly real_name?: unknown;
+                  }
+                | undefined;
+            }
+          | undefined;
+      }>("users.info", input.botToken, undefined, {
+        httpMethod: "GET",
+        query: { user: input.user },
+      });
+      const user = res.user;
+      const profile =
+        user?.profile !== null && typeof user?.profile === "object" ? user.profile : undefined;
+      const displayName =
+        readOptionalNonEmptyString(profile?.display_name)?.trim() ??
+        readOptionalNonEmptyString(profile?.real_name)?.trim() ??
+        readOptionalNonEmptyString(user?.real_name)?.trim() ??
+        readOptionalNonEmptyString(user?.name)?.trim() ??
+        input.user;
+      return {
+        id: readOptionalNonEmptyString(user?.id) ?? input.user,
+        displayName,
       };
     },
   );
@@ -722,6 +901,9 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
   return SlackClient.of({
     authTest,
     botsInfo,
+    conversationsHistory,
+    conversationsReplies,
+    usersInfo,
     openSocketConnection,
     chatPostMessage,
     chatUpdate,
