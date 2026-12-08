@@ -226,6 +226,7 @@ export function ProjectHubArtifactsTab({
       }
     }
   }
+  const [copyingShareArtifactId, setCopyingShareArtifactId] = useState<string | null>(null);
   const [revokingShareArtifactId, setRevokingShareArtifactId] = useState<string | null>(null);
   const [archivedArtifacts, setArchivedArtifacts] =
     useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
@@ -337,9 +338,15 @@ export function ProjectHubArtifactsTab({
   const canListShares = useAtomValue(
     serverEnvironment.projectHubArtifactShareList.permissionAtom(environmentId),
   );
+  const canReadShare = useAtomValue(
+    serverEnvironment.projectHubArtifactShareGet.permissionAtom(environmentId),
+  );
   const canRevokeShare = useAtomValue(
     serverEnvironment.projectHubArtifactShareRevoke.permissionAtom(environmentId),
   );
+  const getShareCommand = useAtomCommand(serverEnvironment.projectHubArtifactShareGet, {
+    reportFailure: false,
+  });
   const revokeShareCommand = useAtomCommand(serverEnvironment.projectHubArtifactShareRevoke, {
     reportFailure: false,
   });
@@ -1208,9 +1215,47 @@ export function ProjectHubArtifactsTab({
     }
   };
 
-  const handleQuickCopyShareUrl = async (shareUrl: string) => {
+  const handleQuickCopyShareUrl = async (artifactId: string) => {
+    if (copyingShareArtifactId !== null) return;
+    let shareUrlToCopy: string | null = null;
+    if (canReadShare) {
+      setCopyingShareArtifactId(artifactId);
+      const result = await getShareCommand({
+        environmentId,
+        input: { projectId, artifactId },
+      });
+      setCopyingShareArtifactId(null);
+      if (result._tag !== "Success") {
+        toastManager.add({
+          type: "error",
+          title: gt`Failed to load share status.`,
+          description: formatEnvironmentQueryError(result.cause, resolveMessage),
+        });
+        return;
+      }
+      setShareRelayConnected(result.value.relayConnected);
+      handleShareChanged(artifactId, result.value.share);
+      if (result.value.share === null) {
+        toastManager.add({
+          type: "info",
+          title: gt`Share link is no longer active`,
+          description: gt`This share was revoked elsewhere.`,
+        });
+        return;
+      }
+      shareUrlToCopy = result.value.share.shareUrl;
+    } else {
+      shareUrlToCopy = sharesByArtifactIdRef.current.get(artifactId)?.shareUrl ?? null;
+    }
+    if (shareUrlToCopy === null) {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to copy share link`,
+      });
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(shareUrl);
+      await navigator.clipboard.writeText(shareUrlToCopy);
       toastManager.add({
         type: "success",
         title: gt`Share link copied`,
@@ -1746,7 +1791,8 @@ export function ProjectHubArtifactsTab({
                               variant="outline"
                               aria-label={gt`Copy share link for ${{ title: artifact.title }}`}
                               title={gt`Copy share link`}
-                              onClick={() => void handleQuickCopyShareUrl(activeShare.shareUrl)}
+                              disabled={copyingShareArtifactId === artifact.id}
+                              onClick={() => void handleQuickCopyShareUrl(artifact.id)}
                             >
                               <CopyIcon />
                             </Button>

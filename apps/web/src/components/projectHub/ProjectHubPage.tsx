@@ -495,12 +495,12 @@ export function ProjectHubSplitWorkspace({
   const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string>(tabNavigationKey);
   const nextFocusSeq = focusRequest?.seq ?? 0;
   const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
-  const [activeTab, setActiveTab] = useState<ProjectHubTab>(resolvedTab);
+  const [activeTab, setActiveTab] = useState<ProjectHubTab>(focusRequest?.tab ?? resolvedTab);
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
     WORKSPACE_MIN_WIDTH + COORDINATOR_MIN_WIDTH,
   );
   const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
-    requestedTab ? "workspace" : "coordinator",
+    focusRequest !== null || requestedTab !== undefined ? "workspace" : "coordinator",
   );
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
   const [artifactExpanded, setArtifactExpanded] = useState(false);
@@ -547,7 +547,7 @@ export function ProjectHubSplitWorkspace({
   );
   if (catchUpBrief !== null && autoFocusedBriefAt !== catchUpBrief.generatedAt) {
     setAutoFocusedBriefAt(catchUpBrief.generatedAt);
-    if (requestedTab === undefined) {
+    if (requestedTab === undefined && focusRequest === null) {
       setActiveTab("overview");
       setInspectedThreadId(null);
       setMobilePane("workspace");
@@ -1085,14 +1085,6 @@ export function ProjectHubPage() {
     focusRequest.projectId === projectId
       ? focusRequest
       : null;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears one-shot command palette focus requests after Project Hub consumes them so navigating away and returning never replays them.
-  useEffect(() => {
-    if (matchingFocusRequest === null) return;
-    if (registry.get(projectHubTabFocusRequestAtom)?.seq === matchingFocusRequest.seq) {
-      registry.set(projectHubTabFocusRequestAtom, null);
-    }
-  }, [matchingFocusRequest, registry]);
   const project = useProject({ environmentId, projectId });
   const allProjects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -1123,6 +1115,15 @@ export function ProjectHubPage() {
   const projectHubUnsupported = serverConfigUnsupported || live.data?.status === "unsupported";
   const snapshot = live.data?.status === "supported" ? live.data.snapshot : null;
   const isEnabled = snapshot?.config !== null && snapshot?.config.enabled === true;
+  const workspaceReady = isEnabled && snapshot !== null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears one-shot command palette focus requests only after the Hub workspace mounts with a loaded snapshot so initial loading never drops them.
+  useEffect(() => {
+    if (!workspaceReady || matchingFocusRequest === null) return;
+    if (registry.get(projectHubTabFocusRequestAtom)?.seq === matchingFocusRequest.seq) {
+      registry.set(projectHubTabFocusRequestAtom, null);
+    }
+  }, [matchingFocusRequest, registry, workspaceReady]);
 
   const currentGroup =
     projectGroups.find(

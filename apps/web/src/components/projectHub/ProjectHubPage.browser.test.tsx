@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import { resetProjectHubCatchUpStoreForTests } from "@t3tools/client-runtime/project-hub-catch-up";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
@@ -11,7 +12,7 @@ import {
   type ProjectHubSnapshot,
   type ProjectHubSummary,
 } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { StrictMode, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -56,7 +57,7 @@ let mockRouteParams = {
   environmentId: LOCAL_ENV_ID as string,
   projectId: LOCAL_PROJECT_ID as string,
 };
-let mockRouteSearch: { readonly tab?: "threads" | "board" } = {};
+let mockRouteSearch: { readonly tab?: "threads" | "board" | "artifacts" } = {};
 let mockSnapshot: ProjectHubSnapshot | null = null;
 let mockProjectOverride: Project | null | undefined = undefined;
 let mockCanEditProject = true;
@@ -193,6 +194,21 @@ vi.mock(import("../../state/server"), async (original) => {
         __mockKind: "updateConfig",
         permissionAtom: () => allowPermission,
       } as never,
+      projectHubArtifactShareList: {
+        ...actual.serverEnvironment.projectHubArtifactShareList,
+        __mockKind: "artifactShareList",
+        permissionAtom: () => allowPermission,
+      } as never,
+      projectHubArtifactShareGet: {
+        ...actual.serverEnvironment.projectHubArtifactShareGet,
+        __mockKind: "artifactShareGet",
+        permissionAtom: () => allowPermission,
+      } as never,
+      projectHubArtifactSharePublish: {
+        ...actual.serverEnvironment.projectHubArtifactSharePublish,
+        __mockKind: "artifactSharePublish",
+        permissionAtom: () => allowPermission,
+      } as never,
     },
   };
 });
@@ -225,6 +241,12 @@ vi.mock(import("../../state/use-atom-command"), () => ({
       disableHubSpy(payload);
       return { _tag: "Success" as const, value: {} };
     }
+    if (cmd?.__mockKind === "artifactShareGet") {
+      return { _tag: "Success" as const, value: { share: null, relayConnected: true } };
+    }
+    if (cmd?.__mockKind === "artifactShareList") {
+      return { _tag: "Success" as const, value: { shares: [], relayConnected: true } };
+    }
     return { _tag: "Success" as const, value: {} };
   }) as never,
 }));
@@ -246,6 +268,7 @@ vi.mock(import("./ProjectHubEmbeddedThread"), () => ({
 }));
 
 import { ProjectHubPage, ProjectHubSplitWorkspace } from "./ProjectHubPage";
+import { projectHubTabFocusRequestAtom, requestProjectHubTabFocus } from "./projectHubUtils";
 
 function makeProject(overrides: Partial<Project>): Project {
   return {
@@ -1138,4 +1161,124 @@ it("lifts expanded artifacts into the clean stage in ProjectHubSplitWorkspace an
   await expect.element(screen.getByRole("group", { name: "Project Hub sections" })).toBeVisible();
   expect(screen.container.querySelector('[data-expanded-artifact-stage="false"]')).not.toBeNull();
   expect(coordinatorPane?.className).toContain("order-1");
+});
+
+it("preserves Command Palette focus requests across the initial Hub loading state until workspace mounts", async () => {
+  await page.viewport(1440, 900);
+  resetCatchUpTestState();
+  mockProjectOverride = undefined;
+  mockRouteParams = {
+    environmentId: LOCAL_ENV_ID,
+    projectId: LOCAL_PROJECT_ID,
+  };
+  mockRouteSearch = { tab: "artifacts" };
+  mockServerConfigs = new Map([
+    [LOCAL_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+  ]);
+  mockProjectGroups = [];
+  mockSummariesByEnv = new Map();
+
+  const artifact = {
+    id: "art-palette-1",
+    projectId: LOCAL_PROJECT_ID,
+    slug: "palette-spec",
+    title: "Palette Spec",
+    kind: "markdown" as const,
+    mimeType: "text/markdown",
+    summary: "Focus request test",
+    tags: [],
+    pinned: false,
+    currentVersion: 1,
+    sourceThreadId: null,
+    sourceRunId: null,
+    sourcePath: null,
+    createdAt: "2026-11-28T15:00:00.000Z",
+    updatedAt: "2026-11-28T15:00:00.000Z",
+    archivedAt: null,
+  };
+  const loadedSnapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(LOCAL_PROJECT_ID, true),
+    artifacts: [artifact],
+  };
+
+  // 1. "View shared artifacts" survives initial loading state and activates the Shared collection once loaded.
+  {
+    const registry = AtomRegistry.make();
+    requestProjectHubTabFocus(registry, {
+      environmentId: LOCAL_ENV_ID,
+      projectId: LOCAL_PROJECT_ID,
+      tab: "artifacts",
+      artifactCollection: "shared",
+    });
+    mockSnapshot = null;
+
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
+
+    await expect.element(screen.getByText("Loading Project Hub...")).toBeVisible();
+    // Focus request MUST remain pending while Hub snapshot is still loading.
+    expect(registry.get(projectHubTabFocusRequestAtom)).toMatchObject({
+      environmentId: LOCAL_ENV_ID,
+      projectId: LOCAL_PROJECT_ID,
+      tab: "artifacts",
+      artifactCollection: "shared",
+    });
+
+    mockSnapshot = loadedSnapshot;
+    await screen.rerender(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
+
+    const sharedChip = screen
+      .getByRole("group", { name: "Artifact collection" })
+      .getByRole("button", { name: /Shared/ });
+    await expect.element(sharedChip).toBeVisible();
+    await expect.element(sharedChip).toHaveAttribute("aria-pressed", "true");
+    await vi.waitFor(() => {
+      expect(registry.get(projectHubTabFocusRequestAtom)).toBeNull();
+    });
+  }
+
+  // 2. "Share current artifact" survives initial loading state and opens the Share popover once loaded.
+  {
+    const registry = AtomRegistry.make();
+    requestProjectHubTabFocus(registry, {
+      environmentId: LOCAL_ENV_ID,
+      projectId: LOCAL_PROJECT_ID,
+      tab: "artifacts",
+      openSharePopover: true,
+    });
+    mockSnapshot = null;
+
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
+
+    await expect.element(screen.getByText("Loading Project Hub...")).toBeVisible();
+    expect(registry.get(projectHubTabFocusRequestAtom)).toMatchObject({
+      environmentId: LOCAL_ENV_ID,
+      projectId: LOCAL_PROJECT_ID,
+      tab: "artifacts",
+      openSharePopover: true,
+    });
+
+    mockSnapshot = loadedSnapshot;
+    await screen.rerender(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
+
+    await expect.element(page.getByRole("button", { name: "Create share link" })).toBeVisible();
+    await vi.waitFor(() => {
+      expect(registry.get(projectHubTabFocusRequestAtom)).toBeNull();
+    });
+  }
 });

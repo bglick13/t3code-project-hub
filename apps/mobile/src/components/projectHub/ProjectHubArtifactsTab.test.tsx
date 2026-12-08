@@ -1362,3 +1362,123 @@ it("shows latest Studio dataset declarations when viewing an older version on mo
     container.remove();
   }
 });
+
+it("resets mobile Studio dataset freeze opt-in when a newer artifact version with different datasets arrives while Share modal is open", async () => {
+  mockState.shares = [];
+  mockState.comments = [];
+  mockState.versions = [HTML_ARTIFACT_V1.version];
+  mockState.publishShareCalls = [];
+  mockState.nextPublishReturnsWarning = false;
+
+  const v1Meta = { ...HTML_ARTIFACT.artifact, currentVersion: 1 };
+  const v2Meta = {
+    ...HTML_ARTIFACT.artifact,
+    currentVersion: 2,
+    updatedAt: "2026-12-01T12:05:00.000Z",
+  };
+  let activeMeta = v1Meta;
+
+  mockState.readVersionOverride = async ({ version }) => ({
+    _tag: "Success" as const,
+    value:
+      (version ?? activeMeta.currentVersion) === 1
+        ? {
+            ...HTML_ARTIFACT_V1,
+            artifact: activeMeta,
+            content:
+              "<!doctype html><html><head><!-- t3-studio-sources: metrics-v1 --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+          }
+        : {
+            ...HTML_ARTIFACT,
+            artifact: activeMeta,
+            content:
+              "<!doctype html><html><head><!-- t3-studio-sources: metrics-v1, payroll-v2 --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+          },
+  });
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={{ ...makeSnapshot(), artifacts: [v1Meta], revision: 1 }}
+          requestedArtifactId={v1Meta.id}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    const shareTrigger = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Share",
+    );
+    expect(shareTrigger).toBeTruthy();
+    await act(async () => {
+      shareTrigger!.click();
+      await Promise.resolve();
+    });
+
+    const modal = container.querySelector('[data-rn="modal"]')!;
+    expect(modal).not.toBeNull();
+    expect(modal.textContent).toContain("metrics-v1");
+
+    const v1Switches = Array.from(
+      modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    const freezeSwitchV1 = v1Switches[v1Switches.length - 1]!;
+    expect(freezeSwitchV1.checked).toBe(false);
+    await act(async () => {
+      freezeSwitchV1.click();
+    });
+    expect(freezeSwitchV1.checked).toBe(true);
+
+    // v2 arrives with a new declared dataset while the mobile Share modal remains open.
+    activeMeta = v2Meta;
+    mockState.versions = [HTML_ARTIFACT.version, HTML_ARTIFACT_V1.version];
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={{ ...makeSnapshot(), artifacts: [v2Meta], revision: 2 }}
+          requestedArtifactId={v2Meta.id}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const v2Switches = Array.from(
+      modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    const freezeSwitchV2 = v2Switches[v2Switches.length - 1]!;
+    expect(modal.textContent).toContain("metrics-v1, payroll-v2");
+    expect(freezeSwitchV2.checked).toBe(false);
+
+    // Publishing without fresh opt-in MUST NOT submit freezeStudioDatasets: true for v2.
+    const createBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Create share link",
+    );
+    await act(async () => {
+      createBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.publishShareCalls).toHaveLength(1);
+    expect(mockState.publishShareCalls[0]?.freezeStudioDatasets).toBeUndefined();
+    expect(mockState.publishShareCalls[0]?.expectedArtifactVersion).toBe(2);
+  } finally {
+    mockState.readVersionOverride = null;
+    mockState.shares = [];
+    mockState.comments = [];
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});

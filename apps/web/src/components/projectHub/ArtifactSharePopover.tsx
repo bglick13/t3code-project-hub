@@ -64,6 +64,11 @@ type PendingSecretAction =
       readonly snapshotSha256: string;
     };
 
+type StudioFreezeConsent = {
+  readonly version: number;
+  readonly sourceSignature: string;
+};
+
 function grantsEqual(
   a: ReadonlyArray<ArtifactShareGrant>,
   b: ReadonlyArray<ArtifactShareGrant>,
@@ -145,8 +150,8 @@ function ArtifactSharePopoverInner({
   const [defaultRole, setDefaultRole] = useState<ShareRole>(share?.defaultRole ?? "viewer");
   const [grants, setGrants] = useState<ReadonlyArray<ArtifactShareGrant>>(share?.grants ?? []);
   const [showOwnerName, setShowOwnerName] = useState<boolean>(share?.showOwnerName ?? false);
-  const [freezeStudioDatasets, setFreezeStudioDatasets] = useState<boolean>(false);
-  const [freezeStudioToggled, setFreezeStudioToggled] = useState<boolean>(false);
+  const [freezeConsent, setFreezeConsent] = useState<StudioFreezeConsent | null>(null);
+  const [freezeToggledKey, setFreezeToggledKey] = useState<string | null>(null);
   const [grantInput, setGrantInput] = useState("");
   const [grantRole, setGrantRole] = useState<ShareRole>("viewer");
   const [grantError, setGrantError] = useState<string | null>(null);
@@ -181,8 +186,8 @@ function ArtifactSharePopoverInner({
       setGrants(share?.grants ?? []);
       setShowOwnerName(share?.showOwnerName ?? false);
       if (share === null) {
-        setFreezeStudioDatasets(false);
-        setFreezeStudioToggled(false);
+        setFreezeConsent(null);
+        setFreezeToggledKey(null);
       }
     }
   }
@@ -232,9 +237,9 @@ function ArtifactSharePopoverInner({
           setGrantInput("");
           setGrantError(null);
           if (result.value.share === null) {
-            setFreezeStudioDatasets(false);
+            setFreezeConsent(null);
           }
-          setFreezeStudioToggled(false);
+          setFreezeToggledKey(null);
         }
         onShareChanged(artifact.id, result.value.share);
       } else {
@@ -274,6 +279,21 @@ function ArtifactSharePopoverInner({
     isStudioHtml &&
     studioDeclaredSlugs.length > 0 &&
     resolvedStudioInspectedVersion === artifact.currentVersion;
+  const studioFreezeSourceSignature = studioDeclaredSlugs.join(",");
+  const currentFreezeKey =
+    canFreezeStudioDatasets && resolvedStudioInspectedVersion !== null
+      ? `${resolvedStudioInspectedVersion}:${studioFreezeSourceSignature}`
+      : null;
+  const freezeConsentVersion =
+    canFreezeStudioDatasets &&
+    freezeConsent !== null &&
+    freezeConsent.version === resolvedStudioInspectedVersion &&
+    freezeConsent.version === artifact.currentVersion &&
+    freezeConsent.sourceSignature === studioFreezeSourceSignature
+      ? freezeConsent.version
+      : null;
+  const freezeStudioDatasets = freezeConsentVersion !== null;
+  const freezeStudioToggled = currentFreezeKey !== null && freezeToggledKey === currentFreezeKey;
   const shareable = isShareableArtifactKind(artifact.kind);
   const isOutdated = share !== null && artifact.currentVersion > share.publishedVersion;
   const hasConfigChanges =
@@ -299,9 +319,9 @@ function ArtifactSharePopoverInner({
     setGrantInput("");
     setGrantError(null);
     if (nextShare === null) {
-      setFreezeStudioDatasets(false);
+      setFreezeConsent(null);
     }
-    setFreezeStudioToggled(false);
+    setFreezeToggledKey(null);
   };
 
   const refreshShareStatus = async () => {
@@ -396,6 +416,8 @@ function ArtifactSharePopoverInner({
   const runPublish = async (acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
+    const expectedArtifactVersion =
+      freezeConsentVersion ?? resolvedStudioInspectedVersion ?? artifact.currentVersion;
     const result = await publishShareCmd({
       environmentId,
       input: {
@@ -405,8 +427,8 @@ function ArtifactSharePopoverInner({
         defaultRole,
         grants: [...grants],
         showOwnerName,
-        expectedArtifactVersion: resolvedStudioInspectedVersion ?? artifact.currentVersion,
-        ...(canFreezeStudioDatasets && freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
+        expectedArtifactVersion,
+        ...(freezeConsentVersion !== null ? { freezeStudioDatasets: true } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -433,6 +455,8 @@ function ArtifactSharePopoverInner({
   const runUpdate = async (republishSnapshot: boolean, acknowledgedSnapshotSha256?: string) => {
     setBusy(true);
     setActionError(null);
+    const expectedArtifactVersion =
+      freezeConsentVersion ?? resolvedStudioInspectedVersion ?? artifact.currentVersion;
     const result = await updateShareCmd({
       environmentId,
       input: {
@@ -443,10 +467,10 @@ function ArtifactSharePopoverInner({
         grants: [...grants],
         showOwnerName,
         republishSnapshot,
-        ...(republishSnapshot
-          ? { expectedArtifactVersion: resolvedStudioInspectedVersion ?? artifact.currentVersion }
+        ...(republishSnapshot ? { expectedArtifactVersion } : {}),
+        ...(republishSnapshot && canFreezeStudioDatasets
+          ? { freezeStudioDatasets: freezeConsentVersion !== null }
           : {}),
-        ...(republishSnapshot && canFreezeStudioDatasets ? { freezeStudioDatasets } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -823,12 +847,24 @@ function ArtifactSharePopoverInner({
                     </span>
                     <Switch
                       size="sm"
-                      checked={canFreezeStudioDatasets && freezeStudioDatasets}
+                      checked={freezeStudioDatasets}
                       disabled={!canManageShare || busy || !canFreezeStudioDatasets}
                       onCheckedChange={(checked) => {
+                        if (!canFreezeStudioDatasets || resolvedStudioInspectedVersion === null) {
+                          return;
+                        }
                         markDirty();
-                        setFreezeStudioDatasets(checked);
-                        setFreezeStudioToggled(true);
+                        setFreezeConsent(
+                          checked
+                            ? {
+                                version: resolvedStudioInspectedVersion,
+                                sourceSignature: studioFreezeSourceSignature,
+                              }
+                            : null,
+                        );
+                        setFreezeToggledKey(
+                          `${resolvedStudioInspectedVersion}:${studioFreezeSourceSignature}`,
+                        );
                       }}
                     />
                   </label>

@@ -15,6 +15,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import "../../index.css";
+import { toastManager } from "../ui/toast";
 
 const ENV_ID = EnvironmentId.make("env-artifacts");
 const PROJECT_ID = ProjectId.make("proj-artifacts");
@@ -255,6 +256,7 @@ function setDesktopBridgeMock(enabled: boolean) {
 let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
 let mockShares: Array<ArtifactShareSummary> = [];
 const mockListShares = vi.fn();
+const mockGetShare = vi.fn();
 const mockPublishShare = vi.fn();
 const mockRevokeShare = vi.fn();
 let mockListArtifactsError: Error | null = null;
@@ -378,6 +380,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
     return async (payload: { readonly input: Record<string, unknown> }) => {
       const input = payload.input;
       if (label.endsWith("artifact-share-get")) {
+        mockGetShare(input);
         const share = mockShares.find((s) => s.artifactId === input.artifactId) ?? null;
         return { _tag: "Success", value: { share, relayConnected: true } };
       }
@@ -2084,6 +2087,94 @@ it("inspects latest version Studio dataset declarations even when viewing an old
     );
   } finally {
     mockPrimaryArtifactVersionOverride = null;
+    mockShares = [];
+  }
+});
+
+it("resolves live share URL on quick Copy (copying rotated URL and refusing revoked shares)", async () => {
+  const initialShare: ArtifactShareSummary = {
+    shareId: "share-copy-1",
+    artifactId: ARTIFACT_ID,
+    shareUrl: "https://app.b3hub.dev/s/StaleToken123456",
+    accessMode: "email_list",
+    defaultRole: "viewer",
+    grants: [],
+    publishedVersion: 2,
+    snapshotSeq: 1,
+    notifyMode: "digest",
+    showOwnerName: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  mockShares = [initialShare];
+  mockGetShare.mockClear();
+
+  const writeTextSpy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+  const toastSpy = vi.spyOn(toastManager, "add");
+  try {
+    await using screen = await render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/workspace"
+        snapshot={makeSnapshot()}
+      />,
+    );
+
+    const sharedChip = screen
+      .getByRole("group", { name: "Artifact collection" })
+      .getByRole("button", { name: /Shared/ });
+    await vi.waitFor(() => {
+      expect(sharedChip.element().textContent).toContain("1");
+    });
+    await userEvent.click(sharedChip);
+
+    const copyBtn = screen.getByRole("button", { name: "Copy share link for Architecture Spec" });
+    await expect.element(copyBtn).toBeVisible();
+
+    // Another client rotates the share token while this view is open.
+    mockShares = [
+      {
+        ...initialShare,
+        shareUrl: "https://app.b3hub.dev/s/RotatedToken789012",
+        updatedAt: "2026-11-28T22:30:00.000Z",
+      },
+    ];
+
+    await userEvent.click(copyBtn);
+    await vi.waitFor(() => {
+      expect(mockGetShare).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: PROJECT_ID, artifactId: ARTIFACT_ID }),
+      );
+      expect(writeTextSpy).toHaveBeenCalledWith("https://app.b3hub.dev/s/RotatedToken789012");
+    });
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "success", title: "Share link copied" }),
+    );
+
+    // Another client revokes the share while this view is still open.
+    writeTextSpy.mockClear();
+    toastSpy.mockClear();
+    mockGetShare.mockClear();
+    mockShares = [];
+
+    await userEvent.click(copyBtn);
+    await vi.waitFor(() => {
+      expect(mockGetShare).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: PROJECT_ID, artifactId: ARTIFACT_ID }),
+      );
+    });
+    expect(writeTextSpy).not.toHaveBeenCalled();
+    expect(toastSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "info",
+        title: "Share link is no longer active",
+      }),
+    );
+    await expect.element(screen.getByText("No shared artifacts yet.")).toBeVisible();
+  } finally {
+    writeTextSpy.mockRestore();
+    toastSpy.mockRestore();
     mockShares = [];
   }
 });
