@@ -24,8 +24,10 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -68,6 +70,7 @@ interface OutboxRow {
   readonly body: string;
   readonly dedupe_key: string | null;
   readonly source_run_id: string | null;
+  readonly reply_to_inbox_event_id?: string | null;
   readonly related_task_id: string | null;
   readonly related_artifact_id: string | null;
   readonly status: ProjectOutboxStatus;
@@ -258,6 +261,9 @@ const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   body: row.body,
   dedupeKey: row.dedupe_key,
   sourceRunId: row.source_run_id as RunId | null,
+  ...(row.reply_to_inbox_event_id != null
+    ? { replyToInboxEventId: row.reply_to_inbox_event_id }
+    : {}),
   relatedTaskId: row.related_task_id,
   relatedArtifactId: row.related_artifact_id,
   status: row.status,
@@ -367,6 +373,7 @@ export class ProjectOutboxService extends Context.Service<
           }
         | undefined;
       readonly sourceRunId?: RunId | null | undefined;
+      readonly replyToInboxEventId?: string | null | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
       /** One-tap choices; callers validate them with `outboxOptionsProblem` first. */
@@ -442,6 +449,7 @@ export class ProjectOutboxService extends Context.Service<
     readonly urgentUnreadCount: (
       projectId: ProjectId,
     ) => Effect.Effect<number, ProjectHubStorageError>;
+    readonly subscribePublished: Stream.Stream<ProjectOutboxMessage>;
   }
 >()("t3/projectHub/ProjectOutboxService") {}
 
@@ -463,6 +471,7 @@ const make = Effect.gen(function* () {
   const inbox = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
   const writeMutex = Semaphore.makeUnsafe(1);
+  const publishedPubSub = yield* PubSub.unbounded<ProjectOutboxMessage>();
 
   yield* db.sql`
     CREATE TABLE IF NOT EXISTS project_hub_outbox_answer_actors (
@@ -575,6 +584,10 @@ const make = Effect.gen(function* () {
             : null;
         const id = systemId ?? (yield* nextUuid());
         const sourceRunId = input.sourceRunId ?? null;
+        const replyToInboxEventId =
+          input.replyToInboxEventId !== undefined && input.replyToInboxEventId !== null
+            ? input.replyToInboxEventId.trim() || null
+            : null;
         const relatedTaskId = input.relatedTaskId ?? null;
         const relatedArtifactId = input.relatedArtifactId ?? null;
         const options =
@@ -713,6 +726,7 @@ const make = Effect.gen(function* () {
                   body,
                   dedupe_key,
                   source_run_id,
+                  reply_to_inbox_event_id,
                   related_task_id,
                   related_artifact_id,
                   status,
@@ -730,6 +744,7 @@ const make = Effect.gen(function* () {
                   ${input.body},
                   ${dedupeKey},
                   ${sourceRunId},
+                  ${replyToInboxEventId},
                   ${relatedTaskId},
                   ${relatedArtifactId},
                   ${status},
@@ -751,6 +766,7 @@ const make = Effect.gen(function* () {
                   body: input.body,
                   dedupeKey,
                   sourceRunId,
+                  ...(replyToInboxEventId !== null ? { replyToInboxEventId } : {}),
                   relatedTaskId,
                   relatedArtifactId,
                   status,
@@ -780,6 +796,7 @@ const make = Effect.gen(function* () {
       yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
     }
     if (published.inserted) {
+      yield* PubSub.publish(publishedPubSub, published.message);
       yield* recordOutboxAnalytics("project_hub.outbox.sent", {
         level: published.message.level,
         hasOptions: (published.message.options?.length ?? 0) > 0,
@@ -1712,6 +1729,7 @@ const make = Effect.gen(function* () {
     unreadCount,
     unreadAttentionLead,
     urgentUnreadCount,
+    subscribePublished: Stream.fromPubSub(publishedPubSub),
   });
 });
 

@@ -5828,10 +5828,30 @@ it.effect(
           expect(
             (
               notifyWithSeq.result as {
-                readonly outboxMessage: { readonly relatedTaskId: string | null };
+                readonly outboxMessage: {
+                  readonly relatedTaskId: string | null;
+                  readonly sourceRunId: string | null;
+                };
               }
             ).outboxMessage.relatedTaskId,
           ).toBe(taskA1.id);
+          expect(
+            (
+              notifyWithSeq.result as {
+                readonly outboxMessage: { readonly sourceRunId: string | null };
+              }
+            ).outboxMessage.sourceRunId,
+          ).not.toBeNull();
+
+          const badReplyTarget = yield* run("project_hub", {
+            action: "notify_user",
+            level: "attention",
+            title: "Wrong target",
+            body: "Should reject unknown inbox event",
+            replyToInboxEventId: "evt-does-not-belong-to-project-a",
+          });
+          expect(failureOf(badReplyTarget).code).toBe("invalid_request");
+          expect(failureOf(badReplyTarget).message).toContain("replyToInboxEventId");
 
           // 5. project_hub and project_memory invalid_request clarity checks.
           const missingSchedule = yield* run("project_hub", {

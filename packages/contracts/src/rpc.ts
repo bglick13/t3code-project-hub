@@ -75,6 +75,13 @@ import {
   ProjectHubRotateCoordinatorResult,
   ProjectHubScheduleUpstreamWatchdogInput,
   ProjectHubScheduleUpstreamWatchdogResult,
+  ProjectHubSlackConnectInput,
+  ProjectHubSlackCreateLinkCodeInput,
+  ProjectHubSlackDisconnectInput,
+  ProjectHubSlackGetStatusInput,
+  ProjectHubSlackStatus,
+  ProjectHubSlackUpdateHubInput,
+  ProjectHubSlackUpdateUsersInput,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
   ProjectHubSummariesSnapshot,
@@ -843,6 +850,12 @@ export const WS_METHODS = {
   projectHubGetDevOpsPolicy: "projectHub.getDevOpsPolicy",
   projectHubUpdateDevOpsPolicy: "projectHub.updateDevOpsPolicy",
   projectHubScheduleUpstreamWatchdog: "projectHub.scheduleUpstreamWatchdog",
+  projectHubSlackGetStatus: "projectHub.slackGetStatus",
+  projectHubSlackConnect: "projectHub.slackConnect",
+  projectHubSlackDisconnect: "projectHub.slackDisconnect",
+  projectHubSlackCreateLinkCode: "projectHub.slackCreateLinkCode",
+  projectHubSlackUpdateUsers: "projectHub.slackUpdateUsers",
+  projectHubSlackUpdateHub: "projectHub.slackUpdateHub",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -3065,6 +3078,42 @@ const WsProjectHubScheduleUpstreamWatchdogRpc = Rpc.make(
   },
 );
 
+const WsProjectHubSlackGetStatusRpc = Rpc.make(WS_METHODS.projectHubSlackGetStatus, {
+  payload: ProjectHubSlackGetStatusInput,
+  success: ProjectHubSlackStatus,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubSlackConnectRpc = Rpc.make(WS_METHODS.projectHubSlackConnect, {
+  payload: ProjectHubSlackConnectInput,
+  success: ProjectHubSlackStatus,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubSlackDisconnectRpc = Rpc.make(WS_METHODS.projectHubSlackDisconnect, {
+  payload: ProjectHubSlackDisconnectInput,
+  success: ProjectHubSlackStatus,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubSlackCreateLinkCodeRpc = Rpc.make(WS_METHODS.projectHubSlackCreateLinkCode, {
+  payload: ProjectHubSlackCreateLinkCodeInput,
+  success: ProjectHubSlackStatus,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubSlackUpdateUsersRpc = Rpc.make(WS_METHODS.projectHubSlackUpdateUsers, {
+  payload: ProjectHubSlackUpdateUsersInput,
+  success: ProjectHubSlackStatus,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubSlackUpdateHubRpc = Rpc.make(WS_METHODS.projectHubSlackUpdateHub, {
+  payload: ProjectHubSlackUpdateHubInput,
+  success: ProjectHubSlackStatus,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -3490,4 +3539,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubGetDevOpsPolicyRpc,
   WsProjectHubUpdateDevOpsPolicyRpc,
   WsProjectHubScheduleUpstreamWatchdogRpc,
+  WsProjectHubSlackGetStatusRpc,
+  WsProjectHubSlackConnectRpc,
+  WsProjectHubSlackDisconnectRpc,
+  WsProjectHubSlackCreateLinkCodeRpc,
+  WsProjectHubSlackUpdateUsersRpc,
+  WsProjectHubSlackUpdateHubRpc,
 ).middleware(RpcScopeAuthorization);

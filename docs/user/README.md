@@ -97,6 +97,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Mobile notifications](./mobile-notifications.md) — Push alerts, iOS Live Activities/widgets, and Android Live Updates.
 - [Guest links](./guest-links.md) — Sharing a live thread with a teammate in their browser (no account needed).
 - [Shareable artifacts](./shareable-artifacts.md) — Publishing hosted artifact snapshots (public or email-list links), external comments, and moderation.
+- [Slack bridge for Project Hub](./project-hub-slack.md) — Messaging enabled Project Hub Coordinators from Slack over Socket Mode with tag-free thread follow-ups and correlated replies.
 - [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to T3 Code over MCP, plus `t3 thread` host scripting.
 - [Secrets](./secrets.md) — 1Password CLI references and private in-thread agent secret cards.
 - [1Password service account](./secrets-1password-service-account.md) — Headless 1Password setup with a service account token.

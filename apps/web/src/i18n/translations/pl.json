@@ -26133,5 +26133,135 @@
   "17565585506fa999": "Nie wybrano artefaktu",
   "8034efca0a600219": "Opublikuj lub wybierz artefakt przed udostępnieniem.",
   "71b99ae6fabf696f": "Link udostępniania nie jest już aktywny",
-  "fda810d7ee172e32": "To udostępnienie zostało unieważnione gdzie indziej."
+  "fda810d7ee172e32": "To udostępnienie zostało unieważnione gdzie indziej.",
+  "c4955b010c0c6a0a": "Rozłączono",
+  "ac801a64519ff450": "Wstrzymano (skopiowany stan)",
+  "7ca1a1e2fc0fd299": "Wyłączone przez politykę",
+  "8ede7458c2cb56a8": ["Włącz Slacka dla ", ["project"]],
+  "191133a667ec3ca7": "np. t3code",
+  "2a569d3e1e42c190": ["Alias Slacka dla ", ["project"]],
+  "49d8e46e87fecb1f": ["ID kanału domowego dla ", ["project"]],
+  "33cd3c0aca1cccf1": "Nie udało się wczytać statusu Slacka.",
+  "3cef08a5077d37b6": "Slack zweryfikowany i połączony",
+  "2a45c9e5c2704825": "Nie udało się połączyć ze Slackiem",
+  "d0010d142d733f72": "Rozłączono Slacka i wyczyszczono tokeny",
+  "3c255e8e653bb5b0": "Rozłączono Slacka",
+  "d8e3256064f1d0c9": "Nie udało się rozłączyć Slacka",
+  "915c73131d216b68": "Nie udało się wygenerować kodu łączenia",
+  "eb405c5dc327c899": "Nie udało się autoryzować użytkownika Slacka",
+  "bf856d6089e1ed13": "Nie udało się usunąć użytkownika Slacka",
+  "1edb59e3c3f43915": "Zapisano ustawienia Slacka dla Huba",
+  "df32bae282540663": "Nie udało się zapisać ustawień Huba",
+  "247843bbb065b1ab": "Podłącz własną aplikację Slack przez Socket Mode, aby pisać do włączonych Koordynatorów Project Hub i otrzymywać skorelowane odpowiedzi w wątku.",
+  "45d34123b0d22f4f": "1. Utwórz aplikację Slack",
+  "0f6c0a34db0b0e81": "Utwórz dedykowaną aplikację Socket Mode dla tego środowiska ze wstępnie wypełnionymi uprawnieniami i zdarzeniami bota.",
+  "b55d03f4bc1ee6e1": ["Zapisano (••••", ["last4"], "), wklej, aby podmienić"],
+  "8e331128c9aeee65": "Lista dozwolonych operatorów typu fail-closed. Wiadomości od nieuprawnionych użytkowników Slacka są ignorowane.",
+  "919b6346b7820d61": "Autoryzuj się przez DM",
+  "de73750934826cbe": "Wygeneruj jednorazowy kod ważny przez 10 minut, a następnie wyślij go w DM do swojego bota Slack, aby dodać swoje ID użytkownika.",
+  "2507ad05ecc28301": ["Usuń operatora Slack ", ["userId"]],
+  "b8d8ee2e4a77ab66": "ID użytkownika Slack (np. U0123456789)",
+  "b7945e8623ef9b97": "ID użytkownika Slack",
+  "a1f68cc0174a4a56": "Nazwa wyświetlana (opcjonalnie)",
+  "90d1527efccc70ef": "Nazwa wyświetlana operatora",
+  "ffa1b6edda92383f": "Wybierz, które Project Huby przyjmują wiadomości ze Slacka, przypisz aliasy i opcjonalnie ustaw kanał domowy.",
+  "3a069e29e30b737f": "Hub wyłączony",
+  "edc1b4371931bc0a": "Włącz Slacka",
+  "93bed6914f4e45c0": "Alias",
+  "f90d73d622ff411d": "ID kanału domowego (opcjonalnie)",
+  "d1e6ada01d7cd534": "Twoja sesja nie ma uprawnień do przeglądania ustawień Slacka w Project Hub.",
+  "04846d1981b2758f": "Nie udało się wczytać statusu mostu Slack",
+  "4511671a75f1c165": "Wstrzymano dla skopiowanego stanu serwera",
+  "361dd0b5710267b9": "Ten serwer działa na skopiowanej bazie danych, dlatego Slack Socket Mode pozostaje rozłączony i nigdy nie przejmie zdarzeń na żywo z oryginalnego środowiska.",
+  "1bfa1d063c63abc3": "Wyłączone przez zarządzaną politykę",
+  "a105f8008fcb1b48": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wyłącza zewnętrzne webhooki i odbiór mostu Slack na tym hoście."
+  ],
+  "5c839e54b74e5ace": "Wykryto wiele połączeń Socket Mode",
+  "6e05418362ce37b7": [
+    "Slack zgłosił ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " aktywnych połączeń lub częste rozłączenia. Używaj jednej dedykowanej aplikacji Slack na środowisko B3, aby serwery nie rywalizowały o zdarzenia."
+  ],
+  "20e540120c2960cb": "Utwórz aplikację Slack",
+  "4b7210000a5ea77e": "Ukryj manifest YAML",
+  "0dc8eead3b31c111": "Manifest YAML",
+  "d315f24763c289a8": "Manifest aplikacji Slack do skopiowania (YAML)",
+  "23fd6ab37bab3be1": "Kopiuj YAML",
+  "5a4813c8edb4d8e8": "2. Wklej tokeny i połącz",
+  "87856f4df278c599": "Tokeny są zapisywane w trybie tylko do zapisu w magazynie sekretów serwera i nigdy nie wracają do przeglądarki.",
+  "e0e7c4fe99447747": [
+    "Workspace: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · Token aplikacji:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Token bota: ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "4fc1977ec4afca71": [
+    "Ostatni błąd: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61da658b7dbce752": "Token poziomu aplikacji (xapp-...)",
+  "36607da6f70b999c": "Token OAuth użytkownika bota (xoxb-...)",
+  "e1dd9a61025d54af": "Zweryfikuj i połącz",
+  "c9ffb292fd693a9d": "Wyczyść tokeny",
+  "b12889eb732c0fec": "Granica zaufania: uprawnienia użytkownika systemu",
+  "4a522eabcdad3b6e": "Autoryzacja użytkownika Slacka pozwala mu pisać do włączonych Koordynatorów Project Hub w tym środowisku. Koordynatorzy i workerzy działają z uprawnieniami użytkownika OS tego serwera. Autoryzuj wyłącznie osoby, którym ufasz z dostępem do powłoki na tym hoście.",
+  "28fe440297ac2a89": "Wygeneruj kod łączenia",
+  "017397783d66fb08": [
+    "Wyślij DM do swojego bota Slack:",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": [
+        "link ",
+        {
+          "i": 2,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "110c875a3b8ddbec": [
+    "Jednorazowy · pozostało prób: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c40f17b503c93564": "Żaden operator Slacka nie jest jeszcze autoryzowany. Wygeneruj kod łączenia lub dodaj ID użytkownika Slacka poniżej.",
+  "c681c6a03e8899d3": "Dodaj operatora",
+  "6c8dd2916eb6dd7d": "W tym środowisku nie ma jeszcze żadnego Project Huba. Najpierw włącz Project Hub w projekcie, aby skonfigurować jego alias Slacka.",
+  "d0dd0384ce558a0b": "Połącz środowisko, aby skonfigurować ustawienia Slacka w Project Hub.",
+  "e05682fd36bc217f": "Slack",
+  "d63da11ab5ca5a99": "Autoryzowani operatorzy Slacka",
+  "2c43128b48688a43": "Project Huby z włączonym Slackiem"
 }

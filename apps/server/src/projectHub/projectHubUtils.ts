@@ -393,3 +393,19 @@ export const decodeBoardTaskCursor = (
   }
   return { priority: candidate.p, seq: candidate.s };
 };
+
+export const scrubInlineSecrets = (value: string): string =>
+  value
+    .replaceAll(
+      /-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]+ PRIVATE KEY-----/g,
+      "[redacted-private-key]",
+    )
+    .replaceAll(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [redacted]")
+    .replaceAll(
+      /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+      "[redacted]",
+    )
+    .replaceAll(
+      /\b(token|secret|password|passwd|api_?key|authorization)=([^\s&"']+)/gi,
+      "$1=[redacted]",
+    );

@@ -343,6 +343,12 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubGetDevOpsPolicy]: "projectHub",
   [WS_METHODS.projectHubUpdateDevOpsPolicy]: "projectHub",
   [WS_METHODS.projectHubScheduleUpstreamWatchdog]: "projectHub",
+  [WS_METHODS.projectHubSlackGetStatus]: "projectHub",
+  [WS_METHODS.projectHubSlackConnect]: "projectHub",
+  [WS_METHODS.projectHubSlackDisconnect]: "projectHub",
+  [WS_METHODS.projectHubSlackCreateLinkCode]: "projectHub",
+  [WS_METHODS.projectHubSlackUpdateUsers]: "projectHub",
+  [WS_METHODS.projectHubSlackUpdateHub]: "projectHub",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";
@@ -355,6 +361,7 @@ const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set([
   WS_METHODS.serverGetProcessDiagnostics,
   WS_METHODS.serverGetProcessResourceHistory,
   WS_METHODS.serverSignalProcess,
+  WS_METHODS.projectHubSlackConnect,
 ]);
 
 /** Add after RpcScopeAuthorization to wrap authorization and record rejected calls. */

@@ -71,6 +71,7 @@ import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
+import * as SlackOutboundMirror from "./slack/SlackOutboundMirror.ts";
 import {
   hasPotentialPeerMentions,
   isRemoteEnvironment,
@@ -1631,6 +1632,47 @@ const formatJsonInboxEventLine = (
   };
 };
 
+const readSlackInboxMetadata = (
+  event: ProjectInboxEvent,
+): {
+  readonly teamId: string;
+  readonly channelId: string;
+  readonly threadTs: string;
+  readonly isDm: boolean;
+} | null => {
+  if (
+    event.kind !== "user_message" ||
+    event.payload === null ||
+    typeof event.payload !== "object" ||
+    Array.isArray(event.payload)
+  ) {
+    return null;
+  }
+  const slack = (event.payload as { readonly slack?: unknown }).slack;
+  if (slack === null || typeof slack !== "object" || Array.isArray(slack)) {
+    return null;
+  }
+  const candidate = slack as {
+    readonly teamId?: unknown;
+    readonly channelId?: unknown;
+    readonly threadTs?: unknown;
+    readonly isDm?: unknown;
+  };
+  if (
+    typeof candidate.teamId !== "string" ||
+    typeof candidate.channelId !== "string" ||
+    typeof candidate.threadTs !== "string"
+  ) {
+    return null;
+  }
+  return {
+    teamId: candidate.teamId,
+    channelId: candidate.channelId,
+    threadTs: candidate.threadTs,
+    isDm: candidate.isDm === true,
+  };
+};
+
 function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   readonly prompt: string;
   readonly includedEventIds: ReadonlyArray<string>;
@@ -1670,6 +1712,15 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
       !Array.isArray(event.payload) &&
       (event.payload as { readonly artifactComment?: unknown }).artifactComment !== undefined,
   );
+  const slackDestinations = new Set<string>();
+  for (const event of orderedEvents) {
+    const slackMeta = readSlackInboxMetadata(event);
+    if (slackMeta !== null) {
+      slackDestinations.add(`${slackMeta.teamId}:${slackMeta.channelId}:${slackMeta.threadTs}`);
+    }
+  }
+  const hasSlackMessage = slackDestinations.size > 0;
+  const hasMultipleSlackDestinations = slackDestinations.size > 1;
   const baseFooterLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
@@ -1683,6 +1734,15 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
           `For \`cross_project_message\` events: triage locally; only send a follow-up via \`project_hub\` \`message_project\` with \`replyToEventId\` and \`hopCount = incoming hopCount + 1\` when \`hopCount < ${MAX_CROSS_PROJECT_HOP_COUNT}\` (never bounce back when \`hopCount >= ${MAX_CROSS_PROJECT_HOP_COUNT}\`).`,
         ]
       : []),
+    ...(hasMultipleSlackDestinations
+      ? [
+          "For Slack messages in this batch: messages came from multiple Slack threads/DMs. Pass `replyToInboxEventId` (each Slack event's `inboxEventId`) on every `project_hub` `notify_user` call so each reply posts only to its originating Slack thread/DM and never leaks across channels.",
+        ]
+      : hasSlackMessage
+        ? [
+            "For Slack messages in this batch: calling `project_hub` `notify_user` mirrors your concise reply back to the originating Slack thread (you may pass `replyToInboxEventId` explicitly).",
+          ]
+        : []),
   ];
   const header = headerLines.join("\n");
   const worstFooter = [
@@ -1707,6 +1767,7 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   for (let i = 0; i < orderedEvents.length; i += 1) {
     const event = orderedEvents[i]!;
     const outboxAnswer = ProjectOutboxService.readOutboxAnswer(event.payload);
+    const slackMeta = readSlackInboxMetadata(event);
     let lineTruncated = hasPreTruncatedInboxPayload(event);
     const line =
       event.kind === "cross_project_message"
@@ -1721,15 +1782,40 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
               outboxAnswer,
               outboxAnswerGroups.get(outboxAnswer.messageId)!,
             )
-          : (() => {
-              const formatted = formatJsonInboxEventLine(
-                event,
-                maxBodyChars,
-                MAX_BATCH_EVENT_PAYLOAD_CHARS,
-              );
-              if (formatted.truncated) lineTruncated = true;
-              return formatted.line;
-            })();
+          : slackMeta !== null
+            ? (() => {
+                const payloadObj = event.payload as {
+                  readonly text?: unknown;
+                  readonly author?: unknown;
+                };
+                const author =
+                  typeof payloadObj.author === "string" && payloadObj.author.length > 0
+                    ? payloadObj.author
+                    : "Slack user";
+                const text = typeof payloadObj.text === "string" ? payloadObj.text : "";
+                const surface = slackMeta.isDm
+                  ? `DM ${slackMeta.channelId}`
+                  : `channel ${slackMeta.channelId} thread ${slackMeta.threadTs}`;
+                const prefix = `- [user_message] (source=slack, inboxEventId=${event.id}, ${surface}, from=${author}, at=${event.createdAt}): `;
+                const remaining = Math.max(
+                  32,
+                  Math.min(maxBodyChars, MAX_BATCH_EVENT_PAYLOAD_CHARS) - prefix.length,
+                );
+                const clipped = truncateWithMarker(text, remaining, {
+                  sourceHint: describeInboxEventSource(event),
+                });
+                if (clipped.truncated) lineTruncated = true;
+                return `${prefix}${clipped.text}`;
+              })()
+            : (() => {
+                const formatted = formatJsonInboxEventLine(
+                  event,
+                  maxBodyChars,
+                  MAX_BATCH_EVENT_PAYLOAD_CHARS,
+                );
+                if (formatted.truncated) lineTruncated = true;
+                return formatted.line;
+              })();
     const lineCost = (eventLines.length > 0 ? 1 : 0) + line.length;
 
     if (usedChars + lineCost <= maxBodyChars) {
@@ -1896,6 +1982,9 @@ const make = Effect.gen(function* () {
     ProjectCircuitBreakerService.ProjectCircuitBreakerService,
   );
   const devOpsLoopsOpt = yield* Effect.serviceOption(ProjectHubDevOpsLoops.ProjectHubDevOpsLoops);
+  const slackOutboundMirrorOpt = yield* Effect.serviceOption(
+    SlackOutboundMirror.SlackOutboundMirror,
+  );
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
@@ -2552,6 +2641,16 @@ const make = Effect.gen(function* () {
                 omittedEventIds,
               })
               .pipe(
+                Effect.tap(() =>
+                  Option.isSome(slackOutboundMirrorOpt)
+                    ? slackOutboundMirrorOpt.value
+                        .onInboxEventsFailed({
+                          projectId,
+                          inboxEventIds: includedEventIds,
+                        })
+                        .pipe(Effect.ignore)
+                    : Effect.void,
+                ),
                 Effect.catch((failError) =>
                   Effect.logWarning("ProjectHub failBatch failed", {
                     projectId,
@@ -6007,6 +6106,17 @@ const make = Effect.gen(function* () {
               // Never self-trigger on the Coordinator's own turns, but flush deferred/threshold rotations
               // and schedule any pending inbox rows once a turn settles.
               if (config.coordinatorThreadId === event.threadId) {
+                if (Option.isSome(slackOutboundMirrorOpt)) {
+                  yield* forkParked(
+                    slackOutboundMirrorOpt.value
+                      .onCoordinatorRunSettled({
+                        projectId: shell.projectId,
+                        runId: event.payload.id,
+                        status,
+                      })
+                      .pipe(Effect.ignore),
+                  );
+                }
                 yield* rotationService.syncCoordinatorModelFromSettledRun({
                   projectId: shell.projectId,
                   coordinatorThreadId: event.threadId,

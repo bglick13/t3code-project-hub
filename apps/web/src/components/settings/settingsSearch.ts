@@ -32,6 +32,7 @@ export type SettingsPath =
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
+  | "/settings/project-hub"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -110,6 +111,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
+  "/settings/project-hub": msg("Project Hub"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -158,6 +160,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
+      "/settings/project-hub",
     ],
   },
   {
@@ -1568,6 +1571,30 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/archived",
     searchTerms: [msg("restore reopen deleted history projects")],
   },
+  {
+    id: "project-hub-slack",
+    title: msg("Slack"),
+    to: "/settings/project-hub",
+    searchTerms: ["slack", "socket mode", "coordinator", "project hub", "bot", "xapp", "xoxb"],
+    scope: "environment",
+    environmentOnly: true,
+  },
+  {
+    id: "project-hub-slack-operators",
+    title: msg("Authorized Slack operators"),
+    to: "/settings/project-hub",
+    searchTerms: ["slack", "operators", "allowlist", "link code", "authorize"],
+    scope: "environment",
+    environmentOnly: true,
+  },
+  {
+    id: "project-hub-slack-hubs",
+    title: msg("Slack-enabled Project Hubs"),
+    to: "/settings/project-hub",
+    searchTerms: ["slack", "handles", "home channel", "project hub"],
+    scope: "environment",
+    environmentOnly: true,
+  },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 
 export type SettingsSearchItemId = (typeof SETTINGS_SEARCH_ITEMS)[number]["id"];
@@ -1594,6 +1621,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
+  "/settings/project-hub": "environment",
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

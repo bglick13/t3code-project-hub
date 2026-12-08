@@ -24302,5 +24302,136 @@
   "17565585506fa999": "Ingen artefakt vald",
   "8034efca0a600219": "Publicera eller välj en artefakt innan du delar.",
   "71b99ae6fabf696f": "Delningslänken är inte längre aktiv",
-  "fda810d7ee172e32": "Den här delningen återkallades på annat håll."
+  "fda810d7ee172e32": "Den här delningen återkallades på annat håll.",
+  "c4955b010c0c6a0a": "Frånkopplad",
+  "ac801a64519ff450": "Pausad (kopierat tillstånd)",
+  "7ca1a1e2fc0fd299": "Inaktiverad av policy",
+  "8ede7458c2cb56a8": ["Aktivera Slack för ", ["project"]],
+  "191133a667ec3ca7": "t.ex. t3code",
+  "2a569d3e1e42c190": ["Slack-handle för ", ["project"]],
+  "49d8e46e87fecb1f": ["Hemkanal-ID för ", ["project"]],
+  "33cd3c0aca1cccf1": "Kunde inte läsa in Slack-status.",
+  "3cef08a5077d37b6": "Slack verifierad och ansluten",
+  "2a45c9e5c2704825": "Kunde inte ansluta till Slack",
+  "d0010d142d733f72": "Slack frånkopplad och token rensade",
+  "3c255e8e653bb5b0": "Slack frånkopplad",
+  "d8e3256064f1d0c9": "Kunde inte koppla från Slack",
+  "915c73131d216b68": "Kunde inte skapa länkkod",
+  "eb405c5dc327c899": "Kunde inte auktorisera Slack-användare",
+  "bf856d6089e1ed13": "Kunde inte ta bort Slack-användare",
+  "1edb59e3c3f43915": "Slack-inställningar för Hub sparade",
+  "df32bae282540663": "Kunde inte spara Hub-inställningar",
+  "247843bbb065b1ab": "Anslut en egen Slack-app via Socket Mode för att skriva till aktiverade Project Hub-koordinatorer och få korrelerade svar i tråden.",
+  "45d34123b0d22f4f": "1. Skapa en Slack-app",
+  "0f6c0a34db0b0e81": "Skapa en dedikerad Socket Mode-app för den här miljön med förifyllda behörigheter och bot-händelser.",
+  "b55d03f4bc1ee6e1": ["Sparad (••••", ["last4"], "), klistra in för att rotera"],
+  "8e331128c9aeee65": "Fail-closed-lista för operatörer. Meddelanden från olistade Slack-användare ignoreras.",
+  "919b6346b7820d61": "Auktorisera dig via DM",
+  "de73750934826cbe": "Generera en engångskod giltig i 10 minuter och skicka den som DM till din Slack-bot för att registrera ditt Slack-användar-ID.",
+  "2507ad05ecc28301": ["Ta bort Slack-operatör ", ["userId"]],
+  "b8d8ee2e4a77ab66": "Slack-användar-ID (t.ex. U0123456789)",
+  "b7945e8623ef9b97": "Slack-användar-ID",
+  "a1f68cc0174a4a56": "Visningsnamn (valfritt)",
+  "90d1527efccc70ef": "Operatörens visningsnamn",
+  "ffa1b6edda92383f": "Välj vilka Project Hubs som tar emot Slack-meddelanden, tilldela handles och ange valfri hemkanal.",
+  "3a069e29e30b737f": "Hub inaktiverad",
+  "edc1b4371931bc0a": "Aktivera Slack",
+  "93bed6914f4e45c0": "Handle",
+  "f90d73d622ff411d": "Hemkanal-ID (valfritt)",
+  "d1e6ada01d7cd534": "Din session saknar behörighet att visa Project Hubs Slack-inställningar.",
+  "04846d1981b2758f": "Kunde inte läsa in status för Slack-bryggan",
+  "4511671a75f1c165": "Pausad på kopierat servertillstånd",
+  "361dd0b5710267b9": "Den här servern kör på en kopierad databas, så Slack Socket Mode förblir frånkopplad och stjäl aldrig livehändelser från den ursprungliga miljön.",
+  "1bfa1d063c63abc3": "Inaktiverad av hanterad policy",
+  "a105f8008fcb1b48": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " inaktiverar externa webhooks och mottagning via Slack-bryggan på den här värden."
+  ],
+  "5c839e54b74e5ace": "Flera Socket Mode-anslutningar upptäcktes",
+  "6e05418362ce37b7": [
+    "Slack rapporterade ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " aktiva anslutningar eller snabba frånkopplingar. Använd en dedikerad Slack-app per B3-miljö så att aktiva servrar inte konkurrerar om händelser."
+  ],
+  "20e540120c2960cb": "Skapa Slack-app",
+  "4b7210000a5ea77e": "Dölj manifest-YAML",
+  "0dc8eead3b31c111": "Manifest-YAML",
+  "d315f24763c289a8": "Kopierbart Slack-appmanifest (YAML)",
+  "23fd6ab37bab3be1": "Kopiera YAML",
+  "5a4813c8edb4d8e8": "2. Klistra in token och anslut",
+  "87856f4df278c599": "Token sparas endast för skrivning i serverns hemlighetslager och returneras aldrig till webbläsaren.",
+  "e0e7c4fe99447747": [
+    "Arbetsyta: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · App-token:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Bot-token: ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "4fc1977ec4afca71": [
+    "Senaste fel: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61da658b7dbce752": "Token på appnivå (xapp-...)",
+  "36607da6f70b999c": "Bot User OAuth-token (xoxb-...)",
+  "e1dd9a61025d54af": "Verifiera och anslut",
+  "c9ffb292fd693a9d": "Rensa token",
+  "b12889eb732c0fec": "Förtroendegräns: OS-användarens behörighet",
+  "4a522eabcdad3b6e": "Att auktorisera en Slack-användare låter dem skicka meddelanden till aktiverade Project Hub-koordinatorer i den här miljön. Koordinatorer och workers körs med den här serverns OS-användarbehörighet. Auktorisera bara personer du litar på med skalåtkomst på värden.",
+  "28fe440297ac2a89": "Skapa länkkod",
+  "017397783d66fb08": [
+    "Skicka DM till din Slack-bot:",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": [
+        "link ",
+        {
+          "i": 2,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "110c875a3b8ddbec": [
+    "Engångskod · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " försök kvar"
+  ],
+  "c40f17b503c93564": "Inga Slack-operatörer är auktoriserade ännu. Skapa en länkkod eller lägg till ett Slack-användar-ID nedan.",
+  "c681c6a03e8899d3": "Lägg till operatör",
+  "6c8dd2916eb6dd7d": "Det finns inga Project Hubs i den här miljön ännu. Aktivera Project Hub på ett projekt först för att konfigurera dess Slack-handle.",
+  "d0dd0384ce558a0b": "Anslut en miljö för att konfigurera Project Hubs Slack-inställningar.",
+  "e05682fd36bc217f": "Slack",
+  "d63da11ab5ca5a99": "Auktoriserade Slack-operatörer",
+  "2c43128b48688a43": "Slack-aktiverade Project Hubs"
 }

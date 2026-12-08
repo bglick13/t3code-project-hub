@@ -3856,6 +3856,21 @@ const makeHandlers = (
                 input.relatedTaskId.trim().length === 0
                   ? input.relatedTaskId
                   : yield* resolveBoardTaskId(hub, projectId, input.relatedTaskId);
+              const replyToInboxEventId = input.replyToInboxEventId;
+              if (replyToInboxEventId !== undefined) {
+                const targetInboxEvent = yield* hub.inbox
+                  .getEventById(projectId, replyToInboxEventId)
+                  .pipe(Effect.mapError(mapDomainError));
+                if (targetInboxEvent === null) {
+                  return yield* invalid(
+                    `\`project_hub notify_user\`: \`replyToInboxEventId\` '${replyToInboxEventId}' was not found in this Project Hub.`,
+                  );
+                }
+              }
+              const sourceRunId =
+                access.isCoordinator && !access.reachedFromOtherHub
+                  ? (access.caller.caller?.activeRunId ?? null)
+                  : null;
               return {
                 outboxMessage: yield* hub.outbox
                   .publish({
@@ -3863,6 +3878,8 @@ const makeHandlers = (
                     level,
                     title,
                     body,
+                    ...(sourceRunId === null ? {} : { sourceRunId }),
+                    ...(replyToInboxEventId === undefined ? {} : { replyToInboxEventId }),
                     ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
                     ...(resolvedRelatedTaskId === undefined
                       ? {}

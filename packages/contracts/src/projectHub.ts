@@ -1441,6 +1441,7 @@ export const ProjectOutboxMessage = Schema.Struct({
   body: Schema.String,
   dedupeKey: Schema.NullOr(Schema.String),
   sourceRunId: Schema.NullOr(RunId),
+  replyToInboxEventId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   relatedTaskId: Schema.NullOr(Schema.String),
   relatedArtifactId: Schema.NullOr(Schema.String),
   status: ProjectOutboxStatus,
@@ -2617,6 +2618,107 @@ export function classifyProjectHubRepoPaths(
   }
   return { protectedUpstreamPaths, sensitiveForkReleasePaths };
 }
+
+export const ProjectHubSlackConnectionState = Schema.Literals([
+  "disconnected",
+  "connecting",
+  "connected",
+  "error",
+  "paused_copied_state",
+  "policy_disabled",
+]);
+export type ProjectHubSlackConnectionState = typeof ProjectHubSlackConnectionState.Type;
+
+export const ProjectHubSlackMirrorOutboxMode = Schema.Literals([
+  "off",
+  "correlated_only",
+  "attention",
+]);
+export type ProjectHubSlackMirrorOutboxMode = typeof ProjectHubSlackMirrorOutboxMode.Type;
+
+export const ProjectHubSlackUser = Schema.Struct({
+  userId: TrimmedNonEmptyString,
+  displayName: Schema.String,
+  addedBy: Schema.String,
+  addedAt: IsoDateTime,
+});
+export type ProjectHubSlackUser = typeof ProjectHubSlackUser.Type;
+
+export const ProjectHubSlackHubConfig = Schema.Struct({
+  projectId: ProjectId,
+  projectTitle: Schema.String,
+  hubEnabled: Schema.Boolean,
+  enabled: Schema.Boolean,
+  handle: Schema.NullOr(TrimmedNonEmptyString),
+  homeChannelId: Schema.NullOr(TrimmedNonEmptyString),
+  mirrorOutboxMode: ProjectHubSlackMirrorOutboxMode,
+});
+export type ProjectHubSlackHubConfig = typeof ProjectHubSlackHubConfig.Type;
+
+export const ProjectHubSlackPendingLinkCode = Schema.Struct({
+  code: TrimmedNonEmptyString,
+  expiresAt: IsoDateTime,
+  remainingAttempts: NonNegativeInt,
+});
+export type ProjectHubSlackPendingLinkCode = typeof ProjectHubSlackPendingLinkCode.Type;
+
+export const ProjectHubSlackStatus = Schema.Struct({
+  configured: Schema.Boolean,
+  enabled: Schema.Boolean,
+  connectionState: ProjectHubSlackConnectionState,
+  copiedStateBlocked: Schema.Boolean,
+  policyDeniedBy: Schema.NullOr(Schema.String),
+  teamId: Schema.NullOr(TrimmedNonEmptyString),
+  teamName: Schema.NullOr(Schema.String),
+  appId: Schema.NullOr(TrimmedNonEmptyString),
+  botUserId: Schema.NullOr(TrimmedNonEmptyString),
+  appTokenLast4: Schema.NullOr(Schema.String),
+  botTokenLast4: Schema.NullOr(Schema.String),
+  numConnections: NonNegativeInt,
+  multiConnectionWarning: Schema.Boolean,
+  lastError: Schema.NullOr(Schema.String),
+  lastConnectedAt: Schema.NullOr(IsoDateTime),
+  users: Schema.Array(ProjectHubSlackUser),
+  hubs: Schema.Array(ProjectHubSlackHubConfig),
+  pendingLinkCode: Schema.NullOr(ProjectHubSlackPendingLinkCode),
+  manifestYaml: Schema.String,
+  createAppUrl: Schema.String,
+});
+export type ProjectHubSlackStatus = typeof ProjectHubSlackStatus.Type;
+
+export const ProjectHubSlackGetStatusInput = Schema.Struct({});
+export type ProjectHubSlackGetStatusInput = typeof ProjectHubSlackGetStatusInput.Type;
+
+export const ProjectHubSlackConnectInput = Schema.Struct({
+  appToken: Schema.optional(TrimmedNonEmptyString),
+  botToken: Schema.optional(TrimmedNonEmptyString),
+  enabled: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubSlackConnectInput = typeof ProjectHubSlackConnectInput.Type;
+
+export const ProjectHubSlackDisconnectInput = Schema.Struct({
+  clearTokens: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubSlackDisconnectInput = typeof ProjectHubSlackDisconnectInput.Type;
+
+export const ProjectHubSlackCreateLinkCodeInput = Schema.Struct({});
+export type ProjectHubSlackCreateLinkCodeInput = typeof ProjectHubSlackCreateLinkCodeInput.Type;
+
+export const ProjectHubSlackUpdateUsersInput = Schema.Struct({
+  action: Schema.Literals(["add", "remove"]),
+  userId: TrimmedNonEmptyString,
+  displayName: Schema.optional(Schema.String),
+});
+export type ProjectHubSlackUpdateUsersInput = typeof ProjectHubSlackUpdateUsersInput.Type;
+
+export const ProjectHubSlackUpdateHubInput = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.optional(Schema.Boolean),
+  handle: Schema.optional(Schema.NullOr(Schema.String)),
+  homeChannelId: Schema.optional(Schema.NullOr(Schema.String)),
+  mirrorOutboxMode: Schema.optional(ProjectHubSlackMirrorOutboxMode),
+});
+export type ProjectHubSlackUpdateHubInput = typeof ProjectHubSlackUpdateHubInput.Type;
 
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",

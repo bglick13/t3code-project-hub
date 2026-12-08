@@ -1,0 +1,859 @@
+import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentId,
+  ProjectHubSlackConnectionState,
+  ProjectHubSlackHubConfig,
+  ProjectHubSlackStatus,
+} from "@t3tools/contracts";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  KeyRoundIcon,
+  Link2Icon,
+  RefreshCwIcon,
+  ShieldAlertIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { m as resolveMessage } from "../../i18n/messages";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
+import { stackedThreadToast, toastManager } from "../ui/toast";
+import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
+import { useSettingsScope } from "./SettingsScopeContext";
+import { useSearchableSetting } from "./settingsSearch";
+
+const CONNECTION_STATE_LABELS: Readonly<Record<ProjectHubSlackConnectionState, string | Msg>> = {
+  connected: msg("Connected"),
+  connecting: msg("Connecting"),
+  disconnected: msg("Disconnected"),
+  error: msg("Error"),
+  paused_copied_state: msg("Paused (copied state)"),
+  policy_disabled: msg("Disabled by policy"),
+};
+
+function connectionBadgeVariant(
+  state: ProjectHubSlackConnectionState,
+): "success" | "warning" | "error" | "secondary" | "info" {
+  switch (state) {
+    case "connected":
+      return "success";
+    case "connecting":
+      return "info";
+    case "paused_copied_state":
+    case "policy_disabled":
+      return "warning";
+    case "error":
+      return "error";
+    case "disconnected":
+      return "secondary";
+  }
+}
+
+function HubSlackConfigRow({
+  hub,
+  canEdit,
+  saving,
+  onSave,
+}: {
+  readonly hub: ProjectHubSlackHubConfig;
+  readonly canEdit: boolean;
+  readonly saving: boolean;
+  readonly onSave: (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly enabled: boolean;
+    readonly handle: string | null;
+    readonly homeChannelId: string | null;
+  }) => Promise<void>;
+}) {
+  const gt = useGT();
+  const [syncedSignature, setSyncedSignature] = useState(
+    `${hub.enabled}:${hub.handle ?? ""}:${hub.homeChannelId ?? ""}`,
+  );
+  const [enabled, setEnabled] = useState(hub.enabled);
+  const [handle, setHandle] = useState(hub.handle ?? "");
+  const [homeChannelId, setHomeChannelId] = useState(hub.homeChannelId ?? "");
+
+  const incomingSignature = `${hub.enabled}:${hub.handle ?? ""}:${hub.homeChannelId ?? ""}`;
+  if (syncedSignature !== incomingSignature) {
+    setSyncedSignature(incomingSignature);
+    setEnabled(hub.enabled);
+    setHandle(hub.handle ?? "");
+    setHomeChannelId(hub.homeChannelId ?? "");
+  }
+
+  const normalizedHandle = handle.trim().toLowerCase() || null;
+  const normalizedHomeChannelId = homeChannelId.trim().toUpperCase() || null;
+  const isDirty =
+    enabled !== hub.enabled ||
+    normalizedHandle !== (hub.handle ?? null) ||
+    normalizedHomeChannelId !== (hub.homeChannelId ?? null);
+
+  return (
+    <div className="flex flex-col gap-3 px-3 py-3 sm:px-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-sm font-medium text-foreground">{hub.projectTitle}</span>
+          {!hub.hubEnabled ? (
+            <Badge variant="secondary" size="sm">
+              <T>Hub disabled</T>
+            </Badge>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground">
+            <T>Enable Slack</T>
+          </span>
+          <Switch
+            checked={enabled}
+            disabled={!canEdit || saving}
+            aria-label={gt`Enable Slack for ${{ project: hub.projectTitle }}`}
+            onCheckedChange={(checked) => setEnabled(Boolean(checked))}
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-muted-foreground">
+            <T>Handle</T>
+          </label>
+          <Input
+            size="sm"
+            value={handle}
+            disabled={!canEdit || saving}
+            placeholder={gt`e.g. t3code`}
+            aria-label={gt`Slack handle for ${{ project: hub.projectTitle }}`}
+            onChange={(event) => setHandle(event.currentTarget.value)}
+          />
+        </div>
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-muted-foreground">
+            <T>Home channel ID (optional)</T>
+          </label>
+          <Input
+            size="sm"
+            value={homeChannelId}
+            disabled={!canEdit || saving}
+            placeholder="C0123456789"
+            aria-label={gt`Home channel ID for ${{ project: hub.projectTitle }}`}
+            onChange={(event) => setHomeChannelId(event.currentTarget.value)}
+          />
+        </div>
+        <Button
+          size="sm"
+          variant={isDirty ? "default" : "outline"}
+          disabled={!canEdit || saving || !isDirty}
+          onClick={() =>
+            void onSave({
+              projectId: hub.projectId,
+              enabled,
+              handle: normalizedHandle,
+              homeChannelId: normalizedHomeChannelId,
+            })
+          }
+        >
+          <T>Save</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function ProjectHubSlackEnvironmentPanel({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const searchableSetting = useSearchableSetting();
+
+  const canRead = useAtomValue(
+    serverEnvironment.projectHubSlackGetStatus.permissionAtom(environmentId),
+  );
+  const canConnect = useAtomValue(
+    serverEnvironment.projectHubSlackConnect.permissionAtom(environmentId),
+  );
+  const canDisconnect = useAtomValue(
+    serverEnvironment.projectHubSlackDisconnect.permissionAtom(environmentId),
+  );
+  const canManageUsers = useAtomValue(
+    serverEnvironment.projectHubSlackUpdateUsers.permissionAtom(environmentId),
+  );
+  const canCreateLinkCode = useAtomValue(
+    serverEnvironment.projectHubSlackCreateLinkCode.permissionAtom(environmentId),
+  );
+  const canUpdateHub = useAtomValue(
+    serverEnvironment.projectHubSlackUpdateHub.permissionAtom(environmentId),
+  );
+
+  const runGetStatus = useAtomCommand(serverEnvironment.projectHubSlackGetStatus, {
+    reportFailure: false,
+  });
+  const runConnect = useAtomCommand(serverEnvironment.projectHubSlackConnect, {
+    reportFailure: false,
+  });
+  const runDisconnect = useAtomCommand(serverEnvironment.projectHubSlackDisconnect, {
+    reportFailure: false,
+  });
+  const runCreateLinkCode = useAtomCommand(serverEnvironment.projectHubSlackCreateLinkCode, {
+    reportFailure: false,
+  });
+  const runUpdateUsers = useAtomCommand(serverEnvironment.projectHubSlackUpdateUsers, {
+    reportFailure: false,
+  });
+  const runUpdateHub = useAtomCommand(serverEnvironment.projectHubSlackUpdateHub, {
+    reportFailure: false,
+  });
+
+  const [status, setStatus] = useState<ProjectHubSlackStatus | null>(null);
+  const [loading, setLoading] = useState(canRead);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [showManifestYaml, setShowManifestYaml] = useState(false);
+  const [appTokenInput, setAppTokenInput] = useState("");
+  const [botTokenInput, setBotTokenInput] = useState("");
+  const [manualUserId, setManualUserId] = useState("");
+  const [manualDisplayName, setManualDisplayName] = useState("");
+
+  const { copyToClipboard: copyYaml, isCopied: yamlCopied } = useCopyToClipboard();
+  const { copyToClipboard: copyLinkCmd, isCopied: linkCmdCopied } = useCopyToClipboard();
+
+  const reportError = (title: string, error: unknown) => {
+    const detail = thrownErrorMessage(error, resolveMessage) ?? gt`An error occurred.`;
+    setActionError(detail);
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title,
+        description: detail,
+      }),
+    );
+  };
+
+  const refreshStatus = async () => {
+    if (!canRead) return;
+    setLoading(true);
+    setLoadError(null);
+    const result = await runGetStatus({ environmentId, input: {} });
+    setLoading(false);
+    if (result._tag === "Success") {
+      setStatus(result.value);
+    } else {
+      setLoadError(
+        thrownErrorMessage(squashAtomCommandFailure(result), resolveMessage) ??
+          gt`Could not load Slack status.`,
+      );
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads Slack bridge status from the selected server environment
+  useEffect(() => {
+    if (!canRead) return;
+    let active = true;
+    void (async () => {
+      const result = await runGetStatus({ environmentId, input: {} });
+      if (!active) return;
+      setLoading(false);
+      if (result._tag === "Success") {
+        setStatus(result.value);
+        setLoadError(null);
+      } else {
+        setLoadError(
+          thrownErrorMessage(squashAtomCommandFailure(result), resolveMessage) ??
+            gt`Could not load Slack status.`,
+        );
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [canRead, environmentId, gt, runGetStatus]);
+
+  const handleConnect = async () => {
+    setBusyAction("connect");
+    setActionError(null);
+    const trimmedApp = appTokenInput.trim();
+    const trimmedBot = botTokenInput.trim();
+    const result = await runConnect({
+      environmentId,
+      input: {
+        ...(trimmedApp.length > 0 ? { appToken: trimmedApp } : {}),
+        ...(trimmedBot.length > 0 ? { botToken: trimmedBot } : {}),
+        enabled: true,
+      },
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      setStatus(result.value);
+      setAppTokenInput("");
+      setBotTokenInput("");
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt`Slack verified and connected`,
+        }),
+      );
+    } else {
+      reportError(gt`Could not connect Slack`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleDisconnect = async (clearTokens: boolean) => {
+    setBusyAction(clearTokens ? "clear" : "disconnect");
+    setActionError(null);
+    const result = await runDisconnect({
+      environmentId,
+      input: { clearTokens },
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      setStatus(result.value);
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: clearTokens ? gt`Slack disconnected and tokens cleared` : gt`Slack disconnected`,
+        }),
+      );
+    } else {
+      reportError(gt`Could not disconnect Slack`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleCreateLinkCode = async () => {
+    setBusyAction("link-code");
+    setActionError(null);
+    const result = await runCreateLinkCode({ environmentId, input: {} });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      setStatus(result.value);
+    } else {
+      reportError(gt`Could not generate link code`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleAddUser = async () => {
+    const trimmedId = manualUserId.trim();
+    if (trimmedId.length === 0) return;
+    setBusyAction("add-user");
+    setActionError(null);
+    const trimmedName = manualDisplayName.trim();
+    const result = await runUpdateUsers({
+      environmentId,
+      input: {
+        action: "add",
+        userId: trimmedId,
+        ...(trimmedName.length > 0 ? { displayName: trimmedName } : {}),
+      },
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      setStatus(result.value);
+      setManualUserId("");
+      setManualDisplayName("");
+    } else {
+      reportError(gt`Could not authorize Slack user`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleRemoveUser = async (userId: string) => {
+    setBusyAction(`remove-user:${userId}`);
+    setActionError(null);
+    const result = await runUpdateUsers({
+      environmentId,
+      input: {
+        action: "remove",
+        userId,
+      },
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      setStatus(result.value);
+    } else {
+      reportError(gt`Could not remove Slack user`, squashAtomCommandFailure(result));
+    }
+  };
+
+  const handleSaveHub = async (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly enabled: boolean;
+    readonly handle: string | null;
+    readonly homeChannelId: string | null;
+  }) => {
+    setBusyAction(`hub:${input.projectId}`);
+    setActionError(null);
+    const result = await runUpdateHub({
+      environmentId,
+      input,
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      setStatus(result.value);
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt`Slack Hub settings saved`,
+        }),
+      );
+    } else {
+      reportError(gt`Could not save Hub settings`, squashAtomCommandFailure(result));
+    }
+  };
+
+  if (!canRead) {
+    return (
+      <SettingsPageContainer>
+        <p className="text-sm text-muted-foreground">
+          <T>Your session does not have permission to view Project Hub Slack settings.</T>
+        </p>
+      </SettingsPageContainer>
+    );
+  }
+
+  const canSubmitConnect =
+    canConnect &&
+    busyAction === null &&
+    !status?.copiedStateBlocked &&
+    status?.policyDeniedBy === null &&
+    ((appTokenInput.trim().length > 0 && botTokenInput.trim().length > 0) ||
+      Boolean(status?.configured));
+
+  return (
+    <SettingsPageContainer>
+      {loadError ? (
+        <Alert variant="error">
+          <AlertTriangleIcon />
+          <AlertTitle>
+            <T>Could not load Slack bridge status</T>
+          </AlertTitle>
+          <AlertDescription>{loadError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {actionError ? (
+        <Alert variant="error">
+          <AlertTriangleIcon />
+          <AlertDescription>{actionError}</AlertDescription>
+        </Alert>
+      ) : null}
+
+      {status?.copiedStateBlocked ? (
+        <Alert variant="warning">
+          <AlertTriangleIcon />
+          <AlertTitle>
+            <T>Paused on copied server state</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>
+              This server is running on a copied database, so Slack Socket Mode stays disconnected
+              and will never steal live events from the original environment.
+            </T>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {status?.policyDeniedBy ? (
+        <Alert variant="warning">
+          <ShieldAlertIcon />
+          <AlertTitle>
+            <T>Disabled by managed policy</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>
+              <Var>{status.policyDeniedBy}</Var> disables external webhook and Slack bridge intake
+              on this host.
+            </T>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      {status?.multiConnectionWarning ? (
+        <Alert variant="warning">
+          <AlertTriangleIcon />
+          <AlertTitle>
+            <T>Multiple Socket Mode connections detected</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>
+              Slack reported <Var>{status.numConnections}</Var> active connections or rapid
+              disconnects. Use one dedicated Slack app per B3 environment so live servers do not
+              compete for events.
+            </T>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <SettingsSection
+        {...searchableSetting("project-hub-slack")}
+        headerAction={
+          <div className="flex items-center gap-2">
+            {status ? (
+              <Badge variant={connectionBadgeVariant(status.connectionState)}>
+                {m(CONNECTION_STATE_LABELS[status.connectionState])}
+              </Badge>
+            ) : null}
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={loading || busyAction !== null}
+              onClick={() => void refreshStatus()}
+            >
+              <RefreshCwIcon className="size-3.5" />
+              <T>Refresh</T>
+            </Button>
+          </div>
+        }
+      >
+        <div className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          {gt`Connect a bring-your-own Slack app over Socket Mode to message enabled Project Hub Coordinators and receive correlated replies in thread.`}
+        </div>
+        <SettingsRow
+          title={gt`1. Create a Slack app`}
+          description={gt`Create a dedicated Socket Mode app for this environment with pre-filled scopes and bot events.`}
+          control={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {status?.createAppUrl ? (
+                <a
+                  href={status.createAppUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-input bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-xs hover:bg-accent"
+                >
+                  <ExternalLinkIcon className="size-3.5" />
+                  <T>Create Slack App</T>
+                </a>
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!status}
+                onClick={() => setShowManifestYaml((prev) => !prev)}
+              >
+                {showManifestYaml ? <T>Hide manifest YAML</T> : <T>Manifest YAML</T>}
+              </Button>
+            </div>
+          }
+        />
+
+        {showManifestYaml && status ? (
+          <div className="flex flex-col gap-2 px-3 py-3 sm:px-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                <T>Copyable Slack app manifest (YAML)</T>
+              </span>
+              <Button size="xs" variant="outline" onClick={() => copyYaml(status.manifestYaml)}>
+                {yamlCopied ? (
+                  <CheckIcon className="size-3.5" />
+                ) : (
+                  <CopyIcon className="size-3.5" />
+                )}
+                {yamlCopied ? <T>Copied</T> : <T>Copy YAML</T>}
+              </Button>
+            </div>
+            <pre className="max-h-64 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs text-foreground">
+              {status.manifestYaml}
+            </pre>
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-3 px-3 py-3 sm:px-4">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-sm font-medium text-foreground">
+              <T>2. Paste tokens & connect</T>
+            </span>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Tokens are stored write-only in the server secret store and never returned to the
+                browser.
+              </T>
+            </p>
+            {status?.configured ? (
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Workspace: <Var>{status.teamName || status.teamId || "-"}</Var> · Bot:{" "}
+                  <Var>{status.botUserId ?? "-"}</Var> · App token:{" "}
+                  <Var>{status.appTokenLast4 ? `••••${status.appTokenLast4}` : "-"}</Var> · Bot
+                  token: <Var>{status.botTokenLast4 ? `••••${status.botTokenLast4}` : "-"}</Var>
+                </T>
+              </p>
+            ) : null}
+            {status?.lastError ? (
+              <p className="text-xs text-destructive">
+                <T>
+                  Last error: <Var>{status.lastError}</Var>
+                </T>
+              </p>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <label htmlFor="slack-app-token" className="text-xs text-muted-foreground">
+                <T>App-Level Token (xapp-...)</T>
+              </label>
+              <Input
+                id="slack-app-token"
+                size="sm"
+                type="password"
+                autoComplete="off"
+                value={appTokenInput}
+                disabled={!canConnect || busyAction !== null}
+                placeholder={
+                  status?.appTokenLast4
+                    ? gt`Saved (••••${{ last4: status.appTokenLast4 }}), paste to rotate`
+                    : "xapp-1-..."
+                }
+                onChange={(event) => setAppTokenInput(event.currentTarget.value)}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label htmlFor="slack-bot-token" className="text-xs text-muted-foreground">
+                <T>Bot User OAuth Token (xoxb-...)</T>
+              </label>
+              <Input
+                id="slack-bot-token"
+                size="sm"
+                type="password"
+                autoComplete="off"
+                value={botTokenInput}
+                disabled={!canConnect || busyAction !== null}
+                placeholder={
+                  status?.botTokenLast4
+                    ? gt`Saved (••••${{ last4: status.botTokenLast4 }}), paste to rotate`
+                    : "xoxb-..."
+                }
+                onChange={(event) => setBotTokenInput(event.currentTarget.value)}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={!canSubmitConnect} onClick={() => void handleConnect()}>
+              <KeyRoundIcon className="size-3.5" />
+              <T>Verify & Connect</T>
+            </Button>
+            {status?.configured ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!canDisconnect || busyAction !== null}
+                  onClick={() => void handleDisconnect(false)}
+                >
+                  <T>Disconnect</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive-outline"
+                  disabled={!canDisconnect || busyAction !== null}
+                  onClick={() => void handleDisconnect(true)}
+                >
+                  <T>Clear tokens</T>
+                </Button>
+              </>
+            ) : null}
+          </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection {...searchableSetting("project-hub-slack-operators")}>
+        <div className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          {gt`Fail-closed operator allowlist. Messages from unlisted Slack users are ignored.`}
+        </div>
+        <div className="px-3 py-3 sm:px-4">
+          <Alert variant="warning">
+            <ShieldAlertIcon />
+            <AlertTitle>
+              <T>Trust boundary: OS-user authority</T>
+            </AlertTitle>
+            <AlertDescription>
+              <T>
+                Authorizing a Slack user allows them to message enabled Project Hub Coordinators on
+                this environment. Coordinators and workers run with this server&apos;s OS-user
+                privileges. Only authorize people you trust with shell access on this host.
+              </T>
+            </AlertDescription>
+          </Alert>
+        </div>
+
+        <SettingsRow
+          title={gt`Authorize yourself via DM`}
+          description={gt`Generate a 10-minute single-use code, then DM it to your Slack bot to enroll your Slack user ID.`}
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                !canCreateLinkCode ||
+                !status?.configured ||
+                status.copiedStateBlocked ||
+                status.policyDeniedBy !== null ||
+                busyAction !== null
+              }
+              onClick={() => void handleCreateLinkCode()}
+            >
+              <Link2Icon className="size-3.5" />
+              <T>Generate link code</T>
+            </Button>
+          }
+        />
+
+        {status?.pendingLinkCode ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-3 py-3 sm:px-4">
+            <div className="flex flex-col gap-0.5 text-xs">
+              <span className="font-medium text-foreground">
+                <T>
+                  DM your Slack bot:{" "}
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                    link <Var>{status.pendingLinkCode.code}</Var>
+                  </code>
+                </T>
+              </span>
+              <span className="text-muted-foreground">
+                <T>
+                  Single-use · <Var>{status.pendingLinkCode.remainingAttempts}</Var> attempts
+                  remaining
+                </T>
+              </span>
+            </div>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => copyLinkCmd(`link ${status.pendingLinkCode!.code}`)}
+            >
+              {linkCmdCopied ? (
+                <CheckIcon className="size-3.5" />
+              ) : (
+                <CopyIcon className="size-3.5" />
+              )}
+              {linkCmdCopied ? <T>Copied</T> : <T>Copy command</T>}
+            </Button>
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-2 px-3 py-3 sm:px-4">
+          {status && status.users.length > 0 ? (
+            <div className="flex flex-col divide-y rounded-lg border">
+              {status.users.map((user) => (
+                <div
+                  key={user.userId}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
+                >
+                  <div className="flex min-w-0 flex-col">
+                    <span className="truncate font-medium text-foreground">
+                      {user.displayName || user.userId}
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground">{user.userId}</span>
+                  </div>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    disabled={!canManageUsers || busyAction !== null}
+                    aria-label={gt`Remove Slack operator ${{ userId: user.userId }}`}
+                    onClick={() => void handleRemoveUser(user.userId)}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              <T>
+                No Slack operators are authorized yet. Generate a link code or add a Slack user ID
+                below.
+              </T>
+            </p>
+          )}
+
+          <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+            <Input
+              size="sm"
+              value={manualUserId}
+              disabled={!canManageUsers || !status?.configured || busyAction !== null}
+              placeholder={gt`Slack User ID (e.g. U0123456789)`}
+              aria-label={gt`Slack User ID`}
+              onChange={(event) => setManualUserId(event.currentTarget.value)}
+            />
+            <Input
+              size="sm"
+              value={manualDisplayName}
+              disabled={!canManageUsers || !status?.configured || busyAction !== null}
+              placeholder={gt`Display name (optional)`}
+              aria-label={gt`Operator display name`}
+              onChange={(event) => setManualDisplayName(event.currentTarget.value)}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                !canManageUsers ||
+                !status?.configured ||
+                manualUserId.trim().length === 0 ||
+                busyAction !== null
+              }
+              onClick={() => void handleAddUser()}
+            >
+              <T>Add operator</T>
+            </Button>
+          </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection {...searchableSetting("project-hub-slack-hubs")}>
+        <div className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+          {gt`Choose which Project Hubs accept Slack messages, assign addressing handles, and optionally pin a channel home.`}
+        </div>
+        {status && status.hubs.length > 0 ? (
+          status.hubs.map((hub) => (
+            <HubSlackConfigRow
+              key={hub.projectId}
+              hub={hub}
+              canEdit={canUpdateHub}
+              saving={busyAction === `hub:${hub.projectId}`}
+              onSave={handleSaveHub}
+            />
+          ))
+        ) : (
+          <div className="px-3 py-4 sm:px-4">
+            <p className="text-xs text-muted-foreground">
+              <T>
+                No Project Hubs exist on this environment yet. Enable Project Hub on a project first
+                to configure its Slack handle.
+              </T>
+            </p>
+          </div>
+        )}
+      </SettingsSection>
+    </SettingsPageContainer>
+  );
+}
+
+export function ProjectHubSlackSettings() {
+  const { environment } = useSettingsScope();
+  if (!environment) {
+    return (
+      <SettingsPageContainer>
+        <p className="text-sm text-muted-foreground">
+          <T>Connect an environment to configure Project Hub Slack settings.</T>
+        </p>
+      </SettingsPageContainer>
+    );
+  }
+  return <ProjectHubSlackEnvironmentPanel environmentId={environment.environmentId} />;
+}

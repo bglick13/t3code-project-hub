@@ -2477,5 +2477,29 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:schedule-upstream-watchdog",
       tag: WS_METHODS.projectHubScheduleUpstreamWatchdog,
     }),
+    projectHubSlackGetStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-get-status",
+      tag: WS_METHODS.projectHubSlackGetStatus,
+    }),
+    projectHubSlackConnect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-connect",
+      tag: WS_METHODS.projectHubSlackConnect,
+    }),
+    projectHubSlackDisconnect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-disconnect",
+      tag: WS_METHODS.projectHubSlackDisconnect,
+    }),
+    projectHubSlackCreateLinkCode: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-create-link-code",
+      tag: WS_METHODS.projectHubSlackCreateLinkCode,
+    }),
+    projectHubSlackUpdateUsers: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-update-users",
+      tag: WS_METHODS.projectHubSlackUpdateUsers,
+    }),
+    projectHubSlackUpdateHub: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:slack-update-hub",
+      tag: WS_METHODS.projectHubSlackUpdateHub,
+    }),
   };
 }

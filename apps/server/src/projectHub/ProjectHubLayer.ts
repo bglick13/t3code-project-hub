@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import { FetchHttpClient } from "effect/http";
 import type { WorkflowEngine } from "effect/workflow";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -30,6 +31,9 @@ import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
+import * as ProjectHubSlackService from "./slack/ProjectHubSlackService.ts";
+import * as SlackClient from "./slack/SlackClient.ts";
+import * as SlackOutboundMirror from "./slack/SlackOutboundMirror.ts";
 
 const makeFeedersLayer = <E, R>(dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, E, R>) => {
   const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
@@ -159,6 +163,18 @@ const layerFeeders = makeFeedersLayer(ProjectHubDb.layer);
 /** Shared by runtime feeders (PR watch, webhooks), WorkflowRuntime, and ProjectHubLayer via Effect layer memoization. */
 export const layerWorkflowBridge = makeBridgeCoreLayer(layerFeeders);
 
+const layerSlackAndOutbox = (() => {
+  const outbox = ProjectOutboxService.layer.pipe(Layer.provideMerge(layerWorkflowBridge));
+  const mirror = SlackOutboundMirror.layer.pipe(
+    Layer.provideMerge(SlackClient.layer.pipe(Layer.provide(FetchHttpClient.layer))),
+    Layer.provideMerge(outbox),
+  );
+  return ProjectHubSlackService.layer.pipe(
+    Layer.provideMerge(mirror),
+    Layer.provide(NodeCrypto.layer),
+  );
+})();
+
 export const layer = makeServicesLayer(
   layerWorkflowBridge,
   ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
@@ -176,7 +192,7 @@ export const layer = makeServicesLayer(
   ),
   ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher,
   ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
-);
+).pipe(Layer.provideMerge(layerSlackAndOutbox));
 
 /** Starts every Hub. On copied state none start: their Coordinators belong to the original server. */
 export const startRuntime = Effect.gen(function* () {
@@ -208,6 +224,16 @@ export const startRuntime = Effect.gen(function* () {
   );
   if (Option.isSome(shareSyncOpt)) {
     yield* shareSyncOpt.value.start();
+  }
+  const slackMirrorOpt = yield* Effect.serviceOption(SlackOutboundMirror.SlackOutboundMirror);
+  if (Option.isSome(slackMirrorOpt)) {
+    yield* slackMirrorOpt.value.start();
+  }
+  const slackServiceOpt = yield* Effect.serviceOption(
+    ProjectHubSlackService.ProjectHubSlackService,
+  );
+  if (Option.isSome(slackServiceOpt)) {
+    yield* slackServiceOpt.value.start();
   }
 });
 

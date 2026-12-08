@@ -154,6 +154,7 @@ import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as ProjectArtifactShareService from "./projectHub/ProjectArtifactShareService.ts";
 import * as ProjectArtifactShareSyncService from "./projectHub/ProjectArtifactShareSyncService.ts";
 import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
+import * as ProjectHubSlackService from "./projectHub/slack/ProjectHubSlackService.ts";
 import { createArtifactBrowserPreviewUrl } from "./projectHub/ProjectArtifactBrowserPreview.ts";
 import { type ProjectHubDomainError } from "./projectHub/ProjectHubErrors.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -789,12 +790,17 @@ type SplitWsRpc = Extract<
   ServerWsRpc,
   { readonly _tag: `${(typeof SPLIT_WS_RPC_PREFIXES)[number]}.${string}` }
 >;
+type ProjectHubWsRpc = Extract<ServerWsRpc, { readonly _tag: `projectHub.${string}` }>;
+type OtherWsRpc = Exclude<ServerWsRpc, SplitWsRpc | ProjectHubWsRpc>;
 const isSplitWsRpc = (rpc: ServerWsRpc): rpc is SplitWsRpc =>
   SPLIT_WS_RPC_PREFIXES.some((prefix) => rpc._tag.startsWith(`${prefix}.`));
-const isOtherWsRpc = (rpc: ServerWsRpc): rpc is Exclude<ServerWsRpc, SplitWsRpc> =>
-  !isSplitWsRpc(rpc);
+const isProjectHubWsRpc = (rpc: ServerWsRpc): rpc is ProjectHubWsRpc =>
+  rpc._tag.startsWith("projectHub.");
+const isOtherWsRpc = (rpc: ServerWsRpc): rpc is OtherWsRpc =>
+  !isSplitWsRpc(rpc) && !isProjectHubWsRpc(rpc);
 const serverWsRpcs = Array.from(ServerWsRpcGroup.requests.values());
 const SplitWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isSplitWsRpc));
+const ProjectHubWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isProjectHubWsRpc));
 const OtherWsRpcGroup = RpcGroup.make(...serverWsRpcs.filter(isOtherWsRpc));
 function toAuthAccessStreamEvent(
   change: Exclude<
@@ -1647,6 +1653,9 @@ export const layerWsRpc = (
       const projectArtifactShareSyncOpt = yield* Effect.serviceOption(
         ProjectArtifactShareSyncService.ProjectArtifactShareSyncService,
       );
+      const projectHubSlackOpt = yield* Effect.serviceOption(
+        ProjectHubSlackService.ProjectHubSlackService,
+      );
       const requireProjectArtifactShares = () =>
         Effect.fromOption(projectArtifactSharesOpt).pipe(
           Effect.mapError(
@@ -1664,6 +1673,16 @@ export const layerWsRpc = (
               new ProjectHubRequestError({
                 code: "internal",
                 message: "Project artifact share sync service is unavailable.",
+              }),
+          ),
+        );
+      const requireProjectHubSlack = () =>
+        Effect.fromOption(projectHubSlackOpt).pipe(
+          Effect.mapError(
+            () =>
+              new ProjectHubRequestError({
+                code: "internal",
+                message: "Project Hub Slack integration service is unavailable.",
               }),
           ),
         );
@@ -3038,6 +3057,42 @@ export const layerWsRpc = (
           projectHub
             .scheduleUpstreamWatchdog(input)
             .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubSlackGetStatus]: () =>
+          requireProjectHubSlack().pipe(
+            Effect.flatMap((svc) =>
+              svc.getStatus().pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubSlackConnect]: (input) =>
+          requireProjectHubSlack().pipe(
+            Effect.flatMap((svc) =>
+              svc.connect(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubSlackDisconnect]: (input) =>
+          requireProjectHubSlack().pipe(
+            Effect.flatMap((svc) =>
+              svc.disconnect(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubSlackCreateLinkCode]: () =>
+          requireProjectHubSlack().pipe(
+            Effect.flatMap((svc) =>
+              svc.createLinkCode().pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubSlackUpdateUsers]: (input) =>
+          requireProjectHubSlack().pipe(
+            Effect.flatMap((svc) =>
+              svc.updateUsers(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
+        [WS_METHODS.projectHubSlackUpdateHub]: (input) =>
+          requireProjectHubSlack().pipe(
+            Effect.flatMap((svc) =>
+              svc.updateHub(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
+          ),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
@@ -4510,10 +4565,13 @@ export const layerWsRpc = (
           ),
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
-      const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =
-        handlers;
+      const projectHubHandlers: Pick<typeof handlers, ProjectHubWsRpc["_tag"]> = handlers;
+      const otherHandlers: Pick<typeof handlers, OtherWsRpc["_tag"]> = handlers;
       return Context.merge(
-        yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+        Context.merge(
+          yield* SplitWsRpcGroup.toHandlers(splitHandlers),
+          yield* ProjectHubWsRpcGroup.toHandlers(projectHubHandlers),
+        ),
         yield* OtherWsRpcGroup.toHandlers(otherHandlers),
       );
     }),

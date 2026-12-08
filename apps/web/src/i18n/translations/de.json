@@ -24523,5 +24523,136 @@
   "17565585506fa999": "Kein Artefakt ausgewählt",
   "8034efca0a600219": "Veröffentliche oder wähle vor dem Teilen ein Artefakt aus.",
   "71b99ae6fabf696f": "Freigabelink ist nicht mehr aktiv",
-  "fda810d7ee172e32": "Diese Freigabe wurde anderswo widerrufen."
+  "fda810d7ee172e32": "Diese Freigabe wurde anderswo widerrufen.",
+  "c4955b010c0c6a0a": "Getrennt",
+  "ac801a64519ff450": "Pausiert (kopierter Zustand)",
+  "7ca1a1e2fc0fd299": "Durch Richtlinie deaktiviert",
+  "8ede7458c2cb56a8": ["Slack aktivieren für ", ["project"]],
+  "191133a667ec3ca7": "z. B. t3code",
+  "2a569d3e1e42c190": ["Slack-Handle für ", ["project"]],
+  "49d8e46e87fecb1f": ["Heimkanal-ID für ", ["project"]],
+  "33cd3c0aca1cccf1": "Slack-Status konnte nicht geladen werden.",
+  "3cef08a5077d37b6": "Slack verifiziert und verbunden",
+  "2a45c9e5c2704825": "Slack konnte nicht verbunden werden",
+  "d0010d142d733f72": "Slack getrennt und Tokens gelöscht",
+  "3c255e8e653bb5b0": "Slack getrennt",
+  "d8e3256064f1d0c9": "Slack konnte nicht getrennt werden",
+  "915c73131d216b68": "Verknüpfungscode konnte nicht erstellt werden",
+  "eb405c5dc327c899": "Slack-Benutzer konnte nicht autorisiert werden",
+  "bf856d6089e1ed13": "Slack-Benutzer konnte nicht entfernt werden",
+  "1edb59e3c3f43915": "Slack-Hub-Einstellungen gespeichert",
+  "df32bae282540663": "Hub-Einstellungen konnten nicht gespeichert werden",
+  "247843bbb065b1ab": "Verbinden Sie eine eigene Slack-App über Socket Mode, um aktivierte Project-Hub-Coordinatoren anzuschreiben und zugeordnete Antworten im Thread zu erhalten.",
+  "45d34123b0d22f4f": "1. Slack-App erstellen",
+  "0f6c0a34db0b0e81": "Erstellen Sie eine eigene Socket-Mode-App für diese Umgebung mit vorausgefüllten Berechtigungen und Bot-Ereignissen.",
+  "b55d03f4bc1ee6e1": ["Gespeichert (••••", ["last4"], "), zum Rotieren einfügen"],
+  "8e331128c9aeee65": "Fail-closed-Freigabeliste für Operatoren. Nachrichten nicht gelisteter Slack-Benutzer werden ignoriert.",
+  "919b6346b7820d61": "Per Direktnachricht autorisieren",
+  "de73750934826cbe": "Erstellen Sie einen 10 Minuten gültigen Einmalcode und senden Sie ihn per Direktnachricht an Ihren Slack-Bot, um Ihre Slack-Benutzer-ID einzutragen.",
+  "2507ad05ecc28301": ["Slack-Operator ", ["userId"], " entfernen"],
+  "b8d8ee2e4a77ab66": "Slack-Benutzer-ID (z. B. U0123456789)",
+  "b7945e8623ef9b97": "Slack-Benutzer-ID",
+  "a1f68cc0174a4a56": "Anzeigename (optional)",
+  "90d1527efccc70ef": "Anzeigename des Operators",
+  "ffa1b6edda92383f": "Wählen Sie aus, welche Project Hubs Slack-Nachrichten annehmen, vergeben Sie Handles und legen Sie optional einen Standardkanal fest.",
+  "3a069e29e30b737f": "Hub deaktiviert",
+  "edc1b4371931bc0a": "Slack aktivieren",
+  "93bed6914f4e45c0": "Handle",
+  "f90d73d622ff411d": "Heimkanal-ID (optional)",
+  "d1e6ada01d7cd534": "Ihre Sitzung hat keine Berechtigung, die Slack-Einstellungen von Project Hub anzuzeigen.",
+  "04846d1981b2758f": "Status der Slack-Bridge konnte nicht geladen werden",
+  "4511671a75f1c165": "Bei kopiertem Serverzustand pausiert",
+  "361dd0b5710267b9": "Dieser Server läuft mit einer kopierten Datenbank. Slack Socket Mode bleibt daher getrennt und fängt keine Live-Ereignisse der ursprünglichen Umgebung ab.",
+  "1bfa1d063c63abc3": "Durch verwaltete Richtlinie deaktiviert",
+  "a105f8008fcb1b48": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " deaktiviert externe Webhooks und die Slack-Bridge-Aufnahme auf diesem Host."
+  ],
+  "5c839e54b74e5ace": "Mehrere Socket-Mode-Verbindungen erkannt",
+  "6e05418362ce37b7": [
+    "Slack meldete ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " aktive Verbindungen oder schnelle Verbindungsabbrüche. Verwenden Sie pro B3-Umgebung eine eigene Slack-App, damit Live-Server nicht um Ereignisse konkurrieren."
+  ],
+  "20e540120c2960cb": "Slack-App erstellen",
+  "4b7210000a5ea77e": "Manifest-YAML ausblenden",
+  "0dc8eead3b31c111": "Manifest-YAML",
+  "d315f24763c289a8": "Kopierbares Slack-App-Manifest (YAML)",
+  "23fd6ab37bab3be1": "YAML kopieren",
+  "5a4813c8edb4d8e8": "2. Tokens einfügen & verbinden",
+  "87856f4df278c599": "Tokens werden nur schreibend im Server-Secret-Store gespeichert und niemals an den Browser zurückgegeben.",
+  "e0e7c4fe99447747": [
+    "Workspace: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · App-Token:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Bot-Token: ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "4fc1977ec4afca71": [
+    "Letzter Fehler: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61da658b7dbce752": "App-Level-Token (xapp-...)",
+  "36607da6f70b999c": "Bot User OAuth Token (xoxb-...)",
+  "e1dd9a61025d54af": "Prüfen & verbinden",
+  "c9ffb292fd693a9d": "Tokens löschen",
+  "b12889eb732c0fec": "Vertrauensgrenze: OS-Benutzerrechte",
+  "4a522eabcdad3b6e": "Autorisierte Slack-Benutzer können aktivierten Project-Hub-Coordinatoren in dieser Umgebung schreiben. Coordinatoren und Worker laufen mit den OS-Benutzerrechten dieses Servers. Autorisieren Sie nur Personen, denen Sie Shell-Zugriff auf diesem Host anvertrauen.",
+  "28fe440297ac2a89": "Verknüpfungscode erstellen",
+  "017397783d66fb08": [
+    "Direktnachricht an Ihren Slack-Bot:",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": [
+        "link ",
+        {
+          "i": 2,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "110c875a3b8ddbec": [
+    "Einmalig verwendbar · noch ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Versuche"
+  ],
+  "c40f17b503c93564": "Es sind noch keine Slack-Operatoren autorisiert. Erstellen Sie einen Verknüpfungscode oder fügen Sie unten eine Slack-Benutzer-ID hinzu.",
+  "c681c6a03e8899d3": "Operator hinzufügen",
+  "6c8dd2916eb6dd7d": "In dieser Umgebung gibt es noch keine Project Hubs. Aktivieren Sie zuerst Project Hub für ein Projekt, um dessen Slack-Handle festzulegen.",
+  "d0dd0384ce558a0b": "Verbinden Sie eine Umgebung, um die Project-Hub-Slack-Einstellungen zu konfigurieren.",
+  "e05682fd36bc217f": "Slack",
+  "d63da11ab5ca5a99": "Autorisierte Slack-Operatoren",
+  "2c43128b48688a43": "Slack-aktivierte Project Hubs"
 }

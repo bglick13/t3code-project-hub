@@ -1087,6 +1087,107 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(23)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_slack_workspace (
+            team_id TEXT PRIMARY KEY,
+            team_name TEXT NOT NULL DEFAULT '',
+            app_id TEXT NOT NULL,
+            bot_user_id TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_slack_users (
+            team_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            added_by TEXT NOT NULL DEFAULT '',
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, user_id)
+          )
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_slack_hubs (
+            project_id TEXT PRIMARY KEY REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            handle TEXT UNIQUE,
+            home_channel_id TEXT,
+            mirror_outbox_mode TEXT NOT NULL DEFAULT 'correlated_only',
+            updated_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_slack_threads (
+            team_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            thread_ts TEXT NOT NULL,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            initiator_user_id TEXT NOT NULL,
+            linked_task_ids_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, channel_id, thread_ts)
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_slack_threads_project
+            ON hub_slack_threads(project_id, updated_at DESC)
+        `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_slack_messages (
+            team_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            ts TEXT NOT NULL,
+            thread_ts TEXT NOT NULL,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            direction TEXT NOT NULL,
+            inbox_event_id TEXT,
+            outbox_id TEXT,
+            outbox_revision INTEGER,
+            delivery_state TEXT NOT NULL DEFAULT 'accepted',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (team_id, channel_id, ts)
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_inbox
+            ON hub_slack_messages(inbox_event_id)
+            WHERE inbox_event_id IS NOT NULL
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_outbox
+            ON hub_slack_messages(outbox_id)
+            WHERE outbox_id IS NOT NULL
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_created
+            ON hub_slack_messages(created_at)
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_delivery
+            ON hub_slack_messages(direction, delivery_state, created_at)
+        `;
+        const outboxColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_outbox_messages)
+        `;
+        if (
+          outboxColumns.length > 0 &&
+          !outboxColumns.some((column) => column.name === "reply_to_inbox_event_id")
+        ) {
+          yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN reply_to_inbox_event_id TEXT`;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (23, '023_SlackIntegration', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

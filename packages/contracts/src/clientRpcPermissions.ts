@@ -166,6 +166,12 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubDreamRevert]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubUpdateDevOpsPolicy]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubScheduleUpstreamWatchdog]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubSlackGetStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubSlackConnect]: AuthAccessWriteScope,
+  [WS_METHODS.projectHubSlackDisconnect]: AuthAccessWriteScope,
+  [WS_METHODS.projectHubSlackCreateLinkCode]: AuthAccessWriteScope,
+  [WS_METHODS.projectHubSlackUpdateUsers]: AuthAccessWriteScope,
+  [WS_METHODS.projectHubSlackUpdateHub]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
@@ -213,6 +219,15 @@ export function clientRpcRequiredScopes(
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
+  // Slack credentials and operator enrollment authorize external users to drive Project Hub Coordinators.
+  if (
+    method === WS_METHODS.projectHubSlackConnect ||
+    method === WS_METHODS.projectHubSlackDisconnect ||
+    method === WS_METHODS.projectHubSlackCreateLinkCode ||
+    method === WS_METHODS.projectHubSlackUpdateUsers
+  ) {
+    return [AuthAccessWriteScope, AuthSettingsWriteScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]

@@ -24556,5 +24556,136 @@
   "17565585506fa999": "Aucun artefact sélectionné",
   "8034efca0a600219": "Publiez ou sélectionnez un artefact avant de partager.",
   "71b99ae6fabf696f": "Le lien de partage n’est plus actif",
-  "fda810d7ee172e32": "Ce partage a été révoqué ailleurs."
+  "fda810d7ee172e32": "Ce partage a été révoqué ailleurs.",
+  "c4955b010c0c6a0a": "Déconnecté",
+  "ac801a64519ff450": "En pause (état copié)",
+  "7ca1a1e2fc0fd299": "Désactivé par stratégie",
+  "8ede7458c2cb56a8": ["Activer Slack pour ", ["project"]],
+  "191133a667ec3ca7": "ex. t3code",
+  "2a569d3e1e42c190": ["Identifiant Slack pour ", ["project"]],
+  "49d8e46e87fecb1f": ["ID du canal principal pour ", ["project"]],
+  "33cd3c0aca1cccf1": "Impossible de charger l'état de Slack.",
+  "3cef08a5077d37b6": "Slack vérifié et connecté",
+  "2a45c9e5c2704825": "Impossible de connecter Slack",
+  "d0010d142d733f72": "Slack déconnecté et jetons effacés",
+  "3c255e8e653bb5b0": "Slack déconnecté",
+  "d8e3256064f1d0c9": "Impossible de déconnecter Slack",
+  "915c73131d216b68": "Impossible de générer le code de liaison",
+  "eb405c5dc327c899": "Impossible d'autoriser l'utilisateur Slack",
+  "bf856d6089e1ed13": "Impossible de supprimer l'utilisateur Slack",
+  "1edb59e3c3f43915": "Paramètres Slack du Hub enregistrés",
+  "df32bae282540663": "Impossible d'enregistrer les paramètres du Hub",
+  "247843bbb065b1ab": "Connectez votre propre application Slack en Socket Mode pour écrire aux Coordinateurs Project Hub activés et recevoir des réponses corrélées dans le fil.",
+  "45d34123b0d22f4f": "1. Créer une application Slack",
+  "0f6c0a34db0b0e81": "Créez une application Socket Mode dédiée à cet environnement avec les autorisations et événements bot préremplis.",
+  "b55d03f4bc1ee6e1": ["Enregistré (••••", ["last4"], "), coller pour renouveler"],
+  "8e331128c9aeee65": "Liste blanche d'opérateurs sécurisée par défaut. Les messages des utilisateurs Slack absents sont ignorés.",
+  "919b6346b7820d61": "S'autoriser par message direct",
+  "de73750934826cbe": "Générez un code à usage unique valable 10 minutes, puis envoyez-le en message direct à votre bot Slack pour enregistrer votre ID utilisateur.",
+  "2507ad05ecc28301": ["Supprimer l'opérateur Slack ", ["userId"]],
+  "b8d8ee2e4a77ab66": "ID utilisateur Slack (ex. U0123456789)",
+  "b7945e8623ef9b97": "ID utilisateur Slack",
+  "a1f68cc0174a4a56": "Nom affiché (facultatif)",
+  "90d1527efccc70ef": "Nom affiché de l'opérateur",
+  "ffa1b6edda92383f": "Choisissez les Project Hubs qui acceptent les messages Slack, attribuez des identifiants et épinglez éventuellement un canal principal.",
+  "3a069e29e30b737f": "Hub désactivé",
+  "edc1b4371931bc0a": "Activer Slack",
+  "93bed6914f4e45c0": "Identifiant",
+  "f90d73d622ff411d": "ID du canal principal (facultatif)",
+  "d1e6ada01d7cd534": "Votre session n'a pas l'autorisation de consulter les paramètres Slack de Project Hub.",
+  "04846d1981b2758f": "Impossible de charger l'état du pont Slack",
+  "4511671a75f1c165": "En pause sur un état serveur copié",
+  "361dd0b5710267b9": "Ce serveur utilise une base de données copiée ; Slack Socket Mode reste donc déconnecté et ne captera jamais les événements en direct de l'environnement d'origine.",
+  "1bfa1d063c63abc3": "Désactivé par stratégie gérée",
+  "a105f8008fcb1b48": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " désactive les webhooks externes et l'entrée du pont Slack sur cet hôte."
+  ],
+  "5c839e54b74e5ace": "Plusieurs connexions Socket Mode détectées",
+  "6e05418362ce37b7": [
+    "Slack a signalé ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " connexions actives ou des déconnexions rapides. Utilisez une application Slack dédiée par environnement B3 afin que les serveurs ne se disputent pas les événements."
+  ],
+  "20e540120c2960cb": "Créer une app Slack",
+  "4b7210000a5ea77e": "Masquer le manifeste YAML",
+  "0dc8eead3b31c111": "Manifeste YAML",
+  "d315f24763c289a8": "Manifeste d'application Slack copiable (YAML)",
+  "23fd6ab37bab3be1": "Copier le YAML",
+  "5a4813c8edb4d8e8": "2. Coller les jetons et connecter",
+  "87856f4df278c599": "Les jetons sont stockés en écriture seule dans le coffre de secrets du serveur et ne sont jamais renvoyés au navigateur.",
+  "e0e7c4fe99447747": [
+    "Espace de travail : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot :",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · Jeton app :",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Jeton bot : ",
+    {
+      "i": 4,
+      "v": "v"
+    }
+  ],
+  "4fc1977ec4afca71": [
+    "Dernière erreur : ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "61da658b7dbce752": "Jeton niveau app (xapp-...)",
+  "36607da6f70b999c": "Jeton OAuth utilisateur bot (xoxb-...)",
+  "e1dd9a61025d54af": "Vérifier et connecter",
+  "c9ffb292fd693a9d": "Effacer les jetons",
+  "b12889eb732c0fec": "Frontière de confiance : droits de l'utilisateur OS",
+  "4a522eabcdad3b6e": "Autoriser un utilisateur Slack lui permet d'écrire aux Coordinateurs Project Hub activés sur cet environnement. Les Coordinateurs et workers s'exécutent avec les privilèges de l'utilisateur OS de ce serveur. N'autorisez que des personnes de confiance ayant droit à un accès shell sur cet hôte.",
+  "28fe440297ac2a89": "Générer un code de liaison",
+  "017397783d66fb08": [
+    "Envoyez en message direct à votre bot Slack :",
+    " ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": [
+        "link ",
+        {
+          "i": 2,
+          "v": "v"
+        }
+      ]
+    }
+  ],
+  "110c875a3b8ddbec": [
+    "Usage unique · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tentatives restantes"
+  ],
+  "c40f17b503c93564": "Aucun opérateur Slack n'est encore autorisé. Générez un code de liaison ou ajoutez un ID utilisateur Slack ci-dessous.",
+  "c681c6a03e8899d3": "Ajouter un opérateur",
+  "6c8dd2916eb6dd7d": "Aucun Project Hub n'existe encore sur cet environnement. Activez d'abord Project Hub sur un projet pour configurer son identifiant Slack.",
+  "d0dd0384ce558a0b": "Connectez un environnement pour configurer les paramètres Slack de Project Hub.",
+  "e05682fd36bc217f": "Slack",
+  "d63da11ab5ca5a99": "Opérateurs Slack autorisés",
+  "2c43128b48688a43": "Project Hubs activés pour Slack"
 }
