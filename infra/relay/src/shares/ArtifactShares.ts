@@ -36,7 +36,7 @@ import type {
   RelayServerShareUpdateSnapshotResponse,
   RelayShareContentEncoding,
 } from "@t3tools/contracts/relay";
-import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -398,7 +398,10 @@ export class ArtifactShares extends Context.Service<
       readonly afterSeq: number;
       readonly limit?: number | undefined;
       readonly shareId?: string | undefined;
-    }) => Effect.Effect<RelayServerShareCommentsPullResponse, ArtifactSharePersistenceError>;
+    }) => Effect.Effect<
+      RelayServerShareCommentsPullResponse,
+      ArtifactShareNotFoundError | ArtifactShareForbiddenError | ArtifactSharePersistenceError
+    >;
     readonly pushOwnerReplyForServer: (input: {
       readonly caller: EnvironmentShareCaller;
       readonly ownerUserId: string;
@@ -1011,7 +1014,8 @@ const make = Effect.gen(function* () {
     if (
       row.environmentId !== input.caller.environmentId ||
       row.environmentPublicKey !== input.caller.environmentPublicKey ||
-      row.revokedAt !== null
+      row.revokedAt !== null ||
+      row.takedownAt !== null
     ) {
       return yield* new ArtifactShareNotFoundError({ reason: "share_not_found" });
     }
@@ -1649,6 +1653,15 @@ const make = Effect.gen(function* () {
                       and(
                         eq(relayArtifactShareComments.shareId, share.shareId),
                         isNull(relayArtifactShareComments.deletedAt),
+                        or(
+                          isNull(relayArtifactShareComments.parentCommentId),
+                          sql`EXISTS (
+                            SELECT 1 FROM relay_artifact_share_comments parent
+                            WHERE parent.id = ${relayArtifactShareComments.parentCommentId}
+                              AND parent.share_id = ${relayArtifactShareComments.shareId}
+                              AND parent.deleted_at IS NULL
+                          )`,
+                        ),
                       ),
                     )
                     .orderBy(
@@ -1663,6 +1676,16 @@ const make = Effect.gen(function* () {
                         eq(relayArtifactShareComments.shareId, share.shareId),
                         isNull(relayArtifactShareComments.deletedAt),
                         isNull(relayArtifactShareComments.hiddenAt),
+                        or(
+                          isNull(relayArtifactShareComments.parentCommentId),
+                          sql`EXISTS (
+                            SELECT 1 FROM relay_artifact_share_comments parent
+                            WHERE parent.id = ${relayArtifactShareComments.parentCommentId}
+                              AND parent.share_id = ${relayArtifactShareComments.shareId}
+                              AND parent.deleted_at IS NULL
+                              AND parent.hidden_at IS NULL
+                          )`,
+                        ),
                       ),
                     )
                     .orderBy(
@@ -1818,7 +1841,7 @@ const make = Effect.gen(function* () {
 
             const parentCommentId = input.payload.parentCommentId?.trim() || null;
             let anchorKind: ShareCommentAnchorKind;
-            let artifactVersion = input.payload.artifactVersion ?? share.publishedVersion;
+            let artifactVersion = share.publishedVersion;
             let anchorQuote = "";
             let anchorPrefixContext = "";
             let anchorSuffixContext = "";
@@ -1857,6 +1880,15 @@ const make = Effect.gen(function* () {
               anchorStartOffset = parent.anchorStartOffset;
               anchorEndOffset = parent.anchorEndOffset;
             } else {
+              if (
+                input.payload.artifactVersion !== undefined &&
+                input.payload.artifactVersion !== share.publishedVersion
+              ) {
+                return yield* new ArtifactShareValidationError({
+                  reason: `Comment artifactVersion (${input.payload.artifactVersion}) does not match the share's published version (${share.publishedVersion}).`,
+                });
+              }
+              artifactVersion = share.publishedVersion;
               const requestedAnchorKind: ShareCommentAnchorKind =
                 input.payload.anchorKind ??
                 (share.kind === "markdown" && (input.payload.quote?.trim().length ?? 0) > 0
@@ -2304,14 +2336,23 @@ const make = Effect.gen(function* () {
         Math.max(1, Math.trunc(input.limit ?? MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT)),
       );
 
+      if (input.shareId !== undefined) {
+        yield* loadOwnedActiveShare({
+          caller: input.caller,
+          ownerUserId: input.ownerUserId,
+          shareId: input.shareId,
+        });
+      }
+
       const conditions = [
         eq(relayArtifactShares.ownerUserId, input.ownerUserId),
         eq(relayArtifactShares.environmentId, input.caller.environmentId),
         eq(relayArtifactShares.environmentPublicKey, input.caller.environmentPublicKey),
         isNull(relayArtifactShares.revokedAt),
+        isNull(relayArtifactShares.takedownAt),
         gt(relayArtifactShareComments.seq, safeAfterSeq),
       ];
-      if (input.shareId) {
+      if (input.shareId !== undefined) {
         conditions.push(eq(relayArtifactShareComments.shareId, input.shareId));
       }
 
@@ -2332,13 +2373,57 @@ const make = Effect.gen(function* () {
 
       const hasMore = rows.length > clampedLimit;
       const page = hasMore ? rows.slice(0, clampedLimit) : rows;
-      const comments = page.map((entry) =>
+      const lastPageEntry = page[page.length - 1];
+      const nextAfterSeq = lastPageEntry ? Number(lastPageEntry.comment.seq) : safeAfterSeq;
+
+      // Resolving/hiding/deleting a root bumps its seq past its replies, so a page can include
+      // replies before their root appears. Hydrate any referenced parent roots with seq > nextAfterSeq
+      // and return roots before replies so callers never receive stranded orphan replies.
+      const pageIds = new Set(page.map((entry) => entry.comment.id));
+      const missingParentIds = Array.from(
+        new Set(
+          page
+            .map((entry) => entry.comment.parentCommentId)
+            .filter((parentId): parentId is string => parentId !== null && !pageIds.has(parentId)),
+        ),
+      );
+
+      let hydratedParents: typeof page = [];
+      if (missingParentIds.length > 0) {
+        hydratedParents = yield* db
+          .select({
+            comment: relayArtifactShareComments,
+            sourceArtifactId: relayArtifactShares.sourceArtifactId,
+          })
+          .from(relayArtifactShareComments)
+          .innerJoin(
+            relayArtifactShares,
+            eq(relayArtifactShares.shareId, relayArtifactShareComments.shareId),
+          )
+          .where(
+            and(
+              eq(relayArtifactShares.ownerUserId, input.ownerUserId),
+              eq(relayArtifactShares.environmentId, input.caller.environmentId),
+              eq(relayArtifactShares.environmentPublicKey, input.caller.environmentPublicKey),
+              isNull(relayArtifactShares.revokedAt),
+              isNull(relayArtifactShares.takedownAt),
+              inArray(relayArtifactShareComments.id, missingParentIds),
+              gt(relayArtifactShareComments.seq, nextAfterSeq),
+            ),
+          )
+          .orderBy(asc(relayArtifactShareComments.seq))
+          .pipe(Effect.mapError(mapPersistenceError("server.pullComments.parents")));
+      }
+
+      const pageRoots = page.filter((entry) => entry.comment.parentCommentId === null);
+      const pageReplies = page.filter((entry) => entry.comment.parentCommentId !== null);
+      const ordered = [...hydratedParents, ...pageRoots, ...pageReplies];
+      const comments = ordered.map((entry) =>
         toServerShareComment(entry.comment, entry.sourceArtifactId),
       );
-      const lastComment = comments[comments.length - 1];
       return {
         comments,
-        nextAfterSeq: lastComment ? lastComment.seq : safeAfterSeq,
+        nextAfterSeq,
         hasMore,
       } satisfies RelayServerShareCommentsPullResponse;
     },

@@ -2162,6 +2162,14 @@ export const layerServerApi = HttpApiBuilder.group(
           },
           mapErrorTags({
             ArtifactShareUnauthorizedError: () => new HttpApiError.Unauthorized({}),
+            ArtifactShareNotFoundError: (_error, traceId) =>
+              new RelayShareNotFoundError({ code: "share_not_found", traceId }),
+            ArtifactShareForbiddenError: (error, traceId) =>
+              new RelayShareForbiddenError({
+                code: "share_forbidden",
+                reason: error.reason,
+                traceId,
+              }),
             ArtifactSharePersistenceError: (_error, traceId) =>
               new RelayInternalError({
                 code: "internal_error",

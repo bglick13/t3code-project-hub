@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Etag from "effect/http/Etag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -32,6 +33,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as RelayConfiguration from "../Config.ts";
 import * as AgentActivityPublisher from "../agentActivity/AgentActivityPublisher.ts";
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
 import * as RelayShareIdentityAuth from "../auth/ShareIdentityAuth.ts";
 import * as UserAdmission from "../auth/UserAdmission.ts";
 import * as RelayDb from "../db.ts";
@@ -2537,6 +2539,497 @@ describe("ArtifactShares service & URL redaction", () => {
         expect(bodyRead401).toBe(false);
         expect(MAX_SHARE_COMMENT_HTTP_BODY_BYTES).toBe(32 * 1024);
         expect(createCalls).toBe(0);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "validates root artifactVersion, hydrates out-of-order parent roots across page boundaries, hides replies of hidden/deleted roots, enforces takedownAt on server routes, and returns 403 owner_mismatch on wrong-account share-specific pull",
+    () =>
+      Effect.gen(function* () {
+        const { pg, pgDrizzle, dbLayer } = yield* makePgliteTestDb;
+        const memoryR2 = SharedArtifactObjects.makeMemorySharedArtifactObjects();
+        const identities = new Map<string, RelayShareIdentityAuth.ShareIdentityResult>([
+          [
+            "user_owner",
+            {
+              status: "active",
+              userId: "user_owner",
+              displayName: "Owner Name",
+              verifiedEmails: new Set(["owner@example.com"]),
+              verifiedDomains: new Set(["example.com"]),
+            },
+          ],
+          [
+            "user_alice",
+            {
+              status: "active",
+              userId: "user_alice",
+              displayName: "Alice Reviewer",
+              verifiedEmails: new Set(["alice@example.com"]),
+              verifiedDomains: new Set(["example.com"]),
+            },
+          ],
+        ]);
+        const identityLayer = Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+          lookupUser: (userId) =>
+            Effect.succeed(identities.get(userId) ?? { status: "blocked" as const }),
+        });
+
+        const ownerCaller: ArtifactShares.EnvironmentShareCaller = {
+          environmentId: "env-r1-owner",
+          environmentPublicKey: "pub-r1-owner",
+        };
+        const otherCaller: ArtifactShares.EnvironmentShareCaller = {
+          environmentId: "env-r1-other",
+          environmentPublicKey: "pub-r1-other",
+        };
+
+        yield* Effect.promise(() =>
+          pgDrizzle.insert(relayEnvironmentLinks).values([
+            {
+              userId: "user_owner",
+              environmentId: ownerCaller.environmentId,
+              environmentPublicKey: ownerCaller.environmentPublicKey,
+              endpointHttpBaseUrl: "https://owner-r1.t3.codes",
+              endpointWsBaseUrl: "wss://owner-r1.t3.codes/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              createdAt: "2026-12-08T00:00:00.000Z",
+              updatedAt: "2026-12-08T00:00:00.000Z",
+            },
+            {
+              userId: "user_other",
+              environmentId: otherCaller.environmentId,
+              environmentPublicKey: otherCaller.environmentPublicKey,
+              endpointHttpBaseUrl: "https://other-r1.t3.codes",
+              endpointWsBaseUrl: "wss://other-r1.t3.codes/ws",
+              endpointProviderKind: "cloudflare_tunnel",
+              createdAt: "2026-12-08T00:00:00.000Z",
+              updatedAt: "2026-12-08T00:00:00.000Z",
+            },
+          ]),
+        );
+
+        const shareLayer = ArtifactShares.layer.pipe(
+          Layer.provide(dbLayer),
+          Layer.provide(memoryR2.layer),
+          Layer.provide(identityLayer),
+          Layer.provide(ArtifactShareSyncNotifier.layerNoop),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const shares = yield* ArtifactShares.ArtifactShares;
+
+          const published = yield* shares.publish({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            payload: {
+              sourceProjectHash: "c".repeat(64),
+              sourceArtifactId: "art-r1-md",
+              slug: "r1-md",
+              title: "R1 Security Doc",
+              kind: "markdown",
+              mimeType: "text/markdown",
+              summary: "",
+              tags: [],
+              ownerDisplayName: "Owner Name",
+              accessMode: "public",
+              defaultRole: "commenter",
+              grants: [],
+              publishedVersion: 2,
+              content: "# Title\n\nSensitive anchor quote here.\n",
+              contentEncoding: "utf8",
+            },
+          });
+
+          // P1 #1: forged/future artifactVersion rejected; matching/omitted bound to publishedVersion (2).
+          const forgedVersionErr = yield* Effect.flip(
+            shares.createCommentForViewer({
+              token: published.shareToken,
+              viewerUserId: "user_alice",
+              payload: {
+                body: "Forged future version",
+                artifactVersion: 99,
+                anchorKind: "document",
+              },
+            }),
+          );
+          expect(forgedVersionErr._tag).toBe("ArtifactShareValidationError");
+
+          const root = yield* shares.createCommentForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_alice",
+            payload: {
+              body: "Root comment on v2",
+              anchorKind: "text_range",
+              quote: "Sensitive anchor quote",
+              startOffset: 9,
+              endOffset: 31,
+            },
+          });
+          expect(root.artifactVersion).toBe(2);
+
+          const reply = yield* shares.createCommentForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_alice",
+            payload: {
+              parentCommentId: root.id,
+              body: "Follow-up reply",
+            },
+          });
+          expect(reply.artifactVersion).toBe(2);
+
+          // P1 #2: resolving root bumps root.seq past reply.seq. Pulling with limit=1 must hydrate root before reply!
+          const resolvedRoot = yield* shares.resolveCommentForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_alice",
+            commentId: root.id,
+            resolved: true,
+          });
+          expect(resolvedRoot.seq).toBeGreaterThan(reply.seq);
+
+          const page1 = yield* shares.pullCommentsForServer({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            afterSeq: 0,
+            limit: 1,
+          });
+          expect(page1.hasMore).toBe(true);
+          expect(page1.nextAfterSeq).toBe(reply.seq);
+          expect(page1.comments.map((c) => c.id)).toEqual([root.id, reply.id]);
+
+          const page2 = yield* shares.pullCommentsForServer({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            afterSeq: page1.nextAfterSeq,
+            limit: 1,
+          });
+          expect(page2.hasMore).toBe(false);
+          expect(page2.nextAfterSeq).toBe(resolvedRoot.seq);
+          expect(page2.comments.map((c) => c.id)).toEqual([root.id]);
+
+          // P2 #1: wrong-account share-specific pull returns 403 ArtifactShareForbiddenError (owner_mismatch).
+          const wrongSharePull = yield* Effect.flip(
+            shares.pullCommentsForServer({
+              caller: otherCaller,
+              ownerUserId: "user_other",
+              afterSeq: 0,
+              limit: 50,
+              shareId: published.shareId,
+            }),
+          );
+          expect(wrongSharePull._tag).toBe("ArtifactShareForbiddenError");
+          if (wrongSharePull._tag === "ArtifactShareForbiddenError") {
+            expect(wrongSharePull.reason).toBe("owner_mismatch");
+          }
+
+          // Global pull (shareId omitted) remains empty for other account.
+          const otherGlobalPull = yield* shares.pullCommentsForServer({
+            caller: otherCaller,
+            ownerUserId: "user_other",
+            afterSeq: 0,
+            limit: 50,
+          });
+          expect(otherGlobalPull.comments).toEqual([]);
+
+          // P1 #8: hiding a root hides BOTH the root AND its replies (and their quotes) from non-owners.
+          yield* shares.moderateCommentForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_owner",
+            commentId: root.id,
+            action: "hide",
+          });
+          const anonAfterHideRoot = yield* shares.listCommentsForViewer({
+            token: published.shareToken,
+            viewerUserId: null,
+          });
+          expect(anonAfterHideRoot.comments).toEqual([]);
+          const aliceAfterHideRoot = yield* shares.listCommentsForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_alice",
+          });
+          expect(aliceAfterHideRoot.comments).toEqual([]);
+
+          // Owner still sees hidden root + its reply for moderation.
+          const ownerAfterHideRoot = yield* shares.listCommentsForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_owner",
+          });
+          expect(new Set(ownerAfterHideRoot.comments.map((c) => c.id))).toEqual(
+            new Set([root.id, reply.id]),
+          );
+
+          // Unhide then delete root -> replies disappear for BOTH non-owners and owners.
+          yield* shares.moderateCommentForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_owner",
+            commentId: root.id,
+            action: "unhide",
+          });
+          yield* shares.moderateCommentForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_owner",
+            commentId: root.id,
+            action: "delete",
+          });
+          const anonAfterDeleteRoot = yield* shares.listCommentsForViewer({
+            token: published.shareToken,
+            viewerUserId: null,
+          });
+          expect(anonAfterDeleteRoot.comments).toEqual([]);
+          const ownerAfterDeleteRoot = yield* shares.listCommentsForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_owner",
+          });
+          expect(ownerAfterDeleteRoot.comments).toEqual([]);
+
+          // Create another root before simulating takedown.
+          const root2 = yield* shares.createCommentForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_alice",
+            payload: {
+              body: "Pre-takedown comment",
+              anchorKind: "document",
+            },
+          });
+
+          // P1 #9: enforce takedownAt on owner-server comment reads & writes, while allowing revoke.
+          yield* Effect.promise(() =>
+            pg.query(
+              `UPDATE relay_artifact_shares SET takedown_at = '2026-12-08T12:00:00.000Z' WHERE share_id = $1`,
+              [published.shareId],
+            ),
+          );
+
+          const takedownGlobalPull = yield* shares.pullCommentsForServer({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            afterSeq: 0,
+            limit: 50,
+          });
+          expect(takedownGlobalPull.comments).toEqual([]);
+
+          const takedownSharePull = yield* Effect.flip(
+            shares.pullCommentsForServer({
+              caller: ownerCaller,
+              ownerUserId: "user_owner",
+              afterSeq: 0,
+              limit: 50,
+              shareId: published.shareId,
+            }),
+          );
+          expect(takedownSharePull._tag).toBe("ArtifactShareNotFoundError");
+
+          const takedownReply = yield* Effect.flip(
+            shares.pushOwnerReplyForServer({
+              caller: ownerCaller,
+              ownerUserId: "user_owner",
+              shareId: published.shareId,
+              payload: { parentCommentId: root2.id, body: "Blocked after takedown" },
+            }),
+          );
+          expect(takedownReply._tag).toBe("ArtifactShareNotFoundError");
+
+          const takedownResolve = yield* Effect.flip(
+            shares.pushOwnerResolveForServer({
+              caller: ownerCaller,
+              ownerUserId: "user_owner",
+              shareId: published.shareId,
+              commentId: root2.id,
+              resolved: true,
+            }),
+          );
+          expect(takedownResolve._tag).toBe("ArtifactShareNotFoundError");
+
+          const takedownModerate = yield* Effect.flip(
+            shares.pushOwnerModerateForServer({
+              caller: ownerCaller,
+              ownerUserId: "user_owner",
+              shareId: published.shareId,
+              commentId: root2.id,
+              action: "hide",
+            }),
+          );
+          expect(takedownModerate._tag).toBe("ArtifactShareNotFoundError");
+
+          // Revoke still succeeds on a taken-down share so owners can clean up.
+          yield* shares.revoke({
+            caller: ownerCaller,
+            ownerUserId: "user_owner",
+            shareId: published.shareId,
+          });
+        }).pipe(Effect.provide(shareLayer));
+
+        // Verify HTTP route maps wrong-account share-specific pull to HTTP 403.
+        const mockHttpPlatform = Layer.succeed(HttpPlatform.HttpPlatform, {
+          platform: "node",
+          compression: {
+            algorithms: new Set<HttpPlatform.CompressionAlgorithm>(),
+            compressResponse: (response) => Effect.succeed(response),
+          },
+          fileResponse: () => Effect.die("unused"),
+          fileWebResponse: () => Effect.die("unused"),
+        });
+        const mockConfig = Layer.succeed(RelayConfiguration.RelayConfiguration, {
+          relayIssuer: "https://relay.test",
+          clerkJwtAudience: "t3code-relay",
+        } as unknown as RelayConfiguration.RelayConfiguration["Service"]);
+        const mockEnvAuth = Layer.succeed(RelayEnvironmentAuth, {
+          environmentBearer: (httpEffect) =>
+            httpEffect.pipe(
+              Effect.provideService(RelayEnvironmentPrincipal, {
+                environmentId: otherCaller.environmentId,
+                environmentPublicKey: otherCaller.environmentPublicKey,
+              }),
+            ),
+        });
+        const forbiddenPullShares = Layer.mock(ArtifactShares.ArtifactShares, {
+          resolveOwnerUserId: () => Effect.succeed("user_other"),
+          pullCommentsForServer: () =>
+            Effect.fail(
+              new ArtifactShares.ArtifactShareForbiddenError({ reason: "owner_mismatch" }),
+            ),
+        });
+        const serverDepsLayer = Layer.mergeAll(
+          mockConfig,
+          mockEnvAuth,
+          NodeCrypto.layer,
+          Layer.succeed(UserAdmission.UserAdmission, {
+            check: () => Effect.succeed("allowed" as const),
+            checkMany: (userIds) =>
+              Effect.succeed(new Map(userIds.map((id) => [id, "allowed" as const]))),
+          }),
+          Layer.mock(AgentActivityPublisher.AgentActivityPublisher, {}),
+          Layer.mock(EnvironmentPublishSignatures.EnvironmentPublishSignatures, {}),
+          Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+          Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+          Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations, {}),
+          Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+          Layer.mock(HeldHooks.HeldHooks, {}),
+        );
+        const serverApp = yield* HttpApiBuilder.layer(
+          HttpApi.make("RelayApi").add(RelayApi.groups.server),
+        ).pipe(
+          Layer.provide(
+            layerServerApi.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  serverDepsLayer,
+                  forbiddenPullShares,
+                  RelayRateLimiter.layerAllowAll,
+                ),
+              ),
+            ),
+          ),
+          Layer.provide([Etag.layerWeak, mockHttpPlatform]),
+          HttpRouter.toHttpEffect,
+          Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG),
+          Effect.map((app) => app.pipe(Effect.provide(serverDepsLayer))),
+        );
+        const pull403 = yield* serverApp.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request("https://relay.test/v1/server/shares/comments?shareId=share-owned-by-a", {
+                method: "GET",
+                headers: { authorization: "Bearer test-env-cred" },
+              }),
+            ),
+          ),
+        );
+        expect(pull403.status).toBe(403);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "ArtifactShareSyncNotifier disables HTTP redirects (302 not followed) and cancels response body without buffering",
+    () =>
+      Effect.gen(function* () {
+        const { pgDrizzle, dbLayer } = yield* makePgliteTestDb;
+        yield* Effect.promise(() =>
+          pgDrizzle.insert(relayEnvironmentLinks).values({
+            userId: "user_redir",
+            environmentId: "env-redir",
+            environmentPublicKey: "pub-redir",
+            endpointHttpBaseUrl: "https://env-redir.t3.codes",
+            endpointWsBaseUrl: "wss://env-redir.t3.codes/ws",
+            endpointProviderKind: "cloudflare_tunnel",
+            createdAt: "2026-12-08T00:00:00.000Z",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+          }),
+        );
+
+        const observedCalls: Array<{
+          readonly url: string;
+          readonly redirect: RequestRedirect | undefined;
+        }> = [];
+        let bodyPulled = false;
+        let bodyCancelled = false;
+
+        const mockFetch: typeof globalThis.fetch = async (input, init) => {
+          observedCalls.push({
+            url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+            redirect: init?.redirect,
+          });
+          const body = new ReadableStream<Uint8Array>(
+            {
+              pull() {
+                bodyPulled = true;
+                throw new Error("Sync-hint notifier must not buffer response body");
+              },
+              cancel() {
+                bodyCancelled = true;
+              },
+            },
+            { highWaterMark: 0 },
+          );
+          return new Response(body, {
+            status: 302,
+            headers: { location: "https://evil.example.com/ssrf-target" },
+          });
+        };
+
+        const mockConfig = Layer.succeed(RelayConfiguration.RelayConfiguration, {
+          relayIssuer: "https://relay.test",
+          managedEndpointBaseDomain: "t3.codes",
+          legacyManagedEndpointBaseDomains: [],
+        } as unknown as RelayConfiguration.RelayConfiguration["Service"]);
+        const mockSigner = Layer.mock(CloudMintSigner.CloudMintSigner, {
+          sign: () => Effect.succeed("signed-sync-hint-jwt"),
+        });
+
+        const notifierLayer = ArtifactShareSyncNotifier.layer.pipe(
+          Layer.provide(dbLayer),
+          Layer.provide(mockConfig),
+          Layer.provide(mockSigner),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(
+            FetchHttpClient.layer.pipe(
+              Layer.provide(Layer.succeed(FetchHttpClient.Fetch, mockFetch)),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const notifier = yield* ArtifactShareSyncNotifier.ArtifactShareSyncNotifier;
+          yield* notifier.notify({
+            ownerUserId: "user_redir",
+            environmentId: "env-redir",
+            environmentPublicKey: "pub-redir",
+            shareId: "share-redir-1",
+            latestSeq: 5,
+          });
+        }).pipe(Effect.provide(notifierLayer));
+
+        expect(observedCalls).toEqual([
+          {
+            url: "https://env-redir.t3.codes/api/project-hub/shares/sync-hint",
+            redirect: "manual",
+          },
+        ]);
+        expect(bodyPulled).toBe(false);
+        expect(bodyCancelled).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

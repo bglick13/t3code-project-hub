@@ -64,6 +64,7 @@ import {
 export interface SharedArtifactAuthController {
   readonly isLoaded: boolean;
   readonly isSignedIn: boolean;
+  readonly sessionKey?: string | null | undefined;
   readonly getToken: () => Promise<string | null>;
   readonly signIn: () => void;
   readonly signOut: () => Promise<void>;
@@ -501,9 +502,9 @@ export function SharedArtifactPageContent({
 
   const [commentsState, setCommentsState] = useState<{
     readonly key: string;
-    readonly sharePrefix: string;
+    readonly cacheScope: string;
     readonly data: RelayPublicShareCommentsListResponse | null;
-  }>({ key: "", sharePrefix: "", data: null });
+  }>({ key: "", cacheScope: "", data: null });
   const [commentsReloadNonce, setCommentsReloadNonce] = useState(0);
   const [commentsPanelOpen, setCommentsPanelOpen] = useState(true);
   const [showResolvedComments, setShowResolvedComments] = useState(false);
@@ -524,7 +525,8 @@ export function SharedArtifactPageContent({
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
 
-  const requestKey = `${relayUrl ?? ""}:${shareToken}:${auth.isSignedIn ? "1" : "0"}:${reloadNonce}`;
+  const authSessionKey = auth.isSignedIn ? (auth.sessionKey ?? "signed-in") : "anon";
+  const requestKey = `${relayUrl ?? ""}:${shareToken}:${authSessionKey}:${reloadNonce}`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the shared artifact snapshot from the cloud relay whenever the token, auth state, or retry trigger changes
   useEffect(() => {
@@ -610,12 +612,10 @@ export function SharedArtifactPageContent({
 
   const normalizedRelayUrl = relayUrl?.replace(/\/+$/u, "") ?? "";
   const readyShare = state.status === "ready" ? state.share : null;
-  const commentsSharePrefix = readyShare
-    ? `${normalizedRelayUrl}:${shareToken}:${readyShare.shareId}:`
+  const commentsCacheScope = readyShare
+    ? `${normalizedRelayUrl}:${shareToken}:${readyShare.shareId}:${authSessionKey}:${readyShare.effectiveRole}:`
     : "";
-  const commentsFetchKey = readyShare
-    ? `${commentsSharePrefix}${auth.isSignedIn ? "1" : "0"}:${commentsReloadNonce}`
-    : "";
+  const commentsFetchKey = readyShare ? `${commentsCacheScope}${commentsReloadNonce}` : "";
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads hosted comments from the cloud relay whenever the share or auth session changes
   useEffect(() => {
@@ -633,10 +633,12 @@ export function SharedArtifactPageContent({
         );
         if (cancelled) return;
         if (!response.ok) {
+          const shouldDiscard =
+            response.status === 401 || response.status === 403 || response.status === 404;
           setCommentsState((prev) => ({
             key: commentsFetchKey,
-            sharePrefix: commentsSharePrefix,
-            data: prev.sharePrefix === commentsSharePrefix ? prev.data : null,
+            cacheScope: commentsCacheScope,
+            data: shouldDiscard || prev.cacheScope !== commentsCacheScope ? null : prev.data,
           }));
           return;
         }
@@ -645,22 +647,22 @@ export function SharedArtifactPageContent({
         if (!cancelled && data && Array.isArray(data.comments)) {
           setCommentsState({
             key: commentsFetchKey,
-            sharePrefix: commentsSharePrefix,
+            cacheScope: commentsCacheScope,
             data: data as RelayPublicShareCommentsListResponse,
           });
         } else if (!cancelled) {
           setCommentsState((prev) => ({
             key: commentsFetchKey,
-            sharePrefix: commentsSharePrefix,
-            data: prev.sharePrefix === commentsSharePrefix ? prev.data : null,
+            cacheScope: commentsCacheScope,
+            data: prev.cacheScope === commentsCacheScope ? prev.data : null,
           }));
         }
       } catch {
         if (!cancelled) {
           setCommentsState((prev) => ({
             key: commentsFetchKey,
-            sharePrefix: commentsSharePrefix,
-            data: prev.sharePrefix === commentsSharePrefix ? prev.data : null,
+            cacheScope: commentsCacheScope,
+            data: prev.cacheScope === commentsCacheScope ? prev.data : null,
           }));
         }
       }
@@ -671,8 +673,8 @@ export function SharedArtifactPageContent({
     };
   }, [
     auth,
+    commentsCacheScope,
     commentsFetchKey,
-    commentsSharePrefix,
     fetchImpl,
     normalizedRelayUrl,
     readyShare,
@@ -681,7 +683,7 @@ export function SharedArtifactPageContent({
 
   const loadingComments = Boolean(readyShare && commentsState.key !== commentsFetchKey);
   const activeCommentsData =
-    readyShare && commentsState.sharePrefix === commentsSharePrefix ? commentsState.data : null;
+    readyShare && commentsState.cacheScope === commentsCacheScope ? commentsState.data : null;
   const { threads: commentThreads, capabilitiesByPostId } =
     buildSharedCommentThreads(activeCommentsData);
   const handleAnchorsResolved = (next: ReadonlyMap<string, ResolvedArtifactCommentAnchor>) => {
@@ -1213,11 +1215,13 @@ export function SharedArtifactPageContent({
 }
 
 function ClerkBackedSharedArtifactPage({ shareToken }: { readonly shareToken: string }) {
-  const { isLoaded, isSignedIn } = useAuth();
+  const { isLoaded, isSignedIn, userId, sessionId } = useAuth();
   const clerk = useClerk();
+  const sessionKey = isSignedIn ? `${userId ?? ""}:${sessionId ?? ""}` : "anon";
   const auth: SharedArtifactAuthController = {
     isLoaded,
     isSignedIn: Boolean(isSignedIn),
+    sessionKey,
     getToken: async () =>
       clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null,
     signIn: () => {
@@ -1233,6 +1237,7 @@ function ClerkBackedSharedArtifactPage({ shareToken }: { readonly shareToken: st
 const ANONYMOUS_AUTH_CONTROLLER: SharedArtifactAuthController = {
   isLoaded: true,
   isSignedIn: false,
+  sessionKey: "anon",
   getToken: async () => null,
   signIn: () => {},
   signOut: async () => {},

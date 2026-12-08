@@ -2887,6 +2887,7 @@ export const layerWsRpc = (
                 .resolveArtifactComment({
                   ...input,
                   resolvedBy: input.resolved ? "You" : null,
+                  includeHidden: true,
                 })
                 .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactShareGet]: (input) =>

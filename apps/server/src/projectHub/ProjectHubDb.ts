@@ -1015,6 +1015,19 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
             updated_at TEXT NOT NULL
           )
         `;
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_artifact_pending_share_replies (
+            cloud_comment_id TEXT PRIMARY KEY,
+            share_id TEXT NOT NULL,
+            parent_cloud_comment_id TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_pending_share_replies_parent
+            ON hub_artifact_pending_share_replies(share_id, parent_cloud_comment_id)
+        `;
         const appliedAt = yield* nowIso;
         yield* sql`
           INSERT INTO hub_schema_migrations (version, name, applied_at)

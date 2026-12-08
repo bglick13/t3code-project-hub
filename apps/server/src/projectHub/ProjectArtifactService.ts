@@ -364,6 +364,7 @@ export class ProjectArtifactService extends Context.Service<
       readonly anchorId: string;
       readonly resolved: boolean;
       readonly resolvedBy?: string | null | undefined;
+      readonly includeHidden?: boolean | undefined;
     }) => Effect.Effect<
       ProjectArtifactCommentThread,
       ProjectHubNotFoundError | ProjectHubStorageError
@@ -1368,6 +1369,10 @@ const make = Effect.gen(function* () {
   const resolveComment: ProjectArtifactService["Service"]["resolveComment"] = Effect.fn(
     "ProjectArtifactService.resolveComment",
   )(function* (input) {
+    const includeHidden = input.includeHidden === true;
+    if (!includeHidden) {
+      yield* getCommentThread(input.projectId, input.anchorId, { includeHidden: false });
+    }
     const now = yield* nowIso;
     const resolvedAt = input.resolved ? now : null;
     const resolvedBy = input.resolved ? (input.resolvedBy ?? "You") : null;
@@ -1381,7 +1386,7 @@ const make = Effect.gen(function* () {
       ),
     );
     const updated = yield* getCommentThread(input.projectId, input.anchorId, {
-      includeHidden: true,
+      includeHidden,
     });
     yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
     return updated;

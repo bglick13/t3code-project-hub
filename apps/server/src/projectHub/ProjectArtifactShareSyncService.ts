@@ -9,7 +9,7 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 import {
-  type RelayServerShareComment,
+  RelayServerShareComment,
   RelayShareSyncHintProofPayload,
   type RelayShareSyncHintRequest,
 } from "@t3tools/contracts/relay";
@@ -24,6 +24,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -48,12 +49,17 @@ import {
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
-import { encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
+import { encodeJson, makeUuidGenerator, nowEpochMs, nowIso } from "./projectHubUtils.ts";
+
+const decodePendingShareReply = Schema.decodeUnknownOption(
+  Schema.fromJsonString(RelayServerShareComment),
+);
 
 const GLOBAL_CURSOR_KEY = "global";
 const MAX_PULL_PAGES_PER_SYNC = 50;
 const ACTIVE_SHARE_POLL_INTERVAL = "60 seconds";
 const MAX_SYNC_HINT_PROOF_AGE = "5 minutes";
+const MAX_SEEN_SYNC_HINT_JTIS = 2_048;
 const DELETED_COMMENT_PLACEHOLDER = "[Deleted comment]";
 
 export type ProjectArtifactShareSyncServiceError =
@@ -165,9 +171,22 @@ const make = Effect.gen(function* () {
   const nextUuid = yield* makeUuidGenerator;
   const syncLock = Semaphore.makeUnsafe(1);
   let started = false;
+  let hintSyncRunning = false;
+  let hintSyncPending = false;
+  const seenSyncHintJtis = new Map<string, number>();
 
   const isCopiedState = (): boolean =>
     Option.isSome(stateOwnershipOpt) && stateOwnershipOpt.value.copiedFrom !== null;
+
+  const requireNonCopiedState = (operation: string) =>
+    isCopiedState()
+      ? Effect.fail(
+          new ProjectHubValidationError({
+            field: "stateOwnership",
+            reason: `Cannot ${operation} while running against a copied state database.`,
+          }),
+        )
+      : Effect.void;
 
   const resolveReviewsChannelId = Effect.fn(
     "ProjectArtifactShareSyncService.resolveReviewsChannelId",
@@ -218,6 +237,145 @@ const make = Effect.gen(function* () {
     return Number(rows[0]?.last_seq ?? 0);
   });
 
+  const recordNewExternalSummary = (
+    newExternalByShare: Map<string, NewExternalSummary>,
+    share: LocalShareLookupRow,
+    comment: RelayServerShareComment,
+  ) => {
+    if (comment.origin === "hub" || comment.hiddenAt !== null) {
+      return;
+    }
+    const projectId = share.project_id as ProjectId;
+    const summary = newExternalByShare.get(share.share_id);
+    const authorName = comment.authorDisplayName.trim() || "External reviewer";
+    if (summary === undefined) {
+      newExternalByShare.set(share.share_id, {
+        projectId,
+        artifactId: share.artifact_id,
+        shareId: share.share_id,
+        artifactTitle: share.artifact_title,
+        notifyMode: share.notify_mode,
+        authors: new Set([authorName]),
+        count: 1,
+        latestSnippet: clipSnippet(comment.body),
+      });
+    } else {
+      summary.authors.add(authorName);
+      summary.count += 1;
+      summary.latestSnippet = clipSnippet(comment.body);
+    }
+  };
+
+  const persistReplyInTx = Effect.fn("ProjectArtifactShareSyncService.persistReplyInTx")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly shareId: string;
+      readonly channelId: string;
+      readonly localAnchorId: string;
+      readonly comment: RelayServerShareComment;
+      readonly authorLabelOverride?: string | undefined;
+    }) {
+      const existingRows = yield* db.sql<ExistingMapRow>`
+        SELECT cloud_comment_id, local_anchor_id, local_post_id, share_id, project_id, artifact_id, origin
+        FROM hub_artifact_external_comment_map
+        WHERE cloud_comment_id = ${input.comment.id}
+        LIMIT 1
+      `;
+      const existing = existingRows[0];
+      if (existing !== undefined) {
+        yield* db.sql`
+          UPDATE hub_artifact_external_comment_map
+          SET hidden_at = ${input.comment.hiddenAt},
+              hidden_by = ${input.comment.hiddenBy},
+              deleted_at = ${input.comment.deletedAt}
+          WHERE cloud_comment_id = ${input.comment.id}
+        `;
+        if (input.comment.deletedAt !== null) {
+          yield* db.sql`
+            UPDATE hub_posts
+            SET body = ${DELETED_COMMENT_PLACEHOLDER}
+            WHERE id = ${existing.local_post_id}
+          `;
+        }
+        yield* db.sql`
+          DELETE FROM hub_artifact_pending_share_replies
+          WHERE cloud_comment_id = ${input.comment.id}
+        `;
+        return {
+          status: "updated" as const,
+          localPostId: existing.local_post_id,
+          localAnchorId: existing.local_anchor_id,
+        };
+      }
+
+      if (input.comment.deletedAt !== null) {
+        yield* db.sql`
+          DELETE FROM hub_artifact_pending_share_replies
+          WHERE cloud_comment_id = ${input.comment.id}
+        `;
+        return { status: "skipped" as const };
+      }
+
+      const isHubOrigin = input.comment.origin === "hub";
+      const authorKind = isHubOrigin ? "user" : "external";
+      const authorLabel =
+        input.authorLabelOverride ??
+        (isHubOrigin
+          ? input.comment.authorDisplayName.trim() || "You"
+          : `${input.comment.authorDisplayName.trim() || "External reviewer"} (Shared)`);
+      const postId = yield* nextUuid();
+      const replyId = yield* nextUuid();
+      const artifactIdsJson = encodeJson([input.artifactId]);
+
+      yield* db.sql`
+        INSERT INTO hub_posts (
+          id, project_id, channel_id, task_id,
+          author_kind, author_thread_id, author_label, kind,
+          body, artifact_ids_json, mentions_json, created_at
+        ) VALUES (
+          ${postId}, ${input.projectId}, ${input.channelId}, ${null},
+          ${authorKind}, ${null}, ${authorLabel}, ${"review"},
+          ${input.comment.body}, ${artifactIdsJson}, ${"[]"}, ${input.comment.createdAt}
+        )
+      `;
+      yield* db.sql`
+        INSERT INTO hub_artifact_comment_replies (
+          id, project_id, anchor_id, post_id, created_at
+        ) VALUES (
+          ${replyId}, ${input.projectId}, ${input.localAnchorId}, ${postId}, ${input.comment.createdAt}
+        )
+      `;
+      yield* db.sql`
+        UPDATE hub_artifact_comment_anchors
+        SET updated_at = ${input.comment.updatedAt}
+        WHERE id = ${input.localAnchorId}
+      `;
+      yield* db.sql`
+        INSERT INTO hub_artifact_external_comment_map (
+          cloud_comment_id, project_id, artifact_id, share_id,
+          local_anchor_id, local_post_id, origin,
+          external_author_user_id, external_author_email,
+          hidden_at, hidden_by, deleted_at, created_at
+        ) VALUES (
+          ${input.comment.id}, ${input.projectId}, ${input.artifactId}, ${input.shareId},
+          ${input.localAnchorId}, ${postId}, ${input.comment.origin},
+          ${input.comment.authorUserId}, ${input.comment.authorEmail},
+          ${input.comment.hiddenAt}, ${input.comment.hiddenBy}, ${input.comment.deletedAt}, ${input.comment.createdAt}
+        )
+      `;
+      yield* db.sql`
+        DELETE FROM hub_artifact_pending_share_replies
+        WHERE cloud_comment_id = ${input.comment.id}
+      `;
+      return {
+        status: "inserted" as const,
+        localPostId: postId,
+        localAnchorId: input.localAnchorId,
+      };
+    },
+  );
+
   const ingestCommentPage = Effect.fn("ProjectArtifactShareSyncService.ingestCommentPage")(
     function* (input: {
       readonly comments: ReadonlyArray<RelayServerShareComment>;
@@ -257,19 +415,77 @@ const make = Effect.gen(function* () {
         }
       }
 
+      // Process roots before replies within each page so same-page out-of-order updates attach cleanly.
+      const orderedComments = [
+        ...input.comments.filter((comment) => comment.parentCommentId === null),
+        ...input.comments.filter((comment) => comment.parentCommentId !== null),
+      ];
+
       yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
             const shareMaxSeq = new Map<string, number>();
-            for (const comment of input.comments) {
+
+            const reconcilePendingRepliesInTx = Effect.fn(
+              "ProjectArtifactShareSyncService.reconcilePendingRepliesInTx",
+            )(function* (
+              share: LocalShareLookupRow,
+              parentCloudCommentId: string,
+              localAnchorId: string,
+              channelId: string,
+            ) {
+              const pendingRows = yield* db.sql<{
+                readonly cloud_comment_id: string;
+                readonly payload_json: string;
+              }>`
+                SELECT cloud_comment_id, payload_json
+                FROM hub_artifact_pending_share_replies
+                WHERE share_id = ${share.share_id}
+                  AND parent_cloud_comment_id = ${parentCloudCommentId}
+                ORDER BY created_at ASC, cloud_comment_id ASC
+              `;
+              for (const pending of pendingRows) {
+                const decodedReplyOpt = decodePendingShareReply(pending.payload_json);
+                if (Option.isNone(decodedReplyOpt)) {
+                  yield* db.sql`
+                    DELETE FROM hub_artifact_pending_share_replies
+                    WHERE cloud_comment_id = ${pending.cloud_comment_id}
+                  `;
+                  continue;
+                }
+                const decodedReply = decodedReplyOpt.value;
+                const outcome = yield* persistReplyInTx({
+                  projectId: share.project_id as ProjectId,
+                  artifactId: share.artifact_id,
+                  shareId: share.share_id,
+                  channelId,
+                  localAnchorId,
+                  comment: decodedReply,
+                });
+                if (outcome.status === "inserted") {
+                  syncedCount += 1;
+                  input.touchedProjects.add(share.project_id as ProjectId);
+                  recordNewExternalSummary(input.newExternalByShare, share, decodedReply);
+                } else if (outcome.status === "updated") {
+                  updatedCount += 1;
+                  input.touchedProjects.add(share.project_id as ProjectId);
+                }
+              }
+            });
+
+            for (const comment of orderedComments) {
               const share = shareById.get(comment.shareId);
               if (share === undefined) {
                 continue;
               }
               const projectId = share.project_id as ProjectId;
+              // Cap share cursor advancement at page nextAfterSeq so hydrated parents with higher seq
+              // never skip intermediate comments on a subsequent share-scoped sync.
+              const cursorSeq =
+                input.nextAfterSeq > 0 ? Math.min(comment.seq, input.nextAfterSeq) : comment.seq;
               const prevMax = shareMaxSeq.get(share.share_id) ?? share.last_comment_sync_seq;
-              if (comment.seq > prevMax) {
-                shareMaxSeq.set(share.share_id, comment.seq);
+              if (cursorSeq > prevMax) {
+                shareMaxSeq.set(share.share_id, cursorSeq);
               }
 
               const existingRows = yield* db.sql<ExistingMapRow>`
@@ -303,6 +519,20 @@ const make = Effect.gen(function* () {
                         updated_at = ${comment.updatedAt}
                     WHERE id = ${existing.local_anchor_id}
                   `;
+                  const channelId = input.channelCache.get(projectId);
+                  if (channelId !== undefined && comment.deletedAt === null) {
+                    yield* reconcilePendingRepliesInTx(
+                      share,
+                      comment.id,
+                      existing.local_anchor_id,
+                      channelId,
+                    );
+                  }
+                } else {
+                  yield* db.sql`
+                    DELETE FROM hub_artifact_pending_share_replies
+                    WHERE cloud_comment_id = ${comment.id}
+                  `;
                 }
                 updatedCount += 1;
                 input.touchedProjects.add(projectId);
@@ -311,6 +541,18 @@ const make = Effect.gen(function* () {
 
               // Skip creating a new local post for a comment that was already deleted in the cloud.
               if (comment.deletedAt !== null) {
+                if (comment.parentCommentId === null) {
+                  yield* db.sql`
+                    DELETE FROM hub_artifact_pending_share_replies
+                    WHERE share_id = ${share.share_id}
+                      AND parent_cloud_comment_id = ${comment.id}
+                  `;
+                } else {
+                  yield* db.sql`
+                    DELETE FROM hub_artifact_pending_share_replies
+                    WHERE cloud_comment_id = ${comment.id}
+                  `;
+                }
                 continue;
               }
 
@@ -319,18 +561,54 @@ const make = Effect.gen(function* () {
                 continue;
               }
 
-              const isHubOrigin = comment.origin === "hub";
-              const authorKind = isHubOrigin ? "user" : "external";
-              const authorLabel = isHubOrigin
-                ? comment.authorDisplayName.trim() || "You"
-                : `${comment.authorDisplayName.trim() || "External reviewer"} (Shared)`;
-              const postId = yield* nextUuid();
-              const artifactIdsJson = encodeJson([share.artifact_id]);
-              const anchorKind: ProjectArtifactCommentAnchorKind =
-                comment.anchorKind === "document" ? "document" : "text_range";
-
               if (comment.parentCommentId === null) {
+                const versionRows = yield* db.sql<{ readonly version: number }>`
+                  SELECT version
+                  FROM hub_artifact_versions
+                  WHERE artifact_id = ${share.artifact_id}
+                    AND version = ${comment.artifactVersion}
+                  LIMIT 1
+                `;
+                let resolvedVersion = versionRows[0]?.version;
+                let anchorKind: ProjectArtifactCommentAnchorKind =
+                  comment.anchorKind === "document" ? "document" : "text_range";
+                let startOffset = comment.startOffset;
+                let endOffset = comment.endOffset;
+
+                if (resolvedVersion === undefined) {
+                  const latestRows = yield* db.sql<{ readonly latest_version: number | null }>`
+                    SELECT MAX(version) AS latest_version
+                    FROM hub_artifact_versions
+                    WHERE artifact_id = ${share.artifact_id}
+                  `;
+                  const fallbackVersion = latestRows[0]?.latest_version ?? null;
+                  if (fallbackVersion === null) {
+                    yield* Effect.logWarning(
+                      "Skipping shared artifact root comment because no local artifact versions exist",
+                      {
+                        shareId: share.share_id,
+                        artifactId: share.artifact_id,
+                        cloudCommentId: comment.id,
+                        requestedVersion: comment.artifactVersion,
+                      },
+                    );
+                    continue;
+                  }
+                  resolvedVersion = Number(fallbackVersion);
+                  anchorKind = "document";
+                  startOffset = 0;
+                  endOffset = 0;
+                }
+
+                const isHubOrigin = comment.origin === "hub";
+                const authorKind = isHubOrigin ? "user" : "external";
+                const authorLabel = isHubOrigin
+                  ? comment.authorDisplayName.trim() || "You"
+                  : `${comment.authorDisplayName.trim() || "External reviewer"} (Shared)`;
+                const postId = yield* nextUuid();
                 const anchorId = yield* nextUuid();
+                const artifactIdsJson = encodeJson([share.artifact_id]);
+
                 // Insert directly without board.post() so external comments never emit wakes or mentions.
                 yield* db.sql`
                   INSERT INTO hub_posts (
@@ -350,9 +628,9 @@ const make = Effect.gen(function* () {
                     start_offset, end_offset, resolved_at, resolved_by,
                     created_at, updated_at
                   ) VALUES (
-                    ${anchorId}, ${projectId}, ${share.artifact_id}, ${comment.artifactVersion}, ${postId},
+                    ${anchorId}, ${projectId}, ${share.artifact_id}, ${resolvedVersion}, ${postId},
                     ${anchorKind}, ${comment.quote}, ${comment.prefixContext}, ${comment.suffixContext},
-                    ${comment.startOffset}, ${comment.endOffset}, ${comment.resolvedAt}, ${comment.resolvedBy},
+                    ${startOffset}, ${endOffset}, ${comment.resolvedAt}, ${comment.resolvedBy},
                     ${comment.createdAt}, ${comment.updatedAt}
                   )
                 `;
@@ -369,6 +647,10 @@ const make = Effect.gen(function* () {
                     ${comment.hiddenAt}, ${comment.hiddenBy}, ${comment.deletedAt}, ${comment.createdAt}
                   )
                 `;
+                syncedCount += 1;
+                input.touchedProjects.add(projectId);
+                recordNewExternalSummary(input.newExternalByShare, share, comment);
+                yield* reconcilePendingRepliesInTx(share, comment.id, anchorId, channelId);
               } else {
                 const parentRows = yield* db.sql<{ readonly local_anchor_id: string }>`
                   SELECT local_anchor_id
@@ -378,68 +660,33 @@ const make = Effect.gen(function* () {
                 `;
                 const parent = parentRows[0];
                 if (parent === undefined) {
+                  // Parent root has not arrived yet (e.g. its seq was bumped into a later page);
+                  // persist durably so it attaches automatically once the parent root is ingested.
+                  yield* db.sql`
+                    INSERT OR REPLACE INTO hub_artifact_pending_share_replies (
+                      cloud_comment_id, share_id, parent_cloud_comment_id, payload_json, created_at
+                    ) VALUES (
+                      ${comment.id}, ${share.share_id}, ${comment.parentCommentId},
+                      ${encodeJson(comment)}, ${comment.createdAt}
+                    )
+                  `;
                   continue;
                 }
-                const replyId = yield* nextUuid();
-                yield* db.sql`
-                  INSERT INTO hub_posts (
-                    id, project_id, channel_id, task_id,
-                    author_kind, author_thread_id, author_label, kind,
-                    body, artifact_ids_json, mentions_json, created_at
-                  ) VALUES (
-                    ${postId}, ${projectId}, ${channelId}, ${null},
-                    ${authorKind}, ${null}, ${authorLabel}, ${"review"},
-                    ${comment.body}, ${artifactIdsJson}, ${"[]"}, ${comment.createdAt}
-                  )
-                `;
-                yield* db.sql`
-                  INSERT INTO hub_artifact_comment_replies (
-                    id, project_id, anchor_id, post_id, created_at
-                  ) VALUES (
-                    ${replyId}, ${projectId}, ${parent.local_anchor_id}, ${postId}, ${comment.createdAt}
-                  )
-                `;
-                yield* db.sql`
-                  UPDATE hub_artifact_comment_anchors
-                  SET updated_at = ${comment.updatedAt}
-                  WHERE id = ${parent.local_anchor_id}
-                `;
-                yield* db.sql`
-                  INSERT OR IGNORE INTO hub_artifact_external_comment_map (
-                    cloud_comment_id, project_id, artifact_id, share_id,
-                    local_anchor_id, local_post_id, origin,
-                    external_author_user_id, external_author_email,
-                    hidden_at, hidden_by, deleted_at, created_at
-                  ) VALUES (
-                    ${comment.id}, ${projectId}, ${share.artifact_id}, ${share.share_id},
-                    ${parent.local_anchor_id}, ${postId}, ${comment.origin},
-                    ${comment.authorUserId}, ${comment.authorEmail},
-                    ${comment.hiddenAt}, ${comment.hiddenBy}, ${comment.deletedAt}, ${comment.createdAt}
-                  )
-                `;
-              }
-
-              syncedCount += 1;
-              input.touchedProjects.add(projectId);
-
-              if (!isHubOrigin && comment.hiddenAt === null) {
-                const summary = input.newExternalByShare.get(share.share_id);
-                const authorName = comment.authorDisplayName.trim() || "External reviewer";
-                if (summary === undefined) {
-                  input.newExternalByShare.set(share.share_id, {
-                    projectId,
-                    artifactId: share.artifact_id,
-                    shareId: share.share_id,
-                    artifactTitle: share.artifact_title,
-                    notifyMode: share.notify_mode,
-                    authors: new Set([authorName]),
-                    count: 1,
-                    latestSnippet: clipSnippet(comment.body),
-                  });
-                } else {
-                  summary.authors.add(authorName);
-                  summary.count += 1;
-                  summary.latestSnippet = clipSnippet(comment.body);
+                const outcome = yield* persistReplyInTx({
+                  projectId,
+                  artifactId: share.artifact_id,
+                  shareId: share.share_id,
+                  channelId,
+                  localAnchorId: parent.local_anchor_id,
+                  comment,
+                });
+                if (outcome.status === "inserted") {
+                  syncedCount += 1;
+                  input.touchedProjects.add(projectId);
+                  recordNewExternalSummary(input.newExternalByShare, share, comment);
+                } else if (outcome.status === "updated") {
+                  updatedCount += 1;
+                  input.touchedProjects.add(projectId);
                 }
               }
             }
@@ -485,8 +732,12 @@ const make = Effect.gen(function* () {
   const syncNow: ProjectArtifactShareSyncService["Service"]["syncNow"] = Effect.fn(
     "ProjectArtifactShareSyncService.syncNow",
   )(function* (input) {
+    yield* requireNonCopiedState("sync shared artifact comments");
     return yield* syncLock.withPermit(
       Effect.gen(function* () {
+        if (input?.projectId === undefined && input?.artifactId === undefined) {
+          hintSyncPending = false;
+        }
         const connected = yield* relay.isConnected();
         if (!connected) {
           const latestSeq = yield* loadCursor(GLOBAL_CURSOR_KEY);
@@ -618,6 +869,7 @@ const make = Effect.gen(function* () {
 
   const publishOwnerReply: ProjectArtifactShareSyncService["Service"]["publishOwnerReply"] =
     Effect.fn("ProjectArtifactShareSyncService.publishOwnerReply")(function* (input) {
+      yield* requireNonCopiedState("publish owner replies to a shared link");
       const body = input.body.trim();
       if (body.length === 0) {
         return yield* new ProjectHubValidationError({
@@ -650,50 +902,18 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(mapRelaySyncError));
 
-      const postId = yield* nextUuid();
-      const replyId = yield* nextUuid();
-      const artifactIdsJson = encodeJson([thread.anchor.artifactId]);
       const shareId = thread.sharedThread.shareId;
 
       yield* db.sql
         .withTransaction(
-          Effect.gen(function* () {
-            yield* db.sql`
-              INSERT INTO hub_posts (
-                id, project_id, channel_id, task_id,
-                author_kind, author_thread_id, author_label, kind,
-                body, artifact_ids_json, mentions_json, created_at
-              ) VALUES (
-                ${postId}, ${input.projectId}, ${thread.rootPost.channelId}, ${null},
-                ${"user"}, ${null}, ${input.authorLabel}, ${"review"},
-                ${body}, ${artifactIdsJson}, ${"[]"}, ${cloudReply.createdAt}
-              )
-            `;
-            yield* db.sql`
-              INSERT INTO hub_artifact_comment_replies (
-                id, project_id, anchor_id, post_id, created_at
-              ) VALUES (
-                ${replyId}, ${input.projectId}, ${thread.anchor.id}, ${postId}, ${cloudReply.createdAt}
-              )
-            `;
-            yield* db.sql`
-              UPDATE hub_artifact_comment_anchors
-              SET updated_at = ${cloudReply.updatedAt}
-              WHERE id = ${thread.anchor.id}
-            `;
-            yield* db.sql`
-              INSERT OR IGNORE INTO hub_artifact_external_comment_map (
-                cloud_comment_id, project_id, artifact_id, share_id,
-                local_anchor_id, local_post_id, origin,
-                external_author_user_id, external_author_email,
-                hidden_at, hidden_by, deleted_at, created_at
-              ) VALUES (
-                ${cloudReply.id}, ${input.projectId}, ${thread.anchor.artifactId}, ${shareId},
-                ${thread.anchor.id}, ${postId}, ${"hub"},
-                ${cloudReply.authorUserId}, ${cloudReply.authorEmail},
-                ${null}, ${null}, ${null}, ${cloudReply.createdAt}
-              )
-            `;
+          persistReplyInTx({
+            projectId: input.projectId,
+            artifactId: thread.anchor.artifactId,
+            shareId,
+            channelId: thread.rootPost.channelId,
+            localAnchorId: thread.anchor.id,
+            comment: cloudReply,
+            authorLabelOverride: input.authorLabel,
           }),
         )
         .pipe(
@@ -719,6 +939,7 @@ const make = Effect.gen(function* () {
         includeHidden: true,
       });
       if (thread.sharedThread?.shareActive) {
+        yield* requireNonCopiedState("resolve a shared artifact thread");
         const environmentId = yield* relay.getEnvironmentId();
         yield* relay
           .pushOwnerResolve(
@@ -732,12 +953,13 @@ const make = Effect.gen(function* () {
           )
           .pipe(Effect.mapError(mapRelaySyncError));
       }
-      return yield* artifacts.resolveComment(input);
+      return yield* artifacts.resolveComment({ ...input, includeHidden: true });
     });
 
   const moderateComment: ProjectArtifactShareSyncService["Service"]["moderateComment"] = Effect.fn(
     "ProjectArtifactShareSyncService.moderateComment",
   )(function* (input) {
+    yield* requireNonCopiedState("moderate shared artifact comments");
     const resolvedArtifact = yield* artifacts.resolveArtifactAndVersion(
       input.projectId,
       input.artifactId,
@@ -885,15 +1107,52 @@ const make = Effect.gen(function* () {
       return { accepted: false, reason: "invalid_proof" };
     }
 
-    // Trigger background catch-up without blocking the relay nudge request.
-    yield* syncNow().pipe(
-      Effect.catchCause((cause) =>
-        Effect.logDebug("Background artifact share comment sync-hint catch-up failed", {
-          shareId: request.shareId,
-          cause,
+    const currentMs = yield* nowEpochMs;
+    for (const [seenJti, expiresAtMs] of seenSyncHintJtis) {
+      if (expiresAtMs <= currentMs) {
+        seenSyncHintJtis.delete(seenJti);
+      }
+    }
+    if (seenSyncHintJtis.has(verified.value.jti)) {
+      return { accepted: true, reason: "duplicate_hint" };
+    }
+    seenSyncHintJtis.set(verified.value.jti, verified.value.exp * 1_000);
+    while (seenSyncHintJtis.size > MAX_SEEN_SYNC_HINT_JTIS) {
+      const oldestKey = seenSyncHintJtis.keys().next().value;
+      if (oldestKey === undefined) break;
+      seenSyncHintJtis.delete(oldestKey);
+    }
+
+    // Coalesce bursty or replayed sync hints into at most one in-flight + one trailing catch-up pass.
+    if (hintSyncRunning) {
+      hintSyncPending = true;
+      return { accepted: true };
+    }
+    hintSyncRunning = true;
+    hintSyncPending = false;
+    yield* Effect.gen(function* () {
+      while (true) {
+        yield* syncNow().pipe(
+          Effect.catchCause((cause) =>
+            Effect.logDebug("Background artifact share comment sync-hint catch-up failed", {
+              shareId: request.shareId,
+              cause,
+            }),
+          ),
+          Effect.asVoid,
+        );
+        if (!hintSyncPending) {
+          break;
+        }
+        hintSyncPending = false;
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          hintSyncRunning = false;
+          hintSyncPending = false;
         }),
       ),
-      Effect.asVoid,
       Effect.forkIn(serviceScope),
     );
 

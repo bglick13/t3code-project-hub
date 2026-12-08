@@ -384,11 +384,15 @@ export class ProjectBoardService extends Context.Service<
         readonly taskId?: string | undefined;
         readonly cursor?: string | undefined;
         readonly limit?: number | undefined;
+        readonly excludeHiddenExternal?: boolean | undefined;
       },
     ) => Effect.Effect<ProjectBoardPostPage, ProjectHubValidationError | ProjectHubStorageError>;
     readonly getPost: (
       projectId: ProjectId,
       postId: string,
+      options?: {
+        readonly excludeHiddenExternal?: boolean | undefined;
+      },
     ) => Effect.Effect<ProjectBoardPost, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly createTask: (input: {
       readonly projectId: ProjectId;
@@ -971,10 +975,36 @@ const make = Effect.gen(function* () {
         ),
       );
 
+    const visibleExternalCondition = () =>
+      db.sql`(
+        NOT EXISTS (
+          SELECT 1
+          FROM hub_artifact_external_comment_map m
+          WHERE m.local_post_id = hub_posts.id
+            AND (m.hidden_at IS NOT NULL OR m.deleted_at IS NOT NULL)
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM hub_artifact_comment_replies r
+          INNER JOIN hub_artifact_comment_anchors a ON a.id = r.anchor_id
+          INNER JOIN hub_artifact_external_comment_map rm ON rm.local_post_id = a.root_post_id
+          WHERE r.post_id = hub_posts.id
+            AND (rm.hidden_at IS NOT NULL OR rm.deleted_at IS NOT NULL)
+        )
+      )`;
+
+    const hiddenExternalFilter =
+      options?.excludeHiddenExternal === true ? [visibleExternalCondition()] : [];
+
     if (options?.postId !== undefined) {
+      const postConditions = [
+        db.sql`project_id = ${projectId}`,
+        db.sql`id = ${options.postId}`,
+        ...hiddenExternalFilter,
+      ];
       const rows = yield* db.sql<PostRow>`
         SELECT * FROM hub_posts
-        WHERE project_id = ${projectId} AND id = ${options.postId}
+        WHERE ${db.sql.and(postConditions)}
         LIMIT 1
       `.pipe(
         Effect.mapError(
@@ -1010,7 +1040,12 @@ const make = Effect.gen(function* () {
         options.channelId !== undefined ? [db.sql`channel_id = ${options.channelId}`] : [];
       const baseConditions =
         taskSeq === null
-          ? [db.sql`project_id = ${projectId}`, ...channelConditions, db.sql`task_id = ${taskId}`]
+          ? [
+              db.sql`project_id = ${projectId}`,
+              ...channelConditions,
+              db.sql`task_id = ${taskId}`,
+              ...hiddenExternalFilter,
+            ]
           : (() => {
               // Match exact `task:#<seq>` boundaries and sort by UTC epoch inside SQLite so
               // `LIMIT` bounds rows materialized in JS and handles imported non-UTC offsets accurately.
@@ -1031,6 +1066,7 @@ const make = Effect.gen(function* () {
                   )
                   OR (' ' || lower(body) || ' ') GLOB ${bodyGlobPattern}
                 )`,
+                ...hiddenExternalFilter,
               ];
             })();
 
@@ -1071,8 +1107,12 @@ const make = Effect.gen(function* () {
 
     const baseConditions =
       options?.channelId !== undefined
-        ? [db.sql`project_id = ${projectId}`, db.sql`channel_id = ${options.channelId}`]
-        : [db.sql`project_id = ${projectId}`];
+        ? [
+            db.sql`project_id = ${projectId}`,
+            db.sql`channel_id = ${options.channelId}`,
+            ...hiddenExternalFilter,
+          ]
+        : [db.sql`project_id = ${projectId}`, ...hiddenExternalFilter];
     const pageConditions =
       parsedCursor === null
         ? baseConditions
@@ -1119,9 +1159,30 @@ const make = Effect.gen(function* () {
 
   const getPost: ProjectBoardService["Service"]["getPost"] = Effect.fn(
     "ProjectBoardService.getPost",
-  )(function* (projectId, postId) {
+  )(function* (projectId, postId, options) {
+    const conditions = [db.sql`project_id = ${projectId}`, db.sql`id = ${postId}`];
+    if (options?.excludeHiddenExternal === true) {
+      conditions.push(
+        db.sql`(
+          NOT EXISTS (
+            SELECT 1
+            FROM hub_artifact_external_comment_map m
+            WHERE m.local_post_id = hub_posts.id
+              AND (m.hidden_at IS NOT NULL OR m.deleted_at IS NOT NULL)
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM hub_artifact_comment_replies r
+            INNER JOIN hub_artifact_comment_anchors a ON a.id = r.anchor_id
+            INNER JOIN hub_artifact_external_comment_map rm ON rm.local_post_id = a.root_post_id
+            WHERE r.post_id = hub_posts.id
+              AND (rm.hidden_at IS NOT NULL OR rm.deleted_at IS NOT NULL)
+          )
+        )`,
+      );
+    }
     const rows = yield* db.sql<PostRow>`
-      SELECT * FROM hub_posts WHERE project_id = ${projectId} AND id = ${postId} LIMIT 1
+      SELECT * FROM hub_posts WHERE ${db.sql.and(conditions)} LIMIT 1
     `.pipe(
       Effect.mapError((cause) => new ProjectHubStorageError({ operation: "board.getPost", cause })),
     );

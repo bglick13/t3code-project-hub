@@ -10,14 +10,18 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as RelayConfiguration from "../Config.ts";
 import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
 import * as RelayDb from "../db.ts";
 import { isAllowedManagedEndpointHostname } from "../deploymentConfig.ts";
+import { withoutRedirects } from "../environments/EnvironmentConnector.ts";
 import { relayEnvironmentLinks } from "../persistence/schema.ts";
 
 const SYNC_HINT_TIMEOUT = Duration.millis(1_500);
@@ -130,8 +134,15 @@ const make = Effect.gen(function* () {
       };
 
       const request = yield* HttpClientRequest.post(url).pipe(HttpClientRequest.bodyJson(body));
-      const response = yield* httpClient.execute(request);
-      yield* response.text.pipe(Effect.ignore);
+      const response = yield* withoutRedirects(httpClient.execute(request));
+      const webResponse = HttpClientResponse.toWeb(response);
+      if (Option.isSome(webResponse)) {
+        yield* Effect.promise(
+          () => webResponse.value.body?.cancel().catch(() => undefined) ?? Promise.resolve(),
+        );
+      } else {
+        yield* response.stream.pipe(Stream.take(0), Stream.runDrain, Effect.ignore);
+      }
     }).pipe(
       Effect.timeout(SYNC_HINT_TIMEOUT),
       Effect.catchCause((cause) =>

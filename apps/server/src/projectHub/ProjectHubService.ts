@@ -576,6 +576,7 @@ export class ProjectHubService extends Context.Service<
       readonly anchorId: string;
       readonly resolved: boolean;
       readonly resolvedBy?: string | null | undefined;
+      readonly includeHidden?: boolean | undefined;
     }) => Effect.Effect<ProjectArtifactCommentThread, ProjectHubDomainError>;
     readonly createChannel: (input: {
       readonly projectId: ProjectId;

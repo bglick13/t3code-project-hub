@@ -605,3 +605,187 @@ it("renders Hub external badges, explicit 'Reply to shared thread' label, and mo
   await userEvent.click(screen.getByRole("button", { name: "Hide" }));
   expect(onModerateComment).toHaveBeenCalledWith("cloud-1", "hide");
 });
+
+it("discards cached owner-only emails and hidden comments when auth session changes or comment refresh fails with 403", async () => {
+  let failCommentsWith403 = false;
+  const ownerComments: ReadonlyArray<RelayPublicShareComment> = [
+    {
+      id: "cloud-owner-secret-1",
+      shareId: "share-cache-1",
+      seq: 1,
+      parentCommentId: null,
+      origin: "external",
+      anchorKind: "text_range",
+      artifactVersion: 2,
+      quote: "hello",
+      prefixContext: "",
+      suffixContext: "",
+      startOffset: 0,
+      endOffset: 5,
+      authorDisplayName: "Alice Reviewer",
+      authorEmail: "alice-private@example.com",
+      isOwnComment: false,
+      isOwnerAuthor: false,
+      body: "Hidden owner-only review note",
+      resolvedAt: null,
+      resolvedBy: null,
+      hiddenAt: "2026-12-08T01:40:00.000Z",
+      hiddenBy: "owner",
+      createdAt: "2026-12-08T01:35:00.000Z",
+      updatedAt: "2026-12-08T01:40:00.000Z",
+    },
+  ];
+  const viewerComments: ReadonlyArray<RelayPublicShareComment> = [
+    {
+      id: "cloud-public-1",
+      shareId: "share-cache-1",
+      seq: 2,
+      parentCommentId: null,
+      origin: "external",
+      anchorKind: "text_range",
+      artifactVersion: 2,
+      quote: "hello",
+      prefixContext: "",
+      suffixContext: "",
+      startOffset: 0,
+      endOffset: 5,
+      authorDisplayName: "Public Commenter",
+      authorEmail: null,
+      isOwnComment: false,
+      isOwnerAuthor: false,
+      body: "Publicly visible note",
+      resolvedAt: null,
+      resolvedBy: null,
+      hiddenAt: null,
+      hiddenBy: null,
+      createdAt: "2026-12-08T01:41:00.000Z",
+      updatedAt: "2026-12-08T01:41:00.000Z",
+    },
+  ];
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const authHeader = new Headers(init?.headers).get("authorization");
+    const isOwner = authHeader === "Bearer owner-jwt";
+
+    if (url.endsWith("/v1/shares/tok-cache")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            shareId: "share-cache-1",
+            effectiveRole: isOwner ? "owner" : "commenter",
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/v1/shares/tok-cache/comments")) {
+      if (failCommentsWith403) {
+        return new Response(JSON.stringify({ code: "access_denied" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      const payload: RelayPublicShareCommentsListResponse = isOwner
+        ? {
+            shareId: "share-cache-1",
+            effectiveRole: "owner",
+            canComment: true,
+            isSignedIn: true,
+            comments: ownerComments,
+          }
+        : {
+            shareId: "share-cache-1",
+            effectiveRole: "commenter",
+            canComment: false,
+            isSignedIn: Boolean(authHeader),
+            comments: viewerComments,
+          };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  const ownerAuth = makeAuth({
+    isSignedIn: true,
+    sessionKey: "user_owner:sess_1",
+    getToken: async () => "owner-jwt",
+  });
+  const anonAuth = makeAuth({
+    isSignedIn: false,
+    sessionKey: "anon",
+    getToken: async () => null,
+  });
+  const viewerAuth = makeAuth({
+    isSignedIn: true,
+    sessionKey: "user_viewer:sess_2",
+    getToken: async () => "viewer-jwt",
+  });
+
+  await using screen = await render(
+    <SharedArtifactPageContent
+      shareToken="tok-cache"
+      auth={ownerAuth}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+  );
+
+  // 1. Owner sees private email + hidden comment.
+  await expect.element(screen.getByText("alice-private@example.com")).toBeVisible();
+  await expect.element(screen.getByText("Hidden owner-only review note")).toBeVisible();
+
+  // 2. Same owner session hits 403 on refresh -> cached owner data is immediately discarded.
+  failCommentsWith403 = true;
+  await userEvent.click(screen.getByRole("button", { name: "Refresh comments" }));
+  await expect.element(screen.getByText("alice-private@example.com")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Hidden owner-only review note")).not.toBeInTheDocument();
+
+  // Re-load as owner, then sign out while comments fail -> zero stale owner data may leak!
+  failCommentsWith403 = false;
+  await userEvent.click(screen.getByRole("button", { name: "Refresh comments" }));
+  await expect.element(screen.getByText("alice-private@example.com")).toBeVisible();
+
+  failCommentsWith403 = true;
+  await screen.rerender(
+    <SharedArtifactPageContent
+      shareToken="tok-cache"
+      auth={anonAuth}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+  );
+  await expect.element(screen.getByText("alice-private@example.com")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Hidden owner-only review note")).not.toBeInTheDocument();
+
+  // 3. Switch directly from signed-in owner to signed-in viewer (both isSignedIn: true, different sessionKey).
+  failCommentsWith403 = false;
+  await screen.rerender(
+    <SharedArtifactPageContent
+      shareToken="tok-cache"
+      auth={ownerAuth}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+  );
+  await expect.element(screen.getByText("alice-private@example.com")).toBeVisible();
+
+  await screen.rerender(
+    <SharedArtifactPageContent
+      shareToken="tok-cache"
+      auth={viewerAuth}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+  );
+  await expect.element(screen.getByText("Publicly visible note")).toBeVisible();
+  await expect.element(screen.getByText("alice-private@example.com")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Hidden owner-only review note")).not.toBeInTheDocument();
+});

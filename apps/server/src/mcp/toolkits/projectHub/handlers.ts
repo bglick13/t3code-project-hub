@@ -6,6 +6,7 @@ import {
   formatProvisionalHabitModelKey,
   MAX_CROSS_PROJECT_HOP_COUNT,
   OrchestratorMcpFailure,
+  type ProjectArtifactCommentThread,
   type ProjectBoardAuthorKind,
   type ProjectHubDirectoryEntry,
   type ProjectId,
@@ -67,6 +68,62 @@ import {
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+const UNTRUSTED_EXTERNAL_COMMENT_TAG = "untrusted_external_comment";
+const UNTRUSTED_EXTERNAL_COMMENT_DELIMITER_RE = /<(\s*\/?\s*untrusted_external_comment)/giu;
+
+export const frameUntrustedExternalCommentBody = (body: string): string => {
+  const escaped = body.replace(UNTRUSTED_EXTERNAL_COMMENT_DELIMITER_RE, "&lt;$1");
+  return `<${UNTRUSTED_EXTERNAL_COMMENT_TAG} source="shared_artifact_link">\n${escaped}\n</${UNTRUSTED_EXTERNAL_COMMENT_TAG}>`;
+};
+
+export const projectBoardPostForAgent = <
+  T extends { readonly authorKind: string; readonly body: string },
+>(
+  post: T,
+): T =>
+  post.authorKind === "external"
+    ? {
+        ...post,
+        body: frameUntrustedExternalCommentBody(post.body),
+      }
+    : post;
+
+export const projectCommentThreadForAgent = (
+  thread: ProjectArtifactCommentThread,
+): ProjectArtifactCommentThread => {
+  const commentsByPostId = thread.sharedThread?.commentsByPostId;
+  const visibleReplies = thread.replies
+    .filter((reply) => {
+      const info = commentsByPostId?.[reply.id];
+      return info === undefined || (info.hiddenAt === null && info.deletedAt === null);
+    })
+    .map(projectBoardPostForAgent);
+  const visiblePostIds = new Set<string>([
+    thread.rootPost.id,
+    ...visibleReplies.map((reply) => reply.id),
+  ]);
+  return {
+    ...thread,
+    rootPost: projectBoardPostForAgent(thread.rootPost),
+    replies: visibleReplies,
+    ...(thread.sharedThread === undefined
+      ? {}
+      : {
+          sharedThread: {
+            ...thread.sharedThread,
+            commentsByPostId: Object.fromEntries(
+              Object.entries(thread.sharedThread.commentsByPostId)
+                .filter(
+                  ([postId, info]) =>
+                    visiblePostIds.has(postId) && info.hiddenAt === null && info.deletedAt === null,
+                )
+                .map(([postId, info]) => [postId, { ...info, authorEmail: null }]),
+            ),
+          },
+        }),
+  };
+};
 
 const TASK_DISCUSSION_POST_LIMIT = 20;
 const BOARD_TASK_SEQ_RE = /^#?([1-9][0-9]*)$/;
@@ -1997,34 +2054,8 @@ const makeHandlers = (
               includeHidden: false,
             })
             .pipe(Effect.mapError(mapDomainError));
-          // Frame external shared-link comments as untrusted data and strip external emails for agents.
-          const framePost = <T extends { readonly authorKind: string; readonly body: string }>(
-            post: T,
-          ): T =>
-            post.authorKind === "external"
-              ? {
-                  ...post,
-                  body: `<untrusted_external_comment source="shared_artifact_link">\n${post.body}\n</untrusted_external_comment>`,
-                }
-              : post;
           return {
-            comments: rawComments.map((thread) => ({
-              ...thread,
-              rootPost: framePost(thread.rootPost),
-              replies: thread.replies.map(framePost),
-              ...(thread.sharedThread === undefined
-                ? {}
-                : {
-                    sharedThread: {
-                      ...thread.sharedThread,
-                      commentsByPostId: Object.fromEntries(
-                        Object.entries(thread.sharedThread.commentsByPostId).map(
-                          ([postId, info]) => [postId, { ...info, authorEmail: null }],
-                        ),
-                      ),
-                    },
-                  }),
-            })),
+            comments: rawComments.map(projectCommentThreadForAgent),
           };
         }
         const key = yield* required(
@@ -2130,26 +2161,25 @@ const makeHandlers = (
                 targets: resolved.targets,
               });
             }
+            const replied = yield* hub
+              .replyArtifactComment({
+                projectId,
+                anchorId,
+                body,
+                ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
+                authorKind: boardAuthor,
+                authorThreadId: effectiveThreadId,
+                authorLabel,
+                peerDeliveryContext: {
+                  authorEnvironmentId:
+                    authorEnvironmentId === caller.scope.environmentId ? null : authorEnvironmentId,
+                  callerLimits: effectiveLimits,
+                  enforceCallerLimits: true,
+                },
+              })
+              .pipe(Effect.mapError(mapDomainError));
             return {
-              comment: yield* hub
-                .replyArtifactComment({
-                  projectId,
-                  anchorId,
-                  body,
-                  ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
-                  authorKind: boardAuthor,
-                  authorThreadId: effectiveThreadId,
-                  authorLabel,
-                  peerDeliveryContext: {
-                    authorEnvironmentId:
-                      authorEnvironmentId === caller.scope.environmentId
-                        ? null
-                        : authorEnvironmentId,
-                    callerLimits: effectiveLimits,
-                    enforceCallerLimits: true,
-                  },
-                })
-                .pipe(Effect.mapError(mapDomainError)),
+              comment: projectCommentThreadForAgent(replied),
             };
           }
           if (input.action === "resolve_comment") {
@@ -2157,15 +2187,17 @@ const makeHandlers = (
               action: "project_artifact resolve_comment",
             });
             const resolved = input.resolved ?? true;
+            const updated = yield* hub
+              .resolveArtifactComment({
+                projectId,
+                anchorId,
+                resolved,
+                resolvedBy: resolved ? authorLabel : null,
+                includeHidden: false,
+              })
+              .pipe(Effect.mapError(mapDomainError));
             return {
-              comment: yield* hub
-                .resolveArtifactComment({
-                  projectId,
-                  anchorId,
-                  resolved,
-                  resolvedBy: resolved ? authorLabel : null,
-                })
-                .pipe(Effect.mapError(mapDomainError)),
+              comment: projectCommentThreadForAgent(updated),
             };
           }
           const slug = yield* required(input.slug, "slug", { action: "project_artifact publish" });
@@ -2245,10 +2277,11 @@ const makeHandlers = (
               ...(resolvedTaskId === undefined ? {} : { taskId: resolvedTaskId }),
               ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
               ...(input.limit === undefined ? {} : { limit: input.limit }),
+              excludeHiddenExternal: true,
             })
             .pipe(Effect.mapError(mapDomainError));
           return {
-            posts: page.posts,
+            posts: page.posts.map(projectBoardPostForAgent),
             nextCursor: page.nextCursor,
             hasMore: page.hasMore,
             totalCount: page.totalCount,
@@ -2258,8 +2291,11 @@ const makeHandlers = (
           const postId = yield* required(input.postId, "postId", {
             action: "project_board get_post",
           });
+          const post = yield* hub.board
+            .getPost(projectId, postId, { excludeHiddenExternal: true })
+            .pipe(Effect.mapError(mapDomainError));
           return {
-            post: yield* hub.board.getPost(projectId, postId).pipe(Effect.mapError(mapDomainError)),
+            post: projectBoardPostForAgent(post),
           };
         }
         if (input.action === "list_peers") {
@@ -2284,11 +2320,12 @@ const makeHandlers = (
               taskId: task.id,
               ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
               limit: input.limit ?? TASK_DISCUSSION_POST_LIMIT,
+              excludeHiddenExternal: true,
             })
             .pipe(Effect.mapError(mapDomainError));
           return {
             task,
-            posts: postPage.posts,
+            posts: postPage.posts.map(projectBoardPostForAgent),
             totalPostCount: postPage.totalCount,
             hasMorePosts: postPage.hasMore,
             nextPostCursor: postPage.nextCursor,
@@ -2609,6 +2646,7 @@ const makeHandlers = (
               .listPostsPage(projectId, {
                 taskId: claim.task.id,
                 limit: TASK_DISCUSSION_POST_LIMIT,
+                excludeHiddenExternal: true,
               })
               .pipe(
                 Effect.catch((error) =>
@@ -2624,7 +2662,7 @@ const makeHandlers = (
             }
             return {
               claim,
-              posts: postPage.posts,
+              posts: postPage.posts.map(projectBoardPostForAgent),
               totalPostCount: postPage.totalCount,
               hasMorePosts: postPage.hasMore,
               nextPostCursor: postPage.nextCursor,
