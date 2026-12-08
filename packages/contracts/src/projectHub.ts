@@ -41,9 +41,9 @@ export const DEFAULT_PROJECT_HUB_MODEL_DEFAULTS = {
     options: [{ id: "effort", value: "high" }],
   },
   review: {
-    instanceId: ProviderInstanceId.make("codex"),
-    model: "gpt-6.2-sol",
-    options: [{ id: "reasoningEffort", value: "high" }],
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+    options: [{ id: "effort", value: "high" }],
   },
 } as const satisfies Record<"coordinator" | "implementation" | "review", ModelSelection>;
 export const DEFAULT_CATCHUP_WINDOW_MS = 12 * 60 * 60 * 1000;

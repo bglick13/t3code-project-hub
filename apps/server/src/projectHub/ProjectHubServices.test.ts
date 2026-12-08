@@ -1485,7 +1485,10 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(ctx).toContain("Autonomous self-hosting loop");
       expect(ctx).toContain("### Review Policy (max 2 rounds)");
       expect(ctx).toContain(
-        "Brief reviewers with diff base, scope, threat model, non-goals, and prior objections; challenge disproportionate or out-of-scope findings. R1: fix concrete P1/P2 findings. R2: blocker verification only.",
+        "Brief reviewers with diff base, scope, threat model, non-goals, and prior objections; require realistic trigger paths within the threat model and challenge disproportionate or out-of-scope findings.",
+      );
+      expect(ctx).toContain(
+        "R1: fix P0/P1 + triaged high-value P2s. R2: blocker verification only.",
       );
       expect(ctx).toContain(
         "After R2: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in `#reviews`); if P0/P1 remains, escalate via `attention` Outbox.",
@@ -1502,9 +1505,7 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
         threadId: coordinatorThreadId,
       });
       expect(customReviewCtx).toContain("### Review Policy (max 3 rounds)");
-      expect(customReviewCtx).toContain(
-        "R2–R3: P1s/blockers/regressions only (R3 blocker verification).",
-      );
+      expect(customReviewCtx).toContain("R2–R3: P0/P1 regressions only (R3 blocker verification).");
       expect(customReviewCtx).toContain(
         "After R3: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in `#reviews`); if P0/P1 remains, record status in `#reviews`.",
       );

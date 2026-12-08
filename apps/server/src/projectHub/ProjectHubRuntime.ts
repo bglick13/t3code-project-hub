@@ -1753,6 +1753,15 @@ function formatInboxBatchPrompt(
       !Array.isArray(event.payload) &&
       (event.payload as { readonly artifactComment?: unknown }).artifactComment !== undefined,
   );
+  const hasReviewDelivery = orderedEvents.some(
+    (event) =>
+      event.kind === "task_completed" &&
+      event.payload !== null &&
+      typeof event.payload === "object" &&
+      !Array.isArray(event.payload) &&
+      (event.payload as { readonly review?: unknown }).review !== null &&
+      (event.payload as { readonly review?: unknown }).review !== undefined,
+  );
   const batchSlackDestinations = new Set<string>();
   for (const event of orderedEvents) {
     const slackMeta = readSlackInboxMetadata(event);
@@ -1771,6 +1780,11 @@ function formatInboxBatchPrompt(
   const baseFooterLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
+    ...(hasReviewDelivery
+      ? [
+          "For review deliveries: triage reviewer P2s before dispatching any fixer; require a concrete invariant and realistic trigger path, prefer deleting/reusing code over new machinery, keep explicit state machines small, and keep diffs minimal.",
+        ]
+      : []),
     ...(hasArtifactComment
       ? [
           'For inline artifact comments: reply directly in the margin thread via `project_artifact` (`action: "reply_comment"`, `anchorId`, `body`), resolve via `resolve_comment`, and/or publish `v(N+1)` via `publish`.',

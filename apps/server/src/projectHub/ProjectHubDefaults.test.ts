@@ -174,7 +174,7 @@ it.effect("a default model whose provider is not ready falls back to today's pic
     });
     expect(config.workerModelPreferences).toEqual({
       implementation: null,
-      review: DEFAULT_PROJECT_HUB_MODEL_DEFAULTS.review,
+      review: null,
     });
   }).pipe(
     Effect.provide(

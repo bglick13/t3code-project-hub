@@ -67,6 +67,12 @@ export const defaultInstructionsContent = (goal?: string): string =>
     '- Name Board tasks as "#N (name)". When asking for a decision, restate each option inline.',
     "- Ask the user before destructive or costly actions.",
     "",
+    "## Engineering & Review Discipline",
+    "- **Explicit state machines only:** Model non-trivial stateful logic (UI drafts, async lifecycles, retry/sync loops, handshakes) as small explicit state machines (discriminated unions / transition tables) with every state, transition, and invariant justified. Never pile extra booleans, parallel refs, shadow caches, second dedupe layers, or redundant status columns onto implicit state.",
+    "- **Mandatory Coordinator P2 triage & anti-bloat:** Never forward all reviewer P2s blindly. Every accepted P2 fix must name its concrete invariant, prefer deleting or reusing code over adding new machinery, keep diffs minimal, and use small focused single-invariant tests instead of 100–300 line mega-harnesses.",
+    "- **Realistic trigger paths & bounded rounds:** Every P1/P2 finding must cite a concrete trigger within the stated threat model. R1 fixes P0/P1 + high-value triaged P2s; R2+ is P0/P1 blockers/regressions only.",
+    '- **Reviewer models:** Default to `claudeAgent/claude-opus-5-5` (`effort: "high"`) for balanced review; override to `codex/gpt-6.2-astra` (`reasoningEffort: "high"`) for security, auth, relay, or DB/persistence diffs.',
+    "",
   ].join("\n");
 
 export const defaultMemoryContent = (goal?: string): string =>

@@ -453,13 +453,16 @@ const formatReviewPolicyGuidance = (policy: ProjectHubReviewPolicy): string => {
     : "if P0/P1 remains, record status in `#reviews`";
   const roundRules =
     maxRounds === 1
-      ? "R1: fix concrete P1/P2 findings."
+      ? "R1: fix P0/P1 + triaged high-value P2s."
       : maxRounds === 2
-        ? "R1: fix concrete P1/P2 findings. R2: blocker verification only."
+        ? "R1: fix P0/P1 + triaged high-value P2s. R2: blocker verification only."
         : maxRounds === 3
-          ? "R1: fix concrete P1/P2 findings. R2–R3: P1s/blockers/regressions only (R3 blocker verification)."
-          : `R1–R2: fix concrete P1/P2 findings. R3–R${maxRounds}: P1s/blockers/regressions only (R${maxRounds} blocker verification).`;
-  return `### Review Policy (max ${maxRounds} rounds)\nTrack \`reviewRound\` on Board tasks (never reset on rebase, rotation, or PR bot remarks). Brief reviewers with diff base, scope, threat model, non-goals, and prior objections; challenge disproportionate or out-of-scope findings. ${roundRules} After R${maxRounds}: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in \`#reviews\`); ${escalation}.`;
+          ? "R1: fix P0/P1 + triaged high-value P2s. R2–R3: P0/P1 regressions only (R3 blocker verification)."
+          : `R1–R2: fix P0/P1 + triaged high-value P2s. R3–R${maxRounds}: P0/P1 regressions only (R${maxRounds} blocker verification).`;
+  return [
+    `### Review Policy (max ${maxRounds} rounds)`,
+    `Track \`reviewRound\` on Board tasks (never reset on rebase, rotation, or PR bot remarks). Brief reviewers with diff base, scope, threat model, non-goals, and prior objections; require realistic trigger paths within the threat model and challenge disproportionate or out-of-scope findings. Triage before fixing: never forward all P2s blindly; every accepted P2 must name its concrete invariant, prefer deleting/reusing code over adding machinery, keep diffs minimal, and use small single-invariant tests instead of mega-harnesses. Model non-trivial state as small explicit state machines (discriminated unions/transition tables); never pile extra booleans, parallel refs, shadow caches, second dedupe layers, or redundant status columns onto implicit state. ${roundRules} After R${maxRounds}: if 0 P0/P1 remain, apply at most one narrow P2 fix + tests and land/merge with no additional review round (or decline P2s in \`#reviews\`); ${escalation}.`,
+  ].join("\n");
 };
 
 const buildSiblingWorkersSection = (
@@ -592,7 +595,7 @@ const make = Effect.gen(function* () {
     const roleLine = isCoordinator
       ? PROJECT_COORDINATOR_ROLE
       : claimedByThisThread.length > 0
-        ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Favor the smallest clean change that solves the task (YAGNI); on review-fix passes, raise objections in \`#reviews\` or handoff if a finding adds disproportionate complexity or conflicts with the task's threat model. Publish durable outputs to \`project_artifact\` and update \`project_memory\` with reusable findings when warranted, then finish via \`project_board\` \`complete_task\`.`
+        ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Favor the smallest clean change that solves the task (YAGNI), model non-trivial state as small explicit state machines (never pile booleans/parallel refs/shadow caches), and write focused single-invariant tests; on review-fix passes, raise objections in \`#reviews\` or handoff if a finding adds disproportionate complexity or lacks a realistic trigger within the task's threat model. Publish durable outputs to \`project_artifact\` and update \`project_memory\` with reusable findings when warranted, then finish via \`project_board\` \`complete_task\`.`
         : "Role: Project Thread. Use `project_board` to create/track Board tasks and post updates, `project_memory` for shared memory, `project_artifact` for artifacts, and `project_hub` for Hub controls.";
 
     // Validate target environment IDs before applying the 6-task cap so invalid/oversized
