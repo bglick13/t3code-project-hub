@@ -24443,9 +24443,9 @@
   "a9d21f5f286ab5cc": "Svar + kanalvarningar",
   "e0f611f162e599a8": ["Outbox-spegling för ", ["project"]],
   "692699ae8d55ee26": "Outbox-spegling",
-  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
-  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
-  "4612307f1501fd59": "Name collision: set a custom handle",
-  "1828b37cfe4e0e75": "Custom handle (optional)",
-  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
+  "a9a0c05a55e4a2b1": ["Standard: ", ["slug"]],
+  "f47a9343b0ef0c59": "Välj vilka Project Hubs som tar emot Slack-meddelanden. Meddelanden dirigeras automatiskt efter projektnamn eller slug (till exempel project-name: eller #project-name), eller så kan du ange ett valfritt anpassat handle eller en hemkanal.",
+  "4612307f1501fd59": "Namnkonflikt: ange ett anpassat handle",
+  "1828b37cfe4e0e75": "Anpassat handle (valfritt)",
+  "e01d7a2a8190aa91": "Det finns inga Project Hubs i den här miljön ännu. Aktivera Project Hub på ett projekt först för att ansluta det till Slack."
 }

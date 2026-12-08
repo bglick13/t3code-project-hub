@@ -74,13 +74,13 @@ const MIRROR_OUTBOX_MODE_LABELS: Readonly<Record<ProjectHubSlackMirrorOutboxMode
 
 function HubSlackConfigRow({
   hub,
-  hasDerivedCollision,
+  hasTagCollision,
   canEdit,
   saving,
   onSave,
 }: {
   readonly hub: ProjectHubSlackHubConfig;
-  readonly hasDerivedCollision: boolean;
+  readonly hasTagCollision: boolean;
   readonly canEdit: boolean;
   readonly saving: boolean;
   readonly onSave: (input: {
@@ -115,6 +115,7 @@ function HubSlackConfigRow({
   const normalizedHandle = handle.trim().toLowerCase() || null;
   const normalizedHomeChannelId = homeChannelId.trim().toUpperCase() || null;
   const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
+  const savedEffectiveTag = hub.handle ?? derivedSlug;
   const activeTag = normalizedHandle ?? derivedSlug;
   const isDirty =
     enabled !== hub.enabled ||
@@ -137,7 +138,7 @@ function HubSlackConfigRow({
               <T>Hub disabled</T>
             </Badge>
           ) : null}
-          {hasDerivedCollision && normalizedHandle === null ? (
+          {hasTagCollision && activeTag === savedEffectiveTag ? (
             <Badge variant="warning" size="sm">
               <T>Name collision: set a custom handle</T>
             </Badge>
@@ -552,12 +553,12 @@ function ProjectHubSlackEnvironmentPanel({
     ((appTokenInput.trim().length > 0 && botTokenInput.trim().length > 0) ||
       Boolean(status?.configured));
 
-  const derivedSlugCounts = new Map<string, number>();
+  const effectiveTagCounts = new Map<string, number>();
   for (const hub of status?.hubs ?? []) {
-    if (!hub.hubEnabled || !hub.enabled || hub.handle !== null) continue;
-    const slug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
-    if (slug !== null) {
-      derivedSlugCounts.set(slug, (derivedSlugCounts.get(slug) ?? 0) + 1);
+    if (!hub.hubEnabled || !hub.enabled) continue;
+    const effectiveTag = hub.handle ?? deriveSlackHandleFromProjectTitle(hub.projectTitle);
+    if (effectiveTag !== null) {
+      effectiveTagCounts.set(effectiveTag, (effectiveTagCounts.get(effectiveTag) ?? 0) + 1);
     }
   }
 
@@ -961,18 +962,17 @@ function ProjectHubSlackEnvironmentPanel({
         </div>
         {status && status.hubs.length > 0 ? (
           status.hubs.map((hub) => {
-            const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
-            const hasDerivedCollision =
+            const effectiveTag = hub.handle ?? deriveSlackHandleFromProjectTitle(hub.projectTitle);
+            const hasTagCollision =
               hub.hubEnabled &&
               hub.enabled &&
-              hub.handle === null &&
-              derivedSlug !== null &&
-              (derivedSlugCounts.get(derivedSlug) ?? 0) > 1;
+              effectiveTag !== null &&
+              (effectiveTagCounts.get(effectiveTag) ?? 0) > 1;
             return (
               <HubSlackConfigRow
                 key={hub.projectId}
                 hub={hub}
-                hasDerivedCollision={hasDerivedCollision}
+                hasTagCollision={hasTagCollision}
                 canEdit={canUpdateHub}
                 saving={busyAction === `hub:${hub.projectId}`}
                 onSave={handleSaveHub}

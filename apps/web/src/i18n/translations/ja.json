@@ -23595,9 +23595,9 @@
   "a9d21f5f286ab5cc": "返信 + ホーム通知",
   "e0f611f162e599a8": [["project"], " のOutboxミラーリング"],
   "692699ae8d55ee26": "Outboxミラーリング",
-  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
-  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
-  "4612307f1501fd59": "Name collision: set a custom handle",
-  "1828b37cfe4e0e75": "Custom handle (optional)",
-  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
+  "a9a0c05a55e4a2b1": ["デフォルト: ", ["slug"]],
+  "f47a9343b0ef0c59": "Slack メッセージを受け取る Project Hub を選択します。メッセージはプロジェクト名またはスラッグ（例: project-name: や #project-name）で自動的にルーティングされます。必要に応じてカスタムハンドルやホームチャンネルを設定することもできます。",
+  "4612307f1501fd59": "名前の重複: カスタムハンドルを設定してください",
+  "1828b37cfe4e0e75": "カスタムハンドル（任意）",
+  "e01d7a2a8190aa91": "この環境にはまだ Project Hub がありません。Slack に接続するには、まずプロジェクトで Project Hub を有効にしてください。"
 }

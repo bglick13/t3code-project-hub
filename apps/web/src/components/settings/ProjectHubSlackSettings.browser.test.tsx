@@ -328,30 +328,25 @@ describe("ProjectHubSlackSettings", () => {
   });
 
   it("displays derived project-name tags, default handle placeholders, and collision warnings", async () => {
+    const makeHub = (id: string, projectTitle: string, handle: string | null) => ({
+      projectId: ProjectId.make(id),
+      projectTitle,
+      hubEnabled: true,
+      enabled: true,
+      handle,
+      homeChannelId: null,
+      mirrorOutboxMode: "correlated_only" as const,
+    });
     setup(
       baseStatus({
         configured: true,
         enabled: true,
         connectionState: "connected",
         hubs: [
-          {
-            projectId: ProjectId.make("project-verify-1"),
-            projectTitle: "Pangram Verify",
-            hubEnabled: true,
-            enabled: true,
-            handle: null,
-            homeChannelId: null,
-            mirrorOutboxMode: "correlated_only",
-          },
-          {
-            projectId: ProjectId.make("project-verify-2"),
-            projectTitle: "Pangram Verify",
-            hubEnabled: true,
-            enabled: true,
-            handle: null,
-            homeChannelId: null,
-            mirrorOutboxMode: "correlated_only",
-          },
+          makeHub("project-verify-1", "Pangram Verify", null),
+          makeHub("project-verify-2", "Pangram Verify", null),
+          makeHub("project-frontend", "Frontend", "web"),
+          makeHub("project-web", "Web", null),
         ],
       }),
     );
@@ -362,8 +357,7 @@ describe("ProjectHubSlackSettings", () => {
       .element(handleInputs.first())
       .toHaveAttribute("placeholder", "Default: pangram-verify");
     await expect.element(screen.getByText("pangram-verify:").first()).toBeVisible();
-    await expect
-      .element(screen.getByText("Name collision: set a custom handle").first())
-      .toBeVisible();
+    // Both same-title derived Hubs AND the custom-handle ("web") vs derived ("Web") pair are flagged.
+    expect(screen.getByText("Name collision: set a custom handle").elements()).toHaveLength(4);
   });
 });

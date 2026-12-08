@@ -46,6 +46,9 @@ export function buildSlackCreateAppUrl(manifestYaml: string = SLACK_APP_MANIFEST
 const SLACK_HANDLE_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const SLACK_USER_ID_PATTERN = /^U[A-Z0-9]{6,24}$/;
 const SLACK_CHANNEL_ID_PATTERN = /^[CDG][A-Z0-9]{6,24}$/;
+const SLACK_LABELED_CHANNEL_SOURCE = "<#[CDG][A-Z0-9]+\\|([^>]+)>";
+const SLACK_LABELED_CHANNEL_GLOBAL = new RegExp(SLACK_LABELED_CHANNEL_SOURCE, "g");
+const SLACK_LABELED_CHANNEL_LEADING = new RegExp(`^${SLACK_LABELED_CHANNEL_SOURCE}`);
 
 const RESERVED_SLACK_HANDLES: ReadonlySet<string> = new Set(["help", "hubs", "home", "link"]);
 
@@ -152,7 +155,7 @@ export function unwrapSlackMrkdwn(raw: string): string {
     .replaceAll(/<(https?:\/\/[^|>\s]+)>/g, "$1")
     .replaceAll(/<mailto:([^|>\s]+)\|([^>]+)>/gi, "$2")
     .replaceAll(/<mailto:([^|>\s]+)>/gi, "$1")
-    .replaceAll(/<#([CDG][A-Z0-9]+)\|([^>]+)>/g, "#$2")
+    .replaceAll(SLACK_LABELED_CHANNEL_GLOBAL, "#$1")
     .replaceAll(/<#([CDG][A-Z0-9]+)>/g, "#$1")
     .replaceAll("&amp;", "&")
     .replaceAll("&lt;", "<")
@@ -349,12 +352,10 @@ export function matchSlackHubsByTarget(
   const normalizedToken = trimmed.toLowerCase();
   const normalizedTitle = normalizeProjectTitleForMatch(trimmed);
 
-  const customMatches = enabledHubs.filter((hub) => hub.handle === normalizedToken);
-  if (customMatches.length > 0) {
-    return customMatches;
-  }
-
   return enabledHubs.filter((hub) => {
+    if (hub.handle !== null) {
+      return hub.handle === normalizedToken;
+    }
     const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
     const hubTitle = normalizeProjectTitleForMatch(hub.projectTitle);
     return (
@@ -369,133 +370,45 @@ type PrefixMatchDelimiter = "symbol" | "colon" | "dash" | "bare";
 interface PrefixMatchCandidate {
   readonly hub: SlackRoutableHub;
   readonly matchedTextLength: number;
-  readonly explicitRank: 0 | 1;
-  readonly tierRank: 0 | 1;
   readonly delimiter: PrefixMatchDelimiter;
   readonly rawTag: string;
   readonly body: string;
 }
 
-function comparePrefixMatchCandidates(a: PrefixMatchCandidate, b: PrefixMatchCandidate): number {
-  if (a.matchedTextLength !== b.matchedTextLength) {
-    return a.matchedTextLength - b.matchedTextLength;
+function matchPrefixPattern(input: {
+  readonly text: string;
+  readonly pattern: string;
+  readonly allowSymbol: boolean;
+  readonly allowExplicit: boolean;
+  readonly allowBare: boolean;
+}): { readonly delimiter: PrefixMatchDelimiter; readonly body: string } | null {
+  if (input.allowSymbol) {
+    const symbolMatch = new RegExp(`^[#@]${input.pattern}:?(?:\\s+([\\s\\S]*)|$)`, "i").exec(
+      input.text,
+    );
+    if (symbolMatch !== null) {
+      return { delimiter: "symbol", body: symbolMatch[1] ?? "" };
+    }
   }
-  if (a.explicitRank !== b.explicitRank) {
-    return a.explicitRank - b.explicitRank;
-  }
-  return a.tierRank - b.tierRank;
-}
-
-function matchSingleTokenIdentifier(input: {
-  readonly stripped: string;
-  readonly token: string;
-  readonly isCustomHandle: boolean;
-  readonly explicitOnly: boolean;
-}): {
-  readonly delimiter: PrefixMatchDelimiter;
-  readonly body: string;
-} | null {
-  if (RESERVED_SLACK_HANDLES.has(input.token)) {
+  if (!input.allowExplicit) {
     return null;
   }
-  const escaped = escapeRegExp(input.token);
-
-  const symbolMatch = new RegExp(`^[#@]${escaped}:?(?:\\s+([\\s\\S]*)|$)`, "i").exec(
-    input.stripped,
-  );
-  if (symbolMatch !== null) {
-    return { delimiter: "symbol", body: symbolMatch[1] ?? "" };
-  }
-
-  const isStopword = CONVERSATIONAL_STOPWORDS.has(input.token);
-  if (!input.isCustomHandle && isStopword) {
-    return null;
-  }
-
-  const colonMatch = new RegExp(`^${escaped}:(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
+  const colonMatch = new RegExp(`^${input.pattern}:(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.text);
   if (colonMatch !== null) {
     return { delimiter: "colon", body: colonMatch[1] ?? "" };
   }
-
   const dashMatch = new RegExp(
-    `^${escaped}(?:\\s*(?:\\u2014|\\u2013)\\s*([\\s\\S]*)|\\s+-(?:\\s+([\\s\\S]*)|$))`,
+    `^${input.pattern}(?:\\s*(?:\\u2014|\\u2013)\\s*([\\s\\S]*)|\\s+-(?:\\s+([\\s\\S]*)|$))`,
     "i",
-  ).exec(input.stripped);
+  ).exec(input.text);
   if (dashMatch !== null) {
     return { delimiter: "dash", body: dashMatch[1] ?? dashMatch[2] ?? "" };
   }
-
-  if (input.explicitOnly || isStopword) {
+  if (!input.allowBare) {
     return null;
   }
-
-  const bareMatch = new RegExp(`^${escaped}(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
-  if (bareMatch !== null) {
-    return { delimiter: "bare", body: bareMatch[1] ?? "" };
-  }
-
-  return null;
-}
-
-function matchExactProjectTitle(input: {
-  readonly stripped: string;
-  readonly projectTitle: string;
-  readonly explicitOnly: boolean;
-}): {
-  readonly delimiter: PrefixMatchDelimiter;
-  readonly matchedTextLength: number;
-  readonly rawTag: string;
-  readonly body: string;
-} | null {
-  const trimmedTitle = input.projectTitle.trim();
-  if (trimmedTitle.length === 0) return null;
-  const words = trimmedTitle.split(/\s+/);
-  const normalizedTitle = words.join(" ").toLowerCase();
-  if (RESERVED_SLACK_HANDLES.has(normalizedTitle)) return null;
-  if (words.length === 1 && CONVERSATIONAL_STOPWORDS.has(normalizedTitle)) {
-    return null;
-  }
-
-  const titlePattern = words.map(escapeRegExp).join("\\s+");
-
-  const colonMatch = new RegExp(`^${titlePattern}:(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
-  if (colonMatch !== null) {
-    return {
-      delimiter: "colon",
-      matchedTextLength: normalizedTitle.length,
-      rawTag: trimmedTitle,
-      body: colonMatch[1] ?? "",
-    };
-  }
-
-  const dashMatch = new RegExp(
-    `^${titlePattern}(?:\\s*(?:\\u2014|\\u2013)\\s*([\\s\\S]*)|\\s+-(?:\\s+([\\s\\S]*)|$))`,
-    "i",
-  ).exec(input.stripped);
-  if (dashMatch !== null) {
-    return {
-      delimiter: "dash",
-      matchedTextLength: normalizedTitle.length,
-      rawTag: trimmedTitle,
-      body: dashMatch[1] ?? dashMatch[2] ?? "",
-    };
-  }
-
-  if (input.explicitOnly) {
-    return null;
-  }
-
-  const bareMatch = new RegExp(`^${titlePattern}(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.stripped);
-  if (bareMatch !== null) {
-    return {
-      delimiter: "bare",
-      matchedTextLength: normalizedTitle.length,
-      rawTag: trimmedTitle,
-      body: bareMatch[1] ?? "",
-    };
-  }
-
-  return null;
+  const bareMatch = new RegExp(`^${input.pattern}(?:\\s+([\\s\\S]*)|$)`, "i").exec(input.text);
+  return bareMatch !== null ? { delimiter: "bare", body: bareMatch[1] ?? "" } : null;
 }
 
 function findBestPrefixMatches(
@@ -503,92 +416,101 @@ function findBestPrefixMatches(
   enabledHubs: ReadonlyArray<SlackRoutableHub>,
   options: { readonly explicitOnly: boolean },
 ): ReadonlyArray<PrefixMatchCandidate> {
-  const perHubBest: Array<PrefixMatchCandidate> = [];
+  // Slack encodes typed `#name` as `<#C...|name>` when a same-named channel exists.
+  const text = stripped.replace(SLACK_LABELED_CHANNEL_LEADING, "#$1");
+  let bestLength = 0;
+  let bestMatches: Array<PrefixMatchCandidate> = [];
 
   for (const hub of enabledHubs) {
-    const hubCandidates: Array<PrefixMatchCandidate> = [];
+    let hubBest: PrefixMatchCandidate | null = null;
+    const consider = (candidate: PrefixMatchCandidate) => {
+      if (hubBest === null || candidate.matchedTextLength > hubBest.matchedTextLength) {
+        hubBest = candidate;
+      }
+    };
 
     if (hub.handle !== null) {
-      const customMatch = matchSingleTokenIdentifier({
-        stripped,
-        token: hub.handle,
-        isCustomHandle: true,
-        explicitOnly: options.explicitOnly,
-      });
-      if (customMatch !== null) {
-        hubCandidates.push({
-          hub,
-          matchedTextLength: hub.handle.length,
-          explicitRank: customMatch.delimiter === "bare" ? 0 : 1,
-          tierRank: 1,
-          delimiter: customMatch.delimiter,
-          rawTag: hub.handle,
-          body: customMatch.body,
+      if (!RESERVED_SLACK_HANDLES.has(hub.handle)) {
+        const matched = matchPrefixPattern({
+          text,
+          pattern: escapeRegExp(hub.handle),
+          allowSymbol: true,
+          allowExplicit: true,
+          allowBare: !options.explicitOnly && !CONVERSATIONAL_STOPWORDS.has(hub.handle),
         });
-      }
-    }
-
-    const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
-    if (derivedSlug !== null) {
-      const slugMatch = matchSingleTokenIdentifier({
-        stripped,
-        token: derivedSlug,
-        isCustomHandle: false,
-        explicitOnly: options.explicitOnly,
-      });
-      if (slugMatch !== null) {
-        hubCandidates.push({
-          hub,
-          matchedTextLength: derivedSlug.length,
-          explicitRank: slugMatch.delimiter === "bare" ? 0 : 1,
-          tierRank: 0,
-          delimiter: slugMatch.delimiter,
-          rawTag: derivedSlug,
-          body: slugMatch.body,
-        });
-      }
-    }
-
-    const titleMatch = matchExactProjectTitle({
-      stripped,
-      projectTitle: hub.projectTitle,
-      explicitOnly: options.explicitOnly,
-    });
-    if (titleMatch !== null) {
-      hubCandidates.push({
-        hub,
-        matchedTextLength: titleMatch.matchedTextLength,
-        explicitRank: titleMatch.delimiter === "bare" ? 0 : 1,
-        tierRank: 0,
-        delimiter: titleMatch.delimiter,
-        rawTag: titleMatch.rawTag,
-        body: titleMatch.body,
-      });
-    }
-
-    if (hubCandidates.length > 0) {
-      let bestForHub = hubCandidates[0]!;
-      for (let i = 1; i < hubCandidates.length; i += 1) {
-        if (comparePrefixMatchCandidates(hubCandidates[i]!, bestForHub) > 0) {
-          bestForHub = hubCandidates[i]!;
+        if (matched !== null) {
+          consider({
+            hub,
+            matchedTextLength: hub.handle.length,
+            delimiter: matched.delimiter,
+            rawTag: hub.handle,
+            body: matched.body,
+          });
         }
       }
-      perHubBest.push(bestForHub);
+    } else {
+      const derivedSlug = deriveSlackHandleFromProjectTitle(hub.projectTitle);
+      if (derivedSlug !== null && !RESERVED_SLACK_HANDLES.has(derivedSlug)) {
+        const isStopword = CONVERSATIONAL_STOPWORDS.has(derivedSlug);
+        const matched = matchPrefixPattern({
+          text,
+          pattern: escapeRegExp(derivedSlug),
+          allowSymbol: true,
+          allowExplicit: !isStopword,
+          allowBare: !options.explicitOnly && !isStopword,
+        });
+        if (matched !== null) {
+          consider({
+            hub,
+            matchedTextLength: derivedSlug.length,
+            delimiter: matched.delimiter,
+            rawTag: derivedSlug,
+            body: matched.body,
+          });
+        }
+      }
+
+      const trimmedTitle = hub.projectTitle.trim();
+      if (trimmedTitle.length > 0) {
+        const words = trimmedTitle.split(/\s+/);
+        const normalizedTitle = words.join(" ").toLowerCase();
+        if (
+          normalizedTitle !== derivedSlug &&
+          !RESERVED_SLACK_HANDLES.has(normalizedTitle) &&
+          !(words.length === 1 && CONVERSATIONAL_STOPWORDS.has(normalizedTitle))
+        ) {
+          const matched = matchPrefixPattern({
+            text,
+            pattern: words.map(escapeRegExp).join("\\s+"),
+            allowSymbol: false,
+            allowExplicit: true,
+            allowBare: !options.explicitOnly,
+          });
+          if (matched !== null) {
+            consider({
+              hub,
+              matchedTextLength: normalizedTitle.length,
+              delimiter: matched.delimiter,
+              rawTag: trimmedTitle,
+              body: matched.body,
+            });
+          }
+        }
+      }
+    }
+
+    if (hubBest !== null) {
+      const candidate: PrefixMatchCandidate = hubBest;
+      if (candidate.matchedTextLength > bestLength) {
+        bestLength = candidate.matchedTextLength;
+        bestMatches = [candidate];
+      } else if (candidate.matchedTextLength === bestLength) {
+        bestMatches.push(candidate);
+      }
     }
   }
 
-  if (perHubBest.length === 0) return [];
-
-  let globalBest = perHubBest[0]!;
-  for (let i = 1; i < perHubBest.length; i += 1) {
-    if (comparePrefixMatchCandidates(perHubBest[i]!, globalBest) > 0) {
-      globalBest = perHubBest[i]!;
-    }
-  }
-
-  return perHubBest.filter(
-    (candidate) => comparePrefixMatchCandidates(candidate, globalBest) === 0,
-  );
+  return bestMatches;
 }
 
 export type SlackRouteDecision =
@@ -639,7 +561,7 @@ export type SlackRouteDecision =
       readonly enabledHubs: ReadonlyArray<SlackRoutableHub>;
     };
 
-// Precedence: (1) bound thread, (2) explicit tag/project prefix (longest-match, custom handle > derived),
+// Precedence: (1) bound thread, (2) leading handle/project prefix (longest-match),
 // (3) channel home default, (4) single enabled Hub default, (5) stateless disambiguation hint.
 export function resolveSlackRoute(input: {
   readonly rawText: string;
@@ -727,8 +649,12 @@ export function resolveSlackRoute(input: {
     };
   }
 
-  // Precedence (2): Explicit leading tag / project name prefix (longest-match first, custom handle > derived).
-  const prefixMatches = findBestPrefixMatches(stripped, input.enabledHubs, { explicitOnly: false });
+  const channelHomeHub = input.enabledHubs.find((hub) => hub.homeChannelId === input.channelId);
+
+  // Precedence (2): Leading handle or project-name prefix; require an explicit delimiter in a home channel.
+  const prefixMatches = findBestPrefixMatches(stripped, input.enabledHubs, {
+    explicitOnly: channelHomeHub !== undefined,
+  });
   if (prefixMatches.length === 1) {
     const matched = prefixMatches[0]!;
     const body = unwrapSlackMrkdwn(matched.body);
@@ -777,7 +703,6 @@ export function resolveSlackRoute(input: {
   }
 
   // Precedence (3): Channel default (`home`).
-  const channelHomeHub = input.enabledHubs.find((hub) => hub.homeChannelId === input.channelId);
   if (channelHomeHub !== undefined) {
     const body = unwrapSlackMrkdwn(stripped);
     if (body.length === 0) {

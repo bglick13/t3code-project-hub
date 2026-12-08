@@ -23444,9 +23444,9 @@
   "a9d21f5f286ab5cc": "답장 + 홈 알림",
   "e0f611f162e599a8": [["project"], "의 Outbox 미러링"],
   "692699ae8d55ee26": "Outbox 미러링",
-  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
-  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
-  "4612307f1501fd59": "Name collision: set a custom handle",
-  "1828b37cfe4e0e75": "Custom handle (optional)",
-  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
+  "a9a0c05a55e4a2b1": ["기본값: ", ["slug"]],
+  "f47a9343b0ef0c59": "Slack 메시지를 받을 Project Hub를 선택합니다. 메시지는 프로젝트 이름이나 슬러그(예: project-name: 또는 #project-name)로 자동 라우팅되며, 선택적으로 사용자 지정 핸들이나 홈 채널을 설정할 수 있습니다.",
+  "4612307f1501fd59": "이름 충돌: 사용자 지정 핸들을 설정하세요",
+  "1828b37cfe4e0e75": "사용자 지정 핸들(선택 사항)",
+  "e01d7a2a8190aa91": "이 환경에 아직 Project Hub가 없습니다. Slack에 연결하려면 먼저 프로젝트에서 Project Hub를 활성화하세요."
 }

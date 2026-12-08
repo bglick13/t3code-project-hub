@@ -23043,9 +23043,9 @@
   "a9d21f5f286ab5cc": "回复 + 主频道提醒",
   "e0f611f162e599a8": [["project"], " 的 Outbox 镜像"],
   "692699ae8d55ee26": "Outbox 镜像",
-  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
-  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
-  "4612307f1501fd59": "Name collision: set a custom handle",
-  "1828b37cfe4e0e75": "Custom handle (optional)",
-  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
+  "a9a0c05a55e4a2b1": ["默认：", ["slug"]],
+  "f47a9343b0ef0c59": "选择哪些 Project Hub 接受 Slack 消息。消息会根据项目名称或 slug 自动路由（例如 project-name: 或 #project-name），您也可以设置可选的自定义别名或默认频道。",
+  "4612307f1501fd59": "名称冲突：请设置自定义别名",
+  "1828b37cfe4e0e75": "自定义别名（可选）",
+  "e01d7a2a8190aa91": "此环境尚未创建任何 Project Hub。请先在项目中启用 Project Hub，再将其连接到 Slack。"
 }

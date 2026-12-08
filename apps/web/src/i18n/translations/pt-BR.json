@@ -24598,9 +24598,9 @@
   "a9d21f5f286ab5cc": "Respostas + alertas no canal",
   "e0f611f162e599a8": ["Espelhamento da Outbox para ", ["project"]],
   "692699ae8d55ee26": "Espelhamento da Outbox",
-  "a9a0c05a55e4a2b1": ["Default: ", ["slug"]],
-  "f47a9343b0ef0c59": "Choose which Project Hubs accept Slack messages. Messages route automatically by project name or slug (for example, project-name: or #project-name), or you can set an optional custom handle or home channel.",
-  "4612307f1501fd59": "Name collision: set a custom handle",
-  "1828b37cfe4e0e75": "Custom handle (optional)",
-  "e01d7a2a8190aa91": "No Project Hubs exist on this environment yet. Enable Project Hub on a project first to connect it to Slack."
+  "a9a0c05a55e4a2b1": ["Padrão: ", ["slug"]],
+  "f47a9343b0ef0c59": "Escolha quais Project Hubs aceitam mensagens do Slack. As mensagens são roteadas automaticamente pelo nome do projeto ou slug (por exemplo, project-name: ou #project-name), ou você pode definir um handle personalizado ou canal padrão opcional.",
+  "4612307f1501fd59": "Conflito de nome: defina um handle personalizado",
+  "1828b37cfe4e0e75": "Handle personalizado (opcional)",
+  "e01d7a2a8190aa91": "Ainda não há Project Hubs neste ambiente. Ative o Project Hub em um projeto primeiro para conectá-lo ao Slack."
 }

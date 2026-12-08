@@ -5,6 +5,7 @@ import * as Yaml from "yaml";
 import {
   buildSlackCreateAppUrl,
   isHumanSideChatterInBoundThread,
+  matchSlackHubsByTarget,
   MAX_SLACK_INBOUND_CHARS,
   normalizeSlackHandle,
   parseLinkCommand,
@@ -355,7 +356,7 @@ describe("SlackRouting", () => {
     {
       name: "precedence (2b): bare handle prefix routes case-insensitively",
       rawText: `<@${BOT_ID}> beta check CI`,
-      channelId: "C01ALPHA",
+      channelId: "C01GENERAL",
       isDm: false,
       boundProjectId: null,
       hubs: [HUB_ALPHA, HUB_BETA],
@@ -545,21 +546,6 @@ describe("SlackRouting", () => {
       },
     },
     {
-      name: "precedence: explicit custom handle wins over derived project title/slug",
-      rawText: "verify: deploy staging",
-      channelId: "D01DM",
-      isDm: true,
-      boundProjectId: null,
-      hubs: [HUB_VERIFY_DERIVED, HUB_VERIFY_CUSTOM],
-      expected: {
-        kind: "route",
-        projectId: HUB_VERIFY_CUSTOM.projectId,
-        handle: "verify",
-        body: "deploy staging",
-        matchedBy: "explicit_colon",
-      },
-    },
-    {
       name: "collision: two enabled Hubs sharing a project title return explicit ambiguous_tag",
       rawText: "Pangram Verify: deploy staging",
       channelId: "D01DM",
@@ -681,5 +667,99 @@ describe("SlackRouting", () => {
         enabledHubs: hubs,
       }),
     ).toEqual(expected);
+  });
+
+  it("P2-1: custom handle resolves same-title collision and flags custom-vs-derived collision", () => {
+    const resolved = resolveSlackRoute({
+      rawText: "Pangram Verify: deploy staging",
+      botUserId: BOT_ID,
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      enabledHubs: [HUB_PANGRAM_VERIFY, HUB_VERIFY_CUSTOM],
+    });
+    expect(resolved).toMatchObject({ kind: "route", projectId: HUB_PANGRAM_VERIFY.projectId });
+    expect(
+      matchSlackHubsByTarget([HUB_PANGRAM_VERIFY, HUB_VERIFY_CUSTOM], "pangram-verify"),
+    ).toEqual([HUB_PANGRAM_VERIFY]);
+
+    const collided = resolveSlackRoute({
+      rawText: "verify: deploy staging",
+      botUserId: BOT_ID,
+      channelId: "D01DM",
+      isDm: true,
+      boundProjectId: null,
+      enabledHubs: [HUB_VERIFY_DERIVED, HUB_VERIFY_CUSTOM],
+    });
+    expect(collided).toEqual({
+      kind: "ambiguous_tag",
+      requestedTag: "verify",
+      matchingHubs: [HUB_VERIFY_DERIVED, HUB_VERIFY_CUSTOM],
+    });
+    expect(matchSlackHubsByTarget([HUB_VERIFY_DERIVED, HUB_VERIFY_CUSTOM], "verify")).toEqual([
+      HUB_VERIFY_DERIVED,
+      HUB_VERIFY_CUSTOM,
+    ]);
+  });
+
+  it("P2-2: bare project name stays on channel home Hub while mobile: overrides", () => {
+    const web: SlackRoutableHub = {
+      projectId: ProjectId.make("project-web"),
+      projectTitle: "Web",
+      handle: null,
+      homeChannelId: "C01WEB",
+    };
+    const mobile: SlackRoutableHub = {
+      projectId: ProjectId.make("project-mobile"),
+      projectTitle: "Mobile",
+      handle: null,
+      homeChannelId: null,
+    };
+    const route = (rawText: string) =>
+      resolveSlackRoute({
+        rawText,
+        botUserId: BOT_ID,
+        channelId: "C01WEB",
+        isDm: false,
+        boundProjectId: null,
+        enabledHubs: [web, mobile],
+      });
+    expect(route(`<@${BOT_ID}> mobile layout broken`)).toMatchObject({
+      kind: "route",
+      projectId: web.projectId,
+      body: "mobile layout broken",
+      matchedBy: "channel_home",
+    });
+    expect(route(`<@${BOT_ID}> mobile: layout broken`)).toMatchObject({
+      kind: "route",
+      projectId: mobile.projectId,
+      body: "layout broken",
+      matchedBy: "explicit_colon",
+    });
+  });
+
+  it("P2-3: Slack channel mention <#C123|mobile> routes to Mobile Hub", () => {
+    const mobile: SlackRoutableHub = {
+      projectId: ProjectId.make("project-mobile"),
+      projectTitle: "Mobile",
+      handle: null,
+      homeChannelId: null,
+    };
+    expect(
+      resolveSlackRoute({
+        rawText: `<@${BOT_ID}> <#C123|mobile> hi`,
+        botUserId: BOT_ID,
+        channelId: "C01ALPHA",
+        isDm: false,
+        boundProjectId: null,
+        enabledHubs: [HUB_ALPHA, mobile],
+      }),
+    ).toEqual({
+      kind: "route",
+      projectId: mobile.projectId,
+      handle: null,
+      body: "hi",
+      matchedBy: "explicit_tag",
+    });
   });
 });
