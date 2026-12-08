@@ -14197,5 +14197,18 @@
   "baa7f4c5029d2c34": "Oculto",
   "b9f351d5c5a930ec": "O link compartilhado foi revogado; respostas externas estão desativadas.",
   "903718ca59072e86": "Sua resposta ficará visível no link compartilhado.",
-  "db14a05f5c1396f0": "Nenhum artefato compartilhado ainda."
+  "db14a05f5c1396f0": "Nenhum artefato compartilhado ainda.",
+  "4638601b2c70d7ca": [
+    "Visualizando v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; o compartilhamento publica a versão mais recente (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

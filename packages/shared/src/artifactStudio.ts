@@ -496,6 +496,8 @@ export function createCumulativeBudgetExcludedStudioJsonEntry(
   };
 }
 
+export const STUDIO_JSON_PARSE_ERROR_MESSAGE = "Dataset JSON could not be parsed.";
+
 export function parseBoundedStudioJsonContent(
   rawContent: string,
   maxBytes: number = MAX_STUDIO_JSON_ARTIFACT_BYTES,
@@ -511,11 +513,12 @@ export function parseBoundedStudioJsonContent(
       parseError: null,
       truncated: false,
     };
-  } catch (error) {
+  } catch {
+    // Never forward raw JSON.parse messages, which may quote private input bytes.
     return {
       byteSize,
       data: null,
-      parseError: error instanceof Error ? error.message : "Invalid JSON",
+      parseError: STUDIO_JSON_PARSE_ERROR_MESSAGE,
       truncated: false,
     };
   }

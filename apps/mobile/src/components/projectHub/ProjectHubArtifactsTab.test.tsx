@@ -81,6 +81,8 @@ const mockState = vi.hoisted(() => ({
   shares: [] as Array<ArtifactShareSummary>,
   comments: [] as Array<ProjectArtifactCommentThread>,
   nextPublishReturnsWarning: false,
+  listSharesCalls: 0,
+  listCommentsCalls: 0,
   publishShareCalls: [] as Array<Record<string, unknown>>,
   updateShareCalls: [] as Array<Record<string, unknown>>,
   rotateShareCalls: [] as Array<Record<string, unknown>>,
@@ -263,9 +265,11 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
       return { _tag: "Success" as const, value: { versions: mockState.versions } };
     }
     if (command?.__kind === "list-comments") {
+      mockState.listCommentsCalls += 1;
       return { _tag: "Success" as const, value: { comments: [...mockState.comments] } };
     }
     if (command?.__kind === "share-list") {
+      mockState.listSharesCalls += 1;
       return {
         _tag: "Success" as const,
         value: { shares: [...mockState.shares], relayConnected: true },
@@ -1144,7 +1148,212 @@ it("surfaces external comment badges, owner-only email, Reply to shared thread, 
         publishToShare: true,
       }),
     );
+
+    // P2 #4: Revoking the share invalidates comment threads and immediately removes "Reply to shared thread".
+    const commentsCallsBeforeRevoke = mockState.listCommentsCalls;
+    const sharedChip = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Shared",
+    );
+    expect(sharedChip).toBeTruthy();
+    await act(async () => {
+      sharedChip!.click();
+      await Promise.resolve();
+    });
+    const modal = container.querySelector('[data-rn="modal"]')!;
+    expect(modal).not.toBeNull();
+    const revokeBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Revoke",
+    );
+    expect(revokeBtn).toBeTruthy();
+    await act(async () => {
+      revokeBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(mockState.listCommentsCalls).toBeGreaterThan(commentsCallsBeforeRevoke);
+    expect(container.querySelector('input[aria-label="Reply to shared thread"]')).toBeNull();
+    expect(container.textContent).not.toContain("Your reply will be visible on the shared link.");
   } finally {
+    mockState.shares = [];
+    mockState.comments = [];
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("refreshes mobile Shared list when switching to the Shared filter", async () => {
+  mockState.shares = [];
+  mockState.listSharesCalls = 0;
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+    });
+    expect(mockState.listSharesCalls).toBe(1);
+
+    mockState.shares = [
+      {
+        shareId: "share-mobile-fresh",
+        artifactId: HTML_ARTIFACT.artifact.id,
+        shareUrl: "https://app.b3hub.dev/s/MobileFresh123456",
+        accessMode: "email_list",
+        defaultRole: "viewer",
+        grants: [],
+        publishedVersion: 2,
+        snapshotSeq: 1,
+        notifyMode: "digest",
+        showOwnerName: false,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+    ];
+
+    const sharedFilterBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Shared",
+    );
+    expect(sharedFilterBtn).toBeTruthy();
+    await act(async () => {
+      sharedFilterBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(mockState.listSharesCalls).toBe(2);
+    expect(container.textContent).toContain("Mobile Interactive Report");
+  } finally {
+    mockState.shares = [];
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("shows latest Studio dataset declarations when viewing an older version on mobile and resets freeze opt-in on revoke", async () => {
+  mockState.shares = [];
+  mockState.comments = [];
+  mockState.versions = [HTML_ARTIFACT.version, HTML_ARTIFACT_V1.version];
+  mockState.publishShareCalls = [];
+  mockState.revokeShareCalls = [];
+  mockState.nextPublishReturnsWarning = false;
+  mockState.readVersionOverride = async ({ version }) => ({
+    _tag: "Success" as const,
+    value:
+      version === 1
+        ? {
+            ...HTML_ARTIFACT_V1,
+            content:
+              "<!doctype html><html><head><!-- t3-studio-sources: old-v1-mobile --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+          }
+        : {
+            ...HTML_ARTIFACT,
+            content:
+              "<!doctype html><html><head><!-- t3-studio-sources: latest-v2-mobile --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+          },
+  });
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          requestedArtifactId={HTML_ARTIFACT.artifact.id}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    // Switch to older history version v1.
+    const v1Btn = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.startsWith("v1"),
+    );
+    expect(v1Btn).toBeTruthy();
+    await act(async () => {
+      v1Btn!.click();
+      await Promise.resolve();
+    });
+
+    // Open Share modal while viewing v1: MUST show v2's declarations and older-version notice.
+    const shareTrigger = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Share",
+    );
+    expect(shareTrigger).toBeTruthy();
+    await act(async () => {
+      shareTrigger!.click();
+      await Promise.resolve();
+    });
+
+    const modal = container.querySelector('[data-rn="modal"]')!;
+    expect(modal).not.toBeNull();
+    expect(modal.textContent).toContain("Viewing v1; sharing publishes the latest version (v2).");
+    expect(modal.textContent).toContain("latest-v2-mobile");
+    expect(modal.textContent).not.toContain("old-v1-mobile");
+
+    // Opt into freezing datasets and publish with expectedArtifactVersion: 2.
+    const switches = Array.from(modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'));
+    const freezeSwitch = switches[switches.length - 1]!;
+    expect(freezeSwitch.checked).toBe(false);
+    await act(async () => {
+      freezeSwitch.click();
+    });
+    expect(freezeSwitch.checked).toBe(true);
+
+    const createBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Create share link",
+    );
+    await act(async () => {
+      createBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.publishShareCalls).toHaveLength(1);
+    expect(mockState.publishShareCalls[0]?.freezeStudioDatasets).toBe(true);
+    expect(mockState.publishShareCalls[0]?.expectedArtifactVersion).toBe(2);
+
+    // P2 #3: Revoking resets freezeStudioDatasets back to false on mobile.
+    const revokeBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Revoke",
+    );
+    expect(revokeBtn).toBeTruthy();
+    await act(async () => {
+      revokeBtn!.click();
+      await Promise.resolve();
+    });
+    const switchesAfterRevoke = Array.from(
+      modal.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    );
+    expect(switchesAfterRevoke[switchesAfterRevoke.length - 1]!.checked).toBe(false);
+
+    const createAgainBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Create share link",
+    );
+    await act(async () => {
+      createAgainBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.publishShareCalls).toHaveLength(2);
+    expect(mockState.publishShareCalls[1]?.freezeStudioDatasets).toBeUndefined();
+  } finally {
+    mockState.readVersionOverride = null;
     mockState.shares = [];
     mockState.comments = [];
     await act(async () => {

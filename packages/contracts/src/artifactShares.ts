@@ -23,7 +23,7 @@ export const MAX_ARTIFACT_SHARE_COMMENT_BODY_LENGTH = 4_000;
 export const MAX_ARTIFACT_SHARE_COMMENT_QUOTE_LENGTH = 2_000;
 export const MAX_ARTIFACT_SHARE_COMMENT_CONTEXT_LENGTH = 256;
 export const MAX_ARTIFACT_SHARE_COMMENT_PULL_LIMIT = 100;
-const MAX_ARTIFACT_SHARE_SECRET_WARNINGS = 20;
+export const MAX_ARTIFACT_SHARE_SECRET_WARNINGS = 20;
 
 const CONSUMER_WEBMAIL_DOMAINS: ReadonlySet<string> = new Set([
   "gmail.com",
@@ -141,6 +141,7 @@ export const ProjectHubArtifactSharePublishInput = Schema.Struct({
   ownerDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
   notifyMode: Schema.optional(ShareNotifyMode),
   freezeStudioDatasets: Schema.optional(Schema.Boolean),
+  expectedArtifactVersion: Schema.optional(PositiveInt),
   acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type ProjectHubArtifactSharePublishInput = typeof ProjectHubArtifactSharePublishInput.Type;
@@ -171,6 +172,7 @@ export const ProjectHubArtifactShareUpdateInput = Schema.Struct({
   notifyMode: Schema.optional(ShareNotifyMode),
   republishSnapshot: Schema.optional(Schema.Boolean),
   freezeStudioDatasets: Schema.optional(Schema.Boolean),
+  expectedArtifactVersion: Schema.optional(PositiveInt),
   acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type ProjectHubArtifactShareUpdateInput = typeof ProjectHubArtifactShareUpdateInput.Type;

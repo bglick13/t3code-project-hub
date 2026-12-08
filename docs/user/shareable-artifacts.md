@@ -25,7 +25,7 @@ If potential credentials (API keys, private keys, tokens) are detected in the ar
 
 ## Interactive HTML Studio datasets
 
-Artifact Studio HTML shares publish data-free by default. If your HTML artifact declares JSON artifact sources (`t3-studio-sources`), you can opt into **Freeze declared JSON datasets** to embed a read-only snapshot of those declared JSON artifacts. Board tasks, project goals, local file paths, and undeclared artifacts are never included.
+Artifact Studio HTML shares publish data-free by default. If your HTML artifact declares JSON artifact sources (`t3-studio-sources`), you can opt into **Freeze declared JSON datasets** to embed a read-only snapshot of those declared JSON artifacts. Automatic workspace/storage metadata, Board tasks, project goals, and undeclared artifacts are never included, though any paths or text written inside an opted-in Studio JSON dataset remain part of that dataset.
 
 ## Manage active shares
 

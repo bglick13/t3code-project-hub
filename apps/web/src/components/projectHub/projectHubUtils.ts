@@ -53,6 +53,8 @@ export const projectHubTabFocusRequestAtom = Atom.make<ProjectHubTabFocusRequest
   Atom.withLabel("web-project-hub:tab-focus-request"),
 );
 
+let nextProjectHubTabFocusSeq = 0;
+
 export function requestProjectHubTabFocus(
   registry: AtomRegistry.AtomRegistry,
   target: {
@@ -64,6 +66,7 @@ export function requestProjectHubTabFocus(
   },
 ): ProjectHubTabFocusRequest {
   const previous = registry.get(projectHubTabFocusRequestAtom);
+  nextProjectHubTabFocusSeq = Math.max(nextProjectHubTabFocusSeq, previous?.seq ?? 0) + 1;
   const next: ProjectHubTabFocusRequest = {
     environmentId: target.environmentId,
     projectId: target.projectId,
@@ -72,7 +75,7 @@ export function requestProjectHubTabFocus(
       ? { artifactCollection: target.artifactCollection }
       : {}),
     ...(target.openSharePopover !== undefined ? { openSharePopover: target.openSharePopover } : {}),
-    seq: (previous?.seq ?? 0) + 1,
+    seq: nextProjectHubTabFocusSeq,
   };
   registry.set(projectHubTabFocusRequestAtom, next);
   return next;

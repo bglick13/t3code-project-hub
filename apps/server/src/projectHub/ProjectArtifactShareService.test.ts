@@ -682,6 +682,116 @@ describe("ProjectArtifactShareService", () => {
             freezeStudioDatasets: true,
           });
           expect(secretWarn.status).toBe("secret_warning");
+
+          // P1 #4: Escaped whitespace (\n, \t) around credentials in JSON values or keys must NOT evade secret scanning.
+          yield* artifacts.publish({
+            projectId,
+            slug: "metrics",
+            title: "Public Metrics",
+            kind: "json",
+            content: JSON.stringify({
+              note: "\nsk-ant-api03-1234567890abcdefghij1234567890\t",
+            }),
+          });
+          const newlineValueWarn = yield* shares.updateShare({
+            projectId,
+            artifactId: dashboard.artifact.id,
+            republishSnapshot: true,
+            freezeStudioDatasets: true,
+          });
+          expect(newlineValueWarn.status).toBe("secret_warning");
+          if (newlineValueWarn.status === "secret_warning") {
+            expect(newlineValueWarn.warnings.some((w) => w.ruleId === "api_secret_key")).toBe(true);
+          }
+
+          yield* artifacts.publish({
+            projectId,
+            slug: "metrics",
+            title: "Public Metrics",
+            kind: "json",
+            content: JSON.stringify({
+              "\tghp_1234567890abcdefghij1234567890\n": "ok",
+            }),
+          });
+          const newlineKeyWarn = yield* shares.updateShare({
+            projectId,
+            artifactId: dashboard.artifact.id,
+            republishSnapshot: true,
+            freezeStudioDatasets: true,
+          });
+          expect(newlineKeyWarn.status).toBe("secret_warning");
+          if (newlineKeyWarn.status === "secret_warning") {
+            expect(newlineKeyWarn.warnings.some((w) => w.ruleId === "github_token")).toBe(true);
+            // Acknowledgment remains bound to the final serialized snapshot hash.
+            const acked = yield* shares.updateShare({
+              projectId,
+              artifactId: dashboard.artifact.id,
+              republishSnapshot: true,
+              freezeStudioDatasets: true,
+              acknowledgedSnapshotSha256: newlineKeyWarn.snapshotSha256,
+            });
+            expect(acked.status).toBe("updated");
+          }
+
+          // P1 #5: Malformed declared JSON must NEVER leak raw input fragments via JSON.parse error messages.
+          yield* artifacts.publish({
+            projectId,
+            slug: "metrics",
+            title: "Malformed Metrics",
+            kind: "json",
+            content: '{ "secret": "SUPER_PRIVATE_PARSE_SENTINEL_999" BROKEN',
+          });
+          const malformedUpdate = yield* shares.updateShare({
+            projectId,
+            artifactId: dashboard.artifact.id,
+            republishSnapshot: true,
+            freezeStudioDatasets: true,
+          });
+          expect(malformedUpdate.status).toBe("updated");
+          const malformedContent =
+            recorded.snapshotUpdates[recorded.snapshotUpdates.length - 1]?.content ?? "";
+          expect(malformedContent).not.toContain("SUPER_PRIVATE_PARSE_SENTINEL_999");
+          expect(malformedContent).toContain("Dataset JSON could not be parsed.");
+
+          // P1 #3: expectedArtifactVersion rejects publish/update when artifact advanced to a newer version.
+          const v2Dashboard = yield* artifacts.publish({
+            projectId,
+            slug: "studio-dash",
+            title: "Dashboard v2",
+            kind: "html",
+            content: [
+              "<!doctype html><html><head>",
+              "<!-- t3-studio-sources: metrics, private-notes -->",
+              "</head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+            ].join(""),
+          });
+          expect(v2Dashboard.version.version).toBe(2);
+          const snapshotCountBeforeMismatch = recorded.snapshotUpdates.length;
+          const updateMismatchErr = yield* shares
+            .updateShare({
+              projectId,
+              artifactId: dashboard.artifact.id,
+              republishSnapshot: true,
+              freezeStudioDatasets: true,
+              expectedArtifactVersion: 1,
+            })
+            .pipe(Effect.flip);
+          expect(updateMismatchErr._tag).toBe("ProjectHubValidationError");
+          expect(recorded.snapshotUpdates.length).toBe(snapshotCountBeforeMismatch);
+
+          const publishMismatchErr = yield* shares
+            .publishShare({
+              projectId,
+              artifactId: dashboard.artifact.id,
+              accessMode: "email_list",
+              defaultRole: "viewer",
+              grants: [],
+              showOwnerName: false,
+              freezeStudioDatasets: true,
+              expectedArtifactVersion: 1,
+            })
+            .pipe(Effect.flip);
+          expect(publishMismatchErr._tag).toBe("ProjectHubValidationError");
         }).pipe(Effect.provide(makeTestLayer(rootDir, recorded)));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

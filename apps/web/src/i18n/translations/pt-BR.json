@@ -24440,5 +24440,20 @@
   "cd7fab1dadec4044": ["Revogar link de compartilhamento de ", ["title"]],
   "64047896183f3418": "Revogar link de compartilhamento",
   "db14a05f5c1396f0": "Nenhum artefato compartilhado ainda.",
-  "daafcd8343c662a4": "Desatualizado"
+  "daafcd8343c662a4": "Desatualizado",
+  "4638601b2c70d7ca": [
+    "Visualizando v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; o compartilhamento publica a versão mais recente (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "17565585506fa999": "Nenhum artefato selecionado",
+  "8034efca0a600219": "Publique ou selecione um artefato antes de compartilhar."
 }

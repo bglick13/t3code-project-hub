@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   groupIconFallbacks,
@@ -39,7 +39,7 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
@@ -512,7 +512,7 @@ export function ProjectHubSplitWorkspace({
     focusRequest?.artifactCollection !== undefined ? 1 : 0,
   );
   const [openShareRequestNonce, setOpenShareRequestNonce] = useState(
-    focusRequest?.openSharePopover === true ? 1 : 0,
+    focusRequest?.openSharePopover === true ? focusRequest.seq : 0,
   );
   if (syncedTabNavigationKey !== tabNavigationKey) {
     setSyncedTabNavigationKey(tabNavigationKey);
@@ -523,20 +523,18 @@ export function ProjectHubSplitWorkspace({
       setMobilePane("workspace");
     }
   }
-  if (syncedFocusSeq !== nextFocusSeq) {
+  if (focusRequest !== null && syncedFocusSeq !== nextFocusSeq) {
     setSyncedFocusSeq(nextFocusSeq);
-    if (focusRequest !== null) {
-      setActiveTab(focusRequest.tab);
-      setInspectedThreadId(null);
-      setArtifactExpanded(false);
-      setMobilePane("workspace");
-      if (focusRequest.artifactCollection !== undefined) {
-        setRequestedArtifactCollection(focusRequest.artifactCollection);
-        setRequestedArtifactCollectionNonce((prev) => prev + 1);
-      }
-      if (focusRequest.openSharePopover === true) {
-        setOpenShareRequestNonce((prev) => prev + 1);
-      }
+    setActiveTab(focusRequest.tab);
+    setInspectedThreadId(null);
+    setArtifactExpanded(false);
+    setMobilePane("workspace");
+    if (focusRequest.artifactCollection !== undefined) {
+      setRequestedArtifactCollection(focusRequest.artifactCollection);
+      setRequestedArtifactCollectionNonce((prev) => prev + 1);
+    }
+    if (focusRequest.openSharePopover === true) {
+      setOpenShareRequestNonce(focusRequest.seq);
     }
   }
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
@@ -1037,6 +1035,7 @@ export function ProjectHubSplitWorkspace({
                 requestedCollection={requestedArtifactCollection}
                 requestedCollectionNonce={requestedArtifactCollectionNonce}
                 openShareRequestNonce={openShareRequestNonce}
+                onConsumeOpenShareRequest={() => setOpenShareRequestNonce(0)}
                 expanded={isArtifactExpanded}
                 onExpandedChange={setArtifactExpanded}
                 showCoordinatorInExpanded={showExpandedCoordinator}
@@ -1070,6 +1069,7 @@ export function ProjectHubSplitWorkspace({
 
 export function ProjectHubPage() {
   const gt = useGT();
+  const registry = useContext(RegistryContext);
   const navigate = useNavigate();
   const params = useParams({ from: "/_chat/project-hub/$environmentId/$projectId" });
   const search = useSearch({ from: "/_chat/project-hub/$environmentId/$projectId" });
@@ -1085,6 +1085,14 @@ export function ProjectHubPage() {
     focusRequest.projectId === projectId
       ? focusRequest
       : null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears one-shot command palette focus requests after Project Hub consumes them so navigating away and returning never replays them.
+  useEffect(() => {
+    if (matchingFocusRequest === null) return;
+    if (registry.get(projectHubTabFocusRequestAtom)?.seq === matchingFocusRequest.seq) {
+      registry.set(projectHubTabFocusRequestAtom, null);
+    }
+  }, [matchingFocusRequest, registry]);
   const project = useProject({ environmentId, projectId });
   const allProjects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);

@@ -6321,6 +6321,7 @@ it.effect(
         }> = [];
         const publishCalls: Array<{ readonly accessMode: string; readonly grantsCount: number }> =
           [];
+        const updateSnapshotCalls: Array<{ readonly accessMode: string | undefined }> = [];
         const revokeCalls: Array<string> = [];
 
         const mockShareTransport = Layer.succeed(
@@ -6356,6 +6357,7 @@ it.effect(
               }),
             updateSnapshot: (_envId, shareId, payload) =>
               Effect.sync(() => {
+                updateSnapshotCalls.push({ accessMode: payload.accessMode });
                 snapshotSeq += 1;
                 if (payload.accessMode !== undefined) relayAccessMode = payload.accessMode;
                 if (payload.defaultRole !== undefined) relayDefaultRole = payload.defaultRole;
@@ -6607,6 +6609,111 @@ it.effect(
             | { readonly publishedVersion: number }
             | undefined;
           expect(updatedShare?.publishedVersion).toBe(2);
+
+          // 7b. P1 #1: Snapshot-only MCP share_update MUST pass accessMode: 'email_list' atomically
+          // so a concurrent human flip to 'public' on the relay can never commit as public.
+          relayAccessMode = "public";
+          yield* hub.artifacts.publish({
+            projectId,
+            slug: "design-doc",
+            title: "Design Doc",
+            kind: "markdown",
+            content: "# Design Doc v3\nSnapshot-only update.",
+          });
+          const snapshotOnlyUpdate = yield* run({
+            action: "share_update",
+            artifactId: clean.artifact.id,
+            republishSnapshot: true,
+          });
+          expect(snapshotOnlyUpdate.isFailure).toBe(false);
+          const lastSnapshotCall = updateSnapshotCalls[updateSnapshotCalls.length - 1];
+          expect(lastSnapshotCall?.accessMode).toBe("email_list");
+          expect(relayAccessMode).toBe("email_list");
+          const snapshotOnlyShare = snapshotOnlyUpdate.result?.share as
+            | { readonly accessMode: string; readonly publishedVersion: number }
+            | undefined;
+          expect(snapshotOnlyShare?.accessMode).toBe("email_list");
+          expect(snapshotOnlyShare?.publishedVersion).toBe(3);
+
+          // 7c. P1 #2: Local MCP client share mutations enforce effective full-access/default,
+          // rejecting callers constrained by an administrator's runtimeModeCeiling or plan mode.
+          const localClientScope = (overrides?: {
+            readonly access?: "read-only" | "approval-required" | "auto" | "full-access";
+            readonly ceiling?: "approval-required" | "auto-accept-edits" | "full-access";
+            readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "full-access";
+            readonly interactionMode?: "default" | "plan";
+          }): McpInvocationContext.McpInvocationScope => ({
+            environmentId: EnvironmentId.make("env-mcp-share"),
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1_700_000_000_000,
+            requestNamespace: "test",
+            projectHubEnabled: true,
+            runtimeModeCeiling: overrides?.ceiling,
+            thread: undefined,
+            client: {
+              sessionId: "local-mcp-session",
+              label: "Local MCP Client",
+              access: overrides?.access ?? "full-access",
+              linked: false,
+              ...(overrides?.runtimeMode !== undefined || overrides?.interactionMode !== undefined
+                ? {
+                    narrowedTo: {
+                      runtimeMode: overrides?.runtimeMode ?? "full-access",
+                      interactionMode: overrides?.interactionMode ?? "default",
+                    },
+                  }
+                : {}),
+            },
+          });
+
+          const ceilingScopedClient = localClientScope({
+            access: "full-access",
+            ceiling: "approval-required",
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+          });
+          for (const action of ["share_publish", "share_update", "share_revoke"] as const) {
+            const denied = yield* run(
+              {
+                action,
+                projectId,
+                artifactId: clean.artifact.id,
+                ...(action === "share_update" ? { republishSnapshot: true } : {}),
+              },
+              ceilingScopedClient,
+            );
+            expect(denied.isFailure).toBe(true);
+            expect(String(denied.result?.message)).toMatch(/full-access\/default/i);
+          }
+
+          const planScopedClient = localClientScope({
+            access: "full-access",
+            runtimeMode: "full-access",
+            interactionMode: "plan",
+          });
+          const deniedPlan = yield* run(
+            {
+              action: "share_update",
+              projectId,
+              artifactId: clean.artifact.id,
+              republishSnapshot: true,
+            },
+            planScopedClient,
+          );
+          expect(deniedPlan.isFailure).toBe(true);
+          expect(String(deniedPlan.result?.message)).toMatch(/full-access\/default/i);
+
+          const fullAccessClient = localClientScope({ access: "full-access" });
+          const allowedClientUpdate = yield* run(
+            {
+              action: "share_update",
+              projectId,
+              artifactId: clean.artifact.id,
+              notifyMode: "silent",
+            },
+            fullAccessClient,
+          );
+          expect(allowedClientUpdate.isFailure).toBe(false);
 
           // 8. Secret-scan warning returns cleanly without silently bypassing acknowledgment
           const warnRes = yield* run({

@@ -26116,5 +26116,20 @@
   "cd7fab1dadec4044": ["Unieważnij link udostępniania dla ", ["title"]],
   "64047896183f3418": "Unieważnij link udostępniania",
   "db14a05f5c1396f0": "Brak udostępnionych artefaktów.",
-  "daafcd8343c662a4": "Nieaktualne"
+  "daafcd8343c662a4": "Nieaktualne",
+  "4638601b2c70d7ca": [
+    "Podgląd v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; udostępnienie publikuje najnowszą wersję (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "17565585506fa999": "Nie wybrano artefaktu",
+  "8034efca0a600219": "Opublikuj lub wybierz artefakt przed udostępnieniem."
 }

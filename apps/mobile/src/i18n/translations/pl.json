@@ -15315,5 +15315,18 @@
   "baa7f4c5029d2c34": "Ukryty",
   "b9f351d5c5a930ec": "Udostępniony link został cofnięty; odpowiedzi zewnętrzne są wyłączone.",
   "903718ca59072e86": "Twoja odpowiedź będzie widoczna w udostępnionym linku.",
-  "db14a05f5c1396f0": "Brak udostępnionych artefaktów."
+  "db14a05f5c1396f0": "Brak udostępnionych artefaktów.",
+  "4638601b2c70d7ca": [
+    "Podgląd v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; udostępnienie publikuje najnowszą wersję (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

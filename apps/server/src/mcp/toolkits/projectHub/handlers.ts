@@ -1729,7 +1729,14 @@ const makeHandlers = (
         return;
       }
       if (actsForUser(access.caller)) {
-        return yield* assertBroadestAccess(access.caller, `call \`project_artifact ${action}\``);
+        const runtimeMode = effectiveRuntimeMode(access.caller);
+        if (runtimeMode !== "full-access" || access.caller.limits.interactionMode !== "default") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: `\`project_artifact ${action}\` requires full-access/default mode, but this MCP client is limited to ${runtimeMode}/${access.caller.limits.interactionMode}.`,
+          });
+        }
+        return;
       }
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
@@ -2284,11 +2291,17 @@ const makeHandlers = (
                     "This artifact is currently shared publicly. Modifying or republishing a public share requires the human B3 Project Hub UI, or pass accessMode: 'email_list' to restrict it first.",
                 });
               }
+              const touchesRelay =
+                input.republishSnapshot === true ||
+                input.accessMode !== undefined ||
+                input.defaultRole !== undefined ||
+                input.grants !== undefined ||
+                input.showOwnerName !== undefined;
               const updated = yield* shareService
                 .updateShare({
                   projectId,
                   artifactId,
-                  ...(input.accessMode === undefined ? {} : { accessMode: input.accessMode }),
+                  ...(touchesRelay ? { accessMode: "email_list" as const } : {}),
                   ...(input.defaultRole === undefined ? {} : { defaultRole: input.defaultRole }),
                   ...(input.grants === undefined ? {} : { grants: input.grants }),
                   ...(input.showOwnerName === undefined

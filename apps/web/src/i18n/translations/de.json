@@ -24506,5 +24506,20 @@
   "cd7fab1dadec4044": ["Freigabelink widerrufen für ", ["title"]],
   "64047896183f3418": "Freigabelink widerrufen",
   "db14a05f5c1396f0": "Noch keine geteilten Artefakte.",
-  "daafcd8343c662a4": "Veraltet"
+  "daafcd8343c662a4": "Veraltet",
+  "4638601b2c70d7ca": [
+    "Ansicht von v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; beim Teilen wird die neueste Version (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ") veröffentlicht."
+  ],
+  "17565585506fa999": "Kein Artefakt ausgewählt",
+  "8034efca0a600219": "Veröffentliche oder wähle vor dem Teilen ein Artefakt aus."
 }

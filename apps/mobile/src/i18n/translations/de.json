@@ -14244,5 +14244,18 @@
   "baa7f4c5029d2c34": "Ausgeblendet",
   "b9f351d5c5a930ec": "Der geteilte Link wurde widerrufen; externe Antworten sind deaktiviert.",
   "903718ca59072e86": "Deine Antwort wird im geteilten Link sichtbar sein.",
-  "db14a05f5c1396f0": "Noch keine geteilten Artefakte."
+  "db14a05f5c1396f0": "Noch keine geteilten Artefakte.",
+  "4638601b2c70d7ca": [
+    "Ansicht von v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; beim Teilen wird die neueste Version (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ") veröffentlicht."
+  ]
 }

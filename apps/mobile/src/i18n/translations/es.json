@@ -14210,5 +14210,18 @@
   "baa7f4c5029d2c34": "Oculto",
   "b9f351d5c5a930ec": "El enlace compartido fue revocado; las respuestas externas están deshabilitadas.",
   "903718ca59072e86": "Tu respuesta será visible en el enlace compartido.",
-  "db14a05f5c1396f0": "Aún no hay artefactos compartidos."
+  "db14a05f5c1396f0": "Aún no hay artefactos compartidos.",
+  "4638601b2c70d7ca": [
+    "Viendo v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; compartir publica la última versión (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

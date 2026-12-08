@@ -13988,5 +13988,18 @@
   "baa7f4c5029d2c34": "Hidden",
   "b9f351d5c5a930ec": "Shared link was revoked; external replies are disabled.",
   "903718ca59072e86": "Your reply will be visible on the shared link.",
-  "db14a05f5c1396f0": "No shared artifacts yet."
+  "db14a05f5c1396f0": "No shared artifacts yet.",
+  "4638601b2c70d7ca": [
+    "Viewing v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; sharing publishes the latest version (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

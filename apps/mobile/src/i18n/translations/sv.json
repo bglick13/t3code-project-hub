@@ -14061,5 +14061,18 @@
   "baa7f4c5029d2c34": "Dold",
   "b9f351d5c5a930ec": "Den delade länken har återkallats; externa svar är inaktiverade.",
   "903718ca59072e86": "Ditt svar kommer att synas i den delade länken.",
-  "db14a05f5c1396f0": "Inga delade artefakter ännu."
+  "db14a05f5c1396f0": "Inga delade artefakter ännu.",
+  "4638601b2c70d7ca": [
+    "Visar v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; delning publicerar den senaste versionen (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

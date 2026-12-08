@@ -14254,5 +14254,18 @@
   "baa7f4c5029d2c34": "Masqué",
   "b9f351d5c5a930ec": "Le lien partagé a été révoqué ; les réponses externes sont désactivées.",
   "903718ca59072e86": "Votre réponse sera visible sur le lien partagé.",
-  "db14a05f5c1396f0": "Aucun artefact partagé pour le moment."
+  "db14a05f5c1396f0": "Aucun artefact partagé pour le moment.",
+  "4638601b2c70d7ca": [
+    "Affichage de v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ; le partage publie la dernière version (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ]
 }

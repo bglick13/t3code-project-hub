@@ -39,6 +39,8 @@ export interface ArtifactShareModalProps {
   readonly relayConnected: boolean;
   readonly isStudioHtml?: boolean | undefined;
   readonly studioDeclaredSlugs?: ReadonlyArray<string> | undefined;
+  readonly studioInspectedVersion?: number | null | undefined;
+  readonly viewingVersion?: number | undefined;
   readonly onShareChanged: (artifactId: string, share: ArtifactShareSummary | null) => void;
 }
 
@@ -85,6 +87,8 @@ function ArtifactShareModalInner({
   relayConnected,
   isStudioHtml = false,
   studioDeclaredSlugs = [],
+  studioInspectedVersion,
+  viewingVersion,
   onShareChanged,
 }: ArtifactShareModalProps) {
   const gt = useGT();
@@ -154,6 +158,9 @@ function ArtifactShareModalInner({
       setDefaultRole(share?.defaultRole ?? "viewer");
       setGrants(share?.grants ?? []);
       setShowOwnerName(share?.showOwnerName ?? false);
+      if (share === null) {
+        setFreezeStudioDatasets(false);
+      }
       setFreezeStudioToggled(false);
     }
   }
@@ -161,6 +168,10 @@ function ArtifactShareModalInner({
   if (syncedVisible !== visible) {
     setSyncedVisible(visible);
     if (visible) {
+      if (share === null) {
+        setFreezeStudioDatasets(false);
+        setFreezeStudioToggled(false);
+      }
       if (canReadShare) {
         setLoadingStatus(true);
         setActionError(null);
@@ -172,6 +183,10 @@ function ArtifactShareModalInner({
       setPendingSecretAction(null);
       setActionError(null);
       setGrantError(null);
+      if (share === null) {
+        setFreezeStudioDatasets(false);
+        setFreezeStudioToggled(false);
+      }
     }
   }
 
@@ -205,6 +220,9 @@ function ArtifactShareModalInner({
           setShowOwnerName(result.value.share?.showOwnerName ?? false);
           setGrantInput("");
           setGrantError(null);
+          if (result.value.share === null) {
+            setFreezeStudioDatasets(false);
+          }
           setFreezeStudioToggled(false);
         }
         onShareChanged(artifact.id, result.value.share);
@@ -222,7 +240,18 @@ function ArtifactShareModalInner({
   }
 
   const shareable = isShareableArtifactKind(artifact.kind);
-  const canFreezeStudioDatasets = isStudioHtml && studioDeclaredSlugs.length > 0;
+  const resolvedStudioInspectedVersion =
+    studioInspectedVersion === undefined
+      ? isStudioHtml
+        ? artifact.currentVersion
+        : null
+      : studioInspectedVersion;
+  const isViewingOlderVersion =
+    viewingVersion !== undefined && viewingVersion !== artifact.currentVersion;
+  const canFreezeStudioDatasets =
+    isStudioHtml &&
+    studioDeclaredSlugs.length > 0 &&
+    resolvedStudioInspectedVersion === artifact.currentVersion;
   const isOutdated = share !== null && artifact.currentVersion > share.publishedVersion;
   const hasConfigChanges =
     share !== null &&
@@ -246,6 +275,9 @@ function ArtifactShareModalInner({
     setShowOwnerName(nextShare?.showOwnerName ?? false);
     setGrantInput("");
     setGrantError(null);
+    if (nextShare === null) {
+      setFreezeStudioDatasets(false);
+    }
     setFreezeStudioToggled(false);
   };
 
@@ -332,6 +364,7 @@ function ArtifactShareModalInner({
         defaultRole,
         grants: [...grants],
         showOwnerName,
+        expectedArtifactVersion: resolvedStudioInspectedVersion ?? artifact.currentVersion,
         ...(canFreezeStudioDatasets && freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
@@ -368,6 +401,9 @@ function ArtifactShareModalInner({
         grants: [...grants],
         showOwnerName,
         republishSnapshot,
+        ...(republishSnapshot
+          ? { expectedArtifactVersion: resolvedStudioInspectedVersion ?? artifact.currentVersion }
+          : {}),
         ...(republishSnapshot && canFreezeStudioDatasets ? { freezeStudioDatasets } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
@@ -484,6 +520,16 @@ function ArtifactShareModalInner({
             </View>
           ) : (
             <>
+              {isViewingOlderVersion ? (
+                <View className="rounded-xl border border-border-subtle bg-card px-3 py-2">
+                  <Text textRole="caption" className="text-foreground-muted">
+                    <T>
+                      Viewing v<Var>{viewingVersion}</Var>; sharing publishes the latest version (v
+                      <Var>{artifact.currentVersion}</Var>).
+                    </T>
+                  </Text>
+                </View>
+              ) : null}
               {share ? (
                 <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
                   <Text textRole="caption" selectable className="font-mono text-foreground">

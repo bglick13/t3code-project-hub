@@ -49,7 +49,10 @@ interface ArtifactSharePopoverProps {
   readonly relayConnected: boolean;
   readonly isStudioHtml?: boolean | undefined;
   readonly studioDeclaredSlugs?: ReadonlyArray<string> | undefined;
+  readonly studioInspectedVersion?: number | null | undefined;
+  readonly viewingVersion?: number | undefined;
   readonly openRequestNonce?: number | undefined;
+  readonly onConsumeOpenRequest?: (() => void) | undefined;
   readonly onShareChanged: (artifactId: string, share: ArtifactShareSummary | null) => void;
 }
 
@@ -94,7 +97,10 @@ function ArtifactSharePopoverInner({
   relayConnected,
   isStudioHtml = false,
   studioDeclaredSlugs = [],
+  studioInspectedVersion,
+  viewingVersion,
   openRequestNonce = 0,
+  onConsumeOpenRequest,
   onShareChanged,
 }: ArtifactSharePopoverProps) {
   const gt = useGT();
@@ -124,7 +130,7 @@ function ArtifactSharePopoverInner({
   const shareSignature = shareSummarySignature(share);
   const [open, setOpen] = useState(openRequestNonce > 0);
   const [syncedOpenRequestNonce, setSyncedOpenRequestNonce] = useState(openRequestNonce);
-  const [loadingStatus, setLoadingStatus] = useState(false);
+  const [loadingStatus, setLoadingStatus] = useState(openRequestNonce > 0 && canReadShare);
   const [liveRelayConnected, setLiveRelayConnected] = useState(relayConnected);
   const [syncedRelayConnected, setSyncedRelayConnected] = useState(relayConnected);
   const [syncedShareSignature, setSyncedShareSignature] = useState(shareSignature);
@@ -155,6 +161,10 @@ function ArtifactSharePopoverInner({
     setSyncedOpenRequestNonce(openRequestNonce);
     if (openRequestNonce > 0) {
       setOpen(true);
+      if (canReadShare) {
+        setLoadingStatus(true);
+        setActionError(null);
+      }
     }
   }
 
@@ -170,6 +180,10 @@ function ArtifactSharePopoverInner({
       setDefaultRole(share?.defaultRole ?? "viewer");
       setGrants(share?.grants ?? []);
       setShowOwnerName(share?.showOwnerName ?? false);
+      if (share === null) {
+        setFreezeStudioDatasets(false);
+        setFreezeStudioToggled(false);
+      }
     }
   }
 
@@ -181,21 +195,23 @@ function ArtifactSharePopoverInner({
     },
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs live share status when the popover opens via an external command palette request.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Consumes one-shot command palette open requests and syncs live share status.
   useEffect(() => {
     openRef.current = open;
     if (
       !open ||
-      openRequestNonce <= handledExternalOpenNonceRef.current ||
-      !canReadShare ||
+      openRequestNonce <= 0 ||
+      openRequestNonce === handledExternalOpenNonceRef.current ||
       (!canReadShare && !canManageShare)
     ) {
       return;
     }
     handledExternalOpenNonceRef.current = openRequestNonce;
+    onConsumeOpenRequest?.();
+    if (!canReadShare) {
+      return;
+    }
     const seq = ++refreshSeqRef.current;
-    setLoadingStatus(true);
-    setActionError(null);
     void (async () => {
       const result = await getShareCmd({
         environmentId,
@@ -215,6 +231,9 @@ function ArtifactSharePopoverInner({
           setShowOwnerName(result.value.share?.showOwnerName ?? false);
           setGrantInput("");
           setGrantError(null);
+          if (result.value.share === null) {
+            setFreezeStudioDatasets(false);
+          }
           setFreezeStudioToggled(false);
         }
         onShareChanged(artifact.id, result.value.share);
@@ -232,6 +251,7 @@ function ArtifactSharePopoverInner({
     environmentId,
     getShareCmd,
     gt,
+    onConsumeOpenRequest,
     onShareChanged,
     open,
     openRequestNonce,
@@ -242,7 +262,18 @@ function ArtifactSharePopoverInner({
     return null;
   }
 
-  const canFreezeStudioDatasets = isStudioHtml && studioDeclaredSlugs.length > 0;
+  const resolvedStudioInspectedVersion =
+    studioInspectedVersion === undefined
+      ? isStudioHtml
+        ? artifact.currentVersion
+        : null
+      : studioInspectedVersion;
+  const isViewingOlderVersion =
+    viewingVersion !== undefined && viewingVersion !== artifact.currentVersion;
+  const canFreezeStudioDatasets =
+    isStudioHtml &&
+    studioDeclaredSlugs.length > 0 &&
+    resolvedStudioInspectedVersion === artifact.currentVersion;
   const shareable = isShareableArtifactKind(artifact.kind);
   const isOutdated = share !== null && artifact.currentVersion > share.publishedVersion;
   const hasConfigChanges =
@@ -267,6 +298,9 @@ function ArtifactSharePopoverInner({
     setShowOwnerName(nextShare?.showOwnerName ?? false);
     setGrantInput("");
     setGrantError(null);
+    if (nextShare === null) {
+      setFreezeStudioDatasets(false);
+    }
     setFreezeStudioToggled(false);
   };
 
@@ -371,6 +405,7 @@ function ArtifactSharePopoverInner({
         defaultRole,
         grants: [...grants],
         showOwnerName,
+        expectedArtifactVersion: resolvedStudioInspectedVersion ?? artifact.currentVersion,
         ...(canFreezeStudioDatasets && freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
@@ -408,6 +443,9 @@ function ArtifactSharePopoverInner({
         grants: [...grants],
         showOwnerName,
         republishSnapshot,
+        ...(republishSnapshot
+          ? { expectedArtifactVersion: resolvedStudioInspectedVersion ?? artifact.currentVersion }
+          : {}),
         ...(republishSnapshot && canFreezeStudioDatasets ? { freezeStudioDatasets } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
@@ -532,6 +570,14 @@ function ArtifactSharePopoverInner({
             </div>
           ) : (
             <>
+              {isViewingOlderVersion ? (
+                <div className="rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
+                  <T>
+                    Viewing v<Var>{viewingVersion}</Var>; sharing publishes the latest version (v
+                    <Var>{artifact.currentVersion}</Var>).
+                  </T>
+                </div>
+              ) : null}
               {share ? (
                 <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-2.5">
                   <div className="flex items-center gap-1.5">

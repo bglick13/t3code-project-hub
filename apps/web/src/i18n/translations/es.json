@@ -24435,5 +24435,20 @@
   "cd7fab1dadec4044": ["Revocar enlace compartido de ", ["title"]],
   "64047896183f3418": "Revocar enlace compartido",
   "db14a05f5c1396f0": "Aún no hay artefactos compartidos.",
-  "daafcd8343c662a4": "Desactualizado"
+  "daafcd8343c662a4": "Desactualizado",
+  "4638601b2c70d7ca": [
+    "Viendo v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; compartir publica la última versión (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "17565585506fa999": "Ningún artefacto seleccionado",
+  "8034efca0a600219": "Publica o selecciona un artefacto antes de compartir."
 }

@@ -254,9 +254,14 @@ function setDesktopBridgeMock(enabled: boolean) {
 }
 let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
 let mockShares: Array<ArtifactShareSummary> = [];
+const mockListShares = vi.fn();
+const mockPublishShare = vi.fn();
 const mockRevokeShare = vi.fn();
 let mockListArtifactsError: Error | null = null;
 let mockPrimaryArtifactContentOverride: ProjectArtifactContent | null = null;
+let mockPrimaryArtifactVersionOverride:
+  | ((version: number | undefined) => ProjectArtifactContent)
+  | null = null;
 let createCommentGate: Promise<void> | null = null;
 let failListComments = false;
 let runbookThreads: Array<ProjectArtifactCommentThread> = [];
@@ -301,6 +306,7 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       const label = command?.label ?? "";
       const input = payload?.input ?? {};
       if (label.endsWith("artifact-share-list")) {
+        mockListShares(input);
         return { _tag: "Success", value: { shares: [...mockShares], relayConnected: true } };
       }
       if (label.endsWith("artifact-list")) {
@@ -334,6 +340,14 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       }
       if (label.endsWith("artifact-read")) {
         mockReadArtifact(input);
+        if (mockPrimaryArtifactVersionOverride !== null) {
+          return {
+            _tag: "Success",
+            value: mockPrimaryArtifactVersionOverride(
+              typeof input.version === "number" ? input.version : undefined,
+            ),
+          };
+        }
         if (mockPrimaryArtifactContentOverride !== null) {
           return { _tag: "Success", value: mockPrimaryArtifactContentOverride };
         }
@@ -363,6 +377,30 @@ vi.mock(import("../../state/use-atom-command"), () => ({
     const label = command?.label ?? "";
     return async (payload: { readonly input: Record<string, unknown> }) => {
       const input = payload.input;
+      if (label.endsWith("artifact-share-get")) {
+        const share = mockShares.find((s) => s.artifactId === input.artifactId) ?? null;
+        return { _tag: "Success", value: { share, relayConnected: true } };
+      }
+      if (label.endsWith("artifact-share-publish")) {
+        mockPublishShare(input);
+        const created: ArtifactShareSummary = {
+          shareId: "share-published-1",
+          artifactId: String(input.artifactId),
+          shareUrl: "https://app.b3hub.dev/s/PublishedToken123456",
+          accessMode: (input.accessMode as "email_list" | "public") ?? "email_list",
+          defaultRole: (input.defaultRole as "viewer" | "commenter") ?? "viewer",
+          grants: (input.grants as ArtifactShareSummary["grants"]) ?? [],
+          publishedVersion:
+            typeof input.expectedArtifactVersion === "number" ? input.expectedArtifactVersion : 2,
+          snapshotSeq: 1,
+          notifyMode: "digest",
+          showOwnerName: Boolean(input.showOwnerName),
+          createdAt: now,
+          updatedAt: now,
+        };
+        mockShares = [created, ...mockShares.filter((s) => s.artifactId !== created.artifactId)];
+        return { _tag: "Success", value: { status: "published", share: created } };
+      }
       if (label.endsWith("artifact-share-revoke")) {
         mockRevokeShare(input);
         mockShares = mockShares.filter((s) => s.artifactId !== input.artifactId);
@@ -514,6 +552,14 @@ vi.mock(import("../../state/server"), async (original) => {
       },
       projectHubArtifactShareList: {
         ...actual.serverEnvironment.projectHubArtifactShareList,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactShareGet: {
+        ...actual.serverEnvironment.projectHubArtifactShareGet,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactSharePublish: {
+        ...actual.serverEnvironment.projectHubArtifactSharePublish,
         permissionAtom: (() => allow) as never,
       },
       projectHubArtifactShareRevoke: {
@@ -1866,6 +1912,178 @@ it("filters Active Shares via the Shared collection chip with count badge and qu
     );
     await expect.element(screen.getByText("No shared artifacts yet.")).toBeVisible();
   } finally {
+    mockShares = [];
+  }
+});
+
+it("refreshes the Shared list when switching into the Shared collection filter", async () => {
+  mockShares = [];
+  mockListShares.mockClear();
+  try {
+    await using screen = await render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/workspace"
+        snapshot={makeSnapshot()}
+      />,
+    );
+
+    await vi.waitFor(() => {
+      expect(mockListShares).toHaveBeenCalledTimes(1);
+    });
+
+    // Simulate a share published externally by another client or MCP after initial mount.
+    mockShares = [
+      {
+        shareId: "share-external-1",
+        artifactId: ARTIFACT_ID,
+        shareUrl: "https://app.b3hub.dev/s/ExternalShare123456",
+        accessMode: "email_list",
+        defaultRole: "viewer",
+        grants: [],
+        publishedVersion: 2,
+        snapshotSeq: 1,
+        notifyMode: "digest",
+        showOwnerName: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const sharedChip = screen
+      .getByRole("group", { name: "Artifact collection" })
+      .getByRole("button", { name: /Shared/ });
+    await userEvent.click(sharedChip);
+
+    await vi.waitFor(() => {
+      expect(mockListShares).toHaveBeenCalledTimes(2);
+    });
+    await expect
+      .element(screen.getByRole("button", { name: "Copy share link for Architecture Spec" }))
+      .toBeVisible();
+  } finally {
+    mockShares = [];
+  }
+});
+
+it("consumes openShareRequestNonce once so switching artifacts never reopens the Share popover, and handles empty artifact lists", async () => {
+  mockShares = [];
+  const onConsume = vi.fn();
+  const baseSnap = makeSnapshot();
+  await using screen = await render(
+    <ProjectHubArtifactsTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/workspace"
+      snapshot={{
+        ...baseSnap,
+        artifacts: [makeArtifactContent(2).artifact, makeRunbookContent().artifact],
+      }}
+      openShareRequestNonce={1}
+      onConsumeOpenShareRequest={onConsume}
+    />,
+  );
+
+  await expect.element(page.getByRole("button", { name: "Create share link" })).toBeVisible();
+  await vi.waitFor(() => {
+    expect(onConsume).toHaveBeenCalledTimes(1);
+  });
+
+  // Close the popover, then click the second artifact: the popover MUST NOT reopen.
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("button", { name: "Create share link" }))
+    .not.toBeInTheDocument();
+
+  const runbookRow = screen.getByRole("button", { name: /^Deploy Runbook/ });
+  await expect.element(runbookRow).toBeVisible();
+  await userEvent.click(runbookRow);
+  await expect
+    .element(screen.getByRole("heading", { name: "Deploy Runbook", level: 2 }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Create share link" }))
+    .not.toBeInTheDocument();
+
+  // Empty artifact list consumes the request cleanly without throwing.
+  const onConsumeEmpty = vi.fn();
+  await using emptyScreen = await render(
+    <ProjectHubArtifactsTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/workspace"
+      snapshot={{ ...makeSnapshot(), artifacts: [] }}
+      openShareRequestNonce={2}
+      onConsumeOpenShareRequest={onConsumeEmpty}
+    />,
+  );
+  await vi.waitFor(() => {
+    expect(onConsumeEmpty).toHaveBeenCalledTimes(1);
+  });
+  expect(emptyScreen.container).toBeTruthy();
+});
+
+it("inspects latest version Studio dataset declarations even when viewing an older history version", async () => {
+  mockShares = [];
+  mockPublishShare.mockClear();
+  const baseSnap = makeSnapshot();
+  const studioMeta: ProjectArtifactMeta = {
+    ...baseSnap.artifacts[0]!,
+    kind: "html",
+    mimeType: "text/html",
+    title: "Studio History Test",
+    currentVersion: 2,
+  };
+  const studioSnapshot: ProjectHubSnapshot = {
+    ...baseSnap,
+    artifacts: [studioMeta],
+  };
+  mockPrimaryArtifactVersionOverride = (version) => {
+    const resolvedVersion = version === 1 ? 1 : 2;
+    return {
+      artifact: studioMeta,
+      version: VERSIONS.find((v) => v.version === resolvedVersion) ?? VERSIONS[0]!,
+      content:
+        resolvedVersion === 1
+          ? "<!doctype html><html><head><!-- t3-studio-sources: old-v1-data --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>"
+          : "<!doctype html><html><head><!-- t3-studio-sources: latest-v2-data --></head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+    };
+  };
+
+  try {
+    await using screen = await render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/workspace"
+        snapshot={studioSnapshot}
+      />,
+    );
+
+    const versionTrigger = screen.getByRole("combobox", { name: "Artifact version" });
+    await expect.element(versionTrigger).toBeVisible();
+    await userEvent.click(versionTrigger);
+    await userEvent.click(page.getByRole("option", { name: /^v1 / }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Share" }));
+    await expect
+      .element(page.getByText(/Viewing v1; sharing publishes the latest version \(v2\)\./i))
+      .toBeVisible();
+    await expect.element(page.getByText(/latest-v2-data/)).toBeVisible();
+    expect(document.body.textContent).not.toContain("old-v1-data");
+
+    const freezeSwitch = page.getByRole("switch", { name: /Freeze declared JSON datasets/i });
+    await userEvent.click(freezeSwitch);
+    await userEvent.click(page.getByRole("button", { name: "Create share link" }));
+    expect(mockPublishShare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        freezeStudioDatasets: true,
+        expectedArtifactVersion: 2,
+      }),
+    );
+  } finally {
+    mockPrimaryArtifactVersionOverride = null;
     mockShares = [];
   }
 });

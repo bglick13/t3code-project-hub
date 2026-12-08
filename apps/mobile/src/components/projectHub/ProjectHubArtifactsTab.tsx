@@ -22,7 +22,7 @@ import {
   summarizeStudioBoardTasks,
 } from "@t3tools/shared/artifactStudio";
 import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
-import { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Image, Modal, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -95,6 +95,7 @@ export function ProjectHubArtifactsTab(props: {
   );
 
   const [collection, setCollection] = useState<ArtifactCollectionFilter>("active");
+  const [sharesRefreshNonce, setSharesRefreshNonce] = useState(0);
   const [archivedArtifacts, setArchivedArtifacts] =
     useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
   const [loadingArchived, setLoadingArchived] = useState(false);
@@ -115,6 +116,11 @@ export function ProjectHubArtifactsTab(props: {
   const [rawView, setRawView] = useState(false);
 
   const [loaded, setLoaded] = useState<ProjectArtifactContent | null>(null);
+  const [latestHtmlForShare, setLatestHtmlForShare] = useState<{
+    readonly artifactId: string;
+    readonly version: number;
+    readonly content: string;
+  } | null>(null);
   const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
   const [resolvedNonce, setResolvedNonce] = useState(-1);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -125,6 +131,7 @@ export function ProjectHubArtifactsTab(props: {
   const [sharesByArtifactId, setSharesByArtifactId] = useState<
     ReadonlyMap<string, ArtifactShareSummary>
   >(() => new Map());
+  const sharesByArtifactIdRef = useRef<ReadonlyMap<string, ArtifactShareSummary>>(new Map());
   const [shareRelayConnected, setShareRelayConnected] = useState(false);
 
   const [commentThreads, setCommentThreads] = useState<ReadonlyArray<ProjectArtifactCommentThread>>(
@@ -263,22 +270,26 @@ export function ProjectHubArtifactsTab(props: {
 
   const handleShareChanged = useCallback(
     (artifactId: string, nextShare: ArtifactShareSummary | null) => {
-      setSharesByArtifactId((prev) => {
-        const next = new Map(prev);
-        if (nextShare === null) {
-          next.delete(artifactId);
-        } else {
-          next.set(artifactId, nextShare);
-        }
-        return next;
-      });
+      const prevShare = sharesByArtifactIdRef.current.get(artifactId) ?? null;
+      const shareIdentityChanged = (prevShare?.shareId ?? null) !== (nextShare?.shareId ?? null);
+      const next = new Map(sharesByArtifactIdRef.current);
+      if (nextShare === null) {
+        next.delete(artifactId);
+      } else {
+        next.set(artifactId, nextShare);
+      }
+      sharesByArtifactIdRef.current = next;
+      setSharesByArtifactId(next);
+      if (shareIdentityChanged) {
+        setCommentsRefreshNonce((prev) => prev + 1);
+      }
     },
     [],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches active artifact shares for the project so Shared badges, filters, and modal stay in sync.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches active artifact shares on mount and whenever the Shared filter is selected so badges, filters, and modal stay fresh.
   useEffect(() => {
-    if (!canListShares) return;
+    if (!canListShares || sharesRefreshNonce < 0) return;
     let cancelled = false;
     void (async () => {
       const result = await runAtomCommand(
@@ -292,14 +303,16 @@ export function ProjectHubArtifactsTab(props: {
       );
       if (cancelled || result._tag !== "Success") return;
       setShareRelayConnected(result.value.relayConnected);
-      setSharesByArtifactId(
-        new Map(result.value.shares.map((share) => [share.artifactId, share] as const)),
+      const nextMap = new Map(
+        result.value.shares.map((share) => [share.artifactId, share] as const),
       );
+      sharesByArtifactIdRef.current = nextMap;
+      setSharesByArtifactId(nextMap);
     })();
     return () => {
       cancelled = true;
     };
-  }, [canListShares, environmentId, projectId, registry]);
+  }, [canListShares, environmentId, projectId, registry, sharesRefreshNonce]);
 
   const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
   const sharedArtifacts = useMemo(() => {
@@ -373,6 +386,18 @@ export function ProjectHubArtifactsTab(props: {
       if (contentResult._tag === "Success") {
         setLoaded(contentResult.value);
         setLoadError(null);
+        if (
+          contentResult.value.artifact.kind === "html" &&
+          contentResult.value.version.version === contentResult.value.artifact.currentVersion
+        ) {
+          setLatestHtmlForShare({
+            artifactId: contentResult.value.artifact.id,
+            version: contentResult.value.version.version,
+            content: contentResult.value.content,
+          });
+        } else if (contentResult.value.artifact.kind !== "html") {
+          setLatestHtmlForShare(null);
+        }
       } else {
         setLoaded(null);
         setLoadError(formatEnvironmentQueryError(contentResult.cause));
@@ -386,6 +411,88 @@ export function ProjectHubArtifactsTab(props: {
       cancelled = true;
     };
   }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion, requestNonce]);
+
+  const targetLatestHtmlArtifact =
+    selectedArtifactId !== null
+      ? loaded !== null &&
+        loaded.artifact.id === selectedArtifactId &&
+        (selectedKnownMeta === null || loaded.artifact.updatedAt >= selectedKnownMeta.updatedAt)
+        ? loaded.artifact
+        : (selectedKnownMeta ??
+          (loaded?.artifact.id === selectedArtifactId ? loaded.artifact : null))
+      : null;
+  const targetLatestHtmlId =
+    targetLatestHtmlArtifact !== null && targetLatestHtmlArtifact.kind === "html"
+      ? targetLatestHtmlArtifact.id
+      : null;
+  const targetLatestHtmlVersion =
+    targetLatestHtmlArtifact !== null && targetLatestHtmlArtifact.kind === "html"
+      ? targetLatestHtmlArtifact.currentVersion
+      : null;
+  const loadedMatchesLatestHtml =
+    targetLatestHtmlId !== null &&
+    loaded !== null &&
+    loaded.artifact.id === targetLatestHtmlId &&
+    loaded.version.version === targetLatestHtmlVersion;
+  const latestHtmlContentForShare = loadedMatchesLatestHtml
+    ? {
+        artifactId: loaded.artifact.id,
+        version: loaded.version.version,
+        content: loaded.content,
+      }
+    : targetLatestHtmlId !== null &&
+        latestHtmlForShare !== null &&
+        latestHtmlForShare.artifactId === targetLatestHtmlId &&
+        latestHtmlForShare.version === targetLatestHtmlVersion
+      ? latestHtmlForShare
+      : null;
+  const needsLatestHtmlFetch =
+    targetLatestHtmlId !== null &&
+    targetLatestHtmlVersion !== null &&
+    latestHtmlContentForShare === null &&
+    effectiveVersion !== null &&
+    effectiveVersion !== targetLatestHtmlVersion;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads latest HTML version when viewing an older history version so share dataset declarations match the version that will be published.
+  useEffect(() => {
+    if (!needsLatestHtmlFetch || targetLatestHtmlId === null || targetLatestHtmlVersion === null) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const result = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactRead,
+        {
+          environmentId,
+          input: {
+            projectId,
+            artifactIdOrSlug: targetLatestHtmlId,
+            version: targetLatestHtmlVersion,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled || result._tag !== "Success") return;
+      if (result.value.artifact.kind === "html") {
+        setLatestHtmlForShare({
+          artifactId: result.value.artifact.id,
+          version: result.value.version.version,
+          content: result.value.content,
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    environmentId,
+    needsLatestHtmlFetch,
+    projectId,
+    registry,
+    targetLatestHtmlId,
+    targetLatestHtmlVersion,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and refreshes inline and document artifact comments (including owner-visible hidden external comments) when an artifact is open or hub revision updates.
   useEffect(() => {
@@ -481,7 +588,12 @@ export function ProjectHubArtifactsTab(props: {
     const body = (replyDrafts[anchorId] ?? "").trim();
     if (!body || submittingReplyAnchorId === anchorId) return;
     const targetThread = commentThreads.find((t) => t.anchor.id === anchorId);
-    const publishToShare = targetThread?.sharedThread?.shareActive === true;
+    const activeShareForReply =
+      selectedArtifactId !== null ? (sharesByArtifactId.get(selectedArtifactId) ?? null) : null;
+    const publishToShare =
+      targetThread?.sharedThread?.shareActive === true &&
+      activeShareForReply !== null &&
+      targetThread.sharedThread.shareId === activeShareForReply.shareId;
     setSubmittingReplyAnchorId(anchorId);
     const result = await replyArtifactComment({
       environmentId,
@@ -603,6 +715,11 @@ export function ProjectHubArtifactsTab(props: {
       setLoadingArchived(true);
       setArchivedError(null);
       setArchivedRefreshNonce((prev) => prev + 1);
+      return;
+    }
+    if (nextCollection === "shared") {
+      setCollection("shared");
+      setSharesRefreshNonce((prev) => prev + 1);
       return;
     }
     if (collection === nextCollection) return;
@@ -744,8 +861,15 @@ export function ProjectHubArtifactsTab(props: {
       isHtml && isLoadedForSelection && loaded
         ? parseDeclaredStudioJsonSources(loaded.content)
         : [];
-    const selectedIsStudioHtml =
-      isHtml && isLoadedForSelection && loaded !== null && isArtifactStudioHtml(loaded.content);
+    const shareIsStudioHtml =
+      latestHtmlContentForShare !== null && isArtifactStudioHtml(latestHtmlContentForShare.content);
+    const shareStudioDeclaredSlugs =
+      shareIsStudioHtml && latestHtmlContentForShare !== null
+        ? parseDeclaredStudioJsonSources(latestHtmlContentForShare.content)
+        : [];
+    const shareStudioInspectedVersion = isHtml
+      ? (latestHtmlContentForShare?.version ?? null)
+      : undefined;
     const selectedShare = selectedMeta ? (sharesByArtifactId.get(selectedMeta.id) ?? null) : null;
     const selectedShareOutdated =
       selectedMeta !== undefined &&
@@ -1133,8 +1257,13 @@ export function ProjectHubArtifactsTab(props: {
                             const isSharedHubThread =
                               thread.sharedThread !== undefined ||
                               thread.rootPost.authorKind === "external";
+                            const isSelectedShareActive =
+                              selectedShare !== null &&
+                              (thread.sharedThread?.shareId === undefined ||
+                                thread.sharedThread.shareId === selectedShare.shareId);
                             const canPublishExternalReply =
-                              !isSharedHubThread || thread.sharedThread?.shareActive === true;
+                              !isSharedHubThread ||
+                              (thread.sharedThread?.shareActive === true && isSelectedShareActive);
                             const canReplyThisThread = canReplyComment && canPublishExternalReply;
 
                             const rootHubInfo =
@@ -1485,8 +1614,10 @@ export function ProjectHubArtifactsTab(props: {
             artifact={selectedMeta}
             share={selectedShare}
             relayConnected={shareRelayConnected}
-            isStudioHtml={selectedIsStudioHtml}
-            studioDeclaredSlugs={studioDeclaredSlugs}
+            isStudioHtml={shareIsStudioHtml}
+            studioDeclaredSlugs={shareStudioDeclaredSlugs}
+            studioInspectedVersion={shareStudioInspectedVersion}
+            viewingVersion={activeVersion ?? selectedMeta.currentVersion}
             onShareChanged={handleShareChanged}
           />
         ) : null}

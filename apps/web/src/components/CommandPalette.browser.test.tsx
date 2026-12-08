@@ -22,6 +22,9 @@ const entities = vi.hoisted(() => ({
   projectHubEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
   connectedEnvironmentIds: null as ReadonlyArray<EnvironmentId> | null,
   enabledHubKeys: new Set<string>(),
+  canListShares: true,
+  canReadShare: true,
+  canManageShare: true,
 }));
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
@@ -35,7 +38,25 @@ vi.mock("../state/server", async (original) => {
       command,
     })),
   );
-  return { ...actual, primaryServerKeybindingsAtom: Atom.make(jumpBindings) };
+  return {
+    ...actual,
+    primaryServerKeybindingsAtom: Atom.make(jumpBindings),
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      projectHubArtifactShareList: {
+        ...actual.serverEnvironment.projectHubArtifactShareList,
+        permissionAtom: (() => Atom.make(entities.canListShares)) as never,
+      },
+      projectHubArtifactShareGet: {
+        ...actual.serverEnvironment.projectHubArtifactShareGet,
+        permissionAtom: (() => Atom.make(entities.canReadShare)) as never,
+      },
+      projectHubArtifactSharePublish: {
+        ...actual.serverEnvironment.projectHubArtifactSharePublish,
+        permissionAtom: (() => Atom.make(entities.canManageShare)) as never,
+      },
+    },
+  };
 });
 vi.mock("../hooks/useHandleNewThread", async (original) => {
   const actual = await original<typeof import("../hooks/useHandleNewThread")>();
@@ -133,6 +154,9 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.projectHubEnvironmentIds = state.projectHubEnvironmentIds ?? null;
   entities.connectedEnvironmentIds = state.connectedEnvironmentIds ?? null;
   entities.enabledHubKeys = state.enabledHubKeys ?? new Set();
+  entities.canListShares = state.canListShares ?? true;
+  entities.canReadShare = state.canReadShare ?? true;
+  entities.canManageShare = state.canManageShare ?? true;
   entities.handleNewThread.mockClear();
 }
 
@@ -703,5 +727,32 @@ describe("CommandPalette open intents", () => {
       expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
       expect(screen.router?.state.location.searchStr).toContain("tab=artifacts");
     });
+  });
+
+  it("hides share palette commands when share permissions are denied", async () => {
+    const beta = makeProject("Beta");
+
+    setup({
+      projects: [beta],
+      projectHubCapability: true,
+      enabledHubKeys: new Set(["local:Beta"]),
+      canListShares: false,
+      canReadShare: false,
+      canManageShare: false,
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/project-hub/local/Beta",
+    });
+
+    openCommandPalette({ query: "View shared artifacts" });
+    await expect
+      .element(page.getByRole("option", { name: /View shared artifacts/ }))
+      .not.toBeInTheDocument();
+
+    openCommandPalette({ query: "Share current artifact" });
+    await expect
+      .element(page.getByRole("option", { name: /Share current artifact/ }))
+      .not.toBeInTheDocument();
+    expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
   });
 });

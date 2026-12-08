@@ -1,12 +1,14 @@
 import {
   ArtifactShareGrant,
   MAX_ARTIFACT_SHARE_GRANTS,
+  MAX_ARTIFACT_SHARE_SECRET_WARNINGS,
   MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES,
   isShareableArtifactKind,
   isShareableImageMimeType,
   normalizeShareGrant,
   scanArtifactContentForSecrets,
   type ActiveShareAccessMode,
+  type ArtifactShareSecretWarning,
   type ArtifactShareSummary,
   type EnvironmentId,
   type ProjectHubArtifactShareGetInput,
@@ -46,6 +48,7 @@ import {
   MAX_STUDIO_JSON_ARTIFACT_BYTES,
   MAX_STUDIO_JSON_SOURCES,
   MAX_STUDIO_TOTAL_JSON_BYTES,
+  STUDIO_JSON_PARSE_ERROR_MESSAGE,
   buildStandaloneArtifactStudioSrcDoc,
   createCumulativeBudgetExcludedStudioJsonEntry,
   createOverBudgetStudioJsonEntry,
@@ -679,6 +682,67 @@ function prepareScrubbedSnapshot(input: {
   });
 }
 
+function collectDecodedJsonStrings(value: unknown, out: Array<string>, depth = 0): void {
+  if (depth > 64) return;
+  if (typeof value === "string") {
+    if (value.length > 0) out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectDecodedJsonStrings(item, out, depth + 1);
+    }
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const [key, entry] of Object.entries(value)) {
+      if (key.length > 0) out.push(key);
+      collectDecodedJsonStrings(entry, out, depth + 1);
+    }
+  }
+}
+
+function scanPreparedSnapshotForSecrets(input: {
+  readonly kind: ShareableArtifactKind;
+  readonly scannableText: string | null;
+  readonly frozenStudioPayload: ArtifactStudioDataPayload | null;
+}): ReadonlyArray<ArtifactShareSecretWarning> {
+  if (input.scannableText === null) return [];
+
+  const warnings: Array<ArtifactShareSecretWarning> = [];
+  const seen = new Set<string>();
+  const appendWarnings = (next: ReadonlyArray<ArtifactShareSecretWarning>) => {
+    for (const warning of next) {
+      if (warnings.length >= MAX_ARTIFACT_SHARE_SECRET_WARNINGS) return;
+      const dedupeKey = `${warning.ruleId}:${warning.snippet}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      warnings.push(warning);
+    }
+  };
+
+  appendWarnings(scanArtifactContentForSecrets(input.scannableText));
+
+  // Also scan decoded JSON keys and string values before serialization escapes (\n, \t) break word boundaries.
+  const decodedStrings: Array<string> = [];
+  if (input.frozenStudioPayload !== null) {
+    collectDecodedJsonStrings(input.frozenStudioPayload.datasets, decodedStrings);
+  } else if (input.kind === "json") {
+    try {
+      collectDecodedJsonStrings(JSON.parse(input.scannableText) as unknown, decodedStrings);
+    } catch {
+      // Malformed JSON is already scanned as raw text above.
+    }
+  }
+
+  for (const segment of decodedStrings) {
+    if (warnings.length >= MAX_ARTIFACT_SHARE_SECRET_WARNINGS) break;
+    appendWarnings(scanArtifactContentForSecrets(segment));
+  }
+
+  return warnings;
+}
+
 function mapRelayTransportError(
   error: ArtifactShareRelayError,
 ): ProjectHubValidationError | ProjectHubStorageError {
@@ -830,7 +894,11 @@ const make = Effect.gen(function* () {
           byteSize: parsed.byteSize,
           data: parsed.truncated || parsed.parseError !== null ? null : parsed.data,
           truncated: parsed.truncated,
-          parseError: parsed.parseError,
+          parseError: parsed.truncated
+            ? parsed.parseError
+            : parsed.parseError !== null
+              ? STUDIO_JSON_PARSE_ERROR_MESSAGE
+              : null,
         });
         continue;
       }
@@ -873,7 +941,7 @@ const make = Effect.gen(function* () {
           byteSize: 0,
           data: null,
           truncated: false,
-          parseError: err.message,
+          parseError: "Dataset could not be loaded.",
         });
       }
     }
@@ -1044,6 +1112,15 @@ const make = Effect.gen(function* () {
     const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
       maxBytes: MAX_SHARE_READ_BYTES,
     });
+    if (
+      input.expectedArtifactVersion !== undefined &&
+      loaded.artifact.currentVersion !== input.expectedArtifactVersion
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "expectedArtifactVersion",
+        reason: `Artifact updated to v${loaded.artifact.currentVersion} (expected v${input.expectedArtifactVersion}). Reload and review the latest version before sharing.`,
+      });
+    }
     const frozenStudioPayload =
       input.freezeStudioDatasets === true
         ? yield* buildFrozenStudioSharePayload(input.projectId, loaded)
@@ -1055,17 +1132,19 @@ const make = Effect.gen(function* () {
       frozenStudioPayload,
     });
 
-    if (prepared.scannableText !== null) {
-      const warnings = scanArtifactContentForSecrets(prepared.scannableText);
-      if (warnings.length > 0) {
-        const snapshotSha256 = yield* computeSnapshotSha256(prepared.bytes);
-        if (input.acknowledgedSnapshotSha256 !== snapshotSha256) {
-          return {
-            status: "secret_warning" as const,
-            snapshotSha256,
-            warnings: [...warnings],
-          };
-        }
+    const warnings = scanPreparedSnapshotForSecrets({
+      kind: prepared.kind,
+      scannableText: prepared.scannableText,
+      frozenStudioPayload,
+    });
+    if (warnings.length > 0) {
+      const snapshotSha256 = yield* computeSnapshotSha256(prepared.bytes);
+      if (input.acknowledgedSnapshotSha256 !== snapshotSha256) {
+        return {
+          status: "secret_warning" as const,
+          snapshotSha256,
+          warnings: [...warnings],
+        };
       }
     }
 
@@ -1222,11 +1301,22 @@ const make = Effect.gen(function* () {
       input.showOwnerName !== undefined ||
       input.ownerDisplayName !== undefined;
 
+    let finalAccessMode = nextAccessMode;
+    let finalDefaultRole = nextDefaultRole;
     let finalGrants = nextGrants;
     if (input.republishSnapshot === true) {
       const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
         maxBytes: MAX_SHARE_READ_BYTES,
       });
+      if (
+        input.expectedArtifactVersion !== undefined &&
+        loaded.artifact.currentVersion !== input.expectedArtifactVersion
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "expectedArtifactVersion",
+          reason: `Artifact updated to v${loaded.artifact.currentVersion} (expected v${input.expectedArtifactVersion}). Reload and review the latest version before updating the shared snapshot.`,
+        });
+      }
       const frozenStudioPayload =
         input.freezeStudioDatasets === true
           ? yield* buildFrozenStudioSharePayload(input.projectId, loaded)
@@ -1237,17 +1327,19 @@ const make = Effect.gen(function* () {
         rawContent: loaded.content,
         frozenStudioPayload,
       });
-      if (prepared.scannableText !== null) {
-        const warnings = scanArtifactContentForSecrets(prepared.scannableText);
-        if (warnings.length > 0) {
-          const snapshotSha256 = yield* computeSnapshotSha256(prepared.bytes);
-          if (input.acknowledgedSnapshotSha256 !== snapshotSha256) {
-            return {
-              status: "secret_warning" as const,
-              snapshotSha256,
-              warnings: [...warnings],
-            };
-          }
+      const warnings = scanPreparedSnapshotForSecrets({
+        kind: prepared.kind,
+        scannableText: prepared.scannableText,
+        frozenStudioPayload,
+      });
+      if (warnings.length > 0) {
+        const snapshotSha256 = yield* computeSnapshotSha256(prepared.bytes);
+        if (input.acknowledgedSnapshotSha256 !== snapshotSha256) {
+          return {
+            status: "secret_warning" as const,
+            snapshotSha256,
+            warnings: [...warnings],
+          };
         }
       }
       // Commit snapshot + any access-policy changes in ONE atomic relay transaction.
@@ -1262,19 +1354,18 @@ const make = Effect.gen(function* () {
           publishedVersion: loaded.version.version,
           content: prepared.content,
           contentEncoding: prepared.contentEncoding,
-          ...(configChanged
-            ? {
-                accessMode: nextAccessMode,
-                defaultRole: nextDefaultRole,
-                grants: [...nextGrants],
-                showOwnerName: nextShowOwnerName,
-                ownerDisplayName,
-              }
+          ...(input.accessMode !== undefined ? { accessMode: nextAccessMode } : {}),
+          ...(input.defaultRole !== undefined ? { defaultRole: nextDefaultRole } : {}),
+          ...(input.grants !== undefined ? { grants: [...nextGrants] } : {}),
+          ...(input.showOwnerName !== undefined || input.ownerDisplayName !== undefined
+            ? { showOwnerName: nextShowOwnerName, ownerDisplayName }
             : {}),
         })
         .pipe(Effect.mapError(mapRelayTransportError));
       nextPublishedVersion = snapResult.publishedVersion;
       nextSnapshotSeq = snapResult.snapshotSeq;
+      finalAccessMode = snapResult.accessMode;
+      finalDefaultRole = snapResult.defaultRole;
       finalGrants = snapResult.grants;
       updatedAt = snapResult.updatedAt;
     } else if (configChanged) {
@@ -1287,6 +1378,8 @@ const make = Effect.gen(function* () {
           ownerDisplayName,
         })
         .pipe(Effect.mapError(mapRelayTransportError));
+      finalAccessMode = configResult.accessMode;
+      finalDefaultRole = configResult.defaultRole;
       finalGrants = configResult.grants;
       updatedAt = configResult.updatedAt;
     } else if (input.notifyMode !== undefined) {
@@ -1298,8 +1391,8 @@ const make = Effect.gen(function* () {
     yield* db.sql`
       UPDATE hub_artifact_shares
       SET
-        access_mode = ${nextAccessMode},
-        default_role = ${nextDefaultRole},
+        access_mode = ${finalAccessMode},
+        default_role = ${finalDefaultRole},
         grants_json = ${grantsJson},
         published_version = ${nextPublishedVersion},
         snapshot_seq = ${nextSnapshotSeq},
@@ -1322,8 +1415,8 @@ const make = Effect.gen(function* () {
       status: "updated" as const,
       share: {
         ...existing,
-        accessMode: nextAccessMode,
-        defaultRole: nextDefaultRole,
+        accessMode: finalAccessMode,
+        defaultRole: finalDefaultRole,
         grants: [...finalGrants],
         publishedVersion: nextPublishedVersion,
         snapshotSeq: nextSnapshotSeq,

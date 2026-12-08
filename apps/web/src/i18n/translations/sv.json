@@ -24285,5 +24285,20 @@
   "cd7fab1dadec4044": ["Återkalla delningslänk för ", ["title"]],
   "64047896183f3418": "Återkalla delningslänk",
   "db14a05f5c1396f0": "Inga delade artefakter ännu.",
-  "daafcd8343c662a4": "Föråldrad"
+  "daafcd8343c662a4": "Föråldrad",
+  "4638601b2c70d7ca": [
+    "Visar v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; delning publicerar den senaste versionen (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "17565585506fa999": "Ingen artefakt vald",
+  "8034efca0a600219": "Publicera eller välj en artefakt innan du delar."
 }

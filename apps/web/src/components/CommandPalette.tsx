@@ -2007,6 +2007,16 @@ function OpenCommandPaletteDialog(props: {
             ? contextualProjectRef
             : null))
         : null;
+  const contextualHubEnvironmentId = contextualProjectHubTarget?.environmentId ?? null;
+  const canListProjectHubShares = useAtomValue(
+    serverEnvironment.projectHubArtifactShareList.permissionAtom(contextualHubEnvironmentId),
+  );
+  const canReadProjectHubShare = useAtomValue(
+    serverEnvironment.projectHubArtifactShareGet.permissionAtom(contextualHubEnvironmentId),
+  );
+  const canManageProjectHubShare = useAtomValue(
+    serverEnvironment.projectHubArtifactSharePublish.permissionAtom(contextualHubEnvironmentId),
+  );
   if (contextualProjectHubTarget && contextualProjectGroup) {
     const hubEnabled = hasEnabledProjectHub(contextualProjectHubTarget);
     actionItems.push({
@@ -2036,7 +2046,7 @@ function OpenCommandPaletteDialog(props: {
         });
       },
     });
-    if (hubEnabled) {
+    if (hubEnabled && canListProjectHubShares) {
       actionItems.push({
         kind: "action",
         value: "action:project-hub-shared-artifacts",
@@ -2070,6 +2080,8 @@ function OpenCommandPaletteDialog(props: {
           });
         },
       });
+    }
+    if (hubEnabled && (canReadProjectHubShare || canManageProjectHubShare)) {
       actionItems.push({
         kind: "action",
         value: "action:project-hub-share-artifact",

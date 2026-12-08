@@ -441,4 +441,38 @@ it("defaults Studio HTML shares to data-free and sends freezeStudioDatasets when
   await userEvent.click(screen.getByRole("button", { name: "Create share link" }));
   expect(publishCalls).toHaveLength(1);
   expect(publishCalls[0]?.freezeStudioDatasets).toBe(true);
+  expect(publishCalls[0]?.expectedArtifactVersion).toBe(studioArtifact.currentVersion);
+
+  // P2 #3: Revoking resets freezeStudioDatasets back to false so a subsequent share starts data-free.
+  const publishedShare = currentMockShare!;
+  await screen.rerender(
+    <ArtifactSharePopover
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      artifact={studioArtifact}
+      share={publishedShare}
+      relayConnected={true}
+      isStudioHtml={true}
+      studioDeclaredSlugs={["metrics"]}
+      onShareChanged={onShareChanged}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  await screen.rerender(
+    <ArtifactSharePopover
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      artifact={studioArtifact}
+      share={null}
+      relayConnected={true}
+      isStudioHtml={true}
+      studioDeclaredSlugs={["metrics"]}
+      onShareChanged={onShareChanged}
+    />,
+  );
+  await expect.element(freezeSwitch).not.toBeChecked();
+
+  await userEvent.click(screen.getByRole("button", { name: "Create share link" }));
+  expect(publishCalls).toHaveLength(2);
+  expect(publishCalls[1]?.freezeStudioDatasets).toBeUndefined();
 });

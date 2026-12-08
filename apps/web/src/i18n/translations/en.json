@@ -24131,5 +24131,20 @@
   "cd7fab1dadec4044": ["Revoke share link for ", ["title"]],
   "64047896183f3418": "Revoke share link",
   "db14a05f5c1396f0": "No shared artifacts yet.",
-  "daafcd8343c662a4": "Outdated"
+  "daafcd8343c662a4": "Outdated",
+  "4638601b2c70d7ca": [
+    "Viewing v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "; sharing publishes the latest version (v",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "17565585506fa999": "No artifact selected",
+  "8034efca0a600219": "Publish or select an artifact before sharing."
 }
