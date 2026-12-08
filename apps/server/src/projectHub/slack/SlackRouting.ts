@@ -1,6 +1,6 @@
 import { deriveSlackHandleFromProjectTitle, type ProjectId } from "@t3tools/contracts";
 
-import { truncateWithMarker } from "../projectHubUtils.ts";
+import { scrubInlineSecrets, truncateWithMarker } from "../projectHubUtils.ts";
 
 export const MAX_SLACK_INBOUND_CHARS = 4000;
 
@@ -148,7 +148,7 @@ export function maskTokenLast4(token: string | null | undefined): string | null 
   return trimmed.slice(-4);
 }
 
-export function unwrapSlackMrkdwn(raw: string): string {
+export function unwrapSlackMrkdwn(raw: string, maxChars: number = MAX_SLACK_INBOUND_CHARS): string {
   // Unwrap Slack's <url|label>, <url>, and <mailto:addr|label> link tokens before decoding entities.
   const unwrapped = raw
     .replaceAll(/<(https?:\/\/[^|>\s]+)\|([^>]+)>/g, "[$2]($1)")
@@ -160,7 +160,8 @@ export function unwrapSlackMrkdwn(raw: string): string {
     .replaceAll("&amp;", "&")
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">");
-  return truncateWithMarker(unwrapped, MAX_SLACK_INBOUND_CHARS).text;
+  // Scrub before clipping so multi-line secrets (e.g. PEM keys) cannot lose their footer first.
+  return truncateWithMarker(scrubInlineSecrets(unwrapped), maxChars).text;
 }
 
 function escapeRegExp(value: string): string {

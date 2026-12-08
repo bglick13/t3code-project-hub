@@ -1235,4 +1235,111 @@ describe("Slack Bridge Phase 2", () => {
     expect(section.text.text).not.toContain("xoxb-1234567890-secretval");
     expect(section.text.text).toContain("[redacted]");
   });
+
+  it("preserves inline code asterisks in Outbox card titles while flattening outer bold", () => {
+    const rendered = renderSlackOutboxCard({
+      title: "Match `src/**/*.ts` and **bold** [PR **#7**](https://example.com/7)",
+      body: "Done.",
+      cardState: { kind: "plain" },
+    });
+    const section = rendered.blocks[0] as SlackSectionBlock;
+    expect(section.text.text.split("\n")[0]).toBe(
+      "*Match `src/**/*.ts` and bold <https://example.com/7|PR #7>*",
+    );
+  });
+
+  it.effect(
+    "routes cross-hub private-thread task updates back to originating thread instead of public home channel and fails closed if thread row is missing",
+    () => {
+      const calls: Array<RecordedCall> = [];
+      return Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+        const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+        yield* seedConnectedHub;
+
+        const projectB = ProjectId.make("project-beta");
+        yield* config.upsert({
+          projectId: projectB,
+          goal: "Beta",
+          coordinatorThreadId: ThreadId.make("thread-coord-b"),
+        });
+        yield* slack.updateHub({
+          projectId: projectB,
+          enabled: true,
+          handle: "beta",
+          homeChannelId: "C01BETAPUB",
+          mirrorOutboxMode: "attention",
+        });
+
+        // Private thread is bound to Hub A.
+        const privateThreadTs = "1733669900.000100";
+        yield* acceptInboundSlackMessage({
+          channel: "G01PRIVATE",
+          ts: privateThreadTs,
+          text: "<@U01BOT> alpha: start private incident thread",
+        });
+
+        // Cross-hub mention invokes Hub B inside Hub A's private thread.
+        const crossHub = yield* acceptInboundSlackMessage({
+          channel: "G01PRIVATE",
+          ts: "1733669900.000200",
+          threadTs: privateThreadTs,
+          text: "<@U01BOT> beta create private task for API fix",
+        });
+        expect(crossHub.projectId).toBe(projectB);
+
+        const runB = RunId.make("run-cross-hub-b");
+        yield* db.sql`
+          UPDATE hub_inbox_events
+          SET status = 'completed', coordinator_run_id = ${runB}
+          WHERE id = ${crossHub.inboxEventId}
+        `;
+        const taskB = yield* board.createTask({ projectId: projectB, title: "Private API fix" });
+        yield* mirror.recordTaskCreatedDuringRun({
+          projectId: projectB,
+          runId: runB,
+          taskId: taskB.id,
+        });
+
+        // Later async Hub B update for taskB MUST route back to G01PRIVATE thread, NEVER C01BETAPUB.
+        const { res: delivered } = yield* deliverOutbox(projectB, "Private API fix ready", {
+          sourceRunId: RunId.make("run-async-beta-done"),
+          relatedTaskId: taskB.id,
+        });
+        expect(delivered).toMatchObject({
+          delivered: true,
+          channelId: "G01PRIVATE",
+          threadTs: privateThreadTs,
+        });
+        expect(calls.some((c) => c.channel === "C01BETAPUB")).toBe(false);
+
+        // Fail-closed: if thread row is missing when linking a task, mark ambiguous instead of falling through to home channel.
+        yield* db.sql`
+          DELETE FROM hub_slack_threads
+          WHERE team_id = 'T01TEAM' AND channel_id = 'G01PRIVATE' AND thread_ts = ${privateThreadTs}
+        `;
+        const orphanTask = yield* board.createTask({ projectId: projectB, title: "Orphan task" });
+        yield* mirror.recordTaskCreatedDuringRun({
+          projectId: projectB,
+          runId: runB,
+          taskId: orphanTask.id,
+        });
+        const { res: orphanDelivered } = yield* deliverOutbox(projectB, "Orphan task update", {
+          sourceRunId: RunId.make("run-async-beta-orphan"),
+          relatedTaskId: orphanTask.id,
+        });
+        expect(orphanDelivered).toEqual({
+          delivered: false,
+          reason: "multi_destination_refused",
+        });
+        expect(calls.some((c) => c.channel === "C01BETAPUB")).toBe(false);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestLayer({ suffix: "cross-hub-private-task", calls })));
+    },
+  );
 });

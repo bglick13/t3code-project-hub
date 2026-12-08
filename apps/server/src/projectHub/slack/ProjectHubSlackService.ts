@@ -36,13 +36,7 @@ import {
 import * as ProjectHubService from "../ProjectHubService.ts";
 import * as ProjectInboxService from "../ProjectInboxService.ts";
 import * as ProjectOutboxService from "../ProjectOutboxService.ts";
-import {
-  isoFromEpochMs,
-  nowEpochMs,
-  nowIso,
-  scrubInlineSecrets,
-  truncateWithMarker,
-} from "../projectHubUtils.ts";
+import { isoFromEpochMs, nowEpochMs, nowIso, scrubInlineSecrets } from "../projectHubUtils.ts";
 import {
   isSlackInteractiveOutboxFenced,
   parseStoredActionHandles,
@@ -97,7 +91,8 @@ const USER_NAME_CACHE_MAX_ENTRIES = 500;
 const CONTEXT_FETCH_TIMEOUT_MS = 3_000;
 const CHANNEL_CONTEXT_LIMIT = 15;
 const THREAD_CONTEXT_LIMIT = 25;
-const MAX_RECENT_CONTEXT_CHARS = 6_000;
+const THREAD_REPLIES_PAGE_LIMIT = 100;
+const MAX_THREAD_REPLIES_PAGES = 5;
 
 type SlackRecentContextMessage = {
   readonly author: string;
@@ -291,11 +286,11 @@ const compareSlackTs = (a: string, b: string): number => {
 };
 
 const extractHistoryMessageText = (message: SlackClient.SlackHistoryMessage): string => {
-  const parts: Array<string> = [];
   const mainText = message.text.trim();
   if (mainText.length > 0) {
-    parts.push(mainText);
+    return unwrapSlackMrkdwn(mainText).trim();
   }
+  const parts: Array<string> = [];
   for (const attachment of message.attachments) {
     const attParts: Array<string> = [];
     if (attachment.pretext !== undefined && attachment.pretext.trim().length > 0) {
@@ -319,7 +314,7 @@ const extractHistoryMessageText = (message: SlackClient.SlackHistoryMessage): st
     }
   }
   if (parts.length === 0) return "";
-  return scrubInlineSecrets(unwrapSlackMrkdwn(parts.join("\n"))).trim();
+  return unwrapSlackMrkdwn(parts.join("\n")).trim();
 };
 
 const make = Effect.gen(function* () {
@@ -652,23 +647,45 @@ const make = Effect.gen(function* () {
       readonly source: "channel" | "thread";
     }): Effect.fn.Return<SlackRecentContext | null> {
       const fetchEffect = Effect.gen(function* () {
-        const rawResult =
-          input.source === "channel"
-            ? yield* slackClient.conversationsHistory({
-                botToken: input.botToken,
-                channel: input.channelId,
-                latest: input.ts,
-                limit: CHANNEL_CONTEXT_LIMIT,
-              })
-            : yield* slackClient.conversationsReplies({
+        let rawMessages: ReadonlyArray<SlackClient.SlackHistoryMessage>;
+        if (input.source === "channel") {
+          const res = yield* slackClient.conversationsHistory({
+            botToken: input.botToken,
+            channel: input.channelId,
+            latest: input.ts,
+            limit: CHANNEL_CONTEXT_LIMIT,
+          });
+          rawMessages = res.messages;
+        } else {
+          const seenByTs = new Map<string, SlackClient.SlackHistoryMessage>();
+          const seenCursors = new Set<string>();
+          let cursor: string | undefined = undefined;
+          for (let page = 0; page < MAX_THREAD_REPLIES_PAGES; page += 1) {
+            const pageResult: SlackClient.SlackConversationsHistoryResult =
+              yield* slackClient.conversationsReplies({
                 botToken: input.botToken,
                 channel: input.channelId,
                 ts: input.threadTs,
                 latest: input.ts,
-                limit: THREAD_CONTEXT_LIMIT,
+                limit: THREAD_REPLIES_PAGE_LIMIT,
+                ...(cursor !== undefined ? { cursor } : {}),
               });
+            for (const msg of pageResult.messages) {
+              if (!seenByTs.has(msg.ts)) {
+                seenByTs.set(msg.ts, msg);
+              }
+            }
+            const nextCursor = pageResult.nextCursor?.trim() ?? "";
+            if (nextCursor.length === 0 || seenCursors.has(nextCursor)) {
+              break;
+            }
+            seenCursors.add(nextCursor);
+            cursor = nextCursor;
+          }
+          rawMessages = Array.from(seenByTs.values());
+        }
 
-        const filtered = rawResult.messages
+        const filtered = rawMessages
           .filter((msg) => {
             if (msg.ts === input.ts || compareSlackTs(msg.ts, input.ts) >= 0) return false;
             if (msg.team !== null && msg.team !== input.teamId) return false;
@@ -678,10 +695,22 @@ const make = Effect.gen(function* () {
           })
           .toSorted((a, b) => compareSlackTs(a.ts, b.ts));
 
-        const extracted = filtered
+        const extractedAll = filtered
           .map((msg) => ({ msg, text: extractHistoryMessageText(msg) }))
           .filter((entry) => entry.text.length > 0);
-        if (extracted.length === 0) return null;
+        if (extractedAll.length === 0) return null;
+
+        let extracted = extractedAll;
+        if (input.source === "thread" && extractedAll.length > THREAD_CONTEXT_LIMIT) {
+          const parentIdx = extractedAll.findIndex((entry) => entry.msg.ts === input.threadTs);
+          if (parentIdx !== -1) {
+            const parentEntry = extractedAll[parentIdx]!;
+            const replies = extractedAll.filter((_, idx) => idx !== parentIdx);
+            extracted = [parentEntry, ...replies.slice(-(THREAD_CONTEXT_LIMIT - 1))];
+          } else {
+            extracted = extractedAll.slice(-THREAD_CONTEXT_LIMIT);
+          }
+        }
 
         const uniqueUserIds = Array.from(
           new Set(
@@ -704,7 +733,7 @@ const make = Effect.gen(function* () {
           { concurrency: 5, discard: true },
         );
 
-        const prepared: Array<SlackRecentContextMessage> = extracted.map(({ msg, text }) => {
+        const messages: Array<SlackRecentContextMessage> = extracted.map(({ msg, text }) => {
           const author =
             msg.user !== null
               ? (resolvedUsers.get(msg.user) ?? `<@${msg.user}>`)
@@ -716,28 +745,6 @@ const make = Effect.gen(function* () {
           return { author, ts: msg.ts, text };
         });
 
-        const keptReversed: Array<SlackRecentContextMessage> = [];
-        let usedChars = 0;
-        for (let i = prepared.length - 1; i >= 0; i -= 1) {
-          const msg = prepared[i]!;
-          const overhead = msg.author.length + msg.ts.length + 10;
-          const lineCost = overhead + msg.text.length;
-          if (usedChars + lineCost <= MAX_RECENT_CONTEXT_CHARS) {
-            keptReversed.push(msg);
-            usedChars += lineCost;
-            continue;
-          }
-          if (keptReversed.length === 0) {
-            const remainingTextBudget = Math.max(32, MAX_RECENT_CONTEXT_CHARS - overhead);
-            keptReversed.push({
-              ...msg,
-              text: truncateWithMarker(msg.text, remainingTextBudget).text,
-            });
-          }
-          break;
-        }
-
-        const messages = keptReversed.reverse();
         return messages.length > 0 ? { source: input.source, messages } : null;
       }).pipe(
         Effect.catch((error) =>

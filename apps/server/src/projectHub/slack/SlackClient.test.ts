@@ -104,24 +104,34 @@ const startLoopbackSlackFixture = () =>
             return;
           }
           if (parsedUrl.pathname === "/conversations.replies") {
+            const cursor = parsedUrl.searchParams.get("cursor");
             readRequests.push({
               path: parsedUrl.pathname,
               query: Object.fromEntries(parsedUrl.searchParams.entries()),
             });
             res.writeHead(200, { "content-type": "application/json" });
             res.end(
-              JSON.stringify({
-                ok: true,
-                messages: [
-                  { ts: "1733659000.000100", user: "U01ALICE", text: "root thread message" },
-                  {
-                    ts: "1733659005.000100",
-                    user: "U03EXT",
-                    user_team: "T99EXT",
-                    text: "foreign team reply",
-                  },
-                ],
-              }),
+              JSON.stringify(
+                cursor === "page-2"
+                  ? {
+                      ok: true,
+                      messages: [{ ts: "1733659010.000100", user: "U02BOB", text: "page 2 reply" }],
+                      response_metadata: { next_cursor: "" },
+                    }
+                  : {
+                      ok: true,
+                      messages: [
+                        { ts: "1733659000.000100", user: "U01ALICE", text: "root thread message" },
+                        {
+                          ts: "1733659005.000100",
+                          user: "U03EXT",
+                          user_team: "T99EXT",
+                          text: "foreign team reply",
+                        },
+                      ],
+                      response_metadata: { next_cursor: "page-2" },
+                    },
+              ),
             );
             return;
           }
@@ -719,6 +729,18 @@ it.live(
         });
         expect(replies.messages).toHaveLength(2);
         expect(replies.messages[1]?.userTeam).toBe("T99EXT");
+        expect(replies.nextCursor).toBe("page-2");
+
+        const repliesPage2 = yield* client.conversationsReplies({
+          botToken: "xoxb-test-token",
+          channel: "C01TEST",
+          ts: "1733659000.000100",
+          latest: "1733659200.000100",
+          limit: 25,
+          cursor: "page-2",
+        });
+        expect(repliesPage2.messages.map((m) => m.text)).toEqual(["page 2 reply"]);
+        expect(repliesPage2.nextCursor).toBeUndefined();
 
         expect(
           yield* client.usersInfo({ botToken: "xoxb-test-token", user: "U01DISPLAY" }),
@@ -749,6 +771,17 @@ it.live(
             latest: "1733659200.000100",
             limit: "25",
             inclusive: "false",
+          },
+        });
+        expect(fixture.readRequests[2]).toEqual({
+          path: "/conversations.replies",
+          query: {
+            channel: "C01TEST",
+            ts: "1733659000.000100",
+            latest: "1733659200.000100",
+            limit: "25",
+            inclusive: "false",
+            cursor: "page-2",
           },
         });
       }),

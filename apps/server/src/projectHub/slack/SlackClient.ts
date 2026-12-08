@@ -71,6 +71,7 @@ export interface SlackHistoryMessage {
 
 export interface SlackConversationsHistoryResult {
   readonly messages: ReadonlyArray<SlackHistoryMessage>;
+  readonly nextCursor?: string | null | undefined;
 }
 
 export interface SlackUserInfoResult {
@@ -124,6 +125,7 @@ export class SlackClient extends Context.Service<
       readonly ts: string;
       readonly latest: string;
       readonly limit: number;
+      readonly cursor?: string | undefined;
     }) => Effect.Effect<SlackConversationsHistoryResult, SlackClientError>;
     readonly usersInfo: (input: {
       readonly botToken: string;
@@ -425,22 +427,25 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
   const conversationsReplies: SlackClient["Service"]["conversationsReplies"] = Effect.fn(
     "SlackClient.conversationsReplies",
   )(function* (input) {
-    const res = yield* callSlackApi<{ readonly messages?: unknown }>(
-      "conversations.replies",
-      input.botToken,
-      undefined,
-      {
-        httpMethod: "GET",
-        query: {
-          channel: input.channel,
-          ts: input.ts,
-          latest: input.latest,
-          limit: String(input.limit),
-          inclusive: "false",
-        },
+    const res = yield* callSlackApi<{
+      readonly messages?: unknown;
+      readonly response_metadata?: { readonly next_cursor?: unknown } | undefined;
+    }>("conversations.replies", input.botToken, undefined, {
+      httpMethod: "GET",
+      query: {
+        channel: input.channel,
+        ts: input.ts,
+        latest: input.latest,
+        limit: String(input.limit),
+        inclusive: "false",
+        ...(input.cursor !== undefined && input.cursor.length > 0 ? { cursor: input.cursor } : {}),
       },
-    );
-    return { messages: parseHistoryMessages(res.messages) };
+    });
+    const nextCursor = readOptionalNonEmptyString(res.response_metadata?.next_cursor);
+    return {
+      messages: parseHistoryMessages(res.messages),
+      ...(nextCursor !== null ? { nextCursor } : {}),
+    };
   });
 
   const usersInfo: SlackClient["Service"]["usersInfo"] = Effect.fn("SlackClient.usersInfo")(

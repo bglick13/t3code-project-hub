@@ -605,11 +605,18 @@ const make = Effect.gen(function* () {
               WHERE team_id = ${target.team_id}
                 AND channel_id = ${target.channel_id}
                 AND thread_ts = ${target.thread_ts}
-                AND project_id = ${input.projectId}
               LIMIT 1
             `;
             const existing = rows[0];
-            if (existing === undefined) return;
+            if (existing === undefined) {
+              yield* db.sql`
+                UPDATE hub_tasks
+                SET slack_routing_ambiguous = 1
+                WHERE project_id = ${input.projectId}
+                  AND id = ${input.taskId}
+              `;
+              return;
+            }
             const nextIds = appendLinkedTaskId(
               parseLinkedTaskIds(existing.linked_task_ids_json),
               input.taskId,
@@ -620,7 +627,6 @@ const make = Effect.gen(function* () {
               WHERE team_id = ${target.team_id}
                 AND channel_id = ${target.channel_id}
                 AND thread_ts = ${target.thread_ts}
-                AND project_id = ${input.projectId}
             `;
           }),
         )
@@ -721,11 +727,22 @@ const make = Effect.gen(function* () {
         return { kind: "none", reason: "multi_destination_refused" };
       }
       const linkedThreads = yield* db.sql<OutboundDestinationRow>`
-        SELECT team_id, channel_id, thread_ts
-        FROM hub_slack_threads
-        WHERE project_id = ${authoritative.projectId}
+        SELECT t.team_id, t.channel_id, t.thread_ts
+        FROM hub_slack_threads t
+        WHERE (
+            t.project_id = ${authoritative.projectId}
+            OR EXISTS (
+              SELECT 1
+              FROM hub_slack_messages m
+              WHERE m.team_id = t.team_id
+                AND m.channel_id = t.channel_id
+                AND m.thread_ts = t.thread_ts
+                AND m.project_id = ${authoritative.projectId}
+                AND m.direction = 'inbound'
+            )
+          )
           AND EXISTS (
-            SELECT 1 FROM json_each(linked_task_ids_json)
+            SELECT 1 FROM json_each(t.linked_task_ids_json)
             WHERE value = ${relatedTaskId}
           )
       `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<OutboundDestinationRow>));

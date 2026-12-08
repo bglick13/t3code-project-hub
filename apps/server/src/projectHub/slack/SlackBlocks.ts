@@ -33,7 +33,10 @@ const formatInlineMarkdownToMrkdwn = (segment: string): string =>
     .replace(STRIKETHROUGH_PATTERN, "~$1~");
 
 /** Converts common Markdown constructs to Slack mrkdwn while preserving code spans and Slack tokens. */
-export function markdownToSlackMrkdwn(text: string): string {
+export function markdownToSlackMrkdwn(
+  text: string,
+  options?: { readonly stripPlainAsterisks?: boolean | undefined },
+): string {
   if (text.length === 0) return text;
 
   let sentinel = "\uE000";
@@ -46,17 +49,22 @@ export function markdownToSlackMrkdwn(text: string): string {
     placeholders.push(raw);
     return `${sentinel}${id}${sentinel}`;
   };
+  const stripPlainAsterisks = options?.stripPlainAsterisks === true;
+  const formatInline = (segment: string): string => {
+    const formatted = formatInlineMarkdownToMrkdwn(segment);
+    return stripPlainAsterisks ? formatted.replace(/\*([^*\n]+)\*/g, "$1") : formatted;
+  };
 
   let out = text.replace(FENCED_CODE_BLOCK_PATTERN, (match) => stash(match));
   out = out.replace(INLINE_CODE_SPAN_PATTERN, (match) => stash(match));
   out = out.replace(SLACK_TOKEN_PATTERN, (match) => stash(match));
   out = out.replace(MARKDOWN_LINK_PATTERN, (_match, label: string, url: string) =>
-    stash(`<${url}|${formatInlineMarkdownToMrkdwn(label)}>`),
+    stash(`<${url}|${formatInline(label)}>`),
   );
-  out = formatInlineMarkdownToMrkdwn(out);
+  out = formatInline(out);
   out = out.replace(ATX_HEADING_PATTERN, (_match, heading: string) => {
     const flattened = heading.replace(/\*([^*\n]+)\*/g, "$1").trim();
-    return flattened.length > 0 ? `*${flattened}*` : "";
+    return flattened.length > 0 ? (stripPlainAsterisks ? flattened : `*${flattened}*`) : "";
   });
 
   for (let i = placeholders.length - 1; i >= 0; i -= 1) {
@@ -413,10 +421,9 @@ export function renderSlackOutboxCard(input: {
   readonly artifactLink?: SlackArtifactLinkInfo | null | undefined;
 }): RenderedSlackOutboxMessage {
   const safeTitle = scrubInlineSecrets(
-    markdownToSlackMrkdwn(scrubInlineSecrets(input.title.trim())),
-  );
-  const flattenedTitle = safeTitle.replace(/\*([^*\n]+)\*/g, "$1").trim();
-  const formattedTitle = flattenedTitle.length > 0 ? `*${flattenedTitle}*` : "";
+    markdownToSlackMrkdwn(scrubInlineSecrets(input.title.trim()), { stripPlainAsterisks: true }),
+  ).trim();
+  const formattedTitle = safeTitle.length > 0 ? `*${safeTitle}*` : "";
   const safeBody = scrubInlineSecrets(markdownToSlackMrkdwn(scrubInlineSecrets(input.body.trim())));
   const combinedBody =
     formattedTitle.length > 0 && safeBody.length > 0

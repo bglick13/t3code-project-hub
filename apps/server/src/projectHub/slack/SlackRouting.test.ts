@@ -865,4 +865,33 @@ describe("SlackRouting", () => {
       matchedBy: "explicit_tag",
     });
   });
+
+  it("scrubs secrets before 4,000-char truncation so spanning PEM keys are redacted", () => {
+    const pemBody = "MIIEOWIBAAKCAQEA_SECRET_KEY_MATERIAL_1234567890";
+    const spanningPem = [
+      "p".repeat(3_920),
+      "-----BEGIN PRIVATE KEY-----",
+      pemBody.repeat(4),
+      "-----END PRIVATE KEY-----",
+    ].join("\n");
+
+    const unwrapped = unwrapSlackMrkdwn(spanningPem);
+    expect(unwrapped).toContain("[redacted-private-key]");
+    expect(unwrapped).not.toContain("SECRET_KEY_MATERIAL");
+    expect(unwrapped.length).toBeLessThanOrEqual(MAX_SLACK_INBOUND_CHARS);
+
+    const routed = resolveSlackRoute({
+      rawText: `<@${BOT_ID}> alpha: ${spanningPem}`,
+      botUserId: BOT_ID,
+      channelId: "C01ALPHA",
+      isDm: false,
+      boundProjectId: null,
+      enabledHubs: [HUB_ALPHA],
+    });
+    expect(routed.kind).toBe("route");
+    if (routed.kind === "route") {
+      expect(routed.body).toContain("[redacted-private-key]");
+      expect(routed.body).not.toContain("SECRET_KEY_MATERIAL");
+    }
+  });
 });
