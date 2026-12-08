@@ -466,6 +466,10 @@ describe("ProjectHubSlackSettings", () => {
       .element(screen.getByText(/Connected via B3 Relay as Ben \(U05BEN\)/))
       .toBeVisible();
     await expect.element(screen.getByText("T3 Connect tunnel offline")).toBeVisible();
+    // P2-5: DM link-code enrollment is hidden in Relay mode; manual Slack User ID input stays available.
+    expect(screen.getByRole("button", { name: "Generate link code" }).query()).toBeNull();
+    expect(screen.getByText("Authorize yourself via DM").query()).toBeNull();
+    await expect.element(screen.getByLabelText("Slack User ID")).toBeVisible();
 
     // Transition to reauth_required and refresh to verify Reconnect Slack flow.
     state.status = baseStatus({

@@ -24778,5 +24778,7 @@
       "i": 4,
       "v": "v"
     }
-  ]
+  ],
+  "ab3c73bf669eb44c": "Votre compte Slack est autorisé automatiquement lors de la connexion. Ajoutez d'autres coéquipiers par ID utilisateur Slack ci-dessous.",
+  "32729ba403aff516": "Aucun opérateur Slack n'est encore autorisé. Ajoutez un ID utilisateur Slack ci-dessous."
 }

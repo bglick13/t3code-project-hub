@@ -49,6 +49,7 @@ import {
   RELAY_ISSUER_SECRET,
   RELAY_URL_SECRET,
 } from "../../cloud/config.ts";
+import * as ConnectReachability from "../../cloud/ConnectReachability.ts";
 import * as CloudManagedEndpointRuntime from "../../cloud/ManagedEndpointRuntime.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
@@ -363,7 +364,7 @@ function deriveRelaySlackLifecycle(input: {
   readonly tunnelReachable: boolean;
   readonly nowMs: number;
 }): RelaySlackLifecycle {
-  if (input.pendingAttempt !== null && input.nowMs <= input.pendingAttempt.expiresAtMs) {
+  if (input.pendingAttempt !== null && input.nowMs < input.pendingAttempt.expiresAtMs) {
     return {
       state: "connecting",
       attemptId: input.pendingAttempt.attemptId,
@@ -500,9 +501,13 @@ const make = Effect.gen(function* () {
   const endpointRuntimeOpt = yield* Effect.serviceOption(
     CloudManagedEndpointRuntime.CloudManagedEndpointRuntime,
   );
+  const connectReachabilityOpt = yield* Effect.serviceOption(
+    ConnectReachability.ConnectReachability,
+  );
 
   const inboundMutex = Semaphore.makeUnsafe(1);
   const socketControlMutex = Semaphore.makeUnsafe(1);
+  const relayStateGenerationRef = yield* Ref.make(0);
 
   const boundThreads = new Map<string, ProjectId>();
   const recentInboundEvents = new Map<string, number>();
@@ -602,6 +607,9 @@ const make = Effect.gen(function* () {
     Option.isSome(managedPolicyOpt)
       ? (ManagedPolicy.deniedBy(managedPolicyOpt.value, "webhookTasks") ?? null)
       : null;
+
+  const canMutateRemoteRelay = (): boolean =>
+    stateOwnership.copiedFrom === null && getPolicyDeniedBy() === null;
 
   const hydrateBoundThreads = Effect.fn("ProjectHubSlackService.hydrateBoundThreads")(function* () {
     const rows = yield* db.sql<BoundThreadRow>`
@@ -755,13 +763,32 @@ const make = Effect.gen(function* () {
     if (relayConfig === null || !relayConfig.managedTunnelConfigured) {
       return false;
     }
-    if (Option.isNone(endpointRuntimeOpt)) {
-      return false;
+    if (Option.isSome(endpointRuntimeOpt)) {
+      const connector = yield* endpointRuntimeOpt.value.inspectConnector.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (connector === null || (connector.readyConnections ?? 0) <= 0) {
+        return false;
+      }
     }
-    const connector = yield* endpointRuntimeOpt.value.inspectConnector.pipe(
-      Effect.orElseSucceed(() => null),
-    );
-    return connector !== null && (connector.readyConnections ?? 0) > 0;
+    if (Option.isSome(connectReachabilityOpt)) {
+      const latest = yield* connectReachabilityOpt.value.latest.pipe(
+        Effect.orElseSucceed(() => Option.none()),
+      );
+      const relevantLatest = Option.filter(
+        latest,
+        (result) => !(result.status === "unreachable" && result.cause === "not_linked"),
+      );
+      if (Option.isSome(relevantLatest)) {
+        return relevantLatest.value.status === "reachable";
+      }
+      const checked = yield* connectReachabilityOpt.value.check.pipe(
+        Effect.timeoutOption(Duration.millis(RELAY_STATUS_RECONCILE_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => Option.none()),
+      );
+      return Option.isSome(checked) && checked.value.status === "reachable";
+    }
+    return false;
   });
 
   const readActiveOutboundAuth = Effect.fnUntraced(function* (
@@ -803,6 +830,7 @@ const make = Effect.gen(function* () {
         WHERE transport_mode = 'relay'
       `.pipe(Effect.ignore);
     }
+    yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
     yield* Ref.update(connectionStateRef, (prev) => ({
       ...prev,
       state: "reauth_required" as const,
@@ -810,7 +838,18 @@ const make = Effect.gen(function* () {
     }));
   });
 
+  const fetchRelayStatus = (relayConfig: RelayConfigSnapshot) =>
+    makeRelayEnvironmentClient({
+      url: relayConfig.relayUrl,
+      environmentCredential: relayConfig.environmentCredential,
+    }).pipe(
+      Effect.flatMap((client) => client.slackServer.getSlackStatus({})),
+      Effect.timeout(Duration.millis(RELAY_STATUS_RECONCILE_TIMEOUT_MS)),
+      Effect.option,
+    );
+
   const disconnectRelayInstallationBestEffort = Effect.fnUntraced(function* () {
+    if (!canMutateRemoteRelay()) return;
     const relayConfig = yield* readRelayConfigSnapshot();
     if (relayConfig === null) return;
     yield* makeRelayEnvironmentClient({
@@ -840,6 +879,7 @@ const make = Effect.gen(function* () {
   });
 
   const syncHomeChannelsBestEffort = Effect.fnUntraced(function* () {
+    if (!canMutateRemoteRelay()) return;
     const workspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
     if (
       workspace === null ||
@@ -2180,9 +2220,6 @@ const make = Effect.gen(function* () {
       readonly relayConfig: RelayConfigSnapshot | null;
     }) {
       const existingWorkspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
-      yield* stopSocketLoop();
-      yield* removeSecretString(SLACK_APP_TOKEN_SECRET_NAME).pipe(Effect.ignore);
-      yield* removeSecretString(SLACK_BOT_TOKEN_SECRET_NAME).pipe(Effect.ignore);
 
       const normalizedUserId = input.slackUserId.trim().toUpperCase();
       let resolvedDisplayName = input.slackUserDisplayName?.trim() ?? "";
@@ -2209,6 +2246,7 @@ const make = Effect.gen(function* () {
         resolvedDisplayName.length > 0 ? resolvedDisplayName : normalizedUserId;
       const updatedAt = yield* nowIso;
 
+      // Commit SQLite first so a failed transaction preserves any active BYO Socket Mode tokens.
       yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
@@ -2266,6 +2304,11 @@ const make = Effect.gen(function* () {
           ),
         );
 
+      yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
+      yield* stopSocketLoop();
+      yield* removeSecretString(SLACK_APP_TOKEN_SECRET_NAME).pipe(Effect.ignore);
+      yield* removeSecretString(SLACK_BOT_TOKEN_SECRET_NAME).pipe(Effect.ignore);
+
       yield* Ref.set(pendingOAuthAttemptRef, null);
       yield* Ref.set(pendingLinkCodeRef, null);
       if (existingWorkspace !== null && existingWorkspace.team_id !== input.teamId) {
@@ -2288,9 +2331,12 @@ const make = Effect.gen(function* () {
   const reconcileRelayStatus = Effect.fn("ProjectHubSlackService.reconcileRelayStatus")(function* (
     relayConfig: RelayConfigSnapshot,
   ) {
+    if (!canMutateRemoteRelay()) {
+      return;
+    }
     const nowMs = yield* nowEpochMs;
     const pendingAttempt = yield* Ref.get(pendingOAuthAttemptRef);
-    const hasLiveAttempt = pendingAttempt !== null && nowMs <= pendingAttempt.expiresAtMs;
+    const hasLiveAttempt = pendingAttempt !== null && nowMs < pendingAttempt.expiresAtMs;
     const workspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
     const isActiveRelayWorkspace =
       workspace !== null &&
@@ -2301,14 +2347,8 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const remoteStatusOpt = yield* makeRelayEnvironmentClient({
-      url: relayConfig.relayUrl,
-      environmentCredential: relayConfig.environmentCredential,
-    }).pipe(
-      Effect.flatMap((client) => client.slackServer.getSlackStatus({})),
-      Effect.timeout(Duration.millis(RELAY_STATUS_RECONCILE_TIMEOUT_MS)),
-      Effect.option,
-    );
+    const generationBeforeFetch = yield* Ref.get(relayStateGenerationRef);
+    const remoteStatusOpt = yield* fetchRelayStatus(relayConfig);
     if (Option.isNone(remoteStatusOpt)) {
       return;
     }
@@ -2326,10 +2366,15 @@ const make = Effect.gen(function* () {
       yield* socketControlMutex.withPermits(1)(
         Effect.gen(function* () {
           const currentAttempt = yield* Ref.get(pendingOAuthAttemptRef);
+          const currentMs = yield* nowEpochMs;
           if (
             currentAttempt === null ||
+            currentMs >= currentAttempt.expiresAtMs ||
             !constantTimeCodeEquals(currentAttempt.attemptId, installation.completedAttemptId!)
           ) {
+            if (currentAttempt !== null && currentMs >= currentAttempt.expiresAtMs) {
+              yield* Ref.set(pendingOAuthAttemptRef, null);
+            }
             return;
           }
           yield* completeRelayInstallation({
@@ -2347,27 +2392,51 @@ const make = Effect.gen(function* () {
     }
 
     if (isActiveRelayWorkspace && workspace !== null) {
-      if (installation === null) {
+      if (installation === null || installation.status === "reauth_required") {
         yield* socketControlMutex.withPermits(1)(
           Effect.gen(function* () {
-            yield* db.sql`
-              DELETE FROM hub_slack_workspace
-              WHERE team_id = ${workspace.team_id}
-                AND transport_mode = 'relay'
-            `.pipe(Effect.ignore);
-            yield* Ref.set(pendingLinkCodeRef, null);
-            recentInboundEvents.clear();
-            userNameCache.clear();
-            yield* Ref.update(connectionStateRef, (prev) => ({
-              ...prev,
-              state: "disconnected" as const,
-              numConnections: 0,
-              lastError: null,
-            }));
+            const currentGeneration = yield* Ref.get(relayStateGenerationRef);
+            if (currentGeneration !== generationBeforeFetch) {
+              return;
+            }
+            const currentWorkspace = yield* readWorkspaceRow().pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (
+              currentWorkspace === null ||
+              currentWorkspace.transport_mode !== "relay" ||
+              currentWorkspace.enabled !== 1 ||
+              currentWorkspace.reauth_reason !== null ||
+              currentWorkspace.team_id !== workspace.team_id
+            ) {
+              return;
+            }
+            const currentPending = yield* Ref.get(pendingOAuthAttemptRef);
+            const currentMs = yield* nowEpochMs;
+            if (currentPending !== null && currentMs < currentPending.expiresAtMs) {
+              return;
+            }
+            if (installation === null) {
+              yield* db.sql`
+                DELETE FROM hub_slack_workspace
+                WHERE team_id = ${currentWorkspace.team_id}
+                  AND transport_mode = 'relay'
+              `.pipe(Effect.ignore);
+              yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
+              yield* Ref.set(pendingLinkCodeRef, null);
+              recentInboundEvents.clear();
+              userNameCache.clear();
+              yield* Ref.update(connectionStateRef, (prev) => ({
+                ...prev,
+                state: "disconnected" as const,
+                numConnections: 0,
+                lastError: null,
+              }));
+            } else {
+              yield* markWorkspaceReauthRequired(currentWorkspace.team_id, "tokens_revoked");
+            }
           }),
         );
-      } else if (installation.status === "reauth_required") {
-        yield* markWorkspaceReauthRequired(workspace.team_id, "tokens_revoked");
       }
     }
   });
@@ -2429,7 +2498,7 @@ const make = Effect.gen(function* () {
     }
 
     let pendingAttempt = yield* Ref.get(pendingOAuthAttemptRef);
-    if (pendingAttempt !== null && nowMs > pendingAttempt.expiresAtMs) {
+    if (pendingAttempt !== null && nowMs >= pendingAttempt.expiresAtMs) {
       pendingAttempt = null;
       yield* Ref.set(pendingOAuthAttemptRef, null);
     }
@@ -2720,9 +2789,12 @@ const make = Effect.gen(function* () {
           const currentMs = yield* nowEpochMs;
           if (
             pending === null ||
-            currentMs > pending.expiresAtMs ||
+            currentMs >= pending.expiresAtMs ||
             !constantTimeCodeEquals(pending.attemptId, envelope.clientAttemptId)
           ) {
+            if (pending !== null && currentMs >= pending.expiresAtMs) {
+              yield* Ref.set(pendingOAuthAttemptRef, null);
+            }
             return {
               accepted: false as const,
               status: 403 as const,
@@ -2753,21 +2825,56 @@ const make = Effect.gen(function* () {
       );
     }
 
-    if (envelope.kind === "revoked") {
-      yield* socketControlMutex.withPermits(1)(
-        markWorkspaceReauthRequired(envelope.teamId, envelope.reason),
-      );
-      return { accepted: true, kind: "revoked" };
-    }
-
-    if (envelope.kind === "superseded") {
-      yield* socketControlMutex.withPermits(1)(
+    if (envelope.kind === "revoked" || envelope.kind === "superseded") {
+      const relayConfig = yield* readRelayConfigSnapshot();
+      return yield* socketControlMutex.withPermits(1)(
         Effect.gen(function* () {
+          const currentWorkspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
+          if (
+            currentWorkspace === null ||
+            currentWorkspace.transport_mode !== "relay" ||
+            currentWorkspace.team_id !== envelope.teamId
+          ) {
+            return { accepted: true as const, kind: envelope.kind };
+          }
+          if (relayConfig !== null) {
+            const remoteStatusOpt = yield* fetchRelayStatus(relayConfig);
+            if (Option.isNone(remoteStatusOpt)) {
+              return {
+                accepted: false as const,
+                status: 503 as const,
+                reason: "relay_status_unavailable",
+              };
+            }
+            const remote = remoteStatusOpt.value;
+            const inst = remote.installation;
+            if (
+              remote.connected &&
+              inst !== null &&
+              inst.status === "active" &&
+              inst.teamId === currentWorkspace.team_id
+            ) {
+              return { accepted: true as const, kind: envelope.kind };
+            }
+            if (
+              envelope.kind === "superseded" &&
+              inst !== null &&
+              inst.teamId === currentWorkspace.team_id &&
+              inst.installationId !== envelope.installationId
+            ) {
+              return { accepted: true as const, kind: envelope.kind };
+            }
+          }
+          if (envelope.kind === "revoked") {
+            yield* markWorkspaceReauthRequired(currentWorkspace.team_id, envelope.reason);
+            return { accepted: true as const, kind: "revoked" as const };
+          }
           yield* db.sql`
             DELETE FROM hub_slack_workspace
-            WHERE team_id = ${envelope.teamId}
+            WHERE team_id = ${currentWorkspace.team_id}
               AND transport_mode = 'relay'
           `.pipe(Effect.ignore);
+          yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
           yield* Ref.set(pendingLinkCodeRef, null);
           recentInboundEvents.clear();
           userNameCache.clear();
@@ -2777,9 +2884,9 @@ const make = Effect.gen(function* () {
             numConnections: 0,
             lastError: null,
           }));
+          return { accepted: true as const, kind: "superseded" as const };
         }),
       );
-      return { accepted: true, kind: "superseded" };
     }
 
     const workspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
@@ -2801,10 +2908,13 @@ const make = Effect.gen(function* () {
       ) {
         return { accepted: false, status: 400, reason: "invalid_events_api_payload" };
       }
-      Queue.offerUnsafe(inboundQueue, {
+      const enqueued = Queue.offerUnsafe(inboundQueue, {
         _tag: "events_api",
         envelope: envelope.envelope as SlackEventsApiEnvelope,
       });
+      if (!enqueued) {
+        return { accepted: false, status: 503, reason: "inbound_queue_full" };
+      }
       return { accepted: true, kind: "events_api" };
     }
 
@@ -2815,10 +2925,13 @@ const make = Effect.gen(function* () {
     ) {
       return { accepted: false, status: 400, reason: "invalid_interactive_payload" };
     }
-    Queue.offerUnsafe(inboundQueue, {
+    const enqueued = Queue.offerUnsafe(inboundQueue, {
       _tag: "interactive",
       envelope: envelope.payload as SlackInteractiveEnvelope,
     });
+    if (!enqueued) {
+      return { accepted: false, status: 503, reason: "inbound_queue_full" };
+    }
     return { accepted: true, kind: "interactive" };
   });
 
@@ -2983,6 +3096,7 @@ const make = Effect.gen(function* () {
             ),
           );
 
+        yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
         yield* hydrateBoundThreads();
         if (existingWorkspace !== null && existingWorkspace.team_id !== authResult.teamId) {
           userNameCache.clear();
@@ -3005,9 +3119,7 @@ const make = Effect.gen(function* () {
         // Explicit cancel of an in-flight OAuth attempt preserves any pre-existing workspace.
         if (pendingAttempt !== null && input?.clearTokens === false) {
           yield* Ref.set(pendingOAuthAttemptRef, null);
-          if (existingWorkspace === null || existingWorkspace.transport_mode === "relay") {
-            yield* disconnectRelayInstallationBestEffort();
-          }
+          yield* disconnectRelayInstallationBestEffort();
           return yield* getStatusInternal({ reconcileRelay: false });
         }
 
@@ -3023,6 +3135,7 @@ const make = Effect.gen(function* () {
               (cause) => new ProjectHubStorageError({ operation: "slack.clearWorkspace", cause }),
             ),
           );
+          yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
           recentInboundEvents.clear();
           userNameCache.clear();
         } else if (input?.clearTokens === true) {
@@ -3033,6 +3146,7 @@ const make = Effect.gen(function* () {
               (cause) => new ProjectHubStorageError({ operation: "slack.clearWorkspace", cause }),
             ),
           );
+          yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
           recentInboundEvents.clear();
           userNameCache.clear();
         } else {
@@ -3044,6 +3158,7 @@ const make = Effect.gen(function* () {
               (cause) => new ProjectHubStorageError({ operation: "slack.disableWorkspace", cause }),
             ),
           );
+          yield* Ref.update(relayStateGenerationRef, (n) => n + 1);
         }
         yield* Ref.update(connectionStateRef, (prev) => ({
           ...prev,
@@ -3237,6 +3352,7 @@ const make = Effect.gen(function* () {
     // In active Relay mode, validate & sync allowed home channels with relay before committing.
     const workspace = yield* readWorkspaceRow();
     if (
+      canMutateRemoteRelay() &&
       workspace !== null &&
       workspace.enabled === 1 &&
       workspace.transport_mode === "relay" &&
@@ -3262,47 +3378,48 @@ const make = Effect.gen(function* () {
           nextIds.add(hub.homeChannelId);
         }
       }
-      const changed =
-        prevIds.size !== nextIds.size || Array.from(nextIds).some((id) => !prevIds.has(id));
-      if (changed) {
+      const shouldSyncChannels =
+        prevIds.size > 0 || nextIds.size > 0 || input.homeChannelId !== undefined;
+      if (shouldSyncChannels) {
         const relayConfig = yield* readRelayConfigSnapshot();
-        if (relayConfig !== null) {
-          const channelIds = Array.from(nextIds);
-          const syncResult = yield* makeRelayEnvironmentClient({
-            url: relayConfig.relayUrl,
-            environmentCredential: relayConfig.environmentCredential,
-          }).pipe(
-            Effect.flatMap((client) =>
-              client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
-            ),
-            Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
-            Effect.as({ ok: true as const }),
-            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-          );
-          if (!syncResult.ok) {
-            const tagged = readTaggedRelayError(syncResult.error);
-            if (tagged.tag === "RelaySlackForbiddenError") {
-              return yield* new ProjectHubValidationError({
-                field: "homeChannelId",
-                reason:
-                  "Mention @B3 Hub once in that Slack channel before setting it as a home channel.",
-              });
-            }
-            if (tagged.tag === "RelaySlackReauthRequiredError") {
-              yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
-              return yield* new ProjectHubValidationError({
-                field: "homeChannelId",
-                reason:
-                  "Slack authorization expired. Reconnect Slack before updating home channels.",
-              });
-            }
-            if (nextHomeChannelId !== null && input.homeChannelId !== undefined) {
-              return yield* new ProjectHubValidationError({
-                field: "homeChannelId",
-                reason: "Could not sync home channel with B3 Relay. Please try again.",
-              });
-            }
+        if (relayConfig === null) {
+          return yield* new ProjectHubValidationError({
+            field: "homeChannelId",
+            reason: "Slack authorization expired. Reconnect Slack before updating home channels.",
+          });
+        }
+        const channelIds = Array.from(nextIds);
+        const syncResult = yield* makeRelayEnvironmentClient({
+          url: relayConfig.relayUrl,
+          environmentCredential: relayConfig.environmentCredential,
+        }).pipe(
+          Effect.flatMap((client) =>
+            client.slackServer.syncSlackHomeChannels({ payload: { channelIds } }),
+          ),
+          Effect.timeout(Duration.millis(RELAY_CONTROL_TIMEOUT_MS)),
+          Effect.as({ ok: true as const }),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
+        if (!syncResult.ok) {
+          const tagged = readTaggedRelayError(syncResult.error);
+          if (tagged.tag === "RelaySlackForbiddenError") {
+            return yield* new ProjectHubValidationError({
+              field: "homeChannelId",
+              reason:
+                "Mention @B3 Hub once in that Slack channel before setting it as a home channel.",
+            });
           }
+          if (tagged.tag === "RelaySlackReauthRequiredError") {
+            yield* markWorkspaceReauthRequired(workspace.team_id, tagged.reason ?? undefined);
+            return yield* new ProjectHubValidationError({
+              field: "homeChannelId",
+              reason: "Slack authorization expired. Reconnect Slack before updating home channels.",
+            });
+          }
+          return yield* new ProjectHubValidationError({
+            field: "homeChannelId",
+            reason: "Could not sync home channel with B3 Relay. Please try again.",
+          });
         }
       }
     }

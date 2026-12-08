@@ -24371,5 +24371,7 @@
       "i": 4,
       "v": "v"
     }
-  ]
+  ],
+  "ab3c73bf669eb44c": "Your Slack account is authorized automatically when you connect. Add additional teammates by Slack User ID below.",
+  "32729ba403aff516": "No Slack operators are authorized yet. Add a Slack user ID below."
 }

@@ -26354,5 +26354,7 @@
       "i": 4,
       "v": "v"
     }
-  ]
+  ],
+  "ab3c73bf669eb44c": "Twoje konto Slack jest autoryzowane automatycznie po połączeniu. Dodaj kolejnych członków zespołu poniżej, podając ich identyfikator użytkownika Slack.",
+  "32729ba403aff516": "Żaden operator Slack nie jest jeszcze autoryzowany. Dodaj identyfikator użytkownika Slack poniżej."
 }

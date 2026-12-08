@@ -24745,5 +24745,7 @@
       "i": 4,
       "v": "v"
     }
-  ]
+  ],
+  "ab3c73bf669eb44c": "Dein Slack-Konto wird beim Verbinden automatisch autorisiert. Füge weitere Teammitglieder unten per Slack-Benutzer-ID hinzu.",
+  "32729ba403aff516": "Es sind noch keine Slack-Operatoren autorisiert. Füge unten eine Slack-Benutzer-ID hinzu."
 }

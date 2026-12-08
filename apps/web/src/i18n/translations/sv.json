@@ -24524,5 +24524,7 @@
       "i": 4,
       "v": "v"
     }
-  ]
+  ],
+  "ab3c73bf669eb44c": "Ditt Slack-konto auktoriseras automatiskt när du ansluter. Lägg till fler teammedlemmar med Slack-användar-ID nedan.",
+  "32729ba403aff516": "Inga Slack-operatörer är auktoriserade ännu. Lägg till ett Slack-användar-ID nedan."
 }

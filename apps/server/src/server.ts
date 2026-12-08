@@ -805,6 +805,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       CoordinatorAwarenessPublisher.layer.pipe(Layer.provide(AgentAwarenessRelay.layer)),
     ),
     Layer.provideMerge(ProjectHubLayer.layer),
+    // Memoized: the same ConnectReachability instance CloudLink shares.
+    Layer.provide(ConnectReachability.layer),
     Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
     Layer.provide(
       Layer.mergeAll(ProjectionStoreV2.layer, EffectOutboxV2.layer, layerTextGeneration),

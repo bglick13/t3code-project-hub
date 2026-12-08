@@ -24674,5 +24674,7 @@
       "i": 4,
       "v": "v"
     }
-  ]
+  ],
+  "ab3c73bf669eb44c": "Tu cuenta de Slack se autoriza automáticamente al conectarte. Agrega más compañeros de equipo por su ID de usuario de Slack a continuación.",
+  "32729ba403aff516": "Aún no hay operadores de Slack autorizados. Agrega un ID de usuario de Slack a continuación."
 }

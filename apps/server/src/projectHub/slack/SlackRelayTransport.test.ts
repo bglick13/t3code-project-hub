@@ -6,7 +6,7 @@ import * as NodeHttp from "node:http";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, type EnvironmentConnectReachability } from "@t3tools/contracts";
 import type {
   RelaySlackDeliveryEnvelope,
   RelaySlackEventProofPayload,
@@ -17,9 +17,11 @@ import {
   RELAY_SLACK_EVENT_TYP,
   signRelayJwt,
 } from "@t3tools/shared/relayJwt";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -38,10 +40,12 @@ import {
   RELAY_ISSUER_SECRET,
   RELAY_URL_SECRET,
 } from "../../cloud/config.ts";
+import * as ConnectReachability from "../../cloud/ConnectReachability.ts";
 import * as CloudManagedEndpointRuntime from "../../cloud/ManagedEndpointRuntime.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
 import * as ServerHttp from "../../http.ts";
+import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
 import * as ProjectHubDb from "../ProjectHubDb.ts";
 import * as ProjectInboxService from "../ProjectInboxService.ts";
@@ -115,6 +119,31 @@ const makeEndpointRuntimeLayer = (readyConnectionsRef: Ref.Ref<number | null>) =
     }),
   );
 
+const makeConnectReachabilityLayer = (
+  reachabilityRef: Ref.Ref<Option.Option<EnvironmentConnectReachability>>,
+  onCheck?: Effect.Effect<EnvironmentConnectReachability>,
+) =>
+  Layer.succeed(
+    ConnectReachability.ConnectReachability,
+    ConnectReachability.ConnectReachability.of({
+      latest: Ref.get(reachabilityRef),
+      check:
+        onCheck ??
+        Ref.get(reachabilityRef).pipe(
+          Effect.map(
+            Option.getOrElse((): EnvironmentConnectReachability => ({
+              status: "unreachable",
+              checkedAt: "2026-12-08T22:00:00.000Z",
+              cause: "connector_not_ready",
+              reason: "cloudflared has not connected yet.",
+              hint: null,
+              fix: "Wait a minute.",
+            })),
+          ),
+        ),
+    }),
+  );
+
 const makeServerEnvironmentLayer = (environmentId: EnvironmentId = ENV_ID) =>
   Layer.succeed(
     ServerEnvironment.ServerEnvironment,
@@ -152,8 +181,9 @@ interface LoopbackRelayFixture {
         readonly updatedAt: string;
       } | null;
     };
-    syncChannelsError: "none" | "forbidden" | "reauth_required";
+    syncChannelsError: "none" | "forbidden" | "reauth_required" | "server_error";
     proxyMode: "ok" | "reauth_required";
+    onGetStatus?: (() => Promise<void> | void) | undefined;
   };
 }
 
@@ -203,8 +233,10 @@ const startLoopbackRelayFixture = () =>
           }
 
           if (req.method === "GET" && url.pathname === "/v1/server/slack/status") {
-            res.writeHead(200, { "content-type": "application/json" });
-            res.end(JSON.stringify(state.statusResponse));
+            void Promise.resolve(state.onGetStatus?.()).then(() => {
+              res.writeHead(200, { "content-type": "application/json" });
+              res.end(JSON.stringify(state.statusResponse));
+            });
             return;
           }
 
@@ -238,6 +270,11 @@ const startLoopbackRelayFixture = () =>
                   traceId: "trace-1",
                 }),
               );
+              return;
+            }
+            if (state.syncChannelsError === "server_error") {
+              res.writeHead(500, { "content-type": "application/json" });
+              res.end(JSON.stringify({ code: "internal_error" }));
               return;
             }
             const payload = parsedBody as { readonly channelIds?: ReadonlyArray<string> };
@@ -370,12 +407,24 @@ const buildRelayTestRuntime = (options: {
   readonly relayBaseUrl: string;
   readonly publicKey: string;
   readonly readyConnections?: number | null;
+  readonly reachability?: Option.Option<EnvironmentConnectReachability>;
   readonly copiedFrom?: EnvironmentId | null;
+  readonly policyDenyWebhooks?: boolean;
   readonly linked?: boolean;
+  readonly slackClientLayer?: Layer.Layer<SlackClient.SlackClient>;
 }) =>
   Effect.gen(function* () {
     const readyRef = yield* Ref.make<number | null>(
       options.readyConnections === undefined ? 2 : options.readyConnections,
+    );
+    const reachabilityRef = yield* Ref.make<Option.Option<EnvironmentConnectReachability>>(
+      options.reachability ??
+        Option.some({
+          status: "reachable",
+          checkedAt: "2026-12-08T22:00:00.000Z",
+          readyConnections: 2,
+          protocol: "quic",
+        }),
     );
     const secrets: Array<readonly [string, string]> =
       options.linked === false
@@ -401,22 +450,38 @@ const buildRelayTestRuntime = (options: {
     const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(inboxLayer));
     const secretLayer = makeInMemorySecretStoreLayer(secrets);
     const ownershipLayer = StateOwnership.layerCopiedFrom(options.copiedFrom ?? null);
-    const clientLayer = SlackClient.layer.pipe(Layer.provide(FetchHttpClient.layer));
+    const policyLayer = Layer.effect(
+      ManagedPolicy.ManagedPolicy,
+      ManagedPolicy.fromDocument(
+        "/etc/t3/policy.json",
+        options.policyDenyWebhooks
+          ? {
+              schemaVersion: 1,
+              organization: "Acme Corp",
+              limits: { webhookTasks: false },
+            }
+          : undefined,
+      ).pipe(Effect.orDie),
+    );
+    const clientLayer =
+      options.slackClientLayer ?? SlackClient.layer.pipe(Layer.provide(FetchHttpClient.layer));
     const mirrorLayer = SlackOutboundMirror.layer.pipe(
       Layer.provideMerge(outboxLayer),
       Layer.provideMerge(clientLayer),
       Layer.provideMerge(secretLayer),
       Layer.provideMerge(ownershipLayer),
+      Layer.provideMerge(policyLayer),
       Layer.provide(PlatformNodeCrypto.layer),
     );
     const slackLayer = ProjectHubSlackService.layer.pipe(
       Layer.provideMerge(mirrorLayer),
       Layer.provideMerge(makeServerEnvironmentLayer(ENV_ID)),
       Layer.provideMerge(makeEndpointRuntimeLayer(readyRef)),
+      Layer.provideMerge(makeConnectReachabilityLayer(reachabilityRef)),
       Layer.provide(PlatformNodeCrypto.layer),
     );
 
-    return { slackLayer, readyRef };
+    return { slackLayer, readyRef, reachabilityRef };
   });
 
 it.live(
@@ -723,7 +788,14 @@ it.live(
           expect(offlineTunnel.tunnelReachable).toBe(false);
           expect(offlineTunnel.reauthReason).toBeNull();
 
-          // Revoked event transitions to reauth_required.
+          // Revoked event transitions to reauth_required once authoritative relay status matches.
+          relay.state.statusResponse = {
+            connected: false,
+            installation: {
+              ...relay.state.statusResponse.installation!,
+              status: "reauth_required",
+            },
+          };
           const revoked = yield* signRelaySlackEvent({
             privateKey: keys.privateKey,
             issuer: relay.baseUrl,
@@ -745,7 +817,8 @@ it.live(
           expect(reauth.connectionState).toBe("reauth_required");
           expect(reauth.reauthReason).toBe("app_uninstalled");
 
-          // Superseded event transitions cleanly to disconnected.
+          // Superseded event transitions cleanly to disconnected once authoritative relay status matches.
+          relay.state.statusResponse = { connected: false, installation: null };
           const superseded = yield* signRelaySlackEvent({
             privateKey: keys.privateKey,
             issuer: relay.baseUrl,
@@ -1019,6 +1092,18 @@ it.live(
           Layer.provideMerge(mirrorLayer),
           Layer.provideMerge(makeServerEnvironmentLayer(ENV_ID)),
           Layer.provideMerge(makeEndpointRuntimeLayer(readyRef)),
+          Layer.provideMerge(
+            makeConnectReachabilityLayer(
+              yield* Ref.make<Option.Option<EnvironmentConnectReachability>>(
+                Option.some({
+                  status: "reachable",
+                  checkedAt: "2026-12-08T22:00:00.000Z",
+                  readyConnections: 2,
+                  protocol: "quic",
+                }),
+              ),
+            ),
+          ),
           Layer.provide(PlatformNodeCrypto.layer),
         );
 
@@ -1135,6 +1220,730 @@ it.live(
             ),
           ).toBe(true);
         }).pipe(Effect.provide(slackLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer))),
+);
+
+it.live("P1-1: copied state and managedPolicy never call remote relay DELETE or PUT channels", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const relay = yield* startLoopbackRelayFixture();
+      const keys = yield* generateEd25519PemPair;
+
+      for (const mode of ["copied", "policy"] as const) {
+        const runtime = yield* buildRelayTestRuntime({
+          relayBaseUrl: relay.baseUrl,
+          publicKey: keys.publicKey,
+          copiedFrom: mode === "copied" ? EnvironmentId.make("env-live") : null,
+          policyDenyWebhooks: mode === "policy",
+        });
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+          yield* configService.upsert({ projectId: TEST_PROJECT_ID, goal: "Guarded Hub" });
+          yield* db.sql`
+              INSERT INTO hub_slack_workspace (
+                team_id, team_name, app_id, bot_user_id, enabled, transport_mode, installed_by_user_id, reauth_reason, updated_at
+              ) VALUES (
+                'T05PANGRAM', 'Pangram Labs', 'A05B3HUB', 'U05BOT', 1, 'relay', 'U05BEN', NULL, '2026-12-08T22:00:00.000Z'
+              )
+            `;
+
+          const beforeCount = relay.requests.length;
+          yield* slack.updateHub({
+            projectId: TEST_PROJECT_ID,
+            enabled: true,
+            handle: "alpha",
+            homeChannelId: "C01HOME99",
+          });
+          yield* slack.disconnect({ clearTokens: true });
+          expect(relay.requests.slice(beforeCount)).toEqual([]);
+        }).pipe(Effect.provide(runtime.slackLayer));
+      }
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer))),
+);
+
+it.live(
+  "P1-2: full inbound queue returns retryable HTTP 503 for both events_api and interactive",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const relay = yield* startLoopbackRelayFixture();
+        const keys = yield* generateEd25519PemPair;
+        const workerBlocked = yield* Deferred.make<void>();
+        const releaseWorker = yield* Deferred.make<void>();
+        let blockedOnce = false;
+
+        const blockingClientLayer = Layer.effect(
+          SlackClient.SlackClient,
+          Effect.gen(function* () {
+            const real = yield* SlackClient.makeSlackClient().pipe(
+              Effect.provide(FetchHttpClient.layer),
+            );
+            return SlackClient.SlackClient.of({
+              ...real,
+              conversationsHistory: (input) =>
+                Effect.gen(function* () {
+                  if (!blockedOnce) {
+                    blockedOnce = true;
+                    yield* Deferred.succeed(workerBlocked, undefined);
+                    yield* Deferred.await(releaseWorker);
+                  }
+                  return yield* real.conversationsHistory(input);
+                }),
+            });
+          }),
+        );
+
+        const runtime = yield* buildRelayTestRuntime({
+          relayBaseUrl: relay.baseUrl,
+          publicKey: keys.publicKey,
+          slackClientLayer: blockingClientLayer,
+        });
+
+        yield* Effect.gen(function* () {
+          const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+          yield* configService.upsert({ projectId: TEST_PROJECT_ID, goal: "Queue Cap" });
+          yield* slack.startOAuth({ returnSurface: "web" });
+
+          const completed = yield* signRelaySlackEvent({
+            privateKey: keys.privateKey,
+            issuer: relay.baseUrl,
+            environmentId: ENV_ID,
+            envelope: {
+              kind: "oauth_completed",
+              deliveryId: "del-q-oauth",
+              clientAttemptId: relay.state.nextStartAttemptId!,
+              installationId: "inst-q",
+              teamId: "T05PANGRAM",
+              teamName: "Pangram Labs",
+              appId: "A05B3HUB",
+              botUserId: "U05BOT",
+              slackUserId: "U05BEN",
+              slackUserDisplayName: "Ben",
+              installedAt: "2026-12-08T22:00:00.000Z",
+            },
+          });
+          expect(
+            (yield* slack.handleRelayEvent({
+              proofToken: completed.token,
+              rawBodyBytes: completed.bodyBytes,
+              rawBodyText: completed.bodyText,
+            })).accepted,
+          ).toBe(true);
+          yield* slack.updateHub({
+            projectId: TEST_PROJECT_ID,
+            enabled: true,
+            handle: "alpha",
+            homeChannelId: "C01HOMEQ",
+          });
+
+          // First event blocks inboundWorkerFiber inside conversationsHistory.
+          const blocker = yield* signRelaySlackEvent({
+            privateKey: keys.privateKey,
+            issuer: relay.baseUrl,
+            environmentId: ENV_ID,
+            envelope: {
+              kind: "events_api",
+              deliveryId: "del-blocker",
+              teamId: "T05PANGRAM",
+              installationId: "inst-q",
+              envelope: {
+                type: "event_callback",
+                team_id: "T05PANGRAM",
+                api_app_id: "A05B3HUB",
+                event_id: "EvBlock0",
+                event: {
+                  type: "app_mention",
+                  channel: "C01HOMEQ",
+                  channel_type: "channel",
+                  user: "U05BEN",
+                  text: "<@U05BOT> alpha hello",
+                  ts: "1733660300.000001",
+                },
+              },
+            },
+          });
+          expect(
+            yield* slack.handleRelayEvent({
+              proofToken: blocker.token,
+              rawBodyBytes: blocker.bodyBytes,
+              rawBodyText: blocker.bodyText,
+            }),
+          ).toEqual({ accepted: true, kind: "events_api" });
+          yield* Deferred.await(workerBlocked);
+
+          // Fill all 256 slots in inboundQueue while the single worker fiber is blocked.
+          for (let i = 0; i < 256; i += 1) {
+            const filler = yield* signRelaySlackEvent({
+              privateKey: keys.privateKey,
+              issuer: relay.baseUrl,
+              environmentId: ENV_ID,
+              envelope: {
+                kind: "events_api",
+                deliveryId: `del-fill-${i}`,
+                teamId: "T05PANGRAM",
+                installationId: "inst-q",
+                envelope: {
+                  type: "event_callback",
+                  team_id: "T05PANGRAM",
+                  api_app_id: "A05B3HUB",
+                  event_id: `EvFill${i}`,
+                  event: {
+                    type: "message",
+                    channel: "D05BEN",
+                    channel_type: "im",
+                    user: "U05BEN",
+                    text: `msg ${i}`,
+                    ts: `1733660301.${String(i).padStart(6, "0")}`,
+                  },
+                },
+              },
+            });
+            expect(
+              yield* slack.handleRelayEvent({
+                proofToken: filler.token,
+                rawBodyBytes: filler.bodyBytes,
+                rawBodyText: filler.bodyText,
+              }),
+            ).toEqual({ accepted: true, kind: "events_api" });
+          }
+
+          // Now verify both events_api and interactive return HTTP 503 through the HTTP boundary.
+          const webHandler = HttpRouter.toWebHandler(
+            ServerHttp.layerProjectHubSlackRelayEventRoute.pipe(
+              Layer.provide(Layer.succeed(ProjectHubSlackService.ProjectHubSlackService, slack)),
+            ),
+          );
+          try {
+            const overflowEvent = yield* signRelaySlackEvent({
+              privateKey: keys.privateKey,
+              issuer: relay.baseUrl,
+              environmentId: ENV_ID,
+              envelope: {
+                kind: "events_api",
+                deliveryId: "del-overflow-event",
+                teamId: "T05PANGRAM",
+                installationId: "inst-q",
+                envelope: {
+                  type: "event_callback",
+                  team_id: "T05PANGRAM",
+                  api_app_id: "A05B3HUB",
+                  event_id: "EvOverflow",
+                  event: {
+                    type: "message",
+                    channel: "D05BEN",
+                    channel_type: "im",
+                    user: "U05BEN",
+                    text: "overflow",
+                    ts: "1733660399.000001",
+                  },
+                },
+              },
+            });
+            const eventRes = yield* Effect.promise(() =>
+              webHandler.handler(
+                new Request("http://127.0.0.1/api/project-hub/slack/relay-event", {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    [RELAY_SLACK_EVENT_HEADER]: overflowEvent.token,
+                  },
+                  body: overflowEvent.bodyText,
+                }),
+              ),
+            );
+            expect(eventRes.status).toBe(503);
+
+            const overflowInteractive = yield* signRelaySlackEvent({
+              privateKey: keys.privateKey,
+              issuer: relay.baseUrl,
+              environmentId: ENV_ID,
+              envelope: {
+                kind: "interactive",
+                deliveryId: "del-overflow-interactive",
+                teamId: "T05PANGRAM",
+                installationId: "inst-q",
+                payload: {
+                  type: "block_actions",
+                  team: { id: "T05PANGRAM" },
+                  user: { id: "U05BEN" },
+                  actions: [{ action_id: "hub_outbox_answer:0", value: "tok" }],
+                },
+              },
+            });
+            const interactiveRes = yield* Effect.promise(() =>
+              webHandler.handler(
+                new Request("http://127.0.0.1/api/project-hub/slack/relay-event", {
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    [RELAY_SLACK_EVENT_HEADER]: overflowInteractive.token,
+                  },
+                  body: overflowInteractive.bodyText,
+                }),
+              ),
+            );
+            expect(interactiveRes.status).toBe(503);
+          } finally {
+            yield* Deferred.succeed(releaseWorker, undefined);
+            yield* Effect.promise(() => webHandler.dispose());
+          }
+        }).pipe(Effect.provide(runtime.slackLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer))),
+);
+
+it.live(
+  "P1-3: slow status reconciliation that finishes after OAuth attempt expiry is rejected inside mutex",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const relay = yield* startLoopbackRelayFixture();
+        const keys = yield* generateEd25519PemPair;
+        const baseClock = yield* Clock.Clock;
+        let clockOffsetMs = 0;
+        const shiftingClock: Clock.Clock = Object.assign(Object.create(baseClock), {
+          currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe() + clockOffsetMs,
+          currentTimeMillis: Effect.sync(() => baseClock.currentTimeMillisUnsafe() + clockOffsetMs),
+          currentTimeNanosUnsafe: () =>
+            baseClock.currentTimeNanosUnsafe() + BigInt(clockOffsetMs) * 1_000_000n,
+          currentTimeNanos: Effect.sync(
+            () => baseClock.currentTimeNanosUnsafe() + BigInt(clockOffsetMs) * 1_000_000n,
+          ),
+        });
+
+        const runtime = yield* buildRelayTestRuntime({
+          relayBaseUrl: relay.baseUrl,
+          publicKey: keys.publicKey,
+        });
+
+        yield* Effect.gen(function* () {
+          const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+          yield* slack.startOAuth({ returnSurface: "web" });
+
+          relay.state.statusResponse = {
+            connected: true,
+            installation: {
+              installationId: "inst-exp",
+              teamId: "T05PANGRAM",
+              teamName: "Pangram Labs",
+              appId: "A05B3HUB",
+              botUserId: "U05BOT",
+              slackUserId: "U05BEN",
+              status: "active",
+              dmChannelId: "D05BEN",
+              homeChannelIds: [],
+              completedAttemptId: relay.state.nextStartAttemptId,
+              updatedAt: "2026-12-08T22:00:00.000Z",
+            },
+          };
+          // Advance the clock past the 10-minute OAuth attempt TTL while GET /status is in flight.
+          relay.state.onGetStatus = () => {
+            clockOffsetMs = 10 * 60 * 1000 + 5_000;
+            relay.state.onGetStatus = undefined;
+          };
+
+          const status = yield* slack.getStatus();
+          expect(status.connectionState).toBe("disconnected");
+          expect(status.teamId).toBeNull();
+          expect(status.users).toEqual([]);
+        }).pipe(
+          Effect.provide(runtime.slackLayer),
+          Effect.provideService(Clock.Clock, shiftingClock),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer))),
+);
+
+it.live(
+  "P1-4 & P2-1: failed SQLite commit during BYO->Relay switch preserves BYO tokens, and canceling pending OAuth cancels remote state",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const relay = yield* startLoopbackRelayFixture();
+        const keys = yield* generateEd25519PemPair;
+        const byoClientLayer = Layer.effect(
+          SlackClient.SlackClient,
+          Effect.gen(function* () {
+            const real = yield* SlackClient.makeSlackClient().pipe(
+              Effect.provide(FetchHttpClient.layer),
+            );
+            return SlackClient.SlackClient.of({
+              ...real,
+              authTest: () =>
+                Effect.succeed({
+                  teamId: "T05PANGRAM",
+                  teamName: "Pangram Labs",
+                  botUserId: "U05BYOBOT",
+                  botId: "B05BYOBOT",
+                }),
+              botsInfo: (input) => Effect.succeed({ botId: input.botId, appId: "A05BYOAPP" }),
+              openSocketConnection: () =>
+                Effect.succeed({ url: "wss://wss-primary.slack.com/link/?ticket=fake" }),
+              runSocketSession: () => Effect.never,
+            });
+          }),
+        );
+        const runtime = yield* buildRelayTestRuntime({
+          relayBaseUrl: relay.baseUrl,
+          publicKey: keys.publicKey,
+          slackClientLayer: byoClientLayer,
+        });
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const secretStore = yield* ServerSecretStore.ServerSecretStore;
+          const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+
+          yield* slack.connect({
+            appToken: "xapp-1-A05BYOAPP-1234",
+            botToken: "xoxb-byo-9876",
+            enabled: true,
+          });
+          expect((yield* slack.getStatus()).transportMode).toBe("socket_mode");
+
+          // P2-1: Starting Relay OAuth from BYO Socket Mode and canceling calls remote DELETE while keeping BYO workspace.
+          yield* slack.startOAuth({ returnSurface: "web" });
+          const afterCancel = yield* slack.disconnect({ clearTokens: false });
+          expect(afterCancel.transportMode).toBe("socket_mode");
+          expect(afterCancel.appId).toBe("A05BYOAPP");
+          expect(
+            relay.requests.some(
+              (req) => req.method === "DELETE" && req.path === "/v1/server/slack/installation",
+            ),
+          ).toBe(true);
+
+          // P1-4: Simulate SQLite write failure during BYO -> Relay OAuth completion; BYO tokens MUST remain intact.
+          yield* slack.startOAuth({ returnSurface: "web" });
+          yield* db.sql`
+            CREATE TRIGGER fail_workspace_relay_switch
+            BEFORE UPDATE ON hub_slack_workspace
+            BEGIN
+              SELECT RAISE(ABORT, 'simulated_sqlite_failure');
+            END
+          `;
+          const completed = yield* signRelaySlackEvent({
+            privateKey: keys.privateKey,
+            issuer: relay.baseUrl,
+            environmentId: ENV_ID,
+            envelope: {
+              kind: "oauth_completed",
+              deliveryId: "del-p1-4-fail",
+              clientAttemptId: relay.state.nextStartAttemptId!,
+              installationId: "inst-fail",
+              teamId: "T05PANGRAM",
+              teamName: "Pangram Labs",
+              appId: "A05B3HUB",
+              botUserId: "U05BOT",
+              slackUserId: "U05BEN",
+              slackUserDisplayName: "Ben",
+              installedAt: "2026-12-08T22:00:00.000Z",
+            },
+          });
+          const failedRes = yield* slack.handleRelayEvent({
+            proofToken: completed.token,
+            rawBodyBytes: completed.bodyBytes,
+            rawBodyText: completed.bodyText,
+          });
+          expect(failedRes).toEqual({
+            accepted: false,
+            status: 503,
+            reason: "persistence_failed",
+          });
+          yield* db.sql`DROP TRIGGER fail_workspace_relay_switch`;
+
+          const appSecret = yield* secretStore.get("project-hub-slack-app-token");
+          const botSecret = yield* secretStore.get("project-hub-slack-bot-token");
+          expect(Option.isSome(appSecret)).toBe(true);
+          expect(Option.isSome(botSecret)).toBe(true);
+          expect(new TextDecoder().decode(Option.getOrThrow(appSecret))).toBe(
+            "xapp-1-A05BYOAPP-1234",
+          );
+          expect(new TextDecoder().decode(Option.getOrThrow(botSecret))).toBe("xoxb-byo-9876");
+        }).pipe(Effect.provide(runtime.slackLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer))),
+);
+
+it.live(
+  "P2-2: delayed superseded/revoked webhooks and stale status polls do not clobber a newer active connection",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const relay = yield* startLoopbackRelayFixture();
+        const keys = yield* generateEd25519PemPair;
+        const runtime = yield* buildRelayTestRuntime({
+          relayBaseUrl: relay.baseUrl,
+          publicKey: keys.publicKey,
+        });
+
+        yield* Effect.gen(function* () {
+          const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+          yield* slack.startOAuth({ returnSurface: "web" });
+
+          // Complete installation inst-new-2 and reflect it in authoritative relay status.
+          relay.state.statusResponse = {
+            connected: true,
+            installation: {
+              installationId: "inst-new-2",
+              teamId: "T05PANGRAM",
+              teamName: "Pangram Labs",
+              appId: "A05B3HUB",
+              botUserId: "U05BOT",
+              slackUserId: "U05BEN",
+              status: "active",
+              dmChannelId: "D05BEN",
+              homeChannelIds: [],
+              completedAttemptId: relay.state.nextStartAttemptId,
+              updatedAt: "2026-12-08T22:01:00.000Z",
+            },
+          };
+          const completed = yield* signRelaySlackEvent({
+            privateKey: keys.privateKey,
+            issuer: relay.baseUrl,
+            environmentId: ENV_ID,
+            envelope: {
+              kind: "oauth_completed",
+              deliveryId: "del-inst-new-2",
+              clientAttemptId: relay.state.nextStartAttemptId!,
+              installationId: "inst-new-2",
+              teamId: "T05PANGRAM",
+              teamName: "Pangram Labs",
+              appId: "A05B3HUB",
+              botUserId: "U05BOT",
+              slackUserId: "U05BEN",
+              slackUserDisplayName: "Ben",
+              installedAt: "2026-12-08T22:01:00.000Z",
+            },
+          });
+          expect(
+            (yield* slack.handleRelayEvent({
+              proofToken: completed.token,
+              rawBodyBytes: completed.bodyBytes,
+              rawBodyText: completed.bodyText,
+            })).accepted,
+          ).toBe(true);
+
+          // Delayed revoked & superseded webhooks from prior installation inst-old-1 must NOT clobber inst-new-2.
+          const delayedRevoked = yield* signRelaySlackEvent({
+            privateKey: keys.privateKey,
+            issuer: relay.baseUrl,
+            environmentId: ENV_ID,
+            envelope: {
+              kind: "revoked",
+              deliveryId: "del-old-revoked",
+              teamId: "T05PANGRAM",
+              installationId: "inst-old-1",
+              reason: "tokens_revoked",
+            },
+          });
+          expect(
+            yield* slack.handleRelayEvent({
+              proofToken: delayedRevoked.token,
+              rawBodyBytes: delayedRevoked.bodyBytes,
+              rawBodyText: delayedRevoked.bodyText,
+            }),
+          ).toEqual({ accepted: true, kind: "revoked" });
+
+          const delayedSuperseded = yield* signRelaySlackEvent({
+            privateKey: keys.privateKey,
+            issuer: relay.baseUrl,
+            environmentId: ENV_ID,
+            envelope: {
+              kind: "superseded",
+              deliveryId: "del-old-superseded",
+              teamId: "T05PANGRAM",
+              installationId: "inst-old-1",
+              supersededByEnvironmentId: EnvironmentId.make("env-other"),
+            },
+          });
+          expect(
+            yield* slack.handleRelayEvent({
+              proofToken: delayedSuperseded.token,
+              rawBodyBytes: delayedSuperseded.bodyBytes,
+              rawBodyText: delayedSuperseded.bodyText,
+            }),
+          ).toEqual({ accepted: true, kind: "superseded" });
+
+          const stillConnected = yield* slack.getStatus();
+          expect(stillConnected.connectionState).toBe("connected");
+          expect(stillConnected.teamId).toBe("T05PANGRAM");
+
+          // Stale status poll returning installation:null while a newer OAuth completes concurrently must not overwrite it.
+          let resolvePollStart!: () => void;
+          const pollStarted = new Promise<void>((resolve) => {
+            resolvePollStart = resolve;
+          });
+          let releaseStalePoll!: () => void;
+          const stalePollGate = new Promise<void>((resolve) => {
+            releaseStalePoll = resolve;
+          });
+          relay.state.statusResponse = { connected: false, installation: null };
+          relay.state.onGetStatus = async () => {
+            relay.state.onGetStatus = undefined;
+            resolvePollStart();
+            await stalePollGate;
+          };
+
+          const stalePollFiber = yield* Effect.forkScoped(slack.getStatus());
+          yield* Effect.promise(() => pollStarted);
+
+          // Complete a brand-new OAuth connection while the stale status poll is paused in flight.
+          yield* slack.startOAuth({ returnSurface: "web" });
+          const newerCompleted = yield* signRelaySlackEvent({
+            privateKey: keys.privateKey,
+            issuer: relay.baseUrl,
+            environmentId: ENV_ID,
+            envelope: {
+              kind: "oauth_completed",
+              deliveryId: "del-inst-new-3",
+              clientAttemptId: relay.state.nextStartAttemptId!,
+              installationId: "inst-new-3",
+              teamId: "T05PANGRAM",
+              teamName: "Pangram Labs",
+              appId: "A05B3HUB",
+              botUserId: "U05BOT",
+              slackUserId: "U05BEN",
+              slackUserDisplayName: "Ben",
+              installedAt: "2026-12-08T22:02:00.000Z",
+            },
+          });
+          expect(
+            (yield* slack.handleRelayEvent({
+              proofToken: newerCompleted.token,
+              rawBodyBytes: newerCompleted.bodyBytes,
+              rawBodyText: newerCompleted.bodyText,
+            })).accepted,
+          ).toBe(true);
+
+          // Release the stale poll; its installation:null snapshot must NOT wipe inst-new-3.
+          releaseStalePoll();
+          const pollResult = yield* Fiber.join(stalePollFiber);
+          expect(pollResult.connectionState).toBe("connected");
+          expect(pollResult.teamId).toBe("T05PANGRAM");
+        }).pipe(Effect.provide(runtime.slackLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer))),
+);
+
+it.live(
+  "P2-3 & P2-4: unchanged home channel retries PUT, failed PUT does not split local state, and tunnelReachable uses end-to-end reachability",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const relay = yield* startLoopbackRelayFixture();
+        const keys = yield* generateEd25519PemPair;
+        const runtime = yield* buildRelayTestRuntime({
+          relayBaseUrl: relay.baseUrl,
+          publicKey: keys.publicKey,
+          readyConnections: 4,
+        });
+
+        yield* Effect.gen(function* () {
+          const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+          yield* configService.upsert({ projectId: TEST_PROJECT_ID, goal: "Sync & Tunnel" });
+
+          // P2-4: readyConnections=4 with origin 502 or broken DNS MUST report tunnelReachable=false.
+          yield* Ref.set(
+            runtime.reachabilityRef,
+            Option.some({
+              status: "unreachable",
+              checkedAt: "2026-12-08T22:00:00.000Z",
+              cause: "origin_unreachable",
+              reason: "Tunnel returned 502.",
+              hint: null,
+              fix: "Restart T3 Code.",
+            }),
+          );
+          expect((yield* slack.getStatus()).tunnelReachable).toBe(false);
+
+          yield* Ref.set(
+            runtime.reachabilityRef,
+            Option.some({
+              status: "unreachable",
+              checkedAt: "2026-12-08T22:00:01.000Z",
+              cause: "dns_failed",
+              reason: "DNS failed.",
+              hint: null,
+              fix: "Relink.",
+            }),
+          );
+          expect((yield* slack.getStatus()).tunnelReachable).toBe(false);
+
+          yield* Ref.set(
+            runtime.reachabilityRef,
+            Option.some({
+              status: "reachable",
+              checkedAt: "2026-12-08T22:00:02.000Z",
+              readyConnections: 4,
+              protocol: "quic",
+            }),
+          );
+          expect((yield* slack.getStatus()).tunnelReachable).toBe(true);
+
+          // Connect Relay workspace while a pre-existing home channel already exists locally.
+          yield* slack.updateHub({
+            projectId: TEST_PROJECT_ID,
+            enabled: true,
+            handle: "alpha",
+            homeChannelId: "C01PREEXIST",
+          });
+          relay.state.syncChannelsError = "forbidden";
+          yield* slack.startOAuth({ returnSurface: "web" });
+          relay.state.statusResponse = {
+            connected: true,
+            installation: {
+              installationId: "inst-sync",
+              teamId: "T05PANGRAM",
+              teamName: "Pangram Labs",
+              appId: "A05B3HUB",
+              botUserId: "U05BOT",
+              slackUserId: "U05BEN",
+              status: "active",
+              dmChannelId: "D05BEN",
+              homeChannelIds: [],
+              completedAttemptId: relay.state.nextStartAttemptId,
+              updatedAt: "2026-12-08T22:03:00.000Z",
+            },
+          };
+          expect((yield* slack.getStatus()).connectionState).toBe("connected");
+
+          // P2-3: Clicking Save with the unchanged local homeChannelId MUST still issue PUT /v1/server/slack/channels.
+          relay.state.syncChannelsError = "none";
+          const putCountBefore = relay.requests.filter(
+            (r) => r.method === "PUT" && r.path === "/v1/server/slack/channels",
+          ).length;
+          yield* slack.updateHub({
+            projectId: TEST_PROJECT_ID,
+            enabled: true,
+            handle: "alpha",
+            homeChannelId: "C01PREEXIST",
+          });
+          const putCountAfter = relay.requests.filter(
+            (r) => r.method === "PUT" && r.path === "/v1/server/slack/channels",
+          ).length;
+          expect(putCountAfter).toBe(putCountBefore + 1);
+
+          // P2-3: Failed PUT (e.g., 500 when clearing homeChannelId) MUST fail the save without splitting local state.
+          relay.state.syncChannelsError = "server_error";
+          const clearFailExit = yield* Effect.exit(
+            slack.updateHub({
+              projectId: TEST_PROJECT_ID,
+              enabled: true,
+              handle: "alpha",
+              homeChannelId: null,
+            }),
+          );
+          expect(Exit.isFailure(clearFailExit)).toBe(true);
+          const statusAfterFail = yield* slack.getStatus();
+          expect(statusAfterFail.hubs[0]?.homeChannelId).toBe("C01PREEXIST");
+        }).pipe(Effect.provide(runtime.slackLayer));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer))),
 );

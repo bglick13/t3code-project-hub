@@ -1180,72 +1180,83 @@ function ProjectHubSlackEnvironmentPanel({
           </Alert>
         </div>
 
-        <SettingsRow
-          title={gt`Authorize yourself via DM`}
-          description={gt`Generate a 10-minute single-use code, then DM it to your Slack bot to enroll your Slack user ID.`}
-          control={
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                !canCreateLinkCode ||
-                !status?.configured ||
-                status.copiedStateBlocked ||
-                status.policyDeniedBy !== null ||
-                busyAction !== null
-              }
-              onClick={() => void handleCreateLinkCode()}
-            >
-              <Link2Icon className="size-3.5" />
-              <T>Generate link code</T>
-            </Button>
-          }
-        />
-
-        {createdLinkCode ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-3 py-3 sm:px-4">
-            <div className="flex flex-col gap-0.5 text-xs">
-              <span className="font-medium text-foreground">
-                <T>
-                  DM your Slack bot:{" "}
-                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono">
-                    link <Var>{createdLinkCode.code}</Var>
-                  </code>
-                </T>
-              </span>
-              <span className="text-muted-foreground">
-                <T>
-                  Single-use · <Var>{createdLinkCode.remainingAttempts}</Var> attempts remaining
-                </T>
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => copyLinkCmd(`link ${createdLinkCode.code}`)}
-              >
-                {linkCmdCopied ? (
-                  <CheckIcon className="size-3.5" />
-                ) : (
-                  <CopyIcon className="size-3.5" />
-                )}
-                {linkCmdCopied ? <T>Copied</T> : <T>Copy command</T>}
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => setCreatedLinkCode(null)}>
-                <T>Dismiss</T>
-              </Button>
-            </div>
-          </div>
-        ) : status?.pendingLinkCode ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+        {status?.transportMode === "relay" ? (
+          <p className="px-3 pb-1 text-xs text-muted-foreground sm:px-4">
             <T>
-              A single-use link code is active ·{" "}
-              <Var>{status.pendingLinkCode.remainingAttempts}</Var> attempts remaining. Generate a
-              new code to view one in this session.
+              Your Slack account is authorized automatically when you connect. Add additional
+              teammates by Slack User ID below.
             </T>
-          </div>
-        ) : null}
+          </p>
+        ) : (
+          <>
+            <SettingsRow
+              title={gt`Authorize yourself via DM`}
+              description={gt`Generate a 10-minute single-use code, then DM it to your Slack bot to enroll your Slack user ID.`}
+              control={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    !canCreateLinkCode ||
+                    !status?.configured ||
+                    status.copiedStateBlocked ||
+                    status.policyDeniedBy !== null ||
+                    busyAction !== null
+                  }
+                  onClick={() => void handleCreateLinkCode()}
+                >
+                  <Link2Icon className="size-3.5" />
+                  <T>Generate link code</T>
+                </Button>
+              }
+            />
+
+            {createdLinkCode ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-3 py-3 sm:px-4">
+                <div className="flex flex-col gap-0.5 text-xs">
+                  <span className="font-medium text-foreground">
+                    <T>
+                      DM your Slack bot:{" "}
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono">
+                        link <Var>{createdLinkCode.code}</Var>
+                      </code>
+                    </T>
+                  </span>
+                  <span className="text-muted-foreground">
+                    <T>
+                      Single-use · <Var>{createdLinkCode.remainingAttempts}</Var> attempts remaining
+                    </T>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => copyLinkCmd(`link ${createdLinkCode.code}`)}
+                  >
+                    {linkCmdCopied ? (
+                      <CheckIcon className="size-3.5" />
+                    ) : (
+                      <CopyIcon className="size-3.5" />
+                    )}
+                    {linkCmdCopied ? <T>Copied</T> : <T>Copy command</T>}
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => setCreatedLinkCode(null)}>
+                    <T>Dismiss</T>
+                  </Button>
+                </div>
+              </div>
+            ) : status?.pendingLinkCode ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+                <T>
+                  A single-use link code is active ·{" "}
+                  <Var>{status.pendingLinkCode.remainingAttempts}</Var> attempts remaining. Generate
+                  a new code to view one in this session.
+                </T>
+              </div>
+            ) : null}
+          </>
+        )}
 
         <div className="flex flex-col gap-2 px-3 py-3 sm:px-4">
           {status && status.users.length > 0 ? (
@@ -1275,10 +1286,14 @@ function ProjectHubSlackEnvironmentPanel({
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              <T>
-                No Slack operators are authorized yet. Generate a link code or add a Slack user ID
-                below.
-              </T>
+              {status?.transportMode === "relay" ? (
+                <T>No Slack operators are authorized yet. Add a Slack user ID below.</T>
+              ) : (
+                <T>
+                  No Slack operators are authorized yet. Generate a link code or add a Slack user ID
+                  below.
+                </T>
+              )}
             </p>
           )}
 
