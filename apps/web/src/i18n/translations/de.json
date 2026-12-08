@@ -24585,30 +24585,6 @@
   "23fd6ab37bab3be1": "YAML kopieren",
   "5a4813c8edb4d8e8": "2. Tokens einfügen & verbinden",
   "87856f4df278c599": "Tokens werden nur schreibend im Server-Secret-Store gespeichert und niemals an den Browser zurückgegeben.",
-  "e0e7c4fe99447747": [
-    "Workspace: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Bot:",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " · App-Token:",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    " · Bot-Token: ",
-    {
-      "i": 4,
-      "v": "v"
-    }
-  ],
   "4fc1977ec4afca71": [
     "Letzter Fehler: ",
     {
@@ -24676,5 +24652,98 @@
       "v": "v"
     },
     "), um deklarierte JSON-Datensätze einzufrieren."
+  ],
+  "93fd3b0eb1764f88": "Slack-Autorisierungsseite konnte nicht geöffnet werden",
+  "b750deffb0977728": "Slack-Verbindung konnte nicht gestartet werden",
+  "dc64cf061742b257": "Slack-Verbindung konnte nicht abgebrochen werden",
+  "4727ea4bc1f3cab4": "Slack-Workspace",
+  "21e61786b1ec8595": "deinem Slack-Workspace",
+  "729efdd70370bcd3": [
+    "Über B3 Relay verbunden als ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "41e84295b262f912": "Über B3 Relay verbunden.",
+  "8487dc3bc9d93e7f": "T3 Connect-Tunnel offline",
+  "0f25de8ea848c2fd": "Slack-Nachrichten und Schaltflächen-Klicks werden automatisch fortgesetzt, sobald der T3 Connect-Tunnel dieser Umgebung wieder verbunden ist. Eine erneute Autorisierung ist nicht erforderlich.",
+  "e80f97bcbe930dd3": "Slack muss neu verbunden werden",
+  "8c53fcf1f20bef6b": [
+    "Die T3 Connect-Verknüpfung dieser Umgebung wurde entfernt. Verknüpfe T3 Connect erneut unter",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Verbindungen"
+    },
+    " und verbinde Slack danach erneut."
+  ],
+  "7626be9409dd7fc9": [
+    "Die B3 Project Hub-App wurde aus",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " deinstalliert. Verbinde Slack erneut, um den Zugriff wiederherzustellen (deine Hub-Handles und Operatoren bleiben erhalten)."
+  ],
+  "6e08f3d3795e09f9": [
+    "Die Slack-Autorisierung für",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wurde widerrufen. Verbinde Slack erneut, um den Zugriff wiederherzustellen (deine Hub-Handles und Operatoren bleiben erhalten)."
+  ],
+  "16130825bf284392": "Slack neu verbinden",
+  "d0260c53759ad205": "Verbindung zu Slack wird hergestellt…",
+  "5ab085ed24b53d64": "Schließe die Autorisierung im Browser ab, um deinen Workspace zu verbinden.",
+  "769ccac14f3baab4": "Slack öffnen",
+  "bc23ec244d1e4bde": "1-Klick-Slack-Einrichtung",
+  "9b45237481c02e26": "Verbinde deinen Slack-Workspace über B3 Relay. Dein Slack-Konto wird automatisch autorisiert.",
+  "77f736e71c4171fc": "Der Wechsel zu B3 Relay ersetzt deine Socket Mode-Tokens, sobald die Slack-Autorisierung abgeschlossen ist.",
+  "4ae2793296fae36d": "Slack verbinden",
+  "5ac8e1234b5e69ad": "Die 1-Klick-Slack-Einrichtung erfordert T3 Connect",
+  "ee07cd83cbff1fc3": [
+    "Verknüpfe diese Umgebung in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Verbindungen"
+    },
+    " ",
+    "mit T3 Connect, um die 1-Klick-Slack-Einrichtung zu aktivieren, oder konfiguriere unten eine selbst gehostete Socket Mode-App."
+  ],
+  "aa77bbd0e65831b0": "Slack-Status wird geladen…",
+  "cb7d2cbffd31dd1b": "Erweitert / Selbst gehostet (Socket Mode)",
+  "2543655df54b5176": "Aktiv",
+  "a9ca63011344f18d": [
+    "Workspace: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · App-Token:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Bot-Token:",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    }
   ]
 }

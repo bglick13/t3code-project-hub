@@ -24364,30 +24364,6 @@
   "23fd6ab37bab3be1": "Kopiera YAML",
   "5a4813c8edb4d8e8": "2. Klistra in token och anslut",
   "87856f4df278c599": "Token sparas endast för skrivning i serverns hemlighetslager och returneras aldrig till webbläsaren.",
-  "e0e7c4fe99447747": [
-    "Arbetsyta: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Bot:",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " · App-token:",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    " · Bot-token: ",
-    {
-      "i": 4,
-      "v": "v"
-    }
-  ],
   "4fc1977ec4afca71": [
     "Senaste fel: ",
     {
@@ -24455,5 +24431,98 @@
       "v": "v"
     },
     ") för att frysa deklarerade JSON-datamängder."
+  ],
+  "93fd3b0eb1764f88": "Kunde inte öppna Slacks auktoriseringssida",
+  "b750deffb0977728": "Kunde inte starta Slack-anslutningen",
+  "dc64cf061742b257": "Kunde inte avbryta Slack-anslutningen",
+  "4727ea4bc1f3cab4": "Slack-arbetsyta",
+  "21e61786b1ec8595": "din Slack-arbetsyta",
+  "729efdd70370bcd3": [
+    "Ansluten via B3 Relay som ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "41e84295b262f912": "Ansluten via B3 Relay.",
+  "8487dc3bc9d93e7f": "T3 Connect-tunneln är offline",
+  "0f25de8ea848c2fd": "Slack-meddelanden och knappklick återupptas automatiskt när miljöns T3 Connect-tunnel återansluter. Ingen ny auktorisering behövs.",
+  "e80f97bcbe930dd3": "Slack behöver återanslutas",
+  "8c53fcf1f20bef6b": [
+    "Den här miljöns T3 Connect-länk togs bort. Länka T3 Connect igen under",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Anslutningar"
+    },
+    " och återanslut sedan Slack."
+  ],
+  "7626be9409dd7fc9": [
+    "Appen B3 Project Hub avinstallerades från",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Återanslut Slack för att återställa åtkomst (dina Hub-handtag och operatörer bevaras)."
+  ],
+  "6e08f3d3795e09f9": [
+    "Slack-auktoriseringen för",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " återkallades. Återanslut Slack för att återställa åtkomst (dina Hub-handtag och operatörer bevaras)."
+  ],
+  "16130825bf284392": "Återanslut Slack",
+  "d0260c53759ad205": "Ansluter till Slack…",
+  "5ab085ed24b53d64": "Slutför auktoriseringen i din webbläsare för att ansluta din arbetsyta.",
+  "769ccac14f3baab4": "Öppna Slack",
+  "bc23ec244d1e4bde": "1-klickskonfiguration för Slack",
+  "9b45237481c02e26": "Anslut din Slack-arbetsyta via B3 Relay. Ditt Slack-konto auktoriseras automatiskt.",
+  "77f736e71c4171fc": "Att byta till B3 Relay ersätter dina Socket Mode-token när Slack-auktoriseringen har slutförts.",
+  "4ae2793296fae36d": "Anslut Slack",
+  "5ac8e1234b5e69ad": "1-klickskonfiguration för Slack kräver T3 Connect",
+  "ee07cd83cbff1fc3": [
+    "Länka den här miljön till T3 Connect under",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Anslutningar"
+    },
+    " ",
+    "för att aktivera 1-klickskonfiguration för Slack, eller konfigurera en egen Socket Mode-app nedan."
+  ],
+  "aa77bbd0e65831b0": "Läser in Slack-status…",
+  "cb7d2cbffd31dd1b": "Avancerat / Egen drift (Socket Mode)",
+  "2543655df54b5176": "Aktiv",
+  "a9ca63011344f18d": [
+    "Arbetsyta: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · App-token:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Bot-token:",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    }
   ]
 }

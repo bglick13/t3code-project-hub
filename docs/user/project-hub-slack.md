@@ -1,26 +1,35 @@
 # Slack Bridge for Project Hub
 
-Connect a bring-your-own Slack app over Socket Mode so you can message enabled Project Hub Coordinators from Slack channels or DMs and receive correlated replies back in thread—without exposing any inbound port or routing traffic through a central relay.
+Connect Slack to your B3 environment so you can message enabled Project Hub Coordinators from Slack channels or DMs, answer Outbox questions with one-tap buttons, and receive correlated replies back in thread.
 
-## How it works
+## Quick start (1-click via B3 Relay)
 
-- **One Slack app per B3 environment**: Your B3 server opens an outbound Socket Mode WebSocket directly to Slack. Use a separate Slack app for each machine (for example `@b3-devbox` and `@b3-mac`) so servers never compete for envelopes.
-- **Fail-closed by default**: No Slack user can talk to your server until you enroll their Slack user ID, and no Project Hub receives Slack messages until you opt it in and assign a handle.
-- **Copied-state safety**: Development servers running on copied state never connect to Slack or consume live events.
+Requires **T3 Connect** (`Settings → Connections`) to be linked on this environment.
 
-## Setup
+1. Open **Settings → Project Hub → Slack** and click **Connect Slack**.
+2. Approve the **B3 Project Hub** prompt in Slack.
+3. Return to B3 Settings — your workspace shows as **Connected** and your Slack account is authorized automatically (no manual `link <CODE>` step needed for solo use).
+4. Under **Slack-enabled Project Hubs**, toggle **Enable Slack** on the Hubs you want to reach, optionally set a short lowercase **Handle** (for example `t3code`), choose an **Outbox mirroring** mode, and click **Save**.
 
-1. Open **Settings → Project Hub** on the environment you want to bridge.
-2. Click **Create Slack App** to open Slack with the pre-filled app manifest (or expand **Manifest YAML** to copy it manually). The manifest enables **Socket Mode**, **Interactivity** (for one-tap Outbox option buttons), and `users:read` so B3 can verify via `bots.info` that your Bot token belongs to the same Slack app as your App-Level token. If you created your Slack app with an earlier manifest, turn on **Interactivity & Shortcuts** in Slack's app settings to receive button clicks over Socket Mode.
-3. In Slack's app settings:
+### Notes for B3 Relay mode
+
+- **Shared workspaces & multi-user isolation:** Multiple teammates on the same Slack workspace can each connect their own B3 environment. DMs and new `@B3 Hub` mentions route strictly to the connecting user's environment, while follow-ups and button clicks inside a bound thread stay routed to the environment that owns that thread. Each Slack account can be linked to one active Relay environment per workspace at a time (connecting a second environment supersedes the first; use self-hosted Socket Mode below if you want multiple bots in one workspace).
+- **Temporary disconnects:** If your T3 Connect tunnel goes offline, Slack shows an offline notice and resumes automatically when the tunnel reconnects—no re-authorization is required. If the Slack app is uninstalled or revoked, click **Reconnect Slack** (your Hub handles and operator allowlist are preserved).
+- **Home channels:** In Relay mode, mention `@B3 Hub` once in a channel before assigning that channel as a Hub's **Home channel ID** (or run `@B3 Hub home <handle>` directly in the channel).
+- **Fail-closed & copied-state safety:** Local `Authorized Slack operators` remains authoritative for every Hub. Development servers running on copied state never accept Slack events or send outbound replies.
+
+## Advanced / Self-hosted (Socket Mode)
+
+If you prefer not to route Slack traffic through B3 Relay—or want multiple simultaneous environments connected to the same workspace—expand **Advanced / Self-hosted (Socket Mode)** in **Settings → Project Hub → Slack** to connect a bring-your-own Slack app over outbound Socket Mode:
+
+1. Click **Create Slack App** to open Slack with the pre-filled app manifest (or expand **Manifest YAML** to copy it manually). The manifest enables **Socket Mode**, **Interactivity**, and `users:read`.
+2. In Slack's app settings:
    - Under **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope (`xapp-...`).
    - Under **Install App**, install the app to your workspace and copy the **Bot User OAuth Token** (`xoxb-...`).
-4. Paste both tokens into **Settings → Project Hub** and click **Verify & Connect**. Tokens are stored write-only on the server and never sent back to the browser.
-5. Enroll yourself under **Authorized Slack operators**:
-   - Click **Generate link code** to mint a 10-minute, single-use code.
-   - Send a direct message to your Slack bot: `link <CODE>`.
-   - You can also add or remove Slack user IDs (`U...`) manually in Settings.
-6. Under **Slack-enabled Project Hubs**, toggle **Enable Slack** on the Hubs you want to reach, set a short lowercase **Handle** (for example `t3code`), optionally choose a **Home channel ID** and **Outbox mirroring** mode, and click **Save**.
+3. Paste both tokens and click **Verify & Connect**. Tokens are stored write-only on the server and never sent back to the browser.
+4. Enroll yourself under **Authorized Slack operators** by clicking **Generate link code** and DMing `link <CODE>` to your Slack bot (or add Slack user IDs `U...` manually).
+
+You can switch between **B3 Relay** and **Socket Mode** at any time without losing your Hub handles or operator allowlist.
 
 > **Trust boundary:** Anyone in the Slack operator allowlist can message enabled Project Hub Coordinators, which act with this environment's OS-user privileges. Only authorize people you trust with shell access on this host.
 

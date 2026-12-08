@@ -21,6 +21,7 @@ import {
   desktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import { decodeOtlpTraceRecords } from "@t3tools/shared/observability";
+import { RELAY_SLACK_EVENT_HEADER } from "@t3tools/shared/relayJwt";
 import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -60,6 +61,7 @@ import {
   PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX,
 } from "./projectHub/ProjectArtifactBrowserPreview.ts";
 import * as ProjectArtifactShareSyncService from "./projectHub/ProjectArtifactShareSyncService.ts";
+import * as ProjectHubSlackService from "./projectHub/slack/ProjectHubSlackService.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
@@ -671,6 +673,72 @@ export const layerProjectHubArtifactShareSyncHintRoute = HttpRouter.add(
       return HttpServerResponse.jsonUnsafe(
         { ok: false, error: result.reason ?? "unauthorized" },
         { status },
+      );
+    }
+    return HttpServerResponse.jsonUnsafe({ ok: true }, { status: 202 });
+  }),
+  SIGNED_URL_ROUTE_OPTIONS,
+);
+
+const PROJECT_HUB_SLACK_RELAY_EVENT_PATH = "/api/project-hub/slack/relay-event";
+const MAX_SLACK_RELAY_EVENT_BODY_BYTES = 256 * 1024;
+
+export const layerProjectHubSlackRelayEventRoute = HttpRouter.add(
+  "POST",
+  PROJECT_HUB_SLACK_RELAY_EVENT_PATH,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const slackServiceOpt = yield* Effect.serviceOption(
+      ProjectHubSlackService.ProjectHubSlackService,
+    );
+    if (Option.isNone(slackServiceOpt)) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "unavailable" }, { status: 503 });
+    }
+    const rawProof = request.headers[RELAY_SLACK_EVENT_HEADER];
+    const proofToken = typeof rawProof === "string" ? rawProof.trim() : "";
+    if (proofToken.length === 0) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "missing_proof" }, { status: 401 });
+    }
+    const declaredLength = request.headers["content-length"];
+    if (declaredLength !== undefined) {
+      const contentLength = Number(declaredLength);
+      if (!Number.isFinite(contentLength) || contentLength > MAX_SLACK_RELAY_EVENT_BODY_BYTES) {
+        return HttpServerResponse.jsonUnsafe(
+          { ok: false, error: "body_too_large" },
+          { status: 413 },
+        );
+      }
+    }
+    const rawBuffer = yield* request.arrayBuffer.pipe(
+      Effect.provideService(
+        HttpIncomingMessage.MaxBodySize,
+        ByteSize.bytes(MAX_SLACK_RELAY_EVENT_BODY_BYTES),
+      ),
+      Effect.option,
+    );
+    if (Option.isNone(rawBuffer)) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "body_too_large" }, { status: 413 });
+    }
+    const rawBodyBytes = new Uint8Array(rawBuffer.value);
+    if (rawBodyBytes.byteLength > MAX_SLACK_RELAY_EVENT_BODY_BYTES) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "body_too_large" }, { status: 413 });
+    }
+    const rawBodyTextOpt = yield* Effect.try({
+      try: () => new TextDecoder("utf-8", { fatal: true }).decode(rawBodyBytes),
+      catch: () => "invalid_utf8" as const,
+    }).pipe(Effect.option);
+    if (Option.isNone(rawBodyTextOpt)) {
+      return HttpServerResponse.jsonUnsafe({ ok: false, error: "invalid_utf8" }, { status: 400 });
+    }
+    const result = yield* slackServiceOpt.value.handleRelayEvent({
+      proofToken,
+      rawBodyBytes,
+      rawBodyText: rawBodyTextOpt.value,
+    });
+    if (!result.accepted) {
+      return HttpServerResponse.jsonUnsafe(
+        { ok: false, error: result.reason },
+        { status: result.status },
       );
     }
     return HttpServerResponse.jsonUnsafe({ ok: true }, { status: 202 });

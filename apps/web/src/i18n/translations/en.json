@@ -24210,30 +24210,6 @@
   "23fd6ab37bab3be1": "Copy YAML",
   "5a4813c8edb4d8e8": "2. Paste tokens & connect",
   "87856f4df278c599": "Tokens are stored write-only in the server secret store and never returned to the browser.",
-  "e0e7c4fe99447747": [
-    "Workspace: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Bot:",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " · App token:",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    " · Bot token: ",
-    {
-      "i": 4,
-      "v": "v"
-    }
-  ],
   "4fc1977ec4afca71": [
     "Last error: ",
     {
@@ -24302,5 +24278,98 @@
       "v": "v"
     },
     ") to freeze declared JSON datasets."
+  ],
+  "93fd3b0eb1764f88": "Could not open Slack authorization page",
+  "b750deffb0977728": "Could not start Slack connection",
+  "dc64cf061742b257": "Could not cancel Slack connection",
+  "4727ea4bc1f3cab4": "Slack Workspace",
+  "21e61786b1ec8595": "your Slack workspace",
+  "729efdd70370bcd3": [
+    "Connected via B3 Relay as ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "41e84295b262f912": "Connected via B3 Relay.",
+  "8487dc3bc9d93e7f": "T3 Connect tunnel offline",
+  "0f25de8ea848c2fd": "Slack messages and button clicks will resume automatically when this environment's T3 Connect tunnel reconnects. No re-authorization is needed.",
+  "e80f97bcbe930dd3": "Slack needs to be reconnected",
+  "8c53fcf1f20bef6b": [
+    "This environment's T3 Connect link was removed. Re-link T3 Connect in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Connections"
+    },
+    ", then reconnect Slack."
+  ],
+  "7626be9409dd7fc9": [
+    "The B3 Project Hub app was uninstalled from",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Reconnect Slack to restore access (your Hub handles and operators are preserved)."
+  ],
+  "6e08f3d3795e09f9": [
+    "Slack authorization for",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " was revoked. Reconnect Slack to restore access (your Hub handles and operators are preserved)."
+  ],
+  "16130825bf284392": "Reconnect Slack",
+  "d0260c53759ad205": "Connecting to Slack…",
+  "5ab085ed24b53d64": "Complete the authorization prompt in your browser to finish connecting your workspace.",
+  "769ccac14f3baab4": "Open Slack",
+  "bc23ec244d1e4bde": "1-click Slack setup",
+  "9b45237481c02e26": "Connect your Slack workspace via B3 Relay. Your Slack account is authorized automatically.",
+  "77f736e71c4171fc": "Switching to B3 Relay will replace your Socket Mode tokens once Slack authorization completes.",
+  "4ae2793296fae36d": "Connect Slack",
+  "5ac8e1234b5e69ad": "1-click Slack setup requires T3 Connect",
+  "ee07cd83cbff1fc3": [
+    "Link this environment to T3 Connect in",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Connections"
+    },
+    " ",
+    "to enable 1-click Slack setup, or configure a self-hosted Socket Mode app below."
+  ],
+  "aa77bbd0e65831b0": "Loading Slack status…",
+  "cb7d2cbffd31dd1b": "Advanced / Self-hosted (Socket Mode)",
+  "2543655df54b5176": "Active",
+  "a9ca63011344f18d": [
+    "Workspace: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · App token:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Bot token:",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    }
   ]
 }

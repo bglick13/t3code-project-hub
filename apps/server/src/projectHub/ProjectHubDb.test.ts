@@ -285,7 +285,7 @@ it.effect(
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -377,6 +377,24 @@ it.effect(
           ]);
           expect(migrations[20]?.name).toBe("021_ArtifactShares");
           expect(migrations[21]?.name).toBe("022_ArtifactShareComments");
+          expect(migrations[22]?.name).toBe("023_SlackIntegration");
+          expect(migrations[23]?.name).toBe("024_SlackRelayTransport");
+          const slackWorkspaceColumns = yield* db.sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_slack_workspace)
+          `;
+          expect(slackWorkspaceColumns.map((col) => col.name)).toEqual(
+            expect.arrayContaining([
+              "team_id",
+              "team_name",
+              "app_id",
+              "bot_user_id",
+              "enabled",
+              "updated_at",
+              "transport_mode",
+              "installed_by_user_id",
+              "reauth_reason",
+            ]),
+          );
           const anchorForeignKeys = yield* db.sql<{
             readonly table: string;
             readonly from: string;
@@ -695,7 +713,7 @@ it.effect(
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
@@ -1133,6 +1151,83 @@ it.effect(
           `;
           expect(tables.map((t) => t.name)).toEqual(["hub_bootstrap_receipts"]);
         }).pipe(Effect.provide(upgradedLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "upgrades a v23 hub_slack_workspace row to v24 with socket_mode default and nullable relay metadata",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-m24-",
+        });
+        const dbPath = path.join(rootDir, "project-hub.sqlite");
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const rawCtx = yield* Layer.build(
+              NodeSqliteClient.layer({
+                filename: dbPath,
+                readerWorker: false,
+                writerWorker: false,
+              }),
+            );
+            const rawSql = Context.get(rawCtx, SqlClient.SqlClient);
+            yield* rawSql`
+              CREATE TABLE hub_schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+              )
+            `;
+            yield* rawSql`
+              CREATE TABLE hub_slack_workspace (
+                team_id TEXT PRIMARY KEY,
+                team_name TEXT NOT NULL DEFAULT '',
+                app_id TEXT NOT NULL,
+                bot_user_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+              )
+            `;
+            for (let v = 1; v <= 23; v += 1) {
+              yield* rawSql`
+                INSERT INTO hub_schema_migrations (version, name, applied_at)
+                VALUES (${v}, ${`m_${v}`}, '2026-12-08T00:00:00.000Z')
+              `;
+            }
+            yield* rawSql`
+              INSERT INTO hub_slack_workspace (team_id, team_name, app_id, bot_user_id, enabled, updated_at)
+              VALUES ('T01LEGACY', 'Legacy BYO', 'A01LEGACY', 'U01BOT', 1, '2026-12-08T00:00:00.000Z')
+            `;
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const rows = yield* db.sql<{
+            readonly team_id: string;
+            readonly transport_mode: string;
+            readonly installed_by_user_id: string | null;
+            readonly reauth_reason: string | null;
+          }>`
+            SELECT team_id, transport_mode, installed_by_user_id, reauth_reason
+            FROM hub_slack_workspace
+            WHERE team_id = 'T01LEGACY'
+          `;
+          expect(rows).toEqual([
+            {
+              team_id: "T01LEGACY",
+              transport_mode: "socket_mode",
+              installed_by_user_id: null,
+              reauth_reason: null,
+            },
+          ]);
+        }).pipe(Effect.provide(ProjectHubDb.layerAtDir(rootDir)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

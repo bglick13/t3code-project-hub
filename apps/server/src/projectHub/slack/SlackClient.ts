@@ -20,6 +20,34 @@ const MAX_RETRY_AFTER_SECONDS = 60;
 const DEFAULT_LIVENESS_WATCHDOG_MS = 45_000;
 const SOCKET_OPEN_TIMEOUT_MS = 10_000;
 
+export type SlackApiAuth =
+  | string
+  | {
+      readonly mode: "socket_mode";
+      readonly botToken: string;
+    }
+  | {
+      readonly mode: "relay";
+      readonly relayBaseUrl: string;
+      readonly environmentCredential: string;
+    };
+
+export class SlackReauthRequiredError extends Schema.TaggedError<SlackReauthRequiredError>()(
+  "SlackReauthRequiredError",
+  {
+    operation: Schema.String,
+    reason: Schema.optional(Schema.String),
+  },
+) {
+  override get message(): string {
+    return this.reason !== undefined
+      ? `Slack ${this.operation} requires reauthorization: ${this.reason}.`
+      : `Slack ${this.operation} requires reauthorization.`;
+  }
+}
+
+export const isSlackReauthRequiredError = Schema.is(SlackReauthRequiredError);
+
 export class SlackClientError extends Schema.TaggedError<SlackClientError>()("SlackClientError", {
   operation: Schema.String,
   slackError: Schema.optional(Schema.String),
@@ -114,54 +142,60 @@ export class SlackClient extends Context.Service<
       readonly botId: string;
     }) => Effect.Effect<SlackBotInfoResult, SlackClientError>;
     readonly conversationsHistory: (input: {
-      readonly botToken: string;
+      readonly botToken: SlackApiAuth;
       readonly channel: string;
       readonly latest: string;
       readonly limit: number;
-    }) => Effect.Effect<SlackConversationsHistoryResult, SlackClientError>;
+    }) => Effect.Effect<
+      SlackConversationsHistoryResult,
+      SlackClientError | SlackReauthRequiredError
+    >;
     readonly conversationsReplies: (input: {
-      readonly botToken: string;
+      readonly botToken: SlackApiAuth;
       readonly channel: string;
       readonly ts: string;
       readonly latest: string;
       readonly limit: number;
       readonly cursor?: string | undefined;
-    }) => Effect.Effect<SlackConversationsHistoryResult, SlackClientError>;
+    }) => Effect.Effect<
+      SlackConversationsHistoryResult,
+      SlackClientError | SlackReauthRequiredError
+    >;
     readonly usersInfo: (input: {
-      readonly botToken: string;
+      readonly botToken: SlackApiAuth;
       readonly user: string;
-    }) => Effect.Effect<SlackUserInfoResult, SlackClientError>;
+    }) => Effect.Effect<SlackUserInfoResult, SlackClientError | SlackReauthRequiredError>;
     readonly openSocketConnection: (
       appToken: string,
     ) => Effect.Effect<SlackOpenConnectionResult, SlackClientError>;
     readonly chatPostMessage: (input: {
-      readonly botToken: string;
+      readonly botToken: SlackApiAuth;
       readonly channel: string;
       readonly threadTs?: string | undefined;
       readonly text: string;
       readonly blocks?: ReadonlyArray<SlackBlock> | undefined;
       readonly unfurlLinks?: boolean | undefined;
       readonly unfurlMedia?: boolean | undefined;
-    }) => Effect.Effect<SlackPostMessageResult, SlackClientError>;
+    }) => Effect.Effect<SlackPostMessageResult, SlackClientError | SlackReauthRequiredError>;
     readonly chatUpdate: (input: {
-      readonly botToken: string;
+      readonly botToken: SlackApiAuth;
       readonly channel: string;
       readonly ts: string;
       readonly text: string;
       readonly blocks?: ReadonlyArray<SlackBlock> | undefined;
-    }) => Effect.Effect<SlackPostMessageResult, SlackClientError>;
+    }) => Effect.Effect<SlackPostMessageResult, SlackClientError | SlackReauthRequiredError>;
     readonly addReaction: (input: {
-      readonly botToken: string;
+      readonly botToken: SlackApiAuth;
       readonly channel: string;
       readonly timestamp: string;
       readonly name: string;
-    }) => Effect.Effect<void, SlackClientError>;
+    }) => Effect.Effect<void, SlackClientError | SlackReauthRequiredError>;
     readonly removeReaction: (input: {
-      readonly botToken: string;
+      readonly botToken: SlackApiAuth;
       readonly channel: string;
       readonly timestamp: string;
       readonly name: string;
-    }) => Effect.Effect<void, SlackClientError>;
+    }) => Effect.Effect<void, SlackClientError | SlackReauthRequiredError>;
     readonly runSocketSession: (input: {
       readonly socketUrl: string;
       readonly handlers: SlackSocketSessionHandlers;
@@ -282,33 +316,52 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
 
   const callSlackApi = <T extends Record<string, unknown>>(
     method: string,
-    token: string,
+    auth: SlackApiAuth,
     body?: Readonly<Record<string, unknown>>,
     callOptions?: {
       readonly disableTracing?: boolean | undefined;
       readonly httpMethod?: "GET" | "POST" | undefined;
       readonly query?: Readonly<Record<string, string>> | undefined;
     },
-  ): Effect.Effect<T, SlackClientError> => {
+  ): Effect.Effect<T, SlackClientError | SlackReauthRequiredError> => {
+    const relayAuth = typeof auth !== "string" && auth.mode === "relay" ? auth : null;
+    const directToken =
+      typeof auth === "string" ? auth : auth.mode === "socket_mode" ? auth.botToken : null;
     const requestOnce = Effect.gen(function* () {
-      const queryParams =
-        callOptions?.query !== undefined
-          ? new URLSearchParams(Object.entries(callOptions.query)).toString()
-          : "";
-      const url =
-        queryParams.length > 0
-          ? `${apiBaseUrl}/${method}?${queryParams}`
-          : `${apiBaseUrl}/${method}`;
-      let request = (
-        callOptions?.httpMethod === "GET" ? HttpClientRequest.get(url) : HttpClientRequest.post(url)
-      ).pipe(
-        HttpClientRequest.setHeader("authorization", `Bearer ${token}`),
-        HttpClientRequest.setHeader("accept", "application/json"),
-      );
-      if (body !== undefined && callOptions?.httpMethod !== "GET") {
-        request = yield* HttpClientRequest.bodyJson(request, body).pipe(
+      let request: HttpClientRequest.HttpClientRequest;
+      if (relayAuth !== null) {
+        const relayBase = relayAuth.relayBaseUrl.replace(/\/+$/, "");
+        const url = `${relayBase}/v1/server/slack/api/${encodeURIComponent(method)}`;
+        const proxyBody = body ?? callOptions?.query ?? {};
+        request = yield* HttpClientRequest.post(url).pipe(
+          HttpClientRequest.setHeader("authorization", `Bearer ${relayAuth.environmentCredential}`),
+          HttpClientRequest.setHeader("accept", "application/json"),
+          HttpClientRequest.bodyJson(proxyBody),
           Effect.mapError((cause) => new SlackClientError({ operation: method, cause })),
         );
+      } else {
+        const token = directToken ?? "";
+        const queryParams =
+          callOptions?.query !== undefined
+            ? new URLSearchParams(Object.entries(callOptions.query)).toString()
+            : "";
+        const url =
+          queryParams.length > 0
+            ? `${apiBaseUrl}/${method}?${queryParams}`
+            : `${apiBaseUrl}/${method}`;
+        request = (
+          callOptions?.httpMethod === "GET"
+            ? HttpClientRequest.get(url)
+            : HttpClientRequest.post(url)
+        ).pipe(
+          HttpClientRequest.setHeader("authorization", `Bearer ${token}`),
+          HttpClientRequest.setHeader("accept", "application/json"),
+        );
+        if (body !== undefined && callOptions?.httpMethod !== "GET") {
+          request = yield* HttpClientRequest.bodyJson(request, body).pipe(
+            Effect.mapError((cause) => new SlackClientError({ operation: method, cause })),
+          );
+        }
       }
       const response = yield* httpClient
         .execute(request)
@@ -317,7 +370,43 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         const retryAfter = parseRetryAfterSeconds(response.headers["retry-after"]);
         return { rateLimited: true as const, retryAfter };
       }
+      if (relayAuth !== null && response.status === 401) {
+        const errorJson = yield* response.json.pipe(Effect.orElseSucceed(() => null));
+        const rec =
+          errorJson !== null && typeof errorJson === "object" && !Array.isArray(errorJson)
+            ? (errorJson as Record<string, unknown>)
+            : null;
+        const code = typeof rec?.code === "string" ? rec.code : undefined;
+        const reason =
+          typeof rec?.reason === "string" && rec.reason.trim().length > 0
+            ? rec.reason.trim()
+            : undefined;
+        if (code === "slack_reauth_required") {
+          return yield* new SlackReauthRequiredError({
+            operation: method,
+            ...(reason !== undefined ? { reason } : {}),
+          });
+        }
+        return yield* new SlackClientError({
+          operation: method,
+          status: 401,
+          ...(code !== undefined ? { slackError: code } : {}),
+        });
+      }
       if (response.status < 200 || response.status >= 300) {
+        if (relayAuth !== null) {
+          const errorJson = yield* response.json.pipe(Effect.orElseSucceed(() => null));
+          const rec =
+            errorJson !== null && typeof errorJson === "object" && !Array.isArray(errorJson)
+              ? (errorJson as Record<string, unknown>)
+              : null;
+          const code = typeof rec?.code === "string" ? rec.code : undefined;
+          return yield* new SlackClientError({
+            operation: method,
+            status: response.status,
+            ...(code !== undefined ? { slackError: code } : {}),
+          });
+        }
         return yield* new SlackClientError({ operation: method, status: response.status });
       }
       const json = yield* response.json.pipe(
@@ -360,9 +449,32 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
       : runWithRetry;
   };
 
+  const callDirectSlackApi = <T extends Record<string, unknown>>(
+    method: string,
+    token: string,
+    body?: Readonly<Record<string, unknown>>,
+    callOptions?: {
+      readonly disableTracing?: boolean | undefined;
+      readonly httpMethod?: "GET" | "POST" | undefined;
+      readonly query?: Readonly<Record<string, string>> | undefined;
+    },
+  ): Effect.Effect<T, SlackClientError> =>
+    callSlackApi<T>(method, token, body, callOptions).pipe(
+      Effect.catchTags({
+        SlackReauthRequiredError: (error) =>
+          Effect.fail(
+            new SlackClientError({
+              operation: error.operation,
+              status: 401,
+              slackError: "slack_reauth_required",
+            }),
+          ),
+      }),
+    );
+
   const authTest: SlackClient["Service"]["authTest"] = Effect.fn("SlackClient.authTest")(
     function* (botToken) {
-      const res = yield* callSlackApi<{
+      const res = yield* callDirectSlackApi<{
         readonly team_id?: unknown;
         readonly team?: unknown;
         readonly user_id?: unknown;
@@ -385,7 +497,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
 
   const botsInfo: SlackClient["Service"]["botsInfo"] = Effect.fn("SlackClient.botsInfo")(
     function* (input) {
-      const res = yield* callSlackApi<{
+      const res = yield* callDirectSlackApi<{
         readonly bot?:
           | {
               readonly id?: unknown;
@@ -487,7 +599,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
   // Tracing is disabled around apps.connections.open so the WSS ticket URL never leaks into spans.
   const openSocketConnection: SlackClient["Service"]["openSocketConnection"] = Effect.fnUntraced(
     function* (appToken: string) {
-      const res = yield* callSlackApi<{ readonly url?: unknown }>(
+      const res = yield* callDirectSlackApi<{ readonly url?: unknown }>(
         "apps.connections.open",
         appToken,
         undefined,
@@ -573,7 +685,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
         name: input.name,
       }).pipe(
         Effect.catchIf(
-          (error) => error.slackError === "already_reacted",
+          (error) => error._tag === "SlackClientError" && error.slackError === "already_reacted",
           () => Effect.void,
         ),
       );
@@ -589,7 +701,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
       name: input.name,
     }).pipe(
       Effect.catchIf(
-        (error) => error.slackError === "no_reaction",
+        (error) => error._tag === "SlackClientError" && error.slackError === "no_reaction",
         () => Effect.void,
       ),
     );

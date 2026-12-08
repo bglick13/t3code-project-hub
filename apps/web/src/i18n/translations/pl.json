@@ -26195,30 +26195,6 @@
   "23fd6ab37bab3be1": "Kopiuj YAML",
   "5a4813c8edb4d8e8": "2. Wklej tokeny i połącz",
   "87856f4df278c599": "Tokeny są zapisywane w trybie tylko do zapisu w magazynie sekretów serwera i nigdy nie wracają do przeglądarki.",
-  "e0e7c4fe99447747": [
-    "Workspace: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Bot:",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " · Token aplikacji:",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    " · Token bota: ",
-    {
-      "i": 4,
-      "v": "v"
-    }
-  ],
   "4fc1977ec4afca71": [
     "Ostatni błąd: ",
     {
@@ -26285,5 +26261,98 @@
       "v": "v"
     },
     "), aby zamrozić zadeklarowane zbiory danych JSON."
+  ],
+  "93fd3b0eb1764f88": "Nie udało się otworzyć strony autoryzacji Slack",
+  "b750deffb0977728": "Nie udało się rozpocząć połączenia ze Slackiem",
+  "dc64cf061742b257": "Nie udało się anulować połączenia ze Slackiem",
+  "4727ea4bc1f3cab4": "Obszar roboczy Slack",
+  "21e61786b1ec8595": "Twojego obszaru roboczego Slack",
+  "729efdd70370bcd3": [
+    "Połączono przez B3 Relay jako ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "41e84295b262f912": "Połączono przez B3 Relay.",
+  "8487dc3bc9d93e7f": "Tunel T3 Connect jest offline",
+  "0f25de8ea848c2fd": "Wiadomości ze Slacka i kliknięcia przycisków zostaną wznowione automatycznie, gdy tunel T3 Connect tego środowiska ponownie się połączy. Ponowna autoryzacja nie jest wymagana.",
+  "e80f97bcbe930dd3": "Slack wymaga ponownego połączenia",
+  "8c53fcf1f20bef6b": [
+    "Powiązanie T3 Connect tego środowiska zostało usunięte. Połącz ponownie T3 Connect w",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Połączenia"
+    },
+    ", a następnie połącz ponownie Slacka."
+  ],
+  "7626be9409dd7fc9": [
+    "Aplikacja B3 Project Hub została odinstalowana z",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Połącz ponownie Slacka, aby przywrócić dostęp (Twoje uchwyty Hub i operatorzy zostaną zachowani)."
+  ],
+  "6e08f3d3795e09f9": [
+    "Autoryzacja Slack dla",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " została unieważniona. Połącz ponownie Slacka, aby przywrócić dostęp (Twoje uchwyty Hub i operatorzy zostaną zachowani)."
+  ],
+  "16130825bf284392": "Połącz ponownie Slacka",
+  "d0260c53759ad205": "Łączenie ze Slackiem…",
+  "5ab085ed24b53d64": "Zakończ autoryzację w przeglądarce, aby dokończyć łączenie obszaru roboczego.",
+  "769ccac14f3baab4": "Otwórz Slacka",
+  "bc23ec244d1e4bde": "Konfiguracja Slack jednym kliknięciem",
+  "9b45237481c02e26": "Połącz swój obszar roboczy Slack przez B3 Relay. Twoje konto Slack zostanie autoryzowane automatycznie.",
+  "77f736e71c4171fc": "Przejście na B3 Relay zastąpi Twoje tokeny Socket Mode po zakończeniu autoryzacji Slack.",
+  "4ae2793296fae36d": "Połącz Slacka",
+  "5ac8e1234b5e69ad": "Konfiguracja Slack jednym kliknięciem wymaga T3 Connect",
+  "ee07cd83cbff1fc3": [
+    "Powiąż to środowisko z T3 Connect w",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Połączenia"
+    },
+    " ",
+    ", aby włączyć konfigurację Slack jednym kliknięciem, lub skonfiguruj poniżej własną aplikację Socket Mode."
+  ],
+  "aa77bbd0e65831b0": "Ładowanie statusu Slack…",
+  "cb7d2cbffd31dd1b": "Zaawansowane / Self-hosted (Socket Mode)",
+  "2543655df54b5176": "Aktywne",
+  "a9ca63011344f18d": [
+    "Workspace: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · Token aplikacji:",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Token bota:",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    }
   ]
 }

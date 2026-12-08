@@ -52,10 +52,22 @@ const baseStatus = (overrides?: Partial<ProjectHubSlackStatus>): ProjectHubSlack
 const state = vi.hoisted(() => ({
   status: null as ProjectHubSlackStatus | null,
   calls: [] as Array<{ readonly name: string; readonly input: unknown }>,
+  openedExternalUrls: [] as Array<string>,
   runners: new Map<string, (payload: { readonly input: unknown }) => Promise<unknown>>(),
   nextLinkCodeExpiresAt: null as string | null,
   failNextGetStatus: false,
   preservePendingLinkOnDisconnect: false,
+}));
+
+vi.mock(import("../../localApi"), async (original) => ({
+  ...(await original()),
+  ensureLocalApi: (() => ({
+    shell: {
+      openExternal: async (url: string) => {
+        state.openedExternalUrls.push(url);
+      },
+    },
+  })) as never,
 }));
 
 vi.mock(import("./SettingsScopeContext"), async (original) => ({
@@ -87,6 +99,10 @@ vi.mock(import("../../state/server"), async (original) => {
       projectHubSlackGetStatus: stubCmd(
         actual.serverEnvironment.projectHubSlackGetStatus,
         "getStatus",
+      ),
+      projectHubSlackStartOAuth: stubCmd(
+        actual.serverEnvironment.projectHubSlackStartOAuth,
+        "startOAuth",
       ),
       projectHubSlackConnect: stubCmd(actual.serverEnvironment.projectHubSlackConnect, "connect"),
       projectHubSlackDisconnect: stubCmd(
@@ -130,6 +146,21 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
         if (name === "getStatus" && state.failNextGetStatus) {
           state.failNextGetStatus = false;
           return { _tag: "Failure", cause: Cause.fail(new Error("Server unreachable")) };
+        }
+        if (name === "startOAuth") {
+          state.status = {
+            ...state.status!,
+            transportMode: "relay",
+            connectionState: "connecting",
+          };
+          return {
+            _tag: "Success",
+            value: {
+              authorizeUrl: "https://relay.b3hub.dev/v1/slack/oauth/authorize?t=launch_1",
+              expiresAt: "2099-12-08T22:05:00.000Z",
+              status: state.status,
+            },
+          };
         }
         if (name === "connect") {
           state.status = baseStatus({
@@ -206,6 +237,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 function setup(initial: ProjectHubSlackStatus) {
   state.status = initial;
   state.calls = [];
+  state.openedExternalUrls = [];
   state.nextLinkCodeExpiresAt = null;
   state.failNextGetStatus = false;
   state.preservePendingLinkOnDisconnect = false;
@@ -364,5 +396,94 @@ describe("ProjectHubSlackSettings", () => {
     await expect.element(screen.getByText("pangram-verify:").first()).toBeVisible();
     // Both same-title derived Hubs AND the custom-handle ("web") vs derived ("Web") pair are flagged.
     expect(screen.getByText("Name collision: set a custom handle").elements()).toHaveLength(4);
+  });
+
+  it("supports 1-click Connect Slack when relay is available with collapsed Advanced Socket Mode fallback", async () => {
+    setup(
+      baseStatus({
+        transportMode: "relay",
+        relayAvailable: true,
+        tunnelReachable: true,
+      }),
+    );
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    // Primary 1-click Connect Slack button is visible and Advanced Socket Mode starts collapsed.
+    const connectButton = screen.getByRole("button", { name: "Connect Slack" });
+    await expect.element(connectButton).toBeVisible();
+    const advancedTrigger = screen.getByRole("button", {
+      name: /Advanced \/ Self-hosted \(Socket Mode\)/,
+    });
+    await expect.element(advancedTrigger).toHaveAttribute("aria-expanded", "false");
+
+    // Clicking Connect Slack invokes slackStartOAuth, opens external authorizeUrl, and shows Connecting + Cancel.
+    await connectButton.click();
+    await expect.element(screen.getByText("Connecting to Slack…")).toBeVisible();
+    expect(state.openedExternalUrls).toEqual([
+      "https://relay.b3hub.dev/v1/slack/oauth/authorize?t=launch_1",
+    ]);
+    expect(state.calls.some((call) => call.name === "startOAuth")).toBe(true);
+
+    // Cancel returns cleanly to disconnected.
+    await screen.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(screen.getByRole("button", { name: "Connect Slack" })).toBeVisible();
+
+    // Expanding Advanced disclosure reveals the BYO Socket Mode form.
+    await advancedTrigger.click();
+    await expect.element(advancedTrigger).toHaveAttribute("aria-expanded", "true");
+    await expect.element(screen.getByRole("button", { name: "Verify & Connect" })).toBeVisible();
+  });
+
+  it("shows connected Relay workspace badge with offline tunnel banner and reauth_required Reconnect action", async () => {
+    setup(
+      baseStatus({
+        configured: true,
+        enabled: true,
+        transportMode: "relay",
+        relayAvailable: true,
+        tunnelReachable: false,
+        connectionState: "connected",
+        teamId: "T05PANGRAM",
+        teamName: "Pangram Labs",
+        appId: "A05B3HUB",
+        botUserId: "U05BOT",
+        installedByUserId: "U05BEN",
+        users: [
+          {
+            userId: "U05BEN",
+            displayName: "Ben",
+            addedBy: "slack_oauth",
+            addedAt: "2026-12-08T21:55:00.000Z",
+          },
+        ],
+      }),
+    );
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    await expect.element(screen.getByText("Pangram Labs")).toBeVisible();
+    await expect.element(screen.getByText("T05PANGRAM")).toBeVisible();
+    await expect
+      .element(screen.getByText(/Connected via B3 Relay as Ben \(U05BEN\)/))
+      .toBeVisible();
+    await expect.element(screen.getByText("T3 Connect tunnel offline")).toBeVisible();
+
+    // Transition to reauth_required and refresh to verify Reconnect Slack flow.
+    state.status = baseStatus({
+      configured: true,
+      enabled: false,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "reauth_required",
+      reauthReason: "tokens_revoked",
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+    });
+    await screen.getByRole("button", { name: "Refresh" }).click();
+    await expect.element(screen.getByText("Slack needs to be reconnected")).toBeVisible();
+    const reconnectButton = screen.getByRole("button", { name: "Reconnect Slack" });
+    await expect.element(reconnectButton).toBeVisible();
+    await reconnectButton.click();
+    await expect.element(screen.getByText("Connecting to Slack…")).toBeVisible();
   });
 });

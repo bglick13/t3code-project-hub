@@ -3063,12 +3063,11 @@ export const layerWsRpc = (
               svc.getStatus().pipe(Effect.mapError(toProjectHubRequestError)),
             ),
           ),
-        [WS_METHODS.projectHubSlackStartOAuth]: () =>
-          Effect.fail(
-            new ProjectHubRequestError({
-              code: "not_enabled",
-              message: "Slack relay OAuth is not yet enabled on this server.",
-            }),
+        [WS_METHODS.projectHubSlackStartOAuth]: (input) =>
+          requireProjectHubSlack().pipe(
+            Effect.flatMap((svc) =>
+              svc.startOAuth(input).pipe(Effect.mapError(toProjectHubRequestError)),
+            ),
           ),
         [WS_METHODS.projectHubSlackConnect]: (input) =>
           requireProjectHubSlack().pipe(

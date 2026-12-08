@@ -1167,6 +1167,48 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(24)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const workspaceColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_slack_workspace)
+        `;
+        if (
+          workspaceColumns.length > 0 &&
+          !workspaceColumns.some((column) => column.name === "transport_mode")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_slack_workspace
+            ADD COLUMN transport_mode TEXT NOT NULL DEFAULT 'socket_mode'
+          `;
+        }
+        if (
+          workspaceColumns.length > 0 &&
+          !workspaceColumns.some((column) => column.name === "installed_by_user_id")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_slack_workspace
+            ADD COLUMN installed_by_user_id TEXT
+          `;
+        }
+        if (
+          workspaceColumns.length > 0 &&
+          !workspaceColumns.some((column) => column.name === "reauth_reason")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_slack_workspace
+            ADD COLUMN reauth_reason TEXT
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (24, '024_SlackRelayTransport', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

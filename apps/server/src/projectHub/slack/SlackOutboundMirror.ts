@@ -1,5 +1,6 @@
 import {
   evaluateAttentionSuppression,
+  type ProjectHubSlackReauthReason,
   type ProjectId,
   type ProjectOutboxMessage,
   type RunId,
@@ -17,6 +18,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import { CLOUD_LINK_REVOKED, readRelayConnection } from "../../cloud/config.ts";
 import * as StateOwnership from "../../environment/StateOwnership.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ProjectHubConfigService from "../ProjectHubConfigService.ts";
@@ -50,7 +52,17 @@ interface WorkspaceRow {
   readonly team_id: string;
   readonly bot_user_id: string;
   readonly enabled: number;
+  readonly transport_mode: string;
+  readonly reauth_reason: string | null;
 }
+
+const normalizeRelayReauthReason = (
+  raw: string | null | undefined,
+): ProjectHubSlackReauthReason => {
+  if (raw === "relay_unlinked") return "relay_unlinked";
+  if (raw === "app_uninstalled") return "app_uninstalled";
+  return "tokens_revoked";
+};
 
 interface InboundMessageKey {
   readonly team_id: string;
@@ -243,6 +255,19 @@ const make = Effect.gen(function* () {
         };
       });
 
+  const persistRelayReauthRequired = Effect.fn("SlackOutboundMirror.persistRelayReauthRequired")(
+    function* (teamId: string, rawReason: string | undefined) {
+      const reason = normalizeRelayReauthReason(rawReason);
+      const updatedAt = yield* nowIso;
+      yield* db.sql`
+        UPDATE hub_slack_workspace
+        SET reauth_reason = ${reason}, updated_at = ${updatedAt}
+        WHERE team_id = ${teamId}
+          AND transport_mode = 'relay'
+      `.pipe(Effect.ignore);
+    },
+  );
+
   const notifyBoundThreadListeners = (binding: SlackBoundThreadNotification): void => {
     for (const listener of boundThreadListeners) {
       try {
@@ -265,7 +290,9 @@ const make = Effect.gen(function* () {
       return { ok: false as const, reason: "policy_denied" as const };
     }
     const workspaceRows = yield* db.sql<WorkspaceRow>`
-      SELECT team_id, bot_user_id, enabled FROM hub_slack_workspace LIMIT 1
+      SELECT team_id, bot_user_id, enabled, transport_mode, reauth_reason
+      FROM hub_slack_workspace
+      LIMIT 1
     `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<WorkspaceRow>));
     const workspace = workspaceRows[0];
     if (workspace === undefined || workspace.enabled !== 1) {
@@ -273,6 +300,32 @@ const make = Effect.gen(function* () {
     }
     if (Option.isNone(secretStoreOpt)) {
       return { ok: false as const, reason: "missing_token" as const };
+    }
+    if (workspace.transport_mode === "relay") {
+      if (workspace.reauth_reason !== null) {
+        return { ok: false as const, reason: "workspace_disabled" as const };
+      }
+      const [connection, revokedOpt] = yield* Effect.all([
+        readRelayConnection.pipe(
+          Effect.provideService(ServerSecretStore.ServerSecretStore, secretStoreOpt.value),
+        ),
+        secretStoreOpt.value
+          .get(CLOUD_LINK_REVOKED)
+          .pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>())),
+      ]);
+      if (connection === null || Option.isSome(revokedOpt)) {
+        return { ok: false as const, reason: "missing_token" as const };
+      }
+      return {
+        ok: true as const,
+        teamId: workspace.team_id,
+        botUserId: workspace.bot_user_id,
+        botToken: {
+          mode: "relay" as const,
+          relayBaseUrl: connection.url,
+          environmentCredential: connection.environmentCredential,
+        } satisfies SlackClient.SlackApiAuth,
+      };
     }
     const tokenOpt = yield* secretStoreOpt.value
       .get(SLACK_BOT_TOKEN_SECRET_NAME)
@@ -288,7 +341,7 @@ const make = Effect.gen(function* () {
       ok: true as const,
       teamId: workspace.team_id,
       botUserId: workspace.bot_user_id,
-      botToken,
+      botToken: botToken as SlackClient.SlackApiAuth,
     };
   });
 
@@ -409,13 +462,14 @@ const make = Effect.gen(function* () {
   // Serialize cosmetic 👀 and terminal ✅/⚠️ transitions under one mutex so fast turns never
   // leave a stale 👀 behind.
   const applyTerminalReactions = Effect.fnUntraced(function* (
-    botToken: string,
+    botToken: SlackClient.SlackApiAuth,
     activeTeamId: string,
     rows: ReadonlyArray<InboundMessageKey>,
     terminalName: "white_check_mark" | "warning",
   ) {
     for (const row of rows) {
       if (row.team_id !== activeTeamId) continue;
+      let reauthTriggered = false;
       yield* slackClient
         .removeReaction({
           botToken,
@@ -423,7 +477,16 @@ const make = Effect.gen(function* () {
           timestamp: row.ts,
           name: "eyes",
         })
-        .pipe(Effect.ignore);
+        .pipe(
+          Effect.catchTags({
+            SlackReauthRequiredError: (error) => {
+              reauthTriggered = true;
+              return persistRelayReauthRequired(activeTeamId, error.reason);
+            },
+          }),
+          Effect.ignore,
+        );
+      if (reauthTriggered) return;
       yield* slackClient
         .addReaction({
           botToken,
@@ -432,6 +495,12 @@ const make = Effect.gen(function* () {
           name: terminalName,
         })
         .pipe(
+          Effect.catchTags({
+            SlackReauthRequiredError: (error) => {
+              reauthTriggered = true;
+              return persistRelayReauthRequired(activeTeamId, error.reason);
+            },
+          }),
           Effect.catch((error) =>
             Effect.logWarning("SlackOutboundMirror failed to add terminal reaction", {
               channelId: row.channel_id,
@@ -440,6 +509,7 @@ const make = Effect.gen(function* () {
             }),
           ),
         );
+      if (reauthTriggered) return;
     }
   });
 
@@ -469,6 +539,10 @@ const make = Effect.gen(function* () {
             name: "eyes",
           })
           .pipe(
+            Effect.catchTags({
+              SlackReauthRequiredError: (error) =>
+                persistRelayReauthRequired(active.teamId, error.reason),
+            }),
             Effect.catch((error) =>
               Effect.logWarning("SlackOutboundMirror failed to add eyes reaction", {
                 channelId: input.channelId,
@@ -920,6 +994,11 @@ const make = Effect.gen(function* () {
         );
 
       if (!posted.ok) {
+        if (SlackClient.isSlackReauthRequiredError(posted.error)) {
+          yield* persistRelayReauthRequired(active.teamId, posted.error.reason);
+          yield* markOutboxDeliveryStatus(message.id, "sending", "failed");
+          return { delivered: false, reason: "send_failed" };
+        }
         const retryable = posted.error.status === 429 || posted.error.slackError === "ratelimited";
         yield* markOutboxDeliveryStatus(message.id, "sending", retryable ? "pending" : "failed");
         yield* Effect.logWarning(
@@ -1087,6 +1166,12 @@ const make = Effect.gen(function* () {
           })
           .pipe(
             Effect.as({ ok: true as const }),
+            Effect.catchTags({
+              SlackReauthRequiredError: (error) =>
+                persistRelayReauthRequired(active.teamId, error.reason).pipe(
+                  Effect.as({ ok: false as const, definitive: false, reauth: true as const }),
+                ),
+            }),
             Effect.catch((error) =>
               Effect.logWarning("SlackOutboundMirror failed to update Slack Outbox message", {
                 projectId: input.projectId,
@@ -1099,12 +1184,14 @@ const make = Effect.gen(function* () {
                   definitive:
                     error.slackError !== undefined &&
                     DEFINITIVE_CHAT_UPDATE_ERRORS.has(error.slackError),
+                  reauth: false as const,
                 }),
               ),
             ),
           );
         if (!res.ok) {
           failed = true;
+          if (res.reauth) break;
           if (!res.definitive) continue;
         } else {
           updatedCount += 1;

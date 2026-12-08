@@ -24618,30 +24618,6 @@
   "23fd6ab37bab3be1": "Copier le YAML",
   "5a4813c8edb4d8e8": "2. Coller les jetons et connecter",
   "87856f4df278c599": "Les jetons sont stockés en écriture seule dans le coffre de secrets du serveur et ne sont jamais renvoyés au navigateur.",
-  "e0e7c4fe99447747": [
-    "Espace de travail : ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · Bot :",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " · Jeton app :",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    },
-    " · Jeton bot : ",
-    {
-      "i": 4,
-      "v": "v"
-    }
-  ],
   "4fc1977ec4afca71": [
     "Dernière erreur : ",
     {
@@ -24709,5 +24685,98 @@
       "v": "v"
     },
     ") pour figer les jeux de données JSON déclarés."
+  ],
+  "93fd3b0eb1764f88": "Impossible d'ouvrir la page d'autorisation Slack",
+  "b750deffb0977728": "Impossible de démarrer la connexion Slack",
+  "dc64cf061742b257": "Impossible d'annuler la connexion Slack",
+  "4727ea4bc1f3cab4": "Espace de travail Slack",
+  "21e61786b1ec8595": "votre espace de travail Slack",
+  "729efdd70370bcd3": [
+    "Connecté via B3 Relay en tant que ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "41e84295b262f912": "Connecté via B3 Relay.",
+  "8487dc3bc9d93e7f": "Tunnel T3 Connect hors ligne",
+  "0f25de8ea848c2fd": "Les messages Slack et les clics de bouton reprendront automatiquement lorsque le tunnel T3 Connect de cet environnement sera reconnecté. Aucune réautorisation n'est nécessaire.",
+  "e80f97bcbe930dd3": "Slack doit être reconnecté",
+  "8c53fcf1f20bef6b": [
+    "Le lien T3 Connect de cet environnement a été supprimé. Reliez T3 Connect dans",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Connexions"
+    },
+    ", puis reconnectez Slack."
+  ],
+  "7626be9409dd7fc9": [
+    "L'application B3 Project Hub a été désinstallée de",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Reconnectez Slack pour restaurer l'accès (vos identifiants Hub et opérateurs sont conservés)."
+  ],
+  "6e08f3d3795e09f9": [
+    "L'autorisation Slack pour",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " a été révoquée. Reconnectez Slack pour restaurer l'accès (vos identifiants Hub et opérateurs sont conservés)."
+  ],
+  "16130825bf284392": "Reconnecter Slack",
+  "d0260c53759ad205": "Connexion à Slack…",
+  "5ab085ed24b53d64": "Terminez l'autorisation dans votre navigateur pour finaliser la connexion de votre espace de travail.",
+  "769ccac14f3baab4": "Ouvrir Slack",
+  "bc23ec244d1e4bde": "Configuration Slack en 1 clic",
+  "9b45237481c02e26": "Connectez votre espace de travail Slack via B3 Relay. Votre compte Slack est autorisé automatiquement.",
+  "77f736e71c4171fc": "Le passage à B3 Relay remplacera vos jetons Socket Mode une fois l'autorisation Slack terminée.",
+  "4ae2793296fae36d": "Connecter Slack",
+  "5ac8e1234b5e69ad": "La configuration Slack en 1 clic nécessite T3 Connect",
+  "ee07cd83cbff1fc3": [
+    "Reliez cet environnement à T3 Connect dans",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Connexions"
+    },
+    " ",
+    "pour activer la configuration Slack en 1 clic, ou configurez une application Socket Mode auto-hébergée ci-dessous."
+  ],
+  "aa77bbd0e65831b0": "Chargement de l'état Slack…",
+  "cb7d2cbffd31dd1b": "Avancé / Auto-hébergé (Socket Mode)",
+  "2543655df54b5176": "Actif",
+  "a9ca63011344f18d": [
+    "Espace de travail : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Bot :",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " · Jeton app :",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " · Jeton bot :",
+    " ",
+    {
+      "i": 4,
+      "v": "v"
+    }
   ]
 }
