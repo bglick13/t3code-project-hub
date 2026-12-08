@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts";
+import * as Yaml from "yaml";
 
 import {
   buildSlackCreateAppUrl,
@@ -36,15 +37,38 @@ const HUB_BETA: SlackRoutableHub = {
 };
 
 describe("SlackRouting", () => {
-  it("builds a valid pre-filled Create Slack App URL with Option C scopes and events", () => {
+  it("builds a valid pre-filled Create Slack App URL with Option C scopes, events, and writable DMs", () => {
     expect(SLACK_APP_MANIFEST_YAML).toContain("app_mentions:read");
     expect(SLACK_APP_MANIFEST_YAML).toContain("channels:history");
     expect(SLACK_APP_MANIFEST_YAML).toContain("groups:history");
     expect(SLACK_APP_MANIFEST_YAML).toContain("message.channels");
     expect(SLACK_APP_MANIFEST_YAML).toContain("message.groups");
     expect(SLACK_APP_MANIFEST_YAML).toContain("socket_mode_enabled: true");
+
+    const parsed = Yaml.parse(SLACK_APP_MANIFEST_YAML) as {
+      readonly features?: {
+        readonly app_home?: {
+          readonly home_tab_enabled?: boolean;
+          readonly messages_tab_enabled?: boolean;
+          readonly messages_tab_read_only_enabled?: boolean;
+        };
+      };
+    };
+    expect(parsed.features?.app_home).toEqual({
+      home_tab_enabled: false,
+      messages_tab_enabled: true,
+      messages_tab_read_only_enabled: false,
+    });
+
     const url = buildSlackCreateAppUrl();
     expect(url).toMatch(/^https:\/\/api\.slack\.com\/apps\?new_app=1&manifest_yaml=/);
+    const decodedYaml = decodeURIComponent(new URL(url).searchParams.get("manifest_yaml") ?? "");
+    const decodedParsed = Yaml.parse(decodedYaml) as typeof parsed;
+    expect(decodedParsed.features?.app_home).toEqual({
+      home_tab_enabled: false,
+      messages_tab_enabled: true,
+      messages_tab_read_only_enabled: false,
+    });
   });
 
   it("normalizes valid handles and rejects reserved commands", () => {

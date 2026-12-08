@@ -4,6 +4,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type {
   EnvironmentId,
   ProjectHubSlackConnectionState,
+  ProjectHubSlackCreatedLinkCode,
   ProjectHubSlackHubConfig,
   ProjectHubSlackStatus,
 } from "@t3tools/contracts";
@@ -220,6 +221,9 @@ function ProjectHubSlackEnvironmentPanel({
   });
 
   const [status, setStatus] = useState<ProjectHubSlackStatus | null>(null);
+  const [createdLinkCode, setCreatedLinkCode] = useState<ProjectHubSlackCreatedLinkCode | null>(
+    null,
+  );
   const [loading, setLoading] = useState(canRead);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -246,6 +250,18 @@ function ProjectHubSlackEnvironmentPanel({
     );
   };
 
+  const applyStatus = (next: ProjectHubSlackStatus) => {
+    setStatus(next);
+    setCreatedLinkCode((prev) => {
+      if (prev === null || next.pendingLinkCode === null) return null;
+      if (prev.expiresAt !== next.pendingLinkCode.expiresAt) return null;
+      return {
+        ...prev,
+        remainingAttempts: next.pendingLinkCode.remainingAttempts,
+      };
+    });
+  };
+
   const refreshStatus = async () => {
     if (!canRead) return;
     setLoading(true);
@@ -253,7 +269,7 @@ function ProjectHubSlackEnvironmentPanel({
     const result = await runGetStatus({ environmentId, input: {} });
     setLoading(false);
     if (result._tag === "Success") {
-      setStatus(result.value);
+      applyStatus(result.value);
     } else {
       setLoadError(
         thrownErrorMessage(squashAtomCommandFailure(result), resolveMessage) ??
@@ -272,6 +288,14 @@ function ProjectHubSlackEnvironmentPanel({
       setLoading(false);
       if (result._tag === "Success") {
         setStatus(result.value);
+        setCreatedLinkCode((prev) => {
+          if (prev === null || result.value.pendingLinkCode === null) return null;
+          if (prev.expiresAt !== result.value.pendingLinkCode.expiresAt) return null;
+          return {
+            ...prev,
+            remainingAttempts: result.value.pendingLinkCode.remainingAttempts,
+          };
+        });
         setLoadError(null);
       } else {
         setLoadError(
@@ -300,7 +324,7 @@ function ProjectHubSlackEnvironmentPanel({
     });
     setBusyAction(null);
     if (result._tag === "Success") {
-      setStatus(result.value);
+      applyStatus(result.value);
       setAppTokenInput("");
       setBotTokenInput("");
       toastManager.add(
@@ -323,7 +347,7 @@ function ProjectHubSlackEnvironmentPanel({
     });
     setBusyAction(null);
     if (result._tag === "Success") {
-      setStatus(result.value);
+      applyStatus(result.value);
       toastManager.add(
         stackedThreadToast({
           type: "success",
@@ -341,7 +365,8 @@ function ProjectHubSlackEnvironmentPanel({
     const result = await runCreateLinkCode({ environmentId, input: {} });
     setBusyAction(null);
     if (result._tag === "Success") {
-      setStatus(result.value);
+      setStatus(result.value.status);
+      setCreatedLinkCode(result.value.linkCode);
     } else {
       reportError(gt`Could not generate link code`, squashAtomCommandFailure(result));
     }
@@ -363,7 +388,7 @@ function ProjectHubSlackEnvironmentPanel({
     });
     setBusyAction(null);
     if (result._tag === "Success") {
-      setStatus(result.value);
+      applyStatus(result.value);
       setManualUserId("");
       setManualDisplayName("");
     } else {
@@ -383,7 +408,7 @@ function ProjectHubSlackEnvironmentPanel({
     });
     setBusyAction(null);
     if (result._tag === "Success") {
-      setStatus(result.value);
+      applyStatus(result.value);
     } else {
       reportError(gt`Could not remove Slack user`, squashAtomCommandFailure(result));
     }
@@ -403,7 +428,7 @@ function ProjectHubSlackEnvironmentPanel({
     });
     setBusyAction(null);
     if (result._tag === "Success") {
-      setStatus(result.value);
+      applyStatus(result.value);
       toastManager.add(
         stackedThreadToast({
           type: "success",
@@ -713,36 +738,48 @@ function ProjectHubSlackEnvironmentPanel({
           }
         />
 
-        {status?.pendingLinkCode ? (
+        {createdLinkCode ? (
           <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/30 px-3 py-3 sm:px-4">
             <div className="flex flex-col gap-0.5 text-xs">
               <span className="font-medium text-foreground">
                 <T>
                   DM your Slack bot:{" "}
                   <code className="rounded bg-muted px-1.5 py-0.5 font-mono">
-                    link <Var>{status.pendingLinkCode.code}</Var>
+                    link <Var>{createdLinkCode.code}</Var>
                   </code>
                 </T>
               </span>
               <span className="text-muted-foreground">
                 <T>
-                  Single-use · <Var>{status.pendingLinkCode.remainingAttempts}</Var> attempts
-                  remaining
+                  Single-use · <Var>{createdLinkCode.remainingAttempts}</Var> attempts remaining
                 </T>
               </span>
             </div>
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => copyLinkCmd(`link ${status.pendingLinkCode!.code}`)}
-            >
-              {linkCmdCopied ? (
-                <CheckIcon className="size-3.5" />
-              ) : (
-                <CopyIcon className="size-3.5" />
-              )}
-              {linkCmdCopied ? <T>Copied</T> : <T>Copy command</T>}
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="outline"
+                onClick={() => copyLinkCmd(`link ${createdLinkCode.code}`)}
+              >
+                {linkCmdCopied ? (
+                  <CheckIcon className="size-3.5" />
+                ) : (
+                  <CopyIcon className="size-3.5" />
+                )}
+                {linkCmdCopied ? <T>Copied</T> : <T>Copy command</T>}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setCreatedLinkCode(null)}>
+                <T>Dismiss</T>
+              </Button>
+            </div>
+          </div>
+        ) : status?.pendingLinkCode ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
+            <T>
+              A single-use link code is active ·{" "}
+              <Var>{status.pendingLinkCode.remainingAttempts}</Var> attempts remaining. Generate a
+              new code to view one in this session.
+            </T>
           </div>
         ) : null}
 

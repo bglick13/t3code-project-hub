@@ -1,16 +1,17 @@
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
+import * as NodeWS from "@effect/platform-node/NodeWS";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import * as Socket from "effect/socket/Socket";
 
-import { encodeJson } from "../projectHubUtils.ts";
+import { encodeJson, scrubInlineSecrets } from "../projectHubUtils.ts";
 import type { SlackEventsApiEnvelope } from "./SlackRouting.ts";
 
 const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
@@ -44,6 +45,11 @@ export interface SlackAuthTestResult {
   readonly botId: string | null;
 }
 
+export interface SlackBotInfoResult {
+  readonly botId: string;
+  readonly appId: string | null;
+}
+
 export interface SlackOpenConnectionResult {
   readonly url: string;
 }
@@ -60,7 +66,7 @@ export interface SlackSocketHelloInfo {
 }
 
 export interface SlackSocketSessionHandlers {
-  readonly onHello?: (info: SlackSocketHelloInfo) => Effect.Effect<void>;
+  readonly onHello?: (info: SlackSocketHelloInfo) => Effect.Effect<void, SlackClientError>;
   readonly onDisconnect?: (reason: string) => Effect.Effect<void>;
   readonly onEventsApi: (envelope: SlackEventsApiEnvelope) => Effect.Effect<void>;
 }
@@ -73,6 +79,10 @@ export class SlackClient extends Context.Service<
   SlackClient,
   {
     readonly authTest: (botToken: string) => Effect.Effect<SlackAuthTestResult, SlackClientError>;
+    readonly botsInfo: (input: {
+      readonly botToken: string;
+      readonly botId: string;
+    }) => Effect.Effect<SlackBotInfoResult, SlackClientError>;
     readonly openSocketConnection: (
       appToken: string,
     ) => Effect.Effect<SlackOpenConnectionResult, SlackClientError>;
@@ -100,23 +110,11 @@ export class SlackClient extends Context.Service<
       readonly socketUrl: string;
       readonly handlers: SlackSocketSessionHandlers;
       readonly livenessTimeoutMs?: number | undefined;
+      readonly pingIntervalMs?: number | undefined;
+      readonly handlerScope?: Scope.Scope | undefined;
     }) => Effect.Effect<SlackSocketSessionOutcome, SlackClientError>;
   }
 >()("t3/projectHub/slack/SlackClient") {}
-
-// Effect drops its listeners before closing a socket that is still connecting, and `ws` then
-// emits an `error` nobody handles, which exits the server.
-const slackWebSocketConstructor = Layer.effect(
-  Socket.WebSocketConstructor,
-  Effect.gen(function* () {
-    const make = yield* Socket.WebSocketConstructor;
-    return (url, options) => {
-      const socket = make(url, options);
-      socket.addEventListener("error", () => undefined);
-      return socket;
-    };
-  }),
-).pipe(Layer.provide(NodeSocket.layerWebSocketConstructor));
 
 const parseRetryAfterSeconds = (rawHeader: string | undefined): number => {
   if (rawHeader === undefined) return DEFAULT_RETRY_AFTER_SECONDS;
@@ -136,8 +134,14 @@ const isAllowedSlackSocketUrl = (rawUrl: string): boolean => {
   }
 };
 
-const decodeSocketFrame = (chunk: Uint8Array | string): Record<string, unknown> | null => {
-  const raw = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+const rawDataToString = (data: NodeWS.RawData): string => {
+  if (typeof data === "string") return data;
+  if (Buffer.isBuffer(data)) return data.toString("utf8");
+  if (Array.isArray(data)) return Buffer.concat(data).toString("utf8");
+  return Buffer.from(data).toString("utf8");
+};
+
+const decodeSocketFrame = (raw: string): Record<string, unknown> | null => {
   try {
     const parsed: unknown = JSON.parse(raw);
     return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
@@ -147,6 +151,11 @@ const decodeSocketFrame = (chunk: Uint8Array | string): Record<string, unknown> 
     return null;
   }
 };
+
+type RawSocketEvent =
+  | { readonly _tag: "message"; readonly raw: string }
+  | { readonly _tag: "close"; readonly code: number; readonly reason: string }
+  | { readonly _tag: "error"; readonly error: unknown };
 
 export interface SlackClientOptions {
   readonly apiBaseUrl?: string | undefined;
@@ -164,15 +173,28 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     method: string,
     token: string,
     body?: Readonly<Record<string, unknown>>,
-    callOptions?: { readonly disableTracing?: boolean | undefined },
+    callOptions?: {
+      readonly disableTracing?: boolean | undefined;
+      readonly httpMethod?: "GET" | "POST" | undefined;
+      readonly query?: Readonly<Record<string, string>> | undefined;
+    },
   ): Effect.Effect<T, SlackClientError> => {
     const requestOnce = Effect.gen(function* () {
-      const url = `${apiBaseUrl}/${method}`;
-      let request = HttpClientRequest.post(url).pipe(
+      const queryParams =
+        callOptions?.query !== undefined
+          ? new URLSearchParams(Object.entries(callOptions.query)).toString()
+          : "";
+      const url =
+        queryParams.length > 0
+          ? `${apiBaseUrl}/${method}?${queryParams}`
+          : `${apiBaseUrl}/${method}`;
+      let request = (
+        callOptions?.httpMethod === "GET" ? HttpClientRequest.get(url) : HttpClientRequest.post(url)
+      ).pipe(
         HttpClientRequest.setHeader("authorization", `Bearer ${token}`),
         HttpClientRequest.setHeader("accept", "application/json"),
       );
-      if (body !== undefined) {
+      if (body !== undefined && callOptions?.httpMethod !== "GET") {
         request = yield* HttpClientRequest.bodyJson(request, body).pipe(
           Effect.mapError((cause) => new SlackClientError({ operation: method, cause })),
         );
@@ -250,6 +272,27 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
     },
   );
 
+  const botsInfo: SlackClient["Service"]["botsInfo"] = Effect.fn("SlackClient.botsInfo")(
+    function* (input) {
+      const res = yield* callSlackApi<{
+        readonly bot?:
+          | {
+              readonly id?: unknown;
+              readonly app_id?: unknown;
+            }
+          | undefined;
+      }>("bots.info", input.botToken, undefined, {
+        httpMethod: "GET",
+        query: { bot: input.botId },
+      });
+      const bot = res.bot;
+      return {
+        botId: typeof bot?.id === "string" && bot.id.length > 0 ? bot.id : input.botId,
+        appId: typeof bot?.app_id === "string" && bot.app_id.length > 0 ? bot.app_id : null,
+      };
+    },
+  );
+
   // Tracing is disabled around apps.connections.open so the WSS ticket URL never leaks into spans.
   const openSocketConnection: SlackClient["Service"]["openSocketConnection"] = Effect.fnUntraced(
     function* (appToken: string) {
@@ -279,12 +322,14 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
   const chatPostMessage: SlackClient["Service"]["chatPostMessage"] = Effect.fn(
     "SlackClient.chatPostMessage",
   )(function* (input) {
+    // Always scrub inline secrets at the shared Slack outbound boundary.
+    const safeText = scrubInlineSecrets(input.text);
     const res = yield* callSlackApi<{ readonly channel?: unknown; readonly ts?: unknown }>(
       "chat.postMessage",
       input.botToken,
       {
         channel: input.channel,
-        text: input.text,
+        text: safeText,
         ...(input.threadTs !== undefined ? { thread_ts: input.threadTs } : {}),
         unfurl_links: input.unfurlLinks ?? false,
         unfurl_media: input.unfurlMedia ?? false,
@@ -340,147 +385,299 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
           });
         }
         const livenessTimeoutMs = input.livenessTimeoutMs ?? DEFAULT_LIVENESS_WATCHDOG_MS;
-        const socket = yield* Socket.makeWebSocket(input.socketUrl, {
-          openTimeout: Duration.millis(SOCKET_OPEN_TIMEOUT_MS),
-        }).pipe(
-          Effect.provide(slackWebSocketConstructor),
-          Effect.mapError((cause) => new SlackClientError({ operation: "socket.open", cause })),
-        );
-        const writer = yield* socket.writer;
-        const reader = yield* socket.reader.pipe(
-          Effect.mapError((cause) => new SlackClientError({ operation: "socket.open", cause })),
-        );
-        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const lastActivityRef = yield* Ref.make(nowMs);
-        const disconnectReasonRef = yield* Ref.make<string | null>(null);
-        const activeHandlers = yield* Ref.make(new Set<Fiber.Fiber<void, never>>());
+        const pingIntervalMs =
+          input.pingIntervalMs ?? Math.max(50, Math.min(15_000, Math.floor(livenessTimeoutMs / 3)));
 
-        const trackHandler =
-          // Per-frame handler fork shares the socket loop lifecycle without per-frame span noise.
-          Effect.fnUntraced(function* (effect: Effect.Effect<void>) {
-            const fiber = yield* Effect.forkScoped(
-              effect.pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Slack Socket Mode event handler failed", {
-                    cause: String(cause),
+        const clock = yield* Clock.Clock;
+        const eventQueue = yield* Queue.unbounded<RawSocketEvent>();
+        let lastActivityMs = clock.currentTimeMillisUnsafe();
+        const disconnectReasonRef = yield* Ref.make<string | null>(null);
+        const activeHandlers = new Set<Fiber.Fiber<void, never>>();
+
+        const ws = yield* Effect.acquireRelease(
+          Effect.callback<NodeWS.WebSocket, SlackClientError>((resume) => {
+            let settled = false;
+            const socket = new NodeWS.WebSocket(input.socketUrl, {
+              handshakeTimeout: SOCKET_OPEN_TIMEOUT_MS,
+            });
+            const onOpen = () => {
+              if (settled) return;
+              settled = true;
+              lastActivityMs = clock.currentTimeMillisUnsafe();
+              socket.off("error", onOpenError);
+              socket.off("close", onOpenClose);
+              resume(Effect.succeed(socket));
+            };
+            const onOpenError = (error: Error) => {
+              if (settled) return;
+              settled = true;
+              socket.off("open", onOpen);
+              socket.off("close", onOpenClose);
+              resume(Effect.fail(new SlackClientError({ operation: "socket.open", cause: error })));
+            };
+            const onOpenClose = (code: number, reasonBuf: Buffer) => {
+              if (settled) return;
+              settled = true;
+              socket.off("open", onOpen);
+              socket.off("error", onOpenError);
+              resume(
+                Effect.fail(
+                  new SlackClientError({
+                    operation: "socket.open",
+                    cause: new Error(
+                      `Socket closed during handshake (${code}): ${reasonBuf.toString("utf8")}`,
+                    ),
                   }),
                 ),
-              ),
-            );
-            yield* Ref.update(activeHandlers, (set) => {
-              const next = new Set(set);
-              next.add(fiber);
-              return next;
+              );
+            };
+            // Always keep a no-op error listener so late ws errors after close never crash Node.
+            socket.on("error", () => undefined);
+            socket.once("open", onOpen);
+            socket.once("error", onOpenError);
+            socket.once("close", onOpenClose);
+            return Effect.sync(() => {
+              if (!settled) {
+                settled = true;
+                socket.off("open", onOpen);
+                socket.off("error", onOpenError);
+                socket.off("close", onOpenClose);
+                try {
+                  socket.terminate();
+                } catch {
+                  // ignore
+                }
+              }
             });
-          });
+          }),
+          (socket) =>
+            Effect.sync(() => {
+              socket.removeAllListeners("message");
+              socket.removeAllListeners("ping");
+              socket.removeAllListeners("pong");
+              socket.removeAllListeners("close");
+              // Preserve a no-op error listener while terminating so ws never throws unhandled errors.
+              socket.removeAllListeners("error");
+              socket.on("error", () => undefined);
+              if (
+                socket.readyState === NodeWS.WebSocket.OPEN ||
+                socket.readyState === NodeWS.WebSocket.CONNECTING
+              ) {
+                try {
+                  socket.terminate();
+                } catch {
+                  // ignore
+                }
+              }
+            }),
+        );
 
+        const onMessage = (data: NodeWS.RawData) => {
+          lastActivityMs = clock.currentTimeMillisUnsafe();
+          Queue.offerUnsafe(eventQueue, { _tag: "message", raw: rawDataToString(data) });
+        };
+        const onPing = () => {
+          lastActivityMs = clock.currentTimeMillisUnsafe();
+        };
+        const onPong = () => {
+          lastActivityMs = clock.currentTimeMillisUnsafe();
+        };
+        const onClose = (code: number, reasonBuf: Buffer) => {
+          Queue.offerUnsafe(eventQueue, {
+            _tag: "close",
+            code,
+            reason: reasonBuf.toString("utf8"),
+          });
+        };
+        const onError = (error: Error) => {
+          Queue.offerUnsafe(eventQueue, { _tag: "error", error });
+        };
+
+        ws.on("message", onMessage);
+        ws.on("ping", onPing);
+        ws.on("pong", onPong);
+        ws.on("close", onClose);
+        ws.on("error", onError);
+
+        // Fork ACKed event handlers outside the per-socket Scope so an unclean socket drop never
+        // cancels in-flight handlers before SQLite commit, and prune each fiber on completion.
+        const spawnHandler = Effect.fnUntraced(function* (effect: Effect.Effect<void>) {
+          const wrapped = effect.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Slack Socket Mode event handler failed", {
+                cause: String(cause),
+              }),
+            ),
+          );
+          let fiberRef: Fiber.Fiber<void, never> | null = null;
+          const runnable = wrapped.pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (fiberRef !== null) {
+                  activeHandlers.delete(fiberRef);
+                }
+              }),
+            ),
+          );
+          const fiber =
+            input.handlerScope !== undefined
+              ? yield* Effect.forkIn(runnable, input.handlerScope)
+              : yield* Effect.forkDetach(runnable);
+          fiberRef = fiber;
+          activeHandlers.add(fiber);
+          if (fiber.pollUnsafe() !== undefined) {
+            activeHandlers.delete(fiber);
+          }
+        });
+
+        // Protocol-level ping/pong liveness keeps healthy idle sockets open while detecting dead links.
         const watchdog = Effect.gen(function* () {
-          const checkIntervalMs = Math.max(50, Math.min(5_000, Math.floor(livenessTimeoutMs / 3)));
           while (true) {
-            yield* Effect.sleep(Duration.millis(checkIntervalMs));
-            const last = yield* Ref.get(lastActivityRef);
-            const current = DateTime.toEpochMillis(yield* DateTime.now);
-            if (current - last >= livenessTimeoutMs) {
+            yield* Effect.sleep(Duration.millis(pingIntervalMs));
+            if (clock.currentTimeMillisUnsafe() - lastActivityMs >= livenessTimeoutMs) {
               yield* Ref.set(disconnectReasonRef, "liveness_timeout");
-              yield* writer
-                .write(new Socket.CloseEvent(1000, "liveness_timeout"))
-                .pipe(Effect.ignore);
+              yield* Effect.sync(() => {
+                try {
+                  ws.terminate();
+                } catch {
+                  // ignore
+                }
+              });
               return;
             }
+            yield* Effect.sync(() => {
+              if (ws.readyState === NodeWS.WebSocket.OPEN) {
+                try {
+                  ws.ping();
+                } catch {
+                  // ignore
+                }
+              }
+            });
           }
         });
 
         const pump = Effect.gen(function* () {
           while (true) {
-            const chunks = yield* reader.pull;
-            for (const chunk of chunks) {
-              const current = DateTime.toEpochMillis(yield* DateTime.now);
-              yield* Ref.set(lastActivityRef, current);
+            const ev = yield* Queue.take(eventQueue);
+            if (ev._tag === "error") {
+              const reason = yield* Ref.get(disconnectReasonRef);
+              if (reason !== null) return;
+              return yield* new SlackClientError({ operation: "socket.run", cause: ev.error });
+            }
+            if (ev._tag === "close") {
+              const reason = yield* Ref.get(disconnectReasonRef);
+              if (reason !== null || ev.code === 1000) return;
+              return yield* new SlackClientError({
+                operation: "socket.run",
+                cause: new Error(`Slack socket closed unexpectedly (${ev.code}): ${ev.reason}`),
+              });
+            }
 
-              const frame = decodeSocketFrame(chunk);
-              if (frame === null) continue;
+            const frame = decodeSocketFrame(ev.raw);
+            if (frame === null) continue;
 
-              const envelopeId =
-                typeof frame.envelope_id === "string" && frame.envelope_id.length > 0
-                  ? frame.envelope_id
+            const envelopeId =
+              typeof frame.envelope_id === "string" && frame.envelope_id.length > 0
+                ? frame.envelope_id
+                : null;
+            if (envelopeId !== null) {
+              // ACK immediately before async handler work so Slack always sees <50ms ACK.
+              yield* Effect.sync(() => {
+                if (ws.readyState === NodeWS.WebSocket.OPEN) {
+                  try {
+                    ws.send(encodeJson({ envelope_id: envelopeId }));
+                  } catch {
+                    // ignore
+                  }
+                }
+              });
+            }
+
+            const frameType = typeof frame.type === "string" ? frame.type : "";
+            if (frameType === "hello") {
+              const numConnections =
+                typeof frame.num_connections === "number" && Number.isFinite(frame.num_connections)
+                  ? Math.max(0, Math.trunc(frame.num_connections))
+                  : 1;
+              const connInfo =
+                frame.connection_info !== null &&
+                typeof frame.connection_info === "object" &&
+                !Array.isArray(frame.connection_info)
+                  ? (frame.connection_info as Record<string, unknown>)
                   : null;
-              if (envelopeId !== null) {
-                // ACK immediately before running async handler work so Slack always sees <50ms ACK.
-                yield* writer.write(encodeJson({ envelope_id: envelopeId })).pipe(Effect.ignore);
-              }
-
-              const frameType = typeof frame.type === "string" ? frame.type : "";
-              if (frameType === "hello") {
-                const numConnections =
-                  typeof frame.num_connections === "number" &&
-                  Number.isFinite(frame.num_connections)
-                    ? Math.max(0, Math.trunc(frame.num_connections))
-                    : 1;
-                const connInfo =
-                  frame.connection_info !== null &&
-                  typeof frame.connection_info === "object" &&
-                  !Array.isArray(frame.connection_info)
-                    ? (frame.connection_info as Record<string, unknown>)
-                    : null;
-                const debugInfo =
-                  frame.debug_info !== null &&
-                  typeof frame.debug_info === "object" &&
-                  !Array.isArray(frame.debug_info)
-                    ? (frame.debug_info as Record<string, unknown>)
-                    : null;
-                const appId =
-                  typeof connInfo?.app_id === "string" && connInfo.app_id.length > 0
-                    ? connInfo.app_id
-                    : null;
-                const approxSeconds =
-                  typeof debugInfo?.approximate_connection_time === "number" &&
-                  Number.isFinite(debugInfo.approximate_connection_time)
-                    ? debugInfo.approximate_connection_time
-                    : null;
-                if (input.handlers.onHello !== undefined) {
-                  yield* trackHandler(
-                    input.handlers.onHello({
-                      numConnections,
-                      appId,
-                      approximateConnectionTimeSeconds: approxSeconds,
-                    }),
+              const debugInfo =
+                frame.debug_info !== null &&
+                typeof frame.debug_info === "object" &&
+                !Array.isArray(frame.debug_info)
+                  ? (frame.debug_info as Record<string, unknown>)
+                  : null;
+              const appId =
+                typeof connInfo?.app_id === "string" && connInfo.app_id.length > 0
+                  ? connInfo.app_id
+                  : null;
+              const approxSeconds =
+                typeof debugInfo?.approximate_connection_time === "number" &&
+                Number.isFinite(debugInfo.approximate_connection_time)
+                  ? debugInfo.approximate_connection_time
+                  : null;
+              if (input.handlers.onHello !== undefined) {
+                yield* input.handlers
+                  .onHello({
+                    numConnections,
+                    appId,
+                    approximateConnectionTimeSeconds: approxSeconds,
+                  })
+                  .pipe(
+                    Effect.tapError((error) =>
+                      Effect.sync(() => {
+                        if (ws.readyState === NodeWS.WebSocket.OPEN) {
+                          try {
+                            ws.close(1000, error.slackError ?? "hello_rejected");
+                          } catch {
+                            // ignore
+                          }
+                        }
+                      }),
+                    ),
                   );
-                }
-                continue;
               }
+              continue;
+            }
 
-              if (frameType === "disconnect") {
-                const reason =
-                  typeof frame.reason === "string" && frame.reason.length > 0
-                    ? frame.reason
-                    : "disconnect";
-                yield* Ref.set(disconnectReasonRef, reason);
-                if (input.handlers.onDisconnect !== undefined) {
-                  yield* trackHandler(input.handlers.onDisconnect(reason));
+            if (frameType === "disconnect") {
+              const reason =
+                typeof frame.reason === "string" && frame.reason.length > 0
+                  ? frame.reason
+                  : "disconnect";
+              yield* Ref.set(disconnectReasonRef, reason);
+              if (input.handlers.onDisconnect !== undefined) {
+                yield* spawnHandler(input.handlers.onDisconnect(reason));
+              }
+              yield* Effect.sync(() => {
+                if (ws.readyState === NodeWS.WebSocket.OPEN) {
+                  try {
+                    ws.close(1000, reason);
+                  } catch {
+                    // ignore
+                  }
                 }
-                yield* writer.write(new Socket.CloseEvent(1000, reason)).pipe(Effect.ignore);
-                return;
-              }
+              });
+              return;
+            }
 
-              if (
-                frameType === "events_api" &&
-                frame.payload !== null &&
-                typeof frame.payload === "object" &&
-                !Array.isArray(frame.payload)
-              ) {
-                yield* trackHandler(
-                  input.handlers.onEventsApi(frame.payload as SlackEventsApiEnvelope),
-                );
-              }
+            if (
+              frameType === "events_api" &&
+              frame.payload !== null &&
+              typeof frame.payload === "object" &&
+              !Array.isArray(frame.payload)
+            ) {
+              yield* spawnHandler(
+                input.handlers.onEventsApi(frame.payload as SlackEventsApiEnvelope),
+              );
             }
           }
-        }).pipe(
-          Effect.catchIf(
-            (error) => error.reason._tag === "SocketCloseError" && error.reason.code === 1000,
-            () => Effect.void,
-          ),
-          Effect.mapError((cause) => new SlackClientError({ operation: "socket.run", cause })),
-        );
+        });
 
         yield* Effect.raceFirst(pump, watchdog).pipe(
           Effect.catchTags({
@@ -491,8 +688,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
           }),
         );
 
-        const pending = yield* Ref.get(activeHandlers);
-        for (const fiber of pending) {
+        for (const fiber of Array.from(activeHandlers)) {
           yield* Fiber.await(fiber).pipe(Effect.ignore);
         }
         const reason = (yield* Ref.get(disconnectReasonRef)) ?? "closed";
@@ -502,6 +698,7 @@ export const makeSlackClient = Effect.fn("SlackClient.make")(function* (
 
   return SlackClient.of({
     authTest,
+    botsInfo,
     openSocketConnection,
     chatPostMessage,
     addReaction,

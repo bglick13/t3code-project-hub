@@ -24583,5 +24583,14 @@
   "d0dd0384ce558a0b": "Conecta un entorno para configurar los ajustes de Slack de Project Hub.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Operadores de Slack autorizados",
-  "2c43128b48688a43": "Project Hubs habilitados para Slack"
+  "2c43128b48688a43": "Project Hubs habilitados para Slack",
+  "786801ae9396f30b": [
+    "Hay un código de enlace de un solo uso activo · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "intentos restantes. Genera un nuevo código para verlo en esta sesión."
+  ]
 }

@@ -24654,5 +24654,14 @@
   "d0dd0384ce558a0b": "Verbinden Sie eine Umgebung, um die Project-Hub-Slack-Einstellungen zu konfigurieren.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Autorisierte Slack-Operatoren",
-  "2c43128b48688a43": "Slack-aktivierte Project Hubs"
+  "2c43128b48688a43": "Slack-aktivierte Project Hubs",
+  "786801ae9396f30b": [
+    "Ein einmaliger Verbindungscode ist aktiv · noch ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "Versuche übrig. Erstelle einen neuen Code, um ihn in dieser Sitzung anzuzeigen."
+  ]
 }

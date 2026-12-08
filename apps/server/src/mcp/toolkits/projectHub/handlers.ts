@@ -3856,8 +3856,16 @@ const makeHandlers = (
                 input.relatedTaskId.trim().length === 0
                   ? input.relatedTaskId
                   : yield* resolveBoardTaskId(hub, projectId, input.relatedTaskId);
+              const isOwnCoordinator = access.isCoordinator && !access.reachedFromOtherHub;
               const replyToInboxEventId = input.replyToInboxEventId;
               if (replyToInboxEventId !== undefined) {
+                if (!isOwnCoordinator) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message:
+                      "`project_hub notify_user`: `replyToInboxEventId` may only be used by the target Project Hub's own Coordinator.",
+                  });
+                }
                 const targetInboxEvent = yield* hub.inbox
                   .getEventById(projectId, replyToInboxEventId)
                   .pipe(Effect.mapError(mapDomainError));
@@ -3867,10 +3875,9 @@ const makeHandlers = (
                   );
                 }
               }
-              const sourceRunId =
-                access.isCoordinator && !access.reachedFromOtherHub
-                  ? (access.caller.caller?.activeRunId ?? null)
-                  : null;
+              const sourceRunId = isOwnCoordinator
+                ? (access.caller.caller?.activeRunId ?? null)
+                : null;
               return {
                 outboxMessage: yield* hub.outbox
                   .publish({
@@ -3880,6 +3887,7 @@ const makeHandlers = (
                     body,
                     ...(sourceRunId === null ? {} : { sourceRunId }),
                     ...(replyToInboxEventId === undefined ? {} : { replyToInboxEventId }),
+                    ...(isOwnCoordinator ? { slackReplyEligible: true } : {}),
                     ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
                     ...(resolvedRelatedTaskId === undefined
                       ? {}

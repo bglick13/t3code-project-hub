@@ -5853,6 +5853,25 @@ it.effect(
           expect(failureOf(badReplyTarget).code).toBe("invalid_request");
           expect(failureOf(badReplyTarget).message).toContain("replyToInboxEventId");
 
+          // Cross-project Coordinator A cannot pass a valid replyToInboxEventId belonging to Project B.
+          const projectBInboxEvent = yield* hub.inbox.enqueue({
+            projectId: projB,
+            kind: "user_message",
+            sourceType: "user",
+            sourceId: "slack:C01BETA:1733659999.000100",
+            payload: { text: "hello project B" },
+          });
+          const crossProjectReply = yield* run("project_hub", {
+            action: "notify_user",
+            projectId: projB,
+            level: "attention",
+            title: "Cross-project spoof",
+            body: "Should reject cross-project replyToInboxEventId",
+            replyToInboxEventId: projectBInboxEvent.id,
+          });
+          expect(failureOf(crossProjectReply).code).toBe("capability_denied");
+          expect(failureOf(crossProjectReply).message).toContain("replyToInboxEventId");
+
           // 5. project_hub and project_memory invalid_request clarity checks.
           const missingSchedule = yield* run("project_hub", {
             action: "schedule_timer",

@@ -8,6 +8,10 @@ export const SLACK_APP_MANIFEST_YAML = `display_information:
   name: B3 Project Hub
   description: Bridge Slack mentions and DMs to B3 Project Hub Coordinators
 features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
   bot_user:
     display_name: B3 Hub
     always_online: true

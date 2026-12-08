@@ -26263,5 +26263,14 @@
   "d0dd0384ce558a0b": "Połącz środowisko, aby skonfigurować ustawienia Slacka w Project Hub.",
   "e05682fd36bc217f": "Slack",
   "d63da11ab5ca5a99": "Autoryzowani operatorzy Slacka",
-  "2c43128b48688a43": "Project Huby z włączonym Slackiem"
+  "2c43128b48688a43": "Project Huby z włączonym Slackiem",
+  "786801ae9396f30b": [
+    "Jednorazowy kod łączenia jest aktywny · pozostało prób: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "Wygeneruj nowy kod, aby wyświetlić go w tej sesji."
+  ]
 }

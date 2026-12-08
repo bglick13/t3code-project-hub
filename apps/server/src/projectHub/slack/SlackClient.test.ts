@@ -1,10 +1,14 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- loopback HTTP/TCP test doubles for Slack API & Socket Mode
+import * as NodeCrypto from "node:crypto";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- loopback HTTP test double for Slack Web API
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import { FetchHttpClient } from "effect/http";
@@ -15,14 +19,33 @@ const startLoopbackSlackFixture = () =>
   Effect.acquireRelease(
     Effect.promise(async () => {
       let postAttempts = 0;
+      const postedTexts: Array<string> = [];
       const receivedAcks: Array<string> = [];
-      let activeWs: NodeWS.WebSocket | null = null;
+      const ackWaiters = new Map<string, () => void>();
+      const connectedSockets: Array<NodeWS.WebSocket> = [];
+      const pendingSocketResolvers: Array<(ws: NodeWS.WebSocket) => void> = [];
+
+      const nextWsConnected = (): Promise<NodeWS.WebSocket> => {
+        const queued = connectedSockets.shift();
+        if (queued !== undefined) return Promise.resolve(queued);
+        return new Promise<NodeWS.WebSocket>((resolve) => {
+          pendingSocketResolvers.push(resolve);
+        });
+      };
+
+      const waitForAck = (envelopeId: string): Promise<void> => {
+        if (receivedAcks.includes(envelopeId)) return Promise.resolve();
+        return new Promise<void>((resolve) => {
+          ackWaiters.set(envelopeId, resolve);
+        });
+      };
 
       const server = NodeHttp.createServer((req, res) => {
         const chunks: Array<Buffer> = [];
         req.on("data", (chunk: Buffer) => chunks.push(chunk));
         req.on("end", () => {
-          if (req.url === "/auth.test") {
+          const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+          if (parsedUrl.pathname === "/auth.test") {
             res.writeHead(200, { "content-type": "application/json" });
             res.end(
               JSON.stringify({
@@ -35,7 +58,18 @@ const startLoopbackSlackFixture = () =>
             );
             return;
           }
-          if (req.url === "/apps.connections.open") {
+          if (parsedUrl.pathname === "/bots.info") {
+            const botId = parsedUrl.searchParams.get("bot") ?? "B01BOT";
+            res.writeHead(200, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: true,
+                bot: { id: botId, app_id: "A01APP" },
+              }),
+            );
+            return;
+          }
+          if (parsedUrl.pathname === "/apps.connections.open") {
             const address = server.address();
             const port = typeof address === "object" && address !== null ? address.port : 0;
             res.writeHead(200, { "content-type": "application/json" });
@@ -47,8 +81,17 @@ const startLoopbackSlackFixture = () =>
             );
             return;
           }
-          if (req.url === "/chat.postMessage") {
+          if (parsedUrl.pathname === "/chat.postMessage") {
             postAttempts += 1;
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            try {
+              const body = JSON.parse(rawBody) as { text?: string };
+              if (typeof body.text === "string") {
+                postedTexts.push(body.text);
+              }
+            } catch {
+              // ignore
+            }
             if (postAttempts === 1) {
               res.writeHead(429, { "retry-after": "1" });
               res.end("ratelimited");
@@ -58,7 +101,7 @@ const startLoopbackSlackFixture = () =>
             res.end(JSON.stringify({ ok: true, channel: "C01TEST", ts: "1733659200.999999" }));
             return;
           }
-          if (req.url === "/reactions.add") {
+          if (parsedUrl.pathname === "/reactions.add") {
             res.writeHead(200, { "content-type": "application/json" });
             res.end(JSON.stringify({ ok: false, error: "already_reacted" }));
             return;
@@ -69,22 +112,32 @@ const startLoopbackSlackFixture = () =>
       });
 
       const wss = new NodeWS.WebSocketServer({ server, path: "/socket" });
-      let resolveWsConnected: ((ws: NodeWS.WebSocket) => void) | null = null;
-      const wsConnected = new Promise<NodeWS.WebSocket>((resolve) => {
-        resolveWsConnected = resolve;
-      });
+      const allSockets = new Set<NodeWS.WebSocket>();
       wss.on("connection", (ws) => {
-        activeWs = ws;
+        allSockets.add(ws);
+        ws.on("close", () => allSockets.delete(ws));
         ws.on("message", (data) => {
           const text = data.toString("utf8");
           try {
             const parsed = JSON.parse(text) as { envelope_id?: string };
-            if (parsed.envelope_id) receivedAcks.push(parsed.envelope_id);
+            if (parsed.envelope_id) {
+              receivedAcks.push(parsed.envelope_id);
+              const waiter = ackWaiters.get(parsed.envelope_id);
+              if (waiter !== undefined) {
+                ackWaiters.delete(parsed.envelope_id);
+                waiter();
+              }
+            }
           } catch {
             // ignore non-json
           }
         });
-        resolveWsConnected?.(ws);
+        const resolver = pendingSocketResolvers.shift();
+        if (resolver !== undefined) {
+          resolver(ws);
+        } else {
+          connectedSockets.push(ws);
+        }
       });
 
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -93,11 +146,16 @@ const startLoopbackSlackFixture = () =>
 
       return {
         apiBaseUrl: `http://127.0.0.1:${port}`,
+        socketUrl: `ws://127.0.0.1:${port}/socket`,
         getPostAttempts: () => postAttempts,
+        postedTexts,
         receivedAcks,
-        wsConnected,
+        nextWsConnected,
+        waitForAck,
         close: async () => {
-          activeWs?.close();
+          for (const ws of allSockets) {
+            ws.terminate();
+          }
           await new Promise<void>((resolve) => wss.close(() => resolve()));
           await new Promise<void>((resolve) => server.close(() => resolve()));
         },
@@ -106,8 +164,56 @@ const startLoopbackSlackFixture = () =>
     (fixture) => Effect.promise(() => fixture.close()),
   );
 
+const startBlackholedWebSocketServer = () =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      const sockets = new Set<NodeNet.Socket>();
+      const server = NodeNet.createServer((socket) => {
+        sockets.add(socket);
+        socket.on("close", () => sockets.delete(socket));
+        let upgraded = false;
+        let buffer = "";
+        socket.on("data", (chunk) => {
+          if (upgraded) {
+            // Blackhole all subsequent frames (including WebSocket pings): never send pong!
+            return;
+          }
+          buffer += chunk.toString("utf8");
+          if (!buffer.includes("\r\n\r\n")) return;
+          const keyMatch = /Sec-WebSocket-Key:\s*([^\r\n]+)/i.exec(buffer);
+          const key = keyMatch?.[1]?.trim() ?? "";
+          const accept = NodeCrypto.createHash("sha1")
+            .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+            .digest("base64");
+          upgraded = true;
+          socket.write(
+            [
+              "HTTP/1.1 101 Switching Protocols",
+              "Upgrade: websocket",
+              "Connection: Upgrade",
+              `Sec-WebSocket-Accept: ${accept}`,
+              "",
+              "",
+            ].join("\r\n"),
+          );
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      return {
+        socketUrl: `ws://127.0.0.1:${port}/blackhole`,
+        close: async () => {
+          for (const s of sockets) s.destroy();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+        },
+      };
+    }),
+    (fixture) => Effect.promise(() => fixture.close()),
+  );
+
 it.live(
-  "handles auth.test, 429 Retry-After, idempotent reactions, immediate envelope ACK, and refresh_requested disconnect",
+  "handles auth.test, bots.info, 429 Retry-After, secret scrubbing, idempotent reactions, immediate envelope ACK, and refresh_requested disconnect",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -125,14 +231,26 @@ it.live(
           botId: "B01BOT",
         });
 
-        // 429 Retry-After retries automatically and succeeds on attempt 2.
+        const botInfo = yield* client.botsInfo({
+          botToken: "xoxb-test-token",
+          botId: "B01BOT",
+        });
+        expect(botInfo).toEqual({
+          botId: "B01BOT",
+          appId: "A01APP",
+        });
+
+        // 429 Retry-After retries automatically and scrubs inline secrets at the postMessage boundary.
         const posted = yield* client.chatPostMessage({
           botToken: "xoxb-test-token",
           channel: "C01TEST",
-          text: "hello",
+          text: "hello xoxb-1234567890-secretvalue and Bearer superSecretToken123",
         });
         expect(posted).toEqual({ channel: "C01TEST", ts: "1733659200.999999" });
         expect(fixture.getPostAttempts()).toBe(2);
+        expect(fixture.postedTexts.at(-1)).not.toContain("xoxb-1234567890");
+        expect(fixture.postedTexts.at(-1)).not.toContain("superSecretToken123");
+        expect(fixture.postedTexts.at(-1)).toContain("[redacted]");
 
         // `already_reacted` is treated as idempotent success.
         yield* client.addReaction({
@@ -171,7 +289,7 @@ it.live(
           }),
         );
 
-        const serverWs = yield* Effect.promise(() => fixture.wsConnected);
+        const serverWs = yield* Effect.promise(() => fixture.nextWsConnected());
         serverWs.send(
           JSON.stringify({
             type: "hello",
@@ -206,6 +324,124 @@ it.live(
         expect(outcome.reason).toBe("refresh_requested");
         expect(yield* Ref.get(disconnectReasonRef)).toBe("refresh_requested");
         expect(fixture.receivedAcks).toContain("env-42");
+      }),
+    ),
+);
+
+it.live(
+  "completes ACKed Socket Mode handlers even when the WebSocket drops abruptly mid-handler",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* startLoopbackSlackFixture();
+        const client = yield* SlackClient.makeSlackClient({
+          apiBaseUrl: fixture.apiBaseUrl,
+          allowCustomSocketHost: true,
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+
+        const handlerStarted = yield* Deferred.make<void>();
+        const allowCommit = yield* Deferred.make<void>();
+        const committed = yield* Deferred.make<string>();
+
+        const sessionFiber = yield* Effect.forkChild(
+          client.runSocketSession({
+            socketUrl: fixture.socketUrl,
+            handlers: {
+              onEventsApi: (envelope) =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(handlerStarted, undefined);
+                  yield* Deferred.await(allowCommit);
+                  yield* Deferred.succeed(committed, envelope.event_id ?? "");
+                }),
+            },
+          }),
+        );
+
+        const serverWs = yield* Effect.promise(() => fixture.nextWsConnected());
+        serverWs.send(
+          JSON.stringify({
+            envelope_id: "env-drop-mid",
+            type: "events_api",
+            payload: {
+              team_id: "T01LOOP",
+              api_app_id: "A01APP",
+              event_id: "EvDropMid",
+              event: {
+                type: "app_mention",
+                user: "U01ALICE",
+                channel: "C01TEST",
+                ts: "2.2",
+                text: "persist me",
+              },
+            },
+          }),
+        );
+
+        // Wait for both ACK and handler start, then abruptly reset the TCP/WS socket mid-handler.
+        yield* Effect.promise(() => fixture.waitForAck("env-drop-mid"));
+        yield* Deferred.await(handlerStarted);
+        serverWs.terminate();
+
+        // The socket session fails with an unclean-close error so the caller can reconnect...
+        const sessionExit = yield* Fiber.await(sessionFiber);
+        expect(Exit.isFailure(sessionExit)).toBe(true);
+
+        // ...while the already-ACKed handler fiber continues undisturbed and commits!
+        yield* Deferred.succeed(allowCommit, undefined);
+        expect(yield* Deferred.await(committed)).toBe("EvDropMid");
+      }),
+    ),
+);
+
+it.live(
+  "keeps healthy idle sockets alive via WebSocket ping/pong while disconnecting blackholed sockets",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fixture = yield* startLoopbackSlackFixture();
+        const blackhole = yield* startBlackholedWebSocketServer();
+        const client = yield* SlackClient.makeSlackClient({
+          apiBaseUrl: fixture.apiBaseUrl,
+          allowCustomSocketHost: true,
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+
+        // 1. Healthy idle socket sending zero JSON frames stays alive past livenessTimeoutMs via ping/pong.
+        const fivePingsReceived = yield* Deferred.make<number>();
+        const healthyFiber = yield* Effect.forkChild(
+          client.runSocketSession({
+            socketUrl: fixture.socketUrl,
+            livenessTimeoutMs: 250,
+            pingIntervalMs: 60,
+            handlers: {
+              onEventsApi: () => Effect.void,
+            },
+          }),
+        );
+        const healthyWs = yield* Effect.promise(() => fixture.nextWsConnected());
+        let pingCount = 0;
+        healthyWs.on("ping", () => {
+          pingCount += 1;
+          if (pingCount >= 5) {
+            Deferred.doneUnsafe(fivePingsReceived, Exit.succeed(pingCount));
+          }
+        });
+        expect(yield* Deferred.await(fivePingsReceived)).toBeGreaterThanOrEqual(5);
+        expect(healthyFiber.pollUnsafe()).toBeUndefined();
+
+        healthyWs.send(JSON.stringify({ type: "disconnect", reason: "refresh_requested" }));
+        const healthyOutcome = yield* Fiber.join(healthyFiber);
+        expect(healthyOutcome.reason).toBe("refresh_requested");
+
+        // 2. Blackholed socket that ignores pings disconnects with liveness_timeout.
+        const deadOutcome = yield* client.runSocketSession({
+          socketUrl: blackhole.socketUrl,
+          livenessTimeoutMs: 220,
+          pingIntervalMs: 55,
+          handlers: {
+            onEventsApi: () => Effect.void,
+          },
+        });
+        expect(deadOutcome.reason).toBe("liveness_timeout");
       }),
     ),
 );

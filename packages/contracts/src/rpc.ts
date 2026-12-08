@@ -77,6 +77,7 @@ import {
   ProjectHubScheduleUpstreamWatchdogResult,
   ProjectHubSlackConnectInput,
   ProjectHubSlackCreateLinkCodeInput,
+  ProjectHubSlackCreateLinkCodeResult,
   ProjectHubSlackDisconnectInput,
   ProjectHubSlackGetStatusInput,
   ProjectHubSlackStatus,
@@ -3098,7 +3099,7 @@ const WsProjectHubSlackDisconnectRpc = Rpc.make(WS_METHODS.projectHubSlackDiscon
 
 const WsProjectHubSlackCreateLinkCodeRpc = Rpc.make(WS_METHODS.projectHubSlackCreateLinkCode, {
   payload: ProjectHubSlackCreateLinkCodeInput,
-  success: ProjectHubSlackStatus,
+  success: ProjectHubSlackCreateLinkCodeResult,
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 

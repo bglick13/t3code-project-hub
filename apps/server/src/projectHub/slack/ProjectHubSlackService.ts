@@ -1,19 +1,24 @@
 import type {
   ProjectHubSlackConnectionState,
+  ProjectHubSlackCreateLinkCodeResult,
   ProjectHubSlackHubConfig,
   ProjectHubSlackMirrorOutboxMode,
   ProjectHubSlackStatus,
   ProjectHubSlackUser,
   ProjectId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -29,7 +34,7 @@ import {
   ProjectHubValidationError,
 } from "../ProjectHubErrors.ts";
 import * as ProjectInboxService from "../ProjectInboxService.ts";
-import { isoFromEpochMs, nowEpochMs, nowIso } from "../projectHubUtils.ts";
+import { isoFromEpochMs, nowEpochMs, nowIso, scrubInlineSecrets } from "../projectHubUtils.ts";
 import * as SlackClient from "./SlackClient.ts";
 import * as SlackOutboundMirror from "./SlackOutboundMirror.ts";
 import {
@@ -65,6 +70,17 @@ const CHURN_THRESHOLD = 3;
 
 const INITIAL_RECONNECT_BACKOFF_MS = 1_500;
 const MAX_RECONNECT_BACKOFF_MS = 30_000;
+const INBOUND_DEDUPE_TTL_MS = 10 * 60 * 1000;
+const INBOUND_DEDUPE_MAX_ENTRIES = 2_000;
+const INBOUND_QUEUE_CAPACITY = 256;
+const SHUTDOWN_DRAIN_TIMEOUT_MS = 2_000;
+
+interface CachedWorkspaceIdentity {
+  readonly teamId: string;
+  readonly appId: string;
+  readonly botUserId: string;
+  readonly enabled: boolean;
+}
 
 interface WorkspaceRow {
   readonly team_id: string;
@@ -149,7 +165,7 @@ export class ProjectHubSlackService extends Context.Service<
       readonly clearTokens?: boolean | undefined;
     }) => Effect.Effect<ProjectHubSlackStatus, ProjectHubStorageError>;
     readonly createLinkCode: () => Effect.Effect<
-      ProjectHubSlackStatus,
+      ProjectHubSlackCreateLinkCodeResult,
       ProjectHubSlackServiceError
     >;
     readonly updateUsers: (input: {
@@ -204,9 +220,11 @@ const make = Effect.gen(function* () {
   const socketControlMutex = Semaphore.makeUnsafe(1);
 
   const boundThreads = new Map<string, ProjectId>();
+  const recentInboundEvents = new Map<string, number>();
   const operatorRateWindows = new Map<string, Array<number>>();
   const linkRateWindows = new Map<string, Array<number>>();
 
+  const workspaceCacheRef = yield* Ref.make<CachedWorkspaceIdentity | null>(null);
   const pendingLinkCodeRef = yield* Ref.make<PendingLinkCodeState | null>(null);
   const socketFiberRef = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
   const connectionStateRef = yield* Ref.make<RuntimeConnectionState>({
@@ -216,6 +234,37 @@ const make = Effect.gen(function* () {
     lastError: null,
     lastConnectedAt: null,
   });
+
+  // Service-owned bounded queue & scope keep ACKed Socket Mode envelopes alive across reconnects.
+  const handlerScope = yield* Scope.make();
+  const inboundQueue = yield* Queue.bounded<SlackEventsApiEnvelope, Cause.Done>(
+    INBOUND_QUEUE_CAPACITY,
+  );
+
+  const checkAndRecordInboundDedupe = (key: string, nowMs: number): boolean => {
+    const cutoff = nowMs - INBOUND_DEDUPE_TTL_MS;
+    const existing = recentInboundEvents.get(key);
+    if (existing !== undefined && existing >= cutoff) {
+      return true;
+    }
+    if (existing !== undefined) {
+      recentInboundEvents.delete(key);
+    }
+    for (const [entryKey, ts] of recentInboundEvents) {
+      if (ts < cutoff) {
+        recentInboundEvents.delete(entryKey);
+      } else {
+        break;
+      }
+    }
+    while (recentInboundEvents.size >= INBOUND_DEDUPE_MAX_ENTRIES) {
+      const oldestKey = recentInboundEvents.keys().next().value;
+      if (oldestKey === undefined) break;
+      recentInboundEvents.delete(oldestKey);
+    }
+    recentInboundEvents.set(key, nowMs);
+    return false;
+  };
 
   const getPolicyDeniedBy = (): string | null =>
     Option.isSome(managedPolicyOpt)
@@ -298,6 +347,23 @@ const make = Effect.gen(function* () {
     return rows[0] ?? null;
   });
 
+  const refreshWorkspaceCache = Effect.fnUntraced(function* () {
+    const row = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
+    const cached: CachedWorkspaceIdentity | null =
+      row === null
+        ? null
+        : {
+            teamId: row.team_id,
+            appId: row.app_id,
+            botUserId: row.bot_user_id,
+            enabled: row.enabled === 1,
+          };
+    yield* Ref.set(workspaceCacheRef, cached);
+    return cached;
+  });
+
+  yield* refreshWorkspaceCache();
+
   const loadProjectTitles = Effect.fnUntraced(function* () {
     const titles = new Map<string, string>();
     if (Option.isSome(projectServiceOpt)) {
@@ -375,7 +441,7 @@ const make = Effect.gen(function* () {
         botToken,
         channel,
         threadTs,
-        text,
+        text: scrubInlineSecrets(text),
         unfurlLinks: false,
         unfurlMedia: false,
       })
@@ -411,15 +477,15 @@ const make = Effect.gen(function* () {
     if (getPolicyDeniedBy() !== null) {
       return { outcome: "ignored_policy_denied" };
     }
-    const workspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
-    if (workspace === null || workspace.enabled !== 1) {
+    const workspace = yield* Ref.get(workspaceCacheRef);
+    if (workspace === null || !workspace.enabled) {
       return { outcome: "ignored_disabled" };
     }
 
     const validation = validateInboundSlackEvent(envelope, {
-      teamId: workspace.team_id,
-      appId: workspace.app_id,
-      botUserId: workspace.bot_user_id,
+      teamId: workspace.teamId,
+      appId: workspace.appId,
+      botUserId: workspace.botUserId,
     });
     if (!validation.ok) {
       return { outcome: "ignored_invalid", reason: validation.reason };
@@ -452,7 +518,7 @@ const make = Effect.gen(function* () {
       if (!event.isDm) {
         return { outcome: "ignored_unauthorized" };
       }
-      const candidateCode = parseLinkCommand(event.rawText, workspace.bot_user_id);
+      const candidateCode = parseLinkCommand(event.rawText, workspace.botUserId);
       if (candidateCode === null) {
         return { outcome: "ignored_unauthorized" };
       }
@@ -523,13 +589,20 @@ const make = Effect.gen(function* () {
     if (
       event.eventType === "message" &&
       !event.isDm &&
-      isHumanSideChatterInBoundThread(event.rawText, workspace.bot_user_id)
+      isHumanSideChatterInBoundThread(event.rawText, workspace.botUserId)
     ) {
       return { outcome: "ignored_side_chatter" };
     }
 
-    // In-memory per-operator rate limiting: 10/min and 60/hr.
+    // Deduplicate dual app_mention + message.channels/groups deliveries BEFORE rate limiting
+    // and stateless command execution while keeping durable SQLite dedupe in enqueueIfUnseen.
     const nowMs = yield* nowEpochMs;
+    const inboundDedupeKey = `${event.teamId}:${event.channelId}:${event.ts}`;
+    if (checkAndRecordInboundDedupe(inboundDedupeKey, nowMs)) {
+      return { outcome: "deduplicated" };
+    }
+
+    // In-memory per-operator rate limiting: 10/min and 60/hr.
     const hourWindow = pruneWindow(
       operatorRateWindows.get(event.userId) ?? [],
       nowMs - ONE_HOUR_MS,
@@ -571,7 +644,7 @@ const make = Effect.gen(function* () {
 
     const decision = resolveSlackRoute({
       rawText: event.rawText,
-      botUserId: workspace.bot_user_id,
+      botUserId: workspace.botUserId,
       channelId: event.channelId,
       isDm: event.isDm,
       boundProjectId,
@@ -832,6 +905,7 @@ const make = Effect.gen(function* () {
                 direction,
                 inbox_event_id,
                 delivery_state,
+                reaction_state,
                 created_at
               ) VALUES (
                 ${event.teamId},
@@ -842,6 +916,7 @@ const make = Effect.gen(function* () {
                 'inbound',
                 ${inboxEvent.id},
                 'accepted',
+                'pending',
                 ${committedAt}
               )
             `;
@@ -886,6 +961,21 @@ const make = Effect.gen(function* () {
     envelope,
   ) => inboundMutex.withPermits(1)(handleEventsApiEnvelopeInternal(envelope));
 
+  // Long-lived inbound worker survives WebSocket reconnects and drains cleanly on service shutdown.
+  const inboundWorkerFiber = yield* Effect.forkIn(
+    Effect.gen(function* () {
+      while (true) {
+        const next = yield* Queue.take(inboundQueue).pipe(
+          Effect.asSome,
+          Effect.orElseSucceed(() => Option.none<SlackEventsApiEnvelope>()),
+        );
+        if (Option.isNone(next)) return;
+        yield* handleEventsApiEnvelope(next.value).pipe(Effect.asVoid, Effect.ignore);
+      }
+    }).pipe(Effect.ignoreCause),
+    handlerScope,
+  );
+
   const startSocketLoopIfReady = Effect.fn("ProjectHubSlackService.startSocketLoopIfReady")(
     function* () {
       yield* stopSocketLoop();
@@ -905,8 +995,8 @@ const make = Effect.gen(function* () {
         }));
         return;
       }
-      const workspace = yield* readWorkspaceRow().pipe(Effect.orElseSucceed(() => null));
-      if (workspace === null || workspace.enabled !== 1) {
+      const workspace = yield* refreshWorkspaceCache();
+      if (workspace === null || !workspace.enabled) {
         return;
       }
       const appToken = yield* readSecretString(SLACK_APP_TOKEN_SECRET_NAME).pipe(
@@ -946,18 +1036,40 @@ const make = Effect.gen(function* () {
           const sessionResult = yield* slackClient
             .runSocketSession({
               socketUrl: opened.url,
+              handlerScope,
               handlers: {
                 // Socket lifecycle callbacks run inside the background socket loop.
                 onHello: Effect.fnUntraced(function* (info) {
+                  const currentWorkspace = yield* Ref.get(workspaceCacheRef);
+                  const pinnedAppId = currentWorkspace?.appId ?? workspace.appId;
+                  if (
+                    pinnedAppId.length > 0 &&
+                    info.appId !== null &&
+                    info.appId.length > 0 &&
+                    info.appId !== pinnedAppId
+                  ) {
+                    const mismatchMsg = `Slack Socket Mode app ID mismatch (expected ${pinnedAppId}, got ${info.appId}). Reconnect with App-Level (xapp-) and Bot (xoxb-) tokens from the same Slack app.`;
+                    yield* Ref.update(connectionStateRef, (prev) => ({
+                      ...prev,
+                      state: "error" as const,
+                      numConnections: 0,
+                      lastError: mismatchMsg,
+                    }));
+                    return yield* new SlackClient.SlackClientError({
+                      operation: "socket.hello",
+                      slackError: "app_id_mismatch",
+                    });
+                  }
                   backoffMs = INITIAL_RECONNECT_BACKOFF_MS;
                   const connectedAt = yield* nowIso;
-                  if (info.appId !== null && info.appId.length > 0) {
+                  if (pinnedAppId.length === 0 && info.appId !== null && info.appId.length > 0) {
                     yield* db.sql`
                       UPDATE hub_slack_workspace
                       SET app_id = ${info.appId}, updated_at = ${connectedAt}
-                      WHERE team_id = ${workspace.team_id}
-                        AND (app_id = '' OR app_id != ${info.appId})
+                      WHERE team_id = ${workspace.teamId}
+                        AND app_id = ''
                     `.pipe(Effect.ignore);
+                    yield* refreshWorkspaceCache();
                   }
                   yield* Ref.update(connectionStateRef, (prev) => ({
                     ...prev,
@@ -978,8 +1090,7 @@ const make = Effect.gen(function* () {
                   }));
                   yield* Effect.logInfo("Slack Socket Mode received disconnect", { reason });
                 }),
-                onEventsApi: (envelope) =>
-                  handleEventsApiEnvelope(envelope).pipe(Effect.asVoid, Effect.ignore),
+                onEventsApi: (envelope) => Queue.offer(inboundQueue, envelope).pipe(Effect.asVoid),
               },
             })
             .pipe(
@@ -988,6 +1099,10 @@ const make = Effect.gen(function* () {
             );
 
           if (!sessionResult.ok) {
+            if (sessionResult.error.slackError === "app_id_mismatch") {
+              // Fatal misconfiguration: stop reconnecting until the operator reconnects valid tokens.
+              return;
+            }
             const nowMs = yield* nowEpochMs;
             yield* Ref.update(connectionStateRef, (prev) => ({
               ...prev,
@@ -1091,7 +1206,6 @@ const make = Effect.gen(function* () {
         pendingLinkCode === null
           ? null
           : {
-              code: pendingLinkCode.code,
               expiresAt: isoFromEpochMs(pendingLinkCode.expiresAtMs),
               remainingAttempts: pendingLinkCode.remainingAttempts,
             },
@@ -1103,142 +1217,183 @@ const make = Effect.gen(function* () {
   const connect: ProjectHubSlackService["Service"]["connect"] = Effect.fn(
     "ProjectHubSlackService.connect",
   )(function* (input) {
-    if (stateOwnership.copiedFrom !== null) {
-      return yield* new ProjectHubConflictError({
-        entity: "SlackWorkspace",
-        id: "singleton",
-        reason:
-          "Cannot connect to Slack while running on copied server state. Adopt or run on the primary environment instead.",
-      });
-    }
-    const deniedBy = getPolicyDeniedBy();
-    if (deniedBy !== null) {
-      return yield* new ProjectHubValidationError({
-        field: "managedPolicy",
-        reason: `Slack integration is disabled by ${deniedBy}'s managed policy.`,
-      });
-    }
+    return yield* socketControlMutex.withPermits(1)(
+      Effect.gen(function* () {
+        if (stateOwnership.copiedFrom !== null) {
+          return yield* new ProjectHubConflictError({
+            entity: "SlackWorkspace",
+            id: "singleton",
+            reason:
+              "Cannot connect to Slack while running on copied server state. Adopt or run on the primary environment instead.",
+          });
+        }
+        const deniedBy = getPolicyDeniedBy();
+        if (deniedBy !== null) {
+          return yield* new ProjectHubValidationError({
+            field: "managedPolicy",
+            reason: `Slack integration is disabled by ${deniedBy}'s managed policy.`,
+          });
+        }
 
-    const existingAppToken = yield* readSecretString(SLACK_APP_TOKEN_SECRET_NAME);
-    const existingBotToken = yield* readSecretString(SLACK_BOT_TOKEN_SECRET_NAME);
-    const appToken = (input.appToken ?? existingAppToken ?? "").trim();
-    const botToken = (input.botToken ?? existingBotToken ?? "").trim();
+        const existingAppToken = yield* readSecretString(SLACK_APP_TOKEN_SECRET_NAME);
+        const existingBotToken = yield* readSecretString(SLACK_BOT_TOKEN_SECRET_NAME);
+        const appToken = (input.appToken ?? existingAppToken ?? "").trim();
+        const botToken = (input.botToken ?? existingBotToken ?? "").trim();
 
-    if (!appToken.startsWith("xapp-")) {
-      return yield* new ProjectHubValidationError({
-        field: "appToken",
-        reason: "App-Level Token must start with 'xapp-'.",
-      });
-    }
-    if (!botToken.startsWith("xoxb-")) {
-      return yield* new ProjectHubValidationError({
-        field: "botToken",
-        reason: "Bot User OAuth Token must start with 'xoxb-'.",
-      });
-    }
-
-    const authResult = yield* slackClient.authTest(botToken).pipe(
-      Effect.mapError(
-        (error) =>
-          new ProjectHubValidationError({
-            field: "botToken",
-            reason: error.message,
-          }),
-      ),
-    );
-    yield* slackClient.openSocketConnection(appToken).pipe(
-      Effect.mapError(
-        (error) =>
-          new ProjectHubValidationError({
+        if (!appToken.startsWith("xapp-")) {
+          return yield* new ProjectHubValidationError({
             field: "appToken",
-            reason: error.message,
-          }),
-      ),
-    );
+            reason: "App-Level Token must start with 'xapp-'.",
+          });
+        }
+        if (!botToken.startsWith("xoxb-")) {
+          return yield* new ProjectHubValidationError({
+            field: "botToken",
+            reason: "Bot User OAuth Token must start with 'xoxb-'.",
+          });
+        }
 
-    const existingWorkspace = yield* readWorkspaceRow();
-    const appId = extractAppIdFromAppToken(appToken) ?? existingWorkspace?.app_id ?? "";
-    const enabled = input.enabled !== false;
-    const updatedAt = yield* nowIso;
+        const authResult = yield* slackClient.authTest(botToken).pipe(
+          Effect.mapError(
+            (error) =>
+              new ProjectHubValidationError({
+                field: "botToken",
+                reason: error.message,
+              }),
+          ),
+        );
 
-    yield* writeSecretString(SLACK_APP_TOKEN_SECRET_NAME, appToken);
-    yield* writeSecretString(SLACK_BOT_TOKEN_SECRET_NAME, botToken);
-
-    yield* db.sql
-      .withTransaction(
-        Effect.gen(function* () {
-          if (existingWorkspace !== null && existingWorkspace.team_id !== authResult.teamId) {
-            yield* db.sql`DELETE FROM hub_slack_workspace`;
-            yield* db.sql`DELETE FROM hub_slack_users WHERE team_id != ${authResult.teamId}`;
+        const tokenAppId = extractAppIdFromAppToken(appToken);
+        let verifiedBotAppId: string | null = null;
+        if (authResult.botId !== null) {
+          const botInfoResult = yield* slackClient
+            .botsInfo({ botToken, botId: authResult.botId })
+            .pipe(
+              Effect.map((info) => ({ ok: true as const, info })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+          if (botInfoResult.ok) {
+            verifiedBotAppId = botInfoResult.info.appId;
+            if (
+              tokenAppId !== null &&
+              verifiedBotAppId !== null &&
+              verifiedBotAppId !== tokenAppId
+            ) {
+              return yield* new ProjectHubValidationError({
+                field: "appToken",
+                reason: `App-Level Token (${tokenAppId}) and Bot User OAuth Token (${verifiedBotAppId}) belong to different Slack apps.`,
+              });
+            }
+          } else if (botInfoResult.error.slackError !== "missing_scope") {
+            return yield* new ProjectHubValidationError({
+              field: "botToken",
+              reason: botInfoResult.error.message,
+            });
           }
-          yield* db.sql`
-            INSERT INTO hub_slack_workspace (
-              team_id,
-              team_name,
-              app_id,
-              bot_user_id,
-              enabled,
-              updated_at
-            ) VALUES (
-              ${authResult.teamId},
-              ${authResult.teamName},
-              ${appId},
-              ${authResult.botUserId},
-              ${enabled ? 1 : 0},
-              ${updatedAt}
-            )
-            ON CONFLICT(team_id) DO UPDATE SET
-              team_name = excluded.team_name,
-              app_id = excluded.app_id,
-              bot_user_id = excluded.bot_user_id,
-              enabled = excluded.enabled,
-              updated_at = excluded.updated_at
-          `;
-        }),
-      )
-      .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "slack.saveWorkspace", cause }),
-        ),
-      );
+        }
 
-    yield* hydrateBoundThreads();
-    yield* socketControlMutex.withPermits(1)(enabled ? startSocketLoopIfReady() : stopSocketLoop());
+        yield* slackClient.openSocketConnection(appToken).pipe(
+          Effect.mapError(
+            (error) =>
+              new ProjectHubValidationError({
+                field: "appToken",
+                reason: error.message,
+              }),
+          ),
+        );
 
-    return yield* getStatus();
+        const existingWorkspace = yield* readWorkspaceRow();
+        const appId = verifiedBotAppId ?? tokenAppId ?? "";
+        const enabled = input.enabled !== false;
+        const updatedAt = yield* nowIso;
+
+        yield* writeSecretString(SLACK_APP_TOKEN_SECRET_NAME, appToken);
+        yield* writeSecretString(SLACK_BOT_TOKEN_SECRET_NAME, botToken);
+
+        yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if (existingWorkspace !== null && existingWorkspace.team_id !== authResult.teamId) {
+                yield* db.sql`DELETE FROM hub_slack_workspace`;
+                yield* db.sql`DELETE FROM hub_slack_users WHERE team_id != ${authResult.teamId}`;
+              }
+              yield* db.sql`
+                INSERT INTO hub_slack_workspace (
+                  team_id,
+                  team_name,
+                  app_id,
+                  bot_user_id,
+                  enabled,
+                  updated_at
+                ) VALUES (
+                  ${authResult.teamId},
+                  ${authResult.teamName},
+                  ${appId},
+                  ${authResult.botUserId},
+                  ${enabled ? 1 : 0},
+                  ${updatedAt}
+                )
+                ON CONFLICT(team_id) DO UPDATE SET
+                  team_name = excluded.team_name,
+                  app_id = excluded.app_id,
+                  bot_user_id = excluded.bot_user_id,
+                  enabled = excluded.enabled,
+                  updated_at = excluded.updated_at
+              `;
+            }),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.saveWorkspace", cause }),
+            ),
+          );
+
+        yield* refreshWorkspaceCache();
+        yield* hydrateBoundThreads();
+        yield* enabled ? startSocketLoopIfReady() : stopSocketLoop();
+
+        return yield* getStatus();
+      }),
+    );
   });
 
   const disconnect: ProjectHubSlackService["Service"]["disconnect"] = Effect.fn(
     "ProjectHubSlackService.disconnect",
   )(function* (input) {
-    yield* socketControlMutex.withPermits(1)(stopSocketLoop());
-    const updatedAt = yield* nowIso;
-    if (input?.clearTokens === true) {
-      yield* removeSecretString(SLACK_APP_TOKEN_SECRET_NAME);
-      yield* removeSecretString(SLACK_BOT_TOKEN_SECRET_NAME);
-      yield* db.sql`DELETE FROM hub_slack_workspace`.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "slack.clearWorkspace", cause }),
-        ),
-      );
-      yield* Ref.set(pendingLinkCodeRef, null);
-    } else {
-      yield* db.sql`
-        UPDATE hub_slack_workspace
-        SET enabled = 0, updated_at = ${updatedAt}
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "slack.disableWorkspace", cause }),
-        ),
-      );
-    }
-    yield* Ref.update(connectionStateRef, (prev) => ({
-      ...prev,
-      state: "disconnected" as const,
-      numConnections: 0,
-      lastError: null,
-    }));
-    return yield* getStatus();
+    return yield* socketControlMutex.withPermits(1)(
+      Effect.gen(function* () {
+        yield* stopSocketLoop();
+        const updatedAt = yield* nowIso;
+        if (input?.clearTokens === true) {
+          yield* removeSecretString(SLACK_APP_TOKEN_SECRET_NAME);
+          yield* removeSecretString(SLACK_BOT_TOKEN_SECRET_NAME);
+          yield* db.sql`DELETE FROM hub_slack_workspace`.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.clearWorkspace", cause }),
+            ),
+          );
+          yield* Ref.set(pendingLinkCodeRef, null);
+          recentInboundEvents.clear();
+        } else {
+          yield* db.sql`
+            UPDATE hub_slack_workspace
+            SET enabled = 0, updated_at = ${updatedAt}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.disableWorkspace", cause }),
+            ),
+          );
+        }
+        yield* refreshWorkspaceCache();
+        yield* Ref.update(connectionStateRef, (prev) => ({
+          ...prev,
+          state: "disconnected" as const,
+          numConnections: 0,
+          lastError: null,
+        }));
+        return yield* getStatus();
+      }),
+    );
   });
 
   const createLinkCode: ProjectHubSlackService["Service"]["createLinkCode"] = Effect.fn(
@@ -1284,7 +1439,15 @@ const make = Effect.gen(function* () {
       expiresAtMs,
       remainingAttempts: LINK_CODE_MAX_ATTEMPTS,
     });
-    return yield* getStatus();
+    const status = yield* getStatus();
+    return {
+      status,
+      linkCode: {
+        code,
+        expiresAt: isoFromEpochMs(expiresAtMs),
+        remainingAttempts: LINK_CODE_MAX_ATTEMPTS,
+      },
+    };
   });
 
   const updateUsers: ProjectHubSlackService["Service"]["updateUsers"] = Effect.fn(
@@ -1461,10 +1624,21 @@ const make = Effect.gen(function* () {
     "ProjectHubSlackService.start",
   )(function* () {
     yield* hydrateBoundThreads();
+    yield* refreshWorkspaceCache();
     yield* socketControlMutex.withPermits(1)(startSocketLoopIfReady());
   });
 
-  yield* Effect.addFinalizer(() => stopSocketLoop().pipe(Effect.ignore));
+  yield* Effect.addFinalizer(() =>
+    Effect.gen(function* () {
+      yield* stopSocketLoop().pipe(Effect.ignore);
+      yield* Queue.end(inboundQueue).pipe(Effect.ignore);
+      yield* Fiber.await(inboundWorkerFiber).pipe(
+        Effect.timeoutOption(Duration.millis(SHUTDOWN_DRAIN_TIMEOUT_MS)),
+        Effect.ignore,
+      );
+      yield* Scope.close(handlerScope, Exit.void).pipe(Effect.ignore);
+    }).pipe(Effect.ignore),
+  );
 
   return ProjectHubSlackService.of({
     start,

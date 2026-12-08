@@ -2655,12 +2655,18 @@ export const ProjectHubSlackHubConfig = Schema.Struct({
 });
 export type ProjectHubSlackHubConfig = typeof ProjectHubSlackHubConfig.Type;
 
-export const ProjectHubSlackPendingLinkCode = Schema.Struct({
+export const ProjectHubSlackPendingLinkCodeStatus = Schema.Struct({
+  expiresAt: IsoDateTime,
+  remainingAttempts: NonNegativeInt,
+});
+export type ProjectHubSlackPendingLinkCodeStatus = typeof ProjectHubSlackPendingLinkCodeStatus.Type;
+
+export const ProjectHubSlackCreatedLinkCode = Schema.Struct({
   code: TrimmedNonEmptyString,
   expiresAt: IsoDateTime,
   remainingAttempts: NonNegativeInt,
 });
-export type ProjectHubSlackPendingLinkCode = typeof ProjectHubSlackPendingLinkCode.Type;
+export type ProjectHubSlackCreatedLinkCode = typeof ProjectHubSlackCreatedLinkCode.Type;
 
 export const ProjectHubSlackStatus = Schema.Struct({
   configured: Schema.Boolean,
@@ -2680,11 +2686,17 @@ export const ProjectHubSlackStatus = Schema.Struct({
   lastConnectedAt: Schema.NullOr(IsoDateTime),
   users: Schema.Array(ProjectHubSlackUser),
   hubs: Schema.Array(ProjectHubSlackHubConfig),
-  pendingLinkCode: Schema.NullOr(ProjectHubSlackPendingLinkCode),
+  pendingLinkCode: Schema.NullOr(ProjectHubSlackPendingLinkCodeStatus),
   manifestYaml: Schema.String,
   createAppUrl: Schema.String,
 });
 export type ProjectHubSlackStatus = typeof ProjectHubSlackStatus.Type;
+
+export const ProjectHubSlackCreateLinkCodeResult = Schema.Struct({
+  status: ProjectHubSlackStatus,
+  linkCode: ProjectHubSlackCreatedLinkCode,
+});
+export type ProjectHubSlackCreateLinkCodeResult = typeof ProjectHubSlackCreateLinkCodeResult.Type;
 
 export const ProjectHubSlackGetStatusInput = Schema.Struct({});
 export type ProjectHubSlackGetStatusInput = typeof ProjectHubSlackGetStatusInput.Type;

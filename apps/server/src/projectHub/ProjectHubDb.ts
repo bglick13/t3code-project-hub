@@ -1149,10 +1149,23 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
             outbox_id TEXT,
             outbox_revision INTEGER,
             delivery_state TEXT NOT NULL DEFAULT 'accepted',
+            reaction_state TEXT NOT NULL DEFAULT 'pending',
             created_at TEXT NOT NULL,
             PRIMARY KEY (team_id, channel_id, ts)
           )
         `;
+        const slackMsgColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_slack_messages)
+        `;
+        if (
+          slackMsgColumns.length > 0 &&
+          !slackMsgColumns.some((column) => column.name === "reaction_state")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_slack_messages
+            ADD COLUMN reaction_state TEXT NOT NULL DEFAULT 'pending'
+          `;
+        }
         yield* sql`
           CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_inbox
             ON hub_slack_messages(inbox_event_id)
@@ -1171,6 +1184,10 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
           CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_delivery
             ON hub_slack_messages(direction, delivery_state, created_at)
         `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_slack_messages_reaction
+            ON hub_slack_messages(direction, reaction_state, created_at)
+        `;
         const outboxColumns = yield* sql<{ readonly name: string }>`
           PRAGMA table_info(hub_outbox_messages)
         `;
@@ -1179,6 +1196,37 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
           !outboxColumns.some((column) => column.name === "reply_to_inbox_event_id")
         ) {
           yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN reply_to_inbox_event_id TEXT`;
+        }
+        if (
+          outboxColumns.length > 0 &&
+          !outboxColumns.some((column) => column.name === "slack_reply_eligible")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_outbox_messages
+            ADD COLUMN slack_reply_eligible INTEGER NOT NULL DEFAULT 0
+          `;
+        }
+        if (
+          outboxColumns.length > 0 &&
+          !outboxColumns.some((column) => column.name === "slack_delivery_status")
+        ) {
+          yield* sql`
+            ALTER TABLE hub_outbox_messages
+            ADD COLUMN slack_delivery_status TEXT NOT NULL DEFAULT 'pending'
+          `;
+        }
+        if (
+          outboxColumns.length > 0 &&
+          !outboxColumns.some((column) => column.name === "slack_sent_ts")
+        ) {
+          yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN slack_sent_ts TEXT`;
+        }
+        if (outboxColumns.length > 0) {
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_hub_outbox_slack_recovery
+              ON hub_outbox_messages(slack_delivery_status, created_at)
+              WHERE slack_reply_eligible = 1
+          `;
         }
         const appliedAt = yield* nowIso;
         yield* sql`

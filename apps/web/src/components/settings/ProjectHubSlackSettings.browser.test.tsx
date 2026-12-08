@@ -66,8 +66,8 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const mockPermAtom = { __slackMockPermAtom: true } as never;
-  const stubCmd = (name: string) => ({
-    ...actual.serverEnvironment.projectHubSlackGetStatus,
+  const stubCmd = <T extends object>(cmd: T, name: string): T => ({
+    ...cmd,
     __slackMockName: name,
     permissionAtom: () => mockPermAtom,
   });
@@ -75,12 +75,27 @@ vi.mock(import("../../state/server"), async (original) => {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
-      projectHubSlackGetStatus: stubCmd("getStatus"),
-      projectHubSlackConnect: stubCmd("connect"),
-      projectHubSlackDisconnect: stubCmd("disconnect"),
-      projectHubSlackCreateLinkCode: stubCmd("createLinkCode"),
-      projectHubSlackUpdateUsers: stubCmd("updateUsers"),
-      projectHubSlackUpdateHub: stubCmd("updateHub"),
+      projectHubSlackGetStatus: stubCmd(
+        actual.serverEnvironment.projectHubSlackGetStatus,
+        "getStatus",
+      ),
+      projectHubSlackConnect: stubCmd(actual.serverEnvironment.projectHubSlackConnect, "connect"),
+      projectHubSlackDisconnect: stubCmd(
+        actual.serverEnvironment.projectHubSlackDisconnect,
+        "disconnect",
+      ),
+      projectHubSlackCreateLinkCode: stubCmd(
+        actual.serverEnvironment.projectHubSlackCreateLinkCode,
+        "createLinkCode",
+      ),
+      projectHubSlackUpdateUsers: stubCmd(
+        actual.serverEnvironment.projectHubSlackUpdateUsers,
+        "updateUsers",
+      ),
+      projectHubSlackUpdateHub: stubCmd(
+        actual.serverEnvironment.projectHubSlackUpdateHub,
+        "updateHub",
+      ),
     },
   };
 });
@@ -120,9 +135,19 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
           state.status = {
             ...state.status!,
             pendingLinkCode: {
-              code: "ABCD-EFGH",
               expiresAt: "2026-12-08T14:00:00.000Z",
               remainingAttempts: 5,
+            },
+          };
+          return {
+            _tag: "Success",
+            value: {
+              status: state.status,
+              linkCode: {
+                code: "ABCD-EFGH",
+                expiresAt: "2026-12-08T14:00:00.000Z",
+                remainingAttempts: 5,
+              },
             },
           };
         } else if (name === "updateHub") {
@@ -187,9 +212,12 @@ describe("ProjectHubSlackSettings", () => {
     await expect.element(screen.getByLabelText("App-Level Token (xapp-...)")).toHaveValue("");
     await expect.element(screen.getByLabelText("Bot User OAuth Token (xoxb-...)")).toHaveValue("");
 
-    // Generate 10-min DM link code.
+    // Generate 10-min DM link code (shown locally with Dismiss, never persisted in status).
     await screen.getByRole("button", { name: "Generate link code" }).click();
     await expect.element(screen.getByText(/ABCD-EFGH/)).toBeVisible();
+    await screen.getByRole("button", { name: "Dismiss" }).click();
+    await expect.element(screen.getByText(/A single-use link code is active/)).toBeVisible();
+    expect(screen.getByText(/ABCD-EFGH/).query()).toBeNull();
 
     // Enable Slack on Alpha Project and set handle.
     await screen.getByRole("switch", { name: "Enable Slack for Alpha Project" }).click();

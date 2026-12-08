@@ -71,6 +71,9 @@ interface OutboxRow {
   readonly dedupe_key: string | null;
   readonly source_run_id: string | null;
   readonly reply_to_inbox_event_id?: string | null;
+  readonly slack_reply_eligible?: number | null;
+  readonly slack_delivery_status?: string | null;
+  readonly slack_sent_ts?: string | null;
   readonly related_task_id: string | null;
   readonly related_artifact_id: string | null;
   readonly status: ProjectOutboxStatus;
@@ -349,6 +352,11 @@ export interface UnreadAttentionLead {
   } | null;
 }
 
+export interface PublishedOutboxEvent {
+  readonly message: ProjectOutboxMessage;
+  readonly slackReplyEligible: boolean;
+}
+
 export class ProjectOutboxService extends Context.Service<
   ProjectOutboxService,
   {
@@ -374,6 +382,8 @@ export class ProjectOutboxService extends Context.Service<
         | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly replyToInboxEventId?: string | null | undefined;
+      /** True only for explicit own-Coordinator replies (`notify_user`); never for system failure alerts. */
+      readonly slackReplyEligible?: boolean | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
       /** One-tap choices; callers validate them with `outboxOptionsProblem` first. */
@@ -449,7 +459,7 @@ export class ProjectOutboxService extends Context.Service<
     readonly urgentUnreadCount: (
       projectId: ProjectId,
     ) => Effect.Effect<number, ProjectHubStorageError>;
-    readonly subscribePublished: Stream.Stream<ProjectOutboxMessage>;
+    readonly subscribePublished: Stream.Stream<PublishedOutboxEvent>;
   }
 >()("t3/projectHub/ProjectOutboxService") {}
 
@@ -471,7 +481,7 @@ const make = Effect.gen(function* () {
   const inbox = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
   const writeMutex = Semaphore.makeUnsafe(1);
-  const publishedPubSub = yield* PubSub.unbounded<ProjectOutboxMessage>();
+  const publishedPubSub = yield* PubSub.unbounded<PublishedOutboxEvent>();
 
   yield* db.sql`
     CREATE TABLE IF NOT EXISTS project_hub_outbox_answer_actors (
@@ -588,6 +598,9 @@ const make = Effect.gen(function* () {
           input.replyToInboxEventId !== undefined && input.replyToInboxEventId !== null
             ? input.replyToInboxEventId.trim() || null
             : null;
+        const slackReplyEligible = input.slackReplyEligible === true;
+        const slackDeliveryStatus =
+          slackReplyEligible && input.level !== "silent" ? "pending" : "skipped";
         const relatedTaskId = input.relatedTaskId ?? null;
         const relatedArtifactId = input.relatedArtifactId ?? null;
         const options =
@@ -623,6 +636,7 @@ const make = Effect.gen(function* () {
                     if (updatedRows[0] !== undefined) {
                       return {
                         message: decodeRow(updatedRows[0]),
+                        slackReplyEligible: updatedRows[0].slack_reply_eligible === 1,
                         inserted: false as const,
                         updated: true as const,
                       };
@@ -630,6 +644,7 @@ const make = Effect.gen(function* () {
                   }
                   return {
                     message: decodeRow(existingRow),
+                    slackReplyEligible: existingRow.slack_reply_eligible === 1,
                     inserted: false as const,
                     updated: false as const,
                   };
@@ -671,6 +686,7 @@ const make = Effect.gen(function* () {
                     if (updatedRows[0] !== undefined) {
                       return {
                         message: decodeRow(updatedRows[0]),
+                        slackReplyEligible: updatedRows[0].slack_reply_eligible === 1,
                         inserted: true as const,
                         updated: false as const,
                       };
@@ -727,6 +743,9 @@ const make = Effect.gen(function* () {
                   dedupe_key,
                   source_run_id,
                   reply_to_inbox_event_id,
+                  slack_reply_eligible,
+                  slack_delivery_status,
+                  slack_sent_ts,
                   related_task_id,
                   related_artifact_id,
                   status,
@@ -745,6 +764,9 @@ const make = Effect.gen(function* () {
                   ${dedupeKey},
                   ${sourceRunId},
                   ${replyToInboxEventId},
+                  ${slackReplyEligible ? 1 : 0},
+                  ${slackDeliveryStatus},
+                  NULL,
                   ${relatedTaskId},
                   ${relatedArtifactId},
                   ${status},
@@ -777,6 +799,7 @@ const make = Effect.gen(function* () {
                   deliveredAt,
                   readAt: null,
                 } satisfies ProjectOutboxMessage,
+                slackReplyEligible,
                 inserted: true as const,
                 updated: false as const,
               };
@@ -796,7 +819,10 @@ const make = Effect.gen(function* () {
       yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
     }
     if (published.inserted) {
-      yield* PubSub.publish(publishedPubSub, published.message);
+      yield* PubSub.publish(publishedPubSub, {
+        message: published.message,
+        slackReplyEligible: published.slackReplyEligible,
+      });
       yield* recordOutboxAnalytics("project_hub.outbox.sent", {
         level: published.message.level,
         hasOptions: (published.message.options?.length ?? 0) > 0,
