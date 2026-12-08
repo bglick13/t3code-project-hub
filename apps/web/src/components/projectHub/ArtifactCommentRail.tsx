@@ -245,6 +245,7 @@ export function ArtifactCommentRail({
   deletingCommentId,
   onDeleteOwnComment,
   headerActions,
+  noticeBanner,
   errorBanner,
 }: {
   readonly mode?: "hub" | "shared" | undefined;
@@ -283,6 +284,7 @@ export function ArtifactCommentRail({
   readonly deletingCommentId?: string | null | undefined;
   readonly onDeleteOwnComment?: ((cloudCommentId: string) => Promise<void>) | undefined;
   readonly headerActions?: ReactNode | undefined;
+  readonly noticeBanner?: string | null | undefined;
   readonly errorBanner?: string | null | undefined;
 }) {
   const gt = useGT();
@@ -408,6 +410,15 @@ export function ArtifactCommentRail({
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-2.5 p-3">
+          {noticeBanner ? (
+            <div
+              role="status"
+              className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+            >
+              {noticeBanner}
+            </div>
+          ) : null}
+
           {errorBanner ? (
             <div
               role="alert"
@@ -435,7 +446,11 @@ export function ArtifactCommentRail({
 
           {pendingDraftAnchor !== null && canCreateComment ? (
             <DraftCommentComposer
-              key={`${viewingVersion}:${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`}
+              key={
+                mode === "shared"
+                  ? `${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
+                  : `${viewingVersion}:${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`
+              }
               pendingDraftAnchor={pendingDraftAnchor}
               submittingDraft={submittingDraft}
               allowCoordinatorMention={mode === "hub"}

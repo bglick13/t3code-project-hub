@@ -1870,6 +1870,9 @@ export const layerServerApi = HttpApiBuilder.group(
               new RelayShareValidationError({
                 code: "share_invalid",
                 reason: error.reason,
+                ...(error.publishedVersion === undefined
+                  ? {}
+                  : { publishedVersion: error.publishedVersion }),
                 traceId,
               }),
             ArtifactShareQuotaExceededError: (error, traceId) =>
@@ -1941,6 +1944,9 @@ export const layerServerApi = HttpApiBuilder.group(
               new RelayShareValidationError({
                 code: "share_invalid",
                 reason: error.reason,
+                ...(error.publishedVersion === undefined
+                  ? {}
+                  : { publishedVersion: error.publishedVersion }),
                 traceId,
               }),
             ArtifactShareQuotaExceededError: (error, traceId) =>
@@ -2012,6 +2018,9 @@ export const layerServerApi = HttpApiBuilder.group(
               new RelayShareValidationError({
                 code: "share_invalid",
                 reason: error.reason,
+                ...(error.publishedVersion === undefined
+                  ? {}
+                  : { publishedVersion: error.publishedVersion }),
                 traceId,
               }),
             ArtifactShareQuotaExceededError: (error, traceId) =>
@@ -2231,6 +2240,9 @@ export const layerServerApi = HttpApiBuilder.group(
               new RelayShareValidationError({
                 code: "share_invalid",
                 reason: error.reason,
+                ...(error.publishedVersion === undefined
+                  ? {}
+                  : { publishedVersion: error.publishedVersion }),
                 traceId,
               }),
             ArtifactShareQuotaExceededError: (error, traceId) =>
@@ -2302,6 +2314,9 @@ export const layerServerApi = HttpApiBuilder.group(
               new RelayShareValidationError({
                 code: "share_invalid",
                 reason: error.reason,
+                ...(error.publishedVersion === undefined
+                  ? {}
+                  : { publishedVersion: error.publishedVersion }),
                 traceId,
               }),
             ArtifactSharePersistenceError: (_error, traceId) =>
@@ -2673,6 +2688,9 @@ export const layerArtifactSharesApi = HttpApiBuilder.group(
               new RelayShareValidationError({
                 code: "share_invalid",
                 reason: error.reason,
+                ...(error.publishedVersion === undefined
+                  ? {}
+                  : { publishedVersion: error.publishedVersion }),
                 traceId,
               }),
             ArtifactShareQuotaExceededError: (error, traceId) =>
@@ -2758,6 +2776,9 @@ export const layerArtifactSharesApi = HttpApiBuilder.group(
               new RelayShareValidationError({
                 code: "share_invalid",
                 reason: error.reason,
+                ...(error.publishedVersion === undefined
+                  ? {}
+                  : { publishedVersion: error.publishedVersion }),
                 traceId,
               }),
             ArtifactSharePersistenceError: (_error, traceId) =>

@@ -24413,5 +24413,10 @@
   "fe125ca7b4b8f610": "Comentários do artefato compartilhado",
   "a2fbca5de0076011": "Atualizar comentários",
   "6ab07400fdfbdee9": "Comentarista",
-  "5e0c0354a6c8b204": "Proprietário"
+  "5e0c0354a6c8b204": "Proprietário",
+  "b5ea363718829d18": [
+    "Este artefato foi atualizado para v",
+    ["version"],
+    " e recarregado para a versão mais recente. Revise sua seleção ou reenvie."
+  ]
 }

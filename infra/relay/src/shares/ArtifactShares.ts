@@ -8,6 +8,7 @@ import {
   MAX_ARTIFACT_SHARE_R2_BYTES_PER_USER,
   MAX_ARTIFACT_SHARE_SNAPSHOT_BYTES,
   MAX_ARTIFACT_SHARES_PER_USER,
+  PositiveInt,
   isShareableImageMimeType,
   normalizeShareGrant,
   type ActiveShareAccessMode,
@@ -152,7 +153,10 @@ export class ArtifactShareIdentityUnavailableError extends Schema.TaggedError<Ar
 
 export class ArtifactShareValidationError extends Schema.TaggedError<ArtifactShareValidationError>()(
   "ArtifactShareValidationError",
-  { reason: Schema.String },
+  {
+    reason: Schema.String,
+    publishedVersion: Schema.optional(PositiveInt),
+  },
 ) {}
 
 export class ArtifactShareQuotaExceededError extends Schema.TaggedError<ArtifactShareQuotaExceededError>()(
@@ -1717,6 +1721,8 @@ const make = Effect.gen(function* () {
         effectiveRole: snapshot.effectiveRole,
         canComment,
         isSignedIn,
+        publishedVersion: snapshot.share.publishedVersion,
+        snapshotSeq: snapshot.share.snapshotSeq,
         comments: snapshot.commentRows.map((row) =>
           toPublicShareComment(row, {
             effectiveRole: snapshot.effectiveRole,
@@ -1885,7 +1891,8 @@ const make = Effect.gen(function* () {
                 input.payload.artifactVersion !== share.publishedVersion
               ) {
                 return yield* new ArtifactShareValidationError({
-                  reason: `Comment artifactVersion (${input.payload.artifactVersion}) does not match the share's published version (${share.publishedVersion}).`,
+                  reason: "version_mismatch",
+                  publishedVersion: share.publishedVersion,
                 });
               }
               artifactVersion = share.publishedVersion;

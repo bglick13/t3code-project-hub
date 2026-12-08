@@ -983,23 +983,74 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
   if (!appliedVersions.has(22)) {
     yield* sql.withTransaction(
       Effect.gen(function* () {
-        const extMapColumns = yield* sql<{ readonly name: string }>`
+        const extMapColumns = yield* sql<{ readonly name: string; readonly notnull: number }>`
           PRAGMA table_info(hub_artifact_external_comment_map)
         `;
-        if (extMapColumns.length > 0) {
-          if (!extMapColumns.some((column) => column.name === "hidden_at")) {
-            yield* sql`
-              ALTER TABLE hub_artifact_external_comment_map
-              ADD COLUMN hidden_at TEXT
-            `;
+        const needsRebuild =
+          extMapColumns.length > 0 &&
+          (extMapColumns.some(
+            (column) =>
+              (column.name === "local_anchor_id" || column.name === "local_post_id") &&
+              column.notnull !== 0,
+          ) ||
+            !extMapColumns.some((column) => column.name === "hidden_at") ||
+            !extMapColumns.some((column) => column.name === "hidden_by") ||
+            !extMapColumns.some((column) => column.name === "relay_seq"));
+        if (needsRebuild) {
+          yield* sql`
+            CREATE TABLE hub_artifact_external_comment_map_v22 (
+              cloud_comment_id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+              artifact_id TEXT NOT NULL REFERENCES hub_artifacts(id) ON DELETE CASCADE,
+              share_id TEXT NOT NULL,
+              local_anchor_id TEXT REFERENCES hub_artifact_comment_anchors(id) ON DELETE CASCADE,
+              local_post_id TEXT REFERENCES hub_posts(id) ON DELETE CASCADE,
+              origin TEXT NOT NULL,
+              external_author_user_id TEXT,
+              external_author_email TEXT,
+              hidden_at TEXT,
+              hidden_by TEXT,
+              deleted_at TEXT,
+              relay_seq INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL
+            )
+          `;
+          const existingRowsCount = yield* sql<{ readonly count: number }>`
+            SELECT COUNT(*) AS count FROM hub_artifact_external_comment_map
+          `;
+          if (Number(existingRowsCount[0]?.count ?? 0) > 0) {
+            const hasHiddenAt = extMapColumns.some((column) => column.name === "hidden_at");
+            const hasHiddenBy = extMapColumns.some((column) => column.name === "hidden_by");
+            const hasRelaySeq = extMapColumns.some((column) => column.name === "relay_seq");
+            yield* sql.unsafe(`
+              INSERT INTO hub_artifact_external_comment_map_v22 (
+                cloud_comment_id, project_id, artifact_id, share_id,
+                local_anchor_id, local_post_id, origin,
+                external_author_user_id, external_author_email,
+                hidden_at, hidden_by, deleted_at, relay_seq, created_at
+              )
+              SELECT
+                cloud_comment_id, project_id, artifact_id, share_id,
+                local_anchor_id, local_post_id, origin,
+                external_author_user_id, external_author_email,
+                ${hasHiddenAt ? "hidden_at" : "NULL"},
+                ${hasHiddenBy ? "hidden_by" : "NULL"},
+                deleted_at,
+                ${hasRelaySeq ? "relay_seq" : "0"},
+                created_at
+              FROM hub_artifact_external_comment_map
+            `);
           }
-          if (!extMapColumns.some((column) => column.name === "hidden_by")) {
-            yield* sql`
-              ALTER TABLE hub_artifact_external_comment_map
-              ADD COLUMN hidden_by TEXT
-            `;
-          }
+          yield* sql`DROP TABLE hub_artifact_external_comment_map`;
+          yield* sql`
+            ALTER TABLE hub_artifact_external_comment_map_v22
+            RENAME TO hub_artifact_external_comment_map
+          `;
         }
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_external_comment_map_share
+            ON hub_artifact_external_comment_map(share_id)
+        `;
         yield* sql`
           CREATE INDEX IF NOT EXISTS idx_hub_artifact_external_comment_map_anchor
             ON hub_artifact_external_comment_map(local_anchor_id)

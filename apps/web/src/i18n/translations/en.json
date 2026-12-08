@@ -24104,5 +24104,10 @@
   "fe125ca7b4b8f610": "Shared artifact comments",
   "a2fbca5de0076011": "Refresh comments",
   "6ab07400fdfbdee9": "Commenter",
-  "5e0c0354a6c8b204": "Owner"
+  "5e0c0354a6c8b204": "Owner",
+  "b5ea363718829d18": [
+    "This artifact was updated to v",
+    ["version"],
+    " and refreshed to the latest version. Review your highlight or resubmit."
+  ]
 }

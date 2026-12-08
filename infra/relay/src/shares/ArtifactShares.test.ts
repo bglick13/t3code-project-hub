@@ -2642,7 +2642,8 @@ describe("ArtifactShares service & URL redaction", () => {
             },
           });
 
-          // P1 #1: forged/future artifactVersion rejected; matching/omitted bound to publishedVersion (2).
+          // P1 #1: forged/future artifactVersion rejected with structured version_mismatch;
+          // matching/omitted bound to publishedVersion (2).
           const forgedVersionErr = yield* Effect.flip(
             shares.createCommentForViewer({
               token: published.shareToken,
@@ -2655,6 +2656,17 @@ describe("ArtifactShares service & URL redaction", () => {
             }),
           );
           expect(forgedVersionErr._tag).toBe("ArtifactShareValidationError");
+          if (forgedVersionErr._tag === "ArtifactShareValidationError") {
+            expect(forgedVersionErr.reason).toBe("version_mismatch");
+            expect(forgedVersionErr.publishedVersion).toBe(2);
+          }
+
+          const listedMeta = yield* shares.listCommentsForViewer({
+            token: published.shareToken,
+            viewerUserId: "user_alice",
+          });
+          expect(listedMeta.publishedVersion).toBe(2);
+          expect(listedMeta.snapshotSeq).toBe(1);
 
           const root = yield* shares.createCommentForViewer({
             token: published.shareToken,

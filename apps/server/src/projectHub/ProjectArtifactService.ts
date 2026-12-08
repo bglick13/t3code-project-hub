@@ -1012,7 +1012,9 @@ const make = Effect.gen(function* () {
                   origin, external_author_user_id, external_author_email,
                   hidden_at, hidden_by, deleted_at
            FROM hub_artifact_external_comment_map
-           WHERE project_id = ? AND local_anchor_id IN (${anchorPlaceholders})`,
+           WHERE project_id = ?
+             AND local_anchor_id IN (${anchorPlaceholders})
+             AND local_post_id IS NOT NULL`,
           [projectId, ...anchorIds],
         )
         .pipe(

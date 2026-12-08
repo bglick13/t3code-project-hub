@@ -6259,6 +6259,15 @@ it.effect(
           });
           expect(getPostChildOfHid.isFailure).toBe(true);
 
+          // External share comments mentioning task:#1 MUST NEVER leak into Board task #1's discussion.
+          const internalTaskPost = yield* hub.board.post({
+            projectId,
+            channelId: reviewsChannel.id,
+            authorKind: "user",
+            authorLabel: "Owner",
+            body: "Internal review note for task:#1",
+          });
+
           const getTaskRes = yield* run("project_board", {
             action: "get_task",
             taskId: "#1",
@@ -6269,8 +6278,7 @@ it.effect(
               readonly posts: ReadonlyArray<{ readonly id: string; readonly body: string }>;
             }
           ).posts;
-          expect(taskPosts.map((p) => p.id)).toEqual(["post-vis-root"]);
-          assertSafeExternalBody(taskPosts[0]!.body);
+          expect(taskPosts.map((p) => p.id)).toEqual([internalTaskPost.id]);
 
           const claimRes = yield* run(
             "project_board",
@@ -6283,8 +6291,7 @@ it.effect(
               readonly posts: ReadonlyArray<{ readonly id: string; readonly body: string }>;
             }
           ).posts;
-          expect(claimPosts.map((p) => p.id)).toEqual(["post-vis-root"]);
-          assertSafeExternalBody(claimPosts[0]!.body);
+          expect(claimPosts.map((p) => p.id)).toEqual([internalTaskPost.id]);
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

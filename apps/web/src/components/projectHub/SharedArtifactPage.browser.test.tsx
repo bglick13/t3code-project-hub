@@ -789,3 +789,160 @@ it("discards cached owner-only emails and hidden comments when auth session chan
   await expect.element(screen.getByText("alice-private@example.com")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Hidden owner-only review note")).not.toBeInTheDocument();
 });
+
+it("refreshes an open reviewer tab on live snapshot updates while preserving draft text and succeeds submitting on the new version", async () => {
+  let currentVersion = 1;
+  let currentSeq = 1;
+  let nextCommentId = 1;
+  const comments: Array<RelayPublicShareComment> = [];
+  const submittedPayloads: Array<{ readonly artifactVersion?: number; readonly body: string }> = [];
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/v1/shares/tok-live-ver") && (!init?.method || init.method === "GET")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            shareId: "share-live-ver",
+            kind: "json",
+            mimeType: "application/json",
+            title: "Live Snapshot Metrics",
+            effectiveRole: "commenter",
+            publishedVersion: currentVersion,
+            snapshotSeq: currentSeq,
+            content: JSON.stringify({ snapshotVersion: currentVersion }),
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (
+      url.endsWith("/v1/shares/tok-live-ver/comments") &&
+      (!init?.method || init.method === "GET")
+    ) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-live-ver",
+        effectiveRole: "commenter",
+        canComment: true,
+        isSignedIn: true,
+        publishedVersion: currentVersion,
+        snapshotSeq: currentSeq,
+        comments: [...comments],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.endsWith("/v1/shares/tok-live-ver/comments") && init?.method === "POST") {
+      const parsed = JSON.parse(String(init.body ?? "{}")) as {
+        readonly artifactVersion?: number;
+        readonly body: string;
+      };
+      submittedPayloads.push(parsed);
+      if (parsed.artifactVersion !== currentVersion) {
+        return new Response(
+          JSON.stringify({
+            code: "share_invalid",
+            reason: "version_mismatch",
+            publishedVersion: currentVersion,
+            traceId: "tr-ver-mismatch",
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        );
+      }
+      const created: RelayPublicShareComment = {
+        id: `cloud-ver-${nextCommentId}`,
+        shareId: "share-live-ver",
+        seq: nextCommentId,
+        parentCommentId: null,
+        origin: "external",
+        anchorKind: "document",
+        artifactVersion: currentVersion,
+        quote: "",
+        prefixContext: "",
+        suffixContext: "",
+        startOffset: 0,
+        endOffset: 0,
+        authorDisplayName: "Alice Reviewer",
+        authorEmail: null,
+        isOwnComment: true,
+        isOwnerAuthor: false,
+        body: parsed.body,
+        resolvedAt: null,
+        resolvedBy: null,
+        hiddenAt: null,
+        hiddenBy: null,
+        createdAt: `2026-12-08T02:0${nextCommentId}:00.000Z`,
+        updatedAt: `2026-12-08T02:0${nextCommentId}:00.000Z`,
+      };
+      nextCommentId += 1;
+      comments.push(created);
+      return new Response(JSON.stringify(created), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  await using screen = await render(
+    <SharedArtifactPageContent
+      shareToken="tok-live-ver"
+      auth={makeAuth({
+        isSignedIn: true,
+        sessionKey: "user_alice:sess_1",
+        getToken: async () => "alice-jwt",
+      })}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+  );
+
+  // 1. Page loads at v1; reviewer starts drafting a comment.
+  await expect.element(screen.getByText("Version v1")).toBeVisible();
+  const composer = screen.getByRole("textbox", { name: "Document comment text" });
+  await userEvent.type(composer, "Draft written on v1");
+
+  // 2. Owner publishes v2 while tab stays open. Reviewer clicks Comment -> hits version_mismatch,
+  //    tab auto-refreshes to v2 WITHOUT losing the draft, shows notice, then resubmitting succeeds on v2!
+  currentVersion = 2;
+  currentSeq = 2;
+  await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+
+  await expect.element(screen.getByText("Version v2")).toBeVisible();
+  await expect
+    .element(
+      screen.getByText(
+        "This artifact was updated to v2 and refreshed to the latest version. Review your highlight or resubmit.",
+      ),
+    )
+    .toBeVisible();
+  await expect.element(composer).toHaveValue("Draft written on v1");
+
+  await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+  await expect.element(screen.getByText("Draft written on v1")).toBeVisible();
+  await expect.element(composer).toHaveValue("");
+
+  // 3. Owner publishes v3 while reviewer types another draft; clicking Refresh comments detects v3,
+  //    refreshes snapshot to v3 while preserving the typed draft, and submitting succeeds immediately on v3!
+  await userEvent.type(composer, "Draft preserved across comments refresh");
+  currentVersion = 3;
+  currentSeq = 3;
+  await userEvent.click(screen.getByRole("button", { name: "Refresh comments" }));
+
+  await expect.element(screen.getByText("Version v3")).toBeVisible();
+  await expect
+    .element(
+      screen.getByText(
+        "This artifact was updated to v3 and refreshed to the latest version. Review your highlight or resubmit.",
+      ),
+    )
+    .toBeVisible();
+  await expect.element(composer).toHaveValue("Draft preserved across comments refresh");
+
+  await userEvent.click(screen.getByRole("button", { name: "Comment" }));
+  await expect.element(screen.getByText("Draft preserved across comments refresh")).toBeVisible();
+  expect(submittedPayloads.map((p) => p.artifactVersion)).toEqual([1, 2, 3]);
+});

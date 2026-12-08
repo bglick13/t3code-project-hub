@@ -79,12 +79,16 @@ interface LocalShareLookupRow {
 
 interface ExistingMapRow {
   readonly cloud_comment_id: string;
-  readonly local_anchor_id: string;
-  readonly local_post_id: string;
+  readonly local_anchor_id: string | null;
+  readonly local_post_id: string | null;
   readonly share_id: string;
   readonly project_id: string;
   readonly artifact_id: string;
   readonly origin: string;
+  readonly relay_seq: number;
+  readonly hidden_at: string | null;
+  readonly hidden_by: string | null;
+  readonly deleted_at: string | null;
 }
 
 interface NewExternalSummary {
@@ -95,7 +99,6 @@ interface NewExternalSummary {
   readonly notifyMode: string;
   readonly authors: Set<string>;
   count: number;
-  latestSnippet: string;
 }
 
 const decodeTextOption = (bytes: Option.Option<Uint8Array>) =>
@@ -107,11 +110,20 @@ const mapRelaySyncError = (error: ArtifactShareRelayError): ProjectHubValidation
     reason: error.message,
   });
 
-const clipSnippet = (body: string, maxChars = 140): string => {
-  const singleLine = body.replace(/\s+/gu, " ").trim();
-  if (singleLine.length <= maxChars) return singleLine;
-  return `${singleLine.slice(0, maxChars - 1)}…`;
+const sanitizeOutboxAuthorLabel = (raw: string): string => {
+  const collapsed = raw.replace(/\s+/gu, " ").trim();
+  if (collapsed.length === 0 || collapsed.includes("@")) {
+    return "External reviewer";
+  }
+  return collapsed.length <= 64 ? collapsed : `${collapsed.slice(0, 63)}…`;
 };
+
+const isStaleExternalEvent = (
+  existing: Pick<ExistingMapRow, "relay_seq" | "deleted_at">,
+  incoming: Pick<RelayServerShareComment, "seq" | "deletedAt">,
+): boolean =>
+  Number(existing.relay_seq) >= incoming.seq ||
+  (existing.deleted_at !== null && incoming.deletedAt === null);
 
 export interface SyncHintVerificationResult {
   readonly accepted: boolean;
@@ -247,7 +259,7 @@ const make = Effect.gen(function* () {
     }
     const projectId = share.project_id as ProjectId;
     const summary = newExternalByShare.get(share.share_id);
-    const authorName = comment.authorDisplayName.trim() || "External reviewer";
+    const authorName = sanitizeOutboxAuthorLabel(comment.authorDisplayName);
     if (summary === undefined) {
       newExternalByShare.set(share.share_id, {
         projectId,
@@ -257,12 +269,10 @@ const make = Effect.gen(function* () {
         notifyMode: share.notify_mode,
         authors: new Set([authorName]),
         count: 1,
-        latestSnippet: clipSnippet(comment.body),
       });
     } else {
       summary.authors.add(authorName);
       summary.count += 1;
-      summary.latestSnippet = clipSnippet(comment.body);
     }
   };
 
@@ -277,7 +287,8 @@ const make = Effect.gen(function* () {
       readonly authorLabelOverride?: string | undefined;
     }) {
       const existingRows = yield* db.sql<ExistingMapRow>`
-        SELECT cloud_comment_id, local_anchor_id, local_post_id, share_id, project_id, artifact_id, origin
+        SELECT cloud_comment_id, local_anchor_id, local_post_id, share_id, project_id, artifact_id,
+               origin, relay_seq, hidden_at, hidden_by, deleted_at
         FROM hub_artifact_external_comment_map
         WHERE cloud_comment_id = ${input.comment.id}
         LIMIT 1
@@ -285,23 +296,31 @@ const make = Effect.gen(function* () {
       const existing = existingRows[0];
       if (existing !== undefined) {
         yield* db.sql`
+          DELETE FROM hub_artifact_pending_share_replies
+          WHERE cloud_comment_id = ${input.comment.id}
+        `;
+        if (isStaleExternalEvent(existing, input.comment)) {
+          return {
+            status: "stale" as const,
+            localPostId: existing.local_post_id,
+            localAnchorId: existing.local_anchor_id,
+          };
+        }
+        yield* db.sql`
           UPDATE hub_artifact_external_comment_map
           SET hidden_at = ${input.comment.hiddenAt},
               hidden_by = ${input.comment.hiddenBy},
-              deleted_at = ${input.comment.deletedAt}
+              deleted_at = ${input.comment.deletedAt},
+              relay_seq = ${input.comment.seq}
           WHERE cloud_comment_id = ${input.comment.id}
         `;
-        if (input.comment.deletedAt !== null) {
+        if (input.comment.deletedAt !== null && existing.local_post_id !== null) {
           yield* db.sql`
             UPDATE hub_posts
             SET body = ${DELETED_COMMENT_PLACEHOLDER}
             WHERE id = ${existing.local_post_id}
           `;
         }
-        yield* db.sql`
-          DELETE FROM hub_artifact_pending_share_replies
-          WHERE cloud_comment_id = ${input.comment.id}
-        `;
         return {
           status: "updated" as const,
           localPostId: existing.local_post_id,
@@ -310,6 +329,20 @@ const make = Effect.gen(function* () {
       }
 
       if (input.comment.deletedAt !== null) {
+        yield* db.sql`
+          INSERT OR IGNORE INTO hub_artifact_external_comment_map (
+            cloud_comment_id, project_id, artifact_id, share_id,
+            local_anchor_id, local_post_id, origin,
+            external_author_user_id, external_author_email,
+            hidden_at, hidden_by, deleted_at, relay_seq, created_at
+          ) VALUES (
+            ${input.comment.id}, ${input.projectId}, ${input.artifactId}, ${input.shareId},
+            ${null}, ${null}, ${input.comment.origin},
+            ${input.comment.authorUserId}, ${input.comment.authorEmail},
+            ${input.comment.hiddenAt}, ${input.comment.hiddenBy}, ${input.comment.deletedAt},
+            ${input.comment.seq}, ${input.comment.createdAt}
+          )
+        `;
         yield* db.sql`
           DELETE FROM hub_artifact_pending_share_replies
           WHERE cloud_comment_id = ${input.comment.id}
@@ -356,12 +389,13 @@ const make = Effect.gen(function* () {
           cloud_comment_id, project_id, artifact_id, share_id,
           local_anchor_id, local_post_id, origin,
           external_author_user_id, external_author_email,
-          hidden_at, hidden_by, deleted_at, created_at
+          hidden_at, hidden_by, deleted_at, relay_seq, created_at
         ) VALUES (
           ${input.comment.id}, ${input.projectId}, ${input.artifactId}, ${input.shareId},
           ${input.localAnchorId}, ${postId}, ${input.comment.origin},
           ${input.comment.authorUserId}, ${input.comment.authorEmail},
-          ${input.comment.hiddenAt}, ${input.comment.hiddenBy}, ${input.comment.deletedAt}, ${input.comment.createdAt}
+          ${input.comment.hiddenAt}, ${input.comment.hiddenBy}, ${input.comment.deletedAt},
+          ${input.comment.seq}, ${input.comment.createdAt}
         )
       `;
       yield* db.sql`
@@ -489,7 +523,8 @@ const make = Effect.gen(function* () {
               }
 
               const existingRows = yield* db.sql<ExistingMapRow>`
-                SELECT cloud_comment_id, local_anchor_id, local_post_id, share_id, project_id, artifact_id, origin
+                SELECT cloud_comment_id, local_anchor_id, local_post_id, share_id, project_id,
+                       artifact_id, origin, relay_seq, hidden_at, hidden_by, deleted_at
                 FROM hub_artifact_external_comment_map
                 WHERE cloud_comment_id = ${comment.id}
                 LIMIT 1
@@ -497,21 +532,31 @@ const make = Effect.gen(function* () {
               const existing = existingRows[0];
 
               if (existing !== undefined) {
+                if (comment.parentCommentId !== null) {
+                  yield* db.sql`
+                    DELETE FROM hub_artifact_pending_share_replies
+                    WHERE cloud_comment_id = ${comment.id}
+                  `;
+                }
+                if (isStaleExternalEvent(existing, comment)) {
+                  continue;
+                }
                 yield* db.sql`
                   UPDATE hub_artifact_external_comment_map
                   SET hidden_at = ${comment.hiddenAt},
                       hidden_by = ${comment.hiddenBy},
-                      deleted_at = ${comment.deletedAt}
+                      deleted_at = ${comment.deletedAt},
+                      relay_seq = ${comment.seq}
                   WHERE cloud_comment_id = ${comment.id}
                 `;
-                if (comment.deletedAt !== null) {
+                if (comment.deletedAt !== null && existing.local_post_id !== null) {
                   yield* db.sql`
                     UPDATE hub_posts
                     SET body = ${DELETED_COMMENT_PLACEHOLDER}
                     WHERE id = ${existing.local_post_id}
                   `;
                 }
-                if (comment.parentCommentId === null) {
+                if (comment.parentCommentId === null && existing.local_anchor_id !== null) {
                   yield* db.sql`
                     UPDATE hub_artifact_comment_anchors
                     SET resolved_at = ${comment.resolvedAt},
@@ -528,19 +573,28 @@ const make = Effect.gen(function* () {
                       channelId,
                     );
                   }
-                } else {
-                  yield* db.sql`
-                    DELETE FROM hub_artifact_pending_share_replies
-                    WHERE cloud_comment_id = ${comment.id}
-                  `;
                 }
                 updatedCount += 1;
                 input.touchedProjects.add(projectId);
                 continue;
               }
 
-              // Skip creating a new local post for a comment that was already deleted in the cloud.
+              // Record a tombstone without creating a local post so a stale in-flight write cannot resurrect it.
               if (comment.deletedAt !== null) {
+                yield* db.sql`
+                  INSERT OR IGNORE INTO hub_artifact_external_comment_map (
+                    cloud_comment_id, project_id, artifact_id, share_id,
+                    local_anchor_id, local_post_id, origin,
+                    external_author_user_id, external_author_email,
+                    hidden_at, hidden_by, deleted_at, relay_seq, created_at
+                  ) VALUES (
+                    ${comment.id}, ${projectId}, ${share.artifact_id}, ${share.share_id},
+                    ${null}, ${null}, ${comment.origin},
+                    ${comment.authorUserId}, ${comment.authorEmail},
+                    ${comment.hiddenAt}, ${comment.hiddenBy}, ${comment.deletedAt},
+                    ${comment.seq}, ${comment.createdAt}
+                  )
+                `;
                 if (comment.parentCommentId === null) {
                   yield* db.sql`
                     DELETE FROM hub_artifact_pending_share_replies
@@ -639,12 +693,13 @@ const make = Effect.gen(function* () {
                     cloud_comment_id, project_id, artifact_id, share_id,
                     local_anchor_id, local_post_id, origin,
                     external_author_user_id, external_author_email,
-                    hidden_at, hidden_by, deleted_at, created_at
+                    hidden_at, hidden_by, deleted_at, relay_seq, created_at
                   ) VALUES (
                     ${comment.id}, ${projectId}, ${share.artifact_id}, ${share.share_id},
                     ${anchorId}, ${postId}, ${comment.origin},
                     ${comment.authorUserId}, ${comment.authorEmail},
-                    ${comment.hiddenAt}, ${comment.hiddenBy}, ${comment.deletedAt}, ${comment.createdAt}
+                    ${comment.hiddenAt}, ${comment.hiddenBy}, ${comment.deletedAt},
+                    ${comment.seq}, ${comment.createdAt}
                   )
                 `;
                 syncedCount += 1;
@@ -652,8 +707,11 @@ const make = Effect.gen(function* () {
                 recordNewExternalSummary(input.newExternalByShare, share, comment);
                 yield* reconcilePendingRepliesInTx(share, comment.id, anchorId, channelId);
               } else {
-                const parentRows = yield* db.sql<{ readonly local_anchor_id: string }>`
-                  SELECT local_anchor_id
+                const parentRows = yield* db.sql<{
+                  readonly local_anchor_id: string | null;
+                  readonly deleted_at: string | null;
+                }>`
+                  SELECT local_anchor_id, deleted_at
                   FROM hub_artifact_external_comment_map
                   WHERE cloud_comment_id = ${comment.parentCommentId} AND share_id = ${share.share_id}
                   LIMIT 1
@@ -670,6 +728,9 @@ const make = Effect.gen(function* () {
                       ${encodeJson(comment)}, ${comment.createdAt}
                     )
                   `;
+                  continue;
+                }
+                if (parent.local_anchor_id === null) {
                   continue;
                 }
                 const outcome = yield* persistReplyInTx({
@@ -830,13 +891,24 @@ const make = Effect.gen(function* () {
           if (summary.notifyMode === "mute") {
             continue;
           }
-          const authors = Array.from(summary.authors).slice(0, 3).join(", ");
+          const authorList = Array.from(summary.authors);
+          const visibleAuthors = authorList.slice(0, 3);
+          const remainingAuthors = authorList.length - visibleAuthors.length;
+          const authorsText =
+            remainingAuthors > 0
+              ? `${visibleAuthors.join(", ")} +${remainingAuthors} more`
+              : visibleAuthors.join(", ");
           const level = summary.notifyMode === "immediate" ? "attention" : "digest";
+          const countPhrase =
+            summary.count === 1
+              ? `1 new external comment on "${summary.artifactTitle}"`
+              : `${summary.count} new external comments on "${summary.artifactTitle}"`;
           const title =
             summary.count === 1
               ? `New external comment on "${summary.artifactTitle}"`
               : `${summary.count} new external comments on "${summary.artifactTitle}"`;
-          const body = `${authors}: "${summary.latestSnippet}"`;
+          // Emit metadata-only copy so raw untrusted comment text never enters Outbox or survives moderation.
+          const body = `${countPhrase} from ${authorsText}. Open the artifact in B3 Hub to review.`;
           yield* outbox
             .publish({
               projectId: summary.projectId,
@@ -904,7 +976,7 @@ const make = Effect.gen(function* () {
 
       const shareId = thread.sharedThread.shareId;
 
-      yield* db.sql
+      const outcome = yield* db.sql
         .withTransaction(
           persistReplyInTx({
             projectId: input.projectId,
@@ -926,8 +998,10 @@ const make = Effect.gen(function* () {
           ),
         );
 
-      yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
-      yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+      if (outcome.status !== "stale") {
+        yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
+        yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+      }
       return yield* artifacts.getCommentThread(input.projectId, thread.anchor.id, {
         includeHidden: true,
       });
@@ -941,17 +1015,59 @@ const make = Effect.gen(function* () {
       if (thread.sharedThread?.shareActive) {
         yield* requireNonCopiedState("resolve a shared artifact thread");
         const environmentId = yield* relay.getEnvironmentId();
-        yield* relay
-          .pushOwnerResolve(
-            environmentId,
-            thread.sharedThread.shareId,
-            thread.sharedThread.rootCloudCommentId,
-            {
-              resolved: input.resolved,
-              ...(input.resolvedBy === undefined ? {} : { resolvedBy: input.resolvedBy }),
-            },
-          )
+        const rootCloudCommentId = thread.sharedThread.rootCloudCommentId;
+        const cloudResult = yield* relay
+          .pushOwnerResolve(environmentId, thread.sharedThread.shareId, rootCloudCommentId, {
+            resolved: input.resolved,
+            ...(input.resolvedBy === undefined ? {} : { resolvedBy: input.resolvedBy }),
+          })
           .pipe(Effect.mapError(mapRelaySyncError));
+        const applied = yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const currentRows = yield* db.sql<{
+                readonly relay_seq: number;
+                readonly deleted_at: string | null;
+              }>`
+                SELECT relay_seq, deleted_at
+                FROM hub_artifact_external_comment_map
+                WHERE cloud_comment_id = ${rootCloudCommentId}
+                LIMIT 1
+              `;
+              const current = currentRows[0];
+              if (current !== undefined && isStaleExternalEvent(current, cloudResult)) {
+                return false;
+              }
+              yield* db.sql`
+                UPDATE hub_artifact_external_comment_map
+                SET relay_seq = ${cloudResult.seq}
+                WHERE cloud_comment_id = ${rootCloudCommentId}
+              `;
+              yield* db.sql`
+                UPDATE hub_artifact_comment_anchors
+                SET resolved_at = ${cloudResult.resolvedAt},
+                    resolved_by = ${cloudResult.resolvedBy},
+                    updated_at = ${cloudResult.updatedAt}
+                WHERE project_id = ${input.projectId} AND id = ${thread.anchor.id}
+              `;
+              return true;
+            }),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({
+                  operation: "artifactShareSync.resolve.update",
+                  cause,
+                }),
+            ),
+          );
+        if (applied) {
+          yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
+        }
+        return yield* artifacts.getCommentThread(input.projectId, thread.anchor.id, {
+          includeHidden: true,
+        });
       }
       return yield* artifacts.resolveComment({ ...input, includeHidden: true });
     });
@@ -965,7 +1081,8 @@ const make = Effect.gen(function* () {
       input.artifactId,
     );
     const mapRows = yield* db.sql<ExistingMapRow>`
-      SELECT cloud_comment_id, local_anchor_id, local_post_id, share_id, project_id, artifact_id, origin
+      SELECT cloud_comment_id, local_anchor_id, local_post_id, share_id, project_id, artifact_id,
+             origin, relay_seq, hidden_at, hidden_by, deleted_at
       FROM hub_artifact_external_comment_map
       WHERE project_id = ${input.projectId}
         AND artifact_id = ${resolvedArtifact.artifact.id}
@@ -978,12 +1095,14 @@ const make = Effect.gen(function* () {
       ),
     );
     const mapped = mapRows[0];
-    if (mapped === undefined) {
+    if (mapped === undefined || mapped.local_anchor_id === null || mapped.local_post_id === null) {
       return yield* new ProjectHubNotFoundError({
         entity: "SharedArtifactComment",
         id: input.cloudCommentId,
       });
     }
+    const localAnchorId = mapped.local_anchor_id;
+    const localPostId = mapped.local_post_id;
 
     const activeShareRows = yield* db.sql<{ readonly share_id: string }>`
       SELECT share_id FROM hub_artifact_shares
@@ -1000,6 +1119,7 @@ const make = Effect.gen(function* () {
     let hiddenAt: string | null = input.action === "hide" ? now : null;
     let hiddenBy: string | null = input.action === "hide" ? "You" : null;
     let deletedAt: string | null = input.action === "delete" ? now : null;
+    let cloudResultSeq: number | null = null;
 
     if (activeShareRows[0] !== undefined) {
       const environmentId = yield* relay.getEnvironmentId();
@@ -1011,27 +1131,55 @@ const make = Effect.gen(function* () {
       hiddenAt = cloudResult.hiddenAt;
       hiddenBy = cloudResult.hiddenBy;
       deletedAt = cloudResult.deletedAt;
+      cloudResultSeq = cloudResult.seq;
     }
 
     yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
+          const currentRows = yield* db.sql<{
+            readonly relay_seq: number;
+            readonly deleted_at: string | null;
+          }>`
+            SELECT relay_seq, deleted_at
+            FROM hub_artifact_external_comment_map
+            WHERE cloud_comment_id = ${mapped.cloud_comment_id}
+            LIMIT 1
+          `;
+          const current = currentRows[0];
+          if (
+            current !== undefined &&
+            cloudResultSeq !== null &&
+            isStaleExternalEvent(current, { seq: cloudResultSeq, deletedAt })
+          ) {
+            return;
+          }
           if (input.action === "delete") {
             yield* db.sql`
               UPDATE hub_artifact_external_comment_map
-              SET deleted_at = ${deletedAt ?? now}
+              SET deleted_at = ${deletedAt ?? now},
+                  relay_seq = CASE
+                    WHEN ${cloudResultSeq} IS NOT NULL AND relay_seq < ${cloudResultSeq ?? 0}
+                    THEN ${cloudResultSeq ?? 0}
+                    ELSE relay_seq
+                  END
               WHERE cloud_comment_id = ${mapped.cloud_comment_id}
             `;
             yield* db.sql`
               UPDATE hub_posts
               SET body = ${DELETED_COMMENT_PLACEHOLDER}
-              WHERE id = ${mapped.local_post_id}
+              WHERE id = ${localPostId}
             `;
           } else {
             yield* db.sql`
               UPDATE hub_artifact_external_comment_map
               SET hidden_at = ${hiddenAt},
-                  hidden_by = ${hiddenBy}
+                  hidden_by = ${hiddenBy},
+                  relay_seq = CASE
+                    WHEN ${cloudResultSeq} IS NOT NULL AND relay_seq < ${cloudResultSeq ?? 0}
+                    THEN ${cloudResultSeq ?? 0}
+                    ELSE relay_seq
+                  END
               WHERE cloud_comment_id = ${mapped.cloud_comment_id}
             `;
           }
@@ -1046,7 +1194,7 @@ const make = Effect.gen(function* () {
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
     const updatedThread = yield* artifacts
-      .getCommentThread(input.projectId, mapped.local_anchor_id, { includeHidden: true })
+      .getCommentThread(input.projectId, localAnchorId, { includeHidden: true })
       .pipe(
         Effect.catchTags({
           ProjectHubNotFoundError: () => Effect.succeed(null),

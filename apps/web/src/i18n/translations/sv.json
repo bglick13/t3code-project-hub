@@ -24258,5 +24258,10 @@
   "fe125ca7b4b8f610": "Kommentarer på delad artefakt",
   "a2fbca5de0076011": "Uppdatera kommentarer",
   "6ab07400fdfbdee9": "Kommenterare",
-  "5e0c0354a6c8b204": "Ägare"
+  "5e0c0354a6c8b204": "Ägare",
+  "b5ea363718829d18": [
+    "Den här artefakten uppdaterades till v",
+    ["version"],
+    " och lästes in med den senaste versionen. Granska din markering eller skicka igen."
+  ]
 }

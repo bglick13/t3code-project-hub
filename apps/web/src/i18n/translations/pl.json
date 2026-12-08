@@ -26089,5 +26089,10 @@
   "fe125ca7b4b8f610": "Komentarze udostępnionego artefaktu",
   "a2fbca5de0076011": "Odśwież komentarze",
   "6ab07400fdfbdee9": "Komentujący",
-  "5e0c0354a6c8b204": "Właściciel"
+  "5e0c0354a6c8b204": "Właściciel",
+  "b5ea363718829d18": [
+    "Ten artefakt został zaktualizowany do v",
+    ["version"],
+    " i odświeżony do najnowszej wersji. Sprawdź zaznaczenie lub wyślij ponownie."
+  ]
 }

@@ -524,6 +524,13 @@ export function SharedArtifactPageContent({
   const [moderatingCommentId, setModeratingCommentId] = useState<string | null>(null);
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
+  const [snapshotUpdateNotice, setSnapshotUpdateNotice] = useState<{
+    readonly requestKey: string;
+    readonly message: string;
+  } | null>(null);
+
+  const formatSnapshotUpdatedNotice = (version: number): string =>
+    gt`This artifact was updated to v${{ version }} and refreshed to the latest version. Review your highlight or resubmit.`;
 
   const authSessionKey = auth.isSignedIn ? (auth.sessionKey ?? "signed-in") : "anon";
   const requestKey = `${relayUrl ?? ""}:${shareToken}:${authSessionKey}:${reloadNonce}`;
@@ -645,11 +652,42 @@ export function SharedArtifactPageContent({
         const data =
           (await response.json()) as Partial<RelayPublicShareCommentsListResponse> | null;
         if (!cancelled && data && Array.isArray(data.comments)) {
+          const typed = data as RelayPublicShareCommentsListResponse;
           setCommentsState({
             key: commentsFetchKey,
             cacheScope: commentsCacheScope,
-            data: data as RelayPublicShareCommentsListResponse,
+            data: typed,
           });
+          const versionUpdated =
+            (typeof typed.publishedVersion === "number" &&
+              typed.publishedVersion !== readyShare.publishedVersion) ||
+            (typeof typed.snapshotSeq === "number" && typed.snapshotSeq !== readyShare.snapshotSeq);
+          if (versionUpdated) {
+            const shareResponse = await fetchImpl(
+              `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}`,
+              { method: "GET", headers },
+            );
+            if (!cancelled && shareResponse.ok) {
+              const freshShare = (await shareResponse.json()) as RelayPublicShareViewResponse;
+              if (!cancelled) {
+                setFetched((prev) =>
+                  prev !== null && prev.requestKey === requestKey
+                    ? { requestKey, state: { status: "ready", share: freshShare } }
+                    : prev,
+                );
+                if (
+                  freshShare.publishedVersion !== readyShare.publishedVersion ||
+                  freshShare.snapshotSeq !== readyShare.snapshotSeq
+                ) {
+                  const version = freshShare.publishedVersion;
+                  setSnapshotUpdateNotice({
+                    requestKey,
+                    message: gt`This artifact was updated to v${{ version }} and refreshed to the latest version. Review your highlight or resubmit.`,
+                  });
+                }
+              }
+            }
+          }
         } else if (!cancelled) {
           setCommentsState((prev) => ({
             key: commentsFetchKey,
@@ -676,8 +714,10 @@ export function SharedArtifactPageContent({
     commentsCacheScope,
     commentsFetchKey,
     fetchImpl,
+    gt,
     normalizedRelayUrl,
     readyShare,
+    requestKey,
     shareToken,
   ]);
 
@@ -739,6 +779,97 @@ export function SharedArtifactPageContent({
     return fallback;
   };
 
+  const parseVersionMismatch = async (
+    response: Response,
+  ): Promise<{ readonly matched: boolean; readonly publishedVersion?: number | undefined }> => {
+    if (response.status !== 400) return { matched: false };
+    try {
+      const payload = (await response.json()) as {
+        readonly reason?: unknown;
+        readonly publishedVersion?: unknown;
+      } | null;
+      const reason = typeof payload?.reason === "string" ? payload.reason : "";
+      if (
+        reason === "version_mismatch" ||
+        reason === "snapshot_outdated" ||
+        reason.includes("does not match the share's published version")
+      ) {
+        return {
+          matched: true,
+          publishedVersion:
+            typeof payload?.publishedVersion === "number" ? payload.publishedVersion : undefined,
+        };
+      }
+    } catch {
+      // Ignore non-JSON error responses.
+    }
+    return { matched: false };
+  };
+
+  const refreshSnapshotInPlace = async (
+    fallbackVersion?: number,
+  ): Promise<RelayPublicShareViewResponse | null> => {
+    if (!normalizedRelayUrl || !readyShare) return null;
+    const activeRequestKey = requestKey;
+    try {
+      const response = await fetchImpl(
+        `${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}`,
+        { method: "GET", headers: await authHeaders(false) },
+      );
+      if (response.status === 401) {
+        setFetched((prev) =>
+          prev !== null && prev.requestKey === activeRequestKey
+            ? { requestKey: activeRequestKey, state: { status: "sign_in_required" } }
+            : prev,
+        );
+        return null;
+      }
+      if (response.status === 403) {
+        setFetched((prev) =>
+          prev !== null && prev.requestKey === activeRequestKey
+            ? { requestKey: activeRequestKey, state: { status: "access_denied" } }
+            : prev,
+        );
+        return null;
+      }
+      if (response.status === 404) {
+        setFetched((prev) =>
+          prev !== null && prev.requestKey === activeRequestKey
+            ? { requestKey: activeRequestKey, state: { status: "not_found" } }
+            : prev,
+        );
+        return null;
+      }
+      if (!response.ok) {
+        return null;
+      }
+      const freshShare = (await response.json()) as RelayPublicShareViewResponse;
+      setFetched((prev) =>
+        prev !== null && prev.requestKey === activeRequestKey
+          ? { requestKey: activeRequestKey, state: { status: "ready", share: freshShare } }
+          : prev,
+      );
+      setSnapshotUpdateNotice({
+        requestKey: activeRequestKey,
+        message: formatSnapshotUpdatedNotice(freshShare.publishedVersion),
+      });
+      return freshShare;
+    } catch {
+      if (fallbackVersion !== undefined) {
+        setSnapshotUpdateNotice({
+          requestKey: activeRequestKey,
+          message: formatSnapshotUpdatedNotice(fallbackVersion),
+        });
+      }
+      return null;
+    }
+  };
+
+  const activeSnapshotNotice =
+    snapshotUpdateNotice !== null && snapshotUpdateNotice.requestKey === requestKey
+      ? snapshotUpdateNotice.message
+      : null;
+
   const handleSubmitDraft = async (body: string): Promise<boolean> => {
     if (!readyShare || !normalizedRelayUrl || !pendingDraftAnchor) return false;
     setSubmittingDraft(true);
@@ -763,10 +894,23 @@ export function SharedArtifactPageContent({
         },
       );
       if (!response.ok) {
-        setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
+        const mismatch = await parseVersionMismatch(response);
+        if (mismatch.matched) {
+          const refreshed = await refreshSnapshotInPlace(mismatch.publishedVersion);
+          if (refreshed === null && mismatch.publishedVersion !== undefined) {
+            setSnapshotUpdateNotice({
+              requestKey,
+              message: formatSnapshotUpdatedNotice(mismatch.publishedVersion),
+            });
+          }
+          setCommentsReloadNonce((prev) => prev + 1);
+        } else {
+          setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
+        }
       } else {
         const created = (await response.json()) as RelayPublicShareComment;
         setPendingDraftAnchor(null);
+        setSnapshotUpdateNotice(null);
         setActiveThreadId(created.id);
         setCommentsReloadNonce((prev) => prev + 1);
         ok = true;
@@ -797,9 +941,22 @@ export function SharedArtifactPageContent({
         },
       );
       if (!response.ok) {
-        setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
+        const mismatch = await parseVersionMismatch(response);
+        if (mismatch.matched) {
+          const refreshed = await refreshSnapshotInPlace(mismatch.publishedVersion);
+          if (refreshed === null && mismatch.publishedVersion !== undefined) {
+            setSnapshotUpdateNotice({
+              requestKey,
+              message: formatSnapshotUpdatedNotice(mismatch.publishedVersion),
+            });
+          }
+          setCommentsReloadNonce((prev) => prev + 1);
+        } else {
+          setCommentError(mapCommentHttpError(response.status, gt`Failed to post comment.`));
+        }
       } else {
         const created = (await response.json()) as RelayPublicShareComment;
+        setSnapshotUpdateNotice(null);
         setActiveThreadId(created.id);
         setCommentsReloadNonce((prev) => prev + 1);
         ok = true;
@@ -1182,6 +1339,7 @@ export function SharedArtifactPageContent({
                   onModerateComment={handleModerateComment}
                   deletingCommentId={deletingCommentId}
                   onDeleteOwnComment={handleDeleteOwnComment}
+                  noticeBanner={activeSnapshotNotice}
                   errorBanner={commentError}
                   headerActions={
                     <Button

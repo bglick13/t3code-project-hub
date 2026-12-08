@@ -100,6 +100,9 @@ function isPostLinkedToTask(
   taskId: string,
   taskSeq: number | null,
 ): boolean {
+  if (post.authorKind === "external") {
+    return false;
+  }
   if (post.taskId === taskId) {
     return true;
   }
@@ -1043,6 +1046,7 @@ const make = Effect.gen(function* () {
           ? [
               db.sql`project_id = ${projectId}`,
               ...channelConditions,
+              db.sql`author_kind != 'external'`,
               db.sql`task_id = ${taskId}`,
               ...hiddenExternalFilter,
             ]
@@ -1054,6 +1058,7 @@ const make = Effect.gen(function* () {
               return [
                 db.sql`project_id = ${projectId}`,
                 ...channelConditions,
+                db.sql`author_kind != 'external'`,
                 db.sql`(
                   task_id = ${taskId}
                   OR (

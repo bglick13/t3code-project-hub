@@ -1563,6 +1563,7 @@ export class RelayShareValidationError extends Schema.TaggedError<RelayShareVali
   {
     code: Schema.Literal("share_invalid"),
     reason: TrimmedNonEmptyString,
+    publishedVersion: Schema.optional(PositiveInt),
     traceId: TrimmedNonEmptyString,
   },
   { httpApiStatus: 400 },
@@ -1777,6 +1778,8 @@ export const RelayPublicShareCommentsListResponse = Schema.Struct({
   effectiveRole: ShareEffectiveRole,
   canComment: Schema.Boolean,
   isSignedIn: Schema.Boolean,
+  publishedVersion: Schema.optional(PositiveInt),
+  snapshotSeq: Schema.optional(NonNegativeInt),
   comments: Schema.Array(RelayPublicShareComment),
 });
 export type RelayPublicShareCommentsListResponse = typeof RelayPublicShareCommentsListResponse.Type;
