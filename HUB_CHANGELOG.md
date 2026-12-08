@@ -12,6 +12,18 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.13-nightly.20261208.31 — 2026-12-08
+
+1-Click Slack OAuth onboarding via `relay.b3hub.dev` — connect Slack to your Project Hubs with zero token copy-paste or manual Slack app setup — plus the new blue-and-white porcelain app icon.
+
+### New
+
+- **1-Click Slack OAuth Onboarding**: Connect Slack directly from **Settings → Project Hub → Slack** by clicking **Connect Slack** → **Allow** — no Bot Token, App-Level Token, or manual Slack App manifest required. Inbound mentions, DMs, thread replies, and Block Kit button interactions flow through `relay.b3hub.dev` with signed JWT verification, encrypted per-workspace token storage, and clean reconnect/reauth prompts; self-hosted BYO Socket Mode remains available under **Advanced / Self-hosted**.
+
+### Improved
+
+- **Porcelain app icon**: Updated the B3 Project Hub macOS and square app icons to the new blue-and-white porcelain artwork.
+
 ## v0.1.13-nightly.20261208.30 — 2026-12-08
 
 Major Slack Bridge usability upgrade — tag Project Hubs directly by project name without manual handles, auto-read surrounding channel and thread context on mention, route cross-hub mentions inside bound threads, and render Slack replies in clean `mrkdwn` — plus default reviewer model & shared artifact scrolling fixes.
