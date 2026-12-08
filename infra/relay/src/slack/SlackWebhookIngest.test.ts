@@ -612,4 +612,208 @@ describe("SlackWebhookIngest", () => {
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "routes a concurrent first-mention loser to the winning thread owner instead of the losing sender",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_SECONDS * 1_000);
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+
+          let injectConcurrentWinner = false;
+          const racingDb = new Proxy(db, {
+            get(target, prop, receiver) {
+              if (prop === "insert") {
+                return (table: unknown) => {
+                  const builder = target.insert(table as never);
+                  if (injectConcurrentWinner && table === relaySlackThreadRoutes) {
+                    injectConcurrentWinner = false;
+                    return {
+                      values: (values: unknown) => {
+                        const valBuilder = builder.values(values as never);
+                        return {
+                          onConflictDoNothing: (cfg: unknown) => ({
+                            returning: (fields: unknown) =>
+                              db
+                                .insert(relaySlackThreadRoutes)
+                                .values({
+                                  teamId: "T05PNC06ZAL",
+                                  channelId: "C_ENG",
+                                  threadTs: "1800000000.0500",
+                                  installationId: "inst-ben",
+                                  environmentId: "env-ben",
+                                  authorizedMessageTsJson: ["1800000000.0500"],
+                                  lastInboundAt: "2027-01-15T08:00:00.000Z",
+                                  lastOfflineNoticeAt: null,
+                                  expiresAt: "2027-02-14T08:00:00.000Z",
+                                })
+                                .pipe(
+                                  Effect.andThen(
+                                    valBuilder
+                                      .onConflictDoNothing(cfg as never)
+                                      .returning(fields as never),
+                                  ),
+                                ),
+                          }),
+                        };
+                      },
+                    };
+                  }
+                  return builder;
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          }) as RelayDb.RelayDb["Service"];
+
+          const racingDbLayer = Layer.mergeAll(
+            Layer.succeed(RelayDb.RelayDb, racingDb),
+            Layer.succeed(RelayDb.RelayTransactions, { withTransaction: (eff) => eff }),
+          );
+
+          const testLayer = SlackWebhookIngest.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(racingDbLayer),
+          );
+
+          const seedLayer = Layer.mergeAll(dbLayer, makeSignerLayer(config));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T05PNC06ZAL",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          }).pipe(Effect.provide(seedLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T05PNC06ZAL",
+            installationId: "inst-elyas",
+            slackUserId: "U_ELYAS",
+            ownerUserId: "user_elyas",
+            environmentId: "env-elyas",
+            environmentPublicKey: "pub-elyas",
+          }).pipe(Effect.provide(seedLayer));
+
+          const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(testLayer),
+          );
+
+          injectConcurrentWinner = true;
+          const elyasMentionReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T05PNC06ZAL",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: {
+                type: "app_mention",
+                user: "U_ELYAS",
+                channel: "C_ENG",
+                channel_type: "channel",
+                ts: "1800000000.0501",
+                thread_ts: "1800000000.0500",
+                text: "<@U_BOT_1> concurrent mention",
+              },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(elyasMentionReq)).status).toBe(200);
+
+          expect(queued).toHaveLength(1);
+          expect(queued[0]?.ownerUserId).toBe("user_ben");
+          expect(queued[0]?.environmentId).toBe("env-ben");
+          expect(queued[0]?.environmentPublicKey).toBe("pub-ben");
+          if (queued[0]?.envelope.kind === "events_api") {
+            expect(queued[0].envelope.installationId).toBe("inst-ben");
+          }
+
+          const [route] = yield* db
+            .select()
+            .from(relaySlackThreadRoutes)
+            .where(eq(relaySlackThreadRoutes.threadTs, "1800000000.0500"));
+          expect(route?.installationId).toBe("inst-ben");
+          expect(route?.authorizedMessageTsJson).toEqual(["1800000000.0500", "1800000000.0501"]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "propagates revocation notification queue enqueue failures to HTTP 500 on app_uninstalled and tokens_revoked",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_SECONDS * 1_000);
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+
+          const testLayer = SlackWebhookIngest.layer.pipe(
+            Layer.provideMerge(SlackDeliveryQueueConsumer.layer),
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: () => Effect.fail(new Error("queue unavailable") as never),
+              }),
+            ),
+            Layer.provideMerge(SlackRateLimiter.layerAllowAll),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_UNINST_FAIL",
+            botUserId: "U_BOT_UNINST",
+            installationId: "inst-uf1",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-uf1",
+            environmentPublicKey: "pub-uf1",
+          }).pipe(Effect.provide(testLayer));
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T_REVOKE_FAIL",
+            botUserId: "U_BOT_REV",
+            installationId: "inst-rf1",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-rf1",
+            environmentPublicKey: "pub-rf1",
+          }).pipe(Effect.provide(testLayer));
+
+          const ingest = yield* SlackWebhookIngest.SlackWebhookIngest.pipe(
+            Effect.provide(testLayer),
+          );
+
+          const uninstReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_UNINST_FAIL",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: { type: "app_uninstalled" },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(uninstReq)).status).toBe(500);
+
+          const revokeReq = yield* makeSignedSlackRequest({
+            path: "/v1/slack/events",
+            rawBody: JSON.stringify({
+              type: "event_callback",
+              team_id: "T_REVOKE_FAIL",
+              api_app_id: TEST_SLACK_APP_ID,
+              event: { type: "tokens_revoked", tokens: { bot: ["U_BOT_REV"] } },
+            }),
+          }).pipe(Effect.provide(testLayer));
+          expect((yield* ingest.handleEvents(revokeReq)).status).toBe(500);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

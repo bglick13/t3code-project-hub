@@ -140,7 +140,6 @@ export const makeSlackTestDb = Effect.gen(function* () {
     yield* Effect.promise(() => pg.exec(migration));
   }
   const pgDrizzle = drizzle({ client: pg });
-  const effectDb = wrapDrizzleBuilderAsEffect(pgDrizzle) as RelayDb.RelayDb["Service"];
   let txChain: Promise<void> = Promise.resolve();
   const withTransaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.uninterruptibleMask((restore) =>
@@ -166,6 +165,14 @@ export const makeSlackTestDb = Effect.gen(function* () {
         (unlock) => Effect.sync(unlock),
       ),
     );
+  const effectDb = new Proxy(wrapDrizzleBuilderAsEffect(pgDrizzle) as RelayDb.RelayDb["Service"], {
+    get(target, prop, receiver) {
+      if (prop === "$client") {
+        return { withTransaction };
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
   const dbLayer = Layer.mergeAll(
     Layer.succeed(RelayDb.RelayDb, effectDb),
     Layer.succeed(RelayDb.RelayTransactions, { withTransaction }),

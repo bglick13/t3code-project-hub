@@ -165,6 +165,9 @@ describe("Slack HTTP boundary", () => {
           expect(confirmRes.headers.get("set-cookie")).toBeNull();
           expect(confirmRes.headers.get("x-frame-options")).toBe("DENY");
           expect(confirmRes.headers.get("content-security-policy")).toContain(
+            "form-action 'self' https://slack.com",
+          );
+          expect(confirmRes.headers.get("content-security-policy")).toContain(
             "frame-ancestors 'none'",
           );
           const confirmHtml = yield* Effect.promise(() => confirmRes.text());

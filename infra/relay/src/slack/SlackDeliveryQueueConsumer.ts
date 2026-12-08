@@ -51,6 +51,7 @@ const SLACK_RELAY_EVENT_TIMEOUT = Duration.seconds(8);
 const SLACK_OFFLINE_NOTICE_TIMEOUT = Duration.seconds(4);
 const SLACK_EVENT_JWT_TTL_SECONDS = 120;
 const OFFLINE_NOTICE_COOLDOWN_MS = 5 * 60 * 1_000;
+export const SLACK_DELIVERY_MAX_RETRIES = 1;
 const TRANSIENT_HTTP_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 const encodeRelaySlackDeliveryEnvelopeJson = Schema.encodeUnknownEffect(
   Schema.fromJsonString(RelaySlackDeliveryEnvelope),
@@ -545,15 +546,7 @@ const make = Effect.gen(function* () {
               reason: input.reason,
             },
           })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to enqueue Slack revoked notification", {
-                teamId: input.teamId,
-                installationId: installation.installationId,
-                cause,
-              }),
-            ),
-          );
+          .pipe(Effect.mapError((cause) => new SlackDeliveryPersistenceError({ cause })));
       }
     }
 
@@ -574,9 +567,8 @@ const make = Effect.gen(function* () {
     if (result.outcome === "delivered" || result.outcome === "permanent_drop") {
       return "ack";
     }
-    if (result.outcome === "tunnel_offline" || options.isFinalAttempt) {
-      const canNotifyOffline = result.outcome === "tunnel_offline" || result.allowOfflineNotice;
-      if (canNotifyOffline && job.offlineReply !== undefined) {
+    if (result.outcome === "tunnel_offline") {
+      if (job.offlineReply !== undefined) {
         yield* sendOfflineNotice(job, job.offlineReply, result.environmentLabel).pipe(
           Effect.catchCause(() =>
             Effect.logWarning("Failed to send Slack offline notice", {
@@ -586,6 +578,18 @@ const make = Effect.gen(function* () {
           ),
         );
       }
+      return "ack";
+    }
+    // Retry unresolved DB/signing failures even on the final attempt so Cloudflare Queues sends them to the DLQ.
+    if (options.isFinalAttempt && result.allowOfflineNotice && job.offlineReply !== undefined) {
+      yield* sendOfflineNotice(job, job.offlineReply, result.environmentLabel).pipe(
+        Effect.catchCause(() =>
+          Effect.logWarning("Failed to send Slack offline notice", {
+            deliveryId: job.deliveryId,
+            offlineReplyKind: job.offlineReply?.kind,
+          }),
+        ),
+      );
       return "ack";
     }
     return "retry";
@@ -605,7 +609,7 @@ export const processMessage = Effect.fn("relay.slack_delivery_queue.process_mess
 ) {
   const deliveries = yield* SlackDeliveryService;
   const decision = yield* deliveries.processJob(message.body, {
-    isFinalAttempt: message.attempts > 1,
+    isFinalAttempt: message.attempts > SLACK_DELIVERY_MAX_RETRIES,
   });
   if (decision === "retry") {
     message.retry();

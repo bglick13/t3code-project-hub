@@ -14,7 +14,12 @@ import { and, count, eq, gt, isNotNull, isNull, ne, notExists, or, sql } from "d
 import { QueryBuilder } from "drizzle-orm/pg-core";
 
 import * as RelayDb from "../db.ts";
-import { relayEnvironmentLinks, relayManagedEndpointAllocations } from "../persistence/schema.ts";
+import {
+  relayEnvironmentLinks,
+  relayManagedEndpointAllocations,
+  relaySlackInstallations,
+  relaySlackOAuthStates,
+} from "../persistence/schema.ts";
 
 /** Hard bound on total stored rows (active + pending-teardown revoked) per user. */
 export const MAX_STORED_ENVIRONMENT_LINKS = DEFAULT_MAX_LINKED_ENVIRONMENTS * 2;
@@ -246,6 +251,39 @@ const unreleasedAllocationForLink = () =>
 const make = Effect.gen(function* () {
   const db = yield* RelayDb.RelayDb;
 
+  const invalidateSlackGrantForOwnerLink = Effect.fn(
+    "relay.environment_links.invalidate_slack_grant",
+  )(function* (input: {
+    readonly ownerUserId: string;
+    readonly environmentId: string;
+    readonly environmentPublicKey: string;
+    readonly nowIso: string;
+  }) {
+    yield* db
+      .delete(relaySlackOAuthStates)
+      .where(
+        and(
+          eq(relaySlackOAuthStates.ownerUserId, input.ownerUserId),
+          eq(relaySlackOAuthStates.environmentId, input.environmentId),
+          eq(relaySlackOAuthStates.environmentPublicKey, input.environmentPublicKey),
+        ),
+      );
+    yield* db
+      .update(relaySlackInstallations)
+      .set({
+        status: "reauth_required",
+        updatedAt: input.nowIso,
+      })
+      .where(
+        and(
+          eq(relaySlackInstallations.ownerUserId, input.ownerUserId),
+          eq(relaySlackInstallations.environmentId, input.environmentId),
+          eq(relaySlackInstallations.environmentPublicKey, input.environmentPublicKey),
+          eq(relaySlackInstallations.status, "active"),
+        ),
+      );
+  });
+
   return EnvironmentLinks.of({
     upsert: Effect.fn("relay.environment_links.upsert")(function* (input) {
       yield* Effect.annotateCurrentSpan({
@@ -378,7 +416,7 @@ const make = Effect.gen(function* () {
                   holdWebhooksWhileOffline: inheritedHoldWebhooks,
                 },
               });
-            yield* db
+            const revokedOwners = yield* db
               .update(relayEnvironmentLinks)
               .set({ revokedAt: now, updatedAt: now })
               .where(
@@ -388,7 +426,16 @@ const make = Effect.gen(function* () {
                   ne(relayEnvironmentLinks.userId, input.userId),
                   isNull(relayEnvironmentLinks.revokedAt),
                 ),
-              );
+              )
+              .returning({ userId: relayEnvironmentLinks.userId });
+            for (const revokedOwner of revokedOwners) {
+              yield* invalidateSlackGrantForOwnerLink({
+                ownerUserId: revokedOwner.userId,
+                environmentId,
+                environmentPublicKey: proof.environmentPublicKey,
+                nowIso: now,
+              });
+            }
           }),
         )
         .pipe(
@@ -683,45 +730,55 @@ const make = Effect.gen(function* () {
       yield* Effect.annotateCurrentSpan({
         "relay.environment_id": input.environmentId,
       });
-      const deleted = yield* db
-        .delete(relayEnvironmentLinks)
-        .where(
-          and(
-            eq(relayEnvironmentLinks.userId, input.userId),
-            eq(relayEnvironmentLinks.environmentId, input.environmentId),
-            isNull(relayEnvironmentLinks.revokedAt),
-            notExists(unreleasedAllocationForLink()),
-          ),
-        )
-        .returning({ environmentId: relayEnvironmentLinks.environmentId })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new EnvironmentLinkRevokePersistenceError({
-                userId: input.userId,
-                environmentId: input.environmentId,
-                cause,
-              }),
-          ),
-        );
-      if (deleted.length > 0) {
-        return true;
-      }
       const revokedAt = DateTime.formatIso(yield* DateTime.now);
-      const rows = yield* db
-        .update(relayEnvironmentLinks)
-        .set({
-          revokedAt,
-          updatedAt: revokedAt,
-        })
-        .where(
-          and(
-            eq(relayEnvironmentLinks.userId, input.userId),
-            eq(relayEnvironmentLinks.environmentId, input.environmentId),
-            isNull(relayEnvironmentLinks.revokedAt),
-          ),
+      return yield* db.$client
+        .withTransaction(
+          Effect.gen(function* () {
+            const deleted = yield* db
+              .delete(relayEnvironmentLinks)
+              .where(
+                and(
+                  eq(relayEnvironmentLinks.userId, input.userId),
+                  eq(relayEnvironmentLinks.environmentId, input.environmentId),
+                  isNull(relayEnvironmentLinks.revokedAt),
+                  notExists(unreleasedAllocationForLink()),
+                ),
+              )
+              .returning({
+                environmentId: relayEnvironmentLinks.environmentId,
+                environmentPublicKey: relayEnvironmentLinks.environmentPublicKey,
+              });
+            const revokedRows =
+              deleted.length > 0
+                ? deleted
+                : yield* db
+                    .update(relayEnvironmentLinks)
+                    .set({
+                      revokedAt,
+                      updatedAt: revokedAt,
+                    })
+                    .where(
+                      and(
+                        eq(relayEnvironmentLinks.userId, input.userId),
+                        eq(relayEnvironmentLinks.environmentId, input.environmentId),
+                        isNull(relayEnvironmentLinks.revokedAt),
+                      ),
+                    )
+                    .returning({
+                      environmentId: relayEnvironmentLinks.environmentId,
+                      environmentPublicKey: relayEnvironmentLinks.environmentPublicKey,
+                    });
+            for (const row of revokedRows) {
+              yield* invalidateSlackGrantForOwnerLink({
+                ownerUserId: input.userId,
+                environmentId: row.environmentId,
+                environmentPublicKey: row.environmentPublicKey,
+                nowIso: revokedAt,
+              });
+            }
+            return revokedRows.length > 0;
+          }),
         )
-        .returning({ environmentId: relayEnvironmentLinks.environmentId })
         .pipe(
           Effect.mapError(
             (cause) =>
@@ -732,7 +789,6 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
-      return rows.length > 0;
     }),
 
     pruneRevokedForUser: Effect.fn("relay.environment_links.prune_revoked_for_user")(

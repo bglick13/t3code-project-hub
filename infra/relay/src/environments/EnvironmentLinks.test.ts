@@ -13,7 +13,12 @@ import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 
 import * as RelayDb from "../db.ts";
-import { relayEnvironmentLinks, relayManagedEndpointAllocations } from "../persistence/schema.ts";
+import {
+  relayEnvironmentLinks,
+  relayManagedEndpointAllocations,
+  relaySlackInstallations,
+  relaySlackOAuthStates,
+} from "../persistence/schema.ts";
 import * as EnvironmentLinks from "./EnvironmentLinks.ts";
 
 describe("EnvironmentLinks", () => {
@@ -38,10 +43,13 @@ describe("EnvironmentLinks", () => {
       }),
       update: () => ({
         set: (values: Record<string, unknown>) => ({
-          where: (condition: unknown) =>
-            Effect.sync(() => {
+          where: (condition: unknown) => {
+            const run = Effect.sync(() => {
               revoked.push({ values, condition });
-            }),
+              return [];
+            });
+            return Object.assign(run, { returning: () => run });
+          },
         }),
       }),
       insert: () => ({
@@ -172,7 +180,13 @@ describe("EnvironmentLinks", () => {
     const updateValues: Array<Record<string, unknown>> = [];
     const whereConditions: Array<unknown> = [];
     const fakeDb = {
+      $client: {
+        withTransaction: (effect: Effect.Effect<unknown>) => effect,
+      },
       delete: (table: unknown) => {
+        if (table === relaySlackOAuthStates) {
+          return { where: () => Effect.void };
+        }
         expect(table).toBe(relayEnvironmentLinks);
         return {
           where: (condition: unknown) => {
@@ -184,6 +198,13 @@ describe("EnvironmentLinks", () => {
         };
       },
       update: (table: unknown) => {
+        if (table === relaySlackInstallations) {
+          return {
+            set: () => ({
+              where: () => Effect.void,
+            }),
+          };
+        }
         expect(table).toBe(relayEnvironmentLinks);
         return {
           set: (values: Record<string, unknown>) => {
@@ -193,7 +214,9 @@ describe("EnvironmentLinks", () => {
                 whereConditions.push(condition);
                 return {
                   returning: () => {
-                    return Effect.succeed([{ environmentId: "env-1" }]);
+                    return Effect.succeed([
+                      { environmentId: "env-1", environmentPublicKey: "key-1" },
+                    ]);
                   },
                 };
               },
@@ -464,7 +487,7 @@ describe("EnvironmentLinks", () => {
       }),
       update: () => ({
         set: () => ({
-          where: () => Effect.void,
+          where: () => Object.assign(Effect.void, { returning: () => Effect.succeed([]) }),
         }),
       }),
     } as unknown as RelayDb.RelayDb["Service"];

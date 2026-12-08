@@ -833,6 +833,16 @@ const make = Effect.gen(function* () {
       const persisted = yield* transactions
         .withTransaction(
           Effect.gen(function* () {
+            // Guard against disconnect or unlink racing while oauth.v2.access was in flight.
+            const activeState = yield* db
+              .select({ stateId: relaySlackOAuthStates.stateId })
+              .from(relaySlackOAuthStates)
+              .where(eq(relaySlackOAuthStates.stateId, stateRow.stateId))
+              .for("update");
+            if (activeState.length === 0) {
+              return { cancelled: true as const };
+            }
+
             // Check existing active installation for (team_id, slack_user_id) before mutating state.
             const existingForUser = yield* db
               .select({
@@ -1012,7 +1022,10 @@ const make = Effect.gen(function* () {
               });
             }
 
-            // Invalidate any other pending OAuth attempts for this environment.
+            // Finalize this attempt and invalidate any other pending OAuth attempts for this environment.
+            yield* db
+              .delete(relaySlackOAuthStates)
+              .where(eq(relaySlackOAuthStates.stateId, stateRow.stateId));
             yield* consumePendingOAuthStatesForEnv(
               {
                 environmentId: stateRow.environmentId,
@@ -1021,7 +1034,7 @@ const make = Effect.gen(function* () {
               nowIso,
             );
 
-            return { installationId, superseded };
+            return { cancelled: false as const, installationId, superseded };
           }),
         )
         .pipe(
@@ -1029,6 +1042,13 @@ const make = Effect.gen(function* () {
             isSlackOAuthConflictError(cause) ? cause : new SlackOAuthPersistenceError({ cause }),
           ),
         );
+
+      if (persisted.cancelled) {
+        return {
+          outcome: "cancelled",
+          returnSurface: stateRow.returnSurface,
+        };
+      }
 
       const displayName = yield* lookupSlackDisplayName(apiBaseUrl, botToken, slackUserId);
 
@@ -1167,10 +1187,20 @@ const make = Effect.gen(function* () {
 
   const disconnect: SlackOAuth["Service"]["disconnect"] = Effect.fn("relay.slack.oauth.disconnect")(
     function* ({ caller }) {
-      const nowIso = DateTime.formatIso(yield* DateTime.now);
       yield* transactions
         .withTransaction(
           Effect.gen(function* () {
+            // Delete all OAuth states (including consumed in-flight attempts) first so any concurrent
+            // callback serializes on the state row lock before installation lookup/cleanup.
+            yield* db
+              .delete(relaySlackOAuthStates)
+              .where(
+                and(
+                  eq(relaySlackOAuthStates.environmentId, caller.environmentId),
+                  eq(relaySlackOAuthStates.environmentPublicKey, caller.environmentPublicKey),
+                ),
+              );
+
             const existing = yield* db
               .select({
                 installationId: relaySlackInstallations.installationId,
@@ -1203,8 +1233,6 @@ const make = Effect.gen(function* () {
                 .where(eq(relaySlackInstallations.installationId, row.installationId));
               yield* deleteOrphanSlackWorkspace(db, row.teamId);
             }
-
-            yield* consumePendingOAuthStatesForEnv(caller, nowIso);
           }),
         )
         .pipe(
@@ -1409,6 +1437,13 @@ const SANDBOXED_HTML_HEADERS = {
   "x-content-type-options": "nosniff",
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
+} as const;
+
+// Chromium enforces form-action across 302 redirects from POST /v1/slack/oauth/authorize to Slack.
+const CONFIRMATION_HTML_HEADERS = {
+  ...SANDBOXED_HTML_HEADERS,
+  "content-security-policy":
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://slack.com; frame-ancestors 'none'",
 } as const;
 
 const CLEAR_CSRF_COOKIE_HEADER = `${SLACK_OAUTH_CSRF_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;
@@ -1624,7 +1659,7 @@ export const layerPublicApi = HttpApiBuilder.group(
                       environmentId: outcome.environmentId,
                       launchToken: outcome.launchToken,
                     }),
-                    { status: 200, headers: SANDBOXED_HTML_HEADERS },
+                    { status: 200, headers: CONFIRMATION_HTML_HEADERS },
                   ),
           );
         }),

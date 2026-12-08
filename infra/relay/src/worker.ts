@@ -796,7 +796,7 @@ export const layer = Api.make(
       slackDeliveryQueue,
       {
         batchSize: 10,
-        maxRetries: 1,
+        maxRetries: SlackDeliveryQueueConsumer.SLACK_DELIVERY_MAX_RETRIES,
         maxWaitTime: "1 second",
         retryDelay: "5 seconds",
         deadLetterQueue: slackDeliveryDeadLetterQueue.queueName as unknown as string,

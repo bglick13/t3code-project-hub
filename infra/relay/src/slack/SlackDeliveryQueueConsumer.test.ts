@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { eq } from "drizzle-orm";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -443,6 +444,87 @@ describe("SlackDeliveryQueueConsumer", () => {
             { isFinalAttempt: false },
           );
           expect(retryRes).toBe("retry");
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "calls message.retry() on final-attempt transient DB failure so Cloudflare Queues routes to DLQ instead of ACK",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-08T20:00:00.000Z"));
+          const config = makeTestRelayConfig();
+          const failingDb = {
+            select: () => ({
+              from: () => ({
+                where: () => ({
+                  orderBy: () => ({
+                    limit: () =>
+                      Effect.fail(
+                        new SlackDeliveryQueueConsumer.SlackDeliveryPersistenceError({
+                          cause: "transient pg outage",
+                        }),
+                      ),
+                  }),
+                }),
+              }),
+            }),
+          } as unknown as RelayDb.RelayDb["Service"];
+          const failingLayer = SlackDeliveryQueueConsumer.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(
+              Layer.mergeAll(
+                Layer.succeed(RelayDb.RelayDb, failingDb),
+                Layer.succeed(RelayDb.RelayTransactions, { withTransaction: (eff) => eff }),
+              ),
+            ),
+          );
+
+          const job: SlackDeliveryJob = {
+            deliveryId: "del-dlq",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+            envelope: {
+              kind: "events_api",
+              deliveryId: "del-dlq",
+              teamId: "T1",
+              installationId: "inst-ben",
+              envelope: { type: "event_callback" },
+            },
+            offlineReply: {
+              kind: "events_api_notice",
+              teamId: "T1",
+              installationId: "inst-ben",
+              channelId: "D_BEN",
+              threadTs: "1.1",
+              isDm: true,
+            },
+          };
+
+          let acked = 0;
+          let retried = 0;
+          const messageTimestamp = DateTime.toDateUtc(yield* DateTime.now);
+          yield* SlackDeliveryQueueConsumer.processMessage({
+            id: "msg-final",
+            timestamp: messageTimestamp,
+            attempts: SlackDeliveryQueueConsumer.SLACK_DELIVERY_MAX_RETRIES + 1,
+            body: job,
+            ack: () => {
+              acked += 1;
+            },
+            retry: () => {
+              retried += 1;
+            },
+          }).pipe(Effect.provide(failingLayer));
+
+          expect(retried).toBe(1);
+          expect(acked).toBe(0);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

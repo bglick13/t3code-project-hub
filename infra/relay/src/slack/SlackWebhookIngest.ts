@@ -314,6 +314,38 @@ const make = Effect.gen(function* () {
       .limit(1)
       .pipe(Effect.map((rows): ActiveInstallationTarget | null => rows[0] ?? null));
 
+  const claimThreadRoute = (input: {
+    readonly teamId: string;
+    readonly channelId: string;
+    readonly threadTs: string;
+    readonly messageTs: string;
+    readonly installationId: string;
+    readonly environmentId: string;
+    readonly nowIso: string;
+    readonly expiresAt: string;
+  }) =>
+    db
+      .insert(relaySlackThreadRoutes)
+      .values({
+        teamId: input.teamId,
+        channelId: input.channelId,
+        threadTs: input.threadTs,
+        installationId: input.installationId,
+        environmentId: input.environmentId,
+        authorizedMessageTsJson: [input.messageTs],
+        lastInboundAt: input.nowIso,
+        lastOfflineNoticeAt: null,
+        expiresAt: input.expiresAt,
+      })
+      .onConflictDoNothing({
+        target: [
+          relaySlackThreadRoutes.teamId,
+          relaySlackThreadRoutes.channelId,
+          relaySlackThreadRoutes.threadTs,
+        ],
+      })
+      .returning({ installationId: relaySlackThreadRoutes.installationId });
+
   const touchThreadRoute = (input: {
     readonly teamId: string;
     readonly channelId: string;
@@ -525,8 +557,7 @@ const make = Effect.gen(function* () {
         } else {
           const owner = yield* lookupActiveByTeamAndUser(teamId, userId);
           if (owner !== null && owner.botUserId !== userId) {
-            target = owner;
-            yield* touchThreadRoute({
+            const claimed = yield* claimThreadRoute({
               teamId,
               channelId,
               threadTs,
@@ -536,6 +567,24 @@ const make = Effect.gen(function* () {
               nowIso,
               expiresAt,
             });
+            if (claimed.length === 1) {
+              target = owner;
+            } else {
+              const winner = yield* lookupActiveByThreadRoute(teamId, channelId, threadTs, nowIso);
+              if (winner !== null && winner.botUserId !== userId) {
+                target = winner;
+                yield* touchThreadRoute({
+                  teamId,
+                  channelId,
+                  threadTs,
+                  messageTs: ts,
+                  installationId: winner.installationId,
+                  environmentId: winner.environmentId,
+                  nowIso,
+                  expiresAt,
+                });
+              }
+            }
           }
         }
       } else {

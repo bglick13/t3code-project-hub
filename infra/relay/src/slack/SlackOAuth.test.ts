@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { and, eq } from "drizzle-orm";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -660,6 +661,204 @@ describe("SlackOAuth", () => {
           ]);
           const remainingWorkspaces = yield* db.select().from(relaySlackWorkspaces);
           expect(remainingWorkspaces.map((w) => w.teamId)).toEqual(["T_SHARED"]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "transitions Slack installation to reauth_required on T3 Connect unlink so relink never revives it",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-08T20:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const testLayer = Layer.mergeAll(SlackOAuth.layer, EnvironmentLinks.layer).pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, { send: () => Effect.void }),
+            ),
+            Layer.provideMerge(makeMockHttpClientLayer(() => new Response("{}", { status: 200 }))),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const envLinks = yield* EnvironmentLinks.EnvironmentLinks.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+
+          const linkFor = (userId: string) =>
+            envLinks.upsert({
+              userId,
+              request: {
+                notificationsEnabled: true,
+                liveActivitiesEnabled: true,
+                managedTunnelsEnabled: true,
+              } as never,
+              proof: {
+                environmentId: "env-ben",
+                environmentPublicKey: "pub-ben",
+                descriptor: { label: "Ben Host" },
+              } as never,
+              endpoint: {
+                httpBaseUrl: "https://env-ben.tunnels.b3hub.dev",
+                wsBaseUrl: "wss://env-ben.tunnels.b3hub.dev",
+                providerKind: "cloudflare_tunnel",
+              },
+            });
+
+          yield* linkFor("user_ben");
+          yield* seedSlackWorkspaceAndInstallation(db, {
+            teamId: "T05PNC06ZAL",
+            installationId: "inst-ben",
+            slackUserId: "U_BEN",
+            ownerUserId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          }).pipe(Effect.provide(testLayer));
+          yield* oauth.startOAuth({
+            caller,
+            userId: "user_ben",
+            clientAttemptId: "attempt-before-unlink",
+            returnSurface: "web",
+          });
+          expect((yield* oauth.getStatus({ caller })).connected).toBe(true);
+
+          // Unlinking T3 Connect invalidates the Slack installation and deletes pending OAuth states.
+          expect(
+            yield* envLinks.revokeForUser({ userId: "user_ben", environmentId: "env-ben" }),
+          ).toBe(true);
+          const [afterUnlink] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-ben"));
+          expect(afterUnlink?.status).toBe("reauth_required");
+          expect(yield* db.select().from(relaySlackOAuthStates)).toHaveLength(0);
+
+          // Relinking T3 Connect must NOT silently revive the old Slack grant.
+          yield* linkFor("user_ben");
+          const statusAfterRelink = yield* oauth.getStatus({ caller });
+          expect(statusAfterRelink.connected).toBe(false);
+          expect(statusAfterRelink.installation?.status).toBe("reauth_required");
+
+          // Account takeover via upsert also invalidates the displaced owner's active Slack grant.
+          yield* db
+            .update(relaySlackInstallations)
+            .set({ status: "active" })
+            .where(eq(relaySlackInstallations.installationId, "inst-ben"));
+          yield* oauth.startOAuth({
+            caller,
+            userId: "user_ben",
+            clientAttemptId: "attempt-before-takeover",
+            returnSurface: "web",
+          });
+          yield* linkFor("user_other");
+          const [afterTakeover] = yield* db
+            .select()
+            .from(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.installationId, "inst-ben"));
+          expect(afterTakeover?.status).toBe("reauth_required");
+          expect(yield* db.select().from(relaySlackOAuthStates)).toHaveLength(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "aborts installation creation and returns cancelled when disconnect runs while oauth.v2.access is in flight",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(Date.parse("2026-12-08T20:00:00.000Z"));
+          const { db, dbLayer } = yield* makeSlackTestDb;
+          const config = makeTestRelayConfig();
+          const queued: Array<SlackDeliveryJob> = [];
+
+          yield* seedEnvironmentLink(db, {
+            userId: "user_ben",
+            environmentId: "env-ben",
+            environmentPublicKey: "pub-ben",
+          });
+
+          let markExchangeStarted!: () => void;
+          const exchangeStarted = new Promise<void>((resolve) => {
+            markExchangeStarted = resolve;
+          });
+          let releaseExchange!: () => void;
+          const exchangeGate = new Promise<void>((resolve) => {
+            releaseExchange = resolve;
+          });
+
+          const httpLayer = makeMockHttpClientLayer(async (req) => {
+            if (req.url.endsWith("/oauth.v2.access")) {
+              markExchangeStarted();
+              await exchangeGate;
+              return new Response(
+                JSON.stringify({
+                  ok: true,
+                  app_id: TEST_SLACK_APP_ID,
+                  access_token: "xoxb-inflight-token",
+                  scope: SlackOAuth.RELAY_SLACK_BOT_SCOPES.join(","),
+                  bot_user_id: "U_BOT_1",
+                  team: { id: "T_RACE", name: "Race Team" },
+                  authed_user: { id: "U_BEN" },
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          });
+
+          const testLayer = SlackOAuth.layer.pipe(
+            Layer.provideMerge(
+              Layer.succeed(SlackDeliveryQueueSender, {
+                send: (job) => Effect.sync(() => void queued.push(job)),
+              }),
+            ),
+            Layer.provideMerge(httpLayer),
+            Layer.provideMerge(layerAllowAllUsers),
+            Layer.provideMerge(makeSignerLayer(config)),
+            Layer.provideMerge(dbLayer),
+          );
+
+          const oauth = yield* SlackOAuth.SlackOAuth.pipe(Effect.provide(testLayer));
+          const caller = { environmentId: "env-ben", environmentPublicKey: "pub-ben" };
+
+          const started = yield* oauth.startOAuth({
+            caller,
+            userId: "user_ben",
+            clientAttemptId: "attempt-race",
+            returnSurface: "desktop",
+          });
+          const launchToken = new URL(started.authorizeUrl).searchParams.get("t") ?? "";
+          const auth = yield* oauth.authorize({ launchToken });
+          const state = new URL(auth.redirectUrl).searchParams.get("state") ?? "";
+
+          const callbackFiber = yield* Effect.forkChild(
+            oauth.callback({
+              code: "code-race",
+              state,
+              csrfNonce: auth.csrfNonce,
+              error: undefined,
+            }),
+          );
+          yield* Effect.promise(() => exchangeStarted);
+
+          // State row is already consumed_at != null while oauth.v2.access is in flight; disconnect deletes it.
+          yield* oauth.disconnect({ caller });
+          expect(yield* db.select().from(relaySlackOAuthStates)).toHaveLength(0);
+
+          releaseExchange();
+          const result = yield* Fiber.join(callbackFiber);
+          expect(result).toEqual({
+            outcome: "cancelled",
+            returnSurface: "desktop",
+          });
+          expect(yield* db.select().from(relaySlackInstallations)).toHaveLength(0);
+          expect(yield* db.select().from(relaySlackWorkspaces)).toHaveLength(0);
+          expect(queued).toHaveLength(0);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
