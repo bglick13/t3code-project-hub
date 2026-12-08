@@ -1439,6 +1439,175 @@ describe("ArtifactShares service & URL redaction", () => {
   );
 
   it.effect(
+    "preserves the committed R2 snapshot if fiber interruption arrives during Postgres COMMIT on publish or updateSnapshot",
+    () =>
+      Effect.gen(function* () {
+        const { pg, dbLayer } = yield* makePgliteTestDb;
+        const backing = new Map<string, Uint8Array>();
+        const memoryR2Layer = Layer.succeed(SharedArtifactObjects.SharedArtifactObjects, {
+          put: (key, bytes) =>
+            Effect.sync(() => {
+              backing.set(key, new Uint8Array(bytes));
+            }),
+          get: (key) =>
+            Effect.sync(() => {
+              const value = backing.get(key);
+              return value ? new Uint8Array(value) : null;
+            }),
+          delete: (keys) =>
+            Effect.sync(() => {
+              for (const key of keys) backing.delete(key);
+            }),
+          deletePrefix: (prefix) =>
+            Effect.sync(() => {
+              for (const key of backing.keys()) {
+                if (key.startsWith(prefix)) backing.delete(key);
+              }
+            }),
+        });
+        const identityLayer = Layer.succeed(RelayShareIdentityAuth.RelayShareIdentityAuth, {
+          lookupUser: () => Effect.succeed({ status: "blocked" as const }),
+        });
+
+        let pendingCommitHook: {
+          readonly started: Deferred.Deferred<void>;
+          readonly proceed: Deferred.Deferred<void>;
+        } | null = null;
+
+        // Wrap RelayTransactions so COMMIT runs uninterruptibly (matching Effect's SqlClient
+        // transaction finalizer) while letting the test deliver an interrupt mid-COMMIT.
+        const hookedTxLayer = Layer.succeed(RelayDb.RelayTransactions, {
+          withTransaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+            Effect.uninterruptibleMask((restore) =>
+              Effect.gen(function* () {
+                yield* Effect.promise(() => pg.exec("BEGIN"));
+                const exit = yield* Effect.exit(restore(effect));
+                if (exit._tag === "Success") {
+                  const hook = pendingCommitHook;
+                  if (hook !== null) {
+                    pendingCommitHook = null;
+                    yield* Deferred.succeed(hook.started, undefined);
+                    yield* Deferred.await(hook.proceed);
+                  }
+                  yield* Effect.promise(() => pg.exec("COMMIT"));
+                  return exit.value;
+                }
+                yield* Effect.promise(() => pg.exec("ROLLBACK"));
+                return yield* Effect.failCause(exit.cause);
+              }),
+            ),
+        });
+
+        const hookedDbLayer = Layer.mergeAll(dbLayer, hookedTxLayer);
+        const shareLayer = ArtifactShares.layer.pipe(
+          Layer.provide(hookedDbLayer),
+          Layer.provide(memoryR2Layer),
+          Layer.provide(identityLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const caller = { environmentId: "env-commit-int", environmentPublicKey: "pk-commit-int" };
+
+        yield* Effect.gen(function* () {
+          const shares = yield* ArtifactShares.ArtifactShares;
+
+          // 1. Interrupt during publish COMMIT.
+          const pubCommitStarted = yield* Deferred.make<void>();
+          const pubCommitProceed = yield* Deferred.make<void>();
+          pendingCommitHook = { started: pubCommitStarted, proceed: pubCommitProceed };
+
+          const pubFiber = yield* Effect.forkChild(
+            shares.publish({
+              caller,
+              ownerUserId: "user_commit_int",
+              payload: {
+                sourceProjectHash: "b".repeat(64),
+                sourceArtifactId: "art-commit-int",
+                slug: "commit-int",
+                title: "Commit Interrupt",
+                kind: "markdown",
+                mimeType: "text/markdown",
+                summary: "",
+                tags: [],
+                ownerDisplayName: null,
+                accessMode: "public",
+                defaultRole: "viewer",
+                grants: [],
+                publishedVersion: 1,
+                content: "v1 committed content",
+                contentEncoding: "utf8",
+              },
+            }),
+          );
+
+          yield* Deferred.await(pubCommitStarted);
+          const pubInterruptFiber = yield* Effect.forkChild(Fiber.interrupt(pubFiber));
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(pubCommitProceed, undefined);
+          yield* Fiber.await(pubInterruptFiber);
+          const pubExit = yield* Fiber.await(pubFiber);
+          expect(Exit.isFailure(pubExit)).toBe(true);
+
+          const pubRows = yield* Effect.promise(() =>
+            pg.query<{ share_id: string; r2_object_key: string; snapshot_seq: number }>(
+              "select share_id, r2_object_key, snapshot_seq from relay_artifact_shares where owner_user_id = 'user_commit_int'",
+            ),
+          );
+          expect(pubRows.rows).toHaveLength(1);
+          const shareId = pubRows.rows[0]!.share_id;
+          const v1Key = pubRows.rows[0]!.r2_object_key;
+          expect(pubRows.rows[0]!.snapshot_seq).toBe(1);
+          // Committed v1 snapshot MUST still exist in R2!
+          expect(backing.has(v1Key)).toBe(true);
+
+          // 2. Interrupt during updateSnapshot COMMIT.
+          const updCommitStarted = yield* Deferred.make<void>();
+          const updCommitProceed = yield* Deferred.make<void>();
+          pendingCommitHook = { started: updCommitStarted, proceed: updCommitProceed };
+
+          const updFiber = yield* Effect.forkChild(
+            shares.updateSnapshot({
+              caller,
+              ownerUserId: "user_commit_int",
+              shareId,
+              payload: {
+                slug: "commit-int",
+                title: "Commit Interrupt v2",
+                kind: "markdown",
+                mimeType: "text/markdown",
+                summary: "",
+                tags: [],
+                publishedVersion: 2,
+                content: "v2 committed content",
+                contentEncoding: "utf8",
+              },
+            }),
+          );
+
+          yield* Deferred.await(updCommitStarted);
+          const updInterruptFiber = yield* Effect.forkChild(Fiber.interrupt(updFiber));
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(updCommitProceed, undefined);
+          yield* Fiber.await(updInterruptFiber);
+          const updExit = yield* Fiber.await(updFiber);
+          expect(Exit.isFailure(updExit)).toBe(true);
+
+          const updRows = yield* Effect.promise(() =>
+            pg.query<{ r2_object_key: string; snapshot_seq: number }>(
+              "select r2_object_key, snapshot_seq from relay_artifact_shares where share_id = $1",
+              [shareId],
+            ),
+          );
+          expect(updRows.rows).toHaveLength(1);
+          const v2Key = updRows.rows[0]!.r2_object_key;
+          expect(updRows.rows[0]!.snapshot_seq).toBe(2);
+          expect(v2Key).not.toBe(v1Key);
+          // Committed v2 snapshot MUST still exist in R2!
+          expect(backing.has(v2Key)).toBe(true);
+        }).pipe(Effect.provide(shareLayer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "enforces pre-parse rate limit and 64 KiB body cap on updateArtifactShareConfig, and accepts ~5 MiB escaped-JSON snapshots while rejecting >5 MiB decoded payloads",
     () =>
       Effect.gen(function* () {

@@ -605,6 +605,7 @@ const make = Effect.gen(function* () {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const { shareToken, shareTokenHash } = yield* generateShareToken;
     const uploadedKeys: Array<string> = [];
+    let bodyCompleted = false;
 
     const committed = yield* transactions
       .withTransaction(
@@ -705,6 +706,7 @@ const make = Effect.gen(function* () {
             });
           }
           yield* replaceShareGrants(shareId, grants, nowIso);
+          bodyCompleted = true;
 
           return {
             shareId,
@@ -717,7 +719,9 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.onExit((exit) =>
-          Exit.isSuccess(exit) || uploadedKeys.length === 0
+          // Preserve uploaded R2 objects once the tx body finishes and enters COMMIT so an
+          // interrupt or uncertain commit outcome never deletes a snapshot pointed to by Postgres.
+          Exit.isSuccess(exit) || bodyCompleted || uploadedKeys.length === 0
             ? Effect.void
             : objects.delete(uploadedKeys).pipe(Effect.ignore),
         ),
@@ -806,6 +810,7 @@ const make = Effect.gen(function* () {
     const contentSha256 = yield* sha256Hex(decoded.bytes);
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const uploadedKeys: Array<string> = [];
+    let bodyCompleted = false;
 
     const committed = yield* transactions
       .withTransaction(
@@ -868,6 +873,7 @@ const make = Effect.gen(function* () {
 
           const finalGrants =
             nextGrants !== undefined ? nextGrants : yield* listShareGrants(existing.shareId);
+          bodyCompleted = true;
 
           return {
             shareId: existing.shareId,
@@ -882,7 +888,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.onExit((exit) =>
-          Exit.isSuccess(exit) || uploadedKeys.length === 0
+          Exit.isSuccess(exit) || bodyCompleted || uploadedKeys.length === 0
             ? Effect.void
             : objects.delete(uploadedKeys).pipe(Effect.ignore),
         ),
