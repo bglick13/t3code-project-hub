@@ -40,9 +40,18 @@ export interface MobileArtifactCommentEntry {
   readonly isResolved: boolean;
 }
 
+const DOCUMENT_RESOLVED_ANCHOR: ResolvedArtifactCommentAnchor = {
+  status: "anchored",
+  matchKind: "exact_offset",
+  startOffset: null,
+  endOffset: null,
+  matchedText: "",
+  score: 1,
+};
+
 export function partitionAndSortMobileArtifactComments(
   threads: ReadonlyArray<ProjectArtifactCommentThread>,
-  markdown: string,
+  markdown: string | null,
   artifactVersion: number,
   showResolved: boolean,
 ): {
@@ -63,6 +72,14 @@ export function partitionAndSortMobileArtifactComments(
       openCount += 1;
     }
     if (isResolved && !showResolved) {
+      continue;
+    }
+    if (thread.anchor.anchorKind === "document" || markdown === null) {
+      entries.push({
+        thread,
+        resolvedAnchor: DOCUMENT_RESOLVED_ANCHOR,
+        isResolved,
+      });
       continue;
     }
     projectedText ??= projectMarkdownToAnchorText(markdown);

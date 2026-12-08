@@ -20,6 +20,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import { RPC_REQUIRED_SCOPES } from "../auth/RpcAuthorization.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "./ProjectArtifactShareService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -558,6 +559,182 @@ describe("ProjectArtifactShareService", () => {
         expect(recorded.publishes[0]?.contentEncoding).toBe("base64");
         expect(recorded.publishes[0]?.mimeType).toBe("image/png");
       }).pipe(Effect.provide(makeTestLayer(rootDir, recorded)));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "publishes Studio HTML data-free by default and embeds ONLY declared JSON datasets (never Board tasks or project metadata) when freezeStudioDatasets is true",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-share-studio-" });
+        const recorded: RecordedRelayCalls = {
+          publishes: [],
+          snapshotUpdates: [],
+          configUpdates: [],
+          rotations: [],
+          revokes: [],
+          revokeErrorStatus: null,
+        };
+        const projectId = ProjectId.make("proj-studio-secret-id");
+
+        yield* Effect.gen(function* () {
+          const configSvc = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          const shares = yield* ProjectArtifactShareService.ProjectArtifactShareService;
+          yield* configSvc.upsert({
+            projectId,
+            enabled: true,
+            goal: "TOP_SECRET_PROJECT_GOAL",
+          });
+
+          // Publish a declared JSON dataset AND an undeclared sensitive JSON dataset.
+          yield* artifacts.publish({
+            projectId,
+            slug: "metrics",
+            title: "Public Metrics",
+            kind: "json",
+            content: JSON.stringify({ revenue: 42, status: "ok" }),
+          });
+          yield* artifacts.publish({
+            projectId,
+            slug: "private-notes",
+            title: "Private Notes",
+            kind: "json",
+            content: JSON.stringify({ secretNote: "UNDECLARED_SHOULD_NOT_LEAK" }),
+          });
+
+          const studioHtml = [
+            "<!doctype html><html><head>",
+            "<!-- t3-studio-sources: metrics -->",
+            "</head><body><script>window.__T3_ARTIFACT_STUDIO__.getData();</script></body></html>",
+          ].join("");
+          const dashboard = yield* artifacts.publish({
+            projectId,
+            slug: "studio-dash",
+            title: "Dashboard",
+            kind: "html",
+            content: studioHtml,
+          });
+
+          // Default publish: data-free (payload = null).
+          const defaultPublish = yield* shares.publishShare({
+            projectId,
+            artifactId: dashboard.artifact.id,
+            accessMode: "email_list",
+            defaultRole: "viewer",
+            grants: [],
+            showOwnerName: false,
+          });
+          expect(defaultPublish.status).toBe("published");
+          const defaultContent = recorded.publishes[0]?.content ?? "";
+          expect(defaultContent).toContain("var D=null;");
+          expect(defaultContent).not.toContain("revenue");
+          expect(defaultContent).not.toContain("UNDECLARED_SHOULD_NOT_LEAK");
+          expect(defaultContent).not.toContain("TOP_SECRET_PROJECT_GOAL");
+          expect(defaultContent).not.toContain("proj-studio-secret-id");
+
+          // Explicit opt-in update with freezeStudioDatasets: true embeds ONLY declared JSON datasets.
+          const frozenUpdate = yield* shares.updateShare({
+            projectId,
+            artifactId: dashboard.artifact.id,
+            republishSnapshot: true,
+            freezeStudioDatasets: true,
+          });
+          expect(frozenUpdate.status).toBe("updated");
+          const frozenContent = recorded.snapshotUpdates[0]?.content ?? "";
+          const payloadMatch = /var D=JSON\.parse\(("(?:[^"\\]|\\.)*")\);/.exec(frozenContent);
+          expect(payloadMatch?.[1]).toBeTruthy();
+          const parsedFrozen = JSON.parse(JSON.parse(payloadMatch![1]!) as string) as {
+            readonly project: {
+              readonly projectId: string;
+              readonly goal: string;
+              readonly coordinatorThreadId: string | null;
+            };
+            readonly board: {
+              readonly tasks: ReadonlyArray<unknown>;
+              readonly summary: { readonly total: number };
+            };
+            readonly datasets: Record<string, unknown>;
+          };
+          expect(parsedFrozen.datasets).toEqual({ metrics: { revenue: 42, status: "ok" } });
+          expect(parsedFrozen.board.tasks).toEqual([]);
+          expect(parsedFrozen.board.summary.total).toBe(0);
+          expect(parsedFrozen.project.goal).toBe("");
+          expect(parsedFrozen.project.projectId).toBe("");
+          expect(parsedFrozen.project.coordinatorThreadId).toBeNull();
+          expect(frozenContent).not.toContain("UNDECLARED_SHOULD_NOT_LEAK");
+          expect(frozenContent).not.toContain("TOP_SECRET_PROJECT_GOAL");
+          expect(frozenContent).not.toContain("proj-studio-secret-id");
+
+          // If a declared JSON dataset contains a secret, freezing triggers a secret_warning.
+          yield* artifacts.publish({
+            projectId,
+            slug: "metrics",
+            title: "Public Metrics",
+            kind: "json",
+            content: JSON.stringify({ key: "AKIAIOSFODNN7EXAMPLE" }),
+          });
+          const secretWarn = yield* shares.updateShare({
+            projectId,
+            artifactId: dashboard.artifact.id,
+            republishSnapshot: true,
+            freezeStudioDatasets: true,
+          });
+          expect(secretWarn.status).toBe("secret_warning");
+        }).pipe(Effect.provide(makeTestLayer(rootDir, recorded)));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("blocks share write mutations when running on a copied state database", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-share-copied-" });
+      const recorded: RecordedRelayCalls = {
+        publishes: [],
+        snapshotUpdates: [],
+        configUpdates: [],
+        rotations: [],
+        revokes: [],
+        revokeErrorStatus: null,
+      };
+      const projectId = ProjectId.make("proj-copied-share");
+      const copiedLayer = makeTestLayer(rootDir, recorded).pipe(
+        Layer.provide(StateOwnership.layerCopiedFrom(EnvironmentId.make("env-original"))),
+      );
+
+      yield* Effect.gen(function* () {
+        const configSvc = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const shares = yield* ProjectArtifactShareService.ProjectArtifactShareService;
+        yield* configSvc.upsert({ projectId, enabled: true, goal: "Copied DB" });
+        const doc = yield* artifacts.publish({
+          projectId,
+          slug: "spec",
+          title: "Spec",
+          kind: "markdown",
+          content: "# Spec",
+        });
+
+        // Reads still work.
+        const status = yield* shares.getShare({ projectId, artifactId: doc.artifact.id });
+        expect(status.share).toBeNull();
+
+        // Publish is rejected without calling relay.
+        const pubErr = yield* shares
+          .publishShare({
+            projectId,
+            artifactId: doc.artifact.id,
+            accessMode: "email_list",
+            defaultRole: "viewer",
+            grants: [],
+            showOwnerName: false,
+          })
+          .pipe(Effect.flip);
+        expect(pubErr._tag).toBe("ProjectHubValidationError");
+        expect(pubErr.message).toMatch(/copied state/i);
+        expect(recorded.publishes).toHaveLength(0);
+      }).pipe(Effect.provide(copiedLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

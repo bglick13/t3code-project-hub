@@ -35,6 +35,7 @@ import * as NodeOS from "node:os";
 
 import * as ServerConfig from "../../../config.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as StateOwnership from "../../../environment/StateOwnership.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -49,6 +50,7 @@ import {
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
 import * as ProjectDreamService from "../../../projectHub/ProjectDreamService.ts";
+import * as ProjectArtifactShareService from "../../../projectHub/ProjectArtifactShareService.ts";
 import * as ProjectHubDb from "../../../projectHub/ProjectHubDb.ts";
 import { ProjectHubStorageError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubLayer from "../../../projectHub/ProjectHubLayer.ts";
@@ -6292,6 +6294,386 @@ it.effect(
             }
           ).posts;
           expect(claimPosts.map((p) => p.id)).toEqual([internalTaskPost.id]);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "project_artifact share_* actions enforce email_list-only, copiedFrom === null, secret warnings, and local full-access Coordinator auth",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-share-" });
+        const projectId = ProjectId.make("proj-mcp-share");
+        const coordinatorId = ThreadId.make("thread-mcp-share-coord");
+        const workerId = ThreadId.make("thread-mcp-share-worker");
+
+        let tokenSeq = 0;
+        let snapshotSeq = 0;
+        let relayAccessMode: "email_list" | "public" = "email_list";
+        let relayDefaultRole: "viewer" | "commenter" = "viewer";
+        let relayGrants: Array<{
+          grantType: "email" | "domain";
+          principal: string;
+          role: "viewer" | "commenter";
+        }> = [];
+        const publishCalls: Array<{ readonly accessMode: string; readonly grantsCount: number }> =
+          [];
+        const revokeCalls: Array<string> = [];
+
+        const mockShareTransport = Layer.succeed(
+          ProjectArtifactShareService.ArtifactShareRelayTransport,
+          {
+            isConnected: () => Effect.succeed(true),
+            getEnvironmentId: () => Effect.succeed(EnvironmentId.make("env-mcp-share")),
+            getHostedAppOrigin: () => Effect.succeed("https://app.b3hub.dev"),
+            publish: (_envId, payload) =>
+              Effect.sync(() => {
+                publishCalls.push({
+                  accessMode: payload.accessMode,
+                  grantsCount: payload.grants.length,
+                });
+                tokenSeq += 1;
+                snapshotSeq = 1;
+                relayAccessMode = payload.accessMode;
+                relayDefaultRole = payload.defaultRole;
+                relayGrants = [...payload.grants];
+                return {
+                  shareId: `share-mcp-${tokenSeq}`,
+                  shareToken: `tok-mcp-${tokenSeq}`,
+                  accessMode: payload.accessMode,
+                  defaultRole: payload.defaultRole,
+                  grants: [...payload.grants],
+                  publishedVersion: payload.publishedVersion,
+                  snapshotSeq,
+                  contentSha256: "a".repeat(64),
+                  contentByteSize: payload.content.length,
+                  createdAt: "2026-12-08T10:00:00.000Z",
+                  updatedAt: "2026-12-08T10:00:00.000Z",
+                };
+              }),
+            updateSnapshot: (_envId, shareId, payload) =>
+              Effect.sync(() => {
+                snapshotSeq += 1;
+                if (payload.accessMode !== undefined) relayAccessMode = payload.accessMode;
+                if (payload.defaultRole !== undefined) relayDefaultRole = payload.defaultRole;
+                if (payload.grants !== undefined) relayGrants = [...payload.grants];
+                return {
+                  shareId,
+                  accessMode: relayAccessMode,
+                  defaultRole: relayDefaultRole,
+                  grants: [...relayGrants],
+                  publishedVersion: payload.publishedVersion,
+                  snapshotSeq,
+                  contentSha256: "b".repeat(64),
+                  contentByteSize: payload.content.length,
+                  updatedAt: "2026-12-08T10:05:00.000Z",
+                };
+              }),
+            updateConfig: (_envId, shareId, payload) =>
+              Effect.sync(() => {
+                relayAccessMode = payload.accessMode;
+                relayDefaultRole = payload.defaultRole;
+                relayGrants = [...payload.grants];
+                return {
+                  shareId,
+                  accessMode: payload.accessMode,
+                  defaultRole: payload.defaultRole,
+                  grants: [...payload.grants],
+                  updatedAt: "2026-12-08T10:06:00.000Z",
+                };
+              }),
+            rotateToken: (_envId, shareId) =>
+              Effect.sync(() => {
+                tokenSeq += 1;
+                return {
+                  shareId,
+                  shareToken: `tok-rot-${tokenSeq}`,
+                  updatedAt: "2026-12-08T10:07:00.000Z",
+                };
+              }),
+            revoke: (_envId, shareId) =>
+              Effect.sync(() => {
+                revokeCalls.push(shareId);
+                return { ok: true };
+              }),
+            pullComments: () => Effect.succeed({ comments: [], nextAfterSeq: 0, hasMore: false }),
+            pushOwnerReply: () =>
+              Effect.fail(
+                new ProjectArtifactShareService.ArtifactShareRelayError({
+                  operation: "pushOwnerReply",
+                  message: "unused",
+                }),
+              ),
+            pushOwnerResolve: () =>
+              Effect.fail(
+                new ProjectArtifactShareService.ArtifactShareRelayError({
+                  operation: "pushOwnerResolve",
+                  message: "unused",
+                }),
+              ),
+            pushOwnerModerate: () =>
+              Effect.fail(
+                new ProjectArtifactShareService.ArtifactShareRelayError({
+                  operation: "pushOwnerModerate",
+                  message: "unused",
+                }),
+              ),
+          },
+        );
+
+        const coordShell: OrchestrationV2ThreadShell = {
+          ...McpToolAccessTestkit.liveThreadShell(coordinatorId),
+          projectId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          title: "Coordinator",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        };
+        const workerShell: OrchestrationV2ThreadShell = {
+          ...McpToolAccessTestkit.liveThreadShell(workerId),
+          projectId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          title: "Worker",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        };
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(id === coordinatorId ? coordShell : workerShell),
+        });
+
+        const base = Layer.mergeAll(
+          ProjectHubLayer.layerTest(
+            rootDir,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            mockShareTransport,
+          ),
+          mockThreads,
+          NodeCrypto.layer,
+        );
+        const env = projectHubHandlersLayer.pipe(
+          Layer.provideMerge(base),
+          Layer.provideMerge(StateOwnership.layerOwned),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        const scopeFor = (
+          threadId: ThreadId,
+          overrides?: Partial<McpInvocationContext.McpInvocationScope>,
+        ): McpInvocationContext.McpInvocationScope => ({
+          environmentId: EnvironmentId.make("env-mcp-share"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "test",
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess-${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+          ...overrides,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const shareService = yield* ProjectArtifactShareService.ProjectArtifactShareService;
+          const toolkit = yield* ProjectHubToolkit;
+          yield* hub.enable({
+            projectId,
+            coordinatorModelSelection: null,
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordinatorId });
+
+          const run = (
+            params: Parameters<typeof toolkit.handle<"project_artifact">>[1],
+            scope: McpInvocationContext.McpInvocationScope = scopeFor(coordinatorId),
+          ) =>
+            toolkit.handle("project_artifact", params).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              Effect.map(([res]) => ({
+                isFailure: res?.isFailure === true,
+                result: res?.result as Record<string, unknown> | undefined,
+              })),
+            );
+
+          const clean = yield* hub.artifacts.publish({
+            projectId,
+            slug: "design-doc",
+            title: "Design Doc",
+            kind: "markdown",
+            content: "# Design Doc\nSafe content.",
+          });
+          const secretDoc = yield* hub.artifacts.publish({
+            projectId,
+            slug: "ops-keys",
+            title: "Ops Keys",
+            kind: "markdown",
+            content: "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n",
+          });
+
+          // 1. share_status before sharing
+          const beforeStatus = yield* run({
+            action: "share_status",
+            artifactId: clean.artifact.id,
+          });
+          expect(beforeStatus.isFailure).toBe(false);
+          expect(beforeStatus.result?.share).toBeNull();
+          expect(beforeStatus.result?.relayConnected).toBe(true);
+
+          // 2. Worker threads cannot publish shares
+          const workerAttempt = yield* run(
+            {
+              action: "share_publish",
+              artifactId: clean.artifact.id,
+              accessMode: "email_list",
+              grants: [{ grantType: "email", principal: "alice@acme.com", role: "viewer" }],
+            },
+            scopeFor(workerId),
+          );
+          expect(workerAttempt.isFailure).toBe(true);
+          expect(String(workerAttempt.result?.message)).toMatch(/Coordinator/i);
+
+          // 3. Agents MUST NEVER be allowed to publish public links
+          const publicPublish = yield* run({
+            action: "share_publish",
+            artifactId: clean.artifact.id,
+            accessMode: "public",
+          });
+          expect(publicPublish.isFailure).toBe(true);
+          expect(String(publicPublish.result?.message)).toMatch(/public.*UI/i);
+          expect(publishCalls).toHaveLength(0);
+
+          // 4. Happy path: share_publish with email_list + grants
+          const published = yield* run({
+            action: "share_publish",
+            artifactId: "design-doc",
+            accessMode: "email_list",
+            defaultRole: "commenter",
+            grants: [{ grantType: "email", principal: "alice@acme.com", role: "commenter" }],
+          });
+          expect(published.isFailure).toBe(false);
+          expect(published.result?.shareStatus).toBe("published");
+          const publishedShare = published.result?.share as
+            | { readonly accessMode: string; readonly shareUrl: string }
+            | undefined;
+          expect(publishedShare?.accessMode).toBe("email_list");
+
+          // 5. share_status without artifactId lists active shares
+          const listStatus = yield* run({ action: "share_status" });
+          expect(listStatus.isFailure).toBe(false);
+          const listedShares = listStatus.result?.shares as ReadonlyArray<unknown> | undefined;
+          expect(listedShares?.length).toBe(1);
+
+          // 6. share_update rejects switching to public
+          const publicUpdate = yield* run({
+            action: "share_update",
+            artifactId: clean.artifact.id,
+            accessMode: "public",
+          });
+          expect(publicUpdate.isFailure).toBe(true);
+          expect(String(publicUpdate.result?.message)).toMatch(/public.*human/i);
+
+          // 7. share_update happy path (add grant + republishSnapshot)
+          yield* hub.artifacts.publish({
+            projectId,
+            slug: "design-doc",
+            title: "Design Doc",
+            kind: "markdown",
+            content: "# Design Doc v2\nUpdated content.",
+          });
+          const updated = yield* run({
+            action: "share_update",
+            artifactId: clean.artifact.id,
+            grants: [
+              { grantType: "email", principal: "alice@acme.com", role: "commenter" },
+              { grantType: "domain", principal: "acme.com", role: "viewer" },
+            ],
+            republishSnapshot: true,
+          });
+          expect(updated.isFailure).toBe(false);
+          expect(updated.result?.shareStatus).toBe("updated");
+          const updatedShare = updated.result?.share as
+            | { readonly publishedVersion: number }
+            | undefined;
+          expect(updatedShare?.publishedVersion).toBe(2);
+
+          // 8. Secret-scan warning returns cleanly without silently bypassing acknowledgment
+          const warnRes = yield* run({
+            action: "share_publish",
+            artifactId: secretDoc.artifact.id,
+            grants: [{ grantType: "email", principal: "sec@acme.com", role: "viewer" }],
+          });
+          expect(warnRes.isFailure).toBe(false);
+          expect(warnRes.result?.shareStatus).toBe("secret_warning");
+          expect(typeof warnRes.result?.snapshotSha256).toBe("string");
+          const warnList = warnRes.result?.secretWarnings as ReadonlyArray<unknown> | undefined;
+          expect(warnList?.length).toBeGreaterThan(0);
+          expect(publishCalls).toHaveLength(1);
+
+          // 9. share_revoke happy path
+          const revoked = yield* run({
+            action: "share_revoke",
+            artifactId: clean.artifact.id,
+          });
+          expect(revoked.isFailure).toBe(false);
+          expect(revoked.result?.shareStatus).toBe("revoked");
+          expect(revoked.result?.revoked).toBe(true);
+          expect(revokeCalls).toHaveLength(1);
+
+          // 10. Human-created public share cannot be modified/republished via MCP without restricting to email_list
+          const humanPublic = yield* shareService.publishShare({
+            projectId,
+            artifactId: clean.artifact.id,
+            accessMode: "public",
+            defaultRole: "viewer",
+            grants: [],
+            showOwnerName: false,
+          });
+          expect(humanPublic.status).toBe("published");
+          const blockPublicRepublish = yield* run({
+            action: "share_update",
+            artifactId: clean.artifact.id,
+            republishSnapshot: true,
+          });
+          expect(blockPublicRepublish.isFailure).toBe(true);
+          expect(String(blockPublicRepublish.result?.message)).toMatch(/public.*human/i);
+
+          // 11. Copied DB (StateOwnership.copiedFrom !== null) blocks MCP share mutations
+          const copiedPublish = yield* toolkit
+            .handle("project_artifact", {
+              action: "share_publish",
+              artifactId: secretDoc.artifact.id,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                scopeFor(coordinatorId),
+              ),
+              Effect.provideService(StateOwnership.StateOwnership, {
+                copiedFrom: EnvironmentId.make("env-original-prod"),
+                ownsConversation: () => false,
+                claimConversation: () => false,
+              }),
+              Effect.map(([res]) => ({
+                isFailure: res?.isFailure === true,
+                result: res?.result as Record<string, unknown> | undefined,
+              })),
+            );
+          expect(copiedPublish.isFailure).toBe(true);
+          expect(String(copiedPublish.result?.message)).toMatch(/copied state/i);
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

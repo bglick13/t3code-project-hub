@@ -24109,5 +24109,27 @@
     "This artifact was updated to v",
     ["version"],
     " and refreshed to the latest version. Review your highlight or resubmit."
-  ]
+  ],
+  "ef5725711108a848": "View shared artifacts",
+  "b68df13552745b7f": "Share current artifact",
+  "c0f540c0fc164696": "Freeze declared JSON datasets",
+  "1529d13e014d07e6": [
+    "Embeds read-only snapshots of declared JSON datasets (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "). Board tasks and project metadata are never included."
+  ],
+  "0a83546aec8455ac": "Studio HTML shares publish data-free. Declare JSON sources with t3-studio-sources to freeze read-only datasets.",
+  "f66c6dfcda5dafb7": "Shared",
+  "d84e402a7b7d8209": "Share link copied",
+  "856a8030923f927c": "Failed to copy share link",
+  "0e62e7b11ce7740e": "Failed to revoke share link",
+  "afbfd1150e27c09a": ["Copy share link for ", ["title"]],
+  "17e9c9e3e40c7d35": "Copy share link",
+  "cd7fab1dadec4044": ["Revoke share link for ", ["title"]],
+  "64047896183f3418": "Revoke share link",
+  "db14a05f5c1396f0": "No shared artifacts yet.",
+  "daafcd8343c662a4": "Outdated"
 }

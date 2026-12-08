@@ -106,6 +106,7 @@ import {
   projectHubSummariesAcrossAtom,
   projectHubSummaryKey,
   projectHubTabFocusRequestAtom,
+  type ProjectHubArtifactCollectionFilter,
   type ProjectHubTab,
   type ProjectHubTabFocusRequest,
 } from "./projectHubUtils";
@@ -504,6 +505,15 @@ export function ProjectHubSplitWorkspace({
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
   const [artifactExpanded, setArtifactExpanded] = useState(false);
   const [showExpandedCoordinator, setShowExpandedCoordinator] = useState(true);
+  const [requestedArtifactCollection, setRequestedArtifactCollection] = useState<
+    ProjectHubArtifactCollectionFilter | undefined
+  >(focusRequest?.artifactCollection);
+  const [requestedArtifactCollectionNonce, setRequestedArtifactCollectionNonce] = useState(
+    focusRequest?.artifactCollection !== undefined ? 1 : 0,
+  );
+  const [openShareRequestNonce, setOpenShareRequestNonce] = useState(
+    focusRequest?.openSharePopover === true ? 1 : 0,
+  );
   if (syncedTabNavigationKey !== tabNavigationKey) {
     setSyncedTabNavigationKey(tabNavigationKey);
     setActiveTab(resolvedTab);
@@ -520,6 +530,13 @@ export function ProjectHubSplitWorkspace({
       setInspectedThreadId(null);
       setArtifactExpanded(false);
       setMobilePane("workspace");
+      if (focusRequest.artifactCollection !== undefined) {
+        setRequestedArtifactCollection(focusRequest.artifactCollection);
+        setRequestedArtifactCollectionNonce((prev) => prev + 1);
+      }
+      if (focusRequest.openSharePopover === true) {
+        setOpenShareRequestNonce((prev) => prev + 1);
+      }
     }
   }
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
@@ -1017,6 +1034,9 @@ export function ProjectHubSplitWorkspace({
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
                 requestedArtifactId={requestedArtifactId}
+                requestedCollection={requestedArtifactCollection}
+                requestedCollectionNonce={requestedArtifactCollectionNonce}
+                openShareRequestNonce={openShareRequestNonce}
                 expanded={isArtifactExpanded}
                 onExpandedChange={setArtifactExpanded}
                 showCoordinatorInExpanded={showExpandedCoordinator}

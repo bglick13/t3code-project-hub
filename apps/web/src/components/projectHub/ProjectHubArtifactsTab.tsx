@@ -1,6 +1,10 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { resolveArtifactBrowserPreviewUrl } from "@t3tools/shared/artifactStudio";
+import {
+  isArtifactStudioHtml,
+  parseDeclaredStudioJsonSources,
+  resolveArtifactBrowserPreviewUrl,
+} from "@t3tools/shared/artifactStudio";
 import type {
   ArtifactCommentAnchorSelector,
   ArtifactShareSummary,
@@ -26,6 +30,8 @@ import {
   ExternalLinkIcon,
   EyeIcon,
   FileCodeIcon,
+  GlobeIcon,
+  LockIcon,
   Maximize2Icon,
   MessageSquareIcon,
   Minimize2Icon,
@@ -34,6 +40,7 @@ import {
   PlusIcon,
   RefreshCwIcon,
   RotateCcwIcon,
+  Trash2Icon,
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -72,16 +79,18 @@ import {
   HUB_LIST_MIN_WIDTH,
   parseCsvTokens,
   slugifyTitle,
+  type ProjectHubArtifactCollectionFilter,
 } from "./projectHubUtils";
 
 type ArtifactKindFilter = "all" | ProjectArtifactKind;
-type ArtifactCollectionFilter = "active" | "archived";
+type ArtifactCollectionFilter = ProjectHubArtifactCollectionFilter;
 
 const ARTIFACT_COLLECTIONS: ReadonlyArray<{
   readonly value: ArtifactCollectionFilter;
   readonly label: string | Msg;
 }> = [
   { value: "active", label: msg({ context: "artifact collection filter" })`Active` },
+  { value: "shared", label: msg({ context: "artifact collection filter" })`Shared` },
   { value: "archived", label: msg({ context: "artifact collection filter" })`Archived` },
 ];
 
@@ -138,6 +147,9 @@ export function ProjectHubArtifactsTab({
   workspaceRoot,
   snapshot,
   requestedArtifactId,
+  requestedCollection,
+  requestedCollectionNonce = 0,
+  openShareRequestNonce = 0,
   expanded,
   onExpandedChange,
   showCoordinatorInExpanded = false,
@@ -150,6 +162,9 @@ export function ProjectHubArtifactsTab({
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
   readonly requestedArtifactId?: string | null;
+  readonly requestedCollection?: ArtifactCollectionFilter | undefined;
+  readonly requestedCollectionNonce?: number | undefined;
+  readonly openShareRequestNonce?: number | undefined;
   readonly expanded?: boolean | undefined;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly showCoordinatorInExpanded?: boolean | undefined;
@@ -192,7 +207,17 @@ export function ProjectHubArtifactsTab({
     snapshot.artifacts.filter((a) => a.archivedAt !== null),
   );
 
-  const [collection, setCollection] = useState<ArtifactCollectionFilter>("active");
+  const [collection, setCollection] = useState<ArtifactCollectionFilter>(
+    requestedCollection ?? "active",
+  );
+  const [syncedCollectionNonce, setSyncedCollectionNonce] = useState(requestedCollectionNonce);
+  if (syncedCollectionNonce !== requestedCollectionNonce) {
+    setSyncedCollectionNonce(requestedCollectionNonce);
+    if (requestedCollection !== undefined) {
+      setCollection(requestedCollection);
+    }
+  }
+  const [revokingShareArtifactId, setRevokingShareArtifactId] = useState<string | null>(null);
   const [archivedArtifacts, setArchivedArtifacts] =
     useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
   const [loadingArchived, setLoadingArchived] = useState(false);
@@ -297,6 +322,12 @@ export function ProjectHubArtifactsTab({
   const canListShares = useAtomValue(
     serverEnvironment.projectHubArtifactShareList.permissionAtom(environmentId),
   );
+  const canRevokeShare = useAtomValue(
+    serverEnvironment.projectHubArtifactShareRevoke.permissionAtom(environmentId),
+  );
+  const revokeShareCommand = useAtomCommand(serverEnvironment.projectHubArtifactShareRevoke, {
+    reportFailure: false,
+  });
   const publishArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPublish, {
     reportFailure: false,
   });
@@ -341,7 +372,9 @@ export function ProjectHubArtifactsTab({
     selectedArtifactId !== null &&
     snapshot.artifacts.some((artifact) => artifact.id === selectedArtifactId);
   const shouldSyncArchivedMetadata =
-    collection === "archived" || (selectedArtifactId !== null && !selectedInSnapshot);
+    collection === "archived" ||
+    collection === "shared" ||
+    (selectedArtifactId !== null && !selectedInSnapshot);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps archived artifact metadata fresh when viewing Archived or inspecting an artifact absent from the active snapshot.
   useEffect(() => {
@@ -418,8 +451,28 @@ export function ProjectHubArtifactsTab({
   }, [canListShares, environmentId, projectId, registry]);
 
   const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
+  const sharedArtifacts = (() => {
+    const byId = new Map<string, ProjectArtifactMeta>();
+    for (const artifact of activeArtifacts) {
+      if (sharesByArtifactId.has(artifact.id)) byId.set(artifact.id, artifact);
+    }
+    for (const artifact of effectiveArchivedArtifacts) {
+      if (sharesByArtifactId.has(artifact.id) && !byId.has(artifact.id)) {
+        byId.set(artifact.id, artifact);
+      }
+    }
+    return [...byId.values()].toSorted((a, b) => {
+      const shareA = sharesByArtifactId.get(a.id);
+      const shareB = sharesByArtifactId.get(b.id);
+      return (shareB?.updatedAt ?? b.updatedAt).localeCompare(shareA?.updatedAt ?? a.updatedAt);
+    });
+  })();
   const collectionArtifacts =
-    collection === "archived" ? effectiveArchivedArtifacts : activeArtifacts;
+    collection === "archived"
+      ? effectiveArchivedArtifacts
+      : collection === "shared"
+        ? sharedArtifacts
+        : activeArtifacts;
 
   const normalizedFilter = filterText.trim().toLowerCase();
   const filteredArtifacts = collectionArtifacts.filter((artifact) => {
@@ -1110,7 +1163,53 @@ export function ProjectHubArtifactsTab({
     }
   };
 
+  const handleQuickCopyShareUrl = async (shareUrl: string) => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      toastManager.add({
+        type: "success",
+        title: gt`Share link copied`,
+      });
+    } catch {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to copy share link`,
+      });
+    }
+  };
+
+  const handleQuickRevokeShare = async (artifactId: string) => {
+    if (!canRevokeShare || revokingShareArtifactId !== null) return;
+    setRevokingShareArtifactId(artifactId);
+    const result = await revokeShareCommand({
+      environmentId,
+      input: { projectId, artifactId },
+    });
+    setRevokingShareArtifactId(null);
+    if (result._tag === "Success") {
+      handleShareChanged(artifactId, null);
+      toastManager.add({
+        type: "success",
+        title: gt`Share link revoked`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to revoke share link`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
   const displayArtifact = fresherLoadedMeta ?? selectedMeta ?? loaded?.artifact ?? null;
+  const displayIsStudioHtml =
+    displayArtifact !== null &&
+    displayArtifact.kind === "html" &&
+    loaded !== null &&
+    loaded.artifact.id === displayArtifact.id &&
+    isArtifactStudioHtml(loaded.content);
+  const displayStudioDeclaredSlugs =
+    displayIsStudioHtml && loaded !== null ? parseDeclaredStudioJsonSources(loaded.content) : [];
   const navigableArtifacts =
     displayArtifact !== null && filteredArtifacts.some((a) => a.id === displayArtifact.id)
       ? filteredArtifacts
@@ -1205,6 +1304,11 @@ export function ProjectHubArtifactsTab({
                   onClick={() => handleSelectCollection(entry.value)}
                 >
                   {resolveMessage(entry.label)}
+                  {entry.value === "shared" && sharesByArtifactId.size > 0 ? (
+                    <Badge variant="secondary" size="sm">
+                      {sharesByArtifactId.size}
+                    </Badge>
+                  ) : null}
                 </Button>
               ))}
             </div>
@@ -1385,6 +1489,8 @@ export function ProjectHubArtifactsTab({
                     <p className="px-2 py-8 text-center text-xs text-muted-foreground">
                       {collection === "archived" && !normalizedFilter && kindFilter === "all" ? (
                         <T>No archived artifacts.</T>
+                      ) : collection === "shared" && !normalizedFilter && kindFilter === "all" ? (
+                        <T>No shared artifacts yet.</T>
                       ) : (
                         <T>No artifacts match your filter.</T>
                       )}
@@ -1394,6 +1500,10 @@ export function ProjectHubArtifactsTab({
                   filteredArtifacts.map((artifact) => {
                     const isSelected = selectedArtifactId === artifact.id;
                     const isArchived = artifact.archivedAt !== null;
+                    const activeShare = sharesByArtifactId.get(artifact.id) ?? null;
+                    const isShareOutdated =
+                      activeShare !== null &&
+                      artifact.currentVersion > activeShare.publishedVersion;
                     return (
                       <div
                         key={artifact.id}
@@ -1429,9 +1539,24 @@ export function ProjectHubArtifactsTab({
                             <Badge variant="outline" size="sm">
                               {`v${artifact.currentVersion}`}
                             </Badge>
-                            {sharesByArtifactId.has(artifact.id) ? (
+                            {activeShare !== null ? (
                               <Badge variant="secondary" size="sm">
-                                <T>Shared</T>
+                                {activeShare.accessMode === "public" ? (
+                                  <>
+                                    <GlobeIcon className="size-3" />
+                                    <T>Shared</T>
+                                  </>
+                                ) : (
+                                  <>
+                                    <LockIcon className="size-3" />
+                                    <T>Shared</T>
+                                  </>
+                                )}
+                              </Badge>
+                            ) : null}
+                            {isShareOutdated ? (
+                              <Badge variant="warning" size="sm">
+                                <T>Outdated</T>
                               </Badge>
                             ) : null}
                             {artifact.tags.slice(0, 3).map((tag) => (
@@ -1446,7 +1571,31 @@ export function ProjectHubArtifactsTab({
                             </p>
                           ) : null}
                         </button>
-                        {canArchive ? (
+                        {collection === "shared" && activeShare !== null ? (
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              size="icon-xs"
+                              variant="outline"
+                              aria-label={gt`Copy share link for ${{ title: artifact.title }}`}
+                              title={gt`Copy share link`}
+                              onClick={() => void handleQuickCopyShareUrl(activeShare.shareUrl)}
+                            >
+                              <CopyIcon />
+                            </Button>
+                            {canRevokeShare ? (
+                              <Button
+                                size="icon-xs"
+                                variant="destructive"
+                                aria-label={gt`Revoke share link for ${{ title: artifact.title }}`}
+                                title={gt`Revoke share link`}
+                                disabled={revokingShareArtifactId === artifact.id}
+                                onClick={() => void handleQuickRevokeShare(artifact.id)}
+                              >
+                                <Trash2Icon />
+                              </Button>
+                            ) : null}
+                          </div>
+                        ) : canArchive ? (
                           isArchived ? (
                             <Button
                               size="xs"
@@ -1630,6 +1779,9 @@ export function ProjectHubArtifactsTab({
                       artifact={displayArtifact}
                       share={sharesByArtifactId.get(displayArtifact.id) ?? null}
                       relayConnected={shareRelayConnected}
+                      isStudioHtml={displayIsStudioHtml}
+                      studioDeclaredSlugs={displayStudioDeclaredSlugs}
+                      openRequestNonce={openShareRequestNonce}
                       onShareChanged={handleShareChanged}
                     />
 
@@ -1735,6 +1887,9 @@ export function ProjectHubArtifactsTab({
                       artifact={displayArtifact}
                       share={sharesByArtifactId.get(displayArtifact.id) ?? null}
                       relayConnected={shareRelayConnected}
+                      isStudioHtml={displayIsStudioHtml}
+                      studioDeclaredSlugs={displayStudioDeclaredSlugs}
+                      openRequestNonce={openShareRequestNonce}
                       onShareChanged={handleShareChanged}
                     />
 

@@ -43,8 +43,18 @@ import type {
   RelayShareContentEncoding,
 } from "@t3tools/contracts/relay";
 import {
+  MAX_STUDIO_JSON_ARTIFACT_BYTES,
+  MAX_STUDIO_JSON_SOURCES,
+  MAX_STUDIO_TOTAL_JSON_BYTES,
   buildStandaloneArtifactStudioSrcDoc,
+  createCumulativeBudgetExcludedStudioJsonEntry,
+  createOverBudgetStudioJsonEntry,
   isArtifactStudioHtml,
+  parseBoundedStudioJsonContent,
+  parseDeclaredStudioJsonSources,
+  selectStudioJsonArtifacts,
+  type ArtifactStudioDataPayload,
+  type ArtifactStudioJsonDatasetEntry,
 } from "@t3tools/shared/artifactStudio";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import * as Context from "effect/Context";
@@ -60,6 +70,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { readRelayConnection } from "../cloud/config.ts";
 import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import { matchesImageSignature } from "../guest/guestAttachments.ts";
 import { makeRelayEnvironmentClient } from "../relay/relayEnvironmentClient.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
@@ -545,6 +556,7 @@ function prepareScrubbedSnapshot(input: {
   readonly kind: string;
   readonly mimeType: string;
   readonly rawContent: string;
+  readonly frozenStudioPayload?: ArtifactStudioDataPayload | null | undefined;
 }): Effect.Effect<
   {
     readonly kind: ShareableArtifactKind;
@@ -638,10 +650,13 @@ function prepareScrubbedSnapshot(input: {
     });
   }
 
-  // Publish Artifact Studio HTML strictly data-free (zero Board tasks or project metadata).
+  // Publish Artifact Studio HTML data-free by default; only explicit opt-in embeds scrubbed JSON datasets.
   const textContent =
     input.kind === "html" && isArtifactStudioHtml(input.rawContent)
-      ? buildStandaloneArtifactStudioSrcDoc({ html: input.rawContent, payload: null })
+      ? buildStandaloneArtifactStudioSrcDoc({
+          html: input.rawContent,
+          payload: input.frozenStudioPayload ?? null,
+        })
       : input.rawContent;
 
   const bytes = new TextEncoder().encode(textContent);
@@ -691,6 +706,216 @@ const make = Effect.gen(function* () {
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const relay = yield* ArtifactShareRelayTransport;
   const digest = yield* Digest.Digest;
+  const stateOwnershipOpt = yield* Effect.serviceOption(StateOwnership.StateOwnership);
+
+  const requireNonCopiedState = (operation: string) =>
+    Option.isSome(stateOwnershipOpt) && stateOwnershipOpt.value.copiedFrom !== null
+      ? Effect.fail(
+          new ProjectHubValidationError({
+            field: "stateOwnership",
+            reason: `Cannot ${operation} while running against a copied state database.`,
+          }),
+        )
+      : Effect.void;
+
+  const parseMaxBytesExceeded = (reason: string): number | null => {
+    const match = /\((\d+)\s+bytes\)\s+exceeds\s+maxBytes\s+limit/i.exec(reason);
+    if (!match?.[1]) return null;
+    const parsed = Number(match[1]);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+
+  // Builds a scrubbed, read-only Studio payload containing ONLY explicitly declared
+  // t3-studio-sources JSON artifacts (never Board tasks, project goal, or local paths).
+  const buildFrozenStudioSharePayload = Effect.fn(
+    "ProjectArtifactShareService.buildFrozenStudioSharePayload",
+  )(function* (
+    projectId: ProjectHubArtifactSharePublishInput["projectId"],
+    loaded: {
+      readonly artifact: {
+        readonly id: string;
+        readonly slug: string;
+        readonly title: string;
+        readonly kind: string;
+      };
+      readonly version: { readonly version: number; readonly createdAt: string };
+      readonly content: string;
+    },
+  ): Effect.fn.Return<ArtifactStudioDataPayload | null, ProjectArtifactShareServiceError> {
+    if (loaded.artifact.kind !== "html" || !isArtifactStudioHtml(loaded.content)) {
+      return null;
+    }
+    const declaredSlugs = parseDeclaredStudioJsonSources(loaded.content);
+    // Never auto-sweep undeclared JSON artifacts into a shared snapshot.
+    if (declaredSlugs.length === 0) {
+      return null;
+    }
+
+    const allArtifacts = yield* artifacts.list(projectId, { includeArchived: false });
+    const { selected, missing } = selectStudioJsonArtifacts(allArtifacts, declaredSlugs);
+
+    const datasets: Record<string, unknown> = {};
+    const bound: Array<ArtifactStudioJsonDatasetEntry> = [];
+    let cumulativeBytes = 0;
+
+    for (const jsonMeta of selected.slice(0, MAX_STUDIO_JSON_SOURCES)) {
+      const remainingBudget = MAX_STUDIO_TOTAL_JSON_BYTES - cumulativeBytes;
+      if (remainingBudget <= 0) {
+        const excluded = createCumulativeBudgetExcludedStudioJsonEntry(
+          0,
+          MAX_STUDIO_TOTAL_JSON_BYTES,
+        );
+        bound.push({
+          id: jsonMeta.id,
+          slug: jsonMeta.slug,
+          title: jsonMeta.title,
+          version: jsonMeta.currentVersion,
+          updatedAt: jsonMeta.updatedAt,
+          pinned: jsonMeta.pinned,
+          byteSize: excluded.byteSize,
+          data: excluded.data,
+          truncated: excluded.truncated,
+          parseError: excluded.parseError,
+        });
+        continue;
+      }
+
+      const requestMaxBytes = Math.min(MAX_STUDIO_JSON_ARTIFACT_BYTES, remainingBudget);
+      const readResult = yield* artifacts
+        .read(projectId, jsonMeta.id, jsonMeta.currentVersion, { maxBytes: requestMaxBytes })
+        .pipe(
+          Effect.map((content) => ({ _tag: "Success" as const, content })),
+          Effect.catch((error) => Effect.succeed({ _tag: "Failure" as const, error })),
+        );
+
+      if (readResult._tag === "Success") {
+        const parsed = parseBoundedStudioJsonContent(
+          readResult.content.content,
+          MAX_STUDIO_JSON_ARTIFACT_BYTES,
+        );
+        const exceedsTotal =
+          !parsed.truncated &&
+          parsed.parseError === null &&
+          cumulativeBytes + parsed.byteSize > MAX_STUDIO_TOTAL_JSON_BYTES;
+        if (exceedsTotal) {
+          const excluded = createCumulativeBudgetExcludedStudioJsonEntry(
+            parsed.byteSize,
+            MAX_STUDIO_TOTAL_JSON_BYTES,
+          );
+          bound.push({
+            id: jsonMeta.id,
+            slug: jsonMeta.slug,
+            title: jsonMeta.title,
+            version: jsonMeta.currentVersion,
+            updatedAt: jsonMeta.updatedAt,
+            pinned: jsonMeta.pinned,
+            byteSize: excluded.byteSize,
+            data: excluded.data,
+            truncated: excluded.truncated,
+            parseError: excluded.parseError,
+          });
+          continue;
+        }
+        if (!parsed.truncated && parsed.parseError === null) {
+          cumulativeBytes += parsed.byteSize;
+          datasets[jsonMeta.slug] = parsed.data;
+        }
+        bound.push({
+          id: jsonMeta.id,
+          slug: jsonMeta.slug,
+          title: jsonMeta.title,
+          version: jsonMeta.currentVersion,
+          updatedAt: jsonMeta.updatedAt,
+          pinned: jsonMeta.pinned,
+          byteSize: parsed.byteSize,
+          data: parsed.truncated || parsed.parseError !== null ? null : parsed.data,
+          truncated: parsed.truncated,
+          parseError: parsed.parseError,
+        });
+        continue;
+      }
+
+      const err = readResult.error;
+      if (err._tag === "ProjectHubValidationError" && err.field === "maxBytes") {
+        const byteSize = parseMaxBytesExceeded(err.reason);
+        const exceedsSingleLimit =
+          (byteSize !== null && byteSize > MAX_STUDIO_JSON_ARTIFACT_BYTES) ||
+          (byteSize === null && requestMaxBytes === MAX_STUDIO_JSON_ARTIFACT_BYTES);
+        const entry = exceedsSingleLimit
+          ? createOverBudgetStudioJsonEntry(
+              byteSize ?? MAX_STUDIO_JSON_ARTIFACT_BYTES + 1,
+              MAX_STUDIO_JSON_ARTIFACT_BYTES,
+            )
+          : createCumulativeBudgetExcludedStudioJsonEntry(
+              byteSize ?? 0,
+              MAX_STUDIO_TOTAL_JSON_BYTES,
+            );
+        bound.push({
+          id: jsonMeta.id,
+          slug: jsonMeta.slug,
+          title: jsonMeta.title,
+          version: jsonMeta.currentVersion,
+          updatedAt: jsonMeta.updatedAt,
+          pinned: jsonMeta.pinned,
+          byteSize: entry.byteSize,
+          data: entry.data,
+          truncated: entry.truncated,
+          parseError: entry.parseError,
+        });
+      } else {
+        bound.push({
+          id: jsonMeta.id,
+          slug: jsonMeta.slug,
+          title: jsonMeta.title,
+          version: jsonMeta.currentVersion,
+          updatedAt: jsonMeta.updatedAt,
+          pinned: jsonMeta.pinned,
+          byteSize: 0,
+          data: null,
+          truncated: false,
+          parseError: err.message,
+        });
+      }
+    }
+
+    return {
+      schemaVersion: 1,
+      revision: 0,
+      updatedAt: loaded.version.createdAt,
+      project: {
+        projectId: "",
+        goal: "",
+        coordinatorThreadId: null,
+        revision: 0,
+      },
+      artifact: {
+        id: loaded.artifact.id,
+        slug: loaded.artifact.slug,
+        title: loaded.artifact.title,
+        version: loaded.version.version,
+      },
+      board: {
+        summary: {
+          total: 0,
+          waiting: 0,
+          ready: 0,
+          claimed: 0,
+          blocked: 0,
+          completed: 0,
+          failed: 0,
+          canceled: 0,
+        },
+        tasks: [],
+        truncated: false,
+      },
+      datasets,
+      sources: {
+        declared: declaredSlugs,
+        bound,
+        missing,
+      },
+    } satisfies ArtifactStudioDataPayload;
+  });
 
   const requireActiveHub = Effect.fn("ProjectArtifactShareService.requireActiveHub")(function* (
     projectId: ProjectHubArtifactShareGetInput["projectId"],
@@ -813,15 +1038,21 @@ const make = Effect.gen(function* () {
   const publishShare = Effect.fn("ProjectArtifactShareService.publishShare")(function* (
     input: ProjectHubArtifactSharePublishInput,
   ): Effect.fn.Return<ProjectHubArtifactSharePublishResult, ProjectArtifactShareServiceError> {
+    yield* requireNonCopiedState("publish a shared artifact");
     yield* requireActiveHub(input.projectId);
     const grants = yield* validateAndNormalizeGrants(input.grants);
     const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
       maxBytes: MAX_SHARE_READ_BYTES,
     });
+    const frozenStudioPayload =
+      input.freezeStudioDatasets === true
+        ? yield* buildFrozenStudioSharePayload(input.projectId, loaded)
+        : null;
     const prepared = yield* prepareScrubbedSnapshot({
       kind: loaded.artifact.kind,
       mimeType: loaded.artifact.mimeType,
       rawContent: loaded.content,
+      frozenStudioPayload,
     });
 
     if (prepared.scannableText !== null) {
@@ -954,6 +1185,7 @@ const make = Effect.gen(function* () {
   const updateShare = Effect.fn("ProjectArtifactShareService.updateShare")(function* (
     input: ProjectHubArtifactShareUpdateInput,
   ): Effect.fn.Return<ProjectHubArtifactShareUpdateResult, ProjectArtifactShareServiceError> {
+    yield* requireNonCopiedState("update a shared artifact");
     yield* requireActiveHub(input.projectId);
     const existingRow = yield* loadLocalShareRow(input.projectId, input.artifactId);
     if (!existingRow) {
@@ -995,10 +1227,15 @@ const make = Effect.gen(function* () {
       const loaded = yield* artifacts.read(input.projectId, input.artifactId, undefined, {
         maxBytes: MAX_SHARE_READ_BYTES,
       });
+      const frozenStudioPayload =
+        input.freezeStudioDatasets === true
+          ? yield* buildFrozenStudioSharePayload(input.projectId, loaded)
+          : null;
       const prepared = yield* prepareScrubbedSnapshot({
         kind: loaded.artifact.kind,
         mimeType: loaded.artifact.mimeType,
         rawContent: loaded.content,
+        frozenStudioPayload,
       });
       if (prepared.scannableText !== null) {
         const warnings = scanArtifactContentForSecrets(prepared.scannableText);
@@ -1100,6 +1337,7 @@ const make = Effect.gen(function* () {
   const rotateShare = Effect.fn("ProjectArtifactShareService.rotateShare")(function* (
     input: ProjectHubArtifactShareRotateInput,
   ) {
+    yield* requireNonCopiedState("rotate a shared artifact link");
     yield* requireActiveHub(input.projectId);
     const existingRow = yield* loadLocalShareRow(input.projectId, input.artifactId);
     if (!existingRow) {
@@ -1146,6 +1384,7 @@ const make = Effect.gen(function* () {
   const revokeShare = Effect.fn("ProjectArtifactShareService.revokeShare")(function* (
     input: ProjectHubArtifactShareRevokeInput,
   ) {
+    yield* requireNonCopiedState("revoke a shared artifact");
     yield* requireActiveHub(input.projectId);
     const existingRow = yield* loadLocalShareRow(input.projectId, input.artifactId);
     if (!existingRow) {

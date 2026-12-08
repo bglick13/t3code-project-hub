@@ -140,6 +140,7 @@ export const ProjectHubArtifactSharePublishInput = Schema.Struct({
   showOwnerName: Schema.Boolean,
   ownerDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
   notifyMode: Schema.optional(ShareNotifyMode),
+  freezeStudioDatasets: Schema.optional(Schema.Boolean),
   acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type ProjectHubArtifactSharePublishInput = typeof ProjectHubArtifactSharePublishInput.Type;
@@ -169,6 +170,7 @@ export const ProjectHubArtifactShareUpdateInput = Schema.Struct({
   ownerDisplayName: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(128)))),
   notifyMode: Schema.optional(ShareNotifyMode),
   republishSnapshot: Schema.optional(Schema.Boolean),
+  freezeStudioDatasets: Schema.optional(Schema.Boolean),
   acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type ProjectHubArtifactShareUpdateInput = typeof ProjectHubArtifactShareUpdateInput.Type;

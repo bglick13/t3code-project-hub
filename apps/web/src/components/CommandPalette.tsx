@@ -84,6 +84,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  Share2Icon,
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
@@ -95,6 +96,7 @@ import { previewBridge } from "./preview/previewBridge";
 import {
   lazy,
   Suspense,
+  useContext,
   useDeferredValue,
   useEffect,
   useId,
@@ -105,7 +107,7 @@ import {
   type ReactNode,
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
@@ -310,7 +312,11 @@ import {
   buildSidebarProjectPickerEntries,
   resolveSidebarProjectHubTarget,
 } from "../sidebarProjectGrouping";
-import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "./projectHub/projectHubUtils";
+import {
+  projectHubSummariesAcrossAtom,
+  projectHubSummaryKey,
+  requestProjectHubTabFocus,
+} from "./projectHub/projectHubUtils";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
@@ -466,6 +472,7 @@ function OpenCommandPaletteDialog(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const registry = useContext(RegistryContext);
   const router = useRouter();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -2029,6 +2036,72 @@ function OpenCommandPaletteDialog(props: {
         });
       },
     });
+    if (hubEnabled) {
+      actionItems.push({
+        kind: "action",
+        value: "action:project-hub-shared-artifacts",
+        searchTerms: [
+          "shared",
+          "artifacts",
+          "share",
+          "shares",
+          "active shares",
+          "links",
+          "project hub",
+          contextualProjectGroup.displayName,
+        ],
+        title: gt`View shared artifacts`,
+        description: contextualProjectGroup.displayName,
+        icon: <Share2Icon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          requestProjectHubTabFocus(registry, {
+            environmentId: contextualProjectHubTarget.environmentId,
+            projectId: contextualProjectHubTarget.projectId,
+            tab: "artifacts",
+            artifactCollection: "shared",
+          });
+          await navigate({
+            to: "/project-hub/$environmentId/$projectId",
+            params: {
+              environmentId: contextualProjectHubTarget.environmentId,
+              projectId: contextualProjectHubTarget.projectId,
+            },
+            search: { tab: "artifacts" },
+          });
+        },
+      });
+      actionItems.push({
+        kind: "action",
+        value: "action:project-hub-share-artifact",
+        searchTerms: [
+          "share",
+          "artifact",
+          "share link",
+          "publish link",
+          "project hub",
+          contextualProjectGroup.displayName,
+        ],
+        title: gt`Share current artifact`,
+        description: contextualProjectGroup.displayName,
+        icon: <Share2Icon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          requestProjectHubTabFocus(registry, {
+            environmentId: contextualProjectHubTarget.environmentId,
+            projectId: contextualProjectHubTarget.projectId,
+            tab: "artifacts",
+            openSharePopover: true,
+          });
+          await navigate({
+            to: "/project-hub/$environmentId/$projectId",
+            params: {
+              environmentId: contextualProjectHubTarget.environmentId,
+              projectId: contextualProjectHubTarget.projectId,
+            },
+            search: { tab: "artifacts" },
+          });
+        },
+      });
+    }
   }
   const enabledHubItems: CommandPaletteActionItem[] = [];
   for (const group of projectGroups) {

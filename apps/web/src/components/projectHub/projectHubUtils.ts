@@ -38,10 +38,14 @@ export function parseProjectHubTab(raw: unknown): ProjectHubTab | undefined {
     : undefined;
 }
 
+export type ProjectHubArtifactCollectionFilter = "active" | "shared" | "archived";
+
 export interface ProjectHubTabFocusRequest {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly tab: ProjectHubTab;
+  readonly artifactCollection?: ProjectHubArtifactCollectionFilter | undefined;
+  readonly openSharePopover?: boolean | undefined;
   readonly seq: number;
 }
 
@@ -55,6 +59,8 @@ export function requestProjectHubTabFocus(
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
     readonly tab: ProjectHubTab;
+    readonly artifactCollection?: ProjectHubArtifactCollectionFilter | undefined;
+    readonly openSharePopover?: boolean | undefined;
   },
 ): ProjectHubTabFocusRequest {
   const previous = registry.get(projectHubTabFocusRequestAtom);
@@ -62,6 +68,10 @@ export function requestProjectHubTabFocus(
     environmentId: target.environmentId,
     projectId: target.projectId,
     tab: target.tab,
+    ...(target.artifactCollection !== undefined
+      ? { artifactCollection: target.artifactCollection }
+      : {}),
+    ...(target.openSharePopover !== undefined ? { openSharePopover: target.openSharePopover } : {}),
     seq: (previous?.seq ?? 0) + 1,
   };
   registry.set(projectHubTabFocusRequestAtom, next);

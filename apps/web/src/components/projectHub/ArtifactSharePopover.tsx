@@ -25,7 +25,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -47,6 +47,9 @@ interface ArtifactSharePopoverProps {
   readonly artifact: ProjectArtifactMeta;
   readonly share: ArtifactShareSummary | null;
   readonly relayConnected: boolean;
+  readonly isStudioHtml?: boolean | undefined;
+  readonly studioDeclaredSlugs?: ReadonlyArray<string> | undefined;
+  readonly openRequestNonce?: number | undefined;
   readonly onShareChanged: (artifactId: string, share: ArtifactShareSummary | null) => void;
 }
 
@@ -89,6 +92,9 @@ function ArtifactSharePopoverInner({
   artifact,
   share,
   relayConnected,
+  isStudioHtml = false,
+  studioDeclaredSlugs = [],
+  openRequestNonce = 0,
   onShareChanged,
 }: ArtifactSharePopoverProps) {
   const gt = useGT();
@@ -116,21 +122,25 @@ function ArtifactSharePopoverInner({
   });
 
   const shareSignature = shareSummarySignature(share);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openRequestNonce > 0);
+  const [syncedOpenRequestNonce, setSyncedOpenRequestNonce] = useState(openRequestNonce);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [liveRelayConnected, setLiveRelayConnected] = useState(relayConnected);
   const [syncedRelayConnected, setSyncedRelayConnected] = useState(relayConnected);
   const [syncedShareSignature, setSyncedShareSignature] = useState(shareSignature);
   const [isDirty, setIsDirty] = useState(false);
   const dirtyRef = useRef(false);
-  const openRef = useRef(false);
+  const openRef = useRef(openRequestNonce > 0);
   const refreshSeqRef = useRef(0);
+  const handledExternalOpenNonceRef = useRef(0);
   const [accessMode, setAccessMode] = useState<ActiveShareAccessMode>(
     share?.accessMode ?? "email_list",
   );
   const [defaultRole, setDefaultRole] = useState<ShareRole>(share?.defaultRole ?? "viewer");
   const [grants, setGrants] = useState<ReadonlyArray<ArtifactShareGrant>>(share?.grants ?? []);
   const [showOwnerName, setShowOwnerName] = useState<boolean>(share?.showOwnerName ?? false);
+  const [freezeStudioDatasets, setFreezeStudioDatasets] = useState<boolean>(false);
+  const [freezeStudioToggled, setFreezeStudioToggled] = useState<boolean>(false);
   const [grantInput, setGrantInput] = useState("");
   const [grantRole, setGrantRole] = useState<ShareRole>("viewer");
   const [grantError, setGrantError] = useState<string | null>(null);
@@ -140,6 +150,13 @@ function ArtifactSharePopoverInner({
     [],
   );
   const [pendingSecretAction, setPendingSecretAction] = useState<PendingSecretAction | null>(null);
+
+  if (syncedOpenRequestNonce !== openRequestNonce) {
+    setSyncedOpenRequestNonce(openRequestNonce);
+    if (openRequestNonce > 0) {
+      setOpen(true);
+    }
+  }
 
   if (syncedRelayConnected !== relayConnected) {
     setSyncedRelayConnected(relayConnected);
@@ -164,10 +181,68 @@ function ArtifactSharePopoverInner({
     },
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs live share status when the popover opens via an external command palette request.
+  useEffect(() => {
+    openRef.current = open;
+    if (
+      !open ||
+      openRequestNonce <= handledExternalOpenNonceRef.current ||
+      !canReadShare ||
+      (!canReadShare && !canManageShare)
+    ) {
+      return;
+    }
+    handledExternalOpenNonceRef.current = openRequestNonce;
+    const seq = ++refreshSeqRef.current;
+    setLoadingStatus(true);
+    setActionError(null);
+    void (async () => {
+      const result = await getShareCmd({
+        environmentId,
+        input: { projectId, artifactId: artifact.id },
+      });
+      if (seq !== refreshSeqRef.current || !openRef.current) {
+        return;
+      }
+      if (result._tag === "Success") {
+        setLiveRelayConnected(result.value.relayConnected);
+        if (!dirtyRef.current) {
+          dirtyRef.current = false;
+          setIsDirty(false);
+          setAccessMode(result.value.share?.accessMode ?? "email_list");
+          setDefaultRole(result.value.share?.defaultRole ?? "viewer");
+          setGrants(result.value.share?.grants ?? []);
+          setShowOwnerName(result.value.share?.showOwnerName ?? false);
+          setGrantInput("");
+          setGrantError(null);
+          setFreezeStudioToggled(false);
+        }
+        onShareChanged(artifact.id, result.value.share);
+      } else {
+        setActionError(
+          formatEnvironmentQueryError(result.cause) || gt`Failed to load share status.`,
+        );
+      }
+      setLoadingStatus(false);
+    })();
+  }, [
+    artifact.id,
+    canManageShare,
+    canReadShare,
+    environmentId,
+    getShareCmd,
+    gt,
+    onShareChanged,
+    open,
+    openRequestNonce,
+    projectId,
+  ]);
+
   if (!canReadShare && !canManageShare) {
     return null;
   }
 
+  const canFreezeStudioDatasets = isStudioHtml && studioDeclaredSlugs.length > 0;
   const shareable = isShareableArtifactKind(artifact.kind);
   const isOutdated = share !== null && artifact.currentVersion > share.publishedVersion;
   const hasConfigChanges =
@@ -175,6 +250,7 @@ function ArtifactSharePopoverInner({
     (accessMode !== share.accessMode ||
       defaultRole !== share.defaultRole ||
       showOwnerName !== share.showOwnerName ||
+      freezeStudioToggled ||
       !grantsEqual(grants, share.grants));
 
   const markDirty = () => {
@@ -191,6 +267,7 @@ function ArtifactSharePopoverInner({
     setShowOwnerName(nextShare?.showOwnerName ?? false);
     setGrantInput("");
     setGrantError(null);
+    setFreezeStudioToggled(false);
   };
 
   const refreshShareStatus = async () => {
@@ -294,6 +371,7 @@ function ArtifactSharePopoverInner({
         defaultRole,
         grants: [...grants],
         showOwnerName,
+        ...(canFreezeStudioDatasets && freezeStudioDatasets ? { freezeStudioDatasets: true } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -330,6 +408,7 @@ function ArtifactSharePopoverInner({
         grants: [...grants],
         showOwnerName,
         republishSnapshot,
+        ...(republishSnapshot && canFreezeStudioDatasets ? { freezeStudioDatasets } : {}),
         ...(acknowledgedSnapshotSha256 ? { acknowledgedSnapshotSha256 } : {}),
       },
     });
@@ -690,6 +769,40 @@ function ArtifactSharePopoverInner({
                 />
               </label>
 
+              {isStudioHtml ? (
+                <div className="flex flex-col gap-1 rounded-md border border-border bg-muted/20 px-2.5 py-2">
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-foreground">
+                      <T>Freeze declared JSON datasets</T>
+                    </span>
+                    <Switch
+                      size="sm"
+                      checked={canFreezeStudioDatasets && freezeStudioDatasets}
+                      disabled={!canManageShare || busy || !canFreezeStudioDatasets}
+                      onCheckedChange={(checked) => {
+                        markDirty();
+                        setFreezeStudioDatasets(checked);
+                        setFreezeStudioToggled(true);
+                      }}
+                    />
+                  </label>
+                  <p className="text-2xs text-muted-foreground">
+                    {canFreezeStudioDatasets ? (
+                      <T>
+                        Embeds read-only snapshots of declared JSON datasets (
+                        <Var>{studioDeclaredSlugs.join(", ")}</Var>). Board tasks and project
+                        metadata are never included.
+                      </T>
+                    ) : (
+                      <T>
+                        Studio HTML shares publish data-free. Declare JSON sources with
+                        t3-studio-sources to freeze read-only datasets.
+                      </T>
+                    )}
+                  </p>
+                </div>
+              ) : null}
+
               {secretWarnings.length > 0 && pendingSecretAction !== null ? (
                 <div
                   role="alert"
@@ -779,7 +892,11 @@ function ArtifactSharePopoverInner({
                         </Button>
                       </div>
                       {hasConfigChanges ? (
-                        <Button size="xs" disabled={busy} onClick={() => void runUpdate(false)}>
+                        <Button
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => void runUpdate(freezeStudioToggled)}
+                        >
                           <T>Save changes</T>
                         </Button>
                       ) : null}

@@ -104,8 +104,12 @@ const makeServicesLayer = <
   devOpsWorkflowRuntimeLayer: Layer.Layer<WorkflowEngine.WorkflowEngine, WE, WR>,
   devOpsStageDispatcherLayer: Layer.Layer<ProjectHubDevOpsLoops.DevOpsStageDispatcher, SE, SR>,
   candidateFixVerifierLayer: Layer.Layer<ProjectHubDevOpsLoops.CandidateFixVerifier, VE, VR>,
+  shareTransportLayer: Layer.Layer<
+    ProjectArtifactShareService.ArtifactShareRelayTransport,
+    never,
+    never
+  > = ProjectArtifactShareService.layerDefaultRelayTransport,
 ) => {
-  const shareTransportLayer = ProjectArtifactShareService.layerDefaultRelayTransport;
   const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(bridgeLayer));
   const core = Layer.mergeAll(
     ProjectCircuitBreakerService.layer,
@@ -215,6 +219,7 @@ export const layerTest = (
   upstreamSyncExecutorLayer?: Layer.Layer<ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor>,
   devOpsStageDispatcherLayer?: Layer.Layer<ProjectHubDevOpsLoops.DevOpsStageDispatcher>,
   candidateFixVerifierLayer?: Layer.Layer<ProjectHubDevOpsLoops.CandidateFixVerifier>,
+  shareTransportLayer?: Layer.Layer<ProjectArtifactShareService.ArtifactShareRelayTransport>,
 ) =>
   makeServicesLayer(
     makeBridgeCoreLayer(makeFeedersLayer(ProjectHubDb.layerMemory(rootDir))),
@@ -226,4 +231,5 @@ export const layerTest = (
     ProjectHubDevOpsLoops.layerMemoryWorkflowRuntime,
     devOpsStageDispatcherLayer ?? ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher,
     candidateFixVerifierLayer ?? ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
+    shareTransportLayer,
   );

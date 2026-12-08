@@ -22,9 +22,10 @@ export const LANDING_HEADERS = `/*
 
 export const LANDING_ASSETS_CONFIG = {
   // Serves /start directly (200) from landing/start/index.html and redirects /start/ to /start.
-  htmlHandling: "drop-trailing-slash",
+  htmlHandling: "drop-trailing-slash" as const,
   headers: LANDING_HEADERS,
-} as const;
+  runWorkerFirst: ["/s", "/s/*"],
+};
 
 const PACKAGE_ROOT = NodePath.resolve(import.meta.dirname, "..");
 const REPO_ROOT = NodePath.resolve(PACKAGE_ROOT, "../..");

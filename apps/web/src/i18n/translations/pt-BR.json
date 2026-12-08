@@ -24418,5 +24418,27 @@
     "Este artefato foi atualizado para v",
     ["version"],
     " e recarregado para a versão mais recente. Revise sua seleção ou reenvie."
-  ]
+  ],
+  "ef5725711108a848": "Ver artefatos compartilhados",
+  "b68df13552745b7f": "Compartilhar artefato atual",
+  "c0f540c0fc164696": "Congelar conjuntos de dados JSON declarados",
+  "1529d13e014d07e6": [
+    "Incorpora snapshots somente leitura dos conjuntos de dados JSON declarados (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "). Tarefas do quadro e metadados do projeto nunca são incluídos."
+  ],
+  "0a83546aec8455ac": "Compartilhamentos HTML do Studio são publicados sem dados. Declare fontes JSON com t3-studio-sources para congelar conjuntos de dados somente leitura.",
+  "f66c6dfcda5dafb7": "Compartilhados",
+  "d84e402a7b7d8209": "Link de compartilhamento copiado",
+  "856a8030923f927c": "Falha ao copiar link de compartilhamento",
+  "0e62e7b11ce7740e": "Falha ao revogar link de compartilhamento",
+  "afbfd1150e27c09a": ["Copiar link de compartilhamento de ", ["title"]],
+  "17e9c9e3e40c7d35": "Copiar link de compartilhamento",
+  "cd7fab1dadec4044": ["Revogar link de compartilhamento de ", ["title"]],
+  "64047896183f3418": "Revogar link de compartilhamento",
+  "db14a05f5c1396f0": "Nenhum artefato compartilhado ainda.",
+  "daafcd8343c662a4": "Desatualizado"
 }

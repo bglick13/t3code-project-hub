@@ -5,6 +5,8 @@ import {
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   EnvironmentId,
   ProjectId,
+  type ArtifactShareSummary,
+  type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
@@ -65,11 +67,26 @@ const HTML_ARTIFACT_V1: ProjectArtifactContent = {
 
 const mockState = vi.hoisted(() => ({
   canOpenInBrowser: true,
+  canManageShare: true,
+  canModerateShareComment: true,
   httpBaseUrl: "https://hub.b3hub.dev:3773" as string | null,
   createBrowserPreviewUrl: vi.fn(),
   tryOpenExternalUrl: vi.fn(),
+  tryCopyTextWithHaptic: vi.fn<(...args: Array<unknown>) => Promise<boolean>>(async () => true),
+  nativeShare: vi.fn<(...args: Array<unknown>) => Promise<{ action: string }>>(async () => ({
+    action: "sharedAction",
+  })),
   dialogAlert: vi.fn(),
   versions: [] as Array<ProjectArtifactContent["version"]>,
+  shares: [] as Array<ArtifactShareSummary>,
+  comments: [] as Array<ProjectArtifactCommentThread>,
+  nextPublishReturnsWarning: false,
+  publishShareCalls: [] as Array<Record<string, unknown>>,
+  updateShareCalls: [] as Array<Record<string, unknown>>,
+  rotateShareCalls: [] as Array<Record<string, unknown>>,
+  revokeShareCalls: [] as Array<Record<string, unknown>>,
+  replyCommentCalls: [] as Array<Record<string, unknown>>,
+  moderateCommentCalls: [] as Array<Record<string, unknown>>,
   readVersionOverride: null as
     | ((input: { readonly version?: number }) => Promise<
         | {
@@ -109,7 +126,16 @@ vi.mock("react-native", () => {
       {children}
     </button>
   );
-  return { Image, Modal, Platform: { OS: "ios" }, Pressable, ScrollView, Text: View, View };
+  return {
+    Image,
+    Modal,
+    Platform: { OS: "ios" },
+    Pressable,
+    ScrollView,
+    Share: { share: (...args: unknown[]) => mockState.nativeShare(...args) },
+    Text: View,
+    View,
+  };
 });
 
 vi.mock("react-native-safe-area-context", () => ({
@@ -125,10 +151,21 @@ vi.mock("../ui/AppText", () => ({
   AppTextInput: ({
     value,
     onChangeText,
+    accessibilityLabel,
+    placeholder,
   }: {
     value?: string;
     onChangeText?: (value: string) => void;
-  }) => <input value={value ?? ""} onChange={(event) => onChangeText?.(event.target.value)} />,
+    accessibilityLabel?: string;
+    placeholder?: string;
+  }) => (
+    <input
+      aria-label={accessibilityLabel}
+      placeholder={placeholder}
+      value={value ?? ""}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
+  ),
 }));
 vi.mock("../ui/Button", () => ({
   Button: ({
@@ -163,6 +200,27 @@ vi.mock("../ui/Chip", () => ({
 vi.mock("../ui/Dialog", () => ({
   alert: (...args: unknown[]) => mockState.dialogAlert(...args),
 }));
+vi.mock("../ui/ThemedSwitch", () => ({
+  ThemedSwitch: ({
+    value,
+    onValueChange,
+    disabled,
+  }: {
+    value?: boolean;
+    onValueChange?: (next: boolean) => void;
+    disabled?: boolean;
+  }) => (
+    <input
+      type="checkbox"
+      checked={Boolean(value)}
+      disabled={disabled}
+      onChange={(event) => onValueChange?.(event.target.checked)}
+    />
+  ),
+}));
+vi.mock("../../lib/copyTextWithHaptic", () => ({
+  tryCopyTextWithHaptic: (...args: unknown[]) => mockState.tryCopyTextWithHaptic(...args),
+}));
 vi.mock("./ProjectHubMarkdown", () => ({
   ProjectHubMarkdown: ({ markdown }: { markdown: string }) => <div data-md>{markdown}</div>,
 }));
@@ -178,8 +236,12 @@ vi.mock("../../state/session", () => ({
 
 vi.mock("@effect/atom-react", () => ({
   RegistryContext: { _currentValue: {} },
-  useAtomValue: (atom: { readonly __kind?: string }) =>
-    atom?.__kind === "open-browser" ? mockState.canOpenInBrowser : true,
+  useAtomValue: (atom: { readonly __kind?: string }) => {
+    if (atom?.__kind === "open-browser") return mockState.canOpenInBrowser;
+    if (atom?.__kind === "share-publish") return mockState.canManageShare;
+    if (atom?.__kind === "share-moderate") return mockState.canModerateShareComment;
+    return true;
+  },
 }));
 
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
@@ -199,6 +261,21 @@ vi.mock("@t3tools/client-runtime/state/runtime", () => ({
     }
     if (command?.__kind === "history") {
       return { _tag: "Success" as const, value: { versions: mockState.versions } };
+    }
+    if (command?.__kind === "list-comments") {
+      return { _tag: "Success" as const, value: { comments: [...mockState.comments] } };
+    }
+    if (command?.__kind === "share-list") {
+      return {
+        _tag: "Success" as const,
+        value: { shares: [...mockState.shares], relayConnected: true },
+      };
+    }
+    if (command?.__kind === "share-get") {
+      const artifactId = (payload?.input as { readonly artifactId?: string } | undefined)
+        ?.artifactId;
+      const share = mockState.shares.find((item) => item.artifactId === artifactId) ?? null;
+      return { _tag: "Success" as const, value: { share, relayConnected: true } };
     }
     return { _tag: "Success" as const, value: { artifacts: [], comments: [] } };
   },
@@ -227,16 +304,158 @@ vi.mock("../../state/server", () => ({
       __kind: "resolve",
       permissionAtom: () => ({ __kind: "resolve" }),
     },
+    projectHubArtifactShareList: {
+      __kind: "share-list",
+      permissionAtom: () => ({ __kind: "share-list" }),
+    },
+    projectHubArtifactShareGet: {
+      __kind: "share-get",
+      permissionAtom: () => ({ __kind: "share-get" }),
+    },
+    projectHubArtifactSharePublish: {
+      __kind: "share-publish",
+      permissionAtom: () => ({ __kind: "share-publish" }),
+    },
+    projectHubArtifactShareUpdate: {
+      __kind: "share-update",
+      permissionAtom: () => ({ __kind: "share-update" }),
+    },
+    projectHubArtifactShareRotate: {
+      __kind: "share-rotate",
+      permissionAtom: () => ({ __kind: "share-rotate" }),
+    },
+    projectHubArtifactShareRevoke: {
+      __kind: "share-revoke",
+      permissionAtom: () => ({ __kind: "share-revoke" }),
+    },
+    projectHubArtifactShareSyncComments: {
+      __kind: "share-sync",
+      permissionAtom: () => ({ __kind: "share-sync" }),
+    },
+    projectHubArtifactShareModerateComment: {
+      __kind: "share-moderate",
+      permissionAtom: () => ({ __kind: "share-moderate" }),
+    },
   },
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: (command: { readonly __kind?: string }) => async (payload: unknown) => {
-    if (command?.__kind === "open-browser") {
-      return await mockState.createBrowserPreviewUrl(payload);
-    }
-    return { _tag: "Success" as const, value: {} };
-  },
+  useAtomCommand:
+    (command: { readonly __kind?: string }) =>
+    async (payload: { readonly input?: Record<string, unknown> }) => {
+      const input = payload?.input ?? {};
+      if (command?.__kind === "open-browser") {
+        return await mockState.createBrowserPreviewUrl(payload);
+      }
+      if (command?.__kind === "share-get") {
+        const share = mockState.shares.find((item) => item.artifactId === input.artifactId) ?? null;
+        return { _tag: "Success" as const, value: { share, relayConnected: true } };
+      }
+      if (command?.__kind === "share-publish") {
+        mockState.publishShareCalls.push(input);
+        const warningSha = "f".repeat(64);
+        if (
+          mockState.nextPublishReturnsWarning &&
+          input.acknowledgedSnapshotSha256 !== warningSha
+        ) {
+          return {
+            _tag: "Success" as const,
+            value: {
+              status: "secret_warning",
+              snapshotSha256: warningSha,
+              warnings: [
+                {
+                  ruleId: "aws_access_key",
+                  label: "AWS Access Key ID",
+                  line: 2,
+                  snippet: "AKIAIO…MPLE",
+                },
+              ],
+            },
+          };
+        }
+        const created: ArtifactShareSummary = {
+          shareId: "share-mobile-1",
+          artifactId: String(input.artifactId),
+          shareUrl: "https://app.b3hub.dev/s/MobileShareToken123456",
+          accessMode: (input.accessMode as "email_list" | "public") ?? "email_list",
+          defaultRole: (input.defaultRole as "viewer" | "commenter") ?? "viewer",
+          grants: (input.grants as ArtifactShareSummary["grants"]) ?? [],
+          publishedVersion: 2,
+          snapshotSeq: 1,
+          notifyMode: "digest",
+          showOwnerName: Boolean(input.showOwnerName),
+          createdAt: NOW,
+          updatedAt: NOW,
+        };
+        mockState.shares = [
+          created,
+          ...mockState.shares.filter((item) => item.artifactId !== created.artifactId),
+        ];
+        return { _tag: "Success" as const, value: { status: "published", share: created } };
+      }
+      if (command?.__kind === "share-update") {
+        mockState.updateShareCalls.push(input);
+        const existing = mockState.shares.find((item) => item.artifactId === input.artifactId);
+        const updated: ArtifactShareSummary = {
+          ...(existing ?? {
+            shareId: "share-mobile-1",
+            artifactId: String(input.artifactId),
+            shareUrl: "https://app.b3hub.dev/s/MobileShareToken123456",
+            accessMode: "email_list",
+            defaultRole: "viewer",
+            grants: [],
+            publishedVersion: 1,
+            snapshotSeq: 1,
+            notifyMode: "digest",
+            showOwnerName: false,
+            createdAt: NOW,
+            updatedAt: NOW,
+          }),
+          publishedVersion: input.republishSnapshot ? 2 : (existing?.publishedVersion ?? 1),
+          snapshotSeq: (existing?.snapshotSeq ?? 1) + 1,
+        };
+        mockState.shares = [
+          updated,
+          ...mockState.shares.filter((item) => item.artifactId !== updated.artifactId),
+        ];
+        return { _tag: "Success" as const, value: { status: "updated", share: updated } };
+      }
+      if (command?.__kind === "share-rotate") {
+        mockState.rotateShareCalls.push(input);
+        const existing = mockState.shares.find((item) => item.artifactId === input.artifactId)!;
+        const rotated: ArtifactShareSummary = {
+          ...existing,
+          shareUrl: "https://app.b3hub.dev/s/MobileRotatedToken9999",
+        };
+        mockState.shares = [
+          rotated,
+          ...mockState.shares.filter((item) => item.artifactId !== rotated.artifactId),
+        ];
+        return { _tag: "Success" as const, value: { share: rotated } };
+      }
+      if (command?.__kind === "share-revoke") {
+        mockState.revokeShareCalls.push(input);
+        mockState.shares = mockState.shares.filter((item) => item.artifactId !== input.artifactId);
+        return { _tag: "Success" as const, value: { revoked: true } };
+      }
+      if (command?.__kind === "reply") {
+        mockState.replyCommentCalls.push(input);
+        const target = mockState.comments.find((t) => t.anchor.id === input.anchorId);
+        return { _tag: "Success" as const, value: target ?? {} };
+      }
+      if (command?.__kind === "share-moderate") {
+        mockState.moderateCommentCalls.push(input);
+        return { _tag: "Success" as const, value: { ok: true, thread: null } };
+      }
+      if (command?.__kind === "share-sync") {
+        return {
+          _tag: "Success" as const,
+          value: { syncedCount: 0, updatedCount: 0, latestSeq: 1 },
+        };
+      }
+      return { _tag: "Success" as const, value: {} };
+    },
 }));
 
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
@@ -638,6 +857,296 @@ it("shows error and Retry button inside the expanded modal when a refresh fails 
     });
     expect(modal.textContent).toContain("Mobile Chart v3");
   } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("supports mobile Share modal lifecycle (grants, webmail block, secret warning, copy, OS Share Sheet, rotate, revoke)", async () => {
+  mockState.shares = [];
+  mockState.comments = [];
+  mockState.versions = [HTML_ARTIFACT.version];
+  mockState.readVersionOverride = null;
+  mockState.nextPublishReturnsWarning = true;
+  mockState.publishShareCalls = [];
+  mockState.rotateShareCalls = [];
+  mockState.revokeShareCalls = [];
+  mockState.tryCopyTextWithHaptic.mockClear();
+  mockState.nativeShare.mockClear();
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          requestedArtifactId={HTML_ARTIFACT.artifact.id}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    const shareTrigger = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Share",
+    );
+    expect(shareTrigger).toBeTruthy();
+
+    await act(async () => {
+      shareTrigger!.click();
+      await Promise.resolve();
+    });
+
+    const modal = container.querySelector('[data-rn="modal"]')!;
+    expect(modal).not.toBeNull();
+    expect(modal.textContent).toContain("Share artifact");
+
+    const grantInput = modal.querySelector(
+      'input[aria-label="Invite email or domain"]',
+    ) as HTMLInputElement;
+    expect(grantInput).not.toBeNull();
+    const setInputValue = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    await act(async () => {
+      setInputValue(grantInput, "@gmail.com");
+    });
+    const addButton = () =>
+      Array.from(modal.querySelectorAll("button")).find((btn) => btn.textContent === "Add invite");
+    await act(async () => {
+      addButton()!.click();
+    });
+    expect(modal.textContent).toContain("Consumer webmail domains cannot be added");
+
+    await act(async () => {
+      setInputValue(grantInput, "alice@acme.com");
+    });
+    await act(async () => {
+      addButton()!.click();
+    });
+    expect(modal.textContent).toContain("alice@acme.com");
+
+    const createBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Create share link",
+    );
+    await act(async () => {
+      createBtn!.click();
+      await Promise.resolve();
+    });
+    expect(modal.textContent).toContain("Potential secrets detected in artifact");
+
+    const confirmBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Publish anyway",
+    );
+    await act(async () => {
+      confirmBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.publishShareCalls).toHaveLength(2);
+    expect(mockState.publishShareCalls[1]?.acknowledgedSnapshotSha256).toBe("f".repeat(64));
+    expect(modal.textContent).toContain("https://app.b3hub.dev/s/MobileShareToken123456");
+
+    const copyBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Copy link",
+    );
+    await act(async () => {
+      copyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.tryCopyTextWithHaptic).toHaveBeenCalledWith(
+      "https://app.b3hub.dev/s/MobileShareToken123456",
+      { target: "share-link" },
+    );
+
+    const osShareBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Share",
+    );
+    await act(async () => {
+      osShareBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.nativeShare).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "https://app.b3hub.dev/s/MobileShareToken123456",
+      }),
+    );
+
+    const rotateBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Rotate link",
+    );
+    await act(async () => {
+      rotateBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.rotateShareCalls).toHaveLength(1);
+    expect(modal.textContent).toContain("https://app.b3hub.dev/s/MobileRotatedToken9999");
+
+    const revokeBtn = Array.from(modal.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Revoke",
+    );
+    await act(async () => {
+      revokeBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.revokeShareCalls).toHaveLength(1);
+  } finally {
+    mockState.nextPublishReturnsWarning = false;
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  }
+});
+
+it("surfaces external comment badges, owner-only email, Reply to shared thread, and Hide/Delete moderation on mobile", async () => {
+  mockState.shares = [
+    {
+      shareId: "share-mobile-ext",
+      artifactId: HTML_ARTIFACT.artifact.id,
+      shareUrl: "https://app.b3hub.dev/s/ExtShareToken1234567",
+      accessMode: "email_list",
+      defaultRole: "commenter",
+      grants: [{ grantType: "email", principal: "reviewer@acme.com", role: "commenter" }],
+      publishedVersion: 2,
+      snapshotSeq: 1,
+      notifyMode: "digest",
+      showOwnerName: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+  ];
+  mockState.comments = [
+    {
+      anchor: {
+        id: "anchor-ext-1",
+        projectId: PROJECT_ID,
+        artifactId: HTML_ARTIFACT.artifact.id,
+        artifactVersion: 2,
+        anchorKind: "document",
+        rootPostId: "post-ext-1",
+        quote: "",
+        prefixContext: "",
+        suffixContext: "",
+        startOffset: 0,
+        endOffset: 0,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      rootPost: {
+        id: "post-ext-1",
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "external",
+        authorThreadId: null,
+        authorLabel: "Jane Reviewer (Shared)",
+        kind: "review",
+        body: "Looks great overall!",
+        artifactIds: [HTML_ARTIFACT.artifact.id],
+        mentions: [],
+        createdAt: NOW,
+      },
+      replies: [],
+      sharedThread: {
+        shareId: "share-mobile-ext",
+        shareActive: true,
+        rootCloudCommentId: "cloud-comment-1",
+        hiddenAt: null,
+        hiddenBy: null,
+        deletedAt: null,
+        commentsByPostId: {
+          "post-ext-1": {
+            cloudCommentId: "cloud-comment-1",
+            shareId: "share-mobile-ext",
+            origin: "external",
+            authorUserId: null,
+            authorEmail: "reviewer@acme.com",
+            hiddenAt: null,
+            hiddenBy: null,
+            deletedAt: null,
+          },
+        },
+      },
+    },
+  ];
+  mockState.replyCommentCalls = [];
+  mockState.moderateCommentCalls = [];
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          requestedArtifactId={HTML_ARTIFACT.artifact.id}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("External · Shared link");
+    expect(container.textContent).toContain("Document comment");
+    expect(container.textContent).toContain("reviewer@acme.com");
+    expect(container.textContent).toContain("Your reply will be visible on the shared link.");
+    expect(container.textContent).not.toContain("@coordinator");
+
+    const hideBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Hide",
+    );
+    expect(hideBtn).toBeTruthy();
+    await act(async () => {
+      hideBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.moderateCommentCalls).toContainEqual(
+      expect.objectContaining({ cloudCommentId: "cloud-comment-1", action: "hide" }),
+    );
+
+    const replyInput = container.querySelector(
+      'input[aria-label="Reply to shared thread"]',
+    ) as HTMLInputElement;
+    expect(replyInput).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(replyInput, "Thanks for the feedback!");
+      replyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const replyBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Reply to shared thread",
+    );
+    expect(replyBtn).toBeTruthy();
+    await act(async () => {
+      replyBtn!.click();
+      await Promise.resolve();
+    });
+    expect(mockState.replyCommentCalls).toContainEqual(
+      expect.objectContaining({
+        anchorId: "anchor-ext-1",
+        body: "Thanks for the feedback!",
+        publishToShare: true,
+      }),
+    );
+  } finally {
+    mockState.shares = [];
+    mockState.comments = [];
     await act(async () => {
       root.unmount();
     });

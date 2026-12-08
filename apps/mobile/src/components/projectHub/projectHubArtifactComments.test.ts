@@ -211,4 +211,18 @@ describe("projectHubArtifactComments (mobile)", () => {
       matchedText: quote,
     });
   });
+
+  it("handles document-level comments for non-Markdown artifacts without marking them detached", () => {
+    const docThread: ProjectArtifactCommentThread = {
+      ...makeThread({ id: "doc-1", quote: "", startOffset: 0 }),
+      anchor: {
+        ...makeThread({ id: "doc-1", quote: "", startOffset: 0 }).anchor,
+        anchorKind: "document",
+      },
+    };
+    const result = partitionAndSortMobileArtifactComments([docThread], null, 1, false);
+    expect(result.openCount).toBe(1);
+    expect(result.visible).toHaveLength(1);
+    expect(result.visible[0]?.resolvedAnchor.status).toBe("anchored");
+  });
 });

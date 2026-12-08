@@ -673,4 +673,35 @@ describe("CommandPalette open intents", () => {
       expect(screen.router?.state.location.pathname).toBe("/project-hub/remote/shared-remote");
     });
   });
+
+  it("offers View shared artifacts and Share current artifact commands when Project Hub is enabled", async () => {
+    const beta = makeProject("Beta");
+
+    setup({
+      projects: [beta],
+      projectHubCapability: true,
+      enabledHubKeys: new Set(["local:Beta"]),
+    });
+    await using screen = await render(<CommandPalette>{null}</CommandPalette>, {
+      router: "/project-hub/local/Beta",
+    });
+
+    openCommandPalette({ query: "View shared artifacts" });
+    const viewSharedRow = page.getByRole("option", { name: /View shared artifacts/ });
+    await expect.element(viewSharedRow).toBeVisible();
+    await viewSharedRow.click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
+      expect(screen.router?.state.location.searchStr).toContain("tab=artifacts");
+    });
+
+    openCommandPalette({ query: "Share current artifact" });
+    const shareCurrentRow = page.getByRole("option", { name: /Share current artifact/ });
+    await expect.element(shareCurrentRow).toBeVisible();
+    await shareCurrentRow.click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe("/project-hub/local/Beta");
+      expect(screen.router?.state.location.searchStr).toContain("tab=artifacts");
+    });
+  });
 });

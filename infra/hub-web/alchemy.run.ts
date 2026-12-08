@@ -36,6 +36,7 @@ export default Alchemy.Stack(
     const landingDirectory = yield* Effect.sync(() => stageLandingAssets());
 
     const landing = yield* Cloudflare.Worker("Landing", {
+      main: `${import.meta.dirname}/src/landingWorker.ts`,
       compatibility,
       assets: {
         directory: landingDirectory,

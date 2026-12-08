@@ -24517,5 +24517,27 @@
     "Cet artefact a été mis à jour vers v",
     ["version"],
     " et actualisé vers la dernière version. Vérifiez votre sélection ou renvoyez votre commentaire."
-  ]
+  ],
+  "ef5725711108a848": "Afficher les artefacts partagés",
+  "b68df13552745b7f": "Partager l'artefact actuel",
+  "c0f540c0fc164696": "Figer les jeux de données JSON déclarés",
+  "1529d13e014d07e6": [
+    "Intègre des instantanés en lecture seule des jeux de données JSON déclarés (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "). Les tâches du tableau et les métadonnées du projet ne sont jamais incluses."
+  ],
+  "0a83546aec8455ac": "Les partages HTML Studio sont publiés sans données. Déclarez des sources JSON avec t3-studio-sources pour figer des jeux de données en lecture seule.",
+  "f66c6dfcda5dafb7": "Partagés",
+  "d84e402a7b7d8209": "Lien de partage copié",
+  "856a8030923f927c": "Impossible de copier le lien de partage",
+  "0e62e7b11ce7740e": "Impossible de révoquer le lien de partage",
+  "afbfd1150e27c09a": ["Copier le lien de partage pour ", ["title"]],
+  "17e9c9e3e40c7d35": "Copier le lien de partage",
+  "cd7fab1dadec4044": ["Révoquer le lien de partage pour ", ["title"]],
+  "64047896183f3418": "Révoquer le lien de partage",
+  "db14a05f5c1396f0": "Aucun artefact partagé pour le moment.",
+  "daafcd8343c662a4": "Obsolète"
 }

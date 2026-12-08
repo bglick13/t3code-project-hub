@@ -24484,5 +24484,27 @@
     "Dieses Artefakt wurde auf v",
     ["version"],
     " aktualisiert und neu geladen. Prüfe deine Markierung oder sende den Kommentar erneut."
-  ]
+  ],
+  "ef5725711108a848": "Geteilte Artefakte anzeigen",
+  "b68df13552745b7f": "Aktuelles Artefakt teilen",
+  "c0f540c0fc164696": "Deklarierte JSON-Datensätze einfrieren",
+  "1529d13e014d07e6": [
+    "Bettet schreibgeschützte Snapshots deklarierter JSON-Datensätze (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") ein. Board-Aufgaben und Projektmetadaten werden niemals einbezogen."
+  ],
+  "0a83546aec8455ac": "Studio-HTML-Freigaben werden standardmäßig ohne Daten veröffentlicht. Deklariere JSON-Quellen mit t3-studio-sources, um schreibgeschützte Datensätze einzufrieren.",
+  "f66c6dfcda5dafb7": "Geteilt",
+  "d84e402a7b7d8209": "Freigabelink kopiert",
+  "856a8030923f927c": "Freigabelink konnte nicht kopiert werden",
+  "0e62e7b11ce7740e": "Freigabelink konnte nicht widerrufen werden",
+  "afbfd1150e27c09a": ["Freigabelink kopieren für ", ["title"]],
+  "17e9c9e3e40c7d35": "Freigabelink kopieren",
+  "cd7fab1dadec4044": ["Freigabelink widerrufen für ", ["title"]],
+  "64047896183f3418": "Freigabelink widerrufen",
+  "db14a05f5c1396f0": "Noch keine geteilten Artefakte.",
+  "daafcd8343c662a4": "Veraltet"
 }

@@ -24263,5 +24263,27 @@
     "Den här artefakten uppdaterades till v",
     ["version"],
     " och lästes in med den senaste versionen. Granska din markering eller skicka igen."
-  ]
+  ],
+  "ef5725711108a848": "Visa delade artefakter",
+  "b68df13552745b7f": "Dela aktuell artefakt",
+  "c0f540c0fc164696": "Frys deklarerade JSON-datamängder",
+  "1529d13e014d07e6": [
+    "Bäddar in skrivskyddade ögonblicksbilder av deklarerade JSON-datamängder (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "). Tavlans uppgifter och projektmetadata inkluderas aldrig."
+  ],
+  "0a83546aec8455ac": "Studio HTML-delningar publiceras utan data. Deklarera JSON-källor med t3-studio-sources för att frysa skrivskyddade datamängder.",
+  "f66c6dfcda5dafb7": "Delade",
+  "d84e402a7b7d8209": "Delningslänk kopierad",
+  "856a8030923f927c": "Kunde inte kopiera delningslänken",
+  "0e62e7b11ce7740e": "Kunde inte återkalla delningslänken",
+  "afbfd1150e27c09a": ["Kopiera delningslänk för ", ["title"]],
+  "17e9c9e3e40c7d35": "Kopiera delningslänk",
+  "cd7fab1dadec4044": ["Återkalla delningslänk för ", ["title"]],
+  "64047896183f3418": "Återkalla delningslänk",
+  "db14a05f5c1396f0": "Inga delade artefakter ännu.",
+  "daafcd8343c662a4": "Föråldrad"
 }

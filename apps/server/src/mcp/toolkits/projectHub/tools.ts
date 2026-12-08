@@ -1,5 +1,10 @@
 import {
+  ActiveShareAccessMode,
+  ArtifactShareGrant,
+  ArtifactShareSecretWarning,
+  ArtifactShareSummary,
   EnvironmentId,
+  MAX_ARTIFACT_SHARE_GRANTS,
   ModelSelection,
   NonNegativeInt,
   OrchestratorMcpEnvironmentTarget,
@@ -41,6 +46,8 @@ import {
   ProjectOutboxOption,
   ProjectOutboxStatus,
   ProjectProvisionalHabit,
+  ShareNotifyMode,
+  ShareRole,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -58,7 +65,13 @@ export const PROJECT_MEMORY_READ_ACTIONS = [
   "history",
   "list_habits",
 ] as const;
-export const PROJECT_ARTIFACT_READ_ACTIONS = ["list", "read", "history", "list_comments"] as const;
+export const PROJECT_ARTIFACT_READ_ACTIONS = [
+  "list",
+  "read",
+  "history",
+  "list_comments",
+  "share_status",
+] as const;
 export const PROJECT_BOARD_READ_ACTIONS = [
   "channels",
   "read_channel",
@@ -211,7 +224,8 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
     "Actions: list, read (artifactIdOrSlug, version?), history (artifactId),",
     "publish (slug, title, kind, one of content|attachmentId|sourcePath; attachmentId: ≤10 MB UTF-8 via t3_attachment_prepare_upload; sourcePath: abs path, local full-access/default Coordinator only; else content/attachmentId),",
     "pin (artifactId, pinned), archive (artifactId, archived?), restore (artifactId),",
-    "list_comments (artifactId), reply_comment (anchorId, body), resolve_comment (anchorId, resolved?).",
+    "list_comments (artifactId), reply_comment (anchorId, body), resolve_comment (anchorId, resolved?),",
+    "share_status (artifactId?), share_publish|share_update|share_revoke (artifactId; local full-access/default Coordinator/client; email_list only: public links require the human UI).",
     HUB_ACCESS,
   ].join(" "),
   parameters: Schema.Struct({
@@ -224,6 +238,9 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
       "restore",
       "reply_comment",
       "resolve_comment",
+      "share_publish",
+      "share_update",
+      "share_revoke",
     ]),
     projectId: Schema.optional(ProjectId),
     artifactIdOrSlug: Schema.optional(TrimmedNonEmptyString),
@@ -249,6 +266,16 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
     mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     resolved: Schema.optional(Schema.Boolean),
     includeResolved: Schema.optional(Schema.Boolean),
+    accessMode: Schema.optional(ActiveShareAccessMode),
+    defaultRole: Schema.optional(ShareRole),
+    grants: Schema.optional(
+      Schema.Array(ArtifactShareGrant).check(Schema.isMaxLength(MAX_ARTIFACT_SHARE_GRANTS)),
+    ),
+    showOwnerName: Schema.optional(Schema.Boolean),
+    notifyMode: Schema.optional(ShareNotifyMode),
+    republishSnapshot: Schema.optional(Schema.Boolean),
+    freezeStudioDatasets: Schema.optional(Schema.Boolean),
+    acknowledgedSnapshotSha256: Schema.optional(TrimmedNonEmptyString),
   }),
   success: Schema.Struct({
     artifacts: Schema.optional(Schema.Array(ProjectArtifactMeta)),
@@ -257,6 +284,15 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
     versions: Schema.optional(Schema.Array(ProjectArtifactVersion)),
     comments: Schema.optional(Schema.Array(ProjectArtifactCommentThread)),
     comment: Schema.optional(ProjectArtifactCommentThread),
+    share: Schema.optional(Schema.NullOr(ArtifactShareSummary)),
+    shares: Schema.optional(Schema.Array(ArtifactShareSummary)),
+    relayConnected: Schema.optional(Schema.Boolean),
+    shareStatus: Schema.optional(
+      Schema.Literals(["published", "updated", "secret_warning", "revoked"]),
+    ),
+    snapshotSha256: Schema.optional(TrimmedNonEmptyString),
+    secretWarnings: Schema.optional(Schema.Array(ArtifactShareSecretWarning)),
+    revoked: Schema.optional(Schema.Boolean),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,

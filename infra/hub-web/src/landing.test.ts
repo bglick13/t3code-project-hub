@@ -13,6 +13,11 @@ import {
 } from "../../../scripts/projectHub/release-changelog.ts";
 import { renderChangelogDocument, renderChangelogHtml } from "../scripts/build-changelog.ts";
 import { LANDING_ASSETS_CONFIG, LANDING_HEADERS, stageLandingAssets } from "./landingAssets.ts";
+import landingWorker, {
+  SHARE_REDIRECT_HEADERS,
+  SHARE_SHORT_LINK_APP_ORIGIN,
+  extractValidShareShortLinkToken,
+} from "./landingWorker.ts";
 
 const readText = (relativePath: string) =>
   NodeFS.readFileSync(new URL(relativePath, import.meta.url), "utf8");
@@ -353,6 +358,7 @@ describe("b3hub.dev static asset routing config", () => {
     expect(LANDING_ASSETS_CONFIG).toEqual({
       htmlHandling: "drop-trailing-slash",
       headers: LANDING_HEADERS,
+      runWorkerFirst: ["/s", "/s/*"],
     });
     expect(LANDING_HEADERS).toContain("Content-Security-Policy:");
     expect(LANDING_HEADERS).toContain("X-Content-Type-Options: nosniff");
@@ -552,5 +558,117 @@ describe("b3hub.dev /install.sh and /install.ps1", () => {
     expect(LANDING_HEADERS).toContain(
       "/install.ps1\n  Content-Type: text/plain; charset=utf-8\n  Cache-Control: public, max-age=300",
     );
+  });
+});
+
+describe("b3hub.dev /s/<token> short-link redirect", () => {
+  const makeEnv = () => {
+    const fetchedUrls: string[] = [];
+    return {
+      fetchedUrls,
+      env: {
+        ASSETS: {
+          fetch: async (request: Request) => {
+            fetchedUrls.push(request.url);
+            return new Response("landing-asset", { status: 200 });
+          },
+        },
+      },
+    };
+  };
+
+  it("wires landingWorker.ts in alchemy.run.ts and routes /s/* to the worker first", () => {
+    expect(alchemyConfig).toContain("src/landingWorker.ts");
+    expect(LANDING_ASSETS_CONFIG.runWorkerFirst).toEqual(["/s", "/s/*"]);
+  });
+
+  it("emits a 302 redirect to app.b3hub.dev/s/<token> with strict no-store, no-referrer, and noindex headers", async () => {
+    const token = "AbCdEfGhIjKlMnOpQrStUv";
+    const { env, fetchedUrls } = makeEnv();
+
+    for (const method of ["GET", "HEAD"] as const) {
+      const response = await landingWorker.fetch(
+        new Request(`https://b3hub.dev/s/${token}`, { method }),
+        env,
+      );
+      expect(response.status).toBe(302);
+      expect(response.headers.get("Location")).toBe(`${SHARE_SHORT_LINK_APP_ORIGIN}/s/${token}`);
+      expect(response.headers.get("Cache-Control")).toBe(SHARE_REDIRECT_HEADERS["Cache-Control"]);
+      expect(response.headers.get("Referrer-Policy")).toBe(
+        SHARE_REDIRECT_HEADERS["Referrer-Policy"],
+      );
+      expect(response.headers.get("X-Robots-Tag")).toBe(SHARE_REDIRECT_HEADERS["X-Robots-Tag"]);
+      expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    }
+    expect(fetchedUrls).toEqual([]);
+  });
+
+  it("strips query parameters from valid short links instead of forwarding untrusted params", async () => {
+    const token = "ValidToken_1234567890-ab";
+    const { env } = makeEnv();
+    const response = await landingWorker.fetch(
+      new Request(`https://b3hub.dev/s/${token}?redirect=https://evil.example&foo=bar`),
+      env,
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get("Location")).toBe(`${SHARE_SHORT_LINK_APP_ORIGIN}/s/${token}`);
+  });
+
+  it("rejects open-redirect, path-traversal, CRLF, and malformed /s/* tokens with 404 and no Location", async () => {
+    const { env, fetchedUrls } = makeEnv();
+    // Raw unnormalized dot-segments and backslashes are rejected before normalization.
+    expect(
+      extractValidShareShortLinkToken("https://b3hub.dev/s/../s/AbCdEfGhIjKlMnOpQrStUv"),
+    ).toBeNull();
+    expect(
+      extractValidShareShortLinkToken("https://b3hub.dev/s/AbCdEfGhIjKlMnOpQrStUv\\extra"),
+    ).toBeNull();
+
+    const invalidUrls = [
+      "https://b3hub.dev/s",
+      "https://b3hub.dev/s/",
+      "https://b3hub.dev/s/tooshort",
+      `https://b3hub.dev/s/${"a".repeat(129)}`,
+      "https://b3hub.dev/s/..%2Fetc/passwd",
+      "https://b3hub.dev/s/..%2f..%2fadmin",
+      "https://b3hub.dev/s/%2e%2e%2fs%2fAbCdEfGhIjKlMnOpQrStUv",
+      "https://b3hub.dev/s/@evil.example",
+      "https://b3hub.dev/s//evil.example/AbCdEfGhIjKlMnOpQrStUv",
+      "https://b3hub.dev/s/https://evil.example",
+      "https://b3hub.dev/s/AbCdEfGhIjKlMnOpQrStUv/extra",
+      "https://b3hub.dev/s/AbCdEfGhIjKlMnOpQrStUv/",
+      "https://b3hub.dev/s/AbCdEfGhIjKlMnOpQrStUv%0d%0aSet-Cookie:a=1",
+      "https://b3hub.dev/s/AbCdEfGhIjKlMnOp.QrStUv",
+    ];
+
+    for (const url of invalidUrls) {
+      expect(extractValidShareShortLinkToken(url)).toBeNull();
+      const response = await landingWorker.fetch(new Request(url), env);
+      expect(response.status, `expected 404 for ${url}`).toBe(404);
+      expect(response.headers.get("Location")).toBeNull();
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.get("Referrer-Policy")).toBe("no-referrer");
+      expect(response.headers.get("X-Robots-Tag")).toBe("noindex, nofollow, noarchive");
+    }
+    expect(fetchedUrls).toEqual([]);
+  });
+
+  it("returns 405 Method Not Allowed for non-GET/HEAD requests to /s/<token>", async () => {
+    const { env } = makeEnv();
+    const response = await landingWorker.fetch(
+      new Request("https://b3hub.dev/s/AbCdEfGhIjKlMnOpQrStUv", { method: "POST" }),
+      env,
+    );
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe("GET, HEAD");
+    expect(response.headers.get("Location")).toBeNull();
+  });
+
+  it("delegates non-/s/* paths to static landing assets", async () => {
+    const { env, fetchedUrls } = makeEnv();
+    const response = await landingWorker.fetch(new Request("https://b3hub.dev/start"), env);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("landing-asset");
+    expect(fetchedUrls).toEqual(["https://b3hub.dev/start"]);
   });
 });

@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   ProjectId,
   ThreadId,
+  type ArtifactShareSummary,
   type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectArtifactMeta,
@@ -252,6 +253,8 @@ function setDesktopBridgeMock(enabled: boolean) {
   }
 }
 let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
+let mockShares: Array<ArtifactShareSummary> = [];
+const mockRevokeShare = vi.fn();
 let mockListArtifactsError: Error | null = null;
 let mockPrimaryArtifactContentOverride: ProjectArtifactContent | null = null;
 let createCommentGate: Promise<void> | null = null;
@@ -297,6 +300,9 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
     ) => {
       const label = command?.label ?? "";
       const input = payload?.input ?? {};
+      if (label.endsWith("artifact-share-list")) {
+        return { _tag: "Success", value: { shares: [...mockShares], relayConnected: true } };
+      }
       if (label.endsWith("artifact-list")) {
         mockListArtifacts(input);
         if (mockListArtifactsError !== null) {
@@ -357,6 +363,11 @@ vi.mock(import("../../state/use-atom-command"), () => ({
     const label = command?.label ?? "";
     return async (payload: { readonly input: Record<string, unknown> }) => {
       const input = payload.input;
+      if (label.endsWith("artifact-share-revoke")) {
+        mockRevokeShare(input);
+        mockShares = mockShares.filter((s) => s.artifactId !== input.artifactId);
+        return { _tag: "Success", value: { revoked: true } };
+      }
       if (label.endsWith("artifact-create-comment")) {
         mockCreateComment(input);
         if (createCommentGate !== null) await createCommentGate;
@@ -499,6 +510,14 @@ vi.mock(import("../../state/server"), async (original) => {
       },
       projectHubArtifactBrowserPreviewUrl: {
         ...actual.serverEnvironment.projectHubArtifactBrowserPreviewUrl,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactShareList: {
+        ...actual.serverEnvironment.projectHubArtifactShareList,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactShareRevoke: {
+        ...actual.serverEnvironment.projectHubArtifactShareRevoke,
         permissionAtom: (() => allow) as never,
       },
       projectHubArtifactCreateComment: {
@@ -1789,5 +1808,64 @@ it("P2-8 + P2-9: collapses only on trusted Escape from inside the HTML iframe (i
   } finally {
     mockPrimaryArtifactContentOverride = null;
     for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("filters Active Shares via the Shared collection chip with count badge and quick revoke", async () => {
+  mockShares = [
+    {
+      shareId: "share-arch-1",
+      artifactId: ARTIFACT_ID,
+      shareUrl: "https://app.b3hub.dev/s/ArchShareToken123456",
+      accessMode: "email_list",
+      defaultRole: "commenter",
+      grants: [{ grantType: "email", principal: "alice@acme.com", role: "commenter" }],
+      publishedVersion: 1,
+      snapshotSeq: 1,
+      notifyMode: "digest",
+      showOwnerName: false,
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+  mockRevokeShare.mockClear();
+  try {
+    await using screen = await render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/workspace"
+        snapshot={makeSnapshot()}
+      />,
+    );
+
+    const sharedChip = screen
+      .getByRole("group", { name: "Artifact collection" })
+      .getByRole("button", { name: /Shared/ });
+    await expect.element(sharedChip).toBeVisible();
+    await vi.waitFor(() => {
+      expect(sharedChip.element().textContent).toContain("1");
+    });
+
+    await userEvent.click(sharedChip);
+    await expect
+      .element(screen.getByRole("button", { name: "Copy share link for Architecture Spec" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Revoke share link for Architecture Spec" }))
+      .toBeVisible();
+    // Unshared artifact (Deploy Runbook) is filtered out.
+    expect(document.querySelector(`[data-artifact-id="${RUNBOOK_ARTIFACT_ID}"]`)).toBeNull();
+
+    // Quick revoke removes the share from the Shared list immediately.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Revoke share link for Architecture Spec" }),
+    );
+    expect(mockRevokeShare).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: PROJECT_ID, artifactId: ARTIFACT_ID }),
+    );
+    await expect.element(screen.getByText("No shared artifacts yet.")).toBeVisible();
+  } finally {
+    mockShares = [];
   }
 });

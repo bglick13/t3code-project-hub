@@ -397,3 +397,48 @@ it("resets draft access policy when switching from a public shared artifact to a
     { grantType: "email", principal: "alice@acme.com", role: "viewer" },
   ]);
 });
+
+it("defaults Studio HTML shares to data-free and sends freezeStudioDatasets when opted in", async () => {
+  publishCalls.length = 0;
+  currentMockShare = null;
+  nextPublishReturnsWarning = false;
+  const onShareChanged = vi.fn();
+  const studioArtifact: ProjectArtifactMeta = {
+    ...baseArtifact,
+    id: "art-studio",
+    slug: "studio-board",
+    title: "Studio Dashboard",
+    kind: "html",
+    mimeType: "text/html",
+  };
+
+  await using screen = await render(
+    <ArtifactSharePopover
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      artifact={studioArtifact}
+      share={null}
+      relayConnected={true}
+      isStudioHtml={true}
+      studioDeclaredSlugs={["metrics"]}
+      openRequestNonce={1}
+      onShareChanged={onShareChanged}
+    />,
+  );
+
+  // External openRequestNonce opens the popover automatically.
+  await expect.element(screen.getByText("Freeze declared JSON datasets")).toBeVisible();
+  await expect
+    .element(screen.getByText(/Board tasks and project metadata are never included/i))
+    .toBeVisible();
+
+  const freezeSwitch = screen.getByRole("switch", { name: /Freeze declared JSON datasets/i });
+  await expect.element(freezeSwitch).not.toBeChecked();
+
+  await userEvent.click(freezeSwitch);
+  await expect.element(freezeSwitch).toBeChecked();
+
+  await userEvent.click(screen.getByRole("button", { name: "Create share link" }));
+  expect(publishCalls).toHaveLength(1);
+  expect(publishCalls[0]?.freezeStudioDatasets).toBe(true);
+});

@@ -26094,5 +26094,27 @@
     "Ten artefakt został zaktualizowany do v",
     ["version"],
     " i odświeżony do najnowszej wersji. Sprawdź zaznaczenie lub wyślij ponownie."
-  ]
+  ],
+  "ef5725711108a848": "Wyświetl udostępnione artefakty",
+  "b68df13552745b7f": "Udostępnij bieżący artefakt",
+  "c0f540c0fc164696": "Zamroź zadeklarowane zbiory danych JSON",
+  "1529d13e014d07e6": [
+    "Osadza migawki tylko do odczytu zadeklarowanych zbiorów danych JSON (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "). Zadania tablicy i metadane projektu nigdy nie są dołączane."
+  ],
+  "0a83546aec8455ac": "Udostępnienia HTML Studio są publikowane bez danych. Zadeklaruj źródła JSON za pomocą t3-studio-sources, aby zamrozić zbiory danych tylko do odczytu.",
+  "f66c6dfcda5dafb7": "Udostępnione",
+  "d84e402a7b7d8209": "Skopiowano link udostępniania",
+  "856a8030923f927c": "Nie udało się skopiować linku udostępniania",
+  "0e62e7b11ce7740e": "Nie udało się unieważnić linku udostępniania",
+  "afbfd1150e27c09a": ["Kopiuj link udostępniania dla ", ["title"]],
+  "17e9c9e3e40c7d35": "Kopiuj link udostępniania",
+  "cd7fab1dadec4044": ["Unieważnij link udostępniania dla ", ["title"]],
+  "64047896183f3418": "Unieważnij link udostępniania",
+  "db14a05f5c1396f0": "Brak udostępnionych artefaktów.",
+  "daafcd8343c662a4": "Nieaktualne"
 }
