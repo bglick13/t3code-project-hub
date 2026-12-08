@@ -36,6 +36,9 @@ import {
   relayManagedEndpointAllocations,
   relayManagedTunnelLimits,
   relayMobileDevices,
+  relaySlackInstallations,
+  relaySlackOAuthStates,
+  relaySlackWorkspaces,
 } from "../persistence/schema.ts";
 import { acquireArtifactShareOwnerLock, r2PrefixForOwner } from "../shares/ArtifactShares.ts";
 import * as SharedArtifactObjects from "../shares/SharedArtifactObjects.ts";
@@ -288,6 +291,23 @@ const make = Effect.gen(function* () {
           yield* db
             .delete(relayArtifactShareComments)
             .where(eq(relayArtifactShareComments.authorUserId, userId));
+          yield* db
+            .delete(relaySlackOAuthStates)
+            .where(eq(relaySlackOAuthStates.ownerUserId, userId));
+          const deletedSlackInstallations = yield* db
+            .delete(relaySlackInstallations)
+            .where(eq(relaySlackInstallations.ownerUserId, userId))
+            .returning({ teamId: relaySlackInstallations.teamId });
+          for (const teamId of new Set(deletedSlackInstallations.map((row) => row.teamId))) {
+            const remaining = yield* db
+              .select({ installationId: relaySlackInstallations.installationId })
+              .from(relaySlackInstallations)
+              .where(eq(relaySlackInstallations.teamId, teamId))
+              .limit(1);
+            if (remaining.length === 0) {
+              yield* db.delete(relaySlackWorkspaces).where(eq(relaySlackWorkspaces.teamId, teamId));
+            }
+          }
           if (sharedArtifactObjects._tag === "Some") {
             const deletedShares = yield* db
               .delete(relayArtifactShares)

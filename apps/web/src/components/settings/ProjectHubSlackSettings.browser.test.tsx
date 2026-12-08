@@ -13,6 +13,9 @@ const projectId = ProjectId.make("project-alpha");
 const baseStatus = (overrides?: Partial<ProjectHubSlackStatus>): ProjectHubSlackStatus => ({
   configured: false,
   enabled: false,
+  transportMode: "socket_mode",
+  relayAvailable: false,
+  tunnelReachable: false,
   connectionState: "disconnected",
   copiedStateBlocked: false,
   policyDeniedBy: null,
@@ -20,6 +23,8 @@ const baseStatus = (overrides?: Partial<ProjectHubSlackStatus>): ProjectHubSlack
   teamName: null,
   appId: null,
   botUserId: null,
+  installedByUserId: null,
+  reauthReason: null,
   appTokenLast4: null,
   botTokenLast4: null,
   numConnections: 0,

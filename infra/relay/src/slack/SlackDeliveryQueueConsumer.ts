@@ -1,0 +1,535 @@
+import type * as Cloudflare from "@alchemy.run/cloudflare";
+import { EnvironmentId } from "@t3tools/contracts";
+import {
+  RelaySlackDeliveryEnvelope,
+  type RelaySlackEventProofPayload,
+} from "@t3tools/contracts/relay";
+import {
+  normalizeRelayIssuer,
+  RELAY_SLACK_EVENT_HEADER,
+  RELAY_SLACK_EVENT_TYP,
+} from "@t3tools/shared/relayJwt";
+import { and, desc, eq, isNull } from "drizzle-orm";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+
+import * as RelayConfiguration from "../Config.ts";
+import * as WebCrypto from "../WebCrypto.ts";
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
+import * as RelayDb from "../db.ts";
+import { isAllowedManagedEndpointHostname } from "../deploymentConfig.ts";
+import { withoutRedirects } from "../environments/EnvironmentConnector.ts";
+import { TUNNEL_OFFLINE_STATUS } from "../hooks/upstream.ts";
+import {
+  relayEnvironmentLinks,
+  relaySlackInstallations,
+  relaySlackThreadRoutes,
+  relaySlackWorkspaces,
+} from "../persistence/schema.ts";
+import { decryptBotToken, sha256Hex } from "./SlackCrypto.ts";
+import {
+  decodeSlackDeliveryJob,
+  SlackDeliveryQueueSender,
+  type SlackDeliveryJob,
+  type SlackDeliveryOfflineReplyContext,
+} from "./SlackDeliveryQueue.ts";
+
+const DEFAULT_SLACK_API_BASE_URL = "https://slack.com/api";
+const SLACK_RELAY_EVENT_TIMEOUT = Duration.seconds(8);
+const SLACK_OFFLINE_NOTICE_TIMEOUT = Duration.seconds(4);
+const SLACK_EVENT_JWT_TTL_SECONDS = 120;
+const OFFLINE_NOTICE_COOLDOWN_MS = 5 * 60 * 1_000;
+const MAX_IN_MEMORY_OFFLINE_CACHE_ENTRIES = 2_000;
+const TRANSIENT_HTTP_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+const encodeRelaySlackDeliveryEnvelopeJson = Schema.encodeUnknownEffect(
+  Schema.fromJsonString(RelaySlackDeliveryEnvelope),
+);
+
+export type SlackTunnelDeliveryOutcome =
+  | { readonly outcome: "delivered" }
+  | { readonly outcome: "tunnel_offline"; readonly environmentLabel: string }
+  | {
+      readonly outcome: "transient_failure";
+      readonly environmentLabel: string;
+      readonly reason: string;
+    }
+  | { readonly outcome: "permanent_drop"; readonly reason: string };
+
+/** Strict SSRF guard for Slack interactivity `response_url` callbacks. */
+export function isAllowedSlackResponseUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.hostname.toLowerCase() !== "hooks.slack.com") return false;
+    if (parsed.username !== "" || parsed.password !== "" || parsed.port !== "") return false;
+    return parsed.pathname.length > 1;
+  } catch {
+    return false;
+  }
+}
+
+function resolveManagedSlackRelayEventUrl(
+  rawBaseUrl: string,
+  config: RelayConfiguration.RelayConfiguration["Service"],
+): string | null {
+  try {
+    const parsed = new URL(rawBaseUrl);
+    if (parsed.protocol !== "https:") return null;
+    if (
+      !config.managedEndpointBaseDomain ||
+      !isAllowedManagedEndpointHostname(
+        parsed.hostname,
+        config.managedEndpointBaseDomain,
+        config.legacyManagedEndpointBaseDomains,
+      )
+    ) {
+      return null;
+    }
+    const base = `${parsed.origin}${parsed.pathname.replace(/\/+$/u, "")}`;
+    return `${base}/api/project-hub/slack/relay-event`;
+  } catch {
+    return null;
+  }
+}
+
+const drainResponseBody = (response: HttpClientResponse.HttpClientResponse) => {
+  const webResponse = HttpClientResponse.toWeb(response);
+  if (Option.isSome(webResponse)) {
+    return Effect.promise(
+      () => webResponse.value.body?.cancel().catch(() => undefined) ?? Promise.resolve(),
+    );
+  }
+  return response.stream.pipe(Stream.take(0), Stream.runDrain, Effect.ignore);
+};
+
+export type OfflineNoticeCache = Map<string, number>;
+
+export const makeOfflineNoticeCache = (): OfflineNoticeCache => new Map();
+
+export class SlackDeliveryService extends Context.Service<
+  SlackDeliveryService,
+  {
+    readonly deliverToTunnel: (job: SlackDeliveryJob) => Effect.Effect<SlackTunnelDeliveryOutcome>;
+    readonly processJob: (
+      rawBody: unknown,
+      options: { readonly isFinalAttempt: boolean },
+    ) => Effect.Effect<"ack" | "retry">;
+    readonly revokeWorkspace: (input: {
+      readonly teamId: string;
+      readonly reason: "app_uninstalled" | "tokens_revoked";
+      readonly enqueueNotifications: boolean;
+    }) => Effect.Effect<{ readonly affectedInstallations: number }>;
+  }
+>()("t3code-relay/slack/SlackDeliveryQueueConsumer/SlackDeliveryService") {}
+
+const make = Effect.fn("relay.slack.delivery.make")(function* (
+  offlineNoticeCache: OfflineNoticeCache,
+) {
+  const db = yield* RelayDb.RelayDb;
+  const transactions = yield* RelayDb.RelayTransactions;
+  const config = yield* RelayConfiguration.RelayConfiguration;
+  const signer = yield* CloudMintSigner.CloudMintSigner;
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
+  const webCrypto = yield* WebCrypto.WebCrypto;
+  const httpClient = yield* HttpClient.HttpClient;
+  const queueSender = yield* SlackDeliveryQueueSender;
+
+  const claimOfflineNoticeSlot = Effect.fn("relay.slack.delivery.claimOfflineNoticeSlot")(
+    function* (reply: SlackDeliveryOfflineReplyContext) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const cacheKey = `${reply.installationId}:${reply.channelId}:${reply.threadTs}`;
+      const cachedUntil = offlineNoticeCache.get(cacheKey);
+      if (cachedUntil !== undefined && nowMs < cachedUntil) {
+        return false;
+      }
+
+      const existingRoutes = yield* db
+        .select({
+          lastOfflineNoticeAt: relaySlackThreadRoutes.lastOfflineNoticeAt,
+        })
+        .from(relaySlackThreadRoutes)
+        .where(
+          and(
+            eq(relaySlackThreadRoutes.teamId, reply.teamId),
+            eq(relaySlackThreadRoutes.channelId, reply.channelId),
+            eq(relaySlackThreadRoutes.threadTs, reply.threadTs),
+          ),
+        )
+        .limit(1)
+        .pipe(Effect.orElseSucceed(() => []));
+
+      const lastNoticeIso = existingRoutes[0]?.lastOfflineNoticeAt ?? null;
+      if (lastNoticeIso !== null) {
+        const parsedMs = Date.parse(lastNoticeIso);
+        if (Number.isFinite(parsedMs) && nowMs - parsedMs < OFFLINE_NOTICE_COOLDOWN_MS) {
+          offlineNoticeCache.set(cacheKey, parsedMs + OFFLINE_NOTICE_COOLDOWN_MS);
+          return false;
+        }
+      }
+
+      if (offlineNoticeCache.size >= MAX_IN_MEMORY_OFFLINE_CACHE_ENTRIES) {
+        for (const [key, expiresAtMs] of offlineNoticeCache.entries()) {
+          if (expiresAtMs <= nowMs) {
+            offlineNoticeCache.delete(key);
+          }
+        }
+      }
+      offlineNoticeCache.set(cacheKey, nowMs + OFFLINE_NOTICE_COOLDOWN_MS);
+
+      if (existingRoutes.length > 0) {
+        const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+        yield* db
+          .update(relaySlackThreadRoutes)
+          .set({ lastOfflineNoticeAt: nowIso })
+          .where(
+            and(
+              eq(relaySlackThreadRoutes.teamId, reply.teamId),
+              eq(relaySlackThreadRoutes.channelId, reply.channelId),
+              eq(relaySlackThreadRoutes.threadTs, reply.threadTs),
+            ),
+          )
+          .pipe(Effect.ignore);
+      }
+      return true;
+    },
+  );
+
+  const sendOfflineNotice = Effect.fn("relay.slack.delivery.sendOfflineNotice")(function* (
+    reply: SlackDeliveryOfflineReplyContext,
+    environmentLabel: string,
+  ) {
+    const allowed = yield* claimOfflineNoticeSlot(reply);
+    if (!allowed) {
+      return;
+    }
+
+    const safeLabel = environmentLabel.trim().length > 0 ? environmentLabel.trim() : "B3";
+    if (reply.kind === "interactive_ephemeral") {
+      if (!reply.responseUrl || !isAllowedSlackResponseUrl(reply.responseUrl)) {
+        return;
+      }
+      const request = yield* HttpClientRequest.post(reply.responseUrl).pipe(
+        HttpClientRequest.bodyJson({
+          response_type: "ephemeral",
+          replace_original: false,
+          text: `Your B3 environment (\`${safeLabel}\`) is currently offline. Start B3 and try again when ready.`,
+        }),
+      );
+      const response = yield* withoutRedirects(httpClient.execute(request)).pipe(
+        Effect.timeout(SLACK_OFFLINE_NOTICE_TIMEOUT),
+      );
+      yield* drainResponseBody(response);
+      return;
+    }
+
+    const slackConfig = config.slack;
+    if (slackConfig === undefined) return;
+    const workspaces = yield* db
+      .select({
+        appId: relaySlackWorkspaces.appId,
+        botTokenCiphertext: relaySlackWorkspaces.botTokenCiphertext,
+        botTokenIv: relaySlackWorkspaces.botTokenIv,
+        status: relaySlackWorkspaces.status,
+      })
+      .from(relaySlackWorkspaces)
+      .where(eq(relaySlackWorkspaces.teamId, reply.teamId))
+      .limit(1);
+    const workspace = workspaces[0];
+    if (
+      !workspace ||
+      workspace.status !== "active" ||
+      !workspace.botTokenCiphertext ||
+      !workspace.botTokenIv
+    ) {
+      return;
+    }
+
+    const botToken = yield* decryptBotToken({
+      key: slackConfig.tokenEncryptionKey,
+      ciphertextBase64: workspace.botTokenCiphertext,
+      ivBase64: workspace.botTokenIv,
+      teamId: reply.teamId,
+      appId: workspace.appId,
+    }).pipe(Effect.provideService(WebCrypto.WebCrypto, webCrypto));
+
+    const apiBaseUrl = (slackConfig.apiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL).replace(/\/+$/u, "");
+    const request = yield* HttpClientRequest.post(`${apiBaseUrl}/chat.postMessage`).pipe(
+      HttpClientRequest.setHeader("authorization", `Bearer ${botToken}`),
+      HttpClientRequest.bodyJson({
+        channel: reply.channelId,
+        ...(reply.isDm ? {} : { thread_ts: reply.threadTs }),
+        text: `Your B3 environment (\`${safeLabel}\`) is currently offline. Start B3 and resend when ready.`,
+      }),
+    );
+    const response = yield* withoutRedirects(httpClient.execute(request)).pipe(
+      Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
+      Effect.timeout(SLACK_OFFLINE_NOTICE_TIMEOUT),
+    );
+    yield* drainResponseBody(response);
+  });
+
+  const deliverToTunnel = Effect.fn("relay.slack.delivery.deliverToTunnel")(function* (
+    job: SlackDeliveryJob,
+  ): Effect.fn.Return<SlackTunnelDeliveryOutcome> {
+    const links = yield* db
+      .select({
+        endpointHttpBaseUrl: relayEnvironmentLinks.endpointHttpBaseUrl,
+        endpointProviderKind: relayEnvironmentLinks.endpointProviderKind,
+        environmentLabel: relayEnvironmentLinks.environmentLabel,
+      })
+      .from(relayEnvironmentLinks)
+      .where(
+        and(
+          eq(relayEnvironmentLinks.userId, job.ownerUserId),
+          eq(relayEnvironmentLinks.environmentId, job.environmentId),
+          eq(relayEnvironmentLinks.environmentPublicKey, job.environmentPublicKey),
+          isNull(relayEnvironmentLinks.revokedAt),
+        ),
+      )
+      .orderBy(desc(relayEnvironmentLinks.updatedAt))
+      .limit(1)
+      .pipe(Effect.orElseSucceed(() => []));
+
+    const link = links[0];
+    if (!link || link.endpointProviderKind === "manual") {
+      return { outcome: "permanent_drop", reason: "no_managed_link" };
+    }
+
+    const url = resolveManagedSlackRelayEventUrl(link.endpointHttpBaseUrl, config);
+    if (url === null) {
+      return { outcome: "permanent_drop", reason: "invalid_managed_url" };
+    }
+
+    const bodyText = yield* encodeRelaySlackDeliveryEnvelopeJson(job.envelope).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (bodyText === null) {
+      return { outcome: "permanent_drop", reason: "encode_failed" };
+    }
+    const bodySha256 = yield* sha256Hex(bodyText).pipe(
+      Effect.provideService(Digest.Digest, digest),
+      Effect.orElseSucceed(() => null),
+    );
+    if (bodySha256 === null) {
+      return {
+        outcome: "transient_failure",
+        environmentLabel: link.environmentLabel,
+        reason: "hash_failed",
+      };
+    }
+
+    const now = yield* DateTime.now;
+    const nowSeconds = Math.floor(now.epochMilliseconds / 1_000);
+    const jti = yield* random.uuidV4();
+    const claims: RelaySlackEventProofPayload = {
+      iss: normalizeRelayIssuer(config.relayIssuer),
+      aud: `t3-env:${job.environmentId}`,
+      sub: job.ownerUserId,
+      jti,
+      iat: nowSeconds,
+      exp: nowSeconds + SLACK_EVENT_JWT_TTL_SECONDS,
+      environmentId: EnvironmentId.make(job.environmentId),
+      deliveryId: job.deliveryId,
+      kind: job.envelope.kind,
+      bodySha256,
+    };
+    const proof = yield* signer
+      .sign({
+        typ: RELAY_SLACK_EVENT_TYP,
+        payload: claims,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    if (proof === null) {
+      return {
+        outcome: "transient_failure",
+        environmentLabel: link.environmentLabel,
+        reason: "sign_failed",
+      };
+    }
+
+    const request = HttpClientRequest.post(url).pipe(
+      HttpClientRequest.setHeader(RELAY_SLACK_EVENT_HEADER, proof),
+      HttpClientRequest.bodyText(bodyText, "application/json"),
+    );
+
+    const responseOption = yield* withoutRedirects(httpClient.execute(request)).pipe(
+      Effect.timeoutOption(SLACK_RELAY_EVENT_TIMEOUT),
+      Effect.catchCause(() => Effect.succeed(Option.none<HttpClientResponse.HttpClientResponse>())),
+    );
+    if (Option.isNone(responseOption)) {
+      return {
+        outcome: "transient_failure",
+        environmentLabel: link.environmentLabel,
+        reason: "request_failed_or_timed_out",
+      };
+    }
+    const response = responseOption.value;
+    yield* drainResponseBody(response);
+
+    if (response.status >= 200 && response.status < 300) {
+      return { outcome: "delivered" };
+    }
+    if (response.status === TUNNEL_OFFLINE_STATUS) {
+      return {
+        outcome: "tunnel_offline",
+        environmentLabel: link.environmentLabel,
+      };
+    }
+    if (TRANSIENT_HTTP_STATUSES.has(response.status)) {
+      return {
+        outcome: "transient_failure",
+        environmentLabel: link.environmentLabel,
+        reason: `http_${response.status}`,
+      };
+    }
+    return {
+      outcome: "permanent_drop",
+      reason: `http_${response.status}`,
+    };
+  });
+
+  const revokeWorkspace = Effect.fn("relay.slack.delivery.revokeWorkspace")(function* (input: {
+    readonly teamId: string;
+    readonly reason: "app_uninstalled" | "tokens_revoked";
+    readonly enqueueNotifications: boolean;
+  }) {
+    const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const affected = yield* transactions
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* db
+            .update(relaySlackWorkspaces)
+            .set({
+              status: "revoked",
+              botTokenCiphertext: null,
+              botTokenIv: null,
+              revokedAt: nowIso,
+              updatedAt: nowIso,
+            })
+            .where(eq(relaySlackWorkspaces.teamId, input.teamId));
+
+          return yield* db
+            .update(relaySlackInstallations)
+            .set({
+              status: "reauth_required",
+              updatedAt: nowIso,
+            })
+            .where(eq(relaySlackInstallations.teamId, input.teamId))
+            .returning({
+              installationId: relaySlackInstallations.installationId,
+              ownerUserId: relaySlackInstallations.ownerUserId,
+              environmentId: relaySlackInstallations.environmentId,
+              environmentPublicKey: relaySlackInstallations.environmentPublicKey,
+            });
+        }),
+      )
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to revoke Slack workspace state", {
+            teamId: input.teamId,
+            reason: input.reason,
+            cause,
+          }).pipe(Effect.as([] as const)),
+        ),
+      );
+
+    if (input.enqueueNotifications) {
+      for (const installation of affected) {
+        const deliveryId = yield* random.uuidV4();
+        yield* queueSender
+          .send({
+            deliveryId,
+            ownerUserId: installation.ownerUserId,
+            environmentId: installation.environmentId,
+            environmentPublicKey: installation.environmentPublicKey,
+            envelope: {
+              kind: "revoked",
+              deliveryId,
+              teamId: input.teamId,
+              installationId: installation.installationId,
+              reason: input.reason,
+            },
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to enqueue Slack revoked notification", {
+                teamId: input.teamId,
+                installationId: installation.installationId,
+                cause,
+              }),
+            ),
+          );
+      }
+    }
+
+    return { affectedInstallations: affected.length };
+  });
+
+  const processJob = Effect.fn("relay.slack.delivery.processJob")(function* (
+    rawBody: unknown,
+    options: { readonly isFinalAttempt: boolean },
+  ): Effect.fn.Return<"ack" | "retry"> {
+    const parsed = yield* decodeSlackDeliveryJob(rawBody).pipe(Effect.option);
+    if (Option.isNone(parsed)) {
+      yield* Effect.logWarning("Dropping malformed Slack delivery queue job");
+      return "ack";
+    }
+    const job = parsed.value;
+    const result = yield* deliverToTunnel(job);
+    if (result.outcome === "delivered" || result.outcome === "permanent_drop") {
+      return "ack";
+    }
+    if (result.outcome === "tunnel_offline" || options.isFinalAttempt) {
+      if (job.offlineReply !== undefined) {
+        yield* sendOfflineNotice(job.offlineReply, result.environmentLabel).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to send Slack offline notice", {
+              deliveryId: job.deliveryId,
+              cause,
+            }),
+          ),
+        );
+      }
+      return "ack";
+    }
+    return "retry";
+  });
+
+  return SlackDeliveryService.of({
+    deliverToTunnel,
+    processJob,
+    revokeWorkspace,
+  });
+});
+
+export const layerWithCache = (offlineNoticeCache: OfflineNoticeCache) =>
+  Layer.effect(SlackDeliveryService, make(offlineNoticeCache));
+
+export const layer = Layer.effect(SlackDeliveryService, make(makeOfflineNoticeCache()));
+
+export const processMessage = Effect.fn("relay.slack_delivery_queue.process_message")(function* (
+  message: Cloudflare.Queues.Message<unknown>,
+) {
+  const deliveries = yield* SlackDeliveryService;
+  const decision = yield* deliveries.processJob(message.body, {
+    isFinalAttempt: message.attempts > 1,
+  });
+  if (decision === "retry") {
+    message.retry();
+  } else {
+    message.ack();
+  }
+});

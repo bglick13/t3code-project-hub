@@ -108,6 +108,8 @@ import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import * as ArtifactShares from "../shares/ArtifactShares.ts";
 import { withSpanAttributes } from "../observability.ts";
 import { isRelayHookPath, redactRelayHookUrl } from "../hooks/HookForwarder.ts";
+import { isSlackOAuthPath, redactRelaySlackOAuthUrl } from "../slack/SlackOAuth.ts";
+import { isSlackWebhookPath } from "../slack/SlackWebhookIngest.ts";
 import * as RelayDb from "../db.ts";
 import {
   isAllowedManagedEndpointHostname,
@@ -177,7 +179,7 @@ const appendRelayTraceContextResponseHeader = Effect.gen(function* () {
 }).pipe(Effect.ignore);
 
 const relayCorsMiddleware = HttpMiddleware.cors({
-  allowedMethods: ["GET", "POST", "DELETE", "OPTIONS"],
+  allowedMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
   allowedHeaders: ["authorization", "b3", "traceparent", "content-type", "dpop"],
   exposedHeaders: ["traceparent", "www-authenticate"],
   maxAge: 86_400,
@@ -192,7 +194,7 @@ export const layerCors = HttpRouter.middleware(
     >,
   ) {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    if (isRelayHookPath(request.url)) {
+    if (isRelayHookPath(request.url) || isSlackWebhookPath(request.url)) {
       return yield* httpEffect;
     }
     return yield* relayCorsMiddleware(httpEffect);
@@ -232,9 +234,16 @@ const relayRequestDeadline = <E, R>(
         // The enclosing operation owns the span for this inline handler.
         onNone: Effect.fnUntraced(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;
+          const safeUrl = isRelayHookPath(request.url)
+            ? redactRelayHookUrl(request.url)
+            : isRelaySharePath(request.url)
+              ? redactRelayShareUrl(request.url)
+              : isSlackOAuthPath(request.url)
+                ? redactRelaySlackOAuthUrl(request.url)
+                : request.url;
           yield* Effect.logError("relay request exceeded deadline", {
             "http.method": request.method,
-            "http.url": request.url,
+            "http.url": safeUrl,
             "relay.request.deadline_ms": deadlineMs,
           });
           yield* Effect.annotateCurrentSpan({
@@ -491,23 +500,27 @@ const traceRelayHttpRequest = Effect.fnUntraced(function* <E, R>(
   const request = yield* HttpServerRequest.HttpServerRequest;
   const isHook = isRelayHookPath(request.url);
   const isShare = isRelaySharePath(request.url);
-  // The span sees a copy of the request without the caller's address or user agent: the edge
-  // location above is enough to tell where users are. Hook and share URLs carry secret tokens, so
-  // their copies are redacted too, and a webhook sender's trace context is dropped so it cannot
-  // pick the trace our relay and environment spans land in. The route still receives the original.
+  const isSlackWebhook = isSlackWebhookPath(request.url);
+  const isSlackOAuth = isSlackOAuthPath(request.url);
+  // Strip caller address, user-agent, secret URL segments/queries (hook/share/Slack OAuth), and
+  // webhook sender trace headers from the span copy; the route still receives the original request.
   const spanRequest = request.modify({
     remoteAddress: Option.none(),
     headers: Headers.removeMany(
       request.headers,
       Object.keys(request.headers).filter(
-        (name) => name.toLowerCase() === "user-agent" || (isHook && SENDER_TRACE_HEADER.test(name)),
+        (name) =>
+          name.toLowerCase() === "user-agent" ||
+          ((isHook || isSlackWebhook) && SENDER_TRACE_HEADER.test(name)),
       ),
     ),
     ...(isHook
       ? { url: redactRelayHookUrl(request.url) }
       : isShare
         ? { url: redactRelayShareUrl(request.url) }
-        : {}),
+        : isSlackOAuth
+          ? { url: redactRelaySlackOAuthUrl(request.url) }
+          : {}),
   });
   return yield* HttpMiddleware.tracer(
     annotateRelayEdgeLocation.pipe(

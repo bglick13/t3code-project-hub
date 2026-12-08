@@ -1887,6 +1887,247 @@ export const RelayShareSyncHintRequest = Schema.Struct({
 });
 export type RelayShareSyncHintRequest = typeof RelayShareSyncHintRequest.Type;
 
+export const MAX_RELAY_SLACK_HOME_CHANNELS = 50;
+
+export const RELAY_SLACK_ALLOWED_API_METHODS = [
+  "chat.postMessage",
+  "chat.update",
+  "reactions.add",
+  "reactions.remove",
+  "conversations.history",
+  "conversations.replies",
+  "users.info",
+] as const;
+
+export const RelaySlackAllowedApiMethod = Schema.Literals(RELAY_SLACK_ALLOWED_API_METHODS);
+export type RelaySlackAllowedApiMethod = typeof RelaySlackAllowedApiMethod.Type;
+
+export const RelaySlackReturnSurface = Schema.Literals(["web", "desktop", "mobile"]);
+export type RelaySlackReturnSurface = typeof RelaySlackReturnSurface.Type;
+
+export const RelaySlackInstallationStatus = Schema.Literals(["active", "reauth_required"]);
+export type RelaySlackInstallationStatus = typeof RelaySlackInstallationStatus.Type;
+
+export const RelaySlackEventKind = Schema.Literals([
+  "events_api",
+  "interactive",
+  "oauth_completed",
+  "revoked",
+  "superseded",
+]);
+export type RelaySlackEventKind = typeof RelaySlackEventKind.Type;
+
+export const RelaySlackOAuthStartRequest = Schema.Struct({
+  userId: TrimmedNonEmptyString,
+  clientAttemptId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  returnSurface: Schema.optional(RelaySlackReturnSurface),
+});
+export type RelaySlackOAuthStartRequest = typeof RelaySlackOAuthStartRequest.Type;
+
+export const RelaySlackOAuthStartResponse = Schema.Struct({
+  authorizeUrl: TrimmedNonEmptyString,
+  expiresAt: IsoDateTime,
+});
+export type RelaySlackOAuthStartResponse = typeof RelaySlackOAuthStartResponse.Type;
+
+export const RelaySlackInstallationSummary = Schema.Struct({
+  installationId: TrimmedNonEmptyString,
+  teamId: TrimmedNonEmptyString,
+  teamName: Schema.String,
+  appId: TrimmedNonEmptyString,
+  botUserId: TrimmedNonEmptyString,
+  slackUserId: TrimmedNonEmptyString,
+  status: RelaySlackInstallationStatus,
+  dmChannelId: Schema.NullOr(TrimmedNonEmptyString),
+  homeChannelIds: Schema.Array(TrimmedNonEmptyString),
+  updatedAt: IsoDateTime,
+});
+export type RelaySlackInstallationSummary = typeof RelaySlackInstallationSummary.Type;
+
+export const RelaySlackStatusResponse = Schema.Struct({
+  connected: Schema.Boolean,
+  installation: Schema.NullOr(RelaySlackInstallationSummary),
+});
+export type RelaySlackStatusResponse = typeof RelaySlackStatusResponse.Type;
+
+export const RelaySlackSyncChannelsRequest = Schema.Struct({
+  channelIds: Schema.Array(TrimmedNonEmptyString).check(
+    Schema.isMaxLength(MAX_RELAY_SLACK_HOME_CHANNELS),
+  ),
+});
+export type RelaySlackSyncChannelsRequest = typeof RelaySlackSyncChannelsRequest.Type;
+
+export const RelaySlackSyncChannelsResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  channelIds: Schema.Array(TrimmedNonEmptyString),
+});
+export type RelaySlackSyncChannelsResponse = typeof RelaySlackSyncChannelsResponse.Type;
+
+export const RelaySlackEventProofPayload = Schema.Struct({
+  ...RelaySignedJwtRegisteredClaims,
+  environmentId: EnvironmentId,
+  deliveryId: TrimmedNonEmptyString,
+  kind: RelaySlackEventKind,
+  bodySha256: TrimmedNonEmptyString,
+});
+export type RelaySlackEventProofPayload = typeof RelaySlackEventProofPayload.Type;
+
+export const RelaySlackDeliveryEnvelope = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("events_api"),
+    deliveryId: TrimmedNonEmptyString,
+    teamId: TrimmedNonEmptyString,
+    installationId: TrimmedNonEmptyString,
+    envelope: Schema.Unknown,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("interactive"),
+    deliveryId: TrimmedNonEmptyString,
+    teamId: TrimmedNonEmptyString,
+    installationId: TrimmedNonEmptyString,
+    payload: Schema.Unknown,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("oauth_completed"),
+    deliveryId: TrimmedNonEmptyString,
+    clientAttemptId: TrimmedNonEmptyString,
+    installationId: TrimmedNonEmptyString,
+    teamId: TrimmedNonEmptyString,
+    teamName: Schema.String,
+    appId: TrimmedNonEmptyString,
+    botUserId: TrimmedNonEmptyString,
+    slackUserId: TrimmedNonEmptyString,
+    slackUserDisplayName: Schema.NullOr(Schema.String),
+    installedAt: IsoDateTime,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("revoked"),
+    deliveryId: TrimmedNonEmptyString,
+    teamId: TrimmedNonEmptyString,
+    installationId: TrimmedNonEmptyString,
+    reason: Schema.Literals(["app_uninstalled", "tokens_revoked"]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("superseded"),
+    deliveryId: TrimmedNonEmptyString,
+    teamId: TrimmedNonEmptyString,
+    installationId: TrimmedNonEmptyString,
+    supersededByEnvironmentId: EnvironmentId,
+  }),
+]);
+export type RelaySlackDeliveryEnvelope = typeof RelaySlackDeliveryEnvelope.Type;
+
+export class RelaySlackNotConfiguredError extends Schema.TaggedError<RelaySlackNotConfiguredError>()(
+  "RelaySlackNotConfiguredError",
+  {
+    code: Schema.Literal("slack_not_configured"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 503 },
+) {
+  override get message(): string {
+    return "Relay Slack integration is not configured";
+  }
+}
+
+export class RelaySlackReauthRequiredError extends Schema.TaggedError<RelaySlackReauthRequiredError>()(
+  "RelaySlackReauthRequiredError",
+  {
+    code: Schema.Literal("slack_reauth_required"),
+    reason: Schema.optional(TrimmedNonEmptyString),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 401 },
+) {
+  override get message(): string {
+    return this.reason
+      ? `Slack workspace requires reauthorization: ${this.reason}`
+      : "Slack workspace requires reauthorization";
+  }
+}
+
+export class RelaySlackMethodNotAllowedError extends Schema.TaggedError<RelaySlackMethodNotAllowedError>()(
+  "RelaySlackMethodNotAllowedError",
+  {
+    code: Schema.Literal("method_not_allowed"),
+    method: Schema.String,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 403 },
+) {
+  override get message(): string {
+    return `Slack API method is not allowed: ${this.method}`;
+  }
+}
+
+export class RelaySlackForbiddenError extends Schema.TaggedError<RelaySlackForbiddenError>()(
+  "RelaySlackForbiddenError",
+  {
+    code: Schema.Literal("slack_forbidden"),
+    reason: TrimmedNonEmptyString,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 403 },
+) {
+  override get message(): string {
+    return `Slack operation forbidden: ${this.reason}`;
+  }
+}
+
+export class RelaySlackValidationError extends Schema.TaggedError<RelaySlackValidationError>()(
+  "RelaySlackValidationError",
+  {
+    code: Schema.Literal("slack_invalid"),
+    reason: TrimmedNonEmptyString,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 400 },
+) {
+  override get message(): string {
+    return `Invalid Slack request: ${this.reason}`;
+  }
+}
+
+export class RelaySlackNotFoundError extends Schema.TaggedError<RelaySlackNotFoundError>()(
+  "RelaySlackNotFoundError",
+  {
+    code: Schema.Literal("slack_not_found"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 404 },
+) {
+  override get message(): string {
+    return "Slack installation not found";
+  }
+}
+
+export class RelaySlackUpstreamError extends Schema.TaggedError<RelaySlackUpstreamError>()(
+  "RelaySlackUpstreamError",
+  {
+    code: Schema.Literal("slack_upstream_error"),
+    reason: TrimmedNonEmptyString,
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 502 },
+) {
+  override get message(): string {
+    return `Slack upstream request failed: ${this.reason}`;
+  }
+}
+
+const RelaySlackServerErrors = [
+  ...RelayAuthAndInternalErrors,
+  RelayUserNotAllowedError,
+  RelayAdmissionUnavailableError,
+  RelaySlackNotConfiguredError,
+  RelaySlackReauthRequiredError,
+  RelaySlackMethodNotAllowedError,
+  RelaySlackForbiddenError,
+  RelaySlackValidationError,
+  RelaySlackNotFoundError,
+  RelaySlackUpstreamError,
+] as const;
+
 const RelayServerShareErrors = [
   ...RelayAuthAndInternalErrors,
   RelayUserNotAllowedError,
@@ -2138,6 +2379,62 @@ const RelayAccountWebhooksGroup = HttpApiGroup.make("accountWebhooks")
   .add(HttpApiEndpoint.post("clerk", "/v1/webhooks/clerk"))
   .annotate(OpenApi.Description, "Receive Clerk account lifecycle events.");
 
+const RelaySlackServerGroup = HttpApiGroup.make("slackServer")
+  .add(
+    HttpApiEndpoint.post("startSlackOAuth", "/v1/server/slack/oauth/start", {
+      payload: RelaySlackOAuthStartRequest,
+      success: RelaySlackOAuthStartResponse,
+      error: RelaySlackServerErrors,
+    }).annotate(OpenApi.Summary, "Start a server-initiated 1-click Slack OAuth v2 flow"),
+    HttpApiEndpoint.get("getSlackStatus", "/v1/server/slack/status", {
+      success: RelaySlackStatusResponse,
+      error: RelaySlackServerErrors,
+    }).annotate(OpenApi.Summary, "Read the active Slack relay installation for this environment"),
+    HttpApiEndpoint.delete("disconnectSlackInstallation", "/v1/server/slack/installation", {
+      success: RelayOkResponse,
+      error: RelaySlackServerErrors,
+    }).annotate(OpenApi.Summary, "Disconnect this environment's Slack relay installation"),
+    HttpApiEndpoint.put("syncSlackHomeChannels", "/v1/server/slack/channels", {
+      payload: RelaySlackSyncChannelsRequest,
+      success: RelaySlackSyncChannelsResponse,
+      error: RelaySlackServerErrors,
+    }).annotate(OpenApi.Summary, "Sync allowed Slack home channel IDs for outbound proxying"),
+    HttpApiEndpoint.post("proxySlackApi", "/v1/server/slack/api/:method", {
+      params: Schema.Struct({
+        method: TrimmedNonEmptyString,
+      }),
+    }).annotate(OpenApi.Summary, "Proxy an allowlisted Slack Web API method for this environment"),
+  )
+  .annotate(OpenApi.Description, "Environment-authenticated Slack relay management and API proxy.")
+  .middleware(RelayEnvironmentAuth);
+
+const RelaySlackPublicGroup = HttpApiGroup.make("slackPublic")
+  .add(
+    HttpApiEndpoint.get("authorizeSlackOAuth", "/v1/slack/oauth/authorize").annotate(
+      OpenApi.Summary,
+      "Redeem a single-use launch ticket and redirect to Slack OAuth v2",
+    ),
+    HttpApiEndpoint.get("callbackSlackOAuth", "/v1/slack/oauth/callback").annotate(
+      OpenApi.Summary,
+      "Complete Slack OAuth v2 callback and notify the linked environment",
+    ),
+  )
+  .annotate(OpenApi.Description, "Browser-facing Slack OAuth v2 redirect and callback endpoints.");
+
+// Slack signs webhooks with X-Slack-Signature over raw bytes; handlers verify before parsing.
+const RelaySlackWebhooksGroup = HttpApiGroup.make("slackWebhooks")
+  .add(
+    HttpApiEndpoint.post("events", "/v1/slack/events").annotate(
+      OpenApi.Summary,
+      "Receive Slack Events API webhooks",
+    ),
+    HttpApiEndpoint.post("interactions", "/v1/slack/interactions").annotate(
+      OpenApi.Summary,
+      "Receive Slack Block Kit interaction webhooks",
+    ),
+  )
+  .annotate(OpenApi.Description, "Receive signed Slack Events API and interactivity webhooks.");
+
 const RelayArtifactShareTokenParams = Schema.Struct({
   token: Schema.RedactedFromValue(TrimmedNonEmptyString),
 });
@@ -2215,6 +2512,9 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayHooksGroup,
     RelayMobileTelemetryGroup,
     RelayAccountWebhooksGroup,
+    RelaySlackServerGroup,
+    RelaySlackPublicGroup,
+    RelaySlackWebhooksGroup,
   )
   .annotate(OpenApi.Title, "T3 Code Relay API")
   .annotate(OpenApi.Version, "1.0.0")

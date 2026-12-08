@@ -55,6 +55,8 @@ import {
   RelayApnsDeliveryQueue,
   RelayFcmDeliveryQueue,
   RelayFcmDeliveryDeadLetterQueue,
+  RelaySlackDeliveryQueue,
+  RelaySlackDeliveryDeadLetterQueue,
 } from "./queues.ts";
 import * as WebCrypto from "./WebCrypto.ts";
 import * as FcmAssertionSigner from "./agentActivity/FcmAssertionSigner.ts";
@@ -88,6 +90,12 @@ import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 import * as ArtifactShares from "./shares/ArtifactShares.ts";
 import * as ArtifactShareSyncNotifier from "./shares/ArtifactShareSyncNotifier.ts";
 import * as SharedArtifactObjects from "./shares/SharedArtifactObjects.ts";
+import * as SlackApiProxy from "./slack/SlackApiProxy.ts";
+import * as SlackDeliveryQueue from "./slack/SlackDeliveryQueue.ts";
+import * as SlackDeliveryQueueConsumer from "./slack/SlackDeliveryQueueConsumer.ts";
+import * as SlackOAuth from "./slack/SlackOAuth.ts";
+import * as SlackRateLimiter from "./slack/SlackRateLimiter.ts";
+import * as SlackWebhookIngest from "./slack/SlackWebhookIngest.ts";
 
 const layerWebcrypto = Layer.mergeAll(
   Digest.layerWebCrypto,
@@ -150,6 +158,8 @@ export const layer = Api.make(
     const apnsDeliveryDeadLetterQueue = yield* RelayApnsDeliveryDeadLetterQueue;
     const fcmDeliveryQueue = yield* RelayFcmDeliveryQueue;
     const fcmDeliveryDeadLetterQueue = yield* RelayFcmDeliveryDeadLetterQueue;
+    const slackDeliveryQueue = yield* RelaySlackDeliveryQueue;
+    const slackDeliveryDeadLetterQueue = yield* RelaySlackDeliveryDeadLetterQueue;
     const cloudMintKeyPair = yield* CloudMintKeyPair;
     const relayApiZone = yield* RelayApiZone;
     const managedEndpointZone = yield* ManagedEndpointZone;
@@ -175,6 +185,7 @@ export const layer = Api.make(
     const apnsDeliveryJobSigningSecret = yield* randomApnsDeliveryJobSigningSecret;
     const apnsDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(apnsDeliveryQueue);
     const fcmDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(fcmDeliveryQueue);
+    const slackDeliveryQueueSender = yield* Cloudflare.Queues.WriteQueue(slackDeliveryQueue);
 
     const clerkSecretKey = yield* Config.Redacted("CLERK_SECRET_KEY");
     const clerkPublishableKey = yield* Config.String("CLERK_PUBLISHABLE_KEY");
@@ -203,6 +214,42 @@ export const layer = Api.make(
           (value) => value.trim().length > 0,
         ),
         (value) => value.trim(),
+      ),
+    );
+    const slackAppId = Option.getOrUndefined(
+      Option.map(
+        Option.filter(
+          yield* Config.option(Config.String("SLACK_APP_ID")),
+          (value) => value.trim().length > 0,
+        ),
+        (value) => value.trim(),
+      ),
+    );
+    const slackClientId = Option.getOrUndefined(
+      Option.map(
+        Option.filter(
+          yield* Config.option(Config.String("SLACK_CLIENT_ID")),
+          (value) => value.trim().length > 0,
+        ),
+        (value) => value.trim(),
+      ),
+    );
+    const slackClientSecret = Option.getOrUndefined(
+      Option.filter(
+        yield* Config.option(Config.Redacted("SLACK_CLIENT_SECRET")),
+        (value) => Redacted.value(value).trim().length > 0,
+      ),
+    );
+    const slackSigningSecret = Option.getOrUndefined(
+      Option.filter(
+        yield* Config.option(Config.Redacted("SLACK_SIGNING_SECRET")),
+        (value) => Redacted.value(value).trim().length > 0,
+      ),
+    );
+    const slackTokenEncryptionKey = Option.getOrUndefined(
+      Option.filter(
+        yield* Config.option(Config.Redacted("SLACK_TOKEN_ENCRYPTION_KEY")),
+        (value) => Redacted.value(value).trim().length > 0,
       ),
     );
 
@@ -307,6 +354,27 @@ export const layer = Api.make(
         },
       },
     );
+    const slackOAuthRateLimit = yield* Cloudflare.RateLimit("SLACK_OAUTH_RATE_LIMIT", {
+      namespaceId: 1012,
+      simple: {
+        limit: SlackRateLimiter.SLACK_OAUTH_RATE_LIMIT.limit,
+        period: SlackRateLimiter.SLACK_OAUTH_RATE_LIMIT.periodSeconds,
+      },
+    });
+    const slackWebhookRateLimit = yield* Cloudflare.RateLimit("SLACK_WEBHOOK_RATE_LIMIT", {
+      namespaceId: 1013,
+      simple: {
+        limit: SlackRateLimiter.SLACK_WEBHOOK_RATE_LIMIT.limit,
+        period: SlackRateLimiter.SLACK_WEBHOOK_RATE_LIMIT.periodSeconds,
+      },
+    });
+    const slackApiProxyRateLimit = yield* Cloudflare.RateLimit("SLACK_API_PROXY_RATE_LIMIT", {
+      namespaceId: 1014,
+      simple: {
+        limit: SlackRateLimiter.SLACK_API_PROXY_RATE_LIMIT.limit,
+        period: SlackRateLimiter.SLACK_API_PROXY_RATE_LIMIT.periodSeconds,
+      },
+    });
     const sharedArtifactsBucketResource = yield* SharedArtifactObjects.SharedArtifactsBucket;
     const sharedArtifactsBucket = yield* Cloudflare.R2.ReadWriteBucket(
       sharedArtifactsBucketResource,
@@ -368,6 +436,21 @@ export const layer = Api.make(
         ...(t3ChatLinkSecret && t3ChatBaseUrl
           ? { t3Chat: { baseUrl: t3ChatBaseUrl, linkSecret: t3ChatLinkSecret } }
           : {}),
+        ...(slackAppId &&
+        slackClientId &&
+        slackClientSecret &&
+        slackSigningSecret &&
+        slackTokenEncryptionKey
+          ? {
+              slack: {
+                appId: slackAppId,
+                clientId: slackClientId,
+                clientSecret: slackClientSecret,
+                signingSecret: slackSigningSecret,
+                tokenEncryptionKey: slackTokenEncryptionKey,
+              },
+            }
+          : {}),
       });
     });
 
@@ -408,104 +491,124 @@ export const layer = Api.make(
     // across requests so a cancelled Worker request cannot strand another request's Clerk lookup.
     const userAdmissionCache = UserAdmission.makeDecisionCache();
     const shareIdentityCache = RelayShareIdentityAuth.makeShareIdentityCache();
+    const slackOfflineNoticeCache = SlackDeliveryQueueConsumer.makeOfflineNoticeCache();
     const layerSharedArtifactObjects = SharedArtifactObjects.layerCloudflareR2(
       sharedArtifactsBucket,
       alchemyRuntimeContext,
     );
 
-    const layerRuntime = Layer.mergeAll(ArtifactShares.layer, MobileRegistrations.layer).pipe(
-      Layer.provideMerge(ArtifactShareSyncNotifier.layer),
-      Layer.provideMerge(AgentActivityPublisher.layer),
-      Layer.provideMerge(EnvironmentConnector.layer),
-      Layer.provideMerge(EnvironmentLinker.layer),
-      Layer.provideMerge(
-        Layer.mergeAll(
-          EnvironmentPublishSignatures.layer,
-          ManagedEndpointReaper.layer,
-          HeldHooks.layer,
-          AccountDeletion.layer.pipe(
-            Layer.provide(
-              accountEmail !== null
-                ? AccountEmails.layer({
-                    from: accountEmailSender.address,
-                    send: (message) =>
-                      accountEmail
-                        .send(message)
-                        .pipe(Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext)),
-                  })
-                : Layer.succeed(AccountEmails.AccountEmails, {
-                    sendDeletionNotice: Effect.fn("relay.account_emails.send_deletion_notice_noop")(
-                      function* () {},
-                    ),
-                  }),
-            ),
-          ),
+    const layerRuntime = Layer.mergeAll(
+      ArtifactShares.layer,
+      MobileRegistrations.layer,
+      SlackOAuth.layer,
+      SlackApiProxy.layer,
+    )
+      .pipe(
+        Layer.provideMerge(SlackDeliveryQueueConsumer.layerWithCache(slackOfflineNoticeCache)),
+        Layer.provideMerge(
+          SlackDeliveryQueue.layerCloudflareQueues(slackDeliveryQueueSender, alchemyRuntimeContext),
         ),
-      ),
-      Layer.provideMerge(
-        ManagedEndpointProvider.layerCloudflareBindings(
-          managedEndpointTunnelBinding,
-          managedEndpointDnsBinding,
-          alchemyRuntimeContext,
-        ),
-      ),
-      Layer.provideMerge(DpopProofs.layer),
-      Layer.provideMerge(ApnsDeliveries.layer),
-      Layer.provideMerge(
-        FcmDeliveries.layer.pipe(
-          Layer.provide(
-            Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
-              send: Effect.fn("FcmDeliveryQueueSender.send")(
-                function* (body) {
-                  return yield* fcmDeliveryQueueSender.send(body);
-                },
-                Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
-              ),
-            }),
-          ),
-          Layer.provideMerge(
-            FcmClient.layer.pipe(
-              Layer.provide(FcmAssertionSigner.layer),
+        Layer.provideMerge(ArtifactShareSyncNotifier.layer),
+        Layer.provideMerge(AgentActivityPublisher.layer),
+        Layer.provideMerge(EnvironmentConnector.layer),
+        Layer.provideMerge(EnvironmentLinker.layer),
+      )
+      .pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            EnvironmentPublishSignatures.layer,
+            ManagedEndpointReaper.layer,
+            HeldHooks.layer,
+            AccountDeletion.layer.pipe(
               Layer.provide(
-                Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
+                accountEmail !== null
+                  ? AccountEmails.layer({
+                      from: accountEmailSender.address,
+                      send: (message) =>
+                        accountEmail
+                          .send(message)
+                          .pipe(
+                            Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                          ),
+                    })
+                  : Layer.succeed(AccountEmails.AccountEmails, {
+                      sendDeletionNotice: Effect.fn(
+                        "relay.account_emails.send_deletion_notice_noop",
+                      )(function* () {}),
+                    }),
               ),
             ),
           ),
         ),
-      ),
-      Layer.provideMerge(ApnsClient.layer.pipe(Layer.provideMerge(ApnsProviderTokens.layer))),
-      Layer.provideMerge(
-        ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
-      ),
-      Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
-      Layer.provideMerge(EnvironmentCredentials.layer),
-      Layer.provideMerge(
-        Layer.mergeAll(
-          CloudflareApiPause.layer,
-          EnvironmentLinks.layer,
-          ManagedEndpointAllocations.layer,
-          ManagedTunnelLimits.layer,
+        Layer.provideMerge(
+          ManagedEndpointProvider.layerCloudflareBindings(
+            managedEndpointTunnelBinding,
+            managedEndpointDnsBinding,
+            alchemyRuntimeContext,
+          ),
         ),
-      ),
-      Layer.provideMerge(Layer.mergeAll(LiveActivities.layer, T3ChatAccounts.layer)),
-      Layer.provideMerge(DeliveryAttempts.layer),
-      Layer.provideMerge(RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer))),
-      Layer.provideMerge(
-        RelayDb.RelayTransactions.layer.pipe(
-          Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
+        Layer.provideMerge(DpopProofs.layer),
+        Layer.provideMerge(ApnsDeliveries.layer),
+        Layer.provideMerge(
+          FcmDeliveries.layer.pipe(
+            Layer.provide(
+              Layer.succeed(FcmDeliveryQueueSender.FcmDeliveryQueueSender, {
+                send: Effect.fn("FcmDeliveryQueueSender.send")(
+                  function* (body) {
+                    return yield* fcmDeliveryQueueSender.send(body);
+                  },
+                  Effect.provideService(Alchemy.RuntimeContext, alchemyRuntimeContext),
+                ),
+              }),
+            ),
+            Layer.provideMerge(
+              FcmClient.layer.pipe(
+                Layer.provide(FcmAssertionSigner.layer),
+                Layer.provide(
+                  Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
+                ),
+              ),
+            ),
+          ),
         ),
-      ),
-      Layer.provideMerge(
-        Layer.mergeAll(
-          UserAdmission.layerWithCache(userAdmissionCache),
-          RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
-          layerSharedArtifactObjects,
-        ).pipe(
-          Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
+        Layer.provideMerge(ApnsClient.layer.pipe(Layer.provideMerge(ApnsProviderTokens.layer))),
+        Layer.provideMerge(
+          ApnsDeliveryQueue.layerCloudflareQueues(apnsDeliveryQueueSender, alchemyRuntimeContext),
         ),
-      ),
-      Layer.provideMerge(layerWebcrypto),
-    );
+        Layer.provideMerge(Layer.mergeAll(AgentActivityRows.layer, Devices.layer, layerHookInbox)),
+        Layer.provideMerge(EnvironmentCredentials.layer),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            CloudflareApiPause.layer,
+            EnvironmentLinks.layer,
+            ManagedEndpointAllocations.layer,
+            ManagedTunnelLimits.layer,
+          ),
+        ),
+        Layer.provideMerge(Layer.mergeAll(LiveActivities.layer, T3ChatAccounts.layer)),
+        Layer.provideMerge(DeliveryAttempts.layer),
+        Layer.provideMerge(RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer))),
+        Layer.provideMerge(
+          RelayDb.RelayTransactions.layer.pipe(
+            Layer.provideMerge(Layer.succeed(RelayDb.RelayDb, db)),
+          ),
+        ),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            UserAdmission.layerWithCache(userAdmissionCache),
+            RelayShareIdentityAuth.layerWithCache(shareIdentityCache),
+            layerSharedArtifactObjects,
+          ).pipe(
+            Layer.provideMerge(Layer.effect(RelayConfiguration.RelayConfiguration, loadSettings)),
+          ),
+        ),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            layerWebcrypto,
+            Layer.succeed(WebCrypto.WebCrypto, { subtle: globalThis.crypto.subtle }),
+          ),
+        ),
+      );
 
     // Fails open: a limiter outage must not drop webhooks or app telemetry.
     const allowWith =
@@ -527,6 +630,21 @@ export const layer = Api.make(
     const layerHookRateLimiter = Layer.succeed(HookForwarder.HookRateLimiter, {
       allowHook: allowWith(hookRateLimit),
       allowEndpoint: allowWith(hookEndpointRateLimit),
+    });
+    const layerSlackRateLimiter = Layer.succeed(SlackRateLimiter.SlackRateLimiter, {
+      allowOAuth: allowWith(slackOAuthRateLimit, "relay.slack_oauth.rate_limiter_failed_open"),
+      allowWebhookIp: allowWith(
+        relayAuthRateLimit,
+        "relay.slack_webhook_ip.rate_limiter_failed_open",
+      ),
+      allowWebhookTeam: allowWith(
+        slackWebhookRateLimit,
+        "relay.slack_webhook.rate_limiter_failed_open",
+      ),
+      allowApiProxy: allowWith(
+        slackApiProxyRateLimit,
+        "relay.slack_api_proxy.rate_limiter_failed_open",
+      ),
     });
     const allowShareFailClosed = (
       bucket: RelayRateLimiter.RelayRateLimiterUnavailableError["bucket"],
@@ -631,11 +749,15 @@ export const layer = Api.make(
       ),
       MobileTelemetry.layerApi.pipe(Layer.provide(layerMobileTelemetry)),
       AccountDeletion.layerApi,
+      SlackOAuth.layerPublicApi,
+      SlackApiProxy.layerServerApi,
+      SlackWebhookIngest.layerApi.pipe(Layer.provide(SlackWebhookIngest.layer)),
     ).pipe(
       Layer.provideMerge(RelayHttpApi.layerClientAuth),
       Layer.provideMerge(RelayHttpApi.layerDpopClientAuth),
       Layer.provideMerge(RelayHttpApi.layerEnvironmentAuth),
       Layer.provide(layerRelayRateLimiter),
+      Layer.provide(layerSlackRateLimiter),
       Layer.provide(layerRuntime),
     );
 
@@ -671,6 +793,23 @@ export const layer = Api.make(
         ),
     );
 
+    yield* Cloudflare.Queues.consumeQueueMessages<unknown>(
+      slackDeliveryQueue,
+      {
+        batchSize: 10,
+        maxRetries: 1,
+        maxWaitTime: "1 second",
+        retryDelay: "5 seconds",
+        deadLetterQueue: slackDeliveryDeadLetterQueue.queueName as unknown as string,
+      },
+      (stream) =>
+        stream.pipe(
+          Stream.withSpan("relay.slack_delivery_queue.process_batch"),
+          Stream.runForEach(SlackDeliveryQueueConsumer.processMessage),
+          Effect.provide(layerRuntime),
+        ),
+    );
+
     yield* Cloudflare.Workers.cron("*/5 * * * *", () =>
       Effect.all(
         [
@@ -689,6 +828,9 @@ export const layer = Api.make(
               DeliveryAttempts.DeliveryAttempts.pipe(
                 Effect.flatMap((attempts) => attempts.pruneExpired),
               ),
+            ),
+            Effect.andThen(
+              SlackOAuth.SlackOAuth.pipe(Effect.flatMap((slack) => slack.pruneExpired)),
             ),
             Effect.catchCause((cause) =>
               Cause.hasInterrupts(cause)

@@ -287,11 +287,13 @@ describe("AccountDeletion", () => {
         }),
         delete: (table: Table) => ({
           where: (condition: SQL | undefined) => {
+            const name = getTableName(table);
             const done = Effect.sync(() => {
-              calls.push(`delete ${getTableName(table)} ${params(condition).join(",")}`);
+              calls.push(`delete ${name} ${params(condition).join(",")}`);
             });
             return Object.assign(done, {
-              returning: () => Effect.as(done, linksAtDelete),
+              returning: () =>
+                Effect.as(done, name === "relay_environment_links" ? linksAtDelete : []),
             });
           },
         }),
@@ -315,6 +317,8 @@ describe("AccountDeletion", () => {
           "delete relay_delivery_attempts user_1",
           "delete relay_managed_tunnel_limits user_1",
           "delete relay_artifact_share_comments user_1",
+          "delete relay_slack_oauth_states user_1",
+          "delete relay_slack_installations user_1",
           "delete relay_artifact_shares user_1",
           "unlink-t3chat user_1",
         ]);

@@ -355,3 +355,99 @@ export const relayArtifactShareComments = pgTable(
     index("idx_relay_artifact_share_comments_author").on(table.authorUserId),
   ],
 );
+
+export const relaySlackWorkspaces = pgTable("relay_slack_workspaces", {
+  teamId: varchar("team_id", { length: 64 }).primaryKey(),
+  teamName: text("team_name").notNull(),
+  appId: varchar("app_id", { length: 64 }).notNull(),
+  botUserId: varchar("bot_user_id", { length: 64 }).notNull(),
+  botTokenCiphertext: text("bot_token_ciphertext"),
+  botTokenIv: varchar("bot_token_iv", { length: 64 }),
+  tokenKeyVersion: integer("token_key_version").notNull().default(1),
+  scopes: text("scopes").notNull(),
+  status: varchar("status", { length: 32 }).notNull().$type<"active" | "revoked">(),
+  installedAt: varchar("installed_at", { length: 64 }).notNull(),
+  revokedAt: varchar("revoked_at", { length: 64 }),
+  updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+});
+
+export const relaySlackInstallations = pgTable(
+  "relay_slack_installations",
+  {
+    installationId: varchar("installation_id", { length: 36 }).primaryKey(),
+    teamId: varchar("team_id", { length: 64 })
+      .notNull()
+      .references(() => relaySlackWorkspaces.teamId, { onDelete: "cascade" }),
+    slackUserId: varchar("slack_user_id", { length: 64 }).notNull(),
+    ownerUserId: varchar("owner_user_id", { length: 191 }).notNull(),
+    environmentId: varchar("environment_id", { length: 191 }).notNull(),
+    environmentPublicKey: text("environment_public_key").notNull(),
+    status: varchar("status", { length: 32 }).notNull().$type<"active" | "reauth_required">(),
+    dmChannelId: varchar("dm_channel_id", { length: 64 }),
+    homeChannelsJson: jsonb("home_channels_json")
+      .notNull()
+      .default([])
+      .$type<ReadonlyArray<string>>(),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+    updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_relay_slack_installations_active_team_user")
+      .on(table.teamId, table.slackUserId)
+      .where(sql`${table.status} = 'active'`),
+    uniqueIndex("idx_relay_slack_installations_env").on(
+      table.environmentId,
+      table.environmentPublicKey,
+    ),
+    index("idx_relay_slack_installations_owner").on(table.ownerUserId),
+    index("idx_relay_slack_installations_team").on(table.teamId),
+  ],
+);
+
+export const relaySlackThreadRoutes = pgTable(
+  "relay_slack_thread_routes",
+  {
+    teamId: varchar("team_id", { length: 64 }).notNull(),
+    channelId: varchar("channel_id", { length: 64 }).notNull(),
+    threadTs: varchar("thread_ts", { length: 64 }).notNull(),
+    installationId: varchar("installation_id", { length: 36 })
+      .notNull()
+      .references(() => relaySlackInstallations.installationId, { onDelete: "cascade" }),
+    environmentId: varchar("environment_id", { length: 191 }).notNull(),
+    lastInboundAt: varchar("last_inbound_at", { length: 64 }),
+    lastOfflineNoticeAt: varchar("last_offline_notice_at", { length: 64 }),
+    expiresAt: varchar("expires_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.teamId, table.channelId, table.threadTs] }),
+    index("idx_relay_slack_thread_routes_installation").on(table.installationId),
+    index("idx_relay_slack_thread_routes_expires").on(table.expiresAt),
+  ],
+);
+
+export const relaySlackOAuthStates = pgTable(
+  "relay_slack_oauth_states",
+  {
+    stateId: varchar("state_id", { length: 36 }).primaryKey(),
+    launchTokenHash: varchar("launch_token_hash", { length: 64 }).notNull(),
+    stateHash: varchar("state_hash", { length: 64 }),
+    csrfNonceHash: varchar("csrf_nonce_hash", { length: 64 }),
+    ownerUserId: varchar("owner_user_id", { length: 191 }).notNull(),
+    environmentId: varchar("environment_id", { length: 191 }).notNull(),
+    environmentPublicKey: text("environment_public_key").notNull(),
+    clientAttemptId: varchar("client_attempt_id", { length: 128 }).notNull(),
+    returnSurface: varchar("return_surface", { length: 16 })
+      .notNull()
+      .$type<"web" | "desktop" | "mobile">(),
+    launchConsumedAt: varchar("launch_consumed_at", { length: 64 }),
+    expiresAt: varchar("expires_at", { length: 64 }).notNull(),
+    consumedAt: varchar("consumed_at", { length: 64 }),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    uniqueIndex("idx_relay_slack_oauth_states_launch_token_hash").on(table.launchTokenHash),
+    uniqueIndex("idx_relay_slack_oauth_states_state_hash").on(table.stateHash),
+    index("idx_relay_slack_oauth_states_owner").on(table.ownerUserId),
+    index("idx_relay_slack_oauth_states_expires").on(table.expiresAt),
+  ],
+);

@@ -167,6 +167,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubUpdateDevOpsPolicy]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubScheduleUpstreamWatchdog]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubSlackGetStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubSlackStartOAuth]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackConnect]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackDisconnect]: AuthAccessWriteScope,
   [WS_METHODS.projectHubSlackCreateLinkCode]: AuthAccessWriteScope,
@@ -222,6 +223,7 @@ export function clientRpcRequiredScopes(
   }
   // Slack credentials and operator enrollment authorize external users to drive Project Hub Coordinators.
   if (
+    method === WS_METHODS.projectHubSlackStartOAuth ||
     method === WS_METHODS.projectHubSlackConnect ||
     method === WS_METHODS.projectHubSlackDisconnect ||
     method === WS_METHODS.projectHubSlackCreateLinkCode ||

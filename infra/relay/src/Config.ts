@@ -145,6 +145,18 @@ export interface T3ChatSettings {
   readonly linkSecret: Redacted.Redacted<string>;
 }
 
+export interface SlackRelaySettings {
+  readonly appId: string;
+  readonly clientId: string;
+  readonly clientSecret: Redacted.Redacted<string>;
+  readonly signingSecret: Redacted.Redacted<string>;
+  readonly tokenEncryptionKey: Redacted.Redacted<string>;
+  /** Overridable in tests; defaults to `https://slack.com/api`. */
+  readonly apiBaseUrl?: string | undefined;
+  /** Overridable in tests; defaults to `https://slack.com/oauth/v2/authorize`. */
+  readonly oauthAuthorizeBaseUrl?: string | undefined;
+}
+
 export class RelayConfiguration extends Context.Service<
   RelayConfiguration,
   {
@@ -178,6 +190,7 @@ export class RelayConfiguration extends Context.Service<
     readonly legacyManagedEndpointCleanupMode?: ManagedEndpointCleanupMode;
     readonly legacyTunnelGraceMinutes?: number;
     readonly t3Chat?: T3ChatSettings;
+    readonly slack?: SlackRelaySettings;
   }
 >()("t3code-relay/Config/RelayConfiguration") {}
 

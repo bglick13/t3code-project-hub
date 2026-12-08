@@ -2619,10 +2619,24 @@ export function classifyProjectHubRepoPaths(
   return { protectedUpstreamPaths, sensitiveForkReleasePaths };
 }
 
+export const ProjectHubSlackTransportMode = Schema.Literals(["socket_mode", "relay"]);
+export type ProjectHubSlackTransportMode = typeof ProjectHubSlackTransportMode.Type;
+
+export const ProjectHubSlackReturnSurface = Schema.Literals(["web", "desktop", "mobile"]);
+export type ProjectHubSlackReturnSurface = typeof ProjectHubSlackReturnSurface.Type;
+
+export const ProjectHubSlackReauthReason = Schema.Literals([
+  "app_uninstalled",
+  "tokens_revoked",
+  "relay_unlinked",
+]);
+export type ProjectHubSlackReauthReason = typeof ProjectHubSlackReauthReason.Type;
+
 export const ProjectHubSlackConnectionState = Schema.Literals([
   "disconnected",
   "connecting",
   "connected",
+  "reauth_required",
   "error",
   "paused_copied_state",
   "policy_disabled",
@@ -2691,6 +2705,9 @@ export type ProjectHubSlackCreatedLinkCode = typeof ProjectHubSlackCreatedLinkCo
 export const ProjectHubSlackStatus = Schema.Struct({
   configured: Schema.Boolean,
   enabled: Schema.Boolean,
+  transportMode: ProjectHubSlackTransportMode,
+  relayAvailable: Schema.Boolean,
+  tunnelReachable: Schema.Boolean,
   connectionState: ProjectHubSlackConnectionState,
   copiedStateBlocked: Schema.Boolean,
   policyDeniedBy: Schema.NullOr(Schema.String),
@@ -2698,6 +2715,8 @@ export const ProjectHubSlackStatus = Schema.Struct({
   teamName: Schema.NullOr(Schema.String),
   appId: Schema.NullOr(TrimmedNonEmptyString),
   botUserId: Schema.NullOr(TrimmedNonEmptyString),
+  installedByUserId: Schema.NullOr(TrimmedNonEmptyString),
+  reauthReason: Schema.NullOr(ProjectHubSlackReauthReason),
   appTokenLast4: Schema.NullOr(Schema.String),
   botTokenLast4: Schema.NullOr(Schema.String),
   numConnections: NonNegativeInt,
@@ -2711,6 +2730,18 @@ export const ProjectHubSlackStatus = Schema.Struct({
   createAppUrl: Schema.String,
 });
 export type ProjectHubSlackStatus = typeof ProjectHubSlackStatus.Type;
+
+export const ProjectHubSlackStartOAuthInput = Schema.Struct({
+  returnSurface: Schema.optional(ProjectHubSlackReturnSurface),
+});
+export type ProjectHubSlackStartOAuthInput = typeof ProjectHubSlackStartOAuthInput.Type;
+
+export const ProjectHubSlackStartOAuthResult = Schema.Struct({
+  authorizeUrl: TrimmedNonEmptyString,
+  expiresAt: IsoDateTime,
+  status: ProjectHubSlackStatus,
+});
+export type ProjectHubSlackStartOAuthResult = typeof ProjectHubSlackStartOAuthResult.Type;
 
 export const ProjectHubSlackCreateLinkCodeResult = Schema.Struct({
   status: ProjectHubSlackStatus,

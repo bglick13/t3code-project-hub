@@ -344,6 +344,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubUpdateDevOpsPolicy]: "projectHub",
   [WS_METHODS.projectHubScheduleUpstreamWatchdog]: "projectHub",
   [WS_METHODS.projectHubSlackGetStatus]: "projectHub",
+  [WS_METHODS.projectHubSlackStartOAuth]: "projectHub",
   [WS_METHODS.projectHubSlackConnect]: "projectHub",
   [WS_METHODS.projectHubSlackDisconnect]: "projectHub",
   [WS_METHODS.projectHubSlackCreateLinkCode]: "projectHub",
@@ -361,6 +362,7 @@ const RPC_METHODS_WITH_TRACING_DISABLED: ReadonlySet<string> = new Set([
   WS_METHODS.serverGetProcessDiagnostics,
   WS_METHODS.serverGetProcessResourceHistory,
   WS_METHODS.serverSignalProcess,
+  WS_METHODS.projectHubSlackStartOAuth,
   WS_METHODS.projectHubSlackConnect,
 ]);
 

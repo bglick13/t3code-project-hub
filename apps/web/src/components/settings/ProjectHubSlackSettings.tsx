@@ -43,6 +43,7 @@ const CONNECTION_STATE_LABELS: Readonly<Record<ProjectHubSlackConnectionState, s
   connected: msg("Connected"),
   connecting: msg("Connecting"),
   disconnected: msg("Disconnected"),
+  reauth_required: msg("Reconnect"),
   error: msg("Error"),
   paused_copied_state: msg("Paused (copied state)"),
   policy_disabled: msg("Disabled by policy"),
@@ -58,6 +59,7 @@ function connectionBadgeVariant(
       return "info";
     case "paused_copied_state":
     case "policy_disabled":
+    case "reauth_required":
       return "warning";
     case "error":
       return "error";

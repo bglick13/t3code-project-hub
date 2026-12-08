@@ -1808,6 +1808,9 @@ const make = Effect.gen(function* () {
     return {
       configured,
       enabled,
+      transportMode: "socket_mode" as const,
+      relayAvailable: false,
+      tunnelReachable: false,
       connectionState,
       copiedStateBlocked,
       policyDeniedBy,
@@ -1815,6 +1818,8 @@ const make = Effect.gen(function* () {
       teamName: workspace?.team_name ?? null,
       appId: workspace?.app_id ?? null,
       botUserId: workspace?.bot_user_id ?? null,
+      installedByUserId: null,
+      reauthReason: null,
       appTokenLast4: maskTokenLast4(appToken),
       botTokenLast4: maskTokenLast4(botToken),
       numConnections: runtime.numConnections,

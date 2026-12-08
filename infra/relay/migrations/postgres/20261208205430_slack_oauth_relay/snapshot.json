@@ -1,0 +1,1373 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "e526d331-cec2-417f-bf53-90ff6a4e3f91",
+  "prevIds": ["4a97a966-f306-402a-bc8f-2d374a53aeb2"],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "public", "relay_slack_installations"],
+      "writes": [
+        "s|tbl|public.relay_slack_installations",
+        "n|tbl|public.relay_slack_installations",
+        "e|tbl|public.relay_slack_installations",
+        "n|rel|public.relay_slack_installations",
+        "n|type|public.relay_slack_installations",
+        "n|rel|public.relay_slack_installations_pkey"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "public", "relay_slack_oauth_states"],
+      "writes": [
+        "s|tbl|public.relay_slack_oauth_states",
+        "n|tbl|public.relay_slack_oauth_states",
+        "e|tbl|public.relay_slack_oauth_states",
+        "n|rel|public.relay_slack_oauth_states",
+        "n|type|public.relay_slack_oauth_states",
+        "n|rel|public.relay_slack_oauth_states_pkey"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "public", "relay_slack_thread_routes"],
+      "writes": [
+        "s|tbl|public.relay_slack_thread_routes",
+        "n|tbl|public.relay_slack_thread_routes",
+        "e|tbl|public.relay_slack_thread_routes",
+        "n|rel|public.relay_slack_thread_routes",
+        "n|type|public.relay_slack_thread_routes",
+        "n|rel|public.relay_slack_thread_routes_pkey"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": ["table", "public", "relay_slack_workspaces"],
+      "writes": [
+        "s|tbl|public.relay_slack_workspaces",
+        "n|tbl|public.relay_slack_workspaces",
+        "e|tbl|public.relay_slack_workspaces",
+        "n|rel|public.relay_slack_workspaces",
+        "n|type|public.relay_slack_workspaces",
+        "n|rel|public.relay_slack_workspaces_pkey"
+      ],
+      "reads": ["n|sch|public"]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_installations",
+        "idx_relay_slack_installations_active_team_user"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_installations_active_team_user",
+        "n|idx|public.idx_relay_slack_installations_active_team_user",
+        "e|idx|public.idx_relay_slack_installations_active_team_user",
+        "n|rel|public.idx_relay_slack_installations_active_team_user"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_installations",
+        "n|sch|public",
+        "n|col|public.relay_slack_installations.team_id",
+        "n|col|public.relay_slack_installations.slack_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_installations",
+        "idx_relay_slack_installations_env"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_installations_env",
+        "n|idx|public.idx_relay_slack_installations_env",
+        "e|idx|public.idx_relay_slack_installations_env",
+        "n|rel|public.idx_relay_slack_installations_env"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_installations",
+        "n|sch|public",
+        "n|col|public.relay_slack_installations.environment_id",
+        "n|col|public.relay_slack_installations.environment_public_key"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_installations",
+        "idx_relay_slack_installations_owner"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_installations_owner",
+        "n|idx|public.idx_relay_slack_installations_owner",
+        "e|idx|public.idx_relay_slack_installations_owner",
+        "n|rel|public.idx_relay_slack_installations_owner"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_installations",
+        "n|sch|public",
+        "n|col|public.relay_slack_installations.owner_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_installations",
+        "idx_relay_slack_installations_team"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_installations_team",
+        "n|idx|public.idx_relay_slack_installations_team",
+        "e|idx|public.idx_relay_slack_installations_team",
+        "n|rel|public.idx_relay_slack_installations_team"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_installations",
+        "n|sch|public",
+        "n|col|public.relay_slack_installations.team_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_oauth_states",
+        "idx_relay_slack_oauth_states_launch_token_hash"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_oauth_states_launch_token_hash",
+        "n|idx|public.idx_relay_slack_oauth_states_launch_token_hash",
+        "e|idx|public.idx_relay_slack_oauth_states_launch_token_hash",
+        "n|rel|public.idx_relay_slack_oauth_states_launch_token_hash"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_oauth_states",
+        "n|sch|public",
+        "n|col|public.relay_slack_oauth_states.launch_token_hash"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_oauth_states",
+        "idx_relay_slack_oauth_states_state_hash"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_oauth_states_state_hash",
+        "n|idx|public.idx_relay_slack_oauth_states_state_hash",
+        "e|idx|public.idx_relay_slack_oauth_states_state_hash",
+        "n|rel|public.idx_relay_slack_oauth_states_state_hash"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_oauth_states",
+        "n|sch|public",
+        "n|col|public.relay_slack_oauth_states.state_hash"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_oauth_states",
+        "idx_relay_slack_oauth_states_owner"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_oauth_states_owner",
+        "n|idx|public.idx_relay_slack_oauth_states_owner",
+        "e|idx|public.idx_relay_slack_oauth_states_owner",
+        "n|rel|public.idx_relay_slack_oauth_states_owner"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_oauth_states",
+        "n|sch|public",
+        "n|col|public.relay_slack_oauth_states.owner_user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_oauth_states",
+        "idx_relay_slack_oauth_states_expires"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_oauth_states_expires",
+        "n|idx|public.idx_relay_slack_oauth_states_expires",
+        "e|idx|public.idx_relay_slack_oauth_states_expires",
+        "n|rel|public.idx_relay_slack_oauth_states_expires"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_oauth_states",
+        "n|sch|public",
+        "n|col|public.relay_slack_oauth_states.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_thread_routes",
+        "idx_relay_slack_thread_routes_installation"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_thread_routes_installation",
+        "n|idx|public.idx_relay_slack_thread_routes_installation",
+        "e|idx|public.idx_relay_slack_thread_routes_installation",
+        "n|rel|public.idx_relay_slack_thread_routes_installation"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_thread_routes",
+        "n|sch|public",
+        "n|col|public.relay_slack_thread_routes.installation_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "relay_slack_thread_routes",
+        "idx_relay_slack_thread_routes_expires"
+      ],
+      "writes": [
+        "s|idx|public.idx_relay_slack_thread_routes_expires",
+        "n|idx|public.idx_relay_slack_thread_routes_expires",
+        "e|idx|public.idx_relay_slack_thread_routes_expires",
+        "n|rel|public.idx_relay_slack_thread_routes_expires"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_thread_routes",
+        "n|sch|public",
+        "n|col|public.relay_slack_thread_routes.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": ["table", "public", "relay_slack_installations"],
+      "writes": [
+        "s|fk|public.relay_slack_installations.relay_slack_installations_gWbcvAmUuvv4_fkey",
+        "n|fk|public.relay_slack_installations.relay_slack_installations_gWbcvAmUuvv4_fkey",
+        "e|fk|public.relay_slack_installations.relay_slack_installations_gWbcvAmUuvv4_fkey",
+        "n|con|public.relay_slack_installations.relay_slack_installations_gWbcvAmUuvv4_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_installations",
+        "n|sch|public",
+        "n|tbl|public.relay_slack_workspaces",
+        "n|sch|public",
+        "n|col|public.relay_slack_installations.team_id",
+        "n|col|public.relay_slack_workspaces.team_id",
+        "e|uniqueness|public.relay_slack_workspaces.team_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": ["table", "public", "relay_slack_thread_routes"],
+      "writes": [
+        "s|fk|public.relay_slack_thread_routes.relay_slack_thread_routes_Zy2C8Hw64BYT_fkey",
+        "n|fk|public.relay_slack_thread_routes.relay_slack_thread_routes_Zy2C8Hw64BYT_fkey",
+        "e|fk|public.relay_slack_thread_routes.relay_slack_thread_routes_Zy2C8Hw64BYT_fkey",
+        "n|con|public.relay_slack_thread_routes.relay_slack_thread_routes_Zy2C8Hw64BYT_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.relay_slack_thread_routes",
+        "n|sch|public",
+        "n|tbl|public.relay_slack_installations",
+        "n|sch|public",
+        "n|col|public.relay_slack_thread_routes.installation_id",
+        "n|col|public.relay_slack_installations.installation_id",
+        "e|uniqueness|public.relay_slack_installations.installation_id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_slack_installations",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_slack_oauth_states",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_slack_thread_routes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "relay_slack_workspaces",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "installation_id",
+        "type": "varchar(36)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "team_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "slack_user_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "owner_user_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "environment_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "environment_public_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "status",
+        "type": "varchar(32)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "dm_channel_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "home_channels_json",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "created_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "updated_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "state_id",
+        "type": "varchar(36)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "launch_token_hash",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "state_hash",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "csrf_nonce_hash",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "owner_user_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "environment_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "environment_public_key",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "client_attempt_id",
+        "type": "varchar(128)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "return_surface",
+        "type": "varchar(16)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "launch_consumed_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "expires_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "consumed_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "created_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "team_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "channel_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "thread_ts",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "installation_id",
+        "type": "varchar(36)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "environment_id",
+        "type": "varchar(191)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "last_inbound_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "last_offline_notice_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "expires_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "team_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "team_name",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "app_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "bot_user_id",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "bot_token_ciphertext",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "bot_token_iv",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "token_key_version",
+        "type": "integer",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "1",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "scopes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "status",
+        "type": "varchar(32)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "installed_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "revoked_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "updated_at",
+        "type": "varchar(64)",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "idx_relay_slack_installations_active_team_user",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "slack_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": "\"status\" = 'active'",
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "idx_relay_slack_installations_env",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "environment_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          },
+          {
+            "value": "environment_public_key",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "idx_relay_slack_installations_owner",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "owner_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "idx_relay_slack_installations_team",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "team_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "idx_relay_slack_oauth_states_launch_token_hash",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "launch_token_hash",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "idx_relay_slack_oauth_states_state_hash",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "state_hash",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": true,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "idx_relay_slack_oauth_states_owner",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "owner_user_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "idx_relay_slack_oauth_states_expires",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "idx_relay_slack_thread_routes_installation",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "installation_id",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "idx_relay_slack_thread_routes_expires",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "expires_at",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "concurrently": false,
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "relay_slack_installations_gWbcvAmUuvv4_fkey",
+        "nameExplicit": false,
+        "columns": ["team_id"],
+        "schemaTo": "public",
+        "tableTo": "relay_slack_workspaces",
+        "columnsTo": ["team_id"],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "relay_slack_thread_routes_Zy2C8Hw64BYT_fkey",
+        "nameExplicit": false,
+        "columns": ["installation_id"],
+        "schemaTo": "public",
+        "tableTo": "relay_slack_installations",
+        "columnsTo": ["installation_id"],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_thread_routes",
+        "name": "relay_slack_thread_routes_pkey",
+        "columns": ["team_id", "channel_id", "thread_ts"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_installations",
+        "name": "relay_slack_installations_pkey",
+        "columns": ["installation_id"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_oauth_states",
+        "name": "relay_slack_oauth_states_pkey",
+        "columns": ["state_id"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "relay_slack_workspaces",
+        "name": "relay_slack_workspaces_pkey",
+        "columns": ["team_id"],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    }
+  ]
+}
