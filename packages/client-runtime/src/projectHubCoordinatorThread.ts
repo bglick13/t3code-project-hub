@@ -13,7 +13,7 @@ import { resolveUserMessagePresentation } from "./userMessage.ts";
 
 export type CoordinatorThreadViewMode = "all" | "for_me";
 
-export const DEFAULT_COORDINATOR_THREAD_VIEW_MODE: CoordinatorThreadViewMode = "all";
+export const DEFAULT_COORDINATOR_THREAD_VIEW_MODE: CoordinatorThreadViewMode = "for_me";
 
 export function isCoordinatorThreadViewMode(value: unknown): value is CoordinatorThreadViewMode {
   return value === "all" || value === "for_me";

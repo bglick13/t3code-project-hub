@@ -2802,3 +2802,97 @@ it("reopens a Coordinator background group if the cited turn settles and collaps
     expect(screen.container.textContent).not.toContain("Deploy heartbeat checked and green."),
   );
 });
+
+it("shows For me empty-state guidance on fresh or background-only Coordinator threads and lets users switch to All activity", async () => {
+  const onShowAllCoordinatorActivity = vi.fn();
+  const sharedProps = {
+    ...baseProps(),
+    routeThreadKey: `${ENVIRONMENT_ID}:thread-coord-empty`,
+    liveFollowEnabled: false,
+    onShowAllCoordinatorActivity,
+  };
+
+  // 1. Fresh Coordinator thread in For me mode clearly explains the filter and All activity option.
+  await using screen = await renderElement(
+    <MessagesTimeline {...sharedProps} timelineEntries={[]} coordinatorViewMode="for_me" />,
+  );
+  const emptyState = screen.getByTestId("coordinator-for-me-empty-state");
+  await expect.element(emptyState).toBeVisible();
+  expect(emptyState.element().textContent).toContain("Send a message to start the conversation.");
+  expect(emptyState.element().textContent).toContain("All activity");
+
+  // 2. Background-only Coordinator thread collapses background turns and offers a one-click Switch to All activity button.
+  const bgRunId = RunId.make("run-coord-bg-only");
+  const backgroundOnlyEntries: ComponentProps<typeof MessagesTimeline>["timelineEntries"] = [
+    {
+      id: "coord-bg-only-user",
+      kind: "message",
+      createdAt: "2026-12-04T12:01:00Z",
+      message: {
+        id: MessageId.make("coord-bg-only-user"),
+        role: "user",
+        text: [
+          "<project_inbox_batch>",
+          "You have 1 coalesced project event to process:",
+          '- [timer_fired] (source=timer:t-bg, at=2026-12-04T12:01:00Z): {"title":"Nightly sync"}',
+          "</project_inbox_batch>",
+        ].join("\n"),
+        createdAt: "2026-12-04T12:01:00Z",
+        updatedAt: "2026-12-04T12:01:00Z",
+        streaming: false,
+        runId: bgRunId,
+        createdBy: "system",
+        creationSource: "server",
+      },
+    },
+    {
+      id: "coord-bg-only-reply",
+      kind: "message",
+      createdAt: "2026-12-04T12:01:05Z",
+      message: {
+        id: MessageId.make("coord-bg-only-reply"),
+        role: "assistant",
+        text: "Nightly sync finished quietly.",
+        createdAt: "2026-12-04T12:01:05Z",
+        updatedAt: "2026-12-04T12:01:05Z",
+        streaming: false,
+        runId: bgRunId,
+      },
+    },
+  ];
+
+  await screen.rerender(
+    <MessagesTimeline
+      {...sharedProps}
+      timelineEntries={backgroundOnlyEntries}
+      coordinatorViewMode="for_me"
+    />,
+  );
+  const hint = screen.getByTestId("coordinator-for-me-background-only-hint");
+  await expect.element(hint).toBeVisible();
+  expect(hint.element().textContent).toContain("No messages for you yet.");
+  expect(screen.container.textContent).not.toContain("Nightly sync finished quietly.");
+
+  await screen.getByRole("button", { name: "Switch to All activity" }).click();
+  expect(onShowAllCoordinatorActivity).toHaveBeenCalledTimes(1);
+
+  // Expanding the collapsed background pill in place dismisses the background-only hint.
+  await screen.getByRole("button", { name: /1 background update/ }).click();
+  await expect.element(screen.getByText("Nightly sync finished quietly.")).toBeVisible();
+  expect(
+    screen.container.querySelector('[data-testid="coordinator-for-me-background-only-hint"]'),
+  ).toBeNull();
+
+  // Switching to All activity displays the background turns directly without the For me hint.
+  await screen.rerender(
+    <MessagesTimeline
+      {...sharedProps}
+      timelineEntries={backgroundOnlyEntries}
+      coordinatorViewMode="all"
+    />,
+  );
+  await expect.element(screen.getByText("Nightly sync finished quietly.")).toBeVisible();
+  expect(
+    screen.container.querySelector('[data-testid="coordinator-for-me-background-only-hint"]'),
+  ).toBeNull();
+});

@@ -40,7 +40,7 @@ let mockedSplitOrder: "coordinator-left" | "hub-left" = "coordinator-left";
 const setSplitOrderSpy = vi.fn((order: "coordinator-left" | "hub-left") => {
   mockedSplitOrder = order;
 });
-let mockedCoordinatorViewMode: "all" | "for_me" = "all";
+let mockedCoordinatorViewMode: "all" | "for_me" = "for_me";
 const setCoordinatorViewModeSpy = vi.fn((mode: "all" | "for_me") => {
   mockedCoordinatorViewMode = mode;
 });
@@ -526,22 +526,25 @@ it("defaults to coordinator-left in split mode, hides the compact toggle, and sw
     expect(JSON.parse(hubHost.getAttribute("data-style") ?? "{}")).toMatchObject({ width: 399 });
     expect(JSON.parse(threadHost.getAttribute("data-style") ?? "{}")).toMatchObject({ flex: 1 });
 
-    // Coordinator thread header renders the All activity | For me toggle defaulting to All activity.
+    // Coordinator thread header renders the For me | All activity toggle defaulting to For me.
     const forMeButton = container.querySelector<HTMLButtonElement>('[data-segment="for_me"]');
     const allActivityButton = container.querySelector<HTMLButtonElement>('[data-segment="all"]');
     expect(allActivityButton).not.toBeNull();
     expect(forMeButton).not.toBeNull();
-    expect(
-      forMeButton?.closest('[data-testid="segmented-control"]')?.getAttribute("data-selected"),
-    ).toBe("all");
+    const segmentedControl = forMeButton?.closest('[data-testid="segmented-control"]');
+    expect(segmentedControl?.getAttribute("data-selected")).toBe("for_me");
+    const segmentOrder = Array.from(
+      segmentedControl?.querySelectorAll<HTMLButtonElement>("[data-segment]") ?? [],
+    ).map((button) => button.getAttribute("data-segment"));
+    expect(segmentOrder).toEqual(["for_me", "all"]);
     await act(async () => {
-      forMeButton!.click();
+      allActivityButton!.click();
     });
-    expect(setCoordinatorViewModeSpy).toHaveBeenCalledWith("for_me");
+    expect(setCoordinatorViewModeSpy).toHaveBeenCalledWith("all");
   } finally {
     mockedSplitOrder = "coordinator-left";
     setSplitOrderSpy.mockClear();
-    mockedCoordinatorViewMode = "all";
+    mockedCoordinatorViewMode = "for_me";
     setCoordinatorViewModeSpy.mockClear();
     act(() => root.unmount());
     vi.unstubAllGlobals();

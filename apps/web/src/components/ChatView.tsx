@@ -1542,6 +1542,7 @@ export default function ChatView(props: ChatViewProps) {
         projectHubSummaries.get(projectHubSummaryKey(environmentId, activeThread.projectId))
           ?.coordinatorThreadId === activeThread.id));
   const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
+  const showAllCoordinatorActivityStable = useStableCallback(() => setCoordinatorViewMode("all"));
   const providerEnvironmentId = (activeThread ? activeEnvironment : primaryEnvironment)
     ?.environmentId;
   const gitCwd = activeProject
@@ -4112,7 +4113,11 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   isWorking={isWorking}
                   {...(isCoordinatorThread
-                    ? { isCoordinatorThread: true, coordinatorViewMode }
+                    ? {
+                        isCoordinatorThread: true,
+                        coordinatorViewMode,
+                        onShowAllCoordinatorActivity: showAllCoordinatorActivityStable,
+                      }
                     : {})}
                   runlessWorkActive={runlessWorkStartedAt !== null}
                   isCompacting={isCompacting}

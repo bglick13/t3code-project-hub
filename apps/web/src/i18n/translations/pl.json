@@ -27404,6 +27404,10 @@
   "c821d7fbfff789b9": "Nie udało się dodać współpracownika projektu",
   "0883b647f8e5e208": "Nie udało się usunąć współpracownika projektu",
   "e68673c3aa8441bf": "Zaktualizuj to środowisko, aby zarządzać współpracownikami projektu.",
+  "d0af22c5b952319a": "Nie ma jeszcze wiadomości dla Ciebie.",
+  "dc1d5ddd24f716b5": "Aktualizacje w tle są zwinięte powyżej. Przełącz na Cała aktywność, aby zobaczyć pełny strumień.",
+  "1db3b0c88d4208e3": "Przełącz na Cała aktywność",
+  "cff8aa21aae95994": "Wyświetlane są wiadomości dla Ciebie. Przełącz na Cała aktywność, aby zobaczyć aktualizacje w tle.",
   "aad5a5d9845ece1b": ["Dokończ ", ["title"]],
   "a7795d3f8e482c38": ["Cofnij dokończenie ", ["title"]]
 }

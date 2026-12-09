@@ -1646,7 +1646,13 @@ function ThreadRouteContent(
         registerWithNativeHeader={!props.embeddedInSplitPane}
         topInsetOverride={props.embeddedInSplitPane ? 0 : undefined}
         suspended={props.suspended}
-        {...(isCoordinatorThread ? { isCoordinatorThread: true, coordinatorViewMode } : {})}
+        {...(isCoordinatorThread
+          ? {
+              isCoordinatorThread: true,
+              coordinatorViewMode,
+              onShowAllCoordinatorActivity: () => setCoordinatorViewMode("all"),
+            }
+          : {})}
         {...(!props.embeddedInSplitPane && !props.inspectorPresentation && isCoordinatorThread
           ? {
               coordinatorHeader: (

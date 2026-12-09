@@ -509,6 +509,7 @@ export interface ThreadFeedProps {
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
   readonly isCoordinatorThread?: boolean;
   readonly coordinatorViewMode?: CoordinatorThreadViewMode;
+  readonly onShowAllCoordinatorActivity?: () => void;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
 }
 
@@ -4459,6 +4460,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     unsettledRunId: unsettledTurnId,
     runlessWorkActive: props.runlessWorkActive,
   });
+  const showsCoordinatorForMeBackgroundOnlyHint =
+    props.coordinatorViewMode === "for_me" &&
+    !props.worktreeSetup &&
+    props.activeWorkStartedAt === null &&
+    props.contentPresentation.kind === "ready" &&
+    presentedFeed.length > 0 &&
+    presentedFeed.every(
+      (entry) => entry.type === "coordinator-background-group" && !entry.expanded,
+    );
   const pendingFoldMessageId =
     presentedFeed.findLast((entry) => entry.type === "pending-fold")?.messageId ?? null;
   const jumpRunId =
@@ -5449,11 +5459,34 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               </>
             }
             ListFooterComponent={
+              showsCoordinatorForMeBackgroundOnlyHint ||
               props.pendingHandoff ||
               props.statusLines?.length ||
               gapSeamsByRow.has(null) ||
               props.footer ? (
                 <>
+                  {showsCoordinatorForMeBackgroundOnlyHint ? (
+                    <View
+                      testID="coordinator-for-me-background-only-hint"
+                      className="items-center gap-2 px-6 py-8"
+                    >
+                      <Text className="text-center font-t3-semibold text-base text-foreground">
+                        {gt`No messages for you yet`}
+                      </Text>
+                      <Text className="max-w-[320px] text-center text-sm leading-normal text-foreground-secondary">
+                        {gt`Background updates are collapsed above. Switch to All activity to view the full feed.`}
+                      </Text>
+                      {props.onShowAllCoordinatorActivity ? (
+                        <View className="mt-1">
+                          <Button
+                            label={gt`Switch to All activity`}
+                            tone="secondary"
+                            onPress={props.onShowAllCoordinatorActivity}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {gapControls(null)}
                   {props.pendingHandoff ? (
                     <ThreadHandoffDivider
@@ -5488,8 +5521,16 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
           >
             <ThreadFeedPlaceholder
-              title={gt`No conversation yet`}
-              detail={gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`}
+              title={
+                props.coordinatorViewMode === "for_me"
+                  ? gt`No messages for you yet`
+                  : gt`No conversation yet`
+              }
+              detail={
+                props.coordinatorViewMode === "for_me"
+                  ? gt`Send a message to talk to the Coordinator, or switch to All activity to see background updates.`
+                  : gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`
+              }
               topInset={topContentInset}
               bottomInset={bottomContentInset}
               horizontalPadding={horizontalPadding}

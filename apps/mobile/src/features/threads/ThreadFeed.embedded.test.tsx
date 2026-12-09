@@ -100,6 +100,7 @@ vi.mock("@legendapp/list/keyboard", () => ({
       "div",
       { "data-testid": "keyboard-aware-legend-list" },
       props.ListHeaderComponent as ReactNode,
+      props.ListFooterComponent as ReactNode,
     );
   },
 }));
@@ -153,7 +154,10 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label?: string; onPress?: () => void }) =>
+    createElement("button", { type: "button", onClick: onPress }, label),
+}));
 vi.mock("../../state/mediaActions", () => ({
   useMediaActions: () => ({ sharing: false, actions: [] }),
 }));
@@ -161,6 +165,7 @@ vi.mock("../../lib/videoAudioSession", () => ({
   useMediaAudioSessionHold() {},
   useFullscreenVideoOpen: () => false,
 }));
+vi.mock("../../components/ui/Toast", () => ({ Toast: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({}));
 vi.mock("../../components/ui/Sheet", () => ({
   Sheet: ({ children }: { children?: ReactNode }) => children,
@@ -235,6 +240,24 @@ vi.mock("./ZoomableImagePressable", () => ({
 }));
 vi.mock("../review/ReviewCommentCard", () => ({ useReviewCommentColors: () => ({}) }));
 vi.mock("../prompt-links/prompt-link-actions", () => ({}));
+vi.mock("../read-aloud/ReadAloudButton", () => ({
+  ReadAloudButton: () => null,
+  useReadAloudHighlight: () => null,
+}));
+vi.mock("../read-aloud/ReadAloudMarkdownText", () => ({
+  ReadAloudMarkdownText: () => null,
+}));
+vi.mock("../read-aloud/playback", () => ({
+  readAloudController: {
+    getSnapshot: () => ({ id: null }),
+    subscribe: () => () => {},
+    isReading: () => false,
+    stop: vi.fn(),
+  },
+}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { dismiss: () => Promise.resolve() },
+}));
 vi.mock("expo-crypto", () => ({}));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ buttonSize: 28, smallIconSize: 13 }),
@@ -663,6 +686,129 @@ describe("embedded ThreadFeed suspension, insets, and scroll-to-top ownership", 
     } finally {
       act(() => {
         rowRoot.unmount();
+        root.unmount();
+      });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows For me empty-state guidance on fresh and background-only Coordinator feeds and switches to All activity", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const onShowAllCoordinatorActivity = vi.fn();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    const bgRunId = RunId.make("run-bg-empty-hint");
+    const backgroundOnlyFeed: Parameters<typeof ThreadFeed>[0]["feed"] = [
+      {
+        id: "msg-bg-only-inbox",
+        type: "message",
+        createdAt: "2026-12-04T12:01:00Z",
+        message: {
+          id: MessageId.make("msg-bg-only-inbox"),
+          role: "user",
+          text: [
+            "<project_inbox_batch>",
+            "You have 1 coalesced project event to process:",
+            '- [timer_fired] (source=timer:t-1, at=2026-12-04T12:01:00Z): {"title":"Nightly check"}',
+            "</project_inbox_batch>",
+          ].join("\n"),
+          runId: bgRunId,
+          streaming: false,
+          visibility: "local",
+          sourceThreadId: THREAD_ID,
+          attachments: [],
+          createdAt: "2026-12-04T12:01:00Z",
+          updatedAt: "2026-12-04T12:01:00Z",
+          createdBy: "system",
+          creationSource: "server",
+        },
+      },
+      {
+        id: "msg-bg-only-reply",
+        type: "message",
+        createdAt: "2026-12-04T12:01:05Z",
+        message: {
+          id: MessageId.make("msg-bg-only-reply"),
+          role: "assistant",
+          text: "Checked quietly.",
+          runId: bgRunId,
+          streaming: false,
+          visibility: "local",
+          sourceThreadId: THREAD_ID,
+          attachments: [],
+          createdAt: "2026-12-04T12:01:05Z",
+          updatedAt: "2026-12-04T12:01:05Z",
+        },
+      },
+    ];
+
+    try {
+      // 1. Fresh Coordinator thread in For me mode shows tailored empty placeholder.
+      await act(async () => {
+        root.render(
+          createElement(
+            ThreadFeed,
+            makeBaseFeedProps({
+              feed: [],
+              isCoordinatorThread: true,
+              coordinatorViewMode: "for_me",
+              onShowAllCoordinatorActivity,
+            }),
+          ),
+        );
+      });
+      expect(container.textContent).toContain("No messages for you yet");
+      expect(container.textContent).toContain("All activity");
+
+      // 2. Background-only Coordinator feed collapses into a group pill and shows the switch hint.
+      await act(async () => {
+        root.render(
+          createElement(
+            ThreadFeed,
+            makeBaseFeedProps({
+              feed: backgroundOnlyFeed,
+              isCoordinatorThread: true,
+              coordinatorViewMode: "for_me",
+              onShowAllCoordinatorActivity,
+            }),
+          ),
+        );
+      });
+      const forMeData = capturedListProps?.data as ReadonlyArray<{ id: string; type: string }>;
+      expect(forMeData.map((row) => row.type)).toEqual(["coordinator-background-group"]);
+      expect(container.textContent).toContain("No messages for you yet");
+      expect(container.textContent).toContain("Background updates are collapsed above.");
+
+      const switchButton = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Switch to All activity"),
+      );
+      expect(switchButton).toBeDefined();
+      await act(async () => {
+        switchButton!.click();
+      });
+      expect(onShowAllCoordinatorActivity).toHaveBeenCalledTimes(1);
+
+      // 3. Switching to All activity displays the system turns directly without the For me hint.
+      await act(async () => {
+        root.render(
+          createElement(
+            ThreadFeed,
+            makeBaseFeedProps({
+              feed: backgroundOnlyFeed,
+              isCoordinatorThread: true,
+              coordinatorViewMode: "all",
+              onShowAllCoordinatorActivity,
+            }),
+          ),
+        );
+      });
+      const allData = capturedListProps?.data as ReadonlyArray<{ id: string; type: string }>;
+      expect(allData.some((row) => row.type === "coordinator-background-group")).toBe(false);
+      expect(allData.some((row) => row.id === "msg-bg-only-reply")).toBe(true);
+      expect(container.textContent).not.toContain("Background updates are collapsed above.");
+    } finally {
+      act(() => {
         root.unmount();
       });
       vi.unstubAllGlobals();

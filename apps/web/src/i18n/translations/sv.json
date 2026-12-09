@@ -25524,6 +25524,10 @@
   "c821d7fbfff789b9": "Det gick inte att lägga till projektmedarbetare",
   "0883b647f8e5e208": "Det gick inte att ta bort projektmedarbetare",
   "e68673c3aa8441bf": "Uppdatera den här miljön för att hantera projektmedarbetare.",
+  "d0af22c5b952319a": "Inga meddelanden för dig ännu.",
+  "dc1d5ddd24f716b5": "Bakgrundsuppdateringar är hopfällda ovan. Byt till All aktivitet för att visa hela flödet.",
+  "1db3b0c88d4208e3": "Byt till All aktivitet",
+  "cff8aa21aae95994": "Visar meddelanden för dig. Byt till All aktivitet för att se bakgrundsuppdateringar.",
   "aad5a5d9845ece1b": ["Markera ", ["title"], " som klar"],
   "a7795d3f8e482c38": ["Markera ", ["title"], " som ej klar"]
 }

@@ -329,6 +329,7 @@ export interface ThreadDetailScreenProps {
   readonly suspended?: boolean;
   readonly isCoordinatorThread?: boolean;
   readonly coordinatorViewMode?: CoordinatorThreadViewMode;
+  readonly onShowAllCoordinatorActivity?: () => void;
   readonly coordinatorHeader?: ReactNode;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onOpenConnectionEditor: () => void;
@@ -1783,6 +1784,7 @@ function ThreadDetailBody(
                     topInsetOverride={props.coordinatorHeader ? 0 : props.topInsetOverride}
                     isCoordinatorThread={props.isCoordinatorThread}
                     coordinatorViewMode={props.coordinatorViewMode}
+                    onShowAllCoordinatorActivity={props.onShowAllCoordinatorActivity}
                     onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
                     onIsAtEndChange={setIsAtEnd}
                     skills={selectedProviderSkills}

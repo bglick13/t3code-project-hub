@@ -87,6 +87,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
 } from "lucide-react";
+import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { ExpandedImagePreview } from "./ExpandedImagePreview";
 import {
@@ -375,6 +376,7 @@ interface MessagesTimelineProps {
   findNavigationId?: number;
   isCoordinatorThread?: boolean;
   coordinatorViewMode?: CoordinatorThreadViewMode;
+  onShowAllCoordinatorActivity?: () => void;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -482,6 +484,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   historyControls,
   isCoordinatorThread: isCoordinatorThreadProp,
   coordinatorViewMode,
+  onShowAllCoordinatorActivity,
 }: MessagesTimelineProps) {
   const isCoordinatorThread = isCoordinatorThreadProp ?? coordinatorViewMode !== undefined;
   const windowsHost =
@@ -933,6 +936,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     parentThreadLink === null &&
     historyControls === undefined &&
     footer === null;
+  const showsCoordinatorForMeBackgroundOnlyHint =
+    coordinatorViewMode === "for_me" &&
+    !isWorking &&
+    unmatchedPendingApprovals.length === 0 &&
+    rows.length > 0 &&
+    rows.every((row) => row.kind === "coordinator-background-group" && !row.expanded);
   const [listOpening, setListOpening] = useState<TimelineListOpening>(() =>
     nextListOpening({ mounted: false }, !showsEmptyState, listIdentityKey),
   );
@@ -1787,6 +1796,34 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onGrow={onFooterGrow}
       status={footerStatus}
     >
+      {showsCoordinatorForMeBackgroundOnlyHint ? (
+        <div
+          data-testid="coordinator-for-me-background-only-hint"
+          className="messages-timeline-row-frame"
+        >
+          <div className="chat-content-lane flex flex-col items-center gap-2 py-8 text-center">
+            <p className="text-sm text-muted-foreground">
+              <T>No messages for you yet.</T>
+            </p>
+            <p className="max-w-sm text-xs text-muted-foreground/80">
+              <T>
+                Background updates are collapsed above. Switch to All activity to view the full
+                feed.
+              </T>
+            </p>
+            {onShowAllCoordinatorActivity ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={onShowAllCoordinatorActivity}
+              >
+                <T>Switch to All activity</T>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {gapControls(null)}
       {footer}
       {unmatchedPendingApprovals.length > 0 ? (
@@ -1825,7 +1862,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
               {footerStatus}
             </div>
           )}
-          {hideEmptyPlaceholder ? null : (
+          {hideEmptyPlaceholder ? null : coordinatorViewMode === "for_me" ? (
+            <div
+              data-testid="coordinator-for-me-empty-state"
+              className="flex max-w-sm flex-col items-center gap-1.5 px-4 text-center"
+            >
+              <p className="text-sm text-muted-foreground">
+                <T>Send a message to start the conversation.</T>
+              </p>
+              <p className="text-xs text-muted-foreground/80">
+                <T>Showing messages for you. Switch to All activity to see background updates.</T>
+              </p>
+            </div>
+          ) : (
             <p className="text-sm text-muted-foreground">
               <T>Send a message to start the conversation.</T>
             </p>

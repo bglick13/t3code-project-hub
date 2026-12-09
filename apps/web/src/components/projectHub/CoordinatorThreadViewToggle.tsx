@@ -25,13 +25,13 @@ export function CoordinatorThreadViewToggle(props: {
         }
       }}
     >
-      <Toggle value="all">
-        <T context="Coordinator thread view filter option showing all activity">All activity</T>
-      </Toggle>
       <Toggle value="for_me">
         <T context="Coordinator thread view filter option showing only user-facing activity">
           For me
         </T>
+      </Toggle>
+      <Toggle value="all">
+        <T context="Coordinator thread view filter option showing all activity">All activity</T>
       </Toggle>
     </ToggleGroup>
   );

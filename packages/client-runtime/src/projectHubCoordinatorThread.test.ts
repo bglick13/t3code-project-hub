@@ -34,8 +34,8 @@ const AGENT_SERVER_PROVENANCE = {
 };
 
 describe("projectHubCoordinatorThread", () => {
-  it("defaults to All activity and validates view modes", () => {
-    expect(DEFAULT_COORDINATOR_THREAD_VIEW_MODE).toBe("all");
+  it("defaults to For me and validates view modes", () => {
+    expect(DEFAULT_COORDINATOR_THREAD_VIEW_MODE).toBe("for_me");
     expect(isCoordinatorThreadViewMode("all")).toBe(true);
     expect(isCoordinatorThreadViewMode("for_me")).toBe(true);
     expect(isCoordinatorThreadViewMode("other")).toBe(false);

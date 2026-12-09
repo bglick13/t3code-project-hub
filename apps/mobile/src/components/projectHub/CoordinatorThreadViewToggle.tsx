@@ -16,16 +16,16 @@ export function CoordinatorThreadViewToggle(props: {
       variant="card"
       options={[
         {
-          value: "all",
-          label: gt({
-            context: "Coordinator thread view filter option showing all activity",
-          })`All activity`,
-        },
-        {
           value: "for_me",
           label: gt({
             context: "Coordinator thread view filter option showing only user-facing activity",
           })`For me`,
+        },
+        {
+          value: "all",
+          label: gt({
+            context: "Coordinator thread view filter option showing all activity",
+          })`All activity`,
         },
       ]}
     />
