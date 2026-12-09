@@ -849,14 +849,27 @@ function ProjectHubSlackEnvironmentPanel({
                     )}
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!canDisconnect || busyAction !== null}
-                  onClick={() => void handleDisconnect(true)}
-                >
-                  <T>Disconnect</T>
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {isHealthyConnected ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={loading || busyAction !== null}
+                      onClick={() => void refreshStatus()}
+                    >
+                      <RefreshCwIcon className="size-3.5" />
+                      <T>Refresh</T>
+                    </Button>
+                  ) : null}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canDisconnect || busyAction !== null}
+                    onClick={() => void handleDisconnect(true)}
+                  >
+                    <T>Disconnect</T>
+                  </Button>
+                </div>
               </div>
               {!primaryView.tunnelReachable ? (
                 <Alert variant="warning">

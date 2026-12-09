@@ -55,6 +55,7 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 
+import { useNowAfter } from "../../hooks/useDeadline";
 import { cn } from "../../lib/utils";
 import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -80,6 +81,7 @@ import {
   extractMentions,
   formatHubTimestamp,
   getTaskLeaseAlert,
+  LEASE_EXPIRING_SOON_MS,
   parseCsvTokens,
   taskStatusBadgeVariant,
 } from "./projectHubUtils";
@@ -193,6 +195,26 @@ function hasExternalActiveOverlay(target: EventTarget | null, input: HTMLInputEl
   return false;
 }
 
+function getNextTaskLeaseDeadlineMs(
+  tasks: ReadonlyArray<ProjectBoardTask>,
+  nowMs: number,
+): number | null {
+  let earliest: number | null = null;
+  for (const task of tasks) {
+    if (task.status !== "claimed" || !task.leaseExpiresAt) continue;
+    const expiresAtMs = Date.parse(task.leaseExpiresAt);
+    if (!Number.isFinite(expiresAtMs)) continue;
+    // +1ms because getTaskLeaseAlert checks strict `< LEASE_EXPIRING_SOON_MS`.
+    const expiringSoonAtMs = expiresAtMs - LEASE_EXPIRING_SOON_MS + 1;
+    const nextThreshold =
+      expiringSoonAtMs > nowMs ? expiringSoonAtMs : expiresAtMs > nowMs ? expiresAtMs : null;
+    if (nextThreshold !== null && (earliest === null || nextThreshold < earliest)) {
+      earliest = nextThreshold;
+    }
+  }
+  return earliest;
+}
+
 export function ProjectHubBoardTab({
   environmentId,
   projectId,
@@ -264,6 +286,13 @@ export function ProjectHubBoardTab({
   const [groomLoading, setGroomLoading] = useState(false);
   const [groomError, setGroomError] = useState<string | null>(null);
   const groomPreviewSeqRef = useRef(0);
+
+  const [leaseClockMs, setLeaseClockMs] = useState(() => Date.now());
+  const nextLeaseDeadlineMs = getNextTaskLeaseDeadlineMs(snapshot.tasks, leaseClockMs);
+  const taskLeaseNowMs = useNowAfter(nextLeaseDeadlineMs);
+  if (taskLeaseNowMs !== leaseClockMs) {
+    setLeaseClockMs(taskLeaseNowMs);
+  }
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -1912,7 +1941,7 @@ export function ProjectHubBoardTab({
                           {(() => {
                             const leaseAlert =
                               task.status === "claimed"
-                                ? getTaskLeaseAlert(task.leaseExpiresAt)
+                                ? getTaskLeaseAlert(task.leaseExpiresAt, taskLeaseNowMs)
                                 : null;
                             if (leaseAlert === null) return null;
                             return (
@@ -1923,7 +1952,11 @@ export function ProjectHubBoardTab({
                                   <T>
                                     Expiring{" "}
                                     <Var>
-                                      {formatHubTimestamp(task.leaseExpiresAt, resolveMessage)}
+                                      {formatHubTimestamp(
+                                        task.leaseExpiresAt,
+                                        resolveMessage,
+                                        taskLeaseNowMs,
+                                      )}
                                     </Var>
                                   </T>
                                 )}

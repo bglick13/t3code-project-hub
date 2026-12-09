@@ -139,11 +139,12 @@ export const projectHubSummariesLoadedAcrossAtom = Atom.family((environmentIdsKe
 export function formatHubTimestamp(
   iso: string | null | undefined,
   resolve: MessageResolver = m,
+  nowMs: number = Date.now(),
 ): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  const diffMs = Date.now() - date.getTime();
+  const diffMs = nowMs - date.getTime();
   const absMs = Math.abs(diffMs);
   const future = diffMs < 0;
   if (absMs < 60_000) {

@@ -9,7 +9,7 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { fakeTimers, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import "../../index.css";
 
 const ENV_ID = EnvironmentId.make("env-board");
@@ -2114,4 +2114,46 @@ it("uses Unassign, hides healthy leases, and omits raw authorKind and standard p
   expect(decisionCard?.textContent).toContain("Decision");
   expect(decisionCard?.textContent).not.toContain("coordinator");
   expect(sysCard?.textContent).not.toContain("system_event");
+});
+
+it("reactively surfaces Expiring and Claim expired badges as a claimed task lease ages", async () => {
+  await page.viewport(1200, 800);
+  using _timers = fakeTimers({ now: Date.parse("2026-12-09T03:00:00.000Z") });
+  const base = makeSearchSnapshot();
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    tasks: [
+      {
+        ...base.tasks[0]!,
+        id: "task-aging-lease",
+        seq: 43,
+        title: "Aging Lease Task",
+        status: "claimed",
+        leaseExpiresAt: "2026-12-09T03:10:00.000Z",
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+  );
+
+  const taskCard = () => screen.container.querySelector('[data-board-task-id="task-aging-lease"]');
+  expect(taskCard()?.textContent).not.toContain("Expiring");
+  expect(taskCard()?.textContent).not.toContain("Claim expired");
+
+  // Advance across the 5-minute threshold without changing snapshot props.
+  await act(() => vi.advanceTimersByTime(5 * 60_000 + 1_000));
+  expect(taskCard()?.textContent).toContain("Expiring");
+  expect(taskCard()?.textContent).not.toContain("Claim expired");
+
+  // Advance past lease expiry.
+  await act(() => vi.advanceTimersByTime(5 * 60_000));
+  expect(taskCard()?.textContent).toContain("Claim expired");
+  expect(taskCard()?.textContent).not.toContain("Expiring");
 });

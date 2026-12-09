@@ -500,7 +500,7 @@ describe("ProjectHubSlackSettings", () => {
     await expect.element(screen.getByText("Connecting to Slack…")).toBeVisible();
   });
 
-  it("hides green Connected pill and header Refresh button when Relay is healthy", async () => {
+  it("hides green Connected pill while keeping Refresh accessible next to Disconnect when Relay is healthy", async () => {
     setup(
       baseStatus({
         configured: true,
@@ -527,7 +527,28 @@ describe("ProjectHubSlackSettings", () => {
     await expect.element(screen.getByText("Pangram Labs")).toBeVisible();
     await expect.element(screen.getByText(/Connected by Ben \(U05BEN\)/)).toBeVisible();
     expect(screen.getByText("Connected", { exact: true }).query()).toBeNull();
-    expect(screen.getByRole("button", { name: "Refresh" }).query()).toBeNull();
     expect(screen.getByText("T05PANGRAM").query()).toBeNull();
+
+    const refreshButton = screen.getByRole("button", { name: "Refresh" });
+    const disconnectButton = screen.getByRole("button", { name: "Disconnect" });
+    await expect.element(refreshButton).toBeVisible();
+    await expect.element(disconnectButton).toBeVisible();
+    expect(refreshButton.element().parentElement).toBe(disconnectButton.element().parentElement);
+
+    // Refreshing from the healthy relay card picks up a later tunnel drop without leaving Settings.
+    state.status = baseStatus({
+      configured: true,
+      enabled: true,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: false,
+      connectionState: "connected",
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      installedByUserId: "U05BEN",
+    });
+    await refreshButton.click();
+    await expect.element(screen.getByText("T3 Connect tunnel offline")).toBeVisible();
+    await expect.element(screen.getByText("Offline", { exact: true })).toBeVisible();
   });
 });
