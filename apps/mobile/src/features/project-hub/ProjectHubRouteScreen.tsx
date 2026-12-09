@@ -148,10 +148,9 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
     ...(boardControlsVisible
       ? [
           {
-            accessibilityLabel:
-              boardSearchOpen || boardChromeState.hasSearchQuery
-                ? gt`Close search`
-                : gt`Search board tasks and posts`,
+            accessibilityLabel: boardSearchOpen
+              ? gt`Close search`
+              : gt`Search board tasks and posts`,
             icon: "magnifyingglass" as const,
             selected: boardSearchOpen || boardChromeState.hasSearchQuery,
             separateBackground: false,

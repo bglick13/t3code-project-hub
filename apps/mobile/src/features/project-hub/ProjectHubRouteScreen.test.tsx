@@ -266,10 +266,11 @@ it("owns project identity, settings, wake, and Board search/filter actions in th
 
     // When the Board tab becomes active, AppBar surfaces Search and Filter & sort icon actions.
     expect(container.querySelector('button[aria-label="Search board tasks and posts"]')).toBeNull();
+    // When the Board tab has an active search query while search is closed, the label still offers opening search.
     await act(async () => {
       capturedWorkspaceProps?.onBoardChromeStateChange?.({
         active: true,
-        hasSearchQuery: false,
+        hasSearchQuery: true,
         hasActiveFilters: false,
       });
     });
@@ -281,6 +282,7 @@ it("owns project identity, settings, wake, and Board search/filter actions in th
       'button[aria-label="Filter and sort tasks"]',
     );
     expect(searchButton).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Close search"]')).toBeNull();
     expect(filterButton).not.toBeNull();
 
     await act(async () => {
@@ -290,6 +292,7 @@ it("owns project identity, settings, wake, and Board search/filter actions in th
     const workspace = container.querySelector('[data-testid="workspace"]');
     expect(workspace?.getAttribute("data-board-search-open")).toBe("true");
     expect(workspace?.getAttribute("data-board-filter-open")).toBe("true");
+    expect(container.querySelector('button[aria-label="Close search"]')).not.toBeNull();
   } finally {
     mockLiveQueryData = undefined;
     act(() => root.unmount());

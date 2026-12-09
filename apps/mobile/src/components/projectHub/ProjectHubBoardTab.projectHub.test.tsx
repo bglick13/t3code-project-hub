@@ -6,11 +6,12 @@ import {
   EnvironmentId,
   ProjectId,
   ThreadId,
+  type ProjectBoardPost,
   type ProjectBoardTask,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { act, useState, type ReactNode } from "react";
+import { act, useImperativeHandle, useState, type ReactNode, type Ref } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
 
@@ -24,6 +25,16 @@ const releaseLeaseSpy = vi.fn();
 const updateTaskSpy = vi.fn();
 const grantReviewRoundSpy = vi.fn();
 const createPostSpy = vi.fn();
+const scrollToIndexSpy = vi.fn();
+const runAtomCommandMock = vi.fn(async () => ({
+  _tag: "Success" as const,
+  value: {
+    posts: [] as ReadonlyArray<ProjectBoardPost>,
+    nextCursor: null as string | null,
+    hasMore: false,
+    totalCount: 0,
+  },
+}));
 
 vi.mock("react-native", () => {
   const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -79,27 +90,50 @@ vi.mock("react-native-safe-area-context", () => ({
 
 vi.mock("@legendapp/list/react-native", () => ({
   LegendList: <T,>({
+    ref,
+    testID,
     data,
     renderItem,
     keyExtractor,
+    ListHeaderComponent,
+    ListEmptyComponent,
+    ListFooterComponent,
   }: {
+    ref?: Ref<{ scrollToIndex: (params: unknown) => void }>;
+    testID?: string;
     data: ReadonlyArray<T>;
     renderItem: (info: { item: T; index: number }) => ReactNode;
     keyExtractor: (item: T, index: number) => string;
-  }) => (
-    <div data-testid="board-list">
-      {data.map((item, index) => (
-        <div key={keyExtractor(item, index)}>{renderItem({ item, index })}</div>
-      ))}
-    </div>
-  ),
+    ListHeaderComponent?: ReactNode;
+    ListEmptyComponent?: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) => {
+    useImperativeHandle(
+      ref,
+      () => ({
+        scrollToIndex: (params: unknown) => {
+          scrollToIndexSpy({ testID: testID ?? "board-list", params });
+        },
+      }),
+      [testID],
+    );
+    return (
+      <div data-testid={testID ?? "board-list"} data-legend-list="true">
+        {ListHeaderComponent}
+        {data.length === 0
+          ? ListEmptyComponent
+          : data.map((item, index) => (
+              <div key={keyExtractor(item, index)}>{renderItem({ item, index })}</div>
+            ))}
+        {ListFooterComponent}
+      </div>
+    );
+  },
 }));
 
 vi.mock("@t3tools/client-runtime/state/runtime", () => ({
-  runAtomCommand: vi.fn(async () => ({
-    _tag: "Success" as const,
-    value: { posts: [], nextCursor: null, hasMore: false, totalCount: 0 },
-  })),
+  runAtomCommand: (...args: ReadonlyArray<unknown>) =>
+    (runAtomCommandMock as (...inner: ReadonlyArray<unknown>) => unknown)(...args),
 }));
 
 vi.mock("../../state/entities", () => ({
@@ -280,7 +314,10 @@ vi.mock("./ProjectHubMarkdown", () => ({
 }));
 
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
-import { createInitialProjectHubBoardState } from "./projectHubLayout";
+import {
+  createInitialProjectHubBoardState,
+  type ProjectHubDeepLinkParams,
+} from "./projectHubLayout";
 
 const FIXED_NOW = "2026-12-09T10:00:00.000Z";
 const EXPIRED_LEASE_ISO = "2020-01-01T00:00:00.000Z";
@@ -314,7 +351,28 @@ function makeTask(
   };
 }
 
-function makeSnapshot(tasks: ReadonlyArray<ProjectBoardTask>): ProjectHubSnapshot {
+function makePost(
+  overrides: Partial<ProjectBoardPost> & { readonly id: string; readonly body: string },
+): ProjectBoardPost {
+  return {
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    taskId: null,
+    authorKind: "worker",
+    authorLabel: "Worker",
+    authorThreadId: null,
+    kind: "note",
+    mentions: [],
+    artifactIds: [],
+    createdAt: FIXED_NOW,
+    ...overrides,
+  };
+}
+
+function makeSnapshot(
+  tasks: ReadonlyArray<ProjectBoardTask>,
+  recentPosts: ReadonlyArray<ProjectBoardPost> = [],
+): ProjectHubSnapshot {
   return {
     projectId: PROJECT_ID,
     config: {
@@ -357,7 +415,7 @@ function makeSnapshot(tasks: ReadonlyArray<ProjectBoardTask>): ProjectHubSnapsho
       },
     ],
     tasks: [...tasks],
-    recentPosts: [],
+    recentPosts: [...recentPosts],
     memoryFiles: [],
     artifacts: [],
     timers: [],
@@ -371,9 +429,12 @@ function makeSnapshot(tasks: ReadonlyArray<ProjectBoardTask>): ProjectHubSnapsho
 
 function BoardHarness(props: {
   readonly snapshot: ProjectHubSnapshot;
+  readonly deepLink?: ProjectHubDeepLinkParams | null;
   readonly onSelectThread?: (threadId: ThreadId) => void;
 }) {
-  const [boardState, setBoardState] = useState(() => createInitialProjectHubBoardState());
+  const [boardState, setBoardState] = useState(() =>
+    createInitialProjectHubBoardState(props.deepLink),
+  );
   return (
     <ProjectHubBoardTab
       environmentId={ENV_ID}
@@ -581,6 +642,90 @@ it("collapses Board chrome by default, renders scannable grouped task rows witho
     });
     expect(container.querySelector('[data-testid="board-list"]')?.textContent).toContain("#222");
   } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders Task Detail Sheet replies in a virtualized LegendList and scrolls directly to a deep-linked highlighted post", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  scrollToIndexSpy.mockReset();
+
+  const task = makeTask({
+    id: "task-222",
+    seq: 222,
+    title: "Virtualize task replies",
+    description: "Keep long task threads fast.",
+  });
+  const replies: ReadonlyArray<ProjectBoardPost> = [
+    makePost({
+      id: "post-latest",
+      taskId: task.id,
+      body: "Latest reply",
+      createdAt: "2026-12-09T10:03:00.000Z",
+    }),
+    makePost({
+      id: "post-middle",
+      taskId: task.id,
+      body: "Middle reply",
+      createdAt: "2026-12-09T10:02:00.000Z",
+    }),
+    makePost({
+      id: "post-target",
+      taskId: task.id,
+      body: "Highlighted notification reply",
+      createdAt: "2026-12-09T10:01:00.000Z",
+    }),
+  ];
+  runAtomCommandMock.mockImplementation(async () => ({
+    _tag: "Success" as const,
+    value: {
+      posts: replies,
+      nextCursor: null,
+      hasMore: false,
+      totalCount: replies.length,
+    },
+  }));
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <BoardHarness
+          snapshot={makeSnapshot([task], replies)}
+          deepLink={{ taskId: task.id, postId: "post-target" }}
+        />,
+      );
+    });
+
+    const detailSheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Task #222"]',
+    )!;
+    expect(detailSheet).not.toBeNull();
+
+    // Task Detail Sheet renders replies inside a virtualized LegendList rather than a plain ScrollView.
+    const detailList = detailSheet.querySelector<HTMLElement>(
+      '[data-testid="task-detail-list"][data-legend-list="true"]',
+    );
+    expect(detailList).not.toBeNull();
+    expect(detailList?.textContent).toContain("Highlighted notification reply");
+
+    // Highlight scroll targets the Task Detail LegendList at the highlighted reply's index (2).
+    expect(scrollToIndexSpy).toHaveBeenCalledExactlyOnceWith({
+      testID: "task-detail-list",
+      params: {
+        index: 2,
+        animated: true,
+        viewPosition: 0.25,
+      },
+    });
+  } finally {
+    runAtomCommandMock.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: { posts: [], nextCursor: null, hasMore: false, totalCount: 0 },
+    }));
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }
