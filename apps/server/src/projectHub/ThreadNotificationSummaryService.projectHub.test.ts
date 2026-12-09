@@ -161,6 +161,13 @@ describe("ThreadNotificationSummaryService", () => {
         }),
       );
       assert.isNull(yield* service.getSummary({ threadId: THREAD_B, runId: RUN_1 }));
+
+      const quotedAndBacktick = yield* service.setSummary({
+        threadId: THREAD_A,
+        runId: RUN_1,
+        summary: 'Updated password="my-secret-value" and Bearer `secret12345678`',
+      });
+      assert.equal(quotedAndBacktick, "Updated password=[redacted] and Bearer [redacted]");
     }),
   );
 
@@ -226,6 +233,13 @@ describe("ThreadNotificationSummaryService", () => {
         "Bearer `secret12345678`\n\nDeployed staging build.",
       ),
       "Deployed staging build.",
+    );
+
+    assert.equal(
+      ThreadNotificationSummaryService.extractNotificationSummaryFromText(
+        "Configured password=\"my-secret-value\" and token='abc123456789' successfully.",
+      ),
+      "Configured password=[redacted] and token=[redacted] successfully.",
     );
 
     assert.isNull(

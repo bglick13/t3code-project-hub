@@ -375,6 +375,31 @@ describe("CoordinatorAwarenessPublisher rich summaries", () => {
             yield* outbox.markRead(PROJECT_ID, leakyNotice.id);
             yield* publisher.reconcile;
 
+            const leakyChoice = yield* outbox.publish({
+              projectId: PROJECT_ID,
+              level: "attention",
+              title: 'Rotate password="my-secret-value" and Bearer `secret12345678`?',
+              body: "Confirm in the Outbox.",
+              options: [
+                { id: "yes", label: "Rotate" },
+                { id: "no", label: "Skip" },
+              ],
+              nowIso: NOW,
+            });
+            yield* publisher.reconcile;
+            const scrubbedChoice = harness.published.at(-1);
+            assert.equal(
+              scrubbedChoice?.headline,
+              "Rotate password=[redacted] and Bearer [redacted]?",
+            );
+            assert.isUndefined(scrubbedChoice?.actions);
+            assert.isUndefined(scrubbedChoice?.actionTarget);
+            assert.notInclude(scrubbedChoice?.headline ?? "", "my-secret-value");
+            assert.notInclude(scrubbedChoice?.headline ?? "", "secret12345678");
+
+            yield* outbox.markRead(PROJECT_ID, leakyChoice.id);
+            yield* publisher.reconcile;
+
             yield* outbox.publish({
               projectId: PROJECT_ID,
               level: "urgent",

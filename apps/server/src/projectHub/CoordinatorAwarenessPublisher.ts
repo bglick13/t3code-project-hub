@@ -69,6 +69,7 @@ function leadActions(
 ): Pick<RelayAgentActivityState, "actions" | "actionTarget"> {
   const question = lead?.failure === false ? lead.question : null;
   if (lead == null || question == null) return {};
+  if (clipRelayHeadline(lead.title, "Coordinator needs you") !== headline) return {};
   const encoded = {
     actions: question.options.map((option) => ({ id: option.id, label: option.label })),
     actionTarget: { projectId, outboxId: lead.id, revision: question.revision },
