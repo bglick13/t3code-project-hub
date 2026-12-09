@@ -1,3 +1,4 @@
+import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import {
   bucketProjectHubThreads,
   type ProjectHubThreadBucket,
@@ -6,7 +7,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import type { ThreadId } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, ChevronDownIcon, MessageSquareIcon, OrbitIcon } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
@@ -184,36 +185,39 @@ export function ExpandedArtifactThreadPicker({
     artifactAuthor !== null ||
     activeThreads.length > 0 ||
     settledThreads.length > 0;
+  // Base UI focuses a Menu.List on click open; keep small menus without a filter as they were.
+  const Items = showSearch ? MenuPrimitive.List : Fragment;
 
-  return (
-    <div className="min-w-0 max-w-full">
-      <Menu
-        onOpenChange={(open) => {
-          if (!open) setQuery("");
-        }}
+  const menu = (
+    <Menu
+      onOpenChange={(open) => {
+        if (!open) setQuery("");
+      }}
+    >
+      <MenuTrigger
+        aria-label={gt`Switch chat thread (${{ thread: activeLabel }})`}
+        render={<Button size="xs" variant="outline" className="min-w-0 max-w-full" />}
       >
-        <MenuTrigger
-          aria-label={gt`Switch chat thread (${{ thread: activeLabel }})`}
-          render={<Button size="xs" variant="outline" className="min-w-0 max-w-full" />}
-        >
-          {selectedWorkerThread === null ? (
-            <OrbitIcon aria-hidden="true" />
-          ) : (
-            <MessageSquareIcon aria-hidden="true" />
-          )}
-          <span className="max-w-44 truncate">{activeLabel}</span>
-          <ChevronDownIcon aria-hidden="true" />
-        </MenuTrigger>
-        <MenuPopup align="start" className="w-72">
-          {showSearch ? (
-            <MenuSearchInput
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={gt`Filter threads...`}
-              aria-label={gt`Filter project threads`}
-            />
-          ) : null}
-
+        {selectedWorkerThread === null ? (
+          <OrbitIcon aria-hidden="true" />
+        ) : (
+          <MessageSquareIcon aria-hidden="true" />
+        )}
+        <span className="max-w-44 truncate">{activeLabel}</span>
+        <ChevronDownIcon aria-hidden="true" />
+      </MenuTrigger>
+      <MenuPopup align="start" className="w-72">
+        {showSearch ? (
+          <MenuSearchInput
+            autoFocus
+            render={<MenuPrimitive.Input />}
+            value={query}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            placeholder={gt`Filter threads...`}
+            aria-label={gt`Filter project threads`}
+          />
+        ) : null}
+        <Items>
           {showCoordinatorOption ? (
             <MenuItem onClick={() => onSelectThread(null)}>
               <CheckIcon
@@ -315,8 +319,18 @@ export function ExpandedArtifactThreadPicker({
               <T>No matching threads</T>
             </div>
           ) : null}
-        </MenuPopup>
-      </Menu>
+        </Items>
+      </MenuPopup>
+    </Menu>
+  );
+
+  return (
+    <div className="min-w-0 max-w-full">
+      {showSearch ? (
+        <MenuPrimitive.FilterProvider filter={null}>{menu}</MenuPrimitive.FilterProvider>
+      ) : (
+        menu
+      )}
     </div>
   );
 }

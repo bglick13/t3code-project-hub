@@ -594,3 +594,136 @@ it("defaults expanded Artifact split view to Coordinator, swaps to producing/wor
     .element(screen.getByRole("button", { name: "Switch chat thread (Coordinator)" }))
     .toBeVisible();
 });
+
+it("focuses the filter input on open with 6+ worker threads, keeps focus while typing spaces or hovering rows, and switches to the filtered thread", async () => {
+  await page.viewport(1440, 900);
+
+  const artifact = makeMarkdownArtifact({
+    id: "art-filter-1",
+    slug: "filter-spec",
+    title: "Filterable Spec",
+    sourceThreadId: AUTHOR_THREAD_ID,
+    updatedAt: "2026-12-09T11:55:00.000Z",
+  });
+
+  const targetThreadId = ThreadId.make("thread-worker-release-notes");
+  const coordShell = makeThread({
+    id: COORD_THREAD_ID,
+    title: "Coordinator",
+    updatedAt: "2026-12-09T11:59:00.000Z",
+  });
+  const workers = [
+    makeThread({
+      id: AUTHOR_THREAD_ID,
+      title: "Implement Spec Draft",
+      updatedAt: "2026-12-09T11:50:00.000Z",
+    }),
+    makeThread({
+      id: OTHER_WORKER_ID,
+      title: "Investigate Perf Spike",
+      remoteWorking: true,
+      updatedAt: "2026-12-09T11:58:00.000Z",
+    }),
+    makeThread({
+      id: SECOND_AUTHOR_ID,
+      title: "Draft Rollout Checklist",
+      updatedAt: "2026-12-09T11:45:00.000Z",
+    }),
+    makeThread({
+      id: targetThreadId,
+      title: "Release Notes Polish",
+      updatedAt: "2026-12-09T11:40:00.000Z",
+    }),
+    makeThread({
+      id: ThreadId.make("thread-worker-sidebar"),
+      title: "Fix Sidebar Layout",
+      updatedAt: "2026-12-09T11:35:00.000Z",
+    }),
+    makeThread({
+      id: ThreadId.make("thread-worker-settled"),
+      title: "Refactor Board Sync",
+      settledAt: "2026-12-09T11:30:00.000Z",
+      updatedAt: "2026-12-09T11:30:00.000Z",
+    }),
+  ];
+
+  mockState.projectThreads = [coordShell, ...workers];
+  mockState.artifactsById = {
+    [artifact.meta.id]: artifact.content,
+  };
+  mockState.commentsByArtifactId = {
+    [artifact.meta.id]: [],
+  };
+
+  const snapshot = makeSnapshot([artifact.meta]);
+
+  await using screen = await render(
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubSplitWorkspace
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        projectName="t3code"
+        workspaceRoot="/workspace/t3code"
+        snapshot={snapshot}
+        requestedTab="artifacts"
+        navigationKey="expanded-picker-filter-test"
+        focusRequest={null}
+        environmentOptions={[]}
+        onSelectEnvironment={vi.fn()}
+      />
+    </div>,
+  );
+
+  await expect.element(screen.getByText(/Paragraph 1: Detailed design notes/)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Expand artifact" }));
+  await expect
+    .element(screen.getByTestId("embedded-thread"))
+    .toHaveAttribute("data-thread-id", COORD_THREAD_ID);
+
+  await userEvent.click(screen.getByRole("button", { name: "Switch chat thread (Coordinator)" }));
+
+  const filterInput = page.getByRole("searchbox", { name: "Filter project threads" });
+  await expect.element(filterInput).toBeVisible();
+  await expect.element(filterInput).toHaveFocus();
+
+  // Pointer hover across menu rows must not steal focus from the filter input.
+  await userEvent.hover(page.getByRole("menuitem", { name: /Investigate Perf Spike/ }));
+  await expect.element(filterInput).toHaveFocus();
+
+  // Typing a query with spaces across pointer hovers and pressing Enter with no highlighted item
+  // keeps focus in the filter and does not accidentally switch threads.
+  await userEvent.keyboard("Release ");
+  await expect.element(filterInput).toHaveFocus();
+  await expect.element(filterInput).toHaveValue("Release ");
+  await expect
+    .element(screen.getByTestId("embedded-thread"))
+    .toHaveAttribute("data-thread-id", COORD_THREAD_ID);
+
+  await userEvent.hover(page.getByRole("menuitem", { name: /Release Notes Polish/ }));
+  await expect.element(filterInput).toHaveFocus();
+
+  await userEvent.keyboard("Notes{Enter}");
+  await expect.element(filterInput).toHaveFocus();
+  await expect.element(filterInput).toHaveValue("Release Notes");
+  await expect
+    .element(screen.getByTestId("embedded-thread"))
+    .toHaveAttribute("data-thread-id", COORD_THREAD_ID);
+
+  await expect
+    .element(page.getByRole("menuitem", { name: /Investigate Perf Spike/ }))
+    .not.toBeInTheDocument();
+  const matchedItem = page.getByRole("menuitem", { name: /Release Notes Polish/ });
+  await expect.element(matchedItem).toBeVisible();
+
+  await userEvent.click(matchedItem);
+
+  await expect
+    .element(screen.getByTestId("embedded-thread"))
+    .toHaveAttribute("data-thread-id", targetThreadId);
+  await expect
+    .element(screen.getByTestId("embedded-thread"))
+    .toHaveAttribute("data-coordinator-thread", "false");
+  await expect
+    .element(screen.getByRole("button", { name: "Switch chat thread (Release Notes Polish)" }))
+    .toBeVisible();
+});
