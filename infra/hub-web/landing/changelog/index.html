@@ -401,14 +401,51 @@
         <div class="release-bar">
           <div class="release-bar-meta">
             <span class="release-bar-label">Latest release</span>
-            <a class="release-bar-tag" href="#v0.1.13-nightly.20261208.31">v0.1.13-nightly.20261208.31</a>
+            <a class="release-bar-tag" href="#v0.1.15-nightly.20261209.32">v0.1.15-nightly.20261209.32</a>
             <span class="badge badge-nightly">Nightly</span>
-            <time datetime="2026-12-08">Dec 8, 2026</time>
+            <time datetime="2026-12-09">Dec 9, 2026</time>
           </div>
           <a class="release-bar-link" href="https://github.com/pangramlabs/t3code-project-hub/releases">All GitHub Releases →</a>
         </div>
 
         <div class="releases">
+          <article class="release" id="v0.1.15-nightly.20261209.32">
+            <header class="release-header">
+              <div class="release-title">
+                <h2>
+                  <a class="release-tag" href="#v0.1.15-nightly.20261209.32">v0.1.15-nightly.20261209.32</a>
+                  <a class="permalink" href="#v0.1.15-nightly.20261209.32" aria-label="Permalink to v0.1.15-nightly.20261209.32">#</a>
+                </h2>
+                <span class="badge badge-nightly">Nightly</span>
+              </div>
+              <time class="release-date" datetime="2026-12-09">Dec 9, 2026</time>
+            </header>
+            <p class="release-summary">Synced with upstream T3 Code v0.1.15+ (1,783 upstream commits) and a comprehensive Desktop &amp; Mobile Project Hub UI declutter — calmer hierarchy, plain-language copy, flattened cards, and ~195px reclaimed on iPhone Board.</p>
+            <section class="category-group">
+              <h3 class="category category-new">New</h3>
+              <ul class="changes">
+                <li><strong>Upstream T3 Code v0.1.15+ sync</strong>: Brought in 1,783 upstream commits (including upstream DB migrations v126–v133, provider/UI improvements, and bugfixes) via our new zero-force-push merge workflow while keeping Project Hub state isolated and all prior release tags intact.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-improved">Improved</h3>
+              <ul class="changes">
+                <li><strong>Calmer copy &amp; exception-only status indicators (Web &amp; Mobile)</strong>: Removed always-on healthy badges (<code>Delivering alerts</code>, <code>Active</code>, <code>Enabled</code>, healthy Slack <code>Connected</code>, idle mobile sidebar dot) so status indicators only fire when attention is needed. Replaced internal DB/enum jargon (<code>#seq</code>, <code>Release Lease</code>, <code>Human-Signed Laws</code>, <code>Probation</code>, <code>Fail-closed operator allowlist</code>) with plain language (<code>Newest</code>/<code>Oldest</code>, <code>Unassign</code>, <code>Project Rules</code>, <code>Suggested Rules</code>, <code>Approve</code>, and clear Slack access copy), and made expiring task lease warnings update live as time passes.</li>
+                <li><strong>Desktop Hub Overview, Board &amp; Artifacts redesign</strong>: Replaced Overview&#39;s 6-box KPI grid with a clickable exception-first status strip, promoted Outbox decisions to flat hairline-divided rows, moved Politeness/Models/Federation/Disable controls into a right-side Hub Settings Sheet, refactored Board task cards into scannable hairline rows with accessible overflow menus, simplified Artifact rows and viewer toolbars into clean primary actions + overflow menus, flattened Threads thumbnails and Slack operator lists, and collapsed Dream Run pill stacks into clean single-line summaries.</li>
+                <li><strong>Mobile Hub chrome collapse &amp; grouped task rows</strong>: Removed duplicate Overview identity/Wake chrome, replaced 4 rigid KPI tiles with a grouped 4-column tappable summary bar, moved Quiet Hours &amp; Turn off Hub into a native Hub Settings Sheet, replaced the cramped 5-tab <code>SegmentedControl</code> with a scrollable underline tab strip, collapsed Board&#39;s 8 stacked chrome bars into 3 compact rows (reclaiming ~195px on iPhone), and simplified 13-chip task cards into native iOS grouped cells backed by a virtualized Task Detail Sheet with deep-link reply scrolling.</li>
+              </ul>
+            </section>
+            <section class="category-group">
+              <h3 class="category category-fixed">Fixed</h3>
+              <ul class="changes">
+                <li><strong>1-Click Slack OAuth browser confirmation</strong>: Switched the Slack OAuth confirmation page <code>Referrer-Policy</code> to <code>same-origin</code> (and widened CSP <code>form-action</code> to <code>https://*.slack.com</code>) so browsers send the real origin instead of <code>Origin: null</code> when clicking <strong>Continue to Slack</strong>.</li>
+              </ul>
+            </section>
+            <div class="release-footer">
+              <a href="https://github.com/pangramlabs/t3code-project-hub/releases/tag/v0.1.15-nightly.20261209.32">View release on GitHub →</a>
+            </div>
+          </article>
+
           <article class="release" id="v0.1.13-nightly.20261208.31">
             <header class="release-header">
               <div class="release-title">

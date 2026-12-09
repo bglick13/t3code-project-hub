@@ -12,6 +12,24 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261209.32 — 2026-12-09
+
+Synced with upstream T3 Code v0.1.15+ (1,783 upstream commits) and a comprehensive Desktop & Mobile Project Hub UI declutter — calmer hierarchy, plain-language copy, flattened cards, and ~195px reclaimed on iPhone Board.
+
+### New
+
+- **Upstream T3 Code v0.1.15+ sync**: Brought in 1,783 upstream commits (including upstream DB migrations v126–v133, provider/UI improvements, and bugfixes) via our new zero-force-push merge workflow while keeping Project Hub state isolated and all prior release tags intact.
+
+### Improved
+
+- **Calmer copy & exception-only status indicators (Web & Mobile)**: Removed always-on healthy badges (`Delivering alerts`, `Active`, `Enabled`, healthy Slack `Connected`, idle mobile sidebar dot) so status indicators only fire when attention is needed. Replaced internal DB/enum jargon (`#seq`, `Release Lease`, `Human-Signed Laws`, `Probation`, `Fail-closed operator allowlist`) with plain language (`Newest`/`Oldest`, `Unassign`, `Project Rules`, `Suggested Rules`, `Approve`, and clear Slack access copy), and made expiring task lease warnings update live as time passes.
+- **Desktop Hub Overview, Board & Artifacts redesign**: Replaced Overview's 6-box KPI grid with a clickable exception-first status strip, promoted Outbox decisions to flat hairline-divided rows, moved Politeness/Models/Federation/Disable controls into a right-side Hub Settings Sheet, refactored Board task cards into scannable hairline rows with accessible overflow menus, simplified Artifact rows and viewer toolbars into clean primary actions + overflow menus, flattened Threads thumbnails and Slack operator lists, and collapsed Dream Run pill stacks into clean single-line summaries.
+- **Mobile Hub chrome collapse & grouped task rows**: Removed duplicate Overview identity/Wake chrome, replaced 4 rigid KPI tiles with a grouped 4-column tappable summary bar, moved Quiet Hours & Turn off Hub into a native Hub Settings Sheet, replaced the cramped 5-tab `SegmentedControl` with a scrollable underline tab strip, collapsed Board's 8 stacked chrome bars into 3 compact rows (reclaiming ~195px on iPhone), and simplified 13-chip task cards into native iOS grouped cells backed by a virtualized Task Detail Sheet with deep-link reply scrolling.
+
+### Fixed
+
+- **1-Click Slack OAuth browser confirmation**: Switched the Slack OAuth confirmation page `Referrer-Policy` to `same-origin` (and widened CSP `form-action` to `https://*.slack.com`) so browsers send the real origin instead of `Origin: null` when clicking **Continue to Slack**.
+
 ## v0.1.13-nightly.20261208.31 — 2026-12-08
 
 1-Click Slack OAuth onboarding via `relay.b3hub.dev` — connect Slack to your Project Hubs with zero token copy-paste or manual Slack app setup — plus the new blue-and-white porcelain app icon.
