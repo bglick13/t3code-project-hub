@@ -9,7 +9,7 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import "../../index.css";
 
 const ENV_ID = EnvironmentId.make("env-board");
@@ -1105,7 +1105,7 @@ it("shows a delivered branch as In review with review round, short headSha, land
   await expect.element(screen.getByText("abc1234", { exact: true }).first()).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Reopen" })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
-  expect(screen.container.textContent).not.toContain("Release Lease");
+  expect(screen.container.textContent).not.toContain("Unassign");
 
   // Opening task detail also shows the review round and short headSha.
   await userEvent.click(screen.getByRole("button", { name: /OAuth PKCE Refresh/ }));
@@ -1139,7 +1139,7 @@ it("hides Board task actions and post composers from a session without permissio
       { container },
     );
     await expect.element(screen.getByText("OAuth PKCE Refresh").first()).toBeVisible();
-    for (const label of ["Complete", "Fail", "Cancel", "Reopen", "Release Lease"]) {
+    for (const label of ["Complete", "Fail", "Cancel", "Reopen", "Unassign"]) {
       expect(screen.getByRole("button", { name: label }).elements()).toHaveLength(0);
     }
 
@@ -1468,7 +1468,7 @@ it("loads aged-out mention-only related posts, keeps Posts filters & counts isol
   expect(screen.container.querySelector('[data-board-task-id="task-24"]')).toBeNull();
 });
 
-it("sorts tasks by Priority (default), Recently updated, Newest (#seq), and Oldest (#seq)", async () => {
+it("sorts tasks by Priority (default), Recently updated, Newest, and Oldest", async () => {
   await page.viewport(1200, 800);
   const base = makeSearchSnapshot();
   const snapshot: ProjectHubSnapshot = {
@@ -1530,14 +1530,14 @@ it("sorts tasks by Priority (default), Recently updated, Newest (#seq), and Olde
   await userEvent.click(page.getByRole("option", { name: "Recently updated" }));
   expect(renderedTaskIds()).toEqual(["task-ready-p50", "task-ready-p2", "task-completed-p1"]);
 
-  // Newest (#seq).
+  // Newest.
   await userEvent.click(sortTrigger);
-  await userEvent.click(page.getByRole("option", { name: "Newest (#seq)" }));
+  await userEvent.click(page.getByRole("option", { name: "Newest" }));
   expect(renderedTaskIds()).toEqual(["task-ready-p2", "task-ready-p50", "task-completed-p1"]);
 
-  // Oldest (#seq).
+  // Oldest.
   await userEvent.click(sortTrigger);
-  await userEvent.click(page.getByRole("option", { name: "Oldest (#seq)" }));
+  await userEvent.click(page.getByRole("option", { name: "Oldest" }));
   expect(renderedTaskIds()).toEqual(["task-completed-p1", "task-ready-p50", "task-ready-p2"]);
 });
 
@@ -2033,4 +2033,85 @@ it("renders Round N/M badges and +1 round override button at review cap when hos
       (btn) => btn.textContent?.trim() === "+1 round",
     ),
   ).toBeUndefined();
+});
+
+it("uses Unassign, hides healthy leases, and omits raw authorKind and standard post kind pills", async () => {
+  await page.viewport(1200, 800);
+  using _timers = fakeTimers();
+  vi.setSystemTime(new Date("2026-12-09T03:00:00.000Z"));
+  const base = makeSearchSnapshot();
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    tasks: [
+      {
+        ...base.tasks[0]!,
+        id: "task-healthy-lease",
+        seq: 41,
+        title: "Healthy Lease Task",
+        status: "claimed",
+        leaseExpiresAt: "2026-12-09T03:18:00.000Z",
+      },
+      {
+        ...base.tasks[0]!,
+        id: "task-expiring-lease",
+        seq: 42,
+        title: "Expiring Lease Task",
+        status: "claimed",
+        leaseExpiresAt: "2026-12-09T03:02:00.000Z",
+      },
+    ],
+    recentPosts: [
+      {
+        ...base.recentPosts[0]!,
+        id: "post-note-1",
+        authorKind: "worker",
+        authorLabel: "Builder",
+        kind: "note",
+        body: "Shipped the initial draft",
+      },
+      {
+        ...base.recentPosts[0]!,
+        id: "post-decision-1",
+        authorKind: "coordinator",
+        authorLabel: "Coordinator",
+        kind: "decision",
+        body: "Approved architecture",
+      },
+      {
+        ...base.recentPosts[0]!,
+        id: "post-sys-1",
+        authorKind: "system",
+        authorLabel: "System",
+        kind: "system_event",
+        body: "Task claimed automatically",
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+  );
+
+  const healthyCard = screen.container.querySelector('[data-board-task-id="task-healthy-lease"]');
+  const expiringCard = screen.container.querySelector('[data-board-task-id="task-expiring-lease"]');
+  expect(healthyCard?.textContent).toContain("Unassign");
+  expect(healthyCard?.textContent).not.toContain("Release Lease");
+  expect(healthyCard?.textContent).not.toContain("lease");
+  expect(healthyCard?.textContent).not.toContain("Expiring");
+  expect(expiringCard?.textContent).toContain("Expiring");
+
+  await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
+  const noteCard = screen.container.querySelector('[data-board-post-id="post-note-1"]');
+  const decisionCard = screen.container.querySelector('[data-board-post-id="post-decision-1"]');
+  const sysCard = screen.container.querySelector('[data-board-post-id="post-sys-1"]');
+  expect(noteCard?.textContent).not.toContain("worker");
+  expect(noteCard?.textContent).not.toContain("note");
+  expect(decisionCard?.textContent).toContain("Decision");
+  expect(decisionCard?.textContent).not.toContain("coordinator");
+  expect(sysCard?.textContent).not.toContain("system_event");
 });

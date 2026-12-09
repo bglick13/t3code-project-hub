@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { formatHubTimestamp, formatTimerSchedule } from "./projectHubUtils";
+import {
+  boardPostKindLabel,
+  formatHubTimestamp,
+  formatTimerSchedule,
+  getTaskLeaseAlert,
+  outboxLevelLabel,
+  timerKindLabel,
+} from "./projectHubUtils";
 
 describe("projectHubUtils (web)", () => {
   afterEach(() => {
@@ -39,5 +46,32 @@ describe("projectHubUtils (web)", () => {
       }),
     ).toBe("Daily at 03:00 (America/New_York)");
     expect(formatTimerSchedule({ type: "fixed_time", timeOfDay: "03:00" })).toBe("Daily at 03:00");
+  });
+
+  it("humanizes outbox levels, timer kinds, and board post kinds without raw enum strings", () => {
+    expect(outboxLevelLabel("urgent")).toBe("Urgent");
+    expect(outboxLevelLabel("attention")).toBe("Action needed");
+    expect(outboxLevelLabel("digest")).toBe("Digest");
+    expect(outboxLevelLabel("silent")).toBe("Silent");
+
+    expect(timerKindLabel("fixed_time")).toBe("Daily");
+    expect(timerKindLabel("interval")).toBe("Repeating");
+    expect(timerKindLabel("followup")).toBe("One-time");
+    expect(timerKindLabel("dream")).toBe("Dream");
+
+    expect(boardPostKindLabel("decision")).toBe("Decision");
+    expect(boardPostKindLabel("handoff")).toBe("Handoff");
+    expect(boardPostKindLabel("review")).toBe("Review");
+    expect(boardPostKindLabel("system_event")).toBe("System event");
+  });
+
+  it("only flags task leases that are expired or expiring within 5 minutes", () => {
+    const now = Date.parse("2026-12-09T03:00:00.000Z");
+    expect(getTaskLeaseAlert(null, now)).toBeNull();
+    expect(getTaskLeaseAlert("2026-12-09T03:18:00.000Z", now)).toBeNull();
+    expect(getTaskLeaseAlert("2026-12-09T03:05:00.000Z", now)).toBeNull();
+    expect(getTaskLeaseAlert("2026-12-09T03:04:59.000Z", now)).toBe("expiring_soon");
+    expect(getTaskLeaseAlert("2026-12-09T03:00:00.000Z", now)).toBe("expired");
+    expect(getTaskLeaseAlert("2026-12-09T02:55:00.000Z", now)).toBe("expired");
   });
 });

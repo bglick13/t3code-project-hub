@@ -914,7 +914,7 @@ it("keeps the newest search results when an older search lands late", async () =
   expect(page.getByText("Newest hit").query()).not.toBeNull();
 });
 
-it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empty, and supports quiet 1-click actions with permission gating", async () => {
+it("labels Project Rules and Facts, hides Suggested Rules when empty, and supports quiet 1-click actions with permission gating", async () => {
   resetMocks();
   mockState.files.set("INSTRUCTIONS.md", "# Project Instructions\n\n- Keep diffs small.");
   mockState.files.set("facts/chromium.md", "# Chromium Facts\n\n- 2026-11-30: CSP quirk.");
@@ -930,9 +930,9 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     await using _emptyScreen = await renderTab(
       makeSnapshot({ memoryFiles: files, provisionalHabits: [] }),
     );
-    await expect.element(page.getByText("Human-Signed Laws").first()).toBeVisible();
-    await expect.element(page.getByText("Dated Facts").first()).toBeVisible();
-    expect(page.getByRole("region", { name: "Provisional Habits" }).query()).toBeNull();
+    await expect.element(page.getByText("Project Rules").first()).toBeVisible();
+    await expect.element(page.getByText("Facts").first()).toBeVisible();
+    expect(page.getByRole("region", { name: "Suggested Rules" }).query()).toBeNull();
   }
 
   // 2. When stale + active + dismissed habits exist, show compact banner with 1-click Prune stale
@@ -986,7 +986,7 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     await using _screen = await renderTab(
       makeSnapshot({ memoryFiles: files, provisionalHabits: habits }),
     );
-    const region = page.getByRole("region", { name: "Provisional Habits" });
+    const region = page.getByRole("region", { name: "Suggested Rules" });
     await expect.element(region).toBeVisible();
     await expect.element(region.getByText("1 stale")).toBeVisible();
     await expect.element(region.getByText("1 active")).toBeVisible();
@@ -1002,7 +1002,7 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     });
 
     // Expand the drawer to review individual habits.
-    await userEvent.click(region.getByRole("button", { name: /Provisional Habits/ }));
+    await userEvent.click(region.getByRole("button", { name: /Suggested Rules/ }));
     await expect.element(region.getByText("Stale · model changed")).toBeVisible();
     await expect.element(region.getByText("Dream · claudeAgent/claude-opus-5-5")).toBeVisible();
     await expect.element(region.getByText("Coordinator · antigravity/gemini-4-neon")).toBeVisible();
@@ -1016,7 +1016,7 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     });
 
     // Promote to Law updates INSTRUCTIONS.md in place when INSTRUCTIONS.md is selected and clean.
-    await userEvent.click(region.getByRole("button", { name: "Promote to Law" }).first());
+    await userEvent.click(region.getByRole("button", { name: "Approve" }).first());
     expect(mockState.promoteHabit).toHaveBeenCalledWith({
       environmentId: ENV_ID,
       input: { projectId: PROJECT_ID, habitId: "habit-stale" },
@@ -1039,13 +1039,11 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     await expect
       .element(
         region.getByText(
-          "Save or discard unsaved INSTRUCTIONS.md edits before promoting a habit to Law.",
+          "Save or discard unsaved INSTRUCTIONS.md edits before approving a suggested rule.",
         ),
       )
       .toBeVisible();
-    await expect
-      .element(region.getByRole("button", { name: "Promote to Law" }).first())
-      .toBeDisabled();
+    await expect.element(region.getByRole("button", { name: "Approve" }).first()).toBeDisabled();
 
     // Cancel edit so INSTRUCTIONS.md is clean again, then start an in-flight Promote to Law
     // and edit INSTRUCTIONS.md while promotion is pending: draft must NOT be overwritten.
@@ -1063,7 +1061,7 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
           resolvePromote = resolve;
         }),
     );
-    await userEvent.click(region.getByRole("button", { name: "Promote to Law" }).first());
+    await userEvent.click(region.getByRole("button", { name: "Approve" }).first());
     await userEvent.click(page.getByRole("button", { name: "Edit", exact: true }));
     await userEvent.fill(
       page.getByRole("textbox", { name: "Memory file content" }),
@@ -1104,7 +1102,7 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
           resolvePromoteCancel = resolve;
         }),
     );
-    await userEvent.click(region.getByRole("button", { name: "Promote to Law" }).first());
+    await userEvent.click(region.getByRole("button", { name: "Approve" }).first());
     await userEvent.click(page.getByRole("button", { name: "Edit", exact: true }));
     await userEvent.fill(
       page.getByRole("textbox", { name: "Memory file content" }),
@@ -1134,11 +1132,11 @@ it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empt
     await using _readOnlyScreen = await renderTab(
       makeSnapshot({ memoryFiles: files, provisionalHabits: habits }),
     );
-    const region = page.getByRole("region", { name: "Provisional Habits" });
+    const region = page.getByRole("region", { name: "Suggested Rules" });
     await expect.element(region).toBeVisible();
     expect(region.getByRole("button", { name: /Prune stale/ }).query()).toBeNull();
-    await userEvent.click(region.getByRole("button", { name: /Provisional Habits/ }));
-    expect(region.getByRole("button", { name: "Promote to Law" }).query()).toBeNull();
+    await userEvent.click(region.getByRole("button", { name: /Suggested Rules/ }));
+    expect(region.getByRole("button", { name: "Approve" }).query()).toBeNull();
     expect(region.getByRole("button", { name: "Keep" }).query()).toBeNull();
     expect(page.getByRole("button", { name: "Edit", exact: true }).query()).toBeNull();
   }

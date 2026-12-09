@@ -12920,8 +12920,6 @@
   "7363ccdde1c00e1f": "审查中",
   "199f5abd4f32d8cd": "优先级",
   "fae91f54997d992d": "最近更新",
-  "e604dd51f7698cbd": "最新 (#seq)",
-  "98ed826889d10801": "最早 (#seq)",
   "1fcdde37476edbbc": "注意",
   "7c409385ad37bca1": "状态",
   "0c9d74566b5f5b61": "Decision",
@@ -12952,7 +12950,6 @@
   "3d5029ce8c266ce2": "帖子",
   "e904777a7570a709": "channel-name",
   "5311fe99da55a65d": "New channel name",
-  "049620d6865cd5ea": "搜索 #seq、任务、label:name、工作线程或帖子...",
   "4a70661e518a0ea1": "搜索看板任务与动态",
   "7396d44bd1e6a2d7": "清除搜索",
   "e540b0f0eb39a298": "按标签筛选",
@@ -12968,7 +12965,6 @@
   "4ee743824757ffbf": "Task description",
   "2d1022624abb85e0": "Labels (comma-separated, e.g. frontend, auth)",
   "7070e84e38bcd4e6": "Task labels",
-  "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
   "0bc7c697468b867f": ["详情 (", ["count"], ")"],
   "16dee85c7df57c7c": "详情",
@@ -12986,7 +12982,6 @@
       }
     ]
   ],
-  "eee3e3b220b94649": "Release Lease",
   "a435b2418134f82c": "标记为已合入",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
@@ -13057,14 +13052,6 @@
       "v": "v"
     }
   ],
-  "473b85fb6d530327": [
-    "lease",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "44b55c7f04f0e00c": "Worker Thread",
   "960c52b8d97eea57": [
     "Updated ",
@@ -13117,7 +13104,6 @@
   "8a3147b95256688f": ["Reverted ", ["path"], " to r", ["revision"]],
   "e3f7fd09d9b80762": "Revert failed",
   "29134ae14e8e2e2e": "Memory search failed",
-  "2acb0955a0569b80": "已提升为人工签署规则",
   "678638aa8d41036c": "提升暂定习惯失败",
   "ea3226e278d71fca": "已重新确认习惯",
   "9f76e67b5b187dc9": "重新确认习惯失败",
@@ -13139,11 +13125,9 @@
   "20c9aea648868d36": "Dream",
   "b1b06e8d3a4b2542": "协调器",
   "ec2907065395afb4": "工作线程",
-  "d2640264c5962de3": "暂定习惯",
   "bbbf40df0f40eb1f": [["count"], " 条过时"],
   "0f8bf9c96f5dc5c4": [["count"], " 条生效中"],
   "c1fd50e6ade0de43": [["count"], " 条已忽略"],
-  "2657f57d455ee129": "提升前请保存或放弃 INSTRUCTIONS.md 中未保存的修改",
   "7b1be7423c10f2eb": "Memory 文件",
   "6c8443c96a12b5d0": "调整 Memory 文件列表宽度",
   "7278ca6236e54e36": "Search memory...",
@@ -13157,7 +13141,6 @@
   "6c28abc7b974aa4d": "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
   "1836a2ad3f4e9505": "Memory file content",
   "6a6d83a889929b14": "Close history",
-  "d0eb292ee23db0a8": "暂定习惯",
   "54f603f840ab7d5d": "隐藏已忽略",
   "32cdeee4c7273b19": [
     "Show dismissed (",
@@ -13176,13 +13159,9 @@
     },
     ")"
   ],
-  "4ca8526d81992a73": "在将习惯提升为规则前，请先保存或放弃 INSTRUCTIONS.md 中未保存的修改。",
-  "b9bcaa4ca273f281": "暂无生效中的暂定习惯。点击“显示已忽略”可查看或恢复已清理的习惯。",
   "b8cefd30c14c9aa0": "已过时 · 模型已切换",
   "a4c9877d99af398f": "已过时 · 长期未确认",
-  "77f488fe61f2c751": "试用期",
   "6e96ce482c3d701e": "已忽略",
-  "6f5de4031f22a765": "提升为规则",
   "f81370897dcc6703": "保留",
   "baaf07d893736ec8": "Create",
   "8df468936a4a6c9f": "New Memory File",
@@ -13197,8 +13176,6 @@
   "a8c2b705bbb43a80": "没有匹配结果。",
   "bee2c702378e8669": "No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.",
   "83eba2bd70284146": "没有匹配的文件路径。按 Enter 搜索文件内容。",
-  "7492154dd5e4243f": "人工签署规则",
-  "7f07417284b86b74": "带日期的事实",
   "3312a2b8b7714d1b": "Select a memory file or create a new one.",
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
@@ -13379,7 +13356,6 @@
   "f5599ce6a21cf157": "允许跨项目消息",
   "808bb8e79e3049b3": "允许其他项目的协调器发布更新并唤醒此项目的协调器。",
   "2862794243ac28ef": "提醒礼仪与免打扰时段",
-  "9d9917ee64e1eb67": "正常推送提醒",
   "08af6094d8667646": "提醒频率",
   "a0fb5e3c2a6638da": "控制摘要频率和主动通知。",
   "091a447a279fcc21": [
@@ -22921,11 +22897,9 @@
   "bf856d6089e1ed13": "无法移除 Slack 用户",
   "1edb59e3c3f43915": "已保存 Hub 的 Slack 设置",
   "df32bae282540663": "无法保存 Hub 设置",
-  "247843bbb065b1ab": "通过 Socket Mode 连接您自建的 Slack 应用，向已启用的 Project Hub 协调器发送消息并在原线程中接收关联回复。",
   "45d34123b0d22f4f": "1. 创建 Slack 应用",
   "0f6c0a34db0b0e81": "为此环境创建专用的 Socket Mode 应用，已预填所需权限范围和机器人事件。",
   "b55d03f4bc1ee6e1": ["已保存 (••••", ["last4"], ")，粘贴以轮换"],
-  "8e331128c9aeee65": "默认拒绝的操作员白名单。未列出 Slack 用户的消息将被忽略。",
   "919b6346b7820d61": "通过私信授权自己",
   "de73750934826cbe": "生成一个 10 分钟有效的一次性绑定码，然后私信发送给您的 Slack 机器人以登记您的 Slack 用户 ID。",
   "2507ad05ecc28301": ["移除 Slack 操作员 ", ["userId"]],
@@ -22963,7 +22937,6 @@
   "d315f24763c289a8": "可复制的 Slack 应用 Manifest (YAML)",
   "23fd6ab37bab3be1": "复制 YAML",
   "5a4813c8edb4d8e8": "2. 粘贴令牌并连接",
-  "87856f4df278c599": "令牌仅写入服务器密钥库保存，绝不会返回给浏览器。",
   "4fc1977ec4afca71": [
     "最近错误：",
     {
@@ -22975,8 +22948,6 @@
   "36607da6f70b999c": "机器人 OAuth 令牌 (xoxb-...)",
   "e1dd9a61025d54af": "验证并连接",
   "c9ffb292fd693a9d": "清除令牌",
-  "b12889eb732c0fec": "信任边界：操作系统用户权限",
-  "4a522eabcdad3b6e": "授权 Slack 用户后，他们即可向此环境中已启用的 Project Hub 协调器发送消息。协调器和工作代理以该服务器的操作系统用户权限运行。请仅授权您信任并允许其在此主机拥有 Shell 访问权限的人员。",
   "28fe440297ac2a89": "生成绑定码",
   "017397783d66fb08": [
     "私信您的 Slack 机器人：",
@@ -23037,15 +23008,6 @@
   "dc64cf061742b257": "无法取消 Slack 连接",
   "4727ea4bc1f3cab4": "Slack 工作区",
   "21e61786b1ec8595": "你的 Slack 工作区",
-  "729efdd70370bcd3": [
-    "已通过 B3 Relay 以 ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " 身份连接。"
-  ],
-  "41e84295b262f912": "已通过 B3 Relay 连接。",
   "8487dc3bc9d93e7f": "T3 Connect 隧道离线",
   "0f25de8ea848c2fd": "当此环境的 T3 Connect 隧道重新连接后，Slack 消息和按钮点击将自动恢复，无需重新授权。",
   "e80f97bcbe930dd3": "需要重新连接 Slack",
@@ -23082,8 +23044,6 @@
   "5ab085ed24b53d64": "请在浏览器中完成授权提示以完成工作区连接。",
   "769ccac14f3baab4": "打开 Slack",
   "bc23ec244d1e4bde": "一键配置 Slack",
-  "9b45237481c02e26": "通过 B3 Relay 连接你的 Slack 工作区。你的 Slack 账号将自动获得授权。",
-  "77f736e71c4171fc": "切换到 B3 Relay 后，Slack 授权完成时将替换你的 Socket Mode 令牌。",
   "4ae2793296fae36d": "连接 Slack",
   "5ac8e1234b5e69ad": "一键配置 Slack 需要 T3 Connect",
   "ee07cd83cbff1fc3": [
@@ -23125,5 +23085,56 @@
     }
   ],
   "ab3c73bf669eb44c": "连接后系统会自动授权你的 Slack 账号。请在下方通过 Slack 用户 ID 添加其他团队成员。",
-  "32729ba403aff516": "尚未授权任何 Slack 操作员。请在下方添加 Slack 用户 ID。"
+  "32729ba403aff516": "尚未授权任何 Slack 操作员。请在下方添加 Slack 用户 ID。",
+  "05807f0c4520daf0": "最新",
+  "359c0eb4411d6529": "最早",
+  "4424f8e449421033": "取消分配 Worker 并将任务返回到就绪状态",
+  "d26a05efd1493c01": "搜索任务、#222 或 Worker...",
+  "5890e852e43ee1ed": "依赖任务（例如 #12, #15）",
+  "007f49ad71b4c885": "取消分配",
+  "83f49854e169ffa8": "认领已过期",
+  "8bf4b321139b8f4e": [
+    "即将过期",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "72cb539aeca8ef5d": "已添加到项目规则",
+  "0138bf65b9855c24": "建议规则",
+  "aa7ce33bd6b2a421": "批准前请先保存或放弃 INSTRUCTIONS.md 中未保存的修改",
+  "574daa5135ee17c7": "建议规则",
+  "ec3b19d26cb2fae1": "批准建议规则前，请先保存或放弃 INSTRUCTIONS.md 中未保存的修改。",
+  "5d60b6adec354524": "暂无活跃的建议规则。使用“显示已忽略”可查看或恢复已忽略的规则。",
+  "e9582dee1da6d8e4": "建议",
+  "d85f93c89dbb8103": "项目规则",
+  "df599d5d28354057": "事实",
+  "dafd78eac5714272": "已延迟",
+  "9c39f79714e552f3": "已静默",
+  "ce43e802180a2112": "紧急",
+  "e7f58efffcaa8fd7": "需要处理",
+  "cec27204157e1c11": "摘要",
+  "015720a9daa44b23": "静默",
+  "45f517634aaa218d": "每日",
+  "37b1d4775fa788e7": "重复",
+  "b94554fa5747e772": "一次性",
+  "34f01b252c872df7": "Dream",
+  "ff51a1eca6400c2a": "系统事件",
+  "b57c837d57184ad6": ["工作区 ID：", ["teamId"]],
+  "73e34b2541674fd2": "通过 Socket Mode 连接您自己的 Slack 应用，以便向 Project Hub 协调器发送消息并在同一 Slack 线程中接收回复。",
+  "47a13e8738a1d3f2": "仅列表中的 Slack 用户可以向协调器发送消息，其他人的消息将被忽略。",
+  "7357c642b318b724": [
+    "由 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " 连接。"
+  ],
+  "2add348bb2570b95": "已连接。",
+  "98a4066a458a4779": "一键连接您的 Slack 工作区，您的 Slack 账号将自动获得授权。",
+  "2a92499f9ffe69ff": "在此连接后，一旦 Slack 授权完成，将替换您原有的 Socket Mode 配置。",
+  "ce97b87713de3e88": "Shell 访问警告",
+  "ba73f671c99b399f": "已授权的用户可以在此机器上触发 Shell 命令。请仅添加您信任其访问此主机的人员。"
 }

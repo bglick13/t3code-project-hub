@@ -13694,8 +13694,6 @@
   "7363ccdde1c00e1f": "In review",
   "199f5abd4f32d8cd": "Priority",
   "fae91f54997d992d": "Recently updated",
-  "e604dd51f7698cbd": "Newest (#seq)",
-  "98ed826889d10801": "Oldest (#seq)",
   "1fcdde37476edbbc": "Note",
   "7c409385ad37bca1": "Status",
   "0c9d74566b5f5b61": "Decision",
@@ -13726,7 +13724,6 @@
   "3d5029ce8c266ce2": "Posts",
   "e904777a7570a709": "channel-name",
   "5311fe99da55a65d": "New channel name",
-  "049620d6865cd5ea": "Search #seq, tasks, label:name, workers, or posts...",
   "4a70661e518a0ea1": "Search board tasks and posts",
   "7396d44bd1e6a2d7": "Clear search",
   "e540b0f0eb39a298": "Filter by labels",
@@ -13742,7 +13739,6 @@
   "4ee743824757ffbf": "Task description",
   "2d1022624abb85e0": "Labels (comma-separated, e.g. frontend, auth)",
   "7070e84e38bcd4e6": "Task labels",
-  "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
   "0bc7c697468b867f": ["Details (", ["count"], ")"],
   "16dee85c7df57c7c": "Details",
@@ -13760,7 +13756,6 @@
       }
     ]
   ],
-  "eee3e3b220b94649": "Release Lease",
   "a435b2418134f82c": "Mark Landed",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
@@ -13831,14 +13826,6 @@
       "v": "v"
     }
   ],
-  "473b85fb6d530327": [
-    "lease",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "44b55c7f04f0e00c": "Worker Thread",
   "960c52b8d97eea57": [
     "Updated ",
@@ -13891,7 +13878,6 @@
   "8a3147b95256688f": ["Reverted ", ["path"], " to r", ["revision"]],
   "e3f7fd09d9b80762": "Revert failed",
   "29134ae14e8e2e2e": "Memory search failed",
-  "2acb0955a0569b80": "Promoted to Human-Signed Laws",
   "678638aa8d41036c": "Failed to promote habit",
   "ea3226e278d71fca": "Habit reconfirmed",
   "9f76e67b5b187dc9": "Failed to reconfirm habit",
@@ -13913,11 +13899,9 @@
   "20c9aea648868d36": "Dream",
   "b1b06e8d3a4b2542": "Coordinator",
   "ec2907065395afb4": "Worker",
-  "d2640264c5962de3": "Provisional Habits",
   "bbbf40df0f40eb1f": [["count"], " stale"],
   "0f8bf9c96f5dc5c4": [["count"], " active"],
   "c1fd50e6ade0de43": [["count"], " dismissed"],
-  "2657f57d455ee129": "Save or discard unsaved INSTRUCTIONS.md edits before promoting",
   "7b1be7423c10f2eb": "Memory files",
   "6c8443c96a12b5d0": "Resize memory file list",
   "7278ca6236e54e36": "Search memory...",
@@ -13931,7 +13915,6 @@
   "6c28abc7b974aa4d": "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
   "1836a2ad3f4e9505": "Memory file content",
   "6a6d83a889929b14": "Close history",
-  "d0eb292ee23db0a8": "Provisional Habits",
   "54f603f840ab7d5d": "Hide dismissed",
   "32cdeee4c7273b19": [
     "Show dismissed (",
@@ -13950,13 +13933,9 @@
     },
     ")"
   ],
-  "4ca8526d81992a73": "Save or discard unsaved INSTRUCTIONS.md edits before promoting a habit to Law.",
-  "b9bcaa4ca273f281": "No active provisional habits. Use Show dismissed to review or restore pruned habits.",
   "b8cefd30c14c9aa0": "Stale · model changed",
   "a4c9877d99af398f": "Stale · inactive",
-  "77f488fe61f2c751": "Probation",
   "6e96ce482c3d701e": "Dismissed",
-  "6f5de4031f22a765": "Promote to Law",
   "f81370897dcc6703": "Keep",
   "baaf07d893736ec8": "Create",
   "8df468936a4a6c9f": "New Memory File",
@@ -13971,8 +13950,6 @@
   "a8c2b705bbb43a80": "No matches found.",
   "bee2c702378e8669": "No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.",
   "83eba2bd70284146": "No matching file paths. Press Enter to search file contents.",
-  "7492154dd5e4243f": "Human-Signed Laws",
-  "7f07417284b86b74": "Dated Facts",
   "3312a2b8b7714d1b": "Select a memory file or create a new one.",
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
@@ -14153,7 +14130,6 @@
   "f5599ce6a21cf157": "Allow cross-project messages",
   "808bb8e79e3049b3": "Let Coordinators from other projects post updates and wake this project's Coordinator.",
   "2862794243ac28ef": "Politeness & Quiet Hours",
-  "9d9917ee64e1eb67": "Delivering alerts",
   "08af6094d8667646": "Politeness level",
   "a0fb5e3c2a6638da": "Controls digest cadence and proactive notifications.",
   "091a447a279fcc21": [
@@ -24167,11 +24143,9 @@
   "bf856d6089e1ed13": "Could not remove Slack user",
   "1edb59e3c3f43915": "Slack Hub settings saved",
   "df32bae282540663": "Could not save Hub settings",
-  "247843bbb065b1ab": "Connect a bring-your-own Slack app over Socket Mode to message enabled Project Hub Coordinators and receive correlated replies in thread.",
   "45d34123b0d22f4f": "1. Create a Slack app",
   "0f6c0a34db0b0e81": "Create a dedicated Socket Mode app for this environment with pre-filled scopes and bot events.",
   "b55d03f4bc1ee6e1": ["Saved (••••", ["last4"], "), paste to rotate"],
-  "8e331128c9aeee65": "Fail-closed operator allowlist. Messages from unlisted Slack users are ignored.",
   "919b6346b7820d61": "Authorize yourself via DM",
   "de73750934826cbe": "Generate a 10-minute single-use code, then DM it to your Slack bot to enroll your Slack user ID.",
   "2507ad05ecc28301": ["Remove Slack operator ", ["userId"]],
@@ -24209,7 +24183,6 @@
   "d315f24763c289a8": "Copyable Slack app manifest (YAML)",
   "23fd6ab37bab3be1": "Copy YAML",
   "5a4813c8edb4d8e8": "2. Paste tokens & connect",
-  "87856f4df278c599": "Tokens are stored write-only in the server secret store and never returned to the browser.",
   "4fc1977ec4afca71": [
     "Last error: ",
     {
@@ -24221,8 +24194,6 @@
   "36607da6f70b999c": "Bot User OAuth Token (xoxb-...)",
   "e1dd9a61025d54af": "Verify & Connect",
   "c9ffb292fd693a9d": "Clear tokens",
-  "b12889eb732c0fec": "Trust boundary: OS-user authority",
-  "4a522eabcdad3b6e": "Authorizing a Slack user allows them to message enabled Project Hub Coordinators on this environment. Coordinators and workers run with this server's OS-user privileges. Only authorize people you trust with shell access on this host.",
   "28fe440297ac2a89": "Generate link code",
   "017397783d66fb08": [
     "DM your Slack bot:",
@@ -24284,15 +24255,6 @@
   "dc64cf061742b257": "Could not cancel Slack connection",
   "4727ea4bc1f3cab4": "Slack Workspace",
   "21e61786b1ec8595": "your Slack workspace",
-  "729efdd70370bcd3": [
-    "Connected via B3 Relay as ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
-  "41e84295b262f912": "Connected via B3 Relay.",
   "8487dc3bc9d93e7f": "T3 Connect tunnel offline",
   "0f25de8ea848c2fd": "Slack messages and button clicks will resume automatically when this environment's T3 Connect tunnel reconnects. No re-authorization is needed.",
   "e80f97bcbe930dd3": "Slack needs to be reconnected",
@@ -24329,8 +24291,6 @@
   "5ab085ed24b53d64": "Complete the authorization prompt in your browser to finish connecting your workspace.",
   "769ccac14f3baab4": "Open Slack",
   "bc23ec244d1e4bde": "1-click Slack setup",
-  "9b45237481c02e26": "Connect your Slack workspace via B3 Relay. Your Slack account is authorized automatically.",
-  "77f736e71c4171fc": "Switching to B3 Relay will replace your Socket Mode tokens once Slack authorization completes.",
   "4ae2793296fae36d": "Connect Slack",
   "5ac8e1234b5e69ad": "1-click Slack setup requires T3 Connect",
   "ee07cd83cbff1fc3": [
@@ -24373,5 +24333,56 @@
     }
   ],
   "ab3c73bf669eb44c": "Your Slack account is authorized automatically when you connect. Add additional teammates by Slack User ID below.",
-  "32729ba403aff516": "No Slack operators are authorized yet. Add a Slack user ID below."
+  "32729ba403aff516": "No Slack operators are authorized yet. Add a Slack user ID below.",
+  "05807f0c4520daf0": "Newest",
+  "359c0eb4411d6529": "Oldest",
+  "4424f8e449421033": "Unassign worker and return task to Ready",
+  "d26a05efd1493c01": "Search tasks, #222, or workers...",
+  "5890e852e43ee1ed": "Depends on (e.g. #12, #15)",
+  "007f49ad71b4c885": "Unassign",
+  "83f49854e169ffa8": "Claim expired",
+  "8bf4b321139b8f4e": [
+    "Expiring",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "72cb539aeca8ef5d": "Added to Project Rules",
+  "0138bf65b9855c24": "Suggested Rules",
+  "aa7ce33bd6b2a421": "Save or discard unsaved INSTRUCTIONS.md edits before approving",
+  "574daa5135ee17c7": "Suggested Rules",
+  "ec3b19d26cb2fae1": "Save or discard unsaved INSTRUCTIONS.md edits before approving a suggested rule.",
+  "5d60b6adec354524": "No active suggested rules. Use Show dismissed to review or restore dismissed rules.",
+  "e9582dee1da6d8e4": "Suggested",
+  "d85f93c89dbb8103": "Project Rules",
+  "df599d5d28354057": "Facts",
+  "dafd78eac5714272": "Deferred",
+  "9c39f79714e552f3": "Suppressed",
+  "ce43e802180a2112": "Urgent",
+  "e7f58efffcaa8fd7": "Action needed",
+  "cec27204157e1c11": "Digest",
+  "015720a9daa44b23": "Silent",
+  "45f517634aaa218d": "Daily",
+  "37b1d4775fa788e7": "Repeating",
+  "b94554fa5747e772": "One-time",
+  "34f01b252c872df7": "Dream",
+  "ff51a1eca6400c2a": "System event",
+  "b57c837d57184ad6": ["Workspace ID: ", ["teamId"]],
+  "73e34b2541674fd2": "Connect your own Slack app over Socket Mode to message Project Hub Coordinators and get replies in the same Slack thread.",
+  "47a13e8738a1d3f2": "Only listed Slack users can message Coordinators. Messages from everyone else are ignored.",
+  "7357c642b318b724": [
+    "Connected by ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2add348bb2570b95": "Connected.",
+  "98a4066a458a4779": "Connect your Slack workspace in one click. Your Slack account is authorized automatically.",
+  "2a92499f9ffe69ff": "Connecting here will replace your Socket Mode setup once Slack authorization completes.",
+  "ce97b87713de3e88": "Shell access warning",
+  "ba73f671c99b399f": "Authorized users can trigger shell commands on this machine. Only add people you trust with access to this host."
 }

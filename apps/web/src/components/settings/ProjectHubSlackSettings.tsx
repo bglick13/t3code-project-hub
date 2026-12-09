@@ -41,6 +41,7 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useSearchableSetting } from "./settingsSearch";
@@ -684,6 +685,16 @@ function ProjectHubSlackEnvironmentPanel({
     status?.policyDeniedBy === null;
 
   const primaryView = derivePrimarySlackCardView(status);
+  const isRelayOffline =
+    status !== null &&
+    status.transportMode === "relay" &&
+    status.connectionState === "connected" &&
+    !status.tunnelReachable;
+  const isHealthyConnected =
+    status !== null &&
+    loadError === null &&
+    status.connectionState === "connected" &&
+    !isRelayOffline;
   const defaultAdvancedOpen =
     status !== null &&
     (!status.relayAvailable || (status.configured && status.transportMode === "socket_mode"));
@@ -775,22 +786,32 @@ function ProjectHubSlackEnvironmentPanel({
       <SettingsSection
         {...searchableSetting("project-hub-slack")}
         headerAction={
-          <div className="flex items-center gap-2">
-            {status ? (
-              <Badge variant={connectionBadgeVariant(status.connectionState)}>
-                {m(CONNECTION_STATE_LABELS[status.connectionState])}
-              </Badge>
-            ) : null}
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={loading || busyAction !== null}
-              onClick={() => void refreshStatus()}
-            >
-              <RefreshCwIcon className="size-3.5" />
-              <T>Refresh</T>
-            </Button>
-          </div>
+          isHealthyConnected ? undefined : (
+            <div className="flex items-center gap-2">
+              {status ? (
+                <Badge
+                  variant={
+                    isRelayOffline ? "warning" : connectionBadgeVariant(status.connectionState)
+                  }
+                >
+                  {isRelayOffline ? (
+                    <T>Offline</T>
+                  ) : (
+                    m(CONNECTION_STATE_LABELS[status.connectionState])
+                  )}
+                </Badge>
+              ) : null}
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={loading || busyAction !== null}
+                onClick={() => void refreshStatus()}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                <T>Refresh</T>
+              </Button>
+            </div>
+          )
         }
       >
         <div className="flex flex-col gap-3 px-3 py-3 sm:px-4">
@@ -799,22 +820,32 @@ function ProjectHubSlackEnvironmentPanel({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {status.teamName || status.teamId || gt`Slack Workspace`}
-                    </span>
                     {status.teamId ? (
-                      <Badge variant="outline" size="sm">
-                        <code className="font-mono">{status.teamId}</code>
-                      </Badge>
-                    ) : null}
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <span className="truncate text-sm font-medium text-foreground">
+                              {status.teamName || status.teamId || gt`Slack Workspace`}
+                            </span>
+                          }
+                        />
+                        <TooltipPopup side="top">
+                          {gt`Workspace ID: ${{ teamId: status.teamId }}`}
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : (
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {status.teamName || gt`Slack Workspace`}
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {installedByLabel ? (
                       <T>
-                        Connected via B3 Relay as <Var>{installedByLabel}</Var>.
+                        Connected by <Var>{installedByLabel}</Var>.
                       </T>
                     ) : (
-                      <T>Connected via B3 Relay.</T>
+                      <T>Connected.</T>
                     )}
                   </p>
                 </div>
@@ -938,15 +969,15 @@ function ProjectHubSlackEnvironmentPanel({
                 </span>
                 <p className="text-xs text-muted-foreground">
                   <T>
-                    Connect your Slack workspace via B3 Relay. Your Slack account is authorized
+                    Connect your Slack workspace in one click. Your Slack account is authorized
                     automatically.
                   </T>
                 </p>
                 {primaryView.switchingFromSocketMode ? (
                   <p className="text-xs text-muted-foreground">
                     <T>
-                      Switching to B3 Relay will replace your Socket Mode tokens once Slack
-                      authorization completes.
+                      Connecting here will replace your Socket Mode setup once Slack authorization
+                      completes.
                     </T>
                   </p>
                 ) : null}
@@ -997,7 +1028,7 @@ function ProjectHubSlackEnvironmentPanel({
           <CollapsiblePanel>
             <div className="divide-y divide-border/70 border-t border-border/70">
               <div className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-                {gt`Connect a bring-your-own Slack app over Socket Mode to message enabled Project Hub Coordinators and receive correlated replies in thread.`}
+                {gt`Connect your own Slack app over Socket Mode to message Project Hub Coordinators and get replies in the same Slack thread.`}
               </div>
               <SettingsRow
                 title={gt`1. Create a Slack app`}
@@ -1057,12 +1088,6 @@ function ProjectHubSlackEnvironmentPanel({
                   <span className="text-sm font-medium text-foreground">
                     <T>2. Paste tokens & connect</T>
                   </span>
-                  <p className="text-xs text-muted-foreground">
-                    <T>
-                      Tokens are stored write-only in the server secret store and never returned to
-                      the browser.
-                    </T>
-                  </p>
                   {status?.configured && status.transportMode === "socket_mode" ? (
                     <p className="text-xs text-muted-foreground">
                       <T>
@@ -1151,6 +1176,17 @@ function ProjectHubSlackEnvironmentPanel({
                       >
                         <T>Clear tokens</T>
                       </Button>
+                      {isHealthyConnected ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={loading || busyAction !== null}
+                          onClick={() => void refreshStatus()}
+                        >
+                          <RefreshCwIcon className="size-3.5" />
+                          <T>Refresh</T>
+                        </Button>
+                      ) : null}
                     </>
                   ) : null}
                 </div>
@@ -1162,19 +1198,18 @@ function ProjectHubSlackEnvironmentPanel({
 
       <SettingsSection {...searchableSetting("project-hub-slack-operators")}>
         <div className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-          {gt`Fail-closed operator allowlist. Messages from unlisted Slack users are ignored.`}
+          {gt`Only listed Slack users can message Coordinators. Messages from everyone else are ignored.`}
         </div>
         <div className="px-3 py-3 sm:px-4">
           <Alert variant="warning">
             <ShieldAlertIcon />
             <AlertTitle>
-              <T>Trust boundary: OS-user authority</T>
+              <T>Shell access warning</T>
             </AlertTitle>
             <AlertDescription>
               <T>
-                Authorizing a Slack user allows them to message enabled Project Hub Coordinators on
-                this environment. Coordinators and workers run with this server&apos;s OS-user
-                privileges. Only authorize people you trust with shell access on this host.
+                Authorized users can trigger shell commands on this machine. Only add people you
+                trust with access to this host.
               </T>
             </AlertDescription>
           </Alert>

@@ -93,8 +93,19 @@ vi.mock("../ui/AppText", () => ({
   ),
 }));
 
+let mockCoordinatorShell: {
+  readonly hasPendingApprovals: boolean;
+  readonly hasPendingUserInput: boolean;
+  readonly hasActionableProposedPlan: boolean;
+  readonly pendingGuestMessageCount: number;
+  readonly pendingBackgroundTasks: ReadonlyArray<unknown>;
+  readonly session: null;
+  readonly latestTurn: null;
+  readonly activeTurn: null;
+} | null = null;
+
 vi.mock("../../state/entities", () => ({
-  useQuietThreadShell: () => null,
+  useQuietThreadShell: () => mockCoordinatorShell,
   useServerConfigs: () =>
     new Map([
       [
@@ -310,6 +321,64 @@ it("renders enabled Hubs alphabetically with task summaries, urgent red badges, 
     expect(hubsHeader.querySelector('[data-class*="bg-danger"]')).not.toBeNull();
   } finally {
     preferencesAtom.registry = null;
+    mockCoordinatorShell = null;
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hides idle status dots when the Coordinator is idle with zero unread alerts", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registry = AtomRegistry.make();
+  preferencesAtom.registry = registry;
+  if (preferencesAtom.atom) {
+    registry.set(preferencesAtom.atom, AsyncResult.success({ sidebarHubsExpanded: true }));
+  }
+
+  mockCoordinatorShell = {
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    pendingGuestMessageCount: 0,
+    pendingBackgroundTasks: [],
+    session: null,
+    latestTurn: null,
+    activeTurn: null,
+  };
+  mockSummaries = new Map([
+    [
+      `${ENV_ID}:${ALPHA_ID}`,
+      makeSummary(ALPHA_ID, {
+        coordinatorThreadId: "coord-idle" as never,
+        unreadOutboxCount: 0,
+      }),
+    ],
+  ]);
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <RegistryContext.Provider value={registry}>
+          <ProjectHubSidebarSection
+            projects={[makeProject(ALPHA_ID, "Alpha")]}
+            scopedProjects={null}
+            activeHubKey={null}
+            onOpenProjectHub={vi.fn()}
+          />
+        </RegistryContext.Provider>,
+      );
+    });
+
+    const alphaRow = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Open Project Hub for Alpha"]',
+    )!;
+    expect(alphaRow.querySelector('[data-class*="bg-primary/50"]')).toBeNull();
+    expect(alphaRow.querySelector('[data-class*="rounded-full"]')).toBeNull();
+  } finally {
+    preferencesAtom.registry = null;
+    mockCoordinatorShell = null;
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

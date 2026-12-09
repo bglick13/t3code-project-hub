@@ -579,7 +579,7 @@ export function ProjectHubMemoryTab({
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: gt`Promoted to Human-Signed Laws`,
+        title: gt`Added to Project Rules`,
         description: habit.title,
       });
       if (
@@ -744,7 +744,7 @@ export function ProjectHubMemoryTab({
     <div className="flex min-h-0 flex-1 flex-col">
       {hasHabitSurface ? (
         <section
-          aria-label={gt`Provisional Habits`}
+          aria-label={gt`Suggested Rules`}
           className="shrink-0 border-b border-border bg-card/40"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
@@ -761,7 +761,7 @@ export function ProjectHubMemoryTab({
               )}
               <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <span>
-                <T>Provisional Habits</T>
+                <T>Suggested Rules</T>
               </span>
               {staleHabits.length > 0 ? (
                 <Badge variant="warning" size="sm">
@@ -821,15 +821,15 @@ export function ProjectHubMemoryTab({
               {hasUnsavedInstructionsDraft ? (
                 <p className="mb-2 text-2xs text-muted-foreground">
                   <T>
-                    Save or discard unsaved INSTRUCTIONS.md edits before promoting a habit to Law.
+                    Save or discard unsaved INSTRUCTIONS.md edits before approving a suggested rule.
                   </T>
                 </p>
               ) : null}
               {visibleHabits.length === 0 ? (
                 <p className="py-1 text-xs text-muted-foreground">
                   <T>
-                    No active provisional habits. Use Show dismissed to review or restore pruned
-                    habits.
+                    No active suggested rules. Use Show dismissed to review or restore dismissed
+                    rules.
                   </T>
                 </p>
               ) : (
@@ -856,7 +856,7 @@ export function ProjectHubMemoryTab({
                               </Badge>
                             ) : habit.status === "active" ? (
                               <Badge variant="outline" size="sm">
-                                <T>Probation</T>
+                                <T>Suggested</T>
                               </Badge>
                             ) : (
                               <Badge variant="outline" size="sm">
@@ -892,13 +892,13 @@ export function ProjectHubMemoryTab({
                                     disabled={isHabitBusy || hasUnsavedInstructionsDraft}
                                     title={
                                       hasUnsavedInstructionsDraft
-                                        ? gt`Save or discard unsaved INSTRUCTIONS.md edits before promoting`
+                                        ? gt`Save or discard unsaved INSTRUCTIONS.md edits before approving`
                                         : undefined
                                     }
                                     onClick={() => void handlePromoteHabit(habit)}
                                   >
                                     <ShieldCheckIcon />
-                                    <T>Promote to Law</T>
+                                    <T>Approve</T>
                                   </Button>
                                 ) : null}
                                 {habit.status === "stale" && canKeepHabit ? (
@@ -1177,13 +1177,13 @@ export function ProjectHubMemoryTab({
                       {tier === "laws" ? (
                         <div className="flex items-center gap-1">
                           <Badge variant="info" size="sm">
-                            <T>Human-Signed Laws</T>
+                            <T>Project Rules</T>
                           </Badge>
                         </div>
                       ) : tier === "facts" ? (
                         <div className="flex items-center gap-1">
                           <Badge variant="secondary" size="sm">
-                            <T>Dated Facts</T>
+                            <T>Facts</T>
                           </Badge>
                         </div>
                       ) : null}
@@ -1218,11 +1218,11 @@ export function ProjectHubMemoryTab({
                   </span>
                   {selectedTier === "laws" ? (
                     <Badge variant="info" size="sm">
-                      <T>Human-Signed Laws</T>
+                      <T>Project Rules</T>
                     </Badge>
                   ) : selectedTier === "facts" ? (
                     <Badge variant="secondary" size="sm">
-                      <T>Dated Facts</T>
+                      <T>Facts</T>
                     </Badge>
                   ) : null}
                   {isNewFileMode ? (

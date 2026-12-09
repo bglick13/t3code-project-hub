@@ -2030,14 +2030,7 @@ export function ProjectHubOverviewTab(props: {
                   <T>Politeness & DND</T>
                 </Text>
               </View>
-              <StatusPill
-                {...(suppressionPill ?? {
-                  label: gt({ context: "alert delivery status" })`Active`,
-                  pillClassName: "bg-adaptive-emerald-500-a12-a16",
-                  textClassName: "text-adaptive-emerald-700-300",
-                })}
-                size="compact"
-              />
+              {suppressionPill !== null ? <StatusPill {...suppressionPill} size="compact" /> : null}
             </View>
 
             <View className="flex-row flex-wrap gap-1.5">

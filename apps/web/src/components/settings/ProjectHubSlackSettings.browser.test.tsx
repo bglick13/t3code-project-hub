@@ -248,10 +248,17 @@ describe("ProjectHubSlackSettings", () => {
     setup(baseStatus());
     await using screen = await render(<ProjectHubSlackSettings />);
 
-    // 1-click Create Slack App link & OS-user trust warning are visible.
+    // 1-click Create Slack App link & shell access warning are visible.
     const createLink = screen.getByRole("link", { name: "Create Slack App" });
     await expect.element(createLink).toBeVisible();
-    await expect.element(screen.getByText("Trust boundary: OS-user authority")).toBeVisible();
+    await expect.element(screen.getByText("Shell access warning")).toBeVisible();
+    await expect
+      .element(
+        screen.getByText(
+          "Only listed Slack users can message Coordinators. Messages from everyone else are ignored.",
+        ),
+      )
+      .toBeVisible();
 
     // Expand Manifest YAML fallback.
     await screen.getByRole("button", { name: "Manifest YAML" }).click();
@@ -265,9 +272,10 @@ describe("ProjectHubSlackSettings", () => {
     );
     await screen.getByRole("button", { name: "Verify & Connect" }).click();
 
-    await expect.element(screen.getByText("Connected", { exact: true })).toBeVisible();
+    // Healthy connected state hides the always-on green "Connected" badge.
     await expect.element(screen.getByText(/••••1234/)).toBeVisible();
     await expect.element(screen.getByText(/••••9876/)).toBeVisible();
+    expect(screen.getByText("Connected", { exact: true }).query()).toBeNull();
     // Write-only inputs cleared after save.
     await expect.element(screen.getByLabelText("App-Level Token (xapp-...)")).toHaveValue("");
     await expect.element(screen.getByLabelText("Bot User OAuth Token (xoxb-...)")).toHaveValue("");
@@ -345,7 +353,8 @@ describe("ProjectHubSlackSettings", () => {
     // 2. Failed status refresh clears the local displayed code.
     state.status = connectedStatus;
     await screen.getByRole("button", { name: "Refresh" }).click();
-    await expect.element(screen.getByText("Connected", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText(/••••1234/)).toBeVisible();
+    expect(screen.getByText("Connected", { exact: true }).query()).toBeNull();
     await screen.getByRole("button", { name: "Generate link code" }).click();
     await expect.element(screen.getByText(/ABCD-EFGH/)).toBeVisible();
     state.failNextGetStatus = true;
@@ -460,11 +469,11 @@ describe("ProjectHubSlackSettings", () => {
     );
     await using screen = await render(<ProjectHubSlackSettings />);
 
-    await expect.element(screen.getByText("Pangram Labs")).toBeVisible();
-    await expect.element(screen.getByText("T05PANGRAM")).toBeVisible();
-    await expect
-      .element(screen.getByText(/Connected via B3 Relay as Ben \(U05BEN\)/))
-      .toBeVisible();
+    const workspaceTitle = screen.getByText("Pangram Labs");
+    await expect.element(workspaceTitle).toBeVisible();
+    expect(screen.getByText("T05PANGRAM").query()).toBeNull();
+    await expect.element(screen.getByText(/Connected by Ben \(U05BEN\)/)).toBeVisible();
+    await expect.element(screen.getByText("Offline", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("T3 Connect tunnel offline")).toBeVisible();
     // P2-5: DM link-code enrollment is hidden in Relay mode; manual Slack User ID input stays available.
     expect(screen.getByRole("button", { name: "Generate link code" }).query()).toBeNull();
@@ -489,5 +498,36 @@ describe("ProjectHubSlackSettings", () => {
     await expect.element(reconnectButton).toBeVisible();
     await reconnectButton.click();
     await expect.element(screen.getByText("Connecting to Slack…")).toBeVisible();
+  });
+
+  it("hides green Connected pill and header Refresh button when Relay is healthy", async () => {
+    setup(
+      baseStatus({
+        configured: true,
+        enabled: true,
+        transportMode: "relay",
+        relayAvailable: true,
+        tunnelReachable: true,
+        connectionState: "connected",
+        teamId: "T05PANGRAM",
+        teamName: "Pangram Labs",
+        installedByUserId: "U05BEN",
+        users: [
+          {
+            userId: "U05BEN",
+            displayName: "Ben",
+            addedBy: "slack_oauth",
+            addedAt: "2026-12-08T21:55:00.000Z",
+          },
+        ],
+      }),
+    );
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    await expect.element(screen.getByText("Pangram Labs")).toBeVisible();
+    await expect.element(screen.getByText(/Connected by Ben \(U05BEN\)/)).toBeVisible();
+    expect(screen.getByText("Connected", { exact: true }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" }).query()).toBeNull();
+    expect(screen.getByText("T05PANGRAM").query()).toBeNull();
   });
 });

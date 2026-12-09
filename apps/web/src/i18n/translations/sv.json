@@ -13845,8 +13845,6 @@
   "7363ccdde1c00e1f": "Under granskning",
   "199f5abd4f32d8cd": "Prioritet",
   "fae91f54997d992d": "Nyligen uppdaterade",
-  "e604dd51f7698cbd": "Nyaste (#seq)",
-  "98ed826889d10801": "Äldsta (#seq)",
   "1fcdde37476edbbc": "Obs",
   "7c409385ad37bca1": "Status",
   "0c9d74566b5f5b61": "Decision",
@@ -13877,7 +13875,6 @@
   "3d5029ce8c266ce2": "Inlägg",
   "e904777a7570a709": "channel-name",
   "5311fe99da55a65d": "New channel name",
-  "049620d6865cd5ea": "Sök #seq, uppgifter, label:name, workers eller inlägg...",
   "4a70661e518a0ea1": "Sök i tavlans uppgifter och inlägg",
   "7396d44bd1e6a2d7": "Rensa sökning",
   "e540b0f0eb39a298": "Filtrera efter etiketter",
@@ -13893,7 +13890,6 @@
   "4ee743824757ffbf": "Task description",
   "2d1022624abb85e0": "Labels (comma-separated, e.g. frontend, auth)",
   "7070e84e38bcd4e6": "Task labels",
-  "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
   "0bc7c697468b867f": ["Detaljer (", ["count"], ")"],
   "16dee85c7df57c7c": "Detaljer",
@@ -13911,7 +13907,6 @@
       }
     ]
   ],
-  "eee3e3b220b94649": "Release Lease",
   "a435b2418134f82c": "Markera som landad",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
@@ -13982,14 +13977,6 @@
       "v": "v"
     }
   ],
-  "473b85fb6d530327": [
-    "lease",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "44b55c7f04f0e00c": "Worker Thread",
   "960c52b8d97eea57": [
     "Updated ",
@@ -14042,7 +14029,6 @@
   "8a3147b95256688f": ["Reverted ", ["path"], " to r", ["revision"]],
   "e3f7fd09d9b80762": "Revert failed",
   "29134ae14e8e2e2e": "Memory search failed",
-  "2acb0955a0569b80": "Befordrad till mänskligt signerade regler",
   "678638aa8d41036c": "Kunde inte befordra vana",
   "ea3226e278d71fca": "Vana bekräftad på nytt",
   "9f76e67b5b187dc9": "Kunde inte bekräfta vana på nytt",
@@ -14064,11 +14050,9 @@
   "20c9aea648868d36": "Dream",
   "b1b06e8d3a4b2542": "Koordinator",
   "ec2907065395afb4": "Arbetare",
-  "d2640264c5962de3": "Provisoriska vanor",
   "bbbf40df0f40eb1f": [["count"], " inaktuella"],
   "0f8bf9c96f5dc5c4": [["count"], " aktiva"],
   "c1fd50e6ade0de43": [["count"], " avfärdade"],
-  "2657f57d455ee129": "Spara eller kasta osparade ändringar i INSTRUCTIONS.md innan du befordrar",
   "7b1be7423c10f2eb": "Memory-filer",
   "6c8443c96a12b5d0": "Ändra storlek på Memory-fillistan",
   "7278ca6236e54e36": "Search memory...",
@@ -14082,7 +14066,6 @@
   "6c28abc7b974aa4d": "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
   "1836a2ad3f4e9505": "Memory file content",
   "6a6d83a889929b14": "Close history",
-  "d0eb292ee23db0a8": "Provisoriska vanor",
   "54f603f840ab7d5d": "Dölj avfärdade",
   "32cdeee4c7273b19": [
     "Show dismissed (",
@@ -14101,13 +14084,9 @@
     },
     ")"
   ],
-  "4ca8526d81992a73": "Spara eller kasta osparade ändringar i INSTRUCTIONS.md innan du befordrar en vana till Regel.",
-  "b9bcaa4ca273f281": "Inga aktiva provisoriska vanor. Använd Visa avfärdade för att granska eller återställa rensade vanor.",
   "b8cefd30c14c9aa0": "Inaktuell · modell ändrad",
   "a4c9877d99af398f": "Inaktuell · inaktiv",
-  "77f488fe61f2c751": "Prövotid",
   "6e96ce482c3d701e": "Avfärdad",
-  "6f5de4031f22a765": "Befordra till regel",
   "f81370897dcc6703": "Behåll",
   "baaf07d893736ec8": "Create",
   "8df468936a4a6c9f": "New Memory File",
@@ -14122,8 +14101,6 @@
   "a8c2b705bbb43a80": "Inga träffar hittades.",
   "bee2c702378e8669": "No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.",
   "83eba2bd70284146": "Inga matchande filsökvägar. Tryck på Retur för att söka i filinnehåll.",
-  "7492154dd5e4243f": "Mänskligt signerade regler",
-  "7f07417284b86b74": "Daterade fakta",
   "3312a2b8b7714d1b": "Select a memory file or create a new one.",
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
@@ -14304,7 +14281,6 @@
   "f5599ce6a21cf157": "Tillåt projektöverskridande meddelanden",
   "808bb8e79e3049b3": "Låt koordinatorer från andra projekt publicera uppdateringar och väcka detta projekts koordinator.",
   "2862794243ac28ef": "Artighet och tysta timmar",
-  "9d9917ee64e1eb67": "Levererar aviseringar",
   "08af6094d8667646": "Artighetsnivå",
   "a0fb5e3c2a6638da": "Styr sammandragsfrekvens och proaktiva aviseringar.",
   "091a447a279fcc21": [
@@ -24321,11 +24297,9 @@
   "bf856d6089e1ed13": "Kunde inte ta bort Slack-användare",
   "1edb59e3c3f43915": "Slack-inställningar för Hub sparade",
   "df32bae282540663": "Kunde inte spara Hub-inställningar",
-  "247843bbb065b1ab": "Anslut en egen Slack-app via Socket Mode för att skriva till aktiverade Project Hub-koordinatorer och få korrelerade svar i tråden.",
   "45d34123b0d22f4f": "1. Skapa en Slack-app",
   "0f6c0a34db0b0e81": "Skapa en dedikerad Socket Mode-app för den här miljön med förifyllda behörigheter och bot-händelser.",
   "b55d03f4bc1ee6e1": ["Sparad (••••", ["last4"], "), klistra in för att rotera"],
-  "8e331128c9aeee65": "Fail-closed-lista för operatörer. Meddelanden från olistade Slack-användare ignoreras.",
   "919b6346b7820d61": "Auktorisera dig via DM",
   "de73750934826cbe": "Generera en engångskod giltig i 10 minuter och skicka den som DM till din Slack-bot för att registrera ditt Slack-användar-ID.",
   "2507ad05ecc28301": ["Ta bort Slack-operatör ", ["userId"]],
@@ -24363,7 +24337,6 @@
   "d315f24763c289a8": "Kopierbart Slack-appmanifest (YAML)",
   "23fd6ab37bab3be1": "Kopiera YAML",
   "5a4813c8edb4d8e8": "2. Klistra in token och anslut",
-  "87856f4df278c599": "Token sparas endast för skrivning i serverns hemlighetslager och returneras aldrig till webbläsaren.",
   "4fc1977ec4afca71": [
     "Senaste fel: ",
     {
@@ -24375,8 +24348,6 @@
   "36607da6f70b999c": "Bot User OAuth-token (xoxb-...)",
   "e1dd9a61025d54af": "Verifiera och anslut",
   "c9ffb292fd693a9d": "Rensa token",
-  "b12889eb732c0fec": "Förtroendegräns: OS-användarens behörighet",
-  "4a522eabcdad3b6e": "Att auktorisera en Slack-användare låter dem skicka meddelanden till aktiverade Project Hub-koordinatorer i den här miljön. Koordinatorer och workers körs med den här serverns OS-användarbehörighet. Auktorisera bara personer du litar på med skalåtkomst på värden.",
   "28fe440297ac2a89": "Skapa länkkod",
   "017397783d66fb08": [
     "Skicka DM till din Slack-bot:",
@@ -24437,15 +24408,6 @@
   "dc64cf061742b257": "Kunde inte avbryta Slack-anslutningen",
   "4727ea4bc1f3cab4": "Slack-arbetsyta",
   "21e61786b1ec8595": "din Slack-arbetsyta",
-  "729efdd70370bcd3": [
-    "Ansluten via B3 Relay som ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
-  "41e84295b262f912": "Ansluten via B3 Relay.",
   "8487dc3bc9d93e7f": "T3 Connect-tunneln är offline",
   "0f25de8ea848c2fd": "Slack-meddelanden och knappklick återupptas automatiskt när miljöns T3 Connect-tunnel återansluter. Ingen ny auktorisering behövs.",
   "e80f97bcbe930dd3": "Slack behöver återanslutas",
@@ -24482,8 +24444,6 @@
   "5ab085ed24b53d64": "Slutför auktoriseringen i din webbläsare för att ansluta din arbetsyta.",
   "769ccac14f3baab4": "Öppna Slack",
   "bc23ec244d1e4bde": "1-klickskonfiguration för Slack",
-  "9b45237481c02e26": "Anslut din Slack-arbetsyta via B3 Relay. Ditt Slack-konto auktoriseras automatiskt.",
-  "77f736e71c4171fc": "Att byta till B3 Relay ersätter dina Socket Mode-token när Slack-auktoriseringen har slutförts.",
   "4ae2793296fae36d": "Anslut Slack",
   "5ac8e1234b5e69ad": "1-klickskonfiguration för Slack kräver T3 Connect",
   "ee07cd83cbff1fc3": [
@@ -24526,5 +24486,56 @@
     }
   ],
   "ab3c73bf669eb44c": "Ditt Slack-konto auktoriseras automatiskt när du ansluter. Lägg till fler teammedlemmar med Slack-användar-ID nedan.",
-  "32729ba403aff516": "Inga Slack-operatörer är auktoriserade ännu. Lägg till ett Slack-användar-ID nedan."
+  "32729ba403aff516": "Inga Slack-operatörer är auktoriserade ännu. Lägg till ett Slack-användar-ID nedan.",
+  "05807f0c4520daf0": "Nyast",
+  "359c0eb4411d6529": "Äldst",
+  "4424f8e449421033": "Avtilldela arbetare och återställ uppgiften till Redo",
+  "d26a05efd1493c01": "Sök uppgifter, #222 eller arbetare...",
+  "5890e852e43ee1ed": "Beror på (t.ex. #12, #15)",
+  "007f49ad71b4c885": "Avtilldela",
+  "83f49854e169ffa8": "Tilldelning har gått ut",
+  "8bf4b321139b8f4e": [
+    "Löper ut",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "72cb539aeca8ef5d": "Tillagd i projektregler",
+  "0138bf65b9855c24": "Föreslagna regler",
+  "aa7ce33bd6b2a421": "Spara eller kasta osparade ändringar i INSTRUCTIONS.md innan du godkänner",
+  "574daa5135ee17c7": "Föreslagna regler",
+  "ec3b19d26cb2fae1": "Spara eller kasta osparade ändringar i INSTRUCTIONS.md innan du godkänner en föreslagen regel.",
+  "5d60b6adec354524": "Inga aktiva föreslagna regler. Använd Visa avfärdade för att granska eller återställa avfärdade regler.",
+  "e9582dee1da6d8e4": "Föreslagen",
+  "d85f93c89dbb8103": "Projektregler",
+  "df599d5d28354057": "Fakta",
+  "dafd78eac5714272": "Uppskjuten",
+  "9c39f79714e552f3": "Dämpad",
+  "ce43e802180a2112": "Brådskande",
+  "e7f58efffcaa8fd7": "Åtgärd krävs",
+  "cec27204157e1c11": "Sammanfattning",
+  "015720a9daa44b23": "Tyst",
+  "45f517634aaa218d": "Dagligen",
+  "37b1d4775fa788e7": "Återkommande",
+  "b94554fa5747e772": "Engångs",
+  "34f01b252c872df7": "Dream",
+  "ff51a1eca6400c2a": "Systemhändelse",
+  "b57c837d57184ad6": ["Arbetsyte-ID: ", ["teamId"]],
+  "73e34b2541674fd2": "Anslut din egen Slack-app via Socket Mode för att skicka meddelanden till Project Hub-koordinatorer och få svar i samma Slack-tråd.",
+  "47a13e8738a1d3f2": "Endast listade Slack-användare kan skicka meddelanden till koordinatorer. Meddelanden från alla andra ignoreras.",
+  "7357c642b318b724": [
+    "Ansluten av ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2add348bb2570b95": "Ansluten.",
+  "98a4066a458a4779": "Anslut din Slack-arbetsyta med ett klick. Ditt Slack-konto auktoriseras automatiskt.",
+  "2a92499f9ffe69ff": "Att ansluta här ersätter din Socket Mode-konfiguration när Slack-auktoriseringen är klar.",
+  "ce97b87713de3e88": "Varning om skalåtkomst",
+  "ba73f671c99b399f": "Auktoriserade användare kan köra skalkommandon på den här datorn. Lägg bara till personer du litar på med åtkomst till den här värden."
 }

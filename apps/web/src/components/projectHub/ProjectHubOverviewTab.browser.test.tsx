@@ -1348,3 +1348,61 @@ it("reconciles older paged Outbox alerts on remote cross-device reads and retain
   await expect.element(page.getByText("Live Alert That Ages Out")).toBeVisible();
   await expect.element(page.getByText("Newest Snapshot Alert")).toBeVisible();
 });
+
+it("hides Delivering alerts during normal delivery and humanizes outbox and timer enums", async () => {
+  const base = makeSnapshot(false);
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    outbox: [
+      {
+        id: "outbox-humanized-1",
+        projectId: PROJECT_ID,
+        title: "Need sign-off on PR",
+        body: "Please review the diff.",
+        level: "attention",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        deliverAfter: null,
+        deliveredAt: "2026-12-09T02:00:00.000Z",
+        readAt: null,
+        createdAt: "2026-12-09T02:00:00.000Z",
+      },
+    ],
+    timers: [
+      {
+        id: "timer-humanized-1",
+        projectId: PROJECT_ID,
+        kind: "fixed_time",
+        title: "Morning digest",
+        promptHint: "Summarize overnight runs",
+        schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
+        cancelOnEventKey: null,
+        enabled: true,
+        nextFireAt: "2026-12-10T09:00:00.000Z",
+        lastFiredAt: null,
+        createdByThreadId: null,
+        createdAt: "2026-12-09T01:00:00.000Z",
+        updatedAt: "2026-12-09T01:00:00.000Z",
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshot}
+      catchUpBrief={null}
+    />,
+  );
+
+  expect(screen.container.textContent).not.toContain("Delivering alerts");
+  await expect.element(page.getByText("Action needed", { exact: true })).toBeVisible();
+  expect(page.getByText("delivered", { exact: true }).query()).toBeNull();
+  await expect.element(page.getByText("Daily", { exact: true })).toBeVisible();
+  expect(page.getByText("fixed_time", { exact: true }).query()).toBeNull();
+});

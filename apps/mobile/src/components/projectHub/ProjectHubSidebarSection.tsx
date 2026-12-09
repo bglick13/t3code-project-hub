@@ -47,13 +47,7 @@ function HubSidebarRow(props: {
     coordinator !== null &&
     !waitingOnUser &&
     (isThreadWorking(coordinator) || coordinator.pendingBackgroundTasks.length > 0);
-  const statusDotClass = waitingOnUser
-    ? "bg-warning"
-    : working
-      ? "bg-update"
-      : coordinator !== null && summary.unreadOutboxCount === 0
-        ? "bg-primary/50"
-        : null;
+  const statusDotClass = waitingOnUser ? "bg-warning" : working ? "bg-update" : null;
 
   const summaryLine =
     summary.blockedTaskCount > 0

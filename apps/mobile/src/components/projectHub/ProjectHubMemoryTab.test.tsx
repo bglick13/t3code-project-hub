@@ -244,7 +244,7 @@ function renderMobileMemoryTab(snapshot: ProjectHubSnapshot) {
   };
 }
 
-it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only when present with permission gating", async () => {
+it("labels Project Rules and Facts and shows Suggested Rules only when present with permission gating", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockState.canOperate = true;
   mockState.promote.mockReset();
@@ -256,9 +256,9 @@ it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only w
   // 1. Empty provisional habits -> banner hidden, Laws & Facts labels shown.
   const emptyView = renderMobileMemoryTab(makeSnapshot([]));
   try {
-    expect(emptyView.container.textContent).toContain("Human-Signed Laws");
-    expect(emptyView.container.textContent).toContain("Dated Facts");
-    expect(emptyView.container.textContent).not.toContain("Provisional Habits");
+    expect(emptyView.container.textContent).toContain("Project Rules");
+    expect(emptyView.container.textContent).toContain("Facts");
+    expect(emptyView.container.textContent).not.toContain("Suggested Rules");
   } finally {
     emptyView.unmount();
   }
@@ -297,7 +297,7 @@ it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only w
 
   const view = renderMobileMemoryTab(makeSnapshot(habits));
   try {
-    expect(view.container.textContent).toContain("Provisional Habits");
+    expect(view.container.textContent).toContain("Suggested Rules");
     expect(view.container.textContent).toContain("1 stale");
     expect(view.container.textContent).not.toContain("Avoid old model workaround.");
 
@@ -316,7 +316,7 @@ it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only w
 
     await act(async () => {
       view.container
-        .querySelector<HTMLButtonElement>('button[aria-label="Toggle Provisional Habits"]')
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle Suggested Rules"]')
         ?.click();
     });
     expect(view.container.textContent).toContain("Stale · model changed");
@@ -324,7 +324,7 @@ it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only w
     expect(view.container.textContent).toContain("Avoid old model workaround.");
 
     await act(async () => {
-      findButton("Promote to Law")?.click();
+      findButton("Approve")?.click();
     });
     expect(mockState.promote).toHaveBeenCalledWith({
       environmentId: ENV_ID,
@@ -362,10 +362,10 @@ it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only w
     expect(readOnlyView.container.textContent).not.toContain("Prune stale");
     await act(async () => {
       readOnlyView.container
-        .querySelector<HTMLButtonElement>('button[aria-label="Toggle Provisional Habits"]')
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle Suggested Rules"]')
         ?.click();
     });
-    expect(readOnlyView.container.textContent).not.toContain("Promote to Law");
+    expect(readOnlyView.container.textContent).not.toContain("Approve");
     expect(readOnlyView.container.textContent).not.toContain("Keep");
   } finally {
     readOnlyView.unmount();

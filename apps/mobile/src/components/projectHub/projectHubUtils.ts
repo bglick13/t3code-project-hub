@@ -43,15 +43,15 @@ export const BOARD_TASK_SORT_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "priority", label: msg({ context: "board task sort" })`Priority` },
   { value: "updated", label: msg({ context: "board task sort" })`Recently updated` },
-  { value: "seq_desc", label: msg({ context: "board task sort" })`Newest (#seq)` },
-  { value: "seq_asc", label: msg({ context: "board task sort" })`Oldest (#seq)` },
+  { value: "seq_desc", label: msg({ context: "board task sort" })`Newest` },
+  { value: "seq_asc", label: msg({ context: "board task sort" })`Oldest` },
 ];
 
 const BOARD_TASK_SORT_LABELS: Record<ProjectBoardTaskSort, string | Msg> = {
   priority: msg({ context: "board task sort" })`Priority`,
   updated: msg({ context: "board task sort" })`Recently updated`,
-  seq_desc: msg({ context: "board task sort" })`Newest (#seq)`,
-  seq_asc: msg({ context: "board task sort" })`Oldest (#seq)`,
+  seq_desc: msg({ context: "board task sort" })`Newest`,
+  seq_asc: msg({ context: "board task sort" })`Oldest`,
 };
 
 export function boardTaskSortLabel(

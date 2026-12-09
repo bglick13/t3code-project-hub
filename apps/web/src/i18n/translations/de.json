@@ -14050,8 +14050,6 @@
   "7363ccdde1c00e1f": "In Prüfung",
   "199f5abd4f32d8cd": "Priorität",
   "fae91f54997d992d": "Kürzlich aktualisiert",
-  "e604dd51f7698cbd": "Neueste (#seq)",
-  "98ed826889d10801": "Älteste (#seq)",
   "1fcdde37476edbbc": "Hinweis",
   "7c409385ad37bca1": "Status",
   "0c9d74566b5f5b61": "Decision",
@@ -14082,7 +14080,6 @@
   "3d5029ce8c266ce2": "Beiträge",
   "e904777a7570a709": "channel-name",
   "5311fe99da55a65d": "New channel name",
-  "049620d6865cd5ea": "#seq, Aufgaben, label:name, Worker oder Beiträge suchen...",
   "4a70661e518a0ea1": "Board-Aufgaben und -Beiträge durchsuchen",
   "7396d44bd1e6a2d7": "Suche leeren",
   "e540b0f0eb39a298": "Nach Labels filtern",
@@ -14098,7 +14095,6 @@
   "4ee743824757ffbf": "Task description",
   "2d1022624abb85e0": "Labels (comma-separated, e.g. frontend, auth)",
   "7070e84e38bcd4e6": "Task labels",
-  "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
   "0bc7c697468b867f": ["Details (", ["count"], ")"],
   "16dee85c7df57c7c": "Details",
@@ -14116,7 +14112,6 @@
       }
     ]
   ],
-  "eee3e3b220b94649": "Release Lease",
   "a435b2418134f82c": "Als gelandet markieren",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
@@ -14187,14 +14182,6 @@
       "v": "v"
     }
   ],
-  "473b85fb6d530327": [
-    "lease",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "44b55c7f04f0e00c": "Worker Thread",
   "960c52b8d97eea57": [
     "Updated ",
@@ -14247,7 +14234,6 @@
   "8a3147b95256688f": ["Reverted ", ["path"], " to r", ["revision"]],
   "e3f7fd09d9b80762": "Revert failed",
   "29134ae14e8e2e2e": "Memory search failed",
-  "2acb0955a0569b80": "Zu vom Menschen unterzeichneten Regeln befördert",
   "678638aa8d41036c": "Gewohnheit konnte nicht befördert werden",
   "ea3226e278d71fca": "Gewohnheit erneut bestätigt",
   "9f76e67b5b187dc9": "Gewohnheit konnte nicht erneut bestätigt werden",
@@ -14269,11 +14255,9 @@
   "20c9aea648868d36": "Dream",
   "b1b06e8d3a4b2542": "Koordinator",
   "ec2907065395afb4": "Worker",
-  "d2640264c5962de3": "Vorläufige Gewohnheiten",
   "bbbf40df0f40eb1f": [["count"], " veraltet"],
   "0f8bf9c96f5dc5c4": [["count"], " aktiv"],
   "c1fd50e6ade0de43": [["count"], " verworfen"],
-  "2657f57d455ee129": "Ungespeicherte Änderungen in INSTRUCTIONS.md vor der Hochstufung speichern oder verwerfen",
   "7b1be7423c10f2eb": "Memory-Dateien",
   "6c8443c96a12b5d0": "Größe der Memory-Dateiliste ändern",
   "7278ca6236e54e36": "Search memory...",
@@ -14287,7 +14271,6 @@
   "6c28abc7b974aa4d": "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
   "1836a2ad3f4e9505": "Memory file content",
   "6a6d83a889929b14": "Close history",
-  "d0eb292ee23db0a8": "Vorläufige Gewohnheiten",
   "54f603f840ab7d5d": "Verworfene ausblenden",
   "32cdeee4c7273b19": [
     "Show dismissed (",
@@ -14306,13 +14289,9 @@
     },
     ")"
   ],
-  "4ca8526d81992a73": "Speichern oder verwerfen Sie ungespeicherte Änderungen in INSTRUCTIONS.md, bevor Sie eine Gewohnheit zur Regel hochstufen.",
-  "b9bcaa4ca273f281": "Keine aktiven vorläufigen Gewohnheiten. Nutze „Verworfene anzeigen“, um bereinigte Gewohnheiten zu prüfen oder wiederherzustellen.",
   "b8cefd30c14c9aa0": "Veraltet · Modell geändert",
   "a4c9877d99af398f": "Veraltet · inaktiv",
-  "77f488fe61f2c751": "Auf Probe",
   "6e96ce482c3d701e": "Verworfen",
-  "6f5de4031f22a765": "Zur Regel befördern",
   "f81370897dcc6703": "Behalten",
   "baaf07d893736ec8": "Create",
   "8df468936a4a6c9f": "New Memory File",
@@ -14327,8 +14306,6 @@
   "a8c2b705bbb43a80": "Keine Treffer gefunden.",
   "bee2c702378e8669": "No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.",
   "83eba2bd70284146": "Keine passenden Dateipfade. Drücke die Eingabetaste, um Dateiinhalte zu durchsuchen.",
-  "7492154dd5e4243f": "Vom Menschen unterzeichnete Regeln",
-  "7f07417284b86b74": "Datierte Fakten",
   "3312a2b8b7714d1b": "Select a memory file or create a new one.",
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
@@ -14508,7 +14485,6 @@
   "f5599ce6a21cf157": "Projektübergreifende Nachrichten zulassen",
   "808bb8e79e3049b3": "Ermöglicht Koordinatoren anderer Projekte, Updates zu posten und den Koordinator dieses Projekts aufzuwecken.",
   "2862794243ac28ef": "Höflichkeit & Ruhezeiten",
-  "9d9917ee64e1eb67": "Benachrichtigungen aktiv",
   "08af6094d8667646": "Höflichkeitsstufe",
   "a0fb5e3c2a6638da": "Steuert die Zusammenfassungsfrequenz und proaktive Benachrichtigungen.",
   "091a447a279fcc21": [
@@ -24542,11 +24518,9 @@
   "bf856d6089e1ed13": "Slack-Benutzer konnte nicht entfernt werden",
   "1edb59e3c3f43915": "Slack-Hub-Einstellungen gespeichert",
   "df32bae282540663": "Hub-Einstellungen konnten nicht gespeichert werden",
-  "247843bbb065b1ab": "Verbinden Sie eine eigene Slack-App über Socket Mode, um aktivierte Project-Hub-Coordinatoren anzuschreiben und zugeordnete Antworten im Thread zu erhalten.",
   "45d34123b0d22f4f": "1. Slack-App erstellen",
   "0f6c0a34db0b0e81": "Erstellen Sie eine eigene Socket-Mode-App für diese Umgebung mit vorausgefüllten Berechtigungen und Bot-Ereignissen.",
   "b55d03f4bc1ee6e1": ["Gespeichert (••••", ["last4"], "), zum Rotieren einfügen"],
-  "8e331128c9aeee65": "Fail-closed-Freigabeliste für Operatoren. Nachrichten nicht gelisteter Slack-Benutzer werden ignoriert.",
   "919b6346b7820d61": "Per Direktnachricht autorisieren",
   "de73750934826cbe": "Erstellen Sie einen 10 Minuten gültigen Einmalcode und senden Sie ihn per Direktnachricht an Ihren Slack-Bot, um Ihre Slack-Benutzer-ID einzutragen.",
   "2507ad05ecc28301": ["Slack-Operator ", ["userId"], " entfernen"],
@@ -24584,7 +24558,6 @@
   "d315f24763c289a8": "Kopierbares Slack-App-Manifest (YAML)",
   "23fd6ab37bab3be1": "YAML kopieren",
   "5a4813c8edb4d8e8": "2. Tokens einfügen & verbinden",
-  "87856f4df278c599": "Tokens werden nur schreibend im Server-Secret-Store gespeichert und niemals an den Browser zurückgegeben.",
   "4fc1977ec4afca71": [
     "Letzter Fehler: ",
     {
@@ -24596,8 +24569,6 @@
   "36607da6f70b999c": "Bot User OAuth Token (xoxb-...)",
   "e1dd9a61025d54af": "Prüfen & verbinden",
   "c9ffb292fd693a9d": "Tokens löschen",
-  "b12889eb732c0fec": "Vertrauensgrenze: OS-Benutzerrechte",
-  "4a522eabcdad3b6e": "Autorisierte Slack-Benutzer können aktivierten Project-Hub-Coordinatoren in dieser Umgebung schreiben. Coordinatoren und Worker laufen mit den OS-Benutzerrechten dieses Servers. Autorisieren Sie nur Personen, denen Sie Shell-Zugriff auf diesem Host anvertrauen.",
   "28fe440297ac2a89": "Verknüpfungscode erstellen",
   "017397783d66fb08": [
     "Direktnachricht an Ihren Slack-Bot:",
@@ -24658,15 +24629,6 @@
   "dc64cf061742b257": "Slack-Verbindung konnte nicht abgebrochen werden",
   "4727ea4bc1f3cab4": "Slack-Workspace",
   "21e61786b1ec8595": "deinem Slack-Workspace",
-  "729efdd70370bcd3": [
-    "Über B3 Relay verbunden als ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
-  "41e84295b262f912": "Über B3 Relay verbunden.",
   "8487dc3bc9d93e7f": "T3 Connect-Tunnel offline",
   "0f25de8ea848c2fd": "Slack-Nachrichten und Schaltflächen-Klicks werden automatisch fortgesetzt, sobald der T3 Connect-Tunnel dieser Umgebung wieder verbunden ist. Eine erneute Autorisierung ist nicht erforderlich.",
   "e80f97bcbe930dd3": "Slack muss neu verbunden werden",
@@ -24703,8 +24665,6 @@
   "5ab085ed24b53d64": "Schließe die Autorisierung im Browser ab, um deinen Workspace zu verbinden.",
   "769ccac14f3baab4": "Slack öffnen",
   "bc23ec244d1e4bde": "1-Klick-Slack-Einrichtung",
-  "9b45237481c02e26": "Verbinde deinen Slack-Workspace über B3 Relay. Dein Slack-Konto wird automatisch autorisiert.",
-  "77f736e71c4171fc": "Der Wechsel zu B3 Relay ersetzt deine Socket Mode-Tokens, sobald die Slack-Autorisierung abgeschlossen ist.",
   "4ae2793296fae36d": "Slack verbinden",
   "5ac8e1234b5e69ad": "Die 1-Klick-Slack-Einrichtung erfordert T3 Connect",
   "ee07cd83cbff1fc3": [
@@ -24747,5 +24707,56 @@
     }
   ],
   "ab3c73bf669eb44c": "Dein Slack-Konto wird beim Verbinden automatisch autorisiert. Füge weitere Teammitglieder unten per Slack-Benutzer-ID hinzu.",
-  "32729ba403aff516": "Es sind noch keine Slack-Operatoren autorisiert. Füge unten eine Slack-Benutzer-ID hinzu."
+  "32729ba403aff516": "Es sind noch keine Slack-Operatoren autorisiert. Füge unten eine Slack-Benutzer-ID hinzu.",
+  "05807f0c4520daf0": "Neueste",
+  "359c0eb4411d6529": "Älteste",
+  "4424f8e449421033": "Zuweisung des Workers aufheben und Aufgabe auf Bereit zurücksetzen",
+  "d26a05efd1493c01": "Aufgaben, #222 oder Worker suchen...",
+  "5890e852e43ee1ed": "Abhängig von (z. B. #12, #15)",
+  "007f49ad71b4c885": "Zuweisung aufheben",
+  "83f49854e169ffa8": "Zuweisung abgelaufen",
+  "8bf4b321139b8f4e": [
+    "Läuft ab",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "72cb539aeca8ef5d": "Zu Projektregeln hinzugefügt",
+  "0138bf65b9855c24": "Vorgeschlagene Regeln",
+  "aa7ce33bd6b2a421": "Ungespeicherte Änderungen an INSTRUCTIONS.md vor dem Genehmigen speichern oder verwerfen",
+  "574daa5135ee17c7": "Vorgeschlagene Regeln",
+  "ec3b19d26cb2fae1": "Ungespeicherte Änderungen an INSTRUCTIONS.md speichern oder verwerfen, bevor eine vorgeschlagene Regel genehmigt wird.",
+  "5d60b6adec354524": "Keine aktiven vorgeschlagenen Regeln. Verwende „Verworfene anzeigen“, um verworfene Regeln zu prüfen oder wiederherzustellen.",
+  "e9582dee1da6d8e4": "Vorgeschlagen",
+  "d85f93c89dbb8103": "Projektregeln",
+  "df599d5d28354057": "Fakten",
+  "dafd78eac5714272": "Zurückgestellt",
+  "9c39f79714e552f3": "Unterdrückt",
+  "ce43e802180a2112": "Dringend",
+  "e7f58efffcaa8fd7": "Aktion erforderlich",
+  "cec27204157e1c11": "Zusammenfassung",
+  "015720a9daa44b23": "Stumm",
+  "45f517634aaa218d": "Täglich",
+  "37b1d4775fa788e7": "Wiederkehrend",
+  "b94554fa5747e772": "Einmalig",
+  "34f01b252c872df7": "Dream",
+  "ff51a1eca6400c2a": "Systemereignis",
+  "b57c837d57184ad6": ["Workspace-ID: ", ["teamId"]],
+  "73e34b2541674fd2": "Verbinde deine eigene Slack-App über Socket Mode, um Project Hub Coordinators Nachrichten zu senden und Antworten im selben Slack-Thread zu erhalten.",
+  "47a13e8738a1d3f2": "Nur aufgeführte Slack-Nutzer können Coordinators Nachrichten senden. Nachrichten von allen anderen werden ignoriert.",
+  "7357c642b318b724": [
+    "Verbunden von ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2add348bb2570b95": "Verbunden.",
+  "98a4066a458a4779": "Verbinde deinen Slack-Workspace mit einem Klick. Dein Slack-Konto wird automatisch autorisiert.",
+  "2a92499f9ffe69ff": "Wenn du dich hier verbindest, wird deine Socket-Mode-Konfiguration ersetzt, sobald die Slack-Autorisierung abgeschlossen ist.",
+  "ce97b87713de3e88": "Warnung zum Shell-Zugriff",
+  "ba73f671c99b399f": "Autorisierte Nutzer können Shell-Befehle auf diesem Rechner ausführen. Füge nur Personen hinzu, denen du Zugriff auf diesen Host anvertraust."
 }

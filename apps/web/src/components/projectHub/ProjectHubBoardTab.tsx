@@ -76,8 +76,10 @@ import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { ProjectHubBoardGroomingDialog } from "./ProjectHubBoardGroomingDialog";
 import {
+  boardPostKindLabel,
   extractMentions,
   formatHubTimestamp,
+  getTaskLeaseAlert,
   parseCsvTokens,
   taskStatusBadgeVariant,
 } from "./projectHubUtils";
@@ -122,15 +124,15 @@ const TASK_SORT_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "priority", label: msg({ context: "board task sort" })`Priority` },
   { value: "updated", label: msg({ context: "board task sort" })`Recently updated` },
-  { value: "seq_desc", label: msg({ context: "board task sort" })`Newest (#seq)` },
-  { value: "seq_asc", label: msg({ context: "board task sort" })`Oldest (#seq)` },
+  { value: "seq_desc", label: msg({ context: "board task sort" })`Newest` },
+  { value: "seq_asc", label: msg({ context: "board task sort" })`Oldest` },
 ];
 
 const TASK_SORT_LABELS: Record<ProjectBoardTaskSort, string | Msg> = {
   priority: msg({ context: "board task sort" })`Priority`,
   updated: msg({ context: "board task sort" })`Recently updated`,
-  seq_desc: msg({ context: "board task sort" })`Newest (#seq)`,
-  seq_asc: msg({ context: "board task sort" })`Oldest (#seq)`,
+  seq_desc: msg({ context: "board task sort" })`Newest`,
+  seq_asc: msg({ context: "board task sort" })`Oldest`,
 };
 
 const POST_KINDS: ReadonlyArray<{
@@ -1037,10 +1039,11 @@ export function ProjectHubBoardTab({
             size="micro"
             variant="outline"
             disabled={isBusy}
+            title={gt`Unassign worker and return task to Ready`}
             onClick={() => void handleTaskAction(task, "release")}
           >
             <UnlockIcon />
-            <T>Release Lease</T>
+            <T>Unassign</T>
           </Button>
         ) : null}
         {canOperateTasks && !isTerminal ? (
@@ -1118,12 +1121,11 @@ export function ProjectHubBoardTab({
             <span className="min-w-0 max-w-full wrap-anywhere text-xs font-semibold text-foreground">
               {post.authorLabel}
             </span>
-            <Badge variant="secondary" size="sm">
-              {post.authorKind}
-            </Badge>
-            <Badge variant="outline" size="sm">
-              {post.kind}
-            </Badge>
+            {post.kind !== "note" && post.kind !== "system_event" ? (
+              <Badge variant="outline" size="sm">
+                {boardPostKindLabel(post.kind, resolveMessage)}
+              </Badge>
+            ) : null}
             {postChannel && (activeChannel === null || inTaskDetail) ? (
               <span className="text-xs text-muted-foreground">#{postChannel.name}</span>
             ) : null}
@@ -1419,7 +1421,7 @@ export function ProjectHubBoardTab({
                   setSearchQuery("");
                   event.currentTarget.blur();
                 }}
-                placeholder={gt`Search #seq, tasks, label:name, workers, or posts...`}
+                placeholder={gt`Search tasks, #222, or workers...`}
                 aria-label={gt`Search board tasks and posts`}
               />
               <InputGroupAddon align="inline-end">
@@ -1671,7 +1673,7 @@ export function ProjectHubBoardTab({
                 size="sm"
                 value={taskDependsOn}
                 onChange={(event) => setTaskDependsOn(event.target.value)}
-                placeholder={gt`Depends on (comma-separated #seq or task IDs)`}
+                placeholder={gt`Depends on (e.g. #12, #15)`}
                 aria-label={gt`Task dependencies`}
               />
             </div>
@@ -1907,14 +1909,27 @@ export function ProjectHubBoardTab({
                               </Badge>
                             );
                           })}
-                          {task.leaseExpiresAt ? (
-                            <Badge variant="warning" size="sm">
-                              <T>
-                                lease{" "}
-                                <Var>{formatHubTimestamp(task.leaseExpiresAt, resolveMessage)}</Var>
-                              </T>
-                            </Badge>
-                          ) : null}
+                          {(() => {
+                            const leaseAlert =
+                              task.status === "claimed"
+                                ? getTaskLeaseAlert(task.leaseExpiresAt)
+                                : null;
+                            if (leaseAlert === null) return null;
+                            return (
+                              <Badge variant="warning" size="sm">
+                                {leaseAlert === "expired" ? (
+                                  <T>Claim expired</T>
+                                ) : (
+                                  <T>
+                                    Expiring{" "}
+                                    <Var>
+                                      {formatHubTimestamp(task.leaseExpiresAt, resolveMessage)}
+                                    </Var>
+                                  </T>
+                                )}
+                              </Badge>
+                            );
+                          })()}
                           {task.claimedByThreadId ? (
                             <Button
                               size="micro"

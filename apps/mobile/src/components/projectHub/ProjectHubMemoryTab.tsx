@@ -341,13 +341,13 @@ export function ProjectHubMemoryTab(props: {
               {selectedTier === "laws" ? (
                 <View className="rounded-full bg-update px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-update-foreground">
-                    <T>Human-Signed Laws</T>
+                    <T>Project Rules</T>
                   </Text>
                 </View>
               ) : selectedTier === "facts" ? (
                 <View className="rounded-full bg-subtle px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                    <T>Dated Facts</T>
+                    <T>Facts</T>
                   </Text>
                 </View>
               ) : null}
@@ -517,7 +517,7 @@ export function ProjectHubMemoryTab(props: {
           <View className="flex-row flex-wrap items-center justify-between gap-2">
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={gt`Toggle Provisional Habits`}
+              accessibilityLabel={gt`Toggle Suggested Rules`}
               onPress={() => setHabitsExpanded((prev) => !prev)}
               className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2 active:opacity-75"
             >
@@ -527,7 +527,7 @@ export function ProjectHubMemoryTab(props: {
                 tintColorClassName="accent-foreground-muted"
               />
               <Text textRole="label" className="font-t3-semibold text-foreground">
-                <T>Provisional Habits</T>
+                <T>Suggested Rules</T>
               </Text>
               {staleHabits.length > 0 ? (
                 <View className="rounded-full bg-warning px-2 py-0.5">
@@ -586,7 +586,7 @@ export function ProjectHubMemoryTab(props: {
               {visibleHabits.length === 0 ? (
                 <Text textRole="footnote" className="text-foreground-muted">
                   <T>
-                    No active provisional habits. Show dismissed to review or restore pruned habits.
+                    No active suggested rules. Show dismissed to review or restore dismissed rules.
                   </T>
                 </Text>
               ) : (
@@ -615,7 +615,7 @@ export function ProjectHubMemoryTab(props: {
                       ) : habit.status === "active" ? (
                         <View className="rounded-full bg-subtle px-2 py-0.5">
                           <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                            <T>Probation</T>
+                            <T>Suggested</T>
                           </Text>
                         </View>
                       ) : (
@@ -658,7 +658,7 @@ export function ProjectHubMemoryTab(props: {
                         <>
                           {canPromoteHabit ? (
                             <Chip
-                              label={gt`Promote to Law`}
+                              label={gt`Approve`}
                               icon="checkmark.circle"
                               size="small"
                               disabled={habitsBusy}
@@ -800,7 +800,7 @@ export function ProjectHubMemoryTab(props: {
                   <View className="flex-row">
                     <View className="rounded-full bg-update px-2 py-0.5">
                       <Text textRole="micro" className="font-t3-semibold text-update-foreground">
-                        <T>Human-Signed Laws</T>
+                        <T>Project Rules</T>
                       </Text>
                     </View>
                   </View>
@@ -808,7 +808,7 @@ export function ProjectHubMemoryTab(props: {
                   <View className="flex-row">
                     <View className="rounded-full bg-subtle px-2 py-0.5">
                       <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                        <T>Dated Facts</T>
+                        <T>Facts</T>
                       </Text>
                     </View>
                   </View>

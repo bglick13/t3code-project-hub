@@ -15011,8 +15011,6 @@
   "7363ccdde1c00e1f": "W przeglądzie",
   "199f5abd4f32d8cd": "Priorytet",
   "fae91f54997d992d": "Ostatnio zaktualizowane",
-  "e604dd51f7698cbd": "Najnowsze (#seq)",
-  "98ed826889d10801": "Najstarsze (#seq)",
   "1fcdde37476edbbc": "Uwaga",
   "7c409385ad37bca1": "Status",
   "0c9d74566b5f5b61": "Decision",
@@ -15043,7 +15041,6 @@
   "3d5029ce8c266ce2": "Wpisy",
   "e904777a7570a709": "channel-name",
   "5311fe99da55a65d": "New channel name",
-  "049620d6865cd5ea": "Szukaj #seq, zadań, label:name, workerów lub wpisów...",
   "4a70661e518a0ea1": "Szukaj zadań i wpisów na Board",
   "7396d44bd1e6a2d7": "Wyczyść wyszukiwanie",
   "e540b0f0eb39a298": "Filtruj według etykiet",
@@ -15059,7 +15056,6 @@
   "4ee743824757ffbf": "Task description",
   "2d1022624abb85e0": "Labels (comma-separated, e.g. frontend, auth)",
   "7070e84e38bcd4e6": "Task labels",
-  "446dec1637b92f60": "Depends on (comma-separated #seq or task IDs)",
   "82bd08e4617a184a": "Task dependencies",
   "0bc7c697468b867f": ["Szczegóły (", ["count"], ")"],
   "16dee85c7df57c7c": "Szczegóły",
@@ -15077,7 +15073,6 @@
       }
     ]
   ],
-  "eee3e3b220b94649": "Release Lease",
   "a435b2418134f82c": "Oznacz jako scalone",
   "04cfc0a0f896cfa6": "Complete",
   "43a7c1eb79af8893": "Fail",
@@ -15148,14 +15143,6 @@
       "v": "v"
     }
   ],
-  "473b85fb6d530327": [
-    "lease",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "44b55c7f04f0e00c": "Worker Thread",
   "960c52b8d97eea57": [
     "Updated ",
@@ -15208,7 +15195,6 @@
   "8a3147b95256688f": ["Reverted ", ["path"], " to r", ["revision"]],
   "e3f7fd09d9b80762": "Revert failed",
   "29134ae14e8e2e2e": "Memory search failed",
-  "2acb0955a0569b80": "Awansowano do zasad zatwierdzonych przez człowieka",
   "678638aa8d41036c": "Nie udało się awansować nawyku",
   "ea3226e278d71fca": "Nawyk ponownie potwierdzony",
   "9f76e67b5b187dc9": "Nie udało się ponownie potwierdzić nawyku",
@@ -15230,11 +15216,9 @@
   "20c9aea648868d36": "Dream",
   "b1b06e8d3a4b2542": "Koordynator",
   "ec2907065395afb4": "Worker",
-  "d2640264c5962de3": "Tymczasowe nawyki",
   "bbbf40df0f40eb1f": [["count"], " nieaktualnych"],
   "0f8bf9c96f5dc5c4": [["count"], " aktywnych"],
   "c1fd50e6ade0de43": [["count"], " odrzuconych"],
-  "2657f57d455ee129": "Zapisz lub odrzuć niezapisane zmiany w INSTRUCTIONS.md przed promowaniem",
   "7b1be7423c10f2eb": "Pliki Memory",
   "6c8443c96a12b5d0": "Zmień rozmiar listy plików Memory",
   "7278ca6236e54e36": "Search memory...",
@@ -15248,7 +15232,6 @@
   "6c28abc7b974aa4d": "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
   "1836a2ad3f4e9505": "Memory file content",
   "6a6d83a889929b14": "Close history",
-  "d0eb292ee23db0a8": "Tymczasowe nawyki",
   "54f603f840ab7d5d": "Ukryj odrzucone",
   "32cdeee4c7273b19": [
     "Show dismissed (",
@@ -15267,13 +15250,9 @@
     },
     ")"
   ],
-  "4ca8526d81992a73": "Zapisz lub odrzuć niezapisane zmiany w INSTRUCTIONS.md przed promowaniem nawyku do Zasad.",
-  "b9bcaa4ca273f281": "Brak aktywnych tymczasowych nawyków. Użyj Pokaż odrzucone, aby przejrzeć lub przywrócić usunięte nawyki.",
   "b8cefd30c14c9aa0": "Nieaktualny · zmiana modelu",
   "a4c9877d99af398f": "Nieaktualny · brak aktywności",
-  "77f488fe61f2c751": "Okres próbny",
   "6e96ce482c3d701e": "Odrzucony",
-  "6f5de4031f22a765": "Awansuj do zasady",
   "f81370897dcc6703": "Zachowaj",
   "baaf07d893736ec8": "Create",
   "8df468936a4a6c9f": "New Memory File",
@@ -15288,8 +15267,6 @@
   "a8c2b705bbb43a80": "Nie znaleziono dopasowań.",
   "bee2c702378e8669": "No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.",
   "83eba2bd70284146": "Brak pasujących ścieżek plików. Naciśnij Enter, aby przeszukać zawartość plików.",
-  "7492154dd5e4243f": "Zasady zatwierdzone przez człowieka",
-  "7f07417284b86b74": "Datowane fakty",
   "3312a2b8b7714d1b": "Select a memory file or create a new one.",
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
@@ -15470,7 +15447,6 @@
   "f5599ce6a21cf157": "Zezwalaj na wiadomości między projektami",
   "808bb8e79e3049b3": "Pozwól Koordynatorom z innych projektów publikować aktualizacje i budzić Koordynatora tego projektu.",
   "2862794243ac28ef": "Uprzejmość i godziny ciszy",
-  "9d9917ee64e1eb67": "Dostarczanie alertów",
   "08af6094d8667646": "Poziom uprzejmości",
   "a0fb5e3c2a6638da": "Określa częstotliwość podsumowań i powiadomienia proaktywne.",
   "091a447a279fcc21": [
@@ -26152,11 +26128,9 @@
   "bf856d6089e1ed13": "Nie udało się usunąć użytkownika Slacka",
   "1edb59e3c3f43915": "Zapisano ustawienia Slacka dla Huba",
   "df32bae282540663": "Nie udało się zapisać ustawień Huba",
-  "247843bbb065b1ab": "Podłącz własną aplikację Slack przez Socket Mode, aby pisać do włączonych Koordynatorów Project Hub i otrzymywać skorelowane odpowiedzi w wątku.",
   "45d34123b0d22f4f": "1. Utwórz aplikację Slack",
   "0f6c0a34db0b0e81": "Utwórz dedykowaną aplikację Socket Mode dla tego środowiska ze wstępnie wypełnionymi uprawnieniami i zdarzeniami bota.",
   "b55d03f4bc1ee6e1": ["Zapisano (••••", ["last4"], "), wklej, aby podmienić"],
-  "8e331128c9aeee65": "Lista dozwolonych operatorów typu fail-closed. Wiadomości od nieuprawnionych użytkowników Slacka są ignorowane.",
   "919b6346b7820d61": "Autoryzuj się przez DM",
   "de73750934826cbe": "Wygeneruj jednorazowy kod ważny przez 10 minut, a następnie wyślij go w DM do swojego bota Slack, aby dodać swoje ID użytkownika.",
   "2507ad05ecc28301": ["Usuń operatora Slack ", ["userId"]],
@@ -26194,7 +26168,6 @@
   "d315f24763c289a8": "Manifest aplikacji Slack do skopiowania (YAML)",
   "23fd6ab37bab3be1": "Kopiuj YAML",
   "5a4813c8edb4d8e8": "2. Wklej tokeny i połącz",
-  "87856f4df278c599": "Tokeny są zapisywane w trybie tylko do zapisu w magazynie sekretów serwera i nigdy nie wracają do przeglądarki.",
   "4fc1977ec4afca71": [
     "Ostatni błąd: ",
     {
@@ -26206,8 +26179,6 @@
   "36607da6f70b999c": "Token OAuth użytkownika bota (xoxb-...)",
   "e1dd9a61025d54af": "Zweryfikuj i połącz",
   "c9ffb292fd693a9d": "Wyczyść tokeny",
-  "b12889eb732c0fec": "Granica zaufania: uprawnienia użytkownika systemu",
-  "4a522eabcdad3b6e": "Autoryzacja użytkownika Slacka pozwala mu pisać do włączonych Koordynatorów Project Hub w tym środowisku. Koordynatorzy i workerzy działają z uprawnieniami użytkownika OS tego serwera. Autoryzuj wyłącznie osoby, którym ufasz z dostępem do powłoki na tym hoście.",
   "28fe440297ac2a89": "Wygeneruj kod łączenia",
   "017397783d66fb08": [
     "Wyślij DM do swojego bota Slack:",
@@ -26267,15 +26238,6 @@
   "dc64cf061742b257": "Nie udało się anulować połączenia ze Slackiem",
   "4727ea4bc1f3cab4": "Obszar roboczy Slack",
   "21e61786b1ec8595": "Twojego obszaru roboczego Slack",
-  "729efdd70370bcd3": [
-    "Połączono przez B3 Relay jako ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    "."
-  ],
-  "41e84295b262f912": "Połączono przez B3 Relay.",
   "8487dc3bc9d93e7f": "Tunel T3 Connect jest offline",
   "0f25de8ea848c2fd": "Wiadomości ze Slacka i kliknięcia przycisków zostaną wznowione automatycznie, gdy tunel T3 Connect tego środowiska ponownie się połączy. Ponowna autoryzacja nie jest wymagana.",
   "e80f97bcbe930dd3": "Slack wymaga ponownego połączenia",
@@ -26312,8 +26274,6 @@
   "5ab085ed24b53d64": "Zakończ autoryzację w przeglądarce, aby dokończyć łączenie obszaru roboczego.",
   "769ccac14f3baab4": "Otwórz Slacka",
   "bc23ec244d1e4bde": "Konfiguracja Slack jednym kliknięciem",
-  "9b45237481c02e26": "Połącz swój obszar roboczy Slack przez B3 Relay. Twoje konto Slack zostanie autoryzowane automatycznie.",
-  "77f736e71c4171fc": "Przejście na B3 Relay zastąpi Twoje tokeny Socket Mode po zakończeniu autoryzacji Slack.",
   "4ae2793296fae36d": "Połącz Slacka",
   "5ac8e1234b5e69ad": "Konfiguracja Slack jednym kliknięciem wymaga T3 Connect",
   "ee07cd83cbff1fc3": [
@@ -26356,5 +26316,56 @@
     }
   ],
   "ab3c73bf669eb44c": "Twoje konto Slack jest autoryzowane automatycznie po połączeniu. Dodaj kolejnych członków zespołu poniżej, podając ich identyfikator użytkownika Slack.",
-  "32729ba403aff516": "Żaden operator Slack nie jest jeszcze autoryzowany. Dodaj identyfikator użytkownika Slack poniżej."
+  "32729ba403aff516": "Żaden operator Slack nie jest jeszcze autoryzowany. Dodaj identyfikator użytkownika Slack poniżej.",
+  "05807f0c4520daf0": "Najnowsze",
+  "359c0eb4411d6529": "Najstarsze",
+  "4424f8e449421033": "Cofnij przypisanie workera i przywróć zadanie do stanu Gotowe",
+  "d26a05efd1493c01": "Szukaj zadań, #222 lub workerów...",
+  "5890e852e43ee1ed": "Zależy od (np. #12, #15)",
+  "007f49ad71b4c885": "Cofnij przypisanie",
+  "83f49854e169ffa8": "Przypisanie wygasło",
+  "8bf4b321139b8f4e": [
+    "Wygasa",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "72cb539aeca8ef5d": "Dodano do reguł projektu",
+  "0138bf65b9855c24": "Sugerowane reguły",
+  "aa7ce33bd6b2a421": "Zapisz lub odrzuć niezapisane zmiany w INSTRUCTIONS.md przed zatwierdzeniem",
+  "574daa5135ee17c7": "Sugerowane reguły",
+  "ec3b19d26cb2fae1": "Zapisz lub odrzuć niezapisane zmiany w INSTRUCTIONS.md przed zatwierdzeniem sugerowanej reguły.",
+  "5d60b6adec354524": "Brak aktywnych sugerowanych reguł. Użyj Pokaż odrzucone, aby przejrzeć lub przywrócić odrzucone reguły.",
+  "e9582dee1da6d8e4": "Sugerowana",
+  "d85f93c89dbb8103": "Reguły projektu",
+  "df599d5d28354057": "Fakty",
+  "dafd78eac5714272": "Odłożone",
+  "9c39f79714e552f3": "Wyciszone",
+  "ce43e802180a2112": "Pilne",
+  "e7f58efffcaa8fd7": "Wymagana akcja",
+  "cec27204157e1c11": "Podsumowanie",
+  "015720a9daa44b23": "Cichy",
+  "45f517634aaa218d": "Codziennie",
+  "37b1d4775fa788e7": "Cykliczne",
+  "b94554fa5747e772": "Jednorazowe",
+  "34f01b252c872df7": "Dream",
+  "ff51a1eca6400c2a": "Zdarzenie systemowe",
+  "b57c837d57184ad6": ["ID obszaru roboczego: ", ["teamId"]],
+  "73e34b2541674fd2": "Połącz własną aplikację Slack przez Socket Mode, aby wysyłać wiadomości do koordynatorów Project Hub i otrzymywać odpowiedzi w tym samym wątku Slacka.",
+  "47a13e8738a1d3f2": "Tylko wymienieni użytkownicy Slacka mogą wysyłać wiadomości do koordynatorów. Wiadomości od pozostałych osób są ignorowane.",
+  "7357c642b318b724": [
+    "Połączono przez ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2add348bb2570b95": "Połączono.",
+  "98a4066a458a4779": "Połącz swój obszar roboczy Slack jednym kliknięciem. Twoje konto Slack zostanie autoryzowane automatycznie.",
+  "2a92499f9ffe69ff": "Połączenie tutaj zastąpi Twoją konfigurację Socket Mode po zakończeniu autoryzacji Slack.",
+  "ce97b87713de3e88": "Ostrzeżenie o dostępie do powłoki",
+  "ba73f671c99b399f": "Autoryzowani użytkownicy mogą uruchamiać polecenia powłoki na tej maszynie. Dodawaj tylko osoby, którym ufasz z dostępem do tego hosta."
 }

@@ -122,10 +122,13 @@ import {
   serializeAttentionPolicy,
 } from "./projectHubAutomationLogic";
 import {
+  boardPostKindLabel,
   formatHubTimestamp,
   formatTimerSchedule,
   inboxStatusBadgeVariant,
   outboxLevelBadgeVariant,
+  outboxLevelLabel,
+  timerKindLabel,
 } from "./projectHubUtils";
 import { OutboxQuestionChoices } from "./OutboxQuestion";
 
@@ -1552,7 +1555,7 @@ export function ProjectHubOverviewTab({
                         <div key={item.id} className="flex flex-col gap-0.5 text-xs">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant={outboxLevelBadgeVariant(item.level)} size="sm">
-                              {item.level}
+                              {outboxLevelLabel(item.level, resolveMessage)}
                             </Badge>
                             <span className="font-medium text-foreground">{item.title}</span>
                           </div>
@@ -1594,7 +1597,7 @@ export function ProjectHubOverviewTab({
                         <div key={post.id} className="flex flex-col gap-0.5 text-xs">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant="outline" size="sm">
-                              {post.kind}
+                              {boardPostKindLabel(post.kind, resolveMessage)}
                             </Badge>
                             <span className="font-medium text-foreground">{post.authorLabel}</span>
                           </div>
@@ -1814,11 +1817,7 @@ export function ProjectHubOverviewTab({
                 <Badge variant="info" size="sm">
                   <T>Paused for session</T>
                 </Badge>
-              ) : (
-                <Badge variant="success" size="sm">
-                  <T>Delivering alerts</T>
-                </Badge>
-              )}
+              ) : null}
             </div>
             {suppression.paused && canUpdateConfig ? (
               <Button
@@ -2447,12 +2446,26 @@ export function ProjectHubOverviewTab({
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                         <Badge variant={outboxLevelBadgeVariant(message.level)} size="sm">
-                          {message.level}
+                          {outboxLevelLabel(message.level, resolveMessage)}
                         </Badge>
                         <span className="text-sm font-medium text-foreground">{message.title}</span>
-                        <Badge variant="outline" size="sm">
-                          {message.status}
-                        </Badge>
+                        {message.status === "pending" && message.deliverAfter ? (
+                          <Badge variant="outline" size="sm">
+                            <T>Deferred</T>
+                          </Badge>
+                        ) : message.status === "suppressed" ? (
+                          <Badge variant="outline" size="sm">
+                            <T>Suppressed</T>
+                          </Badge>
+                        ) : message.status === "dismissed" ? (
+                          <Badge variant="outline" size="sm">
+                            <T>Dismissed</T>
+                          </Badge>
+                        ) : isUnread && outboxFilter === "all" ? (
+                          <Badge variant="info" size="sm">
+                            <T>Unread</T>
+                          </Badge>
+                        ) : null}
                         <span className="text-xs text-muted-foreground">
                           {formatHubTimestamp(message.createdAt, resolveMessage)}
                         </span>
@@ -2706,7 +2719,7 @@ export function ProjectHubOverviewTab({
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
-                            {timer.kind}
+                            {timerKindLabel(timer.kind, resolveMessage)}
                           </Badge>
                           <span className="truncate text-sm font-medium text-foreground">
                             {timer.title}

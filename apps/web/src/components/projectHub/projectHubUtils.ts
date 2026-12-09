@@ -1,9 +1,11 @@
 import type {
   EnvironmentId,
   ProjectArtifactKind,
+  ProjectBoardPostKind,
   ProjectBoardTaskDisplayStatus,
   ProjectDreamRunStatus,
   ProjectHubSummary,
+  ProjectHubTimerKind,
   ProjectHubTimerSchedule,
   ProjectId,
   ProjectInboxEventStatus,
@@ -230,6 +232,62 @@ export function outboxLevelBadgeVariant(
     case "silent":
       return "secondary";
   }
+}
+
+const OUTBOX_LEVEL_LABELS: Record<ProjectOutboxLevel, string | Msg> = {
+  urgent: msg({ context: "outbox severity" })`Urgent`,
+  attention: msg({ context: "outbox severity" })`Action needed`,
+  digest: msg({ context: "outbox severity" })`Digest`,
+  silent: msg({ context: "outbox severity" })`Silent`,
+};
+
+export function outboxLevelLabel(level: ProjectOutboxLevel, resolve: MessageResolver = m): string {
+  return resolve(OUTBOX_LEVEL_LABELS[level]);
+}
+
+const TIMER_KIND_LABELS: Record<ProjectHubTimerKind, string | Msg> = {
+  fixed_time: msg({ context: "hub timer kind" })`Daily`,
+  interval: msg({ context: "hub timer kind" })`Repeating`,
+  followup: msg({ context: "hub timer kind" })`One-time`,
+  dream: msg({ context: "hub timer kind" })`Dream`,
+};
+
+export function timerKindLabel(kind: ProjectHubTimerKind, resolve: MessageResolver = m): string {
+  return resolve(TIMER_KIND_LABELS[kind]);
+}
+
+const BOARD_POST_KIND_LABELS: Record<ProjectBoardPostKind, string | Msg> = {
+  note: msg({ context: "board post kind" })`Note`,
+  status: msg({ context: "board post kind" })`Status`,
+  decision: msg({ context: "board post kind" })`Decision`,
+  handoff: msg({ context: "board post kind" })`Handoff`,
+  question: msg({ context: "board post kind" })`Question`,
+  review: msg({ context: "board post kind" })`Review`,
+  system_event: msg({ context: "board post kind" })`System event`,
+};
+
+export function boardPostKindLabel(
+  kind: ProjectBoardPostKind,
+  resolve: MessageResolver = m,
+): string {
+  return resolve(BOARD_POST_KIND_LABELS[kind]);
+}
+
+export const LEASE_EXPIRING_SOON_MS = 5 * 60_000;
+
+export type TaskLeaseAlert = "expired" | "expiring_soon" | null;
+
+export function getTaskLeaseAlert(
+  leaseExpiresAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): TaskLeaseAlert {
+  if (!leaseExpiresAt) return null;
+  const expiresAtMs = Date.parse(leaseExpiresAt);
+  if (!Number.isFinite(expiresAtMs)) return null;
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs <= 0) return "expired";
+  if (remainingMs < LEASE_EXPIRING_SOON_MS) return "expiring_soon";
+  return null;
 }
 
 export function taskStatusBadgeVariant(

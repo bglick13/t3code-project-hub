@@ -1898,9 +1898,11 @@ export function ProjectHubAutomationTab({
                 <h2 className="text-sm font-semibold text-foreground">
                   <T>Dreaming</T>
                 </h2>
-                <Badge variant={serverDream.enabled ? "success" : "secondary"} size="sm">
-                  {serverDream.enabled ? <T>Enabled</T> : <T>Manual only</T>}
-                </Badge>
+                {!serverDream.enabled ? (
+                  <Badge variant="secondary" size="sm">
+                    <T>Manual only</T>
+                  </Badge>
+                ) : null}
               </div>
               <p className="text-xs text-muted-foreground">
                 <T>

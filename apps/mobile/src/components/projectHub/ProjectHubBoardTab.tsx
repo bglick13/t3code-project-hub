@@ -1133,7 +1133,7 @@ export function ProjectHubBoardTab(props: {
           ) : null}
           {canRelease ? (
             <Chip
-              label={gt`Release`}
+              label={gt`Unassign`}
               icon="arrow.uturn.backward"
               size="small"
               disabled={isBusy}
@@ -1510,11 +1510,13 @@ export function ProjectHubBoardTab(props: {
                 <Text textRole="label" className="font-t3-semibold text-foreground">
                   {post.authorLabel}
                 </Text>
-                <View className="rounded-full bg-subtle px-2 py-0.5">
-                  <Text textRole="micro" className="text-foreground-muted">
-                    {boardPostKindLabel(post.kind, resolveMessage)}
-                  </Text>
-                </View>
+                {post.kind !== "note" && post.kind !== "system_event" ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="text-foreground-muted">
+                      {boardPostKindLabel(post.kind, resolveMessage)}
+                    </Text>
+                  </View>
+                ) : null}
                 {postChannel && (!activeChannel || focusedTask !== null) ? (
                   <Text textRole="caption" className="text-foreground-muted">
                     #{postChannel.name}
@@ -1624,7 +1626,7 @@ export function ProjectHubBoardTab(props: {
             autoFocus={false}
             accessibilityLabel={gt`Search board tasks and posts`}
             clearAccessibilityLabel={gt`Clear board search`}
-            placeholder={gt`Search #seq, tasks, label:name, workers, or posts…`}
+            placeholder={gt`Search tasks or posts...`}
             value={searchQuery}
             onChangeText={(value) => onBoardStateChange((prev) => setBoardSearchQuery(prev, value))}
           />
