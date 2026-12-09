@@ -513,11 +513,20 @@ export function ProjectHubSplitWorkspace({
     focusRequest?.artifactCollection !== undefined ? 1 : 0,
   );
   const [pendingOpenShare, setPendingOpenShare] = useState(focusRequest?.openSharePopover === true);
+  const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
+  const [requestedBoardStatusFilter, setRequestedBoardStatusFilter] = useState<{
+    readonly status: "all" | ProjectBoardTaskDisplayStatus;
+    readonly nonce: number;
+  } | null>(null);
+  const boardStatusFilterNonceRef = useRef(0);
   if (syncedTabNavigationKey !== tabNavigationKey) {
     setSyncedTabNavigationKey(tabNavigationKey);
     setActiveTab(resolvedTab);
     setInspectedThreadId(null);
     setArtifactExpanded(false);
+    if (resolvedTab !== "board") {
+      setRequestedBoardStatusFilter(null);
+    }
     if (requestedTab !== undefined) {
       setMobilePane("workspace");
     }
@@ -527,6 +536,7 @@ export function ProjectHubSplitWorkspace({
     setActiveTab(focusRequest.tab);
     setInspectedThreadId(null);
     setArtifactExpanded(false);
+    setRequestedBoardStatusFilter(null);
     setMobilePane("workspace");
     if (focusRequest.artifactCollection !== undefined) {
       setRequestedArtifactCollection(focusRequest.artifactCollection);
@@ -536,11 +546,6 @@ export function ProjectHubSplitWorkspace({
       setPendingOpenShare(true);
     }
   }
-  const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
-  const [requestedBoardStatusFilter, setRequestedBoardStatusFilter] = useState<{
-    readonly status: "all" | ProjectBoardTaskDisplayStatus;
-    readonly nonce: number;
-  } | null>(null);
   const [waking, setWaking] = useState(false);
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
   const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
@@ -553,6 +558,7 @@ export function ProjectHubSplitWorkspace({
     if (requestedTab === undefined && focusRequest === null) {
       setActiveTab("overview");
       setInspectedThreadId(null);
+      setRequestedBoardStatusFilter(null);
       setMobilePane("workspace");
     }
   }
@@ -665,6 +671,7 @@ export function ProjectHubSplitWorkspace({
 
   const selectTab = (nextTab: ProjectHubTab) => {
     setActiveTab(nextTab);
+    setRequestedBoardStatusFilter(null);
     if (nextTab !== "artifacts") {
       setArtifactExpanded(false);
     }
@@ -678,14 +685,14 @@ export function ProjectHubSplitWorkspace({
     nextTab: ProjectHubTab,
     options?: { readonly boardStatus?: "all" | ProjectBoardTaskDisplayStatus | undefined },
   ) => {
-    if (nextTab === "board" && options?.boardStatus !== undefined) {
-      const nextStatus = options.boardStatus;
-      setRequestedBoardStatusFilter((prev) => ({
-        status: nextStatus,
-        nonce: (prev?.nonce ?? 0) + 1,
-      }));
-    }
     selectTab(nextTab);
+    if (nextTab === "board" && options?.boardStatus !== undefined) {
+      boardStatusFilterNonceRef.current += 1;
+      setRequestedBoardStatusFilter({
+        status: options.boardStatus,
+        nonce: boardStatusFilterNonceRef.current,
+      });
+    }
     setMobilePane("workspace");
   };
 

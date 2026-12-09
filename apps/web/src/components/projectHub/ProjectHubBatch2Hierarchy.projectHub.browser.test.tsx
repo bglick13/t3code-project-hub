@@ -476,3 +476,87 @@ it("preserves cross-project inbox event metadata inside Automation's Event Inbox
   await expect.element(screen.getByText("Cross-project", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("from Alpha Platform", { exact: true })).toBeVisible();
 });
+
+it("clears one-shot Board status filter after switching tabs or focusing via command palette", async () => {
+  resetProjectHubCatchUpStoreForTests();
+  const snapshot = makeBatch2Snapshot();
+  await page.viewport(1280, 800);
+
+  const renderWorkspace = (
+    focusRequest: {
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+      readonly tab: "overview" | "board" | "memory";
+      readonly seq: number;
+    } | null,
+  ) => (
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubSplitWorkspace
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        projectName="T3 Code"
+        workspaceRoot="/tmp/t3code"
+        snapshot={snapshot}
+        requestedTab="overview"
+        navigationKey="batch2-one-shot-board-filter"
+        focusRequest={focusRequest}
+        environmentOptions={[]}
+        onSelectEnvironment={() => {}}
+      />
+    </div>
+  );
+
+  await using screen = await render(renderWorkspace(null));
+
+  // Navigate from Overview to Board with a one-shot "blocked" filter.
+  await userEvent.click(screen.getByRole("button", { name: /1 blocked/ }));
+  await expect
+    .element(screen.getByRole("button", { name: /High priority blocked task/ }))
+    .toBeVisible();
+  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-p50"]')).toBeNull();
+
+  // Switch away to Memory and come back to Board: one-shot filter must not stick.
+  const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
+  await userEvent.click(tabGroup.getByRole("button", { name: /Memory/ }));
+  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).toBeNull();
+
+  await userEvent.click(tabGroup.getByRole("button", { name: /Board/ }));
+  await expect
+    .element(screen.getByRole("button", { name: /Normal priority ready task/ }))
+    .toBeVisible();
+  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-p50"]')).not.toBeNull();
+
+  // Re-apply from Overview, then switch away and return via command palette focusRequest.
+  await userEvent.click(tabGroup.getByRole("button", { name: /Overview/ }));
+  await userEvent.click(screen.getByRole("button", { name: /1 blocked/ }));
+  await expect
+    .element(screen.getByRole("button", { name: /High priority blocked task/ }))
+    .toBeVisible();
+  expect(screen.container.querySelector('[data-board-task-id="task-p50"]')).toBeNull();
+
+  await screen.rerender(
+    renderWorkspace({
+      environmentId: ENV_ID,
+      projectId: PROJECT_ID,
+      tab: "memory",
+      seq: 1,
+    }),
+  );
+  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).toBeNull();
+
+  await screen.rerender(
+    renderWorkspace({
+      environmentId: ENV_ID,
+      projectId: PROJECT_ID,
+      tab: "board",
+      seq: 2,
+    }),
+  );
+  await expect
+    .element(screen.getByRole("button", { name: /Normal priority ready task/ }))
+    .toBeVisible();
+  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-p50"]')).not.toBeNull();
+});
